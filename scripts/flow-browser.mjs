@@ -614,13 +614,16 @@ async function selectedGeometry() {
     };
   });
 }
-async function graphGeometry() {
-  return page.evaluate(() => {
+async function graphGeometry(headerPadding) {
+  return page.evaluate((padding) => {
+    const header = document.querySelector('.factory-header');
+    const previousPadding = header.style.paddingBottom;
+    if (padding) header.style.paddingBottom = padding;
     const scroll = document.getElementById('graph-scroll');
     const viewport = scroll.getBoundingClientRect();
     const first = document.querySelector('[data-node="__base"]').getBoundingClientRect();
     const last = document.querySelector('[data-node="__destination"]').getBoundingClientRect();
-    return {
+    const bounds = {
       start: first.top - viewport.top,
       end: last.bottom - viewport.top - scroll.clientHeight,
       leadingRoom: first.top - viewport.top + scroll.scrollTop,
@@ -629,7 +632,22 @@ async function graphGeometry() {
       viewportHeight: scroll.clientHeight,
       contentHeight: last.bottom - first.top,
     };
-  });
+    if (padding) header.style.paddingBottom = previousPadding;
+    return bounds;
+  }, headerPadding);
+}
+
+function assertGraphBounds(bounds) {
+  const measured = JSON.stringify(bounds);
+  assert.ok(bounds.leadingRoom >= 0 && bounds.leadingRoom <= 24, 'Excess space before Starting point. ' + measured);
+  assert.ok(
+    bounds.trailingRoom >= 0 && bounds.trailingRoom <= Math.max(0, bounds.viewportHeight - bounds.contentHeight) + 24,
+    'Excess scroll space after Destination. ' + measured
+  );
+  assert.ok(
+    bounds.range <= Math.max(0, bounds.contentHeight - bounds.viewportHeight) + 48,
+    'The graph has blank scroll extents beyond its content. ' + measured
+  );
 }
 
 async function seedSidebarOverflow() {
@@ -1790,25 +1808,41 @@ try {
       'Destination did not resume following Starting point.'
     );
   });
-  await check('Graph bounds stay close to the first and last blocks at every viewport height', async () => {
+  await check(flowBrowserScenarioNames['--graph-bounds'], async () => {
+    await ensureBrowserFolderIssue();
+    const viewports = [];
     for (const height of [960, 1600]) {
       await page.setViewportSize({ width: 1440, height });
       await page.reload();
       await page.locator('#request-form').waitFor();
       await poll(graphGeometry, (value) => Math.abs(value.start) < 2, 'A new issue did not open at its top edge.');
       const bounds = await graphGeometry();
-      assert.ok(bounds.leadingRoom >= 0 && bounds.leadingRoom <= 24, 'Excess space before Starting point.');
-      assert.ok(
-        bounds.trailingRoom >= 0 &&
-          bounds.trailingRoom <= Math.max(0, bounds.viewportHeight - bounds.contentHeight) + 24,
-        'Excess scroll space after Destination.'
-      );
-      assert.ok(
-        bounds.range <= Math.max(0, bounds.contentHeight - bounds.viewportHeight) + 48,
-        'The graph has blank scroll extents beyond its content.'
-      );
+      assertGraphBounds(bounds);
+      viewports.push({ height, bounds });
     }
     await screenshot('bounded-new-tall');
+    await page.setViewportSize({ width: 1440, height: 2000 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const before = await graphGeometry();
+    const after = await graphGeometry('48px');
+    assert.ok(after.viewportHeight < before.viewportHeight, 'Header padding did not shrink the graph viewport.');
+    assertGraphBounds(after);
+    writeFileSync(
+      join(output, 'graph-bounds.json'),
+      JSON.stringify(
+        {
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+          fixture: 'An unopened issue in the local browser fixture.',
+          viewports,
+          headerResize: { before, after },
+        },
+        null,
+        2
+      ) + '\n'
+    );
     await page.setViewportSize({ width: 1440, height: 960 });
   });
   let closedId;

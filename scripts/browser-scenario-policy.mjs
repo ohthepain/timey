@@ -83,6 +83,7 @@ export const flowBrowserScenarioNames = {
   '--starting-point-top': 'New issues open with Starting point flush with the viewport top',
   '--starting-point': 'Starting point lists every branch in date order, saves selection and survives polling',
   '--edit-destination': 'Issue title and Destination edits update the saved flow through its controls',
+  '--graph-bounds': 'Graph bounds stay close to the first and last blocks at every viewport height',
   '--closed-destination': 'Closed issues open with Destination flush with the bottom, including short flows',
   '--reopen-or-archive': 'Closed issues can be reopened or archived from Flow',
   '--folder-workspace-grouping': 'The folder workspace reviews moves and creates a master without starting work',
