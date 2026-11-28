@@ -2377,7 +2377,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     const graph = $('graph');
     const svg = graph.querySelector('svg');
     if (!svg || graph.hidden || !state.view?.flow) return;
-    svg.removeAttribute('style');
     const bounds = graph.getBoundingClientRect();
     const nodes = new Map([...graph.querySelectorAll('[data-node]')].map((node) => [node.dataset.node, node]));
     const blocks = projection()?.blocks || state.view.flow.blocks;
@@ -2394,9 +2393,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     for (const block of blocks) if (!parents.has(block.id)) edges.push([block.id, '__destination', block.suggested]);
     svg.replaceChildren();
-    svg.setAttribute('viewBox', `0 0 ${graph.scrollWidth} ${graph.scrollHeight}`);
-    svg.style.width = `${graph.scrollWidth}px`;
-    svg.style.height = `${graph.scrollHeight}px`;
+    svg.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`);
     for (const [from, to, suggested] of edges) {
       const source = nodes.get(from)?.getBoundingClientRect();
       const target = nodes.get(to)?.getBoundingClientRect();
