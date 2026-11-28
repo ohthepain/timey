@@ -1366,6 +1366,9 @@ checks two-second action-list admission, no overlapping requests, preserved feed
 and drafts, block purposes, and named triggers for operations outside blocks.
 `node scripts/flow-browser.mjs --actions-menu` checks the rendered action headings,
 linked issues and stable feedback height while two disposable Flow blocks run.
+`node scripts/flow-browser.mjs --ci-part=1b --workspace-open --project-settings-initialize --action-list-toggle`
+checks the Action list's empty state and the header button's expanded state
+when the dialog opens and closes.
 
 ## Native agent integration
 
