@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { createFlowChanges } from './factory-ui/flow-changes.mjs';
 
 function startup(hidden = false) {
   const source = readFileSync(new URL('./factory-ui/flow-ui.js', import.meta.url), 'utf8');
@@ -65,4 +69,37 @@ test('Flow loads its first snapshot in a background tab and subscribes when visi
   f.document.hidden = false;
   f.listeners.get('visibilitychange')();
   assert.equal(f.streams.length, 1);
+});
+
+test('Flow reuses filesystem watchers across issue stream reconnects and closes them when idle', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const closed = [];
+  const watch = t.mock.method(fs, 'watch', (path) =>
+    Object.assign(new EventEmitter(), { close: () => closed.push(path) })
+  );
+  syncBuiltinESMExports();
+  const changes = createFlowChanges(import.meta.dirname);
+  const response = () => Object.assign(new EventEmitter(), { writeHead() {}, write: () => true });
+  try {
+    const master = response();
+    changes.subscribe(master, 'master');
+    const opened = watch.mock.callCount();
+    assert.ok(opened > 0);
+    changes.notify();
+    master.emit('close');
+    t.mock.timers.tick(200);
+    assert.deepEqual(closed, [], 'A pending notification must leave the watchers available for reconnect.');
+    const child = response();
+    changes.subscribe(child, 'child');
+    assert.equal(watch.mock.callCount(), opened, 'Selecting another issue must reuse the project watchers.');
+    t.mock.timers.tick(10_000);
+    assert.deepEqual(closed, [], 'The first disconnect must not close the replacement stream’s watchers.');
+    child.emit('close');
+    t.mock.timers.tick(10_000);
+    assert.equal(closed.length, opened, 'A project without clients eventually releases all watchers.');
+  } finally {
+    changes.close();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
