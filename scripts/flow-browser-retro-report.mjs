@@ -6,7 +6,6 @@ import { git } from './factory-ui/common.mjs';
 import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { installBrowserHumanInput, writeBrowserIssue } from './flow-browser-fixture.mjs';
-import { fixtureRoute } from './flow-browser-routes.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const cases = [
@@ -30,8 +29,16 @@ const cases = [
 ];
 
 export async function retroReportBrowserChecks({ page, project, service, output, root, poll, candidate, runner }) {
-  // Connection recovery has its own scenario. Keep it from reloading the report during this check.
-  const removeHealth = await fixtureRoute(page, '**/api/health', (route) => route.fulfill({ status: 204 }));
+  // Keep this check independent of browser transport delays. Connection recovery has its own scenario.
+  const healthFixture = await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = (...args) =>
+      args[0] === '/api/health' ? Promise.resolve(new Response(null, { status: 204 })) : fetch(...args);
+    window.restoreRetroHealthFetch = () => {
+      window.fetch = fetch;
+      delete window.restoreRetroHealthFetch;
+    };
+  });
   return withBrowserScenarioFixture({ project, service }, async () => {
     initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
     installBrowserHumanInput(project, root);
@@ -100,7 +107,10 @@ export async function retroReportBrowserChecks({ page, project, service, output,
         2
       ) + '\n'
     );
-  }).finally(removeHealth);
+  }).finally(async () => {
+    await healthFixture.dispose();
+    await page.evaluate(() => window.restoreRetroHealthFetch?.()).catch(() => {});
+  });
 }
 
 async function addCheckout(flows, project, id) {
