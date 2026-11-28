@@ -4,13 +4,19 @@ export const annotationPrefix = (issueId) => 'issue-annotations/' + issueId + '/
 const incomingPrefix = (issueId) => 'issue-incoming/' + issueId + '/';
 
 export const retainingTypes = ['reference'];
+export const membershipType = 'contains-sub-issue';
 
 export function incomingKey({ issueId, type, targetIssueId }) {
   return retainingTypes.includes(type) ? incomingPrefix(targetIssueId) + issueId + '/' + type : null;
 }
 
-export function incomingReferences(reader, issueId) {
-  return reader.list(incomingPrefix(issueId), ({ value }) => value);
+export async function incomingReferences(reader, issueId) {
+  const [references, catalog] = await Promise.all([
+    reader.list(incomingPrefix(issueId), ({ value }) => value),
+    reader.get('catalog/' + issueId),
+  ]);
+  const membership = catalog?.value.membership;
+  return membership ? [...references, membership] : references;
 }
 
 function reportTitle(report) {

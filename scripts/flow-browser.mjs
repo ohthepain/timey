@@ -283,6 +283,7 @@ const {
 } = flowBrowserScenarioNames;
 let requestClarification;
 const pendingResponses = [];
+const expectedScenarioErrors = [];
 const logs = {
   console: [],
   pageErrors: [],
@@ -433,8 +434,9 @@ function unexpectedConsoleErrors(entries) {
 }
 function consoleErrorsAfterExpectedResponses(expected) {
   const errors = unexpectedConsoleErrors(logs.console);
+  const allowed = [...expectedScenarioErrors, ...expected];
   const responses = logs.responses.filter(({ path, status, body }) =>
-    expected.some(
+    allowed.some(
       ([expectedPath, expectedStatus, error]) =>
         path === expectedPath && status === expectedStatus && body === JSON.stringify({ error })
     )
@@ -816,9 +818,22 @@ try {
   await check('Status pseudo-folders track project issues without moving them', () =>
     issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, root })
   );
-  await check(flowBrowserScenarioNames['--sequential-master'], () =>
-    sequentialWorkspaceChecks({ page, project, service, poll, screenshot, output })
-  );
+  await check(flowBrowserScenarioNames['--sequential-master'], async () => {
+    const { attachment } = await sequentialWorkspaceChecks({
+      page,
+      project,
+      service,
+      poll,
+      screenshot,
+      output,
+      root,
+      sourceCommit: candidate.revision,
+    });
+    expectedScenarioErrors.push(
+      ['/api/flow-action', attachment.denied.status, attachment.denied.error],
+      ['/api/folder-strategies', 400, 'Choose a listed selection strategy or default.']
+    );
+  });
   await check(flowBrowserScenarioNames['--issue-blocker-retries'], () =>
     blockerWorkspaceChecks({ page, project, service, poll, screenshot, output })
   );

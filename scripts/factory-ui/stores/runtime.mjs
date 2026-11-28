@@ -8,6 +8,7 @@ import { parse } from 'yaml';
 import { readStoreConfig, writeStoreConfig } from './config.mjs';
 import { openIssueStore, openRecordStore } from './providers.mjs';
 import { openArtifactStore } from './artifacts.mjs';
+import { backfillSequentialMemberships } from './sequential-membership.mjs';
 import { createProjectStores } from './project-stores.mjs';
 import { createArtifactRouter, inputDigest, assertStoreState as assertStore } from './coordination.mjs';
 import { registerProjectStores } from './report-access.mjs';
@@ -540,6 +541,7 @@ async function synchronize(runtime, fresh, scope) {
   await followProjectRoles(runtime);
   await importLegacy(runtime);
   await activateStorageProfiles(runtime.project, runtime.config);
+  await backfillSequentialMemberships(runtime.project);
   persistStorageProfiles(runtime.service.root);
   if (runtime.registeredProject !== runtime.project) activate(runtime);
   if (fresh) await runtime.project.refresh(scope ? { issueIds: [...scope] } : undefined);

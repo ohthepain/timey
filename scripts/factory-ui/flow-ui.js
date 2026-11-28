@@ -1659,6 +1659,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function annotationTypeLabel(type) {
+    if (type === 'contains-sub-issue') return 'Contains sub-issue';
     const label = words(type);
     return label.charAt(0).toUpperCase() + label.slice(1);
   }
@@ -1672,7 +1673,11 @@ import { reorderedBlocks } from './flow-order.mjs';
     const linkedId = targetIssueId || relatedIssueId;
     const linked = linkedId && (state.index.issues.find(({ id }) => id === linkedId) || { id: linkedId });
     const linkLabel = targetIssueId ? 'Target issue' : 'Related issue';
-    return `<li data-annotation-id="${escape(id)}"><strong>${escape(title)}</strong> <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${linked ? `<p>${linkLabel} ${issueLink(linked)}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : `<button class="small-button" type="button" data-clear-annotation="${escape(id)}">Clear</button>`}</li>`;
+    const clearButton =
+      type === 'contains-sub-issue'
+        ? ''
+        : `<button class="small-button" type="button" data-clear-annotation="${escape(id)}">Clear</button>`;
+    return `<li data-annotation-id="${escape(id)}"><strong>${escape(title)}</strong> <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${linked ? `<p>${linkLabel} ${issueLink(linked)}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : clearButton}</li>`;
   }
 
   function incomingReferenceRow({ id, issueId, title, issueNumber, type, note }) {
