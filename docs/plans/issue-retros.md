@@ -28,7 +28,8 @@ the closure sequence.
 - Retro adds a readable summary to the source issue report before Cleanup. The
   report links each follow-up and labels it Investigation, Bug fix, or
   Improvement. When Retro creates no follow-ups, the report says so. Open
-  **Issue report** on the issue to read the summary after Cleanup.
+  **Issue report** on the issue to read the summary after Cleanup. Follow-up
+  links open the selected issue in the current Flow workspace.
 - Automatically generated issues default to **Needs approval**. Create issue
   offers **Needs approval** as an unchecked option for manual capture.
 - An issue awaiting approval shows **Approve** and **Delete** in place of

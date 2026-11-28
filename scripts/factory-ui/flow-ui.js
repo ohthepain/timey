@@ -4783,6 +4783,18 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
   });
 
+  $('issue-report-content').addEventListener('click', (event) => {
+    if (
+      [event.defaultPrevented, event.button, event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].some(Boolean)
+    )
+      return;
+    const link = event.target.closest('a:not([target]):not([download])');
+    if (!link || !/^\/\?issue=[^&#]+$/.test(link.getAttribute('href'))) return;
+    event.preventDefault();
+    $('issue-report-dialog').close();
+    selectIssue(new URL(link.href).searchParams.get('issue'));
+  });
+
   $('issue-archive-menu').addEventListener('change', async (event) => {
     const menu = event.target;
     const operation = menu.value;

@@ -131,6 +131,7 @@ async function verifyLinks(page, flows, id, followups, report) {
   const issues = flows.issues().filter(({ source_issue }) => source_issue === id);
   assert.equal(issues.length, followups.length);
   const linkedIssues = [];
+  const documentStart = await page.evaluate(() => performance.timeOrigin);
   for (const [type, label, title] of followups) {
     const issue = issues.find((entry) => entry.title === title);
     assert.equal(issue?.request_type, type);
@@ -141,9 +142,12 @@ async function verifyLinks(page, flows, id, followups, report) {
     const href = await link.getAttribute('href');
     assert.equal(href, '/?issue=' + issue.id);
     await link.click();
+    await report.waitFor({ state: 'hidden' });
     await page.getByRole('heading', { name: title, exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get('issue'), issue.id);
-    linkedIssues.push({ title, label, href, state: issue.state });
+    const sameDocument = (await page.evaluate(() => performance.timeOrigin)) === documentStart;
+    assert.ok(sameDocument, 'The link reloaded Flow.');
+    linkedIssues.push({ title, label, href, state: issue.state, sameDocument });
     const closed = page.locator('#closed-issues');
     if ((await closed.getAttribute('open')) === null) await closed.locator('summary').click();
     await closed.locator(`[data-issue="${id}"]`).click();
