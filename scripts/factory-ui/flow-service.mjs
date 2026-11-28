@@ -23,7 +23,7 @@ import { sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
-import { readSnapshot } from './stores/snapshots.mjs';
+import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
@@ -122,7 +122,7 @@ import {
   requireIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildScopes, groupChildren } from './issue-group.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
@@ -443,12 +443,15 @@ function captureIdentity(
   return digest(JSON.stringify(fields));
 }
 
-function captureGroupMetadata(grouping) {
+function capturedChildScopes(children, sequential, stores) {
+  return sequential && stores ? { childScopes: children } : { children };
+}
+function captureGroupMetadata(grouping, stores) {
   if (!grouping) return {};
   const { children, reasoning, humanChecks, investigative, sequential } = grouping;
   return {
     issue_group: {
-      children,
+      ...capturedChildScopes(children, sequential, stores),
       reasoning,
       ...(sequential && { sequential }),
       ...(investigative !== undefined && { investigative }),
@@ -554,16 +557,19 @@ class IssueFlows {
   issues(selectedId) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
-    const homes = this.service.projectStores
-      ? new Map((readSnapshot(this.service.root)?.issues || []).map((issue) => [issue.id, issue]))
-      : null;
+    const homes = this.service.projectStores ? snapshotIssueIndex(readSnapshot(this.service.root)) : null;
     const issues = [];
     const reportHeaders = selectedId ? this.reportHeaders : new Map();
     const closedState = closedIssueState(this.service.root);
     const locations = selectedId ? ['open', 'closed', 'archive'] : ['open', 'closed'];
     for (const location of locations) {
-      const paths = listStoredIssues(this.service.root, location);
-      for (const path of selectedId ? paths.filter((path) => basename(path, '.md') === selectedId) : paths) {
+      const selectedPath = selectedId && storedIssuePath(this.service.root, selectedId, location);
+      const paths = selectedId
+        ? existsSync(selectedPath)
+          ? [selectedPath]
+          : []
+        : listStoredIssues(this.service.root, location);
+      for (const path of paths) {
         if (homes && !homes.has(basename(path, '.md'))) continue;
         const content = readFileSync(path, 'utf8');
         const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
@@ -583,6 +589,8 @@ class IssueFlows {
           closed: location !== 'open' || metadata.state === closedState,
           issueNumber: numbers?.[basename(path, '.md')],
           storeId: homes?.get(basename(path, '.md'))?.storeId,
+          memberships: homes?.get(basename(path, '.md'))?.memberships,
+          membership: homes?.get(basename(path, '.md'))?.catalog.membership,
         });
       }
     }
@@ -2705,7 +2713,7 @@ class IssueFlows {
     const groupIssueIds = issue.issue_group && (workIssueIds ?? groupScope(issue));
     if (
       groupIssueIds &&
-      (issue.issue_group.children.some(({ detachedAt, appended }) => detachedAt || appended) ||
+      (groupChildScopes(issue).some(({ detachedAt, appended }) => detachedAt || appended) ||
         groupIssueIds.length !== groupScope(issue).length)
     ) {
       this.groups.projectDetails(
@@ -3516,7 +3524,7 @@ class IssueFlows {
       ...(input.sourceIssue && { source_issue: this.selected(input.sourceIssue).id }),
       ...(input.sourceAttempt && { source_attempt: input.sourceAttempt }),
       ...capturedFolderMetadata(this.service.root, folder),
-      ...captureGroupMetadata(grouping),
+      ...captureGroupMetadata(grouping, this.service.projectStores),
     };
     const content = formatIssueReport(
       '---\n' +

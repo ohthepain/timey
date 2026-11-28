@@ -21,6 +21,8 @@ import { createArtifactRouter } from './factory-ui/stores/coordination.mjs';
 import { runMetadataOperation } from './factory-ui/stores/metadata-operation.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
+import { backfillSequentialMemberships } from './factory-ui/stores/sequential-membership.mjs';
+import { exactMembershipOrder, planMembershipChanges } from './factory-ui/issue-memberships.mjs';
 import { collectS3Uploads, stageReportAssets } from './factory-ui/stores/asset-cleanup.mjs';
 import { releaseIssueArtifact } from './factory-ui/stores/flow-evidence.mjs';
 
@@ -220,6 +222,135 @@ test('annotation references survive archive and release once across two runners'
   t.diagnostic(
     'Archive preserved the incoming hold. Clearing released it. The other runner resumed an interrupted source deletion and retained all 24 unrelated holds.'
   );
+});
+
+test('Sequential membership serializes owners and releases a deleted master’s references', async (t) => {
+  const f = await fixture(t);
+  const peer = f.create(f.root, 'sequential-peer');
+  const { annotations, mutate } = annotationRunner(f, peer);
+  for (const id of ['left', 'right', 'first', 'second']) await f.add(id);
+
+  const group = (masterId, ...orderedChildIds) => ({
+    masterId,
+    orderChildren: () => orderedChildIds,
+    storeId: 'files',
+    artifactStoreId: 'artifacts',
+  });
+  const reorder = (masterId, ...orderedChildIds) => ({
+    ...group(masterId),
+    orderChildren: (currentIds) => exactMembershipOrder(currentIds, orderedChildIds),
+  });
+  await assert.rejects(planMembershipChanges(f.project, [{ ...group('left', 'first'), artifactStoreId: 'other' }]), {
+    code: 'STORE_GROUP_MISMATCH',
+  });
+  async function commit(project, operation, ...groups) {
+    const { expected, writes } = await planMembershipChanges(project, groups);
+    return project.coordination.commit(operation, expected, writes);
+  }
+  const [left, right] = await Promise.all([
+    planMembershipChanges(f.project, [group('left', 'first')]),
+    planMembershipChanges(peer, [group('right', 'first')]),
+  ]);
+  await f.project.coordination.commit('attach-left', left.expected, left.writes);
+  await assert.rejects(peer.coordination.commit('attach-right', right.expected, right.writes), {
+    code: 'STORE_CONFLICT',
+  });
+  await assert.rejects(commit(peer, 'attach-right-retry', group('right', 'first')), {
+    code: 'STORE_GROUP_CONFLICT',
+  });
+  await commit(f.project, 'attach-second', group('left', 'first', 'second'));
+  await assert.rejects(commit(peer, 'reorder-stale-left', reorder('left', 'first')), { code: 'STORE_CONFLICT' });
+  await commit(peer, 'reorder-left', reorder('left', 'second', 'first'));
+  const positioned = async (id) =>
+    (await annotations.list(id))
+      .toSorted((a, b) => a.position - b.position)
+      .map(({ targetIssueId, position }) => [targetIssueId, position]);
+  assert.deepEqual(await positioned('left'), [
+    ['second', 0],
+    ['first', 1],
+  ]);
+  const [membership] = await annotations.list('left');
+  await assert.rejects(
+    mutate({ action: 'clear', issueId: 'left', annotationId: membership.id }),
+    /Choose an annotation/
+  );
+
+  await commit(peer, 'transfer-first', group('left', 'second'), group('right', 'first'));
+  assert.deepEqual(await positioned('left'), [['second', 0]]);
+  assert.deepEqual(await positioned('right'), [['first', 0]]);
+  const incoming = async (id) =>
+    (await annotations.view([id])).incoming.get(id).map(({ issueId, type }) => [issueId, type]);
+  assert.deepEqual(await incoming('first'), [['right', 'contains-sub-issue']]);
+  await assert.rejects(f.del('first'), { code: 'STORE_ISSUE_REFERENCED' });
+  assert.equal((await f.del('right')).deleted, true);
+  assert.deepEqual(await incoming('first'), []);
+  assert.equal((await f.del('first')).deleted, true);
+  assert.deepEqual(await incoming('second'), [['left', 'contains-sub-issue']]);
+});
+
+test('Sequential membership creates the full fifty-child group in one confirmed operation', async (t) => {
+  const f = await fixture(t);
+  const ids = Array.from({ length: 50 }, (_, position) => 'child-' + position);
+  for (const id of ids) await f.add(id, { state: 'backlog', location: 'open' });
+  const master = await f.project.createIssue({
+    issueId: 'master',
+    report:
+      '---\nid: master\ntitle: Master\nstate: backlog\nissue_group:\n  sequential: true\n  children:\n' +
+      ids.map((id) => '    - id: ' + id + '\n').join('') +
+      '---\nMaster scope.\n',
+    storeId: 'files',
+    artifactStoreId: 'artifacts',
+    operationId: 'create-master',
+  });
+  assert.equal(master.status, 'confirmed');
+  assert.deepEqual(
+    master.memberships.map(({ targetIssueId }) => targetIssueId),
+    ids
+  );
+  const { annotations } = annotationRunner(f, f.project);
+  const { incoming } = await annotations.view([ids[0], ids.at(-1)]);
+  assert.equal(incoming.size, 2);
+  for (const references of incoming.values()) {
+    assert.equal(references.length, 1);
+    assert.equal(references[0].issueId, 'master');
+  }
+});
+
+test('Sequential membership backfills existing order and releases non-Fixed closure', async (t) => {
+  const f = await fixture(t);
+  for (const id of ['first', 'second']) await f.add(id, { state: 'backlog', location: 'open' });
+  const report =
+    '---\nid: master\ntitle: Master\nstate: backlog\nissue_group:\n  sequential: true\n  children:\n' +
+    '    - id: first\n    - id: second\n---\nMaster scope.\n';
+  const attempts = [{ id: 'saved-work', workIssueIds: ['first'] }];
+  await f.project.importIssue({
+    id: 'master',
+    report,
+    flow: { issueId: 'master', revision: 7, sequentialOrder: ['second', 'first'], blocks: [{ attempts }] },
+    storeId: 'files',
+    operationId: 'import-master',
+  });
+  await backfillSequentialMemberships(f.project);
+  await backfillSequentialMemberships(f.project);
+  const migrated = await f.project.readIssue('master');
+  assert.deepEqual(
+    migrated.memberships.map(({ targetIssueId }) => targetIssueId),
+    ['second', 'first']
+  );
+  assert.equal(migrated.flow.sequentialOrder, undefined);
+  assert.deepEqual(migrated.flow.blocks[0].attempts, attempts);
+  const closed = await f.project.saveIssue({
+    issueId: 'master',
+    report: report.replace('state: backlog', 'state: complete\nclosure:\n  reason: duplicate'),
+    location: 'closed',
+    expectedRevision: migrated.revision,
+    operationId: 'close-master',
+    purpose: 'closure',
+  });
+  assert.deepEqual(closed.memberships, []);
+  const { annotations } = annotationRunner(f, f.project);
+  const { incoming } = await annotations.view(['first', 'second']);
+  assert.deepEqual([...incoming.values()], [[], []]);
 });
 
 test('interrupted proposal deletion resumes outgoing annotation cleanup with a new seal', async (t) => {

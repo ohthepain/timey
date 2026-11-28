@@ -1,3 +1,4 @@
+import { groupChildScopes } from '../issue-group.mjs';
 import { requireThat } from '../common.mjs';
 import { safeStoreView, writeStoreConfig, readStoreConfig, requireStore } from './config.mjs';
 import { resolveIssueStorage } from './settings.mjs';
@@ -114,9 +115,13 @@ async function moveGroup(service, input, pending) {
       : readSnapshot(service.root)?.issues || [];
   for (const issue of reports) {
     const metadata = parse(String(issue.report).match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] || '');
-    const children = metadata?.issue_group?.children?.filter((child) => !child.detachedAt) || [];
+    const children =
+      issue.memberships?.map(({ targetIssueId }) => targetIssueId) ??
+      groupChildScopes(metadata ?? {})
+        .filter((child) => !child.detachedAt)
+        .map(({ id }) => id);
     if (!children.length) continue;
-    const ids = [issue.id, ...children.map((child) => child.id)];
+    const ids = [issue.id, ...children];
     if (ids.includes(input.issueId)) return { issueIds: ids, masterId: issue.id, masterTitle: metadata?.title };
   }
   return { issueIds: [input.issueId] };

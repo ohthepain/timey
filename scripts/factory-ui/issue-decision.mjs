@@ -20,7 +20,7 @@ import {
   recordCleanupFailure,
 } from './issue-cleanup.mjs';
 import { cancelIssueActionsOnClose } from './issue-action-cancellation.mjs';
-import { groupChildren, requireIndependentIssue } from './issue-group.mjs';
+import { groupChildScopes, groupChildren, requireIndependentIssue } from './issue-group.mjs';
 import { afterReportWrite, registeredProjectStores } from './stores/report-access.mjs';
 
 export function issueClosurePreview(service, issue, settings = issueDecisionSettings(service.root)) {
@@ -30,7 +30,7 @@ export function issueClosurePreview(service, issue, settings = issueDecisionSett
     basis: decisionBasis(settings, issue),
     closureReasons: settings.closureReasons,
     sharedQueue: Boolean(service.sharedIssues),
-    subIssues: closureSubIssues(service.root, issue.issue_group?.children ?? []),
+    subIssues: closureSubIssues(service.root, groupChildScopes(issue)),
   };
 }
 

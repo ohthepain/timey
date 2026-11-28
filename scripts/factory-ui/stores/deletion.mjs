@@ -8,7 +8,14 @@ import { assertStoreState, deletionBlockers, inputDigest, sealCoordination, stor
 import { planRetirement, redactDeletedMove } from './deletion-retention.mjs';
 import { deletedFilePlanner, removeDeletedFiles } from './deletion-files.mjs';
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
-import { annotationPrefix, incomingKey, incomingReferences, namedReference } from '../issue-annotation-references.mjs';
+import {
+  annotationPrefix,
+  incomingKey,
+  incomingReferences,
+  membershipType,
+  namedReference,
+} from '../issue-annotation-references.mjs';
+import { membershipRecords } from '../issue-memberships.mjs';
 import { collectReleasedIssueAssets } from './asset-cleanup.mjs';
 
 const chunks = (values) =>
@@ -70,7 +77,8 @@ async function requireNoIncoming(project, issueId) {
   );
   const holders = named.map(({ issueId, title, type, id, note }) => {
     const source = title && title !== issueId ? `${title} (${issueId})` : issueId;
-    return `${source}, ${type} ${id}${note ? ' — ' + note : ''}`;
+    const label = type === membershipType ? 'Contains sub-issue' : type;
+    return `${source}, ${label} ${id}${note ? ' — ' + note : ''}`;
   });
   throw storeFailure('STORE_ISSUE_REFERENCED', 'Active issue references prevent deletion. ' + holders.join('; '));
 }
@@ -187,6 +195,7 @@ async function prepare(project, operation, seal) {
   requireDeletionTarget(current, operation.value.input);
   await requireNoIncoming(project, issueId);
   const annotationPairs = await outgoingAnnotationPairs(project.coordination, issueId);
+  const memberships = await membershipRecords(project.coordination, issueId);
   const files = deletedFilePlanner(project.root, issueId);
   const { scopes, refs } = await retirementScopes(project, operation, files, annotationPairs, seal);
   const flowPath = join(project.root, '.issues/flows', issueId, 'flow.json');
@@ -200,6 +209,7 @@ async function prepare(project, operation, seal) {
   const cleanup = {
     phase: 'prepared',
     annotationPairs,
+    memberships: memberships?.map(({ id, targetIssueId }) => ({ id, targetIssueId })),
     scopes,
     candidates: candidates(refs),
     localFiles: files.finish(),
@@ -236,6 +246,34 @@ async function removeAnnotationPairs(coordination, { value, seal }) {
   }
 }
 
+async function releaseMembershipReferences(coordination, { value, seal }) {
+  const masterId = value.input.issueId;
+  for (const [index, members] of chunks(value.cleanup.memberships ?? []).entries()) {
+    const catalogs = await Promise.all(
+      members.map(async ({ id, targetIssueId }) => {
+        const catalog = await coordination.get('catalog/' + targetIssueId);
+        const reference = catalog?.value.membership;
+        return reference?.id === id && reference.issueId === masterId ? catalog : null;
+      })
+    );
+    const expected = [];
+    const writes = [];
+    for (const catalog of catalogs.filter(Boolean)) {
+      const { key, revision, value } = catalog;
+      const { membership: _membership, ...remaining } = value;
+      expected.push({ key, revision });
+      writes.push({ key, value: remaining });
+    }
+    if (writes.length)
+      await coordination.commit(
+        value.id + '/release-memberships/' + index + '/' + seal.token,
+        expected,
+        writes,
+        seal.token
+      );
+  }
+}
+
 async function eraseRecords(project, operation, stores) {
   const catalogKey = 'catalog/' + operation.value.input.issueId;
   const catalog = await project.coordination.get(catalogKey);
@@ -260,6 +298,7 @@ async function eraseRecords(project, operation, stores) {
     );
   }
   await removeAnnotationPairs(project.coordination, operation);
+  await releaseMembershipReferences(project.coordination, operation);
   for (const scope of operation.value.cleanup.scopes) {
     const store = stores.get(scope.id);
     for (const replacement of scope.replacements) {

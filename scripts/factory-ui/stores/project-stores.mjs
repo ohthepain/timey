@@ -1,3 +1,4 @@
+import { groupChildScopes } from '../issue-group.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,9 +14,18 @@ import {
   storeFailure,
   validIdentity,
 } from './coordination.mjs';
-import { captureFlowGenerations, installSnapshot, readSnapshot } from './snapshots.mjs';
+import { captureFlowGenerations, installSnapshot, readSnapshot, snapshotIssueIndex } from './snapshots.mjs';
 import { moveIssue, moveProjectStore } from './migrations.mjs';
 import { deleteIssue, pauseProposalDelete, resumeDelete } from './deletion.mjs';
+import {
+  groupReportMetadata,
+  planSequentialActivation,
+  planSequentialEdit,
+  planSequentialPublication,
+  planSequentialReports,
+  projectedMemberships,
+  sequentialReport,
+} from './sequential-membership.mjs';
 import { withRecordPayloads } from './providers/record-payloads.mjs';
 
 const asMap = (value) => (value instanceof Map ? value : new Map(Object.entries(value || {})));
@@ -248,10 +258,12 @@ export function createProjectStores({
         const issueId = catalog.value.id;
         const issue = await provider.read(issueId);
         assertStoreState(Boolean(issue), 'STORE_ISSUE_MISSING', 'The authoritative issue report is missing.');
-        const flow = await this.coordination.get(flowKey(issueId));
+        const report = reportText(issue.report);
+        const projection = await this.issueProjection(issueId, report);
         return {
           ...issue,
-          report: reportText(issue.report),
+          report,
+          ...projection,
           id: issueId,
           issue,
           number: catalog.value.number,
@@ -259,9 +271,15 @@ export function createProjectStores({
           artifactStoreId: catalog.value.artifactStoreId,
           homeEpoch: catalog.value.epoch,
           catalog: catalog.value,
-          flow: flow?.value ?? null,
-          flowRevision: flow?.revision ?? null,
         };
+      },
+      async issueProjection(issueId, report) {
+        const [flow, memberships] = await Promise.all([
+          this.coordination.get(flowKey(issueId)),
+          projectedMemberships(this.coordination, issueId, report),
+        ]);
+        const { value = null, revision = null } = flow ?? {};
+        return { flow: value, flowRevision: revision, memberships };
       },
       async pinnedRead(action) {
         const read = (records) => {
@@ -318,12 +336,9 @@ export function createProjectStores({
       async readDisplaySnapshot({ issueIds, ...options }) {
         const scope = issueIds?.length ? [...new Set(issueIds)] : undefined;
         const catalogs = await this.displayCatalogs(scope);
-        const [issues, claims, commands] = await Promise.all([
-          this.listCatalogIssues(options, catalogs),
-          this.displayClaims(scope),
-          this.displayCommands(scope),
-        ]);
-        const deletedIssueIds = catalogs
+        const { issues, extraCatalogs, expanded } = await this.snapshotMembershipContext(scope, options, catalogs);
+        const [claims, commands] = await Promise.all([this.displayClaims(expanded), this.displayCommands(expanded)]);
+        const deletedIssueIds = [...catalogs, ...extraCatalogs]
           .filter((entry) => entry.value.state === 'deleted')
           .map((entry) => entry.value.id);
         return {
@@ -334,8 +349,27 @@ export function createProjectStores({
           claims,
           commands,
           deletedIssueIds,
-          ...(scope && { issueIds: scope }),
+          ...(expanded && { issueIds: expanded }),
         };
+      },
+      async snapshotMembershipContext(scope, options, catalogs) {
+        const issues = await this.listCatalogIssues(options, catalogs);
+        const related = this.relatedMembershipIds(scope, issues);
+        if (!related.length) return { issues, extraCatalogs: [], expanded: scope };
+        const extraCatalogs = await this.displayCatalogs(related);
+        issues.push(...(await this.listCatalogIssues(options, extraCatalogs)));
+        return { issues, extraCatalogs, expanded: [...scope, ...related] };
+      },
+      relatedMembershipIds(scope, issues) {
+        if (!scope) return [];
+        const previous = snapshotIssueIndex(readSnapshot(this.root));
+        const selected = new Set(scope);
+        const stored = scope.map((id) => previous.get(id)).filter(Boolean);
+        const related = [...issues, ...stored].flatMap(({ memberships, catalog }) => [
+          ...(memberships ?? []).map(({ targetIssueId }) => targetIssueId),
+          ...(catalog?.membership ? [catalog.membership.issueId] : []),
+        ]);
+        return [...new Set(related)].filter((id) => !selected.has(id));
       },
       async refresh(options = {}) {
         try {
@@ -358,7 +392,11 @@ export function createProjectStores({
           input.storeId,
           input.artifactStoreId || this.artifacts.id
         );
-        return this.importIssue({ ...input, id: input.issueId || input.id });
+        return this.importIssue({
+          ...input,
+          id: input.issueId || input.id,
+          capture: sequentialReport(reportText(input.report)),
+        });
       },
       async importIssue({
         id,
@@ -369,6 +407,7 @@ export function createProjectStores({
         storeId,
         artifactStoreId = this.artifacts.id,
         operationId,
+        capture = false,
       }) {
         validIdentity(id);
         const text = reportText(report);
@@ -381,6 +420,7 @@ export function createProjectStores({
           location,
           storeId,
           artifactStoreId,
+          ...(capture && { capture }),
         });
         if (op.value.status === 'confirmed') return { status: 'confirmed', ...(await this.readIssue(id)) };
         try {
@@ -482,18 +522,21 @@ export function createProjectStores({
           'STORE_IMPORT_CONFLICT',
           'The destination flow differs from the imported history.'
         );
+        await this.activateImportedIssue(op, catalog, flow && !savedFlow ? flow : null);
+      },
+      async activateImportedIssue(op, catalog, initialFlow) {
         const operation = await this.coordination.get(op.key);
+        const membership = await planSequentialActivation(this, op.value.input);
+        const expected = [catalog, operation, ...membership.expected].map(({ key, revision }) => ({ key, revision }));
         const writes = [
           { key: catalog.key, value: { ...catalog.value, state: 'active' } },
           { key: op.key, value: { ...operation.value, status: 'confirmed', confirmedAt: now() } },
+          ...membership.writes,
         ];
-        const expected = [
-          { key: catalog.key, revision: catalog.revision },
-          { key: op.key, revision: operation.revision },
-        ];
-        if (flow && !savedFlow) {
-          expected.push({ key: flowKey(id), revision: null });
-          writes.push({ key: flowKey(id), value: flow });
+        if (initialFlow) {
+          const key = flowKey(catalog.value.id);
+          expected.push({ key, revision: null });
+          writes.push({ key, value: initialFlow });
         }
         await this.coordination.commit(op.value.id + '/activate', expected, writes);
       },
@@ -522,13 +565,25 @@ export function createProjectStores({
           expected,
           writes,
           report: { issueId, expectedRevision: current.revision, location: current.location, report },
+          membershipEdit: {
+            id: issueId,
+            storeId: current.storeId,
+            artifactStoreId: current.artifactStoreId,
+            report,
+            previous: current.report,
+            flow: current.flow,
+          },
         };
       },
       async moveIssueGroup(edits, operationId) {
-        const state = await this.pinnedRead(async (view) => ({
-          gate: await view.coordination.get('project/migration'),
-          records: await Promise.all(edits.map((edit) => this.groupMoveRecord(view, edit))),
-        }));
+        const state = await this.pinnedRead(async (view) => {
+          const records = await Promise.all(edits.map((edit) => this.groupMoveRecord(view, edit)));
+          const membership = await planSequentialReports(
+            view,
+            records.map(({ membershipEdit }) => membershipEdit)
+          );
+          return { records, membership, gate: await view.coordination.get('project/migration') };
+        });
         this.coordination.requireGate(state.gate);
         const locations = new Set(state.records.map((record) => storagePair(record)));
         assertStoreState(
@@ -548,10 +603,15 @@ export function createProjectStores({
           operationId,
           coordination: {
             expected: [
-              { key: 'project/migration', revision: state.gate?.revision ?? null },
-              ...state.records.flatMap(({ expected }) => expected),
+              ...new Map(
+                [
+                  { key: 'project/migration', revision: state.gate?.revision ?? null },
+                  ...state.records.flatMap(({ expected }) => expected),
+                  ...state.membership.expected,
+                ].map((condition) => [condition.key, condition])
+              ).values(),
             ],
-            writes: state.records.flatMap(({ writes }) => writes),
+            writes: [...state.records.flatMap(({ writes }) => writes), ...state.membership.writes],
           },
         });
         await this.refresh({ issueIds: edits.map(({ issueId }) => issueId) });
@@ -575,10 +635,11 @@ export function createProjectStores({
           const text = reportText(request.report);
           validateReport(issueId, text);
           const groups = await view.assertGroupStore(text, current.storeId, current.artifactStoreId);
-          return { catalog, provider, current, key, operation, claim, gate, groups, text };
+          const membership = await planSequentialEdit(view, current, text, operation);
+          return { catalog, provider, current, key, operation, claim, gate, groups, text, membership };
         });
         if (!state) return null;
-        const { catalog, provider, current, key, operation, claim, gate, groups, text } = state;
+        const { catalog, provider, current, key, operation, claim, gate, groups, text, membership } = state;
         const input = {
           issueId,
           report: text,
@@ -609,6 +670,7 @@ export function createProjectStores({
           ['project/migration', { key: 'project/migration', revision: gate?.revision ?? null }],
           [key, { key, revision: null }],
           ...groups.map((record) => [record.key, { key: record.key, revision: record.revision }]),
+          ...membership.expected.map((condition) => [condition.key, condition]),
         ]);
         if (expected.size > 97) return null;
         const at = now();
@@ -633,7 +695,7 @@ export function createProjectStores({
             location: input.location,
             expectedRevision: request.expectedRevision,
             operationId: operationId + '/atomic',
-            coordination: { expected: [...expected.values()], writes: [{ key, value }] },
+            coordination: { expected: [...expected.values()], writes: [{ key, value }, ...membership.writes] },
           });
         } catch (error) {
           let saved;
@@ -707,9 +769,10 @@ export function createProjectStores({
         );
         const claimOwner = await this.admitIssuePublication(op, issueId, owner);
         try {
+          const membership = await planSequentialPublication(this, op, current);
           await this.publishIssueChange(op, claimOwner);
-          if (owner) await this.coordination.confirmOwned(op, owner);
-          else await this.coordination.finalize(op, claimOwner);
+          if (owner) await this.coordination.confirmOwned(op, owner, membership.writes, membership.expected);
+          else await this.coordination.finalize(op, claimOwner, membership.writes, membership.expected);
           return { status: 'confirmed', ...(await this.readIssue(issueId)) };
         } catch (error) {
           await this.coordination.pending(op, error);
@@ -1042,8 +1105,9 @@ export function createProjectStores({
         return value;
       },
       async assertGroupStore(report, storeId, artifactStoreId) {
-        const header = report.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
-        const children = parse(header || '')?.issue_group?.children || [];
+        const metadata = groupReportMetadata(report);
+        if (metadata.issue_group?.sequential) return [];
+        const children = groupChildScopes(metadata);
         const catalogs = [];
         for (const child of children.filter((entry) => !entry.detachedAt)) {
           const catalog = await this.catalog(child.id);

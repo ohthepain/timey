@@ -64,7 +64,10 @@ export const annotationTool = {
 
 const instances = new WeakMap();
 const ordered = (records) => records.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-const selectedRecords = (reader, id) => reader.list(annotationPrefix(id), ({ value }) => value);
+async function selectedRecords(reader, id) {
+  const records = await reader.list(annotationPrefix(id), ({ value }) => value);
+  return records.flatMap((record) => record.memberships ?? [record]);
+}
 
 function sameAdd(saved, value) {
   const { createdAt, cleared, ...original } = saved;
