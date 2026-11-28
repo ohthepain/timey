@@ -6,6 +6,7 @@ import { git } from './factory-ui/common.mjs';
 import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { installBrowserHumanInput, writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { fixtureRoute } from './flow-browser-routes.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const cases = [
@@ -29,6 +30,8 @@ const cases = [
 ];
 
 export async function retroReportBrowserChecks({ page, project, service, output, root, poll, candidate, runner }) {
+  // Connection recovery has its own scenario. Keep it from reloading the report during this check.
+  const removeHealth = await fixtureRoute(page, '**/api/health', (route) => route.fulfill({ status: 204 }));
   return withBrowserScenarioFixture({ project, service }, async () => {
     initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
     installBrowserHumanInput(project, root);
@@ -89,14 +92,15 @@ export async function retroReportBrowserChecks({ page, project, service, output,
             arch: process.arch,
             viewport: page.viewportSize(),
           },
-          fixture: 'Only the Retro provider reply is simulated. Factory closes the local fixture and runs Cleanup.',
+          fixture:
+            'The Retro provider reply and periodic health probes are simulated. Factory closes the local fixture and runs Cleanup.',
           observations,
         },
         null,
         2
       ) + '\n'
     );
-  });
+  }).finally(removeHealth);
 }
 
 async function addCheckout(flows, project, id) {
