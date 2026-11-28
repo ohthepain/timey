@@ -795,6 +795,16 @@ async function verifySequentialPublication({ page, flows, master, poll }) {
   await page.locator('#issue-pr-menu').waitFor();
   await page.locator('#issue-pr-label').click();
   assert.equal(await page.locator('#issue-pr-link').getAttribute('href'), saved.destination.url);
+  await poll(
+    () =>
+      flows
+        .read(flows.selected(master))
+        .blocks.find(({ kind }) => kind === 'merge')
+        ?.attempts.at(-1),
+    (attempt) => attempt?.status === 'completed' && !flows.active.has(master),
+    'The fixture Merge did not finish and release its issue claim.'
+  );
+  await page.reload();
   return saved.destination;
 }
 
