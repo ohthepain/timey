@@ -1140,11 +1140,14 @@ try {
     await screenshot('project-settings-configured');
     await page.keyboard.press('Escape');
   });
-  await check('The Flow action count opens and closes the shared Action list', async () => {
+  await check(flowBrowserScenarioNames['--action-list-toggle'], async () => {
     const count = page.locator('#project-actions');
     await count.click();
     const dialog = page.getByRole('dialog', { name: 'Action list' });
-    await dialog.getByText('No issue-linked actions are running.').waitFor();
+    await dialog
+      .getByRole('status')
+      .filter({ hasText: /^No current actions\.$/ })
+      .waitFor();
     assert.equal(await count.getAttribute('aria-expanded'), 'true');
     await dialog.locator('[data-actions-close]').click();
     await dialog.waitFor({ state: 'hidden' });

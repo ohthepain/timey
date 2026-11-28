@@ -384,7 +384,8 @@ must not be used by these checks.
 
 `node scripts/flow-browser.mjs --interface-state` checks expanded tool activity,
 editor size, drafts, caret and scroll preservation through refreshes, same-tab
-navigation, and reload. It checks that an idle issue sends no snapshot or UI
+navigation, and reload. Before exercising Back, it waits for the Home panel to
+be visible. It checks that an idle issue sends no snapshot or UI
 source requests after its initial loads and the live stream's catch-up read.
 The idle window keeps the stream open and gates delayed fixture notifications.
 Later edits exercise live notifications. The scenario drags a real selection
@@ -1339,6 +1340,12 @@ fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --s
 to check the sidebar console after the intentional Close and heap errors. Each
 expected failed response accounts for one matching console entry.
 
+`node scripts/flow-browser.mjs --ci-part=1a --master-issues` checks hierarchy,
+badges, and navigation to child issues. The fixture answers health probes in
+the browser to keep restart recovery from interrupting those checks.
+`node --test scripts/flow-startup.check.mjs` checks that rapid issue-stream
+reconnects reuse filesystem watchers and that an idle project releases them.
+
 `node scripts/flow-browser.mjs --manual-sub-issue-removal` removes sub-issues
 from both the master and child pages. It checks active membership, links,
 and badges after removal and saves `manual-sub-issue-removal.json`. A long
@@ -1361,6 +1368,9 @@ checks two-second action-list admission, no overlapping requests, preserved feed
 and drafts, block purposes, and named triggers for operations outside blocks.
 `node scripts/flow-browser.mjs --actions-menu` checks the rendered action headings,
 linked issues and stable feedback height while two disposable Flow blocks run.
+`node scripts/flow-browser.mjs --ci-part=1b --workspace-open --project-settings-initialize --action-list-toggle`
+checks the Action list's empty state and the header button's expanded state
+when the dialog opens and closes.
 
 ## Native agent integration
 

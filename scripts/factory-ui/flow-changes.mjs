@@ -45,6 +45,7 @@ export function createFlowChanges(root, onSourceFileChange) {
   const pending = new Set();
   const user = join(root, 'user');
   let batch;
+  let watcherRelease;
   let projectSources;
 
   function sourceChanged(name) {
@@ -78,7 +79,7 @@ export function createFlowChanges(root, onSourceFileChange) {
 
   function flush() {
     batch = null;
-    sync();
+    refreshWatchers();
     for (const response of pending) {
       const selection = streams.get(response);
       if (!selection) continue;
@@ -87,6 +88,10 @@ export function createFlowChanges(root, onSourceFileChange) {
       if (!response.write('event: flow\ndata: changed\n\n')) response.destroy();
     }
     pending.clear();
+  }
+
+  function refreshWatchers() {
+    if (!watcherRelease) sync();
   }
 
   function sync() {
@@ -183,13 +188,20 @@ export function createFlowChanges(root, onSourceFileChange) {
   }
 
   function subscribe(response, issue) {
+    clearTimeout(watcherRelease);
+    watcherRelease = undefined;
     streams.set(response, { issue });
     if (streams.size === 1) checkProjectSources();
     response.once('close', () => {
       streams.delete(response);
       pending.delete(response);
-      if (!streams.size) projectSources = undefined;
-      sync();
+      if (streams.size) return sync();
+      projectSources = undefined;
+      // Issue navigation closes the old stream before opening its replacement.
+      watcherRelease = setTimeout(() => {
+        watcherRelease = undefined;
+        sync();
+      }, 1000).unref();
     });
     sync();
     response.writeHead(200, {
@@ -218,7 +230,7 @@ export function createFlowChanges(root, onSourceFileChange) {
     if (streams.size) checkProjectSources();
   }, 2000).unref();
   const heartbeat = setInterval(() => {
-    sync();
+    refreshWatchers();
     for (const response of streams.keys()) {
       if (!response.write(': heartbeat\n\n')) response.destroy();
     }
@@ -231,6 +243,7 @@ export function createFlowChanges(root, onSourceFileChange) {
       clearInterval(sourceCheck);
       clearInterval(heartbeat);
       clearTimeout(batch);
+      clearTimeout(watcherRelease);
       for (const { watcher } of watchers.values()) watcher.close();
       watchers.clear();
     },
