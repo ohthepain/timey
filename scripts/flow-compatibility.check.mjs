@@ -164,3 +164,15 @@ test('the latest CI job selects an unchanged retained repair case', (t) => {
   assert.deepEqual(selected('34'), [record.command]);
   assert.deepEqual(selected('56'), []);
 });
+
+test('a successful Early checks snapshot needs no named Node test in its output', async (t) => {
+  const fixture = gitFixture(t, 'timey-ci-snapshot-');
+  const target = commit(fixture, 'README.md', 'base\n');
+  const head = commit(fixture, '.github/workflows/test.yml', 'changed workflow\n');
+  const evidence = await preflight(fixture, head, target, async ({ args, log }) => {
+    assert.deepEqual(args, ['scripts/verify.mjs', '--ci-suite', 'early', '--base', target]);
+    writeFileSync(log, 'PASS typecheck\n');
+  });
+  const report = JSON.parse(readFileSync(evidence.at(-1).path));
+  assert.equal(report.checks[0].passed, true);
+});

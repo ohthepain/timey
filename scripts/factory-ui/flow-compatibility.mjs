@@ -274,9 +274,11 @@ function nodeCaseReason(expectedCases, output) {
   if (missing.length) return 'Node test output did not confirm passing cases: ' + missing.join(', ');
 }
 
-function nodeOutputReason({ name, expectedCases }, output) {
+function nodeOutputReason({ name, expectedCases, command }, output) {
   if (expectedCases) return nodeCaseReason(expectedCases, output);
-  if (!output.includes(name)) return 'The Node test output did not include the named test.';
+  if (command[2]?.startsWith('--test-name-pattern=') && !output.includes(name)) {
+    return 'The Node test output did not include the named test.';
+  }
 }
 
 function compatibilityNodeEnvironment(args, expectedCases) {
