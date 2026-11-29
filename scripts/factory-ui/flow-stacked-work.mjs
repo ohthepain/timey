@@ -438,11 +438,17 @@ class StackedWork {
     return passed({ revision, base, head: candidate.head });
   }
 
-  async suite(work = this.stack) {
+  async suite(work = this.stack, phase = 'stack-verification') {
     const { checkout } = work;
     const head = checkoutHead(checkout);
     const folder = join(this.folder, 'suite-' + this.report.suites.length);
-    const row = { head, log: join(folder, 'command.log') };
+    const row = {
+      head,
+      phase,
+      startedAt: new Date().toISOString(),
+      status: 'running',
+      log: join(folder, 'command.log'),
+    };
     this.report.suites.push(row);
     this.save();
     try {
@@ -450,9 +456,13 @@ class StackedWork {
       requireUnchanged(checkout, head);
       return Object.assign(row, passed({ head }));
     } catch (error) {
-      if (!error.verificationFailure) throw error;
+      if (!error.verificationFailure) {
+        Object.assign(row, failed(error));
+        throw error;
+      }
       return Object.assign(row, failed(error));
     } finally {
+      row.finishedAt = new Date().toISOString();
       this.save();
     }
   }
@@ -492,13 +502,27 @@ class StackedWork {
     mkdirSync(evidence, { recursive: true });
     const log = join(evidence, 'stack-suite.log');
     copyFileSync(failure.log, log);
-    const result = await this.flows.repairStackWork(this.ctx, work, { summary: failure.summary, log });
-    this.report.repair = { checkout: work.checkout, ...repairOutcome(result) };
-    this.save();
-    if (this.report.repair.status !== 'completed' || !changed(work)) return;
-    const outcome = await this.suite(work);
+    const repair = await this.runRepair(work, failure.summary, log);
+    if (repair.status !== 'completed' || !changed(work)) return;
+    const outcome = await this.suite(work, 'stack-repair-recheck');
     if (outcome.status === 'passed') this.promote(outcome.head);
     return outcome;
+  }
+
+  async runRepair(work, summary, log) {
+    const repair = { checkout: work.checkout, startedAt: new Date().toISOString(), status: 'running' };
+    this.report.repair = repair;
+    this.save();
+    try {
+      const result = await this.flows.repairStackWork(this.ctx, work, { summary, log });
+      return Object.assign(repair, repairOutcome(result));
+    } catch (error) {
+      Object.assign(repair, failed(error));
+      throw error;
+    } finally {
+      repair.finishedAt = new Date().toISOString();
+      this.save();
+    }
   }
 
   async tryRemoval(children) {
@@ -520,7 +544,7 @@ class StackedWork {
     const revisions = new Set(children.map(({ integration }) => integration.revision));
     const conflict = revertIntegrations(work, revisions);
     if (conflict) return conflict;
-    const outcome = await this.suite(work);
+    const outcome = await this.suite(work, 'detachment-recheck');
     if (outcome.status === 'passed') this.promote(outcome.head);
     return outcome;
   }

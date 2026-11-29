@@ -162,6 +162,24 @@ folder's overnight control also runs its reviewed selection and shows its report
 See the [folder design](../plans/issue-folder-strategies.md) for the master issue's
 acceptance and detachment rules.
 
+Open **Delivery timing history** in **Plan** to compare retained Night Runs by
+grouping mode and original sub-issue count. The means use measurements from
+deliveries that reached their finish condition. Savings estimates use standalone
+runs with matching request types, folder, target, and finish condition. Factory
+adds the mean standalone duration for each sub-issue type to estimate delivering
+the sub-issues one at a time. Each estimate shows elapsed and worker time savings
+separately and counts the distinct standalone runs used. Resumed runs and groups
+whose membership changed still show their costs. Factory excludes them from
+savings estimates.
+
+Expand an issue's timing row to see when delivery reached its configured finish
+condition, both from Night Run start and from the issue's own start. Worker time
+adds recorded worker attempt and repair durations, so concurrent children each
+contribute their time. The phase list includes waiting and verification evidence.
+A new run after a pause keeps the earlier report and counts only worker attempts
+it starts. **Unknown** means the run has insufficient timing evidence. A
+recorded duration of zero displays as **0 ms**.
+
 Discussion suggestions come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
 the conversation's normal actions and approvals. Note navigation and capture
