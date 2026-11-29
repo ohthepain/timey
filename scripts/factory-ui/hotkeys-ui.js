@@ -31,6 +31,6 @@
     const preferences = await response.json();
     apply(preferences.hotkeys.values);
   }
-  window.FactoryHotkeys = { matches, apply, refresh };
+  window.FactoryHotkeys = { matches, apply, refresh, binding: (action) => bindings[action] };
   void refresh().catch(() => {});
 })();

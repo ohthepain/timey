@@ -3,6 +3,7 @@
   const states = new Map();
   const mounted = new WeakMap();
   const carets = new WeakMap();
+  const chatDictation = new WeakMap();
   let hovered = null;
   let recording = null;
   let heldDictation = null;
@@ -234,11 +235,27 @@
     view.block.hidden = false;
     hovered = view.block;
   }
+  function registerDictation(button, draft, start) {
+    chatDictation.set(button, start);
+    chatDictation.set(draft, start);
+    button.addEventListener('click', () => dictateChat(start));
+  }
+  function dictateChat(start, continuous = false) {
+    if (recording) return recording.stop();
+    let session;
+    session = start(continuous, () => {
+      if (recording === session) recording = null;
+    });
+    recording = session || null;
+    return session;
+  }
   function dictate(view, continuous = false) {
-    if (recording) {
-      recording.stop();
-      return;
-    }
+    if (recording) return recording.stop();
+    const start = chatDictation.get(view.field);
+    if (start) return dictateChat(start, continuous);
+    return startTextDictation(view, continuous);
+  }
+  function startTextDictation(view, continuous) {
     const Recognition = speechRecognition();
     if (!Recognition) {
       view.status.textContent = 'Dictation is unavailable in this browser. You can keep typing.';
@@ -383,12 +400,18 @@
     if (recording === recognizer) recognizer.stop();
   }
   function routeDictation(continuous) {
-    if (hovered) return dictate(mounted.get(hovered), continuous);
     const focused = document.activeElement;
-    const view = mounted.get(focused.closest('.ai-text-block, .ai-text-field'));
+    const buttonStart = focused.tagName === 'BUTTON' ? chatDictation.get(focused) : null;
+    if (buttonStart) return dictateChat(buttonStart, continuous);
+    const view = targetDictationView(focused);
     if (view) return dictate(view, continuous);
+  }
+  function targetDictationView(focused) {
+    if (hovered) return mounted.get(hovered);
+    const view = mounted.get(focused.closest('.ai-text-block, .ai-text-field'));
+    if (view) return view;
     const field = dictationField(focused);
-    if (field) return dictate(fieldView(field), continuous);
+    if (field) return fieldView(field);
   }
   function dictationField(focused) {
     const field = focused.matches(fieldSelector) ? focused : document.getElementById('discuss-draft');
@@ -415,7 +438,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) releaseDictation();
   });
-  window.FactoryTextControls = { refresh, selection, preserve };
+  window.FactoryTextControls = { refresh, selection, preserve, registerDictation };
   const observer = new MutationObserver(() => refresh());
   observer.observe(document.body, {
     childList: true,
