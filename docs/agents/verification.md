@@ -815,6 +815,16 @@ retain strict validation and cannot infer empty scope from a saved tool report.
 GitHub Actions runs Verify for pull requests to any branch, including the
 Destination selected in Flow. Direct pushes trigger Verify on `main` and `dev`.
 
+The **Verify job timings** table in the run summary records elapsed time for
+each suite's verification commands. Early checks include the previously failing
+PR tests step when it runs. Setup and evidence uploads are outside the timer.
+A completed command can contribute a duration even if it exits with an error.
+Each row compares the current duration with the last 20 prior successful Verify
+runs triggered by pushes to `main`, including in pull request summaries.
+The series lists runs from oldest to newest. A dash marks a missing timing,
+which the mean and sample count exclude. Runs before timing was added and runs
+whose timing artifacts have expired can have missing measurements.
+
 Factory formats issue reports when it captures an issue, saves report metadata
 or a lifecycle result, or completes archive. Captured original wording keeps
 its literal whitespace.

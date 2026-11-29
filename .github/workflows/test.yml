@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
       base: ${{ steps.verify.outputs.base }}
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,6 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -83,6 +87,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,6 +104,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -115,6 +121,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,6 +138,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,6 +168,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      - name: Report Verify job timings
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITES: ${{ toJSON(needs) }}
+        run: node scripts/verify-ci-timing.mjs
+      - name: Retain Verify job timings
+        continue-on-error: true
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-job-timings
+          path: .issues/verify-timing/timings.json
+          overwrite: true
+          if-no-files-found: ignore
       - name: Select evidence from the suite job outputs
         id: evidence
         env:
