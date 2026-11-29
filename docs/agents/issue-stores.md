@@ -44,9 +44,13 @@ Select **Refresh** on a destination to read its current sizes again.
    name and `FACTORY_ARTIFACTS_BUCKET_REGION` to `eu-central-1` for the supplied
    bucket. Factory passes this region explicitly to the S3 client.
 2. Give the runner's existing AWS role or profile `s3:ListBucket` on the bucket
-   and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on the configured
-   artifact prefix. The default prefix is `factory/artifacts/`. Contract tests use
-   `factory/tests/artifacts/`; grant that prefix separately when running them.
+   and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on both object
+   prefixes. The configured issue evidence prefix defaults to
+   `factory/artifacts/`. Coordination artifacts and overflow operation
+   receipts use `factory/coordination-artifacts/` in the same bucket. Older
+   references use their existing locations. Use the checked Artifact store
+   migration to move existing objects. Grant access to
+   `factory/tests/artifacts/` separately for contract tests.
    `HeadObject` uses `s3:GetObject`, and `ListObjectsV2` uses `s3:ListBucket`.
    See [S3 API permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html).
 3. If the bucket requires a customer-managed KMS key, allow the corresponding
@@ -298,6 +302,25 @@ runner. A different runner preserves those ownership records.
 It also reclaims their history in versioned buckets. The S3 role needs
 `s3:GetBucketVersioning`, and versioned buckets also need
 `s3:ListBucketVersions` and `s3:DeleteObjectVersion`.
+
+### Retire a deletion cleanup receipt
+
+Keep the final confirmed Permanent Delete operation, its completion receipt,
+and its catalog tombstone. Retry and recovery use the intermediate cleanup
+receipts until the final operation confirms success and the matching catalog
+tombstone exists. After that point, `resumeDelete` returns the saved final
+result without reading the cleanup state.
+
+With the project idle, run
+`node scripts/factory-retire-deletion-receipt.mjs --apply DELETION_ID CLEANUP_RECEIPT_ID`
+for an explicitly selected cleanup plan, cleanup start, or cleanup error
+receipt. The command checks confirmation and the tombstone, seals the store,
+and retires only that receipt. Repeating the command after retirement leaves
+the same state. New S3 coordination payloads released by retirement enter the
+usual batch cleanup queue. Remaining owners protect shared payloads. The
+command keeps legacy payload locations in place and does not run during
+Permanent Delete or the idle sweep. Apply it to deployed data only after
+reviewing the exact target receipt against this trigger.
 
 Run `node scripts/factory-s3-orphan-plan.mjs /absolute/path/to/new-manifest.json`
 from the project root to preview a bulk S3 cleanup. It lists the project's S3

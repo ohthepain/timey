@@ -1,5 +1,5 @@
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
-import { inputDigest, sealCoordination } from './coordination.mjs';
+import { artifactLocationKey, inputDigest, sealCoordination } from './coordination.mjs';
 import {
   assetIdentity,
   assetReconciliationNeeded,
@@ -43,10 +43,17 @@ async function shouldCollect(project, registry, { id, existing, cutoff }) {
 }
 
 async function removeUpload(stores, coordination, { key, revision, value }) {
-  const alias = await coordination.get('artifact-locations/' + value.sha256);
+  const aliases = await Promise.all(
+    [undefined, 'coordination'].map((purpose) => coordination.get(artifactLocationKey({ ...value, purpose })))
+  );
   for (const store of stores) {
     if (!(await store.removeRegisteredUpload(value))) continue;
-    return { key, revision, value, alias: alias?.value.ref.storeId === store.id ? alias : null };
+    for (const alias of aliases) {
+      if (alias?.value.ref.storeId !== store.id) continue;
+      const location = await store.describeUpload(alias.value.ref);
+      if (location.objectKey === value.objectKey) return { key, revision, value, alias };
+    }
+    return { key, revision, value };
   }
   return null;
 }
@@ -71,7 +78,7 @@ async function clearLocations(coordination, id, seal, removed) {
   for (const { alias } of removed) {
     if (!alias) continue;
     await coordination.commit(
-      id + '/clear-location/' + seal.token + '/' + alias.value.ref.sha256,
+      id + '/clear-location/' + seal.token + '/' + alias.key.slice('artifact-locations/'.length),
       [{ key: alias.key, revision: alias.revision }],
       [{ key: alias.key, value: null }],
       seal.token
@@ -190,12 +197,17 @@ export async function queueReleasedIssueAssets(registry, { operationId, scopes, 
   const selection = { operationId, retired: retiredOwners(scopes), retained };
   let queued = 0;
   for (let offset = 0; offset < removals.length; offset += sweepBatch) {
+    const grouped = Map.groupBy(removals.slice(offset, offset + sweepBatch), ({ ref }) => assetIdentity(ref));
     const outcomes = await Promise.allSettled(
-      removals.slice(offset, offset + sweepBatch).map((item) => queueReleasedAsset(registry, selection, item))
+      [...grouped.values()].map(async (items) => {
+        let count = 0;
+        for (const item of items) if (await queueReleasedAsset(registry, selection, item)) count++;
+        return count;
+      })
     );
     const failure = outcomes.find(({ status }) => status === 'rejected');
     if (failure) throw failure.reason;
-    queued += outcomes.filter(({ value }) => value).length;
+    for (const { value } of outcomes) queued += value;
   }
   return queued;
 }
@@ -209,10 +221,12 @@ export async function queueIndexedIssueAssets(project, candidates) {
   let queued = 0;
   for (let offset = 0; offset < ready.length; offset += sweepBatch) {
     const results = await Promise.allSettled(
-      ready.slice(offset, offset + sweepBatch).map(async ([sha256, bytes, , locations]) => {
+      ready.slice(offset, offset + sweepBatch).map(async ([sha256, bytes, , locations, purpose]) => {
         const stores = locations.map((id) => project.artifactStores.get(id)).filter((store) => store?.kind === 's3');
         for (const store of stores)
-          await registry.registerArtifactUpload(await store.describeUpload({ sha256, bytes }), { released: true });
+          await registry.registerArtifactUpload(await store.describeUpload({ sha256, bytes, purpose }), {
+            released: true,
+          });
         return stores.length > 0;
       })
     );
