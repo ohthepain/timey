@@ -28,6 +28,7 @@ import {
   blockerWorkspaceChecks,
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
+import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
 import { mergeStateBrowserChecks } from './flow-browser-merge-state.mjs';
@@ -825,6 +826,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
+  );
+  await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
+    folderDeletionBrowserChecks({ page, project, service, output, candidate })
   );
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({

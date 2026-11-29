@@ -410,6 +410,12 @@ the resolved value and its source. The reference is excluded from folder discove
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
 Folder views indent sub-issues under their master without divider lines.
+
+Use **Delete selected** in a folder to review the selected issues. The dialog
+lists the proposals eligible for permanent deletion. Use Tab or Shift+Tab to
+reach a blocked issue and Enter to open its reason. Cancel to keep the selection
+or confirm to delete the listed proposals. Factory checks eligibility again and
+reports any proposals it kept.
 The issue list shows a spinner beside active issues and clears it when work stops.
 
 **Is default folder** appears first in Folder defaults and never inherits. Exactly one issue folder
