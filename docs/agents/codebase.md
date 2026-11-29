@@ -872,11 +872,12 @@ attachments, dictation, and suggested prompts. Dictation recognizes the final
 [spoken send command](../../GLOSSARY.md#language) and submits through the existing
 composer form after removing it. The composer overlays the bottom
 of the scrollable history with enough trailing space to keep the final message
-visible. First opening a conversation scrolls the loaded history to the bottom,
-including after initial images settle. Interacting with the history cancels that
-opening scroll. Polling, same-tab reload, and returning to Discuss preserve the
-reader's position. Expanded activity and editor dimensions also survive these
-updates. New events within an existing message retain its activity expansion.
+visible. Opening a Discuss conversation shows the latest message. While following,
+the transcript stays at the bottom as messages stream or images load. Scrolling up
+leaves the reader in place through polling and stream updates. Scrolling back to
+the bottom resumes following. Project, Issue, Report, and Night Discuss share this
+behavior. Expanded activity and editor dimensions survive refreshes. New events
+within an existing message retain its activity expansion.
 Its settings and attachment
 controls share a row with Send. Discuss hides
 the shared Flow footer. The shared skill composer, message envelope, send icon, and dictation handler

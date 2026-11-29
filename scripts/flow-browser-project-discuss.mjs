@@ -12,6 +12,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   mkdirSync(skillsDirectory, { recursive: true });
   writeFileSync(join(skillsDirectory, 'requirements.json'), JSON.stringify(requiredSkillSets));
   const calls = [];
+  const streamedTurn = Promise.withResolvers();
   let availableSkills = ['grilling', 'grill-with-docs', 'wayfinder'].map((name) => ({
     name,
     description: 'Ask questions',
@@ -34,23 +35,8 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     createProvider: () => ({
       async turn(session, message, { signal, event, retain }) {
         calls.push(message);
-        const prompted = contextFixture(message.text);
-        if (prompted) return prompted;
-        if (message.text === 'Fail response') throw Error('Fixture provider failure');
-        retain({ threadId: 'fixture-' + session.id, startup: { status: 'ready' } });
-        event({ method: 'item/agentMessage/delta', params: { delta: 'Live partial response' } });
-        event({
-          method: 'item/completed',
-          params: { item: { type: 'commandExecution', command: 'fixture inspect', status: 'completed' } },
-        });
-        if (message.text === 'Hold response')
-          await new Promise((resolve, reject) =>
-            signal.addEventListener('abort', () => reject(Error('Stopped by user')), { once: true })
-          );
-        return {
-          text: '## Project answer\n\n**Retained** reply.\n\n```js\nconst saved = true;\n```',
-          suggestion: 'Explain the project structure',
-        };
+        if (message.text === 'Check streaming scroll') return prepareStream(streamedTurn, event);
+        return reply(session, message, { signal, event, retain });
       },
       async stop() {},
       async steer() {},
@@ -58,6 +44,25 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
       close() {},
     }),
   };
+  async function reply(session, message, { signal, event, retain }) {
+    const prompted = contextFixture(message.text);
+    if (prompted) return prompted;
+    if (message.text === 'Fail response') throw Error('Fixture provider failure');
+    retain({ threadId: 'fixture-' + session.id, startup: { status: 'ready' } });
+    event({ method: 'item/agentMessage/delta', params: { delta: 'Live partial response' } });
+    event({
+      method: 'item/completed',
+      params: { item: { type: 'commandExecution', command: 'fixture inspect', status: 'completed' } },
+    });
+    if (message.text === 'Hold response')
+      await new Promise((resolve, reject) =>
+        signal.addEventListener('abort', () => reject(Error('Stopped by user')), { once: true })
+      );
+    return {
+      text: '## Project answer\n\n**Retained** reply.\n\n```js\nconst saved = true;\n```',
+      suggestion: 'Explain the project structure',
+    };
+  }
   await page.addInitScript(() => {
     window.discussSpeech = { starts: [], installs: [], languagePack: 'downloadable' };
     window.SpeechRecognition = class {
@@ -543,9 +548,131 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   assert.ok(afterLateImage.bottomDistance > 500);
   await screenshot('project-discuss-scroll');
   await removeLateImage();
+  await checkStreamingScroll({ page, poll, output, streamedTurn });
 
   await conversationTabOverflowChecks({ page, service, project, screenshot, attachedConversation });
   await checkContextualPrompts({ page, project, screenshot });
+}
+
+async function checkStreamingScroll({ page, poll, output, streamedTurn }) {
+  const log = page.locator('#discuss-messages');
+  const observations = [];
+  const metrics = () =>
+    log.evaluate((node) => ({
+      top: node.scrollTop,
+      bottom: node.scrollHeight - node.clientHeight - node.scrollTop,
+      anchor: node.querySelector('[data-discuss-message="scroll-incoming"]').getBoundingClientRect().top,
+    }));
+  const record = async (stage) => {
+    const sample = await metrics();
+    observations.push({ stage, ...sample });
+    writeFileSync(
+      join(output, 'project-discuss-streaming-scroll.json'),
+      JSON.stringify({ observations }, null, 2) + '\n'
+    );
+    return sample;
+  };
+  const wheel = (amount) => page.mouse.wheel(0, amount);
+  const renderPoll = () =>
+    page.waitForResponse((response) => /\/api\/project-discuss\?conversation=/.test(response.url()));
+  const settle = () =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  await log.hover({ position: { x: 20, y: 40 } });
+  await log.evaluate((node) => (node.scrollTop = node.scrollHeight));
+  await settle();
+  const idleBottom = await record('Idle at bottom');
+  await wheel(-1);
+  await settle();
+  const idleUp = await record('Idle after one-pixel wheel up');
+  await renderPoll();
+  await settle();
+  const idleRefresh = await record('Idle after polling');
+  await wheel(1000);
+  await poll(metrics, ({ bottom }) => bottom === 0, 'Could not return to the bottom.');
+
+  await page.locator('#discuss-draft').fill('Check streaming scroll');
+  await page.locator('#discuss-send').click();
+  const turn = await streamedTurn.promise;
+  let text = 'First streamed paragraph';
+  async function append(delta, visibleText) {
+    text += delta;
+    turn.append(delta);
+    await log.getByText(visibleText, { exact: true }).waitFor({ state: 'attached' });
+    await settle();
+  }
+  turn.append(text);
+  await log.getByText(text, { exact: true }).waitFor({ state: 'attached' });
+  await append('\n\nSecond streamed paragraph', 'Second streamed paragraph');
+  const streamBottom = await record('Following incremental reply');
+  await log.hover({ position: { x: 20, y: 40 } });
+  await wheel(-1);
+  await settle();
+  const streamUp = await record('Streaming after one-pixel wheel up');
+  await append('\n\nThird streamed paragraph', 'Third streamed paragraph');
+  const streamRefresh = await record('Streaming growth while reading');
+  await wheel(1000);
+  await poll(metrics, ({ bottom }) => bottom === 0, 'Could not resume following.');
+  await append('\n\nFourth streamed paragraph', 'Fourth streamed paragraph');
+  const streamResumed = await record('Streaming after wheel back to bottom');
+
+  const imageUrl = new URL('/streaming-scroll.svg', page.url()).href;
+  const image = Promise.withResolvers();
+  const removeImage = await fixtureRoute(page, imageUrl, async (route) => {
+    await image.promise;
+    await route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"/>',
+    });
+  });
+  turn.complete(text + '\n\n![Late reply diagram](' + imageUrl + ')');
+  const diagram = log.getByAltText('Late reply diagram');
+  await diagram.waitFor({ state: 'attached' });
+  await log.locator(':scope > .chat-live').waitFor({ state: 'detached' });
+  await settle();
+  const completed = await record('Completed reply while image is pending');
+  image.resolve();
+  await poll(
+    () => diagram.evaluate((node) => node.complete && node.naturalHeight > 0),
+    Boolean,
+    'Completed reply image did not load.'
+  );
+  await settle();
+  const loaded = await record('Completed reply after the image expands');
+  await removeImage();
+
+  await page.locator('#discuss-draft').fill('Check follow after completion');
+  await page.locator('#discuss-send').click();
+  await log.getByText('Project answer', { exact: true }).last().waitFor({ state: 'attached' });
+  await log.locator(':scope > .chat-live').waitFor({ state: 'detached' });
+  await settle();
+  const subsequent = await record('Subsequent reply');
+
+  assert.deepEqual(
+    {
+      idleWheelMovement: idleBottom.top - idleUp.top,
+      idleRefreshMovement: idleRefresh.anchor - idleUp.anchor,
+      streamingWheelMovement: streamBottom.top - streamUp.top,
+      streamingGrowthMovement: streamRefresh.anchor - streamUp.anchor,
+      distanceFromBottom: [streamBottom, streamResumed, completed, loaded, subsequent].map(({ bottom }) => bottom),
+    },
+    {
+      idleWheelMovement: 1,
+      idleRefreshMovement: 0,
+      streamingWheelMovement: 1,
+      streamingGrowthMovement: 0,
+      distanceFromBottom: [0, 0, 0, 0, 0],
+    }
+  );
+}
+
+function prepareStream(started, event) {
+  const completion = Promise.withResolvers();
+  started.resolve({
+    append: (delta) => event({ method: 'item/agentMessage/delta', params: { delta } }),
+    complete: (text) => completion.resolve({ text }),
+  });
+  return completion.promise;
 }
 
 async function conversationTabOverflowChecks({ page, service, project, screenshot, attachedConversation }) {
