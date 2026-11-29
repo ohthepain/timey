@@ -195,7 +195,15 @@ async function investigate(page, service, calls, screenshot, poll) {
   await dialog.locator('#home-investigation-prompt').fill('Investigate validation across the project.');
   await dialog.locator('#home-investigation-instructions').fill('Prioritize clear boundaries.');
   await dialog.locator('#home-investigation-reusable').check();
-  await dialog.locator('#home-investigation-run').click();
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/project-home-action') &&
+        response.request().postDataJSON()?.action === 'investigation-create'
+    ),
+    dialog.locator('#home-investigation-run').click(),
+  ]);
+  assert.ok(created.ok(), await created.text());
   await page.locator('#graph-scroll:not([hidden])').waitFor();
   await page.locator('#graph [data-block="generate-report"]').waitFor();
   assert.equal(calls.investigations, 0, 'Creation starts no model work.');
