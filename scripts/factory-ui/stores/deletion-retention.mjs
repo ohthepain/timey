@@ -64,7 +64,11 @@ function removable(record, issueId, operationKey) {
 }
 
 function uniqueReferences(refs) {
-  return [...new Map(refs.map((ref) => [JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes]), ref])).values()];
+  return [
+    ...new Map(
+      refs.map((ref) => [JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes, ref.purpose]), ref])
+    ).values(),
+  ];
 }
 
 export function planRetirement(snapshot, issueId, { operationKey } = {}) {

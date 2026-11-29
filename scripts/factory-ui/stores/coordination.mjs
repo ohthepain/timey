@@ -80,6 +80,10 @@ function sealedStoreError(gate) {
   });
 }
 
+export function artifactLocationKey({ sha256, purpose }) {
+  return 'artifact-locations/' + (purpose === 'coordination' ? 'coordination/' : '') + sha256;
+}
+
 export function createArtifactRouter({ active, stores, records }) {
   let selected = active;
   const available = stores instanceof Map ? stores : new Map(Object.entries(stores || {}));
@@ -91,7 +95,7 @@ export function createArtifactRouter({ active, stores, records }) {
       'Choose a valid immutable artifact reference.'
     );
     const source = typeof records === 'function' ? records() : records;
-    const location = source ? await source.get('artifact-locations/' + ref.sha256) : null;
+    const location = source ? await source.get(artifactLocationKey(ref)) : null;
     const selectedRef = location?.value.ref || ref;
     assertStoreState(
       selectedRef.sha256 === ref.sha256 && selectedRef.bytes === ref.bytes,
@@ -133,7 +137,7 @@ export function createArtifactRouter({ active, stores, records }) {
       selected = store;
     },
     put: async (input) => (await authoritative()).put(input),
-    list: async () => (await authoritative()).list(),
+    list: async (options) => (await authoritative()).list(options),
     async get(ref) {
       const found = await provider(ref);
       return found.physical.get(found.mapped);

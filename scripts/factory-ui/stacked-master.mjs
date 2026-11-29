@@ -34,9 +34,11 @@ async function detach(children, child, summary, io) {
     id,
     reason: id === child.id ? summary : `Depends on ${child.title} (${child.id}). ${summary}`,
   }));
+  const startedAt = new Date().toISOString();
   await io.detach(reasons);
+  const detachment = { startedAt, finishedAt: new Date().toISOString(), status: 'detached' };
   for (const row of rows)
-    Object.assign(row, { status: 'detached', reason: reasons.find(({ id }) => id === row.id).reason });
+    Object.assign(row, { status: 'detached', detachment, reason: reasons.find(({ id }) => id === row.id).reason });
   io.save();
 }
 
@@ -54,6 +56,7 @@ function launchWork(children, io, tasks) {
   for (const child of pending(children)) {
     if (!child.dependencies.every((id) => landed.has(id))) continue;
     child.status = 'working';
+    child.dispatchedAt = new Date().toISOString();
     child.base = io.head();
     tasks.set(
       child,

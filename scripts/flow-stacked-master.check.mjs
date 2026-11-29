@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
 import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { git } from './factory-ui/common.mjs';
@@ -121,7 +122,11 @@ function workExecutor(event, commands, work, events) {
     const { issue, flow, onWorkspace } = ctx;
     const { checkout, base } = flow.workspace;
     await onWorkspace(flow.workspace);
-    const name = issue.title;
+    const name = ctx.attempt.sequentialChild?.title ?? issue.title;
+    if (ctx.attempt.sequentialVerification) {
+      assert.equal(ctx.attempt.sequentialVerification.length, 2);
+      return { summary: 'Shared verification passed.' };
+    }
     events.push({ event, name, base, repair: Boolean(ctx.details.stackedRepair) });
     if (ctx.details.stackedRepair && event === 'stack-repair') {
       const enclosingAttempt = ctx.attempt.id.replace(/-repair$/, '');
@@ -151,6 +156,14 @@ async function project(
   f.git('add', '.');
   f.git('commit', '-qm', 'base');
   f.git('branch', 'dev');
+  const blocks = join(f.root, 'user/flow/overrides/blocks');
+  mkdirSync(blocks, { recursive: true });
+  writeFileSync(
+    join(blocks, 'merge.md'),
+    '# Merge workflow\n\n```json\n' +
+      JSON.stringify({ policy, pollSeconds: 5, checkTimeoutSeconds: 900, repairAttempts: 3 }) +
+      '\n```\n'
+  );
   const events = [];
   const remote = transport(t, f, events);
   writeFileSync(
@@ -218,10 +231,17 @@ async function project(
     executor: {
       close: () => executor.close(),
       async run(ctx) {
-        if (ctx.block.kind === 'work') return (ctx.issue.issue_group ? stackRepair : childWork)(ctx);
-        if (ctx.block.kind === 'merge') {
-          const definition = { ...ctx.definition, mergeWorkflow: { ...ctx.definition.mergeWorkflow, policy } };
-          return executor.run({ ...ctx, definition });
+        if (ctx.block.kind === 'work') {
+          if (ctx.details.stackedRepair && ctx.issue.issue_group?.stacked) return stackRepair(ctx);
+          if (!ctx.flow.workspace) {
+            const branch = 'codex/fixture-' + ctx.issue.id;
+            const checkout = join(f.root, '.issues', ctx.issue.id);
+            const base = remote.read('dev');
+            f.git('fetch', 'origin', 'dev');
+            f.git('worktree', 'add', '-b', branch, checkout, base);
+            ctx = { ...ctx, flow: { ...ctx.flow, workspace: { branch, checkout, base } } };
+          }
+          return childWork(ctx);
         }
         return executor.run(ctx);
       },
@@ -241,8 +261,8 @@ async function project(
     });
     return view.issue.id;
   };
-  const group = async (issueIds, mode) => {
-    const preview = await action('folder-group-preview', { folder, issueIds });
+  const group = async (issueIds, mode, strategy) => {
+    const preview = await action('folder-group-preview', { folder, issueIds, strategy });
     const { issue, grouping } = await action('folder-group-create', {
       previewId: preview.id,
       requestId: randomUUID(),
@@ -272,20 +292,126 @@ const dependency = (id) => '## Blocked by\n\n' + id + '\n';
 const proof = [];
 const checked = (fixture, run, report) => proof.push({ status: run.issues[0].status, events: fixture.events, report });
 
+test('Night Run measures standalone and master delivery, worker overlap, and retry costs', async (t) => {
+  const parallel = new Set();
+  const siblings = Promise.withResolvers();
+  let retry = false;
+  const f = await project(t, {
+    async work(name) {
+      if (name === 'retry' && !retry) {
+        retry = true;
+        return { status: 'failed', summary: 'Fixture failed before committing.' };
+      }
+      if (['parallel-left', 'parallel-right'].includes(name)) {
+        parallel.add(name);
+        if (parallel.size === 2) siblings.resolve();
+        await siblings.promise;
+        await delay(40);
+      }
+    },
+  });
+  const standalone = await f.runNight(await f.capture('standalone'));
+  const sequential = await f.group([await f.capture('first'), await f.capture('second')], 'master', 'sequential');
+  const sequenced = await f.runNight(sequential.id);
+  const left = await f.capture('parallel-left', '', 'bug');
+  const right = await f.capture('parallel-right');
+  const dependent = await f.capture('dependent', dependency(left));
+  const master = await f.group([left, right, dependent], 'stacked');
+  const stacked = await f.runNight(master.id);
+  const retryId = await f.capture('retry');
+  const paused = await f.runNight(retryId);
+  const retried = await f.runNight(retryId);
+  const { projectNightRuns, nightTiming } = f.flows.overnight.workspaceView(false);
+  const rows = [standalone, sequenced, stacked, paused, retried].map(({ id }) => {
+    const run = projectNightRuns.find((entry) => entry.id === id);
+    const [row] = run.issues;
+    return { runId: id, runStartedAt: run.startedAt, ...row };
+  });
+  const [single, sequentialRow, stack, failed, recovered] = rows;
+  for (const row of [single, sequentialRow, stack, recovered]) {
+    assert.equal(row.status, 'merged', row.summary);
+    assert.equal(row.timing.finishCondition, 'merged');
+    assert.equal(row.timing.runElapsedMs, Date.parse(row.timing.finishedAt) - Date.parse(row.runStartedAt));
+    assert.ok(row.timing.elapsedMs >= 0);
+    assert.ok(row.timing.workerMs >= 0 && row.timing.workerMs !== null);
+  }
+  assert.equal(single.timing.mode, 'standalone');
+  assert.equal(sequentialRow.timing.mode, 'sequential');
+  assert.equal(sequentialRow.timing.originalChildCount, 2);
+  assert.ok(sequentialRow.timing.phases.some(({ phase }) => phase === 'shared-verification'));
+  assert.deepEqual(sequentialRow.timing.baseline, {
+    samples: 1,
+    elapsedSavingsMs: single.timing.elapsedMs * 2 - sequentialRow.timing.elapsedMs,
+    workerSavingsMs: single.timing.workerMs * 2 - sequentialRow.timing.workerMs,
+  });
+  assert.equal(stack.timing.mode, 'stacked');
+  assert.equal(stack.timing.originalChildCount, 3);
+  assert.equal(stack.timing.dependencyDepth, 1);
+  assert.equal(stack.timing.baseline, null, 'No comparable standalone bug run was observed');
+  const parallelWork = stack.timing.phases.filter(
+    ({ phase, issueId }) => phase === 'work' && [left, right].includes(issueId)
+  );
+  assert.equal(parallelWork.length, 2);
+  const intersection =
+    Math.min(...parallelWork.map((phase) => Date.parse(phase.finishedAt))) -
+    Math.max(...parallelWork.map((phase) => Date.parse(phase.startedAt)));
+  assert.ok(intersection > 0);
+  assert.equal(
+    stack.timing.workerMs,
+    stack.timing.phases.reduce((sum, phase) => (phase.worker ? sum + phase.elapsedMs : sum), 0)
+  );
+  assert.equal(failed.status, 'paused');
+  assert.equal(failed.timing.elapsedMs, null);
+  assert.ok(failed.timing.phases.some(({ phase, status }) => phase === 'work' && status === 'failed'));
+  assert.ok(recovered.timing.phases.some(({ phase, status }) => phase === 'work-retry' && status === 'completed'));
+  assert.equal(recovered.timing.resumed, true);
+  const attemptIds = [failed, recovered].flatMap(({ timing }) =>
+    timing.phases.filter(({ worker }) => worker).map(({ id }) => id)
+  );
+  assert.equal(new Set(attemptIds).size, attemptIds.length);
+  assert.deepEqual(f.flows.overnight.workspaceView(false).nightTiming, nightTiming);
+  proof.push({
+    fixture: 'Night Run grouping timing',
+    overlappingWorkerMs: intersection,
+    rows,
+    groups: nightTiming.groups,
+  });
+});
+
 test('Work All Night integrates parallel child Work serially before the protected target merge', async (t) => {
+  const liveCheck = 'Dictate using the live microphone.';
   let release;
   const parallel = new Set();
   const siblingsStarted = new Promise((resolve) => {
     release = resolve;
   });
   const f = await project(t, {
-    async work(name, checkout) {
+    async work(name, checkout, ctx) {
       if (name === 'source' || name === 'sibling') {
         parallel.add(name);
         if (parallel.size === 2) release();
         await siblingsStarted;
       }
       if (name === 'dependent') assert.ok(existsSync(join(checkout, 'source')));
+      if (name === 'source') {
+        const { proofChild } = ctx.input.stacked;
+        assert.equal(proofChild.id, ctx.issue.id);
+        const liveProofRequirements = reportedLiveProofRequirements(
+          { ...ctx, proofChildren: [proofChild] },
+          { liveProofRequirements: [{ id: proofChild.id, check: liveCheck, source: 'live-observation' }] }
+        );
+        writeFileSync(join(checkout, name), name + '\n');
+        git(checkout, 'add', '--', name);
+        git(checkout, 'commit', '-qm', name);
+        return {
+          workspace: ctx.flow.workspace,
+          result: {
+            head: git(checkout, 'rev-parse', 'HEAD'),
+            focusedTests: [['node', 'fixture/focus.mjs', name]],
+            liveProofRequirements,
+          },
+        };
+      }
     },
   });
   const source = await f.capture('source', '', 'bug');
@@ -298,6 +424,12 @@ test('Work All Night integrates parallel child Work serially before the protecte
   assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
   assert.equal(attempt.status, 'completed');
   assert.equal(report.suites.length, 1);
+  assert.equal(report.suites[0].status, 'passed');
+  assert.deepEqual(
+    report.liveProof.map(({ id, check, status }) => ({ id, check, status })),
+    [{ id: source, check: liveCheck, status: 'unresolved' }]
+  );
+  assert.deepEqual(attempt.result.liveProofRequirements, report.liveProofRequirements);
   const names = f.events.filter(({ event }) => event === 'work').map(({ name }) => name);
   assert.deepEqual(names.slice(0, 2).sort(), ['sibling', 'source']);
   assert.equal(names.at(-1), 'dependent');
@@ -360,7 +492,14 @@ test('Work All Night detaches both failed and runtime-incompatible prerequisite 
   assert.equal(f.remote.prs[0].state, 'closed');
   assert.equal(f.remote.prs[1].state, 'open');
   const merge = flow.blocks.find(({ kind }) => kind === 'merge');
-  const { mergeConfirmation } = latestCurrentAttempt(merge).result;
+  const approvalAttempt = latestCurrentAttempt(merge);
+  const { mergeConfirmation } = approvalAttempt.result;
+  const { timing } = run.issues[0];
+  assert.equal(timing.finishCondition, 'merge-ready');
+  assert.equal(timing.finishedAt, approvalAttempt.endedAt);
+  assert.equal(timing.runElapsedMs, Date.parse(approvalAttempt.endedAt) - Date.parse(run.startedAt));
+  assert.equal(timing.originalChildCount, 7);
+  assert.equal(timing.phases.filter(({ phase }) => phase === 'detachment').length, 6);
   await f.action('continue', {
     issueId: master.id,
     blockId: merge.id,
@@ -370,6 +509,8 @@ test('Work All Night detaches both failed and runtime-incompatible prerequisite 
   });
   await f.flows.active.get(master.id)?.task;
   assert.equal(f.remote.prs[1].state, 'closed');
+  assert.deepEqual(f.flows.overnight.projectRun(run.id).issues[0].timing, timing);
+  proof.push({ fixture: 'Human-first delivery finish', timing });
   checked(f, run, report);
 });
 
@@ -383,6 +524,10 @@ test('Work All Night verifies an attributable reversion and withholds a stack th
   const { issue, report } = recovered.readWork(group.id);
   assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
   assert.equal(report.repair.status, 'blocked');
+  const { timing } = run.issues[0];
+  assert.ok(timing.phases.some(({ phase, status }) => phase === 'stack-repair' && status === 'blocked'));
+  assert.ok(timing.phases.some(({ phase, status }) => phase === 'detachment-recheck' && status === 'passed'));
+  proof.push({ fixture: 'Repair and detachment recheck', timing });
   assert.equal(report.suites[0].status, 'failed');
   assert.equal(report.suites.at(-1).status, 'passed');
   assert.notEqual(report.suites[0].head, report.suites.at(-1).head);

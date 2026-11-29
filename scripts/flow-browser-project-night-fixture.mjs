@@ -132,7 +132,17 @@ async function verifyRun({ page, service, poll, rows, master }) {
     );
     assert.deepEqual(calls, [standalone, master]);
     await rows.nth(1).getByText('Fixture reached the Work approval boundary.', { exact: false }).waitFor();
-    return { calls, runningStatus, final: await rows.allInnerTexts() };
+    const deliveryTiming = rows.first().locator('details');
+    await deliveryTiming.locator('summary').click();
+    await deliveryTiming.getByText('Observed elapsed', { exact: false }).waitFor();
+    await deliveryTiming
+      .getByRole('list', { name: 'Delivery phases' })
+      .getByText('blocked', { exact: false })
+      .waitFor();
+    const history = page.locator('#night-timing-history');
+    await history.locator('summary').click();
+    await history.getByText('Standalone · 0 original sub-issues', { exact: true }).waitFor();
+    return { calls, runningStatus, final: await rows.allInnerTexts(), timingHistory: await history.innerText() };
   } finally {
     release.resolve();
     service.flows.executor = executor;

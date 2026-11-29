@@ -28,8 +28,15 @@ function component(value, label) {
   return value;
 }
 
-function reference(store, hash, bytes, mediaType) {
-  return { storeId: store.id, key: `${store.projectId}/sha256/${hash}`, sha256: hash, bytes, mediaType };
+function reference(store, hash, bytes, mediaType, purpose) {
+  return {
+    storeId: store.id,
+    key: `${store.projectId}/sha256/${hash}`,
+    sha256: hash,
+    bytes,
+    mediaType,
+    ...(store.kind === 's3' && purpose === 'coordination' && { purpose }),
+  };
 }
 
 function validateRef(store, ref) {
@@ -71,10 +78,10 @@ class ArtifactStore {
     this.config = config;
     this.root = options.root;
   }
-  async put({ body, mediaType = 'application/octet-stream' }) {
+  async put({ body, mediaType = 'application/octet-stream', purpose }) {
     const bytes = await bodyBytes(body);
     requireArtifact(typeof mediaType === 'string' && mediaType.length < 256, 'Choose a valid artifact media type.');
-    const ref = reference(this, digest(bytes), bytes.length, mediaType);
+    const ref = reference(this, digest(bytes), bytes.length, mediaType, purpose);
     try {
       await this.write(ref, bytes);
       return ref;
@@ -200,35 +207,38 @@ class S3Artifacts extends ArtifactStore {
     this.client = options.s3Client || new S3Client({ region: this.region });
     this.registerUpload = options.registerUpload;
   }
-  objectKey(ref) {
-    return `${this.prefix}/${ref.key}`;
+  objectKey({ key, purpose }) {
+    const prefix = purpose === 'coordination' ? 'factory/coordination-artifacts' : this.prefix;
+    return `${prefix}/${key}`;
   }
-  describeUpload(ref) {
-    const key = this.projectId + '/sha256/' + ref.sha256;
+  describeUpload({ sha256, bytes, purpose }) {
+    const key = this.projectId + '/sha256/' + sha256;
     return {
       bucket: this.bucket,
-      objectKey: this.objectKey({ key }),
-      sha256: ref.sha256,
-      bytes: ref.bytes,
+      objectKey: this.objectKey({ key, purpose }),
+      sha256,
+      bytes,
     };
   }
   async removeRegisteredUpload(upload) {
-    const target = this.describeUpload(upload);
-    if (target.bucket !== upload.bucket || target.objectKey !== upload.objectKey) return false;
-    const head = await this.client
-      .send(new HeadObjectCommand({ Bucket: this.bucket, Key: target.objectKey }))
-      .catch(skipMissingS3);
+    if (
+      this.bucket !== upload.bucket ||
+      ![undefined, 'coordination'].some(
+        (purpose) => this.describeUpload({ ...upload, purpose }).objectKey === upload.objectKey
+      )
+    )
+      return false;
+    const key = upload.objectKey;
+    const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key })).catch(skipMissingS3);
     if (head) requireArtifact(Number(head.ContentLength) === upload.bytes, 'The S3 artifact size changed.');
     this.versioning ??= this.client.send(new GetBucketVersioningCommand({ Bucket: this.bucket })).catch((error) => {
       this.versioning = null;
       throw error;
     });
     if ((await this.versioning).Status) {
-      await this.removeVersions(target.objectKey);
+      await this.removeVersions(key);
     } else if (head) {
-      await this.client.send(
-        new DeleteObjectCommand({ Bucket: this.bucket, Key: target.objectKey, IfMatch: head.ETag })
-      );
+      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: head.ETag }));
     }
     return true;
   }
@@ -301,12 +311,18 @@ class S3Artifacts extends ArtifactStore {
       throw storageFailure(error, 'connection test');
     }
   }
-  async listedReference(object, hash, withDetails) {
+  async listedReference(object, hash, { withDetails, purpose }) {
     const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: object.Key }));
-    const ref = reference(this, hash, Number(head.ContentLength), head.ContentType || 'application/octet-stream');
+    const ref = reference(
+      this,
+      hash,
+      Number(head.ContentLength),
+      head.ContentType || 'application/octet-stream',
+      purpose
+    );
     return withDetails ? { ...ref, modifiedAt: object.LastModified?.toISOString() ?? null } : ref;
   }
-  async listPage(page, keyPrefix, withDetails) {
+  async listPage(page, keyPrefix, options) {
     const objects = (page.Contents || []).filter(
       ({ Key }) => Key.startsWith(keyPrefix) && validDigest(Key.slice(keyPrefix.length))
     );
@@ -315,25 +331,30 @@ class S3Artifacts extends ArtifactStore {
       const batch = objects.slice(offset, offset + 16);
       const entries = await Promise.all(
         batch.map((object) =>
-          this.listedReference(object, object.Key.slice(keyPrefix.length), withDetails).catch(skipMissingS3)
+          this.listedReference(object, object.Key.slice(keyPrefix.length), options).catch(skipMissingS3)
         )
       );
       refs.push(...entries.filter(Boolean));
     }
     return refs;
   }
-  async list({ withDetails = false } = {}) {
+  async listPrefix({ purpose, withDetails }) {
     const refs = [];
-    const keyPrefix = `${this.prefix}/${this.projectId}/sha256/`;
+    const keyPrefix = this.objectKey({ key: `${this.projectId}/sha256/`, purpose });
     let token;
     do {
       const page = await this.client.send(
         new ListObjectsV2Command({ Bucket: this.bucket, Prefix: keyPrefix, ContinuationToken: token })
       );
-      refs.push(...(await this.listPage(page, keyPrefix, withDetails)));
+      refs.push(...(await this.listPage(page, keyPrefix, { purpose, withDetails })));
       token = page.NextContinuationToken;
     } while (token);
     return refs;
+  }
+  async list({ withDetails = false, includeCoordination = false } = {}) {
+    const evidence = await this.listPrefix({ withDetails });
+    if (!includeCoordination) return evidence;
+    return evidence.concat(await this.listPrefix({ withDetails, purpose: 'coordination' }));
   }
 }
 
