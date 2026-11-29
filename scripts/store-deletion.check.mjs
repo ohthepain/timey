@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,17 +8,21 @@ import {
   DeleteObjectsCommand,
   GetBucketVersioningCommand,
   GetObjectCommand,
+  PutObjectCommand,
   ListObjectVersionsCommand,
 } from '@aws-sdk/client-s3';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gitFixture } from './git-fixture.mjs';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
+import { openPostgresRecords } from './factory-ui/stores/providers/postgres.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { deleteArchivedIssueReport } from './factory-ui/issue-report-storage.mjs';
 import { registerProjectStores } from './factory-ui/stores/report-access.mjs';
 import { createArtifactRouter } from './factory-ui/stores/coordination.mjs';
+import { retireDeletionCleanupReceipt } from './factory-ui/stores/deletion-receipts.mjs';
 import { runMetadataOperation } from './factory-ui/stores/metadata-operation.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
 import { collectS3Uploads, queueReleasedIssueAssets, stageReportAssets } from './factory-ui/stores/asset-cleanup.mjs';
@@ -52,15 +57,19 @@ async function fixture(t, kind = 'files', s3, connectionString) {
   };
   let records;
   const artifacts = createArtifactRouter({ active: physical, stores: new Map(), records: () => records });
-  records = await openRecordStore(config, { ...options, artifacts });
+  if (s3?.inlineLimit) {
+    const backend = await openPostgresRecords(config, options);
+    records = recordStore({ ...backend, inlineLimit: s3.inlineLimit }, artifacts, { storeId: config.id });
+  } else records = await openRecordStore(config, { ...options, artifacts });
   const issues = await openIssueStore(config, { ...options, artifacts });
   if (connectionString) {
     t.after(() => records.close());
     t.after(() => issues.close());
   }
-  const registry = s3
-    ? await openRecordStore({ id: 'asset-registry', kind: 'files' }, { ...options, inlinePayloads: true })
-    : null;
+  const registryConfig = s3?.inlineLimit
+    ? { ...config, id: 'asset-registry' }
+    : { id: 'asset-registry', kind: 'files' };
+  const registry = s3 ? await openRecordStore(registryConfig, { ...options, inlinePayloads: true }) : null;
   if (registry) t.after(() => registry.close());
   const create = (root = f.root, runnerId = 'deleting-runner') => {
     const project = createProjectStores({
@@ -1121,6 +1130,120 @@ test('queuing 200 released issue assets reads only their reference keys and resu
 });
 
 const indexedDeleteDatabase = process.env.TIMEY_INDEXED_DELETE_TEST_URL;
+test('Postgres scoped deletion and separate S3 receipt retention', { skip: !indexedDeleteDatabase }, async (t) => {
+  const client = mockS3();
+  const bucket = 'disposable-fixture';
+  const f = await fixture(
+    t,
+    'postgres',
+    { config: { bucket, region: 'us-east-1' }, client, inlineLimit: 5_000 },
+    indexedDeleteDatabase
+  );
+  const registry = f.project.assetUploadRegistry();
+  f.physical.registerUpload = (upload) => registry.registerArtifactUpload(upload);
+  const operationIds = [];
+  const commit = f.records.commit.bind(f.records);
+  f.records.commit = (input) => {
+    operationIds.push(input.operationId);
+    return commit(input);
+  };
+
+  const shared = await f.physical.put({ body: 'shared evidence' });
+  const exclusive = await f.physical.put({ body: 'exclusive evidence' });
+  const evidenceBase = 'factory/artifacts/' + f.project.projectId + '/sha256/';
+  const evidenceKey = (ref) => evidenceBase + ref.sha256;
+  assert.equal((await f.physical.describeUpload(shared)).objectKey, evidenceKey(shared));
+  const legacyBytes = Buffer.from('legacy saved payload');
+  const legacyDigest = createHash('sha256').update(legacyBytes).digest('hex');
+  const legacy = {
+    storeId: 'artifacts',
+    key: f.project.projectId + '/sha256/' + legacyDigest,
+    sha256: legacyDigest,
+    mediaType: 'application/octet-stream',
+    bytes: legacyBytes.length,
+  };
+  await client.send(new PutObjectCommand({ Bucket: bucket, Key: evidenceKey(legacy), Body: legacyBytes }));
+  await f.add('a');
+  await f.add('b');
+  await f.evidence('a', [shared, exclusive]);
+  await f.evidence('b', [shared]);
+
+  // Force an overflow cleanup plan while keeping the two evidence sets small.
+  for (let n = 0; n < 65; n++) {
+    const key = 'progress/a/receipt-fixture-' + n;
+    await f.records.commit({
+      operationId: 'receipt-fixture-' + n,
+      expected: [{ key, revision: null }],
+      writes: [{ key, value: { n } }],
+    });
+  }
+  await backfillRetentionIndex(f.project);
+  await assert.rejects(
+    retireDeletionCleanupReceipt(f.project, {
+      operationId: 'delete-a',
+      receiptId: 'delete-a/artifact-cleanup-started',
+    }),
+    { code: 'STORE_DELETE_NOT_CONFIRMED' }
+  );
+  const scoped = [];
+  const retainedPayloads = f.records.retainedPayloads.bind(f.records);
+  f.records.retainedPayloads = (options) => {
+    assert.ok(['a', 'b'].includes(options?.issueId));
+    scoped.push(options.issueId);
+    return retainedPayloads(options);
+  };
+  f.issues.retainedPayloads = () => assert.fail('Delete must avoid a separate issue store scan.');
+  const releasedKeys = async () =>
+    (await registry.releasedArtifactUploads(10)).map(({ value }) => value.objectKey).sort();
+  const first = await f.del('a');
+  assert.equal(first.queued, 1);
+  const afterFirst = await releasedKeys();
+  assert.deepEqual(afterFirst, [evidenceKey(exclusive)]);
+  assert.equal((await f.physical.get(shared)).toString(), 'shared evidence');
+  const second = await f.del('b');
+  assert.equal(second.queued, 1);
+  const afterSecond = await releasedKeys();
+  assert.deepEqual(afterSecond, [evidenceKey(exclusive), evidenceKey(shared)].sort());
+  assert.deepEqual(scoped, ['a', 'b']);
+
+  const receiptId = operationIds.find((id) => id.startsWith('delete-a/cleanup-plan/'));
+  const intermediate = await f.records.retainedReceipt(receiptId);
+  const ref = intermediate.records[0].payloadRef;
+  const intermediateKey = (await f.physical.describeUpload(ref)).objectKey;
+  assert.equal(intermediateKey, 'factory/coordination-artifacts/' + f.project.projectId + '/sha256/' + ref.sha256);
+  assert.ok(await f.physical.inspect(ref));
+  const finalId = operationIds.find((id) => id.startsWith('delete-a/complete-delete/'));
+  const final = await f.records.retainedReceipt(finalId);
+  assert.equal(final.records[0].value.status, 'confirmed');
+  await assert.rejects(retireDeletionCleanupReceipt(f.project, { operationId: 'delete-a', receiptId: finalId }), {
+    code: 'STORE_INVALID_OPERATION',
+  });
+  const retirement = { operationId: 'delete-a', receiptId };
+  assert.deepEqual((await retireDeletionCleanupReceipt(f.project, retirement)).retired, [receiptId]);
+  assert.deepEqual((await retireDeletionCleanupReceipt(f.project, retirement)).retired, []);
+  assert.equal(await f.records.retainedReceipt(receiptId), null);
+  assert.ok((await releasedKeys()).includes(intermediateKey));
+
+  f.records.retainedPayloads = retainedPayloads;
+  await collectS3Uploads(f.project, registry);
+  assert.equal(await f.physical.inspect(ref), null);
+  assert.deepEqual(await f.records.retainedReceipt(finalId), final);
+  assert.deepEqual(await f.project.resumeDelete({ operationId: 'delete-a' }), first);
+  assert.deepEqual(await f.physical.get(legacy), legacyBytes);
+  t.diagnostic(
+    JSON.stringify({
+      projectId: f.project.projectId,
+      afterFirst,
+      afterSecond,
+      scoped,
+      retiredReceipt: receiptId,
+      removedCoordinationObject: intermediateKey,
+      readableFinalReceipt: finalId,
+      readableLegacyObject: evidenceKey(legacy),
+    })
+  );
+});
+
 test(
   'Postgres Delete removes only indexed issue references and queues zero counts',
   { skip: !indexedDeleteDatabase },

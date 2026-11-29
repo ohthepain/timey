@@ -10,7 +10,7 @@ import { readQueue } from './factory-ui/data.mjs';
 import { decisionBasis } from './factory-ui/recorded-result.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { makeBlock } from './factory-ui/flow-store.mjs';
-import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
+import { reportedLiveProofRequirements, saveLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { digest } from './factory-ui/common.mjs';
 
 test('Close and Reopen publish the decision and destination together once', async (t) => {
@@ -235,7 +235,11 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
   const report = join(root, '.issues', id + '.md');
   const children = [
     { id: '20261025-failed', title: 'Browser proof', requestedProof: 'Rerun the browser check.' },
-    { id: '20261025-live', title: 'Live proof', requestedProof: 'Observe the live PR.' },
+    {
+      id: '20261025-live',
+      title: 'Discuss dictation',
+      requestedProof: 'Transcribe spoken words from a live microphone.',
+    },
   ];
   writeFileSync(
     report,
@@ -266,6 +270,15 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
   const work = flow.blocks.find(({ kind }) => kind === 'work') ?? makeBlock('work');
   const merge = flow.blocks.find(({ kind }) => kind === 'merge') ?? makeBlock('merge', [work.id]);
   for (const block of [work, merge]) if (!flow.blocks.includes(block)) flow.blocks.push(block);
+  const fixture = JSON.stringify([
+    {
+      id: children[1].id,
+      status: 'passed',
+      observation: 'Injected dictation fixture inserted text. All focused checks passed.',
+    },
+  ]);
+  const fixturePath = join(root, '.issues', 'injected-dictation.json');
+  writeFileSync(fixturePath, fixture);
   work.attempts = [
     {
       id: 'first-work',
@@ -273,19 +286,76 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
       result: {
         head: oldHead,
         tree: oldTree,
-        liveProofRequirements: reportedLiveProofRequirements(
-          { issue, attempt: {} },
-          { liveProofRequirements: [{ id: children[1].id, check: children[1].requestedProof }] }
-        ),
       },
       artifacts: { files: { subIssueProof: { path, sha256: digest(proof) } } },
     },
+    {
+      id: 'passing-fixture',
+      status: 'completed',
+      result: { head, tree },
+      artifacts: { files: { subIssueProof: { path: fixturePath, sha256: digest(fixture) } } },
+    },
   ];
+  const check = children[1].requestedProof;
+  const declaration = { id: children[1].id, check, source: 'live-observation' };
+  const liveProofRequirements = reportedLiveProofRequirements(
+    { issue, attempt: {} },
+    {
+      liveProofRequirements: [declaration],
+    }
+  );
   merge.attempts = [
     { id: 'blocked-merge', status: 'blocked' },
-    { id: 'retried-merge', status: 'completed', result: { pr: 9, head, revision: head } },
+    {
+      id: 'retried-merge',
+      status: 'completed',
+      result: { pr: 9, head, revision: head, checks: [{ conclusion: 'SUCCESS' }], liveProofRequirements },
+    },
   ];
   await flowService.store.save(flow, flow.revision);
+  const firstView = await flowService.view(id);
+  const liveRow = (view) => view.closurePreview.groupProof.children[1].requirements[0];
+  assert.equal(liveRow(firstView).status, 'unresolved');
+  assert.deepEqual(firstView.grouping.children[1].requirements, [liveRow(firstView)]);
+
+  const workspace = { checkout: root, branch: git('branch', '--show-current') };
+  const submit = (action, proof) =>
+    saveLiveProof(
+      service,
+      issue,
+      flowService.read(issue),
+      workspace,
+      'live-proof-' + action,
+      { ...proof, confirmed: true },
+      flowService.store
+    );
+  const { record } = await submit('authorize', {
+    childId: declaration.id,
+    check,
+    source: declaration.source,
+    candidate: { head, tree },
+  });
+  const bundle = {
+    authorizationId: record.id,
+    source: declaration.source,
+    observations: [{ at: '2026-11-26T08:01:00Z', observed: 'The live microphone transcribed spoken words.' }],
+    logs: [{ name: 'recognition', text: 'Simulated operator-attested live microphone evidence.' }],
+  };
+  await assert.rejects(
+    submit('attach', { ...bundle, source: 'live-github', status: 'passed' }),
+    /authorized live proof source/
+  );
+  await submit('attach', { ...bundle, status: 'passed' });
+  const matched = await flowService.view(id);
+  assert.equal(liveRow(matched).status, 'satisfied', liveRow(matched).reason);
+  assert.deepEqual(matched.grouping.children[1].requirements, [liveRow(matched)]);
+  assert.equal(matched.closurePreview.groupProof.children[1].outstandingProof, null);
+
+  await submit('attach', {
+    ...bundle,
+    status: 'failed',
+    observations: [{ at: '2026-11-26T08:02:00Z', observed: 'The latest live attempt produced no transcript.' }],
+  });
   const view = await flowService.view(id);
   const { panel, ui } = await closureDialogFixture(t);
   await ui.open(() => ({ ...view.closurePreview, flowRevision: view.flow.revision, suggestedResolution: 'wont-do' }));
@@ -293,9 +363,15 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
   assert.ok(panel.textContent.includes('Candidate tree ' + tree));
   assert.ok(failed.textContent.includes('Latest verdict · Failed · Proof tree ' + oldTree));
   assert.match(failed.textContent, /Outstanding proof · Rerun the browser check/);
-  assert.match(pending.textContent, /Latest verdict · Missing/);
-  assert.match(pending.textContent, /Outstanding proof · Observe the live PR/);
+  assert.match(pending.textContent, /Outstanding proof · Transcribe spoken words from a live microphone/);
+  assert.match(pending.textContent, /the attached live check failed/);
   assert.equal(Object.hasOwn(ui.decision(), 'groupProof'), false);
+  assert.equal(Object.hasOwn(ui.decision(), 'closeWithUnresolvedProof'), false);
+  await assert.rejects(flowService.closeWithReason(ui.decision()), /explicitly confirm closing/);
+  const retry = await flowService.view(id);
+  await ui.open(() => ({ ...retry.closurePreview, flowRevision: retry.flow.revision, suggestedResolution: 'wont-do' }));
+  panel.querySelector('#close-with-unresolved-proof').checked = true;
+  panel.querySelector('#reopen-reason').value = 'Close with the microphone check still unresolved.';
   await flowService.closeWithReason(ui.decision());
   await flowService.closureTasks.get(id);
   const closed = flowService.selected(id);
@@ -304,7 +380,19 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
     .read(closed)
     .blocks.find(({ kind }) => kind === 'close')
     .attempts.at(-1);
-  assert.deepEqual(close.result.groupProof, JSON.parse(JSON.stringify(view.closurePreview.groupProof)));
+  const { proofDecision, ...snapshot } = close.result.groupProof;
+  assert.deepEqual(snapshot, JSON.parse(JSON.stringify(view.closurePreview.groupProof)));
+  assert.deepEqual(proofDecision, {
+    resolution: 'wont-do',
+    reason: 'Close with the microphone check still unresolved.',
+  });
+  t.diagnostic(
+    JSON.stringify({
+      verification: liveRow(firstView),
+      withMatchingLiveEvidence: liveRow(matched),
+      close: close.result,
+    })
+  );
 });
 
 test('Close shows loading feedback until context is ready and keeps confirmation guarded on failure', async (t) => {

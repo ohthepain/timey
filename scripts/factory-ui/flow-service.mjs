@@ -1280,6 +1280,15 @@ class IssueFlows {
       requireThat(!input.automatic, 'Accept the master issue explicitly before closing its attached sub-issues.');
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
+    const checkout = flowWorkspace(this.service, flow)?.checkout;
+    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
+    const unresolved = groupProof?.children.flatMap(({ requirements = [] }) =>
+      requirements.filter(({ status }) => status === 'unresolved')
+    );
+    requireThat(
+      !unresolved?.length || (!input.automatic && input.closeWithUnresolvedProof === true),
+      'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
+    );
     const branches = (input.cleanup?.selectedResources || []).filter((item) =>
       ['local-branch', 'remote-branch'].includes(item.kind)
     );
@@ -1287,15 +1296,20 @@ class IssueFlows {
       id: randomUUID(),
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
+      ...(groupProof && {
+        groupProof: {
+          ...groupProof,
+          ...(unresolved?.length && {
+            proofDecision: { resolution: input.resolution ?? 'fixed', reason: input.reason?.trim() || null },
+          }),
+        },
+      }),
       retro:
         typeof input.runClosureRetro === 'boolean'
           ? input.runClosureRetro
           : (input.resolution ?? 'fixed') === 'fixed' && requestBlock(flow).data.runRetro === true,
       branches,
     };
-    const checkout = flowWorkspace(this.service, flow)?.checkout;
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
-    if (groupProof) flow.closing.groupProof = groupProof;
     delete flow.autoClose;
     closureBlocks(flow, catalog);
     await this.store.save(flow, flow.revision);
@@ -3089,7 +3103,13 @@ class IssueFlows {
       );
       const previous = latestCurrentAttempt(block);
       const action = previous && previous.status !== 'completed' ? 'continue' : 'start';
-      await this.start(issue, flow, { blockId: block.id, action }, entries, null, { workspace, failure, masterId });
+      const proofChild = groupChildren(master).find(({ id }) => id === childId);
+      await this.start(issue, flow, { blockId: block.id, action }, entries, null, {
+        workspace,
+        failure,
+        masterId,
+        proofChild,
+      });
       if (signal.aborted) stop();
       await this.active.get(childId)?.task;
       signal.throwIfAborted();

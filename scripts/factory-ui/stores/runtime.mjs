@@ -32,6 +32,7 @@ const methods = {
     'listPendingOperations',
     'commit',
     'retainedPayloads',
+    'retainedReceipt',
     'retireReceipts',
     'removeRecords',
     'registerArtifactUpload',
