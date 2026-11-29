@@ -39,7 +39,7 @@
 .telemetry-card canvas {
   display: block;
   width: 100%;
-  height: auto;
+  height: 12rem;
 }
 .telemetry-legend,
 .telemetry-triage ul {

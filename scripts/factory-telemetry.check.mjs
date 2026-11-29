@@ -221,6 +221,28 @@ async function customDate(panel) {
   await panel.getByLabel('To', { exact: true }).fill('2026-09-01');
 }
 
+async function plotDimensions(page) {
+  const selector = '#project-metrics canvas';
+  await page.waitForFunction((path) => {
+    const plots = [...document.querySelectorAll(path)];
+    return (
+      plots.length === 4 &&
+      plots.every(
+        (plot) =>
+          Math.abs(plot.width - plot.clientWidth * devicePixelRatio) <= 1 &&
+          Math.abs(plot.height - plot.clientHeight * devicePixelRatio) <= 1
+      )
+    );
+  }, selector);
+  return page.locator(selector).evaluateAll((nodes) =>
+    nodes.map((plot) => ({
+      rendered: [plot.clientWidth, plot.clientHeight],
+      bitmap: [plot.width, plot.height],
+      devicePixelRatio,
+    }))
+  );
+}
+
 async function verifyCharts(page, output) {
   await page.getByRole('tab', { name: 'Metrics' }).click();
   const panel = page.getByRole('tabpanel', { name: 'Metrics' });
@@ -242,8 +264,9 @@ async function verifyCharts(page, output) {
   const updated = await charts.evaluateAll((nodes) => nodes.map(({ dataset }) => dataset.until));
   assert.deepEqual(original, Array(4).fill('2026-09-02T00:00:00.000Z'));
   assert.deepEqual(updated, Array(4).fill(expected));
+  const dimensions = await plotDimensions(page);
   await page.screenshot({ path: join(output, 'metrics.png') });
-  return { original, updated };
+  return { original, updated, dimensions };
 }
 
 async function verifyTestLayouts(page, output) {

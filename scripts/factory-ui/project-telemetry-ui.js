@@ -7,6 +7,9 @@
     hour: 'numeric',
     minute: '2-digit',
   });
+  const axisDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const plotData = new WeakMap();
+  const plots = new ResizeObserver((entries) => entries.forEach(paintPlot));
   const number = new Intl.NumberFormat();
   const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
   const palette = ['#74aaff', '#e5a862', '#73cb9c', '#d887c6', '#e5d377', '#a6a4ff'];
@@ -143,9 +146,7 @@
       canvas.replaceWith(Object.assign(document.createElement('p'), { textContent: 'No data in this range.' }));
       return chart;
     }
-    const context = canvas.getContext('2d');
-    const scale = chartAxes(context, seriesList, span);
-    seriesList.forEach((item, index) => drawSeries(context, item, index, scale));
+    plotData.set(canvas, { seriesList, span });
     chart.querySelector('ul').innerHTML = seriesList
       .map(
         ({ name }, index) =>
@@ -155,11 +156,23 @@
     return chart;
   }
 
-  function chartAxes(context, seriesList, span) {
-    const left = 82,
-      right = 976,
-      bottom = 207,
-      top = 20;
+  function paintPlot({ target, contentRect: { width, height } }) {
+    if (!width || !height) return;
+    const ratio = window.devicePixelRatio;
+    target.width = Math.round(width * ratio);
+    target.height = Math.round(height * ratio);
+    const context = target.getContext('2d');
+    context.scale(ratio, ratio);
+    const { seriesList, span } = plotData.get(target);
+    const scale = chartAxes(context, seriesList, span, { width, height });
+    seriesList.forEach((item, index) => drawSeries(context, item, index, scale));
+  }
+
+  function chartAxes(context, seriesList, span, { width, height }) {
+    const left = 44;
+    const right = width - 12;
+    const bottom = height - 25;
+    const top = 12;
     const high = seriesList.reduce((max, { points }) => points.reduce((value, [, y]) => Math.max(value, y), max), 1);
     const from = Date.parse(span.from),
       until = Date.parse(span.until);
@@ -175,9 +188,9 @@
       context.lineTo(right, y(value));
       context.stroke();
     }
-    context.fillText(date.format(from), left, bottom + 23);
+    context.fillText(axisDate.format(from), left, bottom + 20);
     context.textAlign = 'right';
-    context.fillText(date.format(until), right, bottom + 23);
+    context.fillText(axisDate.format(until), right, bottom + 20);
     return { x, y };
   }
 
@@ -211,7 +224,9 @@
     heading(container, 'Metrics');
     const target = container.querySelector('[data-view]');
     source(container, '/api/project-metrics', (data) => {
+      for (const canvas of target.querySelectorAll('canvas')) plots.unobserve(canvas);
       target.replaceChildren(...(data ? chartSeries(data).map(([title, rows]) => metricChart(title, rows, data)) : []));
+      for (const canvas of target.querySelectorAll('canvas')) plots.observe(canvas);
     });
   }
 
