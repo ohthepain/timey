@@ -907,8 +907,8 @@ The default dictation shortcut, Alt+D, targets the hovered dictatable field, the
 the focused field, then the Discuss composer. A focused Dictate button targets
 its own composer. The button tooltip shows the configured shortcuts on hover and
 keyboard focus. Clicking the button and using a shortcut share the same
-composer session. It uses on-device recognition when the browser can supply a
-language pack, and otherwise uses the browser's default recognizer. Dictation
+composer session. It prefers the on-device dictation pack, then tries the
+browser's default on-device pack before using its default recognizer. Dictation
 preserves an existing caret or appends at the end. A recognition failure restores
 the draft if the user has not edited it during dictation.
 Editable AI drafts use their existing field and save controls. The shared

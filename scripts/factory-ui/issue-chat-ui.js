@@ -94,14 +94,15 @@ function startChatSpeech(SpeechRecognition, recognition, status, begin) {
   const language = document.documentElement.lang;
   recognition.lang = language === 'en' ? 'en-US' : language;
   const options = { langs: [recognition.lang], processLocally: true };
-  setDictationQuality(recognition, options);
   status.textContent = 'Preparing dictation…';
-  void prepareLocalSpeech(SpeechRecognition, options).then(begin);
+  void prepareChatSpeech(SpeechRecognition, recognition, options).then(begin);
 }
-function setDictationQuality(recognition, options) {
-  if (!('quality' in recognition)) return;
-  recognition.quality = 'dictation';
-  options.quality = recognition.quality;
+async function prepareChatSpeech(SpeechRecognition, recognition, options) {
+  if ('quality' in recognition && (await prepareLocalSpeech(SpeechRecognition, { ...options, quality: 'dictation' }))) {
+    recognition.quality = 'dictation';
+    return true;
+  }
+  return prepareLocalSpeech(SpeechRecognition, options);
 }
 window.createChatDictation = ({ button, tooltip, draft, status, getConversationId, changed, submit }) => {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;

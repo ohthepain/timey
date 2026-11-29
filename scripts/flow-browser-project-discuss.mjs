@@ -68,7 +68,8 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
       set processLocally(value) {
         this.local = value;
       }
-      static async available() {
+      static async available({ quality }) {
+        if (quality === 'dictation' && window.discussSpeech.dictationPackUnavailable) return 'unavailable';
         return window.discussSpeech.languagePack;
       }
       static async install(options) {
@@ -699,6 +700,7 @@ async function checkDictationEntryPoints(page) {
   assert.equal(toggleDraft, holdDraft + ' spoken by toggle shortcut');
 
   const failedDictation = await checkFailedDictation(page, toggleDraft);
+  const defaultPack = await checkDefaultDictationPack(page, toggleDraft);
   await saveDictationShortcuts(page, { dictateHot: '', dictateCold: '' });
   await microphone.hover();
   await tooltip.waitFor();
@@ -706,8 +708,11 @@ async function checkDictationEntryPoints(page) {
   assert.equal(disabledHint, 'Dictate');
 
   const { starts, installs } = await page.evaluate(() => window.discussSpeech);
-  assert.deepEqual(starts, [true, true, true, true], 'Each entry point should use the on-device recognizer.');
-  assert.deepEqual(installs, [{ langs: ['en-US'], processLocally: true, quality: 'dictation' }]);
+  assert.deepEqual(starts, [true, true, true, true, true], 'Each entry point should use the on-device recognizer.');
+  assert.deepEqual(installs, [
+    { langs: ['en-US'], processLocally: true, quality: 'dictation' },
+    { langs: ['en-US'], processLocally: true },
+  ]);
   return {
     hoverHint,
     focusHint,
@@ -718,9 +723,25 @@ async function checkDictationEntryPoints(page) {
     holdDraft,
     toggleDraft,
     failedDictation,
+    defaultPack,
     onDeviceStarts: starts.length,
     installedLanguagePack: installs[0],
   };
+}
+
+async function checkDefaultDictationPack(page, originalDraft) {
+  await page.evaluate(() => {
+    window.discussSpeech.dictationPackUnavailable = true;
+    window.discussSpeech.languagePack = 'downloadable';
+  });
+  await startSpeech(page, () => page.locator('#discuss-mic').click());
+  const quality = await page.evaluate(() => window.discussSpeechRecognition.quality);
+  assert.equal(quality, 'command');
+  await speechResult(page, 'spoken with the default pack');
+  await endSpeech(page);
+  const draft = await page.locator('#discuss-draft').inputValue();
+  assert.equal(draft, originalDraft + ' spoken with the default pack');
+  return { quality, draft };
 }
 
 async function checkFailedDictation(page, originalDraft) {
