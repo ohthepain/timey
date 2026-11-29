@@ -1,6 +1,6 @@
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
-import { fixtureRoute } from './flow-browser-routes.mjs';
+import { fixtureRoute, withHealthyBrowserFixture } from './flow-browser-routes.mjs';
 import { readyControl } from './browser-controls.mjs';
 import {
   masterDragBrowserChecks,
@@ -861,7 +861,7 @@ try {
     withQueueConfiguration({ page, project, root }, () => serverHeapBrowserChecks({ page, output, poll, screenshot }))
   );
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
-    masterDragBrowserChecks({ page, project, root, output, service, poll })
+    withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
   await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output }));
   await check(manualSubIssueRemovalCheck, () =>
@@ -1183,19 +1183,22 @@ try {
     await screenshot('project-settings-configured');
     await page.keyboard.press('Escape');
   });
-  await check(flowBrowserScenarioNames['--action-list-toggle'], async () => {
-    const count = page.locator('#project-actions');
-    await count.click();
-    const dialog = page.getByRole('dialog', { name: 'Action list' });
-    await dialog
-      .getByRole('status')
-      .filter({ hasText: /^No current actions\.$/ })
-      .waitFor();
-    assert.equal(await count.getAttribute('aria-expanded'), 'true');
-    await dialog.locator('[data-actions-close]').click();
-    await dialog.waitFor({ state: 'hidden' });
-    await count.and(page.locator('[aria-expanded="false"]')).waitFor();
-  });
+  await check(flowBrowserScenarioNames['--action-list-toggle'], () =>
+    withQueueConfiguration({ page, project, root }, async () => {
+      await page.goto('/');
+      const count = page.locator('#project-actions');
+      await count.click();
+      const dialog = page.getByRole('dialog', { name: 'Action list' });
+      await dialog
+        .getByRole('status')
+        .filter({ hasText: /^No current actions\.$/ })
+        .waitFor();
+      assert.equal(await count.getAttribute('aria-expanded'), 'true');
+      await dialog.locator('[data-actions-close]').click();
+      await dialog.waitFor({ state: 'hidden' });
+      await count.and(page.locator('[aria-expanded="false"]')).waitFor();
+    })
+  );
   await check(storageStatusCheck, async () => {
     const id = '20261123-storage-status-fixture';
     await writeBrowserIssue(project, { id, title: 'Confirm storage recovery', body: 'Keep the local draft.' });
@@ -3373,8 +3376,10 @@ try {
   await check('Pending local merges are visible and can be aborted', () =>
     mergeStateBrowserChecks({ page, project, service, screenshot })
   );
-  await check('Actions menu lists two running Flow blocks', () =>
-    actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output })
+  await check(flowBrowserScenarioNames['--actions-menu'], () =>
+    withHealthyBrowserFixture(page, () =>
+      actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output })
+    )
   );
   await check('Merged issues preserve history and expose only closure controls', () =>
     mergedIssueBrowserChecks({ page, project, service, screenshot, output, poll })

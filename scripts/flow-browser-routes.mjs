@@ -1,3 +1,17 @@
+export async function withHealthyBrowserFixture(page, run) {
+  // Answer in the page so fixture server load cannot trigger restart recovery.
+  const health = await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, options) =>
+      input === '/api/health' ? Promise.resolve(new Response(null, { status: 204 })) : fetch(input, options);
+  });
+  try {
+    return await run();
+  } finally {
+    await health.dispose();
+  }
+}
+
 export async function fixtureRoute(page, pattern, handler, options) {
   const active = new Set();
   const wrapped = async (route) => {
