@@ -85,10 +85,10 @@ async function cleanStore(project, definition, eligible, unverified) {
   }
 }
 
-async function retireUploadLedger(project, eligible, seal) {
-  const registry = project.assetUploadRegistry();
-  const uploads = (await registry.list('artifact-uploads/')).filter(({ value }) => eligible.has(value.sha256));
-  const deleted = new Map((await registry.list('asset-deletions/')).map((record) => [record.key, record.revision]));
+async function evidenceUploads(project, digests) {
+  const uploads = await project
+    .assetUploadRegistry()
+    .list('artifact-uploads/', (record) => (digests.has(record.value.sha256) ? record : undefined));
   const stores = [...project.artifactStores.values()].filter(({ kind }) => kind === 's3');
   const matched = [];
   for (const upload of uploads) {
@@ -100,6 +100,11 @@ async function retireUploadLedger(project, eligible, seal) {
       }
     }
   }
+  return matched;
+}
+
+async function retireUploadLedger(registry, matched, seal) {
+  const deleted = new Map((await registry.list('asset-deletions/')).map((record) => [record.key, record.revision]));
   for (let offset = 0; offset < matched.length; offset += 32) {
     const batch = matched.slice(offset, offset + 32);
     const expected = [];
@@ -126,7 +131,9 @@ async function retireUploadLedger(project, eligible, seal) {
 async function retireLocationAliases(project, eligible, seal) {
   const { coordination } = project;
   const aliases = await coordination.list('artifact-locations/', (record) =>
-    eligible.has(record.value.ref.sha256) && project.artifactStores.get(record.value.ref.storeId)?.kind === 's3'
+    !record.value.ref.purpose &&
+    eligible.has(record.value.ref.sha256) &&
+    project.artifactStores.get(record.value.ref.storeId)?.kind === 's3'
       ? record
       : undefined
   );
@@ -156,7 +163,7 @@ export async function cleanupReleasedS3(project, config, targets) {
   const seal = await sealCoordination(coordination, { id, operationId: id, role: assetCleanupRole });
   try {
     const surviving = await survivingDigests(project, config, digests);
-    const uploads = await project.assetUploadRegistry().list('artifact-uploads/');
+    const uploads = await evidenceUploads(project, digests);
     const released = new Set(uploads.filter(({ value }) => value.released).map(({ value }) => value.sha256));
     const unreferenced = [...digests].filter((sha256) => !surviving.has(sha256));
     const eligible = new Set(unreferenced.filter((sha256) => released.has(sha256)));
@@ -165,7 +172,11 @@ export async function cleanupReleasedS3(project, config, targets) {
     for (const definition of config.stores.filter(({ kind, roles }) => kind === 's3' && roles.includes('artifact')))
       results.push(await cleanStore(project, definition, eligible, unverified));
     await retireLocationAliases(project, eligible, seal);
-    await retireUploadLedger(project, eligible, seal);
+    await retireUploadLedger(
+      project.assetUploadRegistry(),
+      uploads.filter(({ value }) => eligible.has(value.sha256)),
+      seal
+    );
     const receipt = {
       issues: targets.issues.length,
       candidates: digests.size,
