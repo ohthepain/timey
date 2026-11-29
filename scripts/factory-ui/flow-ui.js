@@ -562,6 +562,96 @@ import { reorderedBlocks } from './flow-order.mjs';
     discussExpanded = !discussExpanded;
     renderIssueDiscuss();
   });
+
+  const folderChatToggle = $('folder-chat-toggle');
+  const folderChatDivider = $('folder-chat-divider');
+  let folderChat = null;
+
+  function closeFolderChat() {
+    folderChat.ui?.setVisible(false);
+    folderChat.ui?.destroy();
+    const host = $('folder-discuss');
+    host.replaceWith(host.cloneNode(false));
+    folderChat = null;
+  }
+
+  function renderFolderChat(available) {
+    if (folderChat && (!available || folderChat.query !== new URLSearchParams(folderLocation()).toString()))
+      closeFolderChat();
+    const open = Boolean(folderChat);
+    folderChatToggle.hidden = !available;
+    folderChatToggle.setAttribute('aria-expanded', String(open));
+    $('folder-workspace').toggleAttribute('data-chat-open', open);
+    folderChatDivider.hidden = !open;
+    $('folder-chat-panel').hidden = !open;
+  }
+
+  async function mountFolderChat(chat, location) {
+    const error = $('folder-chat-error');
+    error.hidden = true;
+    try {
+      const { selected } = await post('folder-discuss-action', { ...location, action: 'create' });
+      if (folderChat !== chat) return;
+      chat.ui = window.createProjectDiscussUI({
+        rootId: 'folder-discuss',
+        idPrefix: 'folder-',
+        fixedConversation: true,
+        request: (path) =>
+          path === '/api/project-discuss' || path.startsWith('/api/project-discuss?')
+            ? json('/api/folder-discuss?' + chat.query)
+            : json(path),
+        post: (_path, input) => post('folder-discuss-action', { ...input, ...location, conversationId: selected.id }),
+      });
+      const draft = $('folder-discuss-draft');
+      draft.setAttribute('aria-label', 'Message about ' + $('folder-workspace-title').textContent);
+      draft.placeholder = 'Ask about this folder, or type / to choose a skill…';
+      await chat.ui.setVisible(true);
+    } catch (failure) {
+      if (folderChat !== chat) return;
+      error.textContent = failure.message;
+      error.hidden = false;
+    }
+  }
+
+  function setFolderSplit(value) {
+    const percent = Math.round(Math.max(20, Math.min(80, value)));
+    $('folder-split').style.setProperty('--folder-contents-share', String(percent / 100));
+    folderChatDivider.setAttribute('aria-valuenow', String(percent));
+  }
+
+  folderChatToggle.addEventListener('click', () => {
+    if (folderChat) {
+      closeFolderChat();
+      renderFolderChat(true);
+      return;
+    }
+    const location = folderLocation();
+    folderChat = { query: new URLSearchParams(location).toString(), ui: null };
+    setFolderSplit(50);
+    renderFolderChat(true);
+    void mountFolderChat(folderChat, location);
+  });
+
+  folderChatDivider.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    folderChatDivider.focus({ preventScroll: true });
+    folderChatDivider.setPointerCapture(event.pointerId);
+  });
+  folderChatDivider.addEventListener('pointermove', (event) => {
+    if (!folderChatDivider.hasPointerCapture(event.pointerId)) return;
+    const { top, height } = $('folder-split').getBoundingClientRect();
+    const dividerHeight = folderChatDivider.offsetHeight;
+    setFolderSplit(((event.clientY - top - dividerHeight / 2) / (height - dividerHeight)) * 100);
+  });
+  folderChatDivider.addEventListener('keydown', (event) => {
+    const value = Number(folderChatDivider.getAttribute('aria-valuenow'));
+    const sizes = { ArrowUp: value - 5, ArrowDown: value + 5, Home: 20, End: 80 };
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    setFolderSplit(sizes[event.key]);
+  });
+
   const investigationUI = window.createInvestigationIssueUI({ request: json, post, changed: () => load(true) });
   const investigationControls = window.createInvestigationFlowControls({
     request: json,
@@ -1548,16 +1638,18 @@ import { reorderedBlocks } from './flow-order.mjs';
   function renderFolderWorkspace() {
     const workspace = $('folder-workspace');
     const selected = Boolean(state.folder || state.fileFolder);
+    const missing = missingFolder();
     workspace.hidden = !selected;
     workspace.closest('.workspace').classList.toggle('folder-open', selected);
     workspace.closest('.workspace').querySelector('.inspector').hidden = selected;
     $('graph-scroll').hidden = selected;
     $('graph-region').hidden = selected;
     $('flow-view-title').textContent = 'Issue flow';
-    $('issue-folder-content').hidden = !state.folder || missingFolder();
+    $('issue-folder-content').hidden = !state.folder || missing;
+    renderFolderChat(selected && !missing);
     if (!selected) return;
     $('folder-workspace-title').textContent = folderConfig?.folder?.label || state.fileFolder?.name || state.folder;
-    if (missingFolder()) return;
+    if (missing) return;
     folderSettingsUI.setLocation(folderLocation());
     $('issue-folder-content').hidden = !state.folder || folderConfig?.kind === 'plain';
     if (!state.folder || folderConfig?.kind === 'plain') return;

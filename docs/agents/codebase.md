@@ -852,6 +852,9 @@ attachment snapshots and explicit Stop/Resume/Retry/Steer. It never enters the i
 scheduler. `project-discuss-provider.mjs` connects those conversations to native
 Codex turns in the current project folder, handles permissions and conditional
 clarification, and registers the guarded tools in `project-discuss-tools.mjs`.
+Folder Chat uses the same conversation store. Its owner is the selected
+directory's path relative to the project, resolved by the same lookup as folder
+settings. The provider receives that path as workspace context.
 These tools call the existing Home and issue controls and return direct results.
 The `issue_edit` tool changes only original request wording and issue type; a
 wording change reruns Request clarification, while a type change applies that

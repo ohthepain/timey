@@ -16,6 +16,7 @@ import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
 import { investigationReportsBrowserChecks } from './flow-browser-investigation-reports.mjs';
 import { folderLayoutBrowserChecks, reportLibraryBrowserChecks } from './flow-browser-list-layouts.mjs';
+import { folderChatBrowserChecks } from './flow-browser-folder-chat.mjs';
 import { issueStatusFoldersBrowserChecks } from './flow-browser-issue-status-folders.mjs';
 import {
   issueDiscussWorkspaceChecks,
@@ -732,6 +733,9 @@ try {
   await check(flowBrowserScenarioNames['--folder-layout'], () =>
     folderLayoutBrowserChecks({ page, project, output, candidate, screenshot })
   );
+  await check(flowBrowserScenarioNames['--folder-chat'], () =>
+    folderChatBrowserChecks({ page, project, service, output, candidate, screenshot })
+  );
   await check('Manual Close remains discoverable after Merge and automatic closing needs no prompt', () =>
     manualCloseBrowserChecks({ page, project, service, output, root, poll, screenshot })
   );
@@ -1086,7 +1090,9 @@ try {
     await page.getByRole('heading', { name: 'flow', exact: true }).waitFor();
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
     assert.equal(await page.locator('#graph-scroll').isVisible(), false);
-    assert.equal(await page.locator('#folder-workspace').getByRole('button').count(), 2);
+    const folderView = page.locator('#folder-workspace');
+    for (const name of ['Chat', 'Open folder in Finder', 'Delete folder'])
+      await folderView.getByRole('button', { name, exact: true }).waitFor();
     page.once('dialog', (dialog) => void dialog.dismiss());
     await page.locator('#delete-sidebar-folder').click();
     await page.waitForFunction(() => !document.getElementById('delete-sidebar-folder').disabled);

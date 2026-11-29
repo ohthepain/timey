@@ -227,8 +227,9 @@ class ProjectDiscussProvider {
     this.service.serverControl?.allow('/api/flow-action', { issueId, action });
   }
   workspaceContext(session) {
-    const owner = session.ownership || {};
+    const { ownership: owner = {} } = session;
     if (owner.kind === 'night') return this.options.nightContext(owner.runId);
+    if (owner.kind === 'folder') return { folder: owner.path };
     if (owner.kind !== 'issue') return null;
     return this.issueContext(owner.issueId);
   }

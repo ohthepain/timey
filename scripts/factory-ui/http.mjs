@@ -38,20 +38,20 @@ import { runtimeInfo } from './runtime.mjs';
 import { queueResponse } from './queue-response.mjs';
 import { readQueue } from './data.mjs';
 import { issueClosurePreview } from './issue-decision.mjs';
-import { constants, createReadStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { constants, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
-import { join, basename } from 'node:path';
+import { join, basename, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { requireThat } from './common.mjs';
+import { digest, requireThat } from './common.mjs';
 import { uiDirectory } from './ui-source.mjs';
 import { ViewSources } from './view-sources.mjs';
 import { prepareNativeChat, nativeChatStatus } from '../factory-native-chat.mjs';
 import { recoverMergedStrategyDelivery } from './strategy-delivery-recovery.mjs';
 import { createIssueFlows, prepareFlowActionStores } from './flow-service.mjs';
 import { SidebarFiles } from './sidebar-files.mjs';
-import { folderSettingsView, changeFolderSettings } from './folder-settings-routes.mjs';
+import { folderSettingsView, changeFolderSettings, folderSettingsDirectory } from './folder-settings-routes.mjs';
 import { folderStrategies, changeFolderStrategy } from './folder-strategies.mjs';
 import { defaultIssueFolder } from './issue-folder-settings.mjs';
 import { projectAssetStorage, projectAssetStorageStatus } from './project-asset-storage.mjs';
@@ -95,6 +95,7 @@ async function body(request) {
     '/api/project-discuss-action',
     '/api/report-discuss-action',
     '/api/issue-discuss-action',
+    '/api/folder-discuss-action',
     '/api/night-discuss-action',
   ].includes(request.url)
     ? 12000000
@@ -209,6 +210,7 @@ const pauseSafeActions = {
   '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/project-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued', 'delete-note'],
   '/api/issue-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
+  '/api/folder-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/night-discuss-action': ['stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/report-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/flow-action': [
@@ -287,6 +289,21 @@ function issueDiscussAction(service, value) {
   requireThat(!['close', 'delete-note'].includes(action), 'Issue discussion remains attached to its issue.');
   return projectDiscuss(service).action(
     { ...value, ...(action === 'create' && { requestId: 'issue-' + ownership.issueId }) },
+    { ownership }
+  );
+}
+
+function folderDiscussOwner(service, { folder, root, path }) {
+  const directory = folderSettingsDirectory(service.root, { folder, root, path });
+  requireThat(lstatSync(directory, { throwIfNoEntry: false })?.isDirectory(), 'This folder no longer exists.');
+  return { kind: 'folder', path: relative(realpathSync(service.root), realpathSync(directory)) || '.' };
+}
+
+function folderDiscussAction(service, value) {
+  const ownership = folderDiscussOwner(service, value);
+  requireThat(!['close', 'delete-note'].includes(value.action), 'Folder discussion remains attached to its folder.');
+  return projectDiscuss(service).action(
+    { ...value, ...(value.action === 'create' && { requestId: 'folder-' + digest(ownership.path) }) },
     { ownership }
   );
 }
@@ -426,6 +443,7 @@ async function mutation(service, path, value, onStorageProgress) {
     '/api/night-discuss-action': () => nightDiscussAction(service, value),
     '/api/report-discuss-action': () => reportChatAction(service, value),
     '/api/issue-discuss-action': () => issueDiscussAction(service, value),
+    '/api/folder-discuss-action': () => folderDiscussAction(service, value),
     '/api/investigation-report-delete': async () => {
       const reports = new InvestigationReports(service.root);
       await stageReportDeletionAssets(service, value.ids);
@@ -778,6 +796,8 @@ async function read(service, request, response, owner) {
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/issue-discuss': () =>
       projectDiscuss(service).view(undefined, issueDiscussOwner(service, issue(selectedIssue))),
+    '/api/folder-discuss': () =>
+      projectDiscuss(service).view(undefined, folderDiscussOwner(service, Object.fromEntries(url.searchParams))),
     '/api/night-discuss': () =>
       projectDiscuss(service).view(undefined, nightDiscussOwner(service, url.searchParams.get('run'))),
     '/api/project-discuss': () => projectDiscuss(service).view(url.searchParams.get('conversation')),
