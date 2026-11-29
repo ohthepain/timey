@@ -886,7 +886,18 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('skip-retro').disabled = busy;
   }
 
+  function updateDiscardAvailability(busy) {
+    const discard = $('discard-work');
+    discard.hidden = !state.view?.canDiscardWork;
+    discard.disabled = busy || storeUnavailable() || state.newActionsPaused;
+  }
+
+  function playbackNeedsApproval(issue) {
+    return issue?.state === 'needs-approval' || issue?.ownership?.attemptId?.startsWith('discard-work:');
+  }
+
   function updatePlaybackAvailability(busy) {
+    updateDiscardAvailability(busy);
     const button = $('issue-playback');
     const playback = state.view?.autoplay;
     const mode = playbackAction(state.view?.flow?.blocks || []);
@@ -894,7 +905,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const routeAction = ['start', 'resume', 'pause'].includes(mode);
     const closed = issue?.location === 'closed' || issue?.status === 'closed';
     const showArchive = mode === 'archive';
-    const pending = state.view?.issue?.state === 'needs-approval';
+    const pending = playbackNeedsApproval(issue);
     button.hidden = mode === 'hidden';
     const issueState = playbackIssueState();
     const indicator = $('closed-issue-indicator');
@@ -5114,6 +5125,10 @@ import { reorderedBlocks } from './flow-order.mjs';
     else showError(message);
     if (needsRefresh) void load(true);
   }
+  $('discard-work').addEventListener('click', () => {
+    if (window.confirm('Discard this paused run and release its retained evidence?'))
+      void action('discard-work', { confirmed: true });
+  });
   $('issue-playback').addEventListener('click', () => {
     const mode = playbackAction(state.view?.flow?.blocks || []);
     if (mode === 'pause') return void action('pause');

@@ -300,7 +300,7 @@ function assertIdle(service, issueId) {
 }
 
 async function sharedSourceWorkspace(service, ctx, record) {
-  if (ctx.flow.reopen && !ctx.flow.sourceCheckpoint) return ctx.flow.workspace;
+  if ((ctx.flow.reopen || ctx.flow.discardedWork) && !ctx.flow.sourceCheckpoint) return ctx.flow.workspace;
   const { sourceCheckpoint: checkpoint, sourceUnavailable: unavailable } = ctx.flow;
   const sourceRunner = ctx.flow.sourceUnavailableRunnerId || ctx.flow.workspaceRunnerId;
   let saved = ctx.flow.workspace || record.chatCheckout;
@@ -352,7 +352,11 @@ async function workspaceFor(service, ctx, prepare = true) {
   };
   const saved = await sharedSourceWorkspace(service, ctx, record);
   requireThat(prepare || saved?.checkout, 'The issue needs a saved checkout before accepting its result.');
-  const suffix = ctx.flow.reopen ? '-follow-up-' + ctx.flow.reopen.id.slice(0, 8) : '';
+  const suffix = ctx.flow.discardedWork
+    ? '-' + ctx.flow.discardedWork.id
+    : ctx.flow.reopen
+      ? '-follow-up-' + ctx.flow.reopen.id.slice(0, 8)
+      : '';
   const workspace = saved?.checkout
     ? { checkout: saved.checkout, branch: saved.branch, base: saved.base }
     : {
@@ -1123,13 +1127,15 @@ async function runModel(service, ctx, owned, options) {
       : 'workspace-write';
   if (sandbox === 'workspace-write' && !workspace.temporary) guardBlock(service, ctx, 'implement', workspace.base);
   const state = conversationState(service.root, ctx.issue.id);
-  const savedBlock = state.flowBlocks?.[ctx.block.id];
+  const saved = state.flowBlocks?.[ctx.block.id];
+  const savedBlock = saved?.discardedWorkId === ctx.flow.discardedWork?.id ? saved : undefined;
   requireThat(
     !savedBlock?.startup || savedBlock.startup.status === 'ready',
     'Chat startup is uncertain. Reconcile the original connection before continuing.'
   );
   const basis = modelConversationBasis(ctx, tools);
   const { previous, recover, binding } = modelConversationBinding(service, ctx, state, savedBlock, basis);
+  if (ctx.flow.discardedWork) binding.discardedWorkId = ctx.flow.discardedWork.id;
   const resumeRepair = options.repair?.error.resumeRepair;
   requireThat(
     !resumeRepair || binding.threadId === resumeRepair.threadId,

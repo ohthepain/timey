@@ -545,6 +545,26 @@ async function observeAction(interact) {
 function clickAction(locator) {
   return observeAction(() => locator.click());
 }
+async function checkDiscardPlayback() {
+  const discard = page.getByRole('button', { name: 'Discard work', exact: true });
+  await discard.waitFor();
+  page.once('dialog', (dialog) => void dialog.accept());
+  const discarded = await clickAction(discard);
+  assert.ok(discarded.flow.blocks.every(({ attempts }) => attempts.length === 0));
+  const start = page.locator('#issue-playback[data-playback-mode="start"]:enabled');
+  await start.waitFor();
+  assert.equal(await discard.isVisible(), false);
+  writeFileSync(
+    join(output, 'discard-work-playback.json'),
+    JSON.stringify(
+      { issueId, revision: discarded.flow.revision, playback: await start.getAttribute('data-playback-mode') },
+      null,
+      2
+    )
+  );
+  await screenshot('discard-work-playback');
+}
+
 async function selectBlock(id) {
   const locator = page.locator('.block-card[data-block="' + id + '"]');
   if ((await locator.getAttribute('aria-pressed')) === 'true') return;
@@ -2833,6 +2853,7 @@ try {
     assert.equal(await page.locator('#waiting-block').isVisible(), false);
     await page.reload();
     assert.equal((await view()).flow.blocks.find(({ id }) => id === sync.id).attempts.at(-1).status, 'completed');
+    await checkDiscardPlayback();
     assert.deepEqual(logs.pageErrors, []);
   });
   await check(issueHeaderCloseCheck, async () => {

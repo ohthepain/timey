@@ -95,6 +95,8 @@ async function evidenceUploads(project, digests) {
     for (const store of stores) {
       const target = await store.describeUpload(upload.value);
       if (target.bucket === upload.value.bucket && target.objectKey === upload.value.objectKey) {
+        if (upload.value.deletingBy || upload.value.writers?.length)
+          throw Error('Wait for the active artifact upload or background cleanup before deleting archive objects.');
         matched.push(upload);
         break;
       }

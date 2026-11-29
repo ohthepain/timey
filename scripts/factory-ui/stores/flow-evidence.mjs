@@ -24,7 +24,7 @@ export async function retainFlowEvidence(stores, issueId, flow, operationId, own
   });
   const key = 'evidence/' + issueId;
   const previous = await stores.coordination.get(key);
-  const manifest = mergeEvidenceManifests(previous?.value, incoming);
+  const manifest = mergeEvidenceManifests(previous?.value, incoming, owner?.attemptId);
   if (sameEvidenceManifest(previous, manifest)) return incoming.gaps;
   await publishEvidenceManifest(stores, issueId, owner, operationId, key, previous, manifest);
   return incoming.gaps;
@@ -73,12 +73,28 @@ async function publishEvidenceManifest(stores, issueId, owner, operationId, key,
   );
 }
 
-function mergeEvidenceManifests(previous = {}, incoming) {
+function mergeEvidenceFiles(previous, incoming, attemptId) {
+  const key = (file) => file.path + '\0' + file.sha256;
+  const merged = new Map(previous.map((file) => [key(file), file]));
+  for (const file of incoming) {
+    const old = merged.get(key(file));
+    if (!attemptId && !old?.attemptIds?.length) {
+      merged.set(key(file), file);
+      continue;
+    }
+    const attemptIds = unique([...(old?.attemptIds || []), ...(attemptId ? [attemptId] : [])], (id) => id);
+    const unowned = !attemptId || old?.unowned || (old && !old.attemptIds?.length);
+    merged.set(key(file), { ...file, attemptIds, ...(unowned && { unowned: true }) });
+  }
+  return [...merged.values()];
+}
+
+function mergeEvidenceManifests(previous = {}, incoming, attemptId) {
   const { files = [], gaps = [] } = previous;
   return {
     ...previous,
     ...incoming,
-    files: unique([...files, ...incoming.files], (file) => file.path + '\0' + file.sha256),
+    files: mergeEvidenceFiles(files, incoming.files, attemptId),
     gaps: unique([...gaps, ...incoming.gaps], (gap) => JSON.stringify(gap)),
   };
 }
