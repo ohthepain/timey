@@ -72,7 +72,7 @@ function assertPRState(pr, draft) {
   requireThat(Number.isSafeInteger(pr.number) && pr.number > 0, 'GitHub did not return an actual PR number.');
   requireThat(
     pr.state === 'open' && pr.draft === draft,
-    'Publication did not return an open PR with the requested draft status.'
+    draft ? 'Publication did not return an open draft PR.' : 'Publication did not return an open, non-draft PR.'
   );
 }
 
