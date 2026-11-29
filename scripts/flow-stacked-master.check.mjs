@@ -123,7 +123,11 @@ function workExecutor(event, commands, work, events) {
     await onWorkspace(flow.workspace);
     const name = issue.title;
     events.push({ event, name, base, repair: Boolean(ctx.details.stackedRepair) });
-    if (ctx.details.stackedRepair && event === 'stack-repair') return { status: 'blocked', summary: 'No repair found' };
+    if (ctx.details.stackedRepair && event === 'stack-repair') {
+      const enclosingAttempt = ctx.attempt.id.replace(/-repair$/, '');
+      assert.ok(!ctx.block.attempts.some(({ id }) => id === enclosingAttempt));
+      return { status: 'blocked', summary: 'No repair found' };
+    }
     const outcome = await work(name, checkout, ctx);
     if (outcome) return outcome;
     writeFileSync(join(checkout, name), name + '\n');
@@ -460,6 +464,32 @@ test('Retry reuses the saved stack and child commits after a focused runner erro
   assert.equal(f.remote.prs.length, 2);
   assert.equal(initialPR.state, 'closed');
   assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
+});
+
+test('Retry verifies a committed repair above the retained integrated children', async (t) => {
+  const f = await project(t, {
+    suite:
+      "import assert from 'node:assert/strict'; import { existsSync } from 'node:fs'; assert.ok(existsSync('repair'));",
+  });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.equal(saved.report.suites[0].status, 'failed');
+  assert.equal(saved.attempt.status, 'blocked');
+  const { checkout } = saved.flow.workspace;
+  writeFileSync(join(checkout, 'repair'), 'repair\n');
+  git(checkout, 'add', 'repair');
+  git(checkout, 'commit', '-qm', 'Repair the assembled candidate');
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
+  await f.action('continue', { issueId: master.id, blockId: block.id, revision: saved.flow.revision });
+  await f.flows.active.get(master.id)?.task;
+  const resumed = f.readWork(master.id);
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.attempt.result.stackedVerification.head, head);
+  assert.deepEqual(resumed.report.children, saved.report.children);
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+  assert.equal(f.events.filter(({ event }) => event === 'merge').length, 2);
 });
 
 test.after(() => {

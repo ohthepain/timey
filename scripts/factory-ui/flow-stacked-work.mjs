@@ -82,6 +82,33 @@ function artifact(path) {
   return { path, sha256: digest(readFileSync(path)) };
 }
 
+function readStackReport(attempt) {
+  const evidence = attempt.evidence?.find(({ key }) => key === 'stackedRun');
+  if (!evidence || !existsSync(evidence.path)) return null;
+  const bytes = readFileSync(evidence.path);
+  requireThat(digest(bytes) === evidence.sha256, 'The retained stack report changed. Reconcile it before retrying.');
+  return JSON.parse(bytes);
+}
+
+function retainedStackReport(block, branch, head) {
+  const matches = (report) => report?.branch === branch && report.suites[0]?.head === head;
+  for (const attempt of [...block.attempts].reverse()) {
+    const report = readStackReport(attempt);
+    if (matches(report)) return report;
+  }
+}
+
+function sameIntegratedChildren(saved, current) {
+  const ids = (children) => JSON.stringify(children.map(({ id }) => id));
+  return (
+    ids(saved) === ids(current) &&
+    saved.every(
+      ({ status, focused, integration }) =>
+        status === 'integrated' && [focused, integration].every((outcome) => outcome?.status === 'passed')
+    )
+  );
+}
+
 function assertSettledChild(result, title) {
   requireThat(
     !result?.input && !['running', 'stopping', 'uncertain'].includes(result?.status),
@@ -236,18 +263,25 @@ class StackedWork {
     const origin = this.ctx.block.attempts.find(({ id }) => saved.branch === 'codex/stack-' + id);
     requireThat(this.ctx.continuing && origin, 'Retry the Work attempt that created the saved stack.');
     requireSavedCheckout(saved, saved.branch, join(this.root, namespace, 'stack-' + origin.id));
-    const heads = [
-      saved.base,
-      checkoutHead(saved.checkout),
-      remoteRevision(saved.checkout, this.target.remote, saved.branch),
-    ];
-    requireThat(
-      heads.every((head) => head === base),
-      'The saved stack or delivery target has advanced. Reconcile its Git history before retrying.'
-    );
+    requireThat(base === saved.base, 'The delivery target has advanced. Reconcile it before retrying Stacked Work.');
     this.stack = saved;
     this.stackId = origin.id;
+    const local = checkoutHead(saved.checkout);
+    const remote = remoteRevision(saved.checkout, this.target.remote, saved.branch);
+    if (![local, remote].every((head) => head === base)) return this.resumeIntegratedStack(local, remote);
     for (const child of this.children) this.retainChildWork(child, base);
+  }
+
+  resumeIntegratedStack(local, remote) {
+    const previous = retainedStackReport(this.ctx.block, this.stack.branch, remote);
+    requireThat(previous, 'The remote stack differs from the retained assembled candidate.');
+    requireThat(
+      sameIntegratedChildren(previous.children, this.children),
+      'The stack membership or child proof changed.'
+    );
+    requireThat(git(this.stack.checkout, 'merge-base', local, remote) === remote, 'The saved stack history diverged.');
+    this.children = previous.children;
+    this.report.children = this.children;
   }
 
   retainChildWork(child, base) {
