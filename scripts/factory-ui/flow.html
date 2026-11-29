@@ -78,6 +78,9 @@
       #app[data-issue-discuss-expanded] {
         grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
       }
+      #app[data-issue-discuss-expanded][data-investigate-view] {
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      }
       #app[data-issue-discuss-expanded] .inspector {
         display: none;
       }
@@ -192,7 +195,6 @@
             <circle cx="11" cy="12.5" r="3.5" />
           </svg>
         </button>
-        <button type="button" class="small-button" data-project-home="investigate">Investigate</button>
       </div>
       <div class="factory-header-tools">
         <div class="project-actions-row">
@@ -271,16 +273,28 @@
         >
           Tests
         </button>
-        <button
-          id="project-tab-discuss"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-discuss"
-          data-project-tab="discuss"
-        >
-          Discuss
-        </button>
+        <div class="project-inquiry-tabs">
+          <button
+            id="project-tab-discuss"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="project-discuss"
+            data-project-tab="discuss"
+          >
+            Discuss
+          </button>
+          <button
+            id="project-tab-investigate"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="app"
+            data-project-tab="investigate"
+          >
+            Investigate
+          </button>
+        </div>
         <button
           id="project-tab-night"
           type="button"
@@ -381,6 +395,14 @@
         ></div>
       </aside>
       <main class="flow-main">
+        <div id="project-investigate" class="project-investigate" hidden>
+          <label
+            >Investigation
+            <select id="project-investigation-picker"></select
+          ></label>
+          <button type="button" class="primary-button" data-project-home="investigate">Start an investigation</button>
+          <p id="project-investigate-error" class="home-error" role="alert"></p>
+        </div>
         <aside id="provider-status-banner" class="provider-status-banner" role="status" hidden>
           <span data-provider-status-text></span>
           <button type="button" data-provider-settings-open>Factory settings</button>

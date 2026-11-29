@@ -79,7 +79,11 @@ import { flowFolderSettingsBrowserChecks } from './flow-browser-folder-settings.
 import { flowFollowupsBrowserChecks } from './flow-browser-followups.mjs';
 import { investigationProposals } from './investigation-followups-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
-import { projectNavigationBrowserChecks, unavailableNavigationIssue } from './flow-browser-project-navigation.mjs';
+import {
+  projectInvestigateBrowserChecks,
+  projectNavigationBrowserChecks,
+  unavailableNavigationIssue,
+} from './flow-browser-project-navigation.mjs';
 import {
   projectHomeBrowserChecks,
   investigationFlowsBrowserChecks,
@@ -874,6 +878,11 @@ try {
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
       projectNavigationBrowserChecks({ page, poll, screenshot, output, candidate, project, service, root })
+    )
+  );
+  await check(flowBrowserScenarioNames['--project-investigate'], () =>
+    withQueueConfiguration({ page, project, root }, () =>
+      projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot })
     )
   );
   await check(inboxFlowCheck, () => inboxFlowBrowserChecks({ page, service, project, poll, screenshot, output }));

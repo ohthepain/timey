@@ -426,8 +426,8 @@ action response refreshes the issue and re-enables its controls without
 reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
-the order and destinations of the Home, Issues, Reports, Discuss, Automate me, and
-Admin tabs, and the relocated Factory controls. It saves desktop and narrow
+the order and destinations of the project tabs, and the shared Factory controls.
+It saves desktop and narrow
 screenshots alongside the measured layout and navigation in `project-header-proof.json`.
 The focused server-control test checks that Pause and Restart stay disabled until
 the initial server status initializes the header controls.
@@ -442,6 +442,12 @@ Run `--ci-part=1b --interface-state --sidebar-labels` to check the original CI o
 flows open and refresh with Destination aligned to the bottom at both tested heights.
 `--ci-part=2 --capture-folder-issue --save-request-route --stop-work` checks that
 the running block stays centered when the workspace header changes height after reload.
+
+`node scripts/flow-browser.mjs --project-investigate` checks that Investigate
+follows Discuss in the header. It measures the investigation workspace below the
+header, switches to Discuss and back, and opens a block in the restored
+investigation. It saves the observations in `project-investigate.json`
+and captures screenshots before and after switching tabs.
 
 `node scripts/factory-project-account-browser.mjs` starts a disposable Timey
 instance and Factory server. It opens every project tab at 390px while Login is
