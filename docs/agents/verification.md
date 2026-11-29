@@ -88,9 +88,13 @@ Grouped Merge receipts keep the original Work verdicts with their scope and
 tested tree, plus each candidate browser replay in execution order. To bind a
 focused command to a particular child, list the matching `focusedTests` argument
 array in that child's Work verdict. A legacy Work command without a per-child
-mapping is shown as a shared replay. Close and Retro flag missing and earlier
-Work proof alongside any replay. A passing fixture run with a dirty parent
-checkout stays in the repair history with that qualification.
+mapping is shown as a shared replay. Close keeps the earlier verdict and clears
+its outstanding check when a passing replay matches the delivered commit and
+tree and covers the child's declared commands. Shared and partial checks keep
+the uncovered requirement visible. A verified repair artifact can include
+`subIssueProof` observations by child ID. Use `nextAction` to identify the
+behavior a partial observation leaves outstanding. A passing fixture run with a
+dirty parent checkout stays in the repair history with that qualification.
 
 Merge retains a timing record with the candidate and target revisions, CI run
 and attempt IDs, and repair attempt and turn IDs. It measures target refreshes,
@@ -99,6 +103,14 @@ merge confirmation. The queue interval starts at GitHub's workflow creation
 for an initial run. The execution interval spans observed jobs. The record
 labels missing endpoints and unattributed time, and counts overlapping
 intervals once when reconciling total elapsed time. Retro links to this record.
+
+When a connection interruption pauses Merge, Retry links the CI jobs already
+observed for the same PR, head, and comparison target. It validates retained
+failure output against the current run attempt and its saved digests before
+reuse. The timing record shows the failed checks' completion time, when
+Factory collected their evidence, and when it handed off to the repair worker.
+When the job completion time is unavailable, the record shows an unknown
+interval. Retry timing covers only the period within that attempt.
 
 The focused Merge and Close executor checks exercise target drift, retrieval of
 the replay log by hash, and a Close with no rerun. The PR #141 regression fixture
@@ -706,7 +718,10 @@ When a Merge repair returns a browser observation in `files.result`, its source
 commit and tree must match the delivered candidate. The Merge receipt, Close
 delivery manifest, and Retro delivery receipt export link that browser proof
 with its repair round, environment, and digest. The Work proof keeps its own
-candidate identity.
+candidate identity and focused commands. For tree-changing repairs, the receipt
+records the feature replay or the evidence gap at each repaired candidate.
+Close rechecks the replay attachments for the delivered candidate. Passing CI
+alone does not establish that the requested feature was replayed.
 
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.

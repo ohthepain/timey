@@ -96,6 +96,20 @@ function ciIntervals({ jobs, queuedAt, status, ...identity }) {
   ];
 }
 
+function repairHandoff(failure, attemptId, attemptStartedAt, handoffAt) {
+  const startedAt =
+    failure.availableAt &&
+    new Date(Math.max(Date.parse(failure.availableAt), Date.parse(attemptStartedAt))).toISOString();
+  return {
+    ...failure,
+    phase: 'failure-evidence-available',
+    handoffAttemptId: attemptId,
+    handoffAt,
+    startedAt,
+    finishedAt: handoffAt,
+  };
+}
+
 export function mergeTiming(folder, attempt, repository) {
   const startedAt = attempt.startedAt ?? now();
   const intervals = [];
@@ -103,6 +117,12 @@ export function mergeTiming(folder, attempt, repository) {
   return {
     record(phase, interval) {
       intervals.push({ phase, ...interval });
+    },
+    failureHandoff(failures = []) {
+      const handoffAt = now();
+      const handoffs = failures.map((failure) => repairHandoff(failure, attempt.id, startedAt, handoffAt));
+      intervals.push(...handoffs);
+      return handoffs.map(timed);
     },
     checks(revision, checks = []) {
       const observed = checks.map((check) => observedJob(repository, check)).filter(({ runId }) => runId != null);

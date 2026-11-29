@@ -8,6 +8,7 @@ import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { flowClosureArtifact, prepareFlowPublication, publishFlowPR } from './factory-ui/flow-delivery.mjs';
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
+import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { decideIssue } from './factory-ui/issue-decision.mjs';
 import { readQueue } from './factory-ui/data.mjs';
@@ -426,7 +427,15 @@ test('Close retains browser proof only for the delivered repair commit and tree'
   const f = fixture(t);
   const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
   const browser = join(f.folder, 'repair-browser.json');
-  writeFileSync(browser, JSON.stringify({ fixture: 'GitHub responses are simulated.' }));
+  writeFileSync(
+    browser,
+    JSON.stringify({
+      sourceCommit: head,
+      sourceTree: tree,
+      sourceDiff: '',
+      fixture: 'GitHub responses are simulated.',
+    })
+  );
   const file = { path: browser, sha256: digest(readFileSync(browser)) };
   const repairBrowserProof = { attemptId: 'merge-1', round: 2, sourceCommit: head, sourceTree: tree, file };
   const receipt = join(f.folder, 'receipt.json');
@@ -448,6 +457,159 @@ test('Close retains browser proof only for the delivered repair commit and tree'
     );
   }
 });
+
+test('Inbox Close applies matching repair observations and keeps the narrow Action list replay visible', (t) => {
+  const f = fixture(t);
+  const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  const children = [
+    ['20261128T150540139-877d3b9773f2ad4c', 'PostgreSQL usage'],
+    ['20261128T150843613-15f072e68ab82d8b', 'Header Flow control'],
+    ['20261128T151130926-8d92cd92e193adc1', 'Linked, unlinked and resumable actions'],
+    ['20261128T152329123-d15aea08d8e1bc6d', 'Header startup revision'],
+  ].map(([id, requestedProof]) => ({ id, title: requestedProof, requestedProof }));
+  const command = ['node', 'scripts/flow-browser.mjs', '--actions-menu'];
+  const observations = children.map(({ id, requestedProof }) => ({
+    id,
+    status: 'passed',
+    observation: requestedProof,
+  }));
+  const verdicts = observations.map((observation) => ({
+    ...observation,
+    focusedTests: [
+      ['node', '--test', 'scripts/factory-header.check.mjs'],
+      ...(observation.id === children[2].id ? [command] : []),
+    ],
+  }));
+  const merged = closureReplayFixture(f, children, verdicts, command);
+  const browser = { ...merged.browser, children: [merged.browser.children[2]] };
+  const art = { sourceCommit: head, sourceTree: tree, sourceDiff: '', sourceClean: true, subIssueProof: observations };
+  for (const variant of ['matching', 'wrong tree', 'wrong commit', 'missing', 'changed bytes', 'partial']) {
+    const observation =
+      variant === 'partial'
+        ? { ...art, subIssueProof: [observations[0], { ...observations[2], nextAction: 'Check unlinked actions.' }] }
+        : {
+            ...art,
+            sourceTree: variant === 'wrong tree' ? 'earlier-tree' : tree,
+            sourceCommit: variant === 'wrong commit' ? 'earlier-head' : head,
+          };
+    const file = merged.retain('repair.json', observation);
+    if (variant === 'missing') unlinkSync(file.path);
+    if (variant === 'changed bytes') writeFileSync(file.path, '{}');
+    const repairBrowserProof = {
+      sourceCommit: head,
+      sourceTree: tree,
+      file,
+      environment: { fixture: 'Disposable Factory.' },
+    };
+    const snapshot = merged.snapshot({ browser, repairBrowserProof });
+    for (const [index, row] of snapshot.children.entries()) {
+      const applies = variant === 'matching' || (variant === 'partial' && index === 0);
+      assert.equal(
+        row.outstandingProof,
+        applies
+          ? null
+          : variant === 'partial' && index === 2
+            ? 'Check unlinked actions.'
+            : children[index].requestedProof,
+        variant
+      );
+      assert.equal(row.verdict.tree, 'earlier-tree', variant);
+      assert.deepEqual(row.browserReplay?.coversEarlierCheck, index === 2 ? false : undefined, variant);
+      if (applies) assert.equal(row.repairObservation.observation, observations[index].observation, variant);
+    }
+  }
+});
+
+test('Close reconciles five browser bindings with earlier verdicts and keeps unmet proof visible', (t) => {
+  const f = fixture(t);
+  const command = ['node', 'scripts/flow-browser.mjs', '--asset-storage'];
+  const children = Array.from({ length: 5 }, (_, index) => ({
+    id: 'child-' + index,
+    title: 'Child ' + index,
+    requestedProof: 'Show requested behavior ' + index,
+  }));
+  const verdicts = children.map(({ id }) => ({
+    id,
+    status: 'passed',
+    observation: 'Earlier result.',
+    focusedTests: [command],
+  }));
+  const { snapshot, browser, retain, work, issue } = closureReplayFixture(f, children, verdicts, command);
+  const variants = [
+    { name: 'matching', browser, covered: 5 },
+    { name: 'failed', browser: { ...browser, exit: 1 }, covered: 0 },
+    {
+      name: 'wrong tree',
+      browser: { ...browser, candidate: { ...browser.candidate, tree: 'wrong-tree' } },
+      covered: 0,
+    },
+    { name: 'missing child binding', browser: { ...browser, children: browser.children.slice(0, 4) }, covered: 4 },
+    { name: 'missing live authorization', browser, covered: 4 },
+  ];
+  for (const variant of variants) {
+    if (variant.name === 'missing live authorization')
+      work.result.liveProofRequirements = reportedLiveProofRequirements(
+        { issue, attempt: work },
+        {
+          liveProofRequirements: [{ id: children[4].id, check: 'Observe a disposable live PR transition.' }],
+        }
+      );
+    const rows = snapshot({ browser: variant.browser }).children;
+    assert.equal(rows.filter(({ outstandingProof }) => !outstandingProof).length, variant.covered, variant.name);
+    assert.ok(
+      rows.every(({ verdict }) => verdict.tree === 'earlier-tree'),
+      variant.name
+    );
+    if (variant.covered === 4) assert.ok(rows[4].outstandingProof, variant.name);
+  }
+  const changed = retain('changed.json', {
+    passed: true,
+    candidate: { revision: browser.candidate.head, tree: browser.candidate.tree },
+  });
+  writeFileSync(changed.path, '{}');
+  assert.ok(
+    snapshot({ browser: { ...browser, results: changed } }).children.every(({ outstandingProof }) => outstandingProof)
+  );
+});
+
+function closureReplayFixture(f, children, verdicts, command) {
+  const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  const retain = (name, value) => {
+    const path = join(f.folder, name);
+    const bytes = JSON.stringify(value);
+    writeFileSync(path, bytes);
+    return { path, sha256: digest(bytes) };
+  };
+  const issue = { ...f.ctx.issue, issue_group: { children } };
+  const work = {
+    id: 'work-inbox',
+    status: 'completed',
+    result: { head: f.workspace.base, tree: 'earlier-tree' },
+    artifacts: { files: { subIssueProof: retain('work.json', verdicts) } },
+  };
+  const result = { pr: 17, head, revision: 'merge-revision' };
+  f.ctx.flow.blocks.push(
+    { kind: 'work', attempts: [work] },
+    { kind: 'merge', attempts: [{ status: 'completed', result }] }
+  );
+  return {
+    issue,
+    work,
+    retain,
+    snapshot(proof) {
+      result.deliveryReceipt = retain('receipt.json', { candidate: { commit: head, tree }, ...proof });
+      return groupClosureProof(f.root, issue, f.ctx.flow, f.workspace.checkout, head);
+    },
+    browser: {
+      candidate: { head, tree },
+      command,
+      exit: 0,
+      log: retain('browser.log', 'Browser check passed.'),
+      results: retain('browser.json', { passed: true, candidate: { revision: head, tree, clean: true } }),
+      children: children.map(({ id }) => ({ id, attemptId: work.id, checks: [command], shared: false })),
+    },
+  };
+}
 
 test('Close retains exact delivery evidence when the local target checkout lags', async (t) => {
   const f = fixture(t);

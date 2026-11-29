@@ -18,7 +18,12 @@ import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.
 import { StrategyProvider } from './strategy-provider.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { requireGroupProof } from './flow-group-proof.mjs';
-import { exactDeliveryReceipt, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
+import {
+  exactDeliveryReceipt,
+  receiptBrowserReplay,
+  receiptFeatureProof,
+  receiptRepairBrowserProof,
+} from './flow-repair-evidence.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { evidencePath } from './stores/evidence.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
@@ -601,7 +606,13 @@ export function deliveryWorkProof(ctx, candidate) {
       const attempt = latestCurrentAttempt(block);
       const file = attempt?.artifacts?.files?.proof;
       const tree = attempt?.result?.tree;
-      const record = { blockId: block.id, attemptId: attempt?.id, head: attempt?.result?.head, tree };
+      const record = {
+        blockId: block.id,
+        attemptId: attempt?.id,
+        head: attempt?.result?.head,
+        tree,
+        focusedTests: attempt?.result?.focusedTests,
+      };
       if (attempt?.status !== 'completed' || !file?.sha256) return { ...record, status: 'missing' };
       try {
         if (digest(readFileSync(evidencePath(ctx.evidenceRoot, file.path, file.sha256))) === file.sha256)
@@ -660,6 +671,7 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
     revision: delivered.mergeCommit,
   });
   const browser = receiptBrowserReplay(ctx.evidenceRoot, deliveryReceipt, candidate);
+  const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate);
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, {
     commit: candidate.head,
     tree: candidate.tree,
@@ -673,6 +685,7 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
     workProof,
     deliveryReceipt,
     browser,
+    featureProof,
     repairBrowserProof,
   });
   return {
