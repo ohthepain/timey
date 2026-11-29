@@ -114,6 +114,83 @@ async function checkIssuesTab(page, output) {
   return issues;
 }
 
+async function checkHeaderButton(page, heading, label) {
+  const button = heading.getByRole('button', { name: label, exact: true });
+  const background = () =>
+    button.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return [style.backgroundColor, style.backgroundImage];
+    });
+  const resting = await background();
+  assert.deepEqual(resting, ['rgba(0, 0, 0, 0)', 'none'], label);
+  await heading.locator('#rename-issue').focus();
+  let tabStops = 0;
+  do {
+    await page.keyboard.press('Tab');
+    tabStops++;
+  } while (tabStops < 12 && !(await button.evaluate((element) => element === document.activeElement)));
+  assert.ok(await button.evaluate((element) => element === document.activeElement), label + ' was not reached by Tab');
+  const focused = await background();
+  assert.deepEqual(focused, resting, label);
+  return { label, tabStops, resting, focused };
+}
+
+async function checkMasterHeader(page, heading) {
+  const removedButtons = Object.fromEntries(
+    await Promise.all(
+      ['Inspect UI', 'View index'].map(async (label) => [
+        label,
+        await heading.getByRole('button', { name: label, exact: true }).count(),
+      ])
+    )
+  );
+  assert.deepEqual(removedButtons, { 'Inspect UI': 0, 'View index': 0 });
+  const childLinks = await heading
+    .getByRole('list', { name: 'Sub-issues', exact: true })
+    .getByRole('link')
+    .evaluateAll((links) =>
+      links.map((link) => ({
+        label: link.textContent,
+        textAlign: getComputedStyle(link).textAlign,
+        left: link.getBoundingClientRect().left,
+      }))
+    );
+  assert.equal(childLinks.length, children.length);
+  assert.ok(childLinks.every(({ textAlign, left }) => textAlign === 'left' && left === childLinks[0].left));
+
+  const nickname = await checkHeaderButton(page, heading, 'Edit nickname');
+  await page.keyboard.press('Enter');
+  await heading.getByRole('textbox', { name: 'Issue nickname', exact: true }).waitFor();
+  await heading.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const refresh = await checkHeaderButton(page, heading, 'Refresh');
+  const [response] = await Promise.all([
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/flow' &&
+        url.searchParams.get('issue') === master &&
+        url.searchParams.get('refresh') === 'true'
+      );
+    }),
+    page.keyboard.press('Space'),
+  ]);
+  assert.equal(response.status(), 200);
+  const refreshMessage = page.getByText('Current view refreshed.', { exact: true });
+  await refreshMessage.waitFor();
+  return {
+    removedButtons,
+    childLinks,
+    nickname: { ...nickname, key: 'Enter', editorOpened: true },
+    refresh: {
+      ...refresh,
+      key: 'Space',
+      request: new URL(response.url()).search,
+      status: response.status(),
+      message: await refreshMessage.textContent(),
+    },
+  };
+}
+
 async function checkIssueWorkspace(page, output) {
   await page.goto('/?issue=' + master);
   const sidebar = page.locator('#open-issues [data-issue]');
@@ -125,6 +202,7 @@ async function checkIssueWorkspace(page, output) {
   assert.equal(await center.textContent(), 'Master');
   assert.equal(await center.evaluate((badge) => getComputedStyle(badge).backgroundColor), 'rgb(250, 204, 21)');
   const centerWidth = (await center.boundingBox()).width;
+  const header = await checkMasterHeader(page, heading);
   await page.locator('#open-issues').screenshot({ path: join(output, 'master-issue-left.png') });
   await heading.screenshot({ path: join(output, 'master-issue-center.png') });
 
@@ -133,7 +211,7 @@ async function checkIssueWorkspace(page, output) {
     await heading.getByRole('heading', { name: titles[id], exact: true }).waitFor();
     assert.equal(await center.isVisible(), false, id);
   }
-  return { left, centerWidth };
+  return { left, centerWidth, header };
 }
 
 async function observeIndependentIssue(page, id, title) {
@@ -262,15 +340,19 @@ async function withIssueGroup({ page, project, root }, group, check) {
   });
 }
 
-export async function masterIssueBrowserChecks({ page, project, root, output }) {
+export async function masterIssueBrowserChecks({ page, project, root, output, candidate }) {
   await withHealthyBrowserFixture(page, async () => {
     await withIssueGroup({ page, project, root }, { master, children, titles }, async () => {
-      const { left, centerWidth } = await checkIssueWorkspace(page, output);
+      const { left, centerWidth, header } = await checkIssueWorkspace(page, output);
       const issues = await checkIssuesTab(page, output);
       const compactWidth = left.find(({ id }) => id === master).badge.width;
       assert.ok(issues.find(({ id }) => id === master).badge.width > compactWidth);
       assert.ok(centerWidth > compactWidth);
       writeFileSync(join(output, 'master-issues.json'), JSON.stringify({ left, issues, centerWidth }, null, 2) + '\n');
+      writeFileSync(
+        join(output, 'master-issue-header.json'),
+        JSON.stringify({ sourceCommit: candidate.revision, sourceTree: candidate.tree, ...header }, null, 2) + '\n'
+      );
     });
   });
 }

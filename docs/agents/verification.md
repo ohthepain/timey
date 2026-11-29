@@ -245,6 +245,10 @@ Clicking Refresh sends one explicit refresh, preserves the request draft, and
 leaves controls usable. It also checks that the Codex request popup opens below its trigger without
 moving New issue and closes when toggled.
 It saves `github-refresh-on-demand.png`, `codex-requests-popup.png`, and JSON evidence.
+`node scripts/flow-browser.mjs --master-issues` opens a master with two sub-issues,
+checks their title alignment and the header controls, and uses Tab, Enter, and
+Space to open the nickname editor and refresh the master. It saves
+`master-issue-header.json` with the rendered styles and action results.
 The `--storage-status` browser scenario separately checks unavailable storage,
 explicit recovery, and preserved drafts through injected responses.
 `node --test scripts/store-records.check.mjs` also traces Git process launches

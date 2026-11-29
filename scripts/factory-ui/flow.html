@@ -96,6 +96,19 @@
         justify-content: flex-start;
         text-align: left;
       }
+      .issue-header-icon:hover {
+        background: transparent;
+      }
+      .sidebar-view-tools {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .issue-sub-issues > li > a {
+        flex: 1;
+        min-width: 0;
+        text-align: left;
+      }
       .sub-issue-remove {
         border: 0;
         background: transparent;
@@ -368,6 +381,12 @@
           </nav>
           <footer class="sidebar-footer">
             <span class="connection" id="connection-status"><span class="connection-dot"></span> Connecting</span>
+            <div class="sidebar-view-tools">
+              <button class="small-button view-inspect-toggle" id="view-inspect" type="button" aria-pressed="false">
+                Inspect UI
+              </button>
+              <button class="small-button" id="view-index-open" type="button">View index</button>
+            </div>
           </footer>
         </div>
         <div
@@ -390,11 +409,15 @@
             <span>Workspace</span><span class="breadcrumb-divider">/</span><span id="flow-view-title">Issue flow</span>
           </div>
           <div class="flow-heading-actions" id="flow-heading-actions">
-            <button class="small-button view-inspect-toggle" id="view-inspect" type="button" aria-pressed="false">
-              Inspect UI
+            <button
+              class="icon-button issue-header-icon"
+              id="refresh"
+              type="button"
+              aria-label="Refresh"
+              title="Refresh saved state"
+            >
+              ↻
             </button>
-            <button class="small-button" id="view-index-open" type="button">View index</button>
-            <button class="small-button" id="refresh" title="Refresh saved state">↻ <span>Refresh</span></button>
           </div>
         </header>
         <div class="error-banner" id="error-banner" role="alert" hidden>
@@ -414,7 +437,17 @@
                     aria-description="Edit issue title"
                   ></button>
                 </h1>
-                <button class="small-button" id="edit-issue-nickname" type="button">Edit nickname</button>
+                <button
+                  class="icon-button issue-header-icon"
+                  id="edit-issue-nickname"
+                  type="button"
+                  aria-label="Edit nickname"
+                  title="Edit nickname"
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                    <path d="m3 11-.7 3 3-.7L13 5.6 10.4 3zM9.7 3.7l2.6 2.6" stroke-linejoin="round" />
+                  </svg>
+                </button>
               </div>
               <form id="rename-issue-form" class="issue-title-row" hidden>
                 <input id="rename-issue-title" aria-label="Issue title" maxlength="256" required />
