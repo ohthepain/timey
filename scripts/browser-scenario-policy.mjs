@@ -24,7 +24,7 @@ export const flowBrowserScenarioNames = {
   '--issue-reopen': 'Closed and archived issues reopen in Issue Discuss and retain merged history',
   '--sequential-master': 'Sequential master saves its child order and pauses at the blocked child',
   '--issue-blocker-retries': 'Issue retries replace their matching blocker and keep Results current',
-  '--project-night': 'Work All Night saves and runs a reviewed cross-folder plan',
+  '--project-night': 'Night Run saves and runs a reviewed cross-folder plan',
   '--project-app': 'The Factory App button configures, recognizes and starts the project server',
   '--project-issues': 'Closed issue selections archive together and issue links open the normal view',
   '--actions-menu': 'Actions menu lists two running Flow blocks',

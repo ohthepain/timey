@@ -238,6 +238,7 @@ function flowActionItems(service, queue, operations) {
       blockId: block?.id,
       active: true,
       ...flowActionProgress(block, active.attemptId),
+      telemetryPaused: flowTelemetryPaused(service.flows, issueId, block, active.attemptId),
       issues: [issueLink(queue, issueId)],
       outputHref: `/?issue=${encodeURIComponent(issueId)}${block ? `&block=${encodeURIComponent(block.id)}` : ''}`,
       canStop: false,
@@ -280,6 +281,18 @@ function flowOperation(flows, block, active) {
     'Apply the selected operation to the linked issue.',
   ];
   return { title, trigger, purpose };
+}
+
+function flowTelemetryPaused(flows, issueId, block, attemptId) {
+  const attempt = block?.attempts.find((item) => item.id === attemptId);
+  const playback = flows.autoplay?.get(issueId);
+  return [
+    attempt?.inputRequestedAt,
+    attempt?.result?.humanInput,
+    flows.agentApprovals?.(issueId).length,
+    playback?.mode === 'waiting',
+    playback?.reason?.includes('Waiting for shared storage'),
+  ].some(Boolean);
 }
 
 function flowActionProgress(block = { attempts: [] }, attemptId) {
@@ -350,6 +363,7 @@ function actionEntry(run, service, queue) {
     purpose: action?.scope || run.summary || 'Continue the saved assignment for the linked issue.',
     status: run.status,
     active: connected || isActiveRun(run),
+    ...runTelemetry(service, run, action),
     summary: actionSummary(run),
     details: interruptedPreparation ? 'Setup was interrupted. No worker thread was saved.' : actionDetails(action, run),
     target: unlinkedRunTarget(run, issues, service.root),
@@ -357,6 +371,23 @@ function actionEntry(run, service, queue) {
     issues,
     ...controls,
     ...(interruptedPreparation && { canCancel: true, cancelReason: '' }),
+  };
+}
+
+function waitingOnRunPermission(service, threadId) {
+  if (!threadId) return false;
+  const requests = service.permissionRequests?.() ?? new Map();
+  return [...requests.values()].some(({ params }) => params?.threadId === threadId);
+}
+
+function waitsForRunInput(service, run) {
+  return waitingOnRunPermission(service, run.threadId) || Boolean(run.approvals?.length);
+}
+
+function runTelemetry(service, run, action) {
+  return {
+    telemetryPaused: waitsForRunInput(service, run),
+    actionIdentity: run.threadId ? 'codex-turn:' + run.threadId : (action?.id ?? run.id),
   };
 }
 

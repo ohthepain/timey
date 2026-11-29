@@ -639,7 +639,7 @@ test('Work All Night keeps dependency failures separate and records the normal a
     const before = flows.read(flows.selected(independent));
     await assert.rejects(
       flows.action({ action: 'play', issueId: independent, revision: before.revision }),
-      /Stop Work All Night before changing this issue/
+      /Stop Night Run before changing this issue/
     );
     const after = flows.read(flows.selected(independent));
     assert.equal(after.revision, before.revision);

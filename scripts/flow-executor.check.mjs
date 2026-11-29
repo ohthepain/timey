@@ -993,6 +993,8 @@ function mergeFixture(
     onWait,
     repair,
     onGit,
+    onPush,
+    onRemoteHead,
     onReady,
     onLookup,
     onMerge,
@@ -1036,10 +1038,17 @@ function mergeFixture(
       const git = (...values) =>
         execFileSync('git', ['-C', cwd, ...values], { encoding: 'utf8', stdio: 'pipe' }).trim();
       if (args[0] === 'fetch') return git('update-ref', 'refs/remotes/origin/dev', f.git('rev-parse', 'dev'));
+      if (args[0] === 'ls-remote') {
+        await onRemoteHead?.(args);
+        const actual = publishedHead || f.flow.workspace.base;
+        return `${actual}\trefs/heads/${f.flow.workspace.branch}`;
+      }
       if (args[0] === 'push') {
-        publishedHead = args[2].split(':')[0];
-        observations.push({ operation: 'push', head: publishedHead });
-        return;
+        const apply = () => {
+          publishedHead = args[2].split(':')[0];
+          observations.push({ operation: 'push', head: publishedHead });
+        };
+        return onPush ? onPush(apply) : apply();
       }
       return git(...args);
     },
@@ -3731,6 +3740,85 @@ test('Merge retries an uncertain successful merge by inspecting GitHub without a
   assert.equal(merges, 1);
 });
 
+for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
+  for (const failure of ['temporary', 'lost reply', 'extended outage']) {
+    test(`Merge connection recovery over ${transport}: ${failure}`, async (t) => {
+      const network = mergeNetwork(t, transport, failure);
+      const { f, state } = network;
+      await f.run('understand');
+      const { checkout } = f.flow.workspace;
+      writeFileSync(join(checkout, 'source.txt'), 'The issue candidate differs from the remote.\n');
+      f.git('-C', checkout, 'commit', '-am', 'Prepare the recovery fixture candidate');
+      const result = await f.run('merge');
+      if (failure === 'extended outage') {
+        assert.equal(result.status, 'blocked');
+        assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
+        assert.match(result.summary, /Connection recovery paused/);
+        assert.ok(result.evidence.some(({ path }) => existsSync(path)));
+        assert.deepEqual(state.delays, [1000, 2000, 4000]);
+        assert.equal(state.writes, 1);
+        state.online = true;
+        const retried = await f.run('merge', {
+          attempts: [{ id: 'attempt-2', status: result.status, result: result.result }],
+        });
+        assert.equal(retried.result.revision, 'actual-merge');
+      } else {
+        assert.equal(result.result.revision, 'actual-merge');
+        assert.deepEqual(state.delays, [1000]);
+      }
+      assert.equal(state.writes, failure === 'temporary' ? 2 : 1);
+      assert.ok(state.observations > 0);
+      t.diagnostic(
+        `${state.writes} write attempts, ${state.observations} remote observations, backoff ${state.delays.join('/')} ms.`
+      );
+    });
+  }
+}
+
+function mergeNetwork(t, transport, failure) {
+  const api = transport === 'GitHub API';
+  const extended = failure === 'extended outage';
+  const state = { online: false, writes: 0, observations: 0, delays: [] };
+  const f = mergeFixture(t, {
+    ...(!api && {
+      onPush: write,
+      onRemoteHead(args) {
+        const url =
+          transport === 'Git HTTPS' ? 'https://github.com/test/fixture.git' : 'git@github.com:test/fixture.git';
+        assert.equal(args[2], url);
+        observe();
+      },
+    }),
+    ...(api && {
+      onMerge: write,
+      onLookup: () => {
+        if (state.writes) observe();
+      },
+    }),
+    onWait(_advanceTarget, interval) {
+      if (interval < 5000) state.delays.push(interval);
+    },
+  });
+  if (transport === 'Git HTTPS') f.git('remote', 'set-url', 'origin', 'https://github.com/test/fixture.git');
+  function write(apply) {
+    state.writes++;
+    if (state.writes > 1) return apply();
+    if (failure !== 'temporary') apply();
+    throw offline();
+  }
+  function observe() {
+    state.observations++;
+    if (extended && !state.online) throw offline();
+  }
+  function offline() {
+    if (api) return Object.assign(Error('HTTP 503 GitHub unavailable'), { transient: true });
+    const commandOutput =
+      transport === 'Git HTTPS' ? 'OpenSSL SSL_read: Connection reset by peer' : 'Connection closed by remote host';
+    return Object.assign(Error('The block command failed. Inspect the log.'), { commandOutput });
+  }
+  return { f, state };
+}
+
 for (const transient of [true, false]) {
   test('Merge can retry after exhausted or permanent GitHub failures: ' + transient, async (t) => {
     let failed = false;
@@ -3746,10 +3834,13 @@ for (const transient of [true, false]) {
     const prepared = await f.run('merge', humanFirstMerge);
     failed = true;
     requests = 0;
-    await assert.rejects(approveMerge(f, prepared), (error) => {
-      assert.match(error.message, transient ? /HTTP 503/ : /HTTP 403/);
-      return true;
-    });
+    if (transient) {
+      const paused = await approveMerge(f, prepared);
+      assert.equal(paused.status, 'blocked');
+      assert.match(paused.summary, /HTTP 503/);
+    } else {
+      await assert.rejects(approveMerge(f, prepared), /HTTP 403/);
+    }
     assert.equal(requests, transient ? 4 : 1);
     failed = false;
     const result = await f.run('merge');

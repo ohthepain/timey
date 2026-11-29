@@ -437,12 +437,22 @@ export class FlowGrouping {
     return this.flows.view(issueId);
   }
 
-  async detach({ issueId, subIssueId, revision }) {
-    if ((await issueAnnotations(this.service).list(subIssueId)).some(isActiveBlocker)) {
+  async blockedDetachment(master, childId, requireIdleMaster) {
+    const annotations = await issueAnnotations(this.service).list(childId);
+    if (requireIdleMaster)
+      requireThat(
+        this.canDetach(master) && !['playing', 'waiting'].includes(this.flows.autoplay.get(master.id)?.mode),
+        'Wait for the master to be idle before detaching a sub-issue.'
+      );
+    return annotations.some(isActiveBlocker);
+  }
+
+  async detach({ issueId, subIssueId, revision, requireIdleMaster }) {
+    const master = this.flows.selected(issueId);
+    if (await this.blockedDetachment(master, subIssueId, requireIdleMaster)) {
       await this.changeBlockedScope({ issueId, subIssueId, revision });
       return this.flows.view(issueId);
     }
-    const master = this.flows.selected(issueId);
     const flow = this.flows.read(master);
     requireThat(this.canDetach(master), 'Wait for the master to be idle before detaching a sub-issue.');
     requireThat(revision === flow.revision, 'The master changed. Review its sub-issues again.');

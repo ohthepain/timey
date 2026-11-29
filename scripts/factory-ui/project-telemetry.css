@@ -1,0 +1,79 @@
+.project-telemetry {
+  padding: 1rem;
+  min-width: 0;
+}
+.telemetry-heading,
+.telemetry-controls,
+.telemetry-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.telemetry-heading {
+  justify-content: space-between;
+}
+.telemetry-controls > label,
+.telemetry-controls > span {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.telemetry-controls > [hidden] {
+  display: none;
+}
+.telemetry-charts,
+.telemetry-triage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(25rem, 100%), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.telemetry-card,
+.telemetry-table,
+.telemetry-triage > section {
+  padding: 0.75rem;
+  border: 1px solid var(--line, #424242);
+  border-radius: 0.5rem;
+}
+.telemetry-card canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.telemetry-legend,
+.telemetry-triage ul {
+  list-style: none;
+  padding: 0;
+}
+[data-series-color]::before {
+  content: '●';
+}
+.telemetry-table {
+  overflow: auto;
+}
+.telemetry-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.telemetry-table td,
+.telemetry-table th,
+.telemetry-triage li {
+  padding: 0.5rem;
+}
+.telemetry-table tr {
+  border-top: 1px solid var(--line, #424242);
+}
+.project-telemetry details,
+.project-telemetry [data-view] {
+  margin-top: 0.75rem;
+}
+.telemetry-controls [aria-pressed='true'] {
+  border-color: currentColor;
+}
+.project-telemetry dialog {
+  color: inherit;
+  background: #222;
+  max-width: min(44rem, 90vw);
+}

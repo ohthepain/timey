@@ -152,6 +152,39 @@ async function runInvestigationBlock(page, service, issueId, kind, poll) {
     kind + ' did not complete.'
   );
 }
+async function checkInvestigationDisclosures(page, owner, issueId, poll, screenshot) {
+  const settings = page
+    .locator('#issue-disclosures details')
+    .filter({ has: page.locator('summary', { hasText: 'Investigation settings' }) });
+  const archive = page
+    .locator('#issue-disclosures details')
+    .filter({ has: page.getByText('Archive', { exact: true }) });
+  const prompt = settings.getByLabel('Investigation prompt');
+  const action = archive.getByRole('button', { name: 'Archive issue' });
+  await archive.locator('summary').click();
+  await action.waitFor();
+  await settings.locator('summary').click();
+  await prompt.waitFor();
+  assert.equal(await action.isVisible(), true);
+  await screenshot('investigation-disclosures-open');
+  await settings.locator('summary').click();
+  await prompt.waitFor({ state: 'hidden' });
+  assert.equal(await action.isVisible(), true);
+  await settings.locator('summary').click();
+  await archive.locator('summary').click();
+  await action.waitFor({ state: 'hidden' });
+  assert.equal(await prompt.isVisible(), true);
+  assert.equal(owner.issueView(issueId).archived, false);
+  const instructions = 'Prioritize clear boundaries and public entry points.';
+  await settings.getByLabel('Additional instructions').fill(instructions);
+  await settings.getByRole('button', { name: 'Save investigation settings' }).click();
+  await poll(
+    () => owner.issueView(issueId).configuration.instructions,
+    (value) => value === instructions,
+    'Settings were not saved.'
+  );
+}
+
 async function investigate(page, service, calls, screenshot, poll) {
   await page.locator('#project-home [data-project-home="investigate"]').click();
   const dialog = page.locator('#home-investigation-dialog');
@@ -178,6 +211,7 @@ async function investigate(page, service, calls, screenshot, poll) {
   await screenshot('investigation-toolbar-layout');
   const issueId = new URL(page.url()).searchParams.get('issue');
   const owner = service.projectHome.investigations;
+  await checkInvestigationDisclosures(page, owner, issueId, poll, screenshot);
   const inquiry = await runInvestigationBlock(page, service, issueId, 'investigate', poll);
   assert.equal(calls.investigations, 1);
   const issueOutput = await runInvestigationBlock(page, service, issueId, 'create-issues', poll);
@@ -208,6 +242,7 @@ async function investigate(page, service, calls, screenshot, poll) {
   await page.reload();
   await page.locator('#graph [data-block="generate-report"]').waitFor();
   assert.equal(calls.investigations, 2, 'Reload starts no investigation.');
+  await page.locator('#issue-disclosures').getByText('Archive', { exact: true }).click();
   page.once('dialog', (confirmation) => void confirmation.accept());
   await page.locator('[data-investigation-archive]').click();
   await poll(() => owner.issueView(issueId).archived, Boolean, 'The investigation was not archived.');

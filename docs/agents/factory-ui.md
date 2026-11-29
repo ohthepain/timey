@@ -128,9 +128,15 @@ Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
 onto a master to attach or transfer it. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
 the master without moving it to another folder. Transfers require both masters to be idle and
-the Issue and Coordination stores to support the same transaction.
-The moon tab opens **Work All Night**. Add issues from any project folder,
-order them, and save the draft. Use **Same blast radius** to review possible
+the Issue and Coordination stores to support the same transaction. On a combined
+master, the lock on a sub-issue identifies where Factory tracks its progress.
+Click the lock to confirm detachment. A sequential master shows the progress
+wheel on the sub-issue it is working on.
+
+The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
+from the sidebar or add them with the picker. Order the issues and save the
+draft. The **×** confirms removal of a draft or hides a finished run while
+retaining its history. Running tabs stay visible until the run ends. Use **Same blast radius** to review possible
 master groups or **Different blast radii** to review the overlap among
 independent work items. A master uses the first selected issue's folder and
 target. Its children keep their own folders. The issues must be eligible and
@@ -173,6 +179,12 @@ from Request, with empty sections omitted. On later runs, Publish shows pending
 title and commit changes and preserves the existing GitHub description. A
 matching title and commit show **PR is up to date** with the link. **Confirm
 current PR** completes Publish using the existing PR.
+Publish and Merge retry temporary Git transport and GitHub API failures after
+increasing delays. If a push or PR operation loses its reply, Factory checks
+the remote state before trying the write again. An extended outage pauses the
+block and retains the last error. **Retry** checks the remote outcome first
+when Factory still has an uncertain write.
+
 Work and Merge run focused tests and retain their results. Publish uses the
 committed issue branch to create or update the PR.
 The PR menu beside Worktree and Close shows the PR number. **Open** opens the
@@ -512,6 +524,29 @@ it. You can include details to save with the reason. Discuss returns the recorde
 reason and the issue link. To remove an issue awaiting approval, ask to delete
 the proposal, then confirm permanent deletion of the named proposal. If the
 proposal changes before you confirm, resolve it again before deleting it.
+
+## Project Metrics and Tests
+
+**Metrics** uses one date range for heap use, work in progress, issue openings
+and closures, and GitHub CI test failures. Each running Factory instance has
+its own heap series. Gaps mark periods without a sample. Work totals deduplicate
+action IDs and issue IDs across servers at each sample. Automated readiness
+polling counts as active work. Human, permission, PR review, and shared storage
+waits stay out of these totals.
+
+Collection begins when Factory first connects to the project's PostgreSQL
+telemetry store. Factory can use `FACTORY_METRICS_DB_URL` or an existing
+PostgreSQL Coordination connection. Servers that serve the same project must
+use the same database. Factory records coverage separately for workflows and
+jobs whose individual test results it cannot read.
+
+**Tests** defaults to **All tests**, ranked by distinct PRs affected over the
+past 30 days. Choose a test to inspect recent failures. The **Triage view**
+shows failures alongside the selected test. **By suite** groups the same results
+into expandable sections. The date range, search, filters, and ranking carry
+across layouts. Factory counts executions from reruns separately and deduplicates
+repeat imports. Open failure intervals stay separate from the estimated time
+lost to completed intervals.
 
 ## Delivery finalization and runtime identity
 

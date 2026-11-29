@@ -22,6 +22,43 @@ export function runtimeInfo(service) {
 function sourceDirty() {
   return Boolean(git(source, 'status', '--porcelain', '--untracked-files=all'));
 }
+
+function resolveCommit(checkout, ref) {
+  try {
+    return git(checkout, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}');
+  } catch {
+    return undefined;
+  }
+}
+
+function requiredRevision(checkout, version) {
+  if (/^[a-fA-F0-9]{7,64}$/.test(version)) return resolveCommit(checkout, version);
+  const alternate = version.startsWith('v') ? version.slice(1) : 'v' + version;
+  return resolveCommit(checkout, 'refs/tags/' + version) ?? resolveCommit(checkout, 'refs/tags/' + alternate);
+}
+
+function isAncestor(checkout, older, newer) {
+  try {
+    git(checkout, 'merge-base', '--is-ancestor', older, newer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function versionAvailability({ checkout, revision }, requiredVersion) {
+  const required = requiredRevision(checkout, requiredVersion);
+  if (!required) return 'unknown';
+  if (isAncestor(checkout, required, revision)) return 'available';
+  return isAncestor(checkout, revision, required) ? 'restart-or-deploy' : 'unknown';
+}
+
+export function factoryVersionStatus(identity, requiredVersion) {
+  const { revision, sourceChanged } = identity ?? {};
+  const status = sourceChanged === false ? versionAvailability(identity, requiredVersion) : 'unknown';
+  return { revision, status };
+}
+
 export async function readRuntime(address, observe = () => {}, site = false, requestOptions = {}) {
   const url = new URL(address);
   const timeoutMs = requestOptions.timeoutMs ?? 10000;

@@ -7,11 +7,23 @@ function completedDetaches({ id, issue_group: group }) {
   return (group?.children ?? []).filter(wasDetachedByMasterRun).map((child) => ({ issueId: child.id, masterId: id }));
 }
 
+const versionBadge = 'requires-factory-version';
+const outgoingBadges = {
+  dependency: 'has-prerequisite',
+  'review-hold': 'holds-for-review',
+  'factory-version': versionBadge,
+};
+const incomingBadges = { dependency: 'has-dependent', 'review-hold': 'held-for-review' };
+
 export function issueBadgeIndex(annotations, masters, incoming = new Map()) {
   return {
     incoming,
     activeLabels: Map.groupBy(
       annotations.filter(({ type, cleared }) => type === 'label' && !cleared),
+      ({ issueId }) => issueId
+    ),
+    relationshipBadges: Map.groupBy(
+      annotations.filter(({ type, cleared }) => Object.hasOwn(outgoingBadges, type) && !cleared),
       ({ issueId }) => issueId
     ),
     formerMasters: Map.groupBy(masters.flatMap(completedDetaches), ({ issueId }) => issueId),
@@ -53,10 +65,20 @@ function groupingBadges(issue, masterId, formerMasters) {
   });
 }
 
+function issueRelationshipBadges(index, id) {
+  const outgoing = (index.relationshipBadges.get(id) ?? []).map(({ type }) => outgoingBadges[type]);
+  const incoming = (index.incoming.get(id) ?? []).flatMap(({ type, requirement }) => [
+    incomingBadges[type],
+    ...(requirement ? [versionBadge] : []),
+  ]);
+  return [...new Set([...outgoing, ...incoming].filter(Boolean))];
+}
+
 export function issueBadges(issue, index, { masterId, approvals = [], flow, root } = {}) {
   const labels = (index.activeLabels.get(issue.id) ?? []).map(({ label }) => label);
   return [
     ...new Set([...labels, ...(isInvestigation(issue, flow) ? ['investigate'] : [])]),
+    ...issueRelationshipBadges(index, issue.id),
     ...approvalBadges(issue, approvals, root, flow),
     ...groupingBadges(issue, masterId, index.formerMasters.get(issue.id) ?? []),
   ];

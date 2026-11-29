@@ -57,9 +57,24 @@ async function outgoingAnnotationPairs(coordination, issueId) {
       'STORE_RETENTION_UNKNOWN',
       'Reconcile the outgoing issue reference before deleting its source.'
     );
-    pairs.push([row, reference].map(({ key, revision }) => ({ key, revision })));
+    pairs.push(await annotationReferenceRecords(coordination, row, reference));
   }
   return pairs;
+}
+
+async function annotationReferenceRecords(coordination, row, reference) {
+  const records = [row, reference];
+  const requirement = reference.value.requirement;
+  if (requirement) {
+    const attachment = await coordination.get(annotationPrefix(requirement.issueId) + requirement.id);
+    assertStoreState(
+      attachment?.value.dependencyId === row.value.id && !attachment.value.cleared,
+      'STORE_RETENTION_UNKNOWN',
+      'Reconcile the Factory version requirement before deleting its source.'
+    );
+    records.push(attachment);
+  }
+  return records.map(({ key, revision }) => ({ key, revision }));
 }
 
 async function requireNoIncoming(project, issueId) {

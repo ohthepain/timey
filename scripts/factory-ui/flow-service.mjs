@@ -10,6 +10,7 @@ import {
 } from './block-models.mjs';
 import { commandLogError } from './flow-command-error.mjs';
 import {
+  issueErrorHistory,
   lastBlockingError,
   retainBlockingError,
   resolveBlockingErrors,
@@ -82,6 +83,7 @@ import { trashDirectory, whileTrashingDirectory } from './folder-trash.mjs';
 import { FlowGrouping } from './flow-grouping.mjs';
 import { issueRunTools } from './issue-run-tools.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
+import { factoryVersionStatus } from './runtime.mjs';
 import { namedReference } from './issue-annotation-references.mjs';
 import { issueBadgeIndex, issueBadges } from './issue-badges.mjs';
 import { groupScope, scopedRequest, workScopeIds } from './flow-group-scope.mjs';
@@ -170,6 +172,7 @@ import {
   flowRemoteBranches,
   flowVerificationHead,
   lookupFlowPR,
+  observePublicationPR,
   prepareFlowPublication,
 } from './flow-delivery.mjs';
 import { openWorkFolder } from './open-issue-work-folder.mjs';
@@ -178,6 +181,11 @@ import { deleteIssueWorktree, issueHasActiveWork, worktreeCleanupService } from 
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
+
+function issueErrors(flow) {
+  const blocker = lastBlockingError(flow);
+  return { lastBlockingError: blocker, issueErrorHistory: issueErrorHistory(flow, blocker) };
+}
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
 const confirmationBlocks = new Set(['close', 'delete-worktree']);
@@ -208,6 +216,7 @@ const folderNightActions = new Set([
   'folder-night-start',
   'folder-night-stop',
   'project-night-save',
+  'project-night-close',
   'project-night-start',
   'project-night-stop',
   'project-night-group',
@@ -707,6 +716,7 @@ class IssueFlows {
       badges: issueBadges(issue, badgeIndex, { masterId, approvals, flow, root: this.service.root }),
       incomingReferenceCount: badgeIndex.incoming.get(issue.id)?.length,
       masterId,
+      progressTrackingId: issue.closure?.fixed_by ?? masterId,
       isMaster: Boolean(issue.issue_group),
       ...(sequentialMaster(issue) && { subIssueOrder: orderedMasterChildren(issue, flow).map(({ id }) => id) }),
       folder: flow.folder,
@@ -717,13 +727,21 @@ class IssueFlows {
       groupEligible: this.groupEligible(issue, flow, resolveFolder, issues),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
-      activeBlock: activeBlock ? { id: activeBlock.id, kind: activeBlock.kind } : null,
+      activeBlock: activeBlock ? this.indexActiveBlock(activeBlock) : null,
       humanInput: availableHumanInput(issue, flow, approvals[0]),
       paused: Boolean(this.autoplay.get(issue.id)?.userPaused),
       waitingForApproval: this.autoplay.get(issue.id)?.mode === 'waiting',
       ...(masterId && !issue.closed ? { status: 'new' } : flowIndexState(flow, issue, active)),
     };
   }
+  indexActiveBlock(block) {
+    return {
+      id: block.id,
+      kind: block.kind,
+      sequentialChildId: block.attempts.at(-1)?.sequentialChild?.id,
+    };
+  }
+
   async storageView(id, { refresh = false } = {}) {
     if (!this.service.projectStores)
       return { sharedQueueWarning: await this.refreshSharedQueue(id), storeStatus: this.service.storeStatus };
@@ -945,7 +963,7 @@ class IssueFlows {
         liveProof: liveProofSummary(issue, flow, environment.worktreeExists && proofWorkspace),
       }),
       blockModels: issueBlockModels(this.service, issue, savedFlow, issueSettings, resolveFolder),
-      lastBlockingError: lastBlockingError(savedFlow),
+      ...issueErrors(savedFlow),
       humanInput: selectedHumanInput(issue, flow, agentApprovals[0], proofWorkspace, this.active.has(id)),
       agentApprovals,
       liveVerificationReviews: liveVerificationReviews(this.service, issue, savedFlow),
@@ -956,7 +974,9 @@ class IssueFlows {
         ),
       },
       grouping: this.groupingView(issue, flow, issues, index, badgeIndex),
-      annotations: annotations.filter(({ issueId }) => issueId === id),
+      annotations: annotations
+        .filter(({ issueId }) => issueId === id)
+        .map((record) => this.annotationWithVersion(record)),
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
       closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
@@ -1009,9 +1029,19 @@ class IssueFlows {
       flow.blocks.splice(1, 0, block);
     }
   }
-  namedIncomingReferences(references) {
+  annotationWithVersion(record) {
+    return record.type === 'factory-version' && !record.cleared
+      ? { ...record, runtime: factoryVersionStatus(this.service.runtimeIdentity, record.requiredVersion) }
+      : record;
+  }
+  async namedIncomingReferences(references) {
     const project = this.service.projectStores;
-    return Promise.all(references.map((reference) => namedReference((id) => project.readIssue(id), reference)));
+    return Promise.all(
+      references.map(async (reference) => {
+        const named = await namedReference((id) => project.readIssue(id), reference);
+        return named.requirement ? { ...named, requirement: this.annotationWithVersion(named.requirement) } : named;
+      })
+    );
   }
   groupingView(issue, flow, issues, index, badgeIndex) {
     const grouping = this.groups.view(issue, flow, issues);
@@ -2659,7 +2689,14 @@ class IssueFlows {
       'Run Work to create an issue checkout before publishing.'
     );
     const provider = this.deliveryProvider(flow, workspace);
-    const pr = await lookupFlowPR(provider, workspace.branch, flow.destination?.pr ?? workspace.pr);
+    const publicationContext = { issue, flow, block };
+    const pr = await observePublicationPR(
+      provider,
+      publicationContext,
+      this.deliveryOptions,
+      workspace.branch,
+      flow.destination?.pr ?? workspace.pr
+    );
     const current = this.read(issue, catalog);
     if (current.revision !== flow.revision || this.selected(issue.id).title !== issue.title)
       return { previewChanged: true };
@@ -2667,7 +2704,7 @@ class IssueFlows {
       flow.destination = this.lockedDestination(flowPRLink(pr));
       flow = await this.store.save(flow, flow.revision);
     }
-    const { preview } = await prepareFlowPublication(this.service, { issue, flow, block }, workspace, {
+    const { preview } = await prepareFlowPublication(this.service, { ...publicationContext, flow }, workspace, {
       ...this.deliveryOptions,
       observedPR: pr,
     });

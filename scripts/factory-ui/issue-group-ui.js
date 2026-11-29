@@ -1,6 +1,11 @@
 (() => {
   const badgeLabels = {
     blocked: 'Blocked',
+    'has-prerequisite': 'Has prerequisite',
+    'has-dependent': 'Has dependent',
+    'holds-for-review': 'Holds for review',
+    'held-for-review': 'Held for review',
+    'requires-factory-version': 'Requires Factory version',
     'not-ready': 'Not ready',
     investigate: 'Investigate',
     'needs-approval': 'Needs approval',

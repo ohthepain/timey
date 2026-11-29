@@ -100,6 +100,47 @@ function annotationRunner(f, project) {
   };
 }
 
+test('Factory version requirements share one counted dependency and retire with its source', async (t) => {
+  const f = await fixture(t);
+  const left = annotationRunner(f, f.project);
+  const right = annotationRunner(f, f.create(f.root, 'annotation-peer'));
+  await f.add('dependent');
+  await f.add('prerequisite');
+
+  const dependency = { ...referenceInput('dependent', 'prerequisite', 'link'), type: 'dependency' };
+  const requirement = {
+    action: 'add',
+    type: 'factory-version',
+    issueId: 'dependent',
+    annotationId: 'version',
+    dependencyId: dependency.annotationId,
+    requiredVersion: 'abc1234',
+  };
+  const clear = (annotationId) => ({ action: 'clear', issueId: 'dependent', annotationId });
+  const incoming = async () => (await right.annotations.view(['prerequisite'])).incoming.get('prerequisite');
+
+  await assert.rejects(left.mutate(requirement), /active dependency/);
+  await left.mutate(dependency);
+  const [saved, retry] = await Promise.all([left.mutate(requirement), right.mutate(requirement)]);
+  assert.deepEqual(retry, saved);
+  await assert.rejects(right.mutate({ ...requirement, annotationId: 'another-version' }), /Clear the current/);
+  const [reference, ...extra] = await incoming();
+  assert.deepEqual(extra, []);
+  assert.equal(reference.requirement.requiredVersion, 'abc1234');
+  await right.mutate(clear('version'));
+  const [retained, ...remaining] = await incoming();
+  assert.deepEqual(remaining, []);
+  assert.equal(retained.requirement, undefined);
+  await left.mutate({ ...requirement, annotationId: 'replacement', requiredVersion: 'v1.2.3' });
+  await assert.rejects(f.del('prerequisite'), { code: 'STORE_ISSUE_REFERENCED' });
+  assert.equal((await f.del('dependent')).deleted, true);
+  assert.deepEqual(await incoming(), []);
+  assert.equal(
+    (await left.annotations.list('dependent')).find(({ id }) => id === 'replacement'),
+    undefined
+  );
+});
+
 test('annotation references survive archive and release once across two runners', async (t) => {
   const f = await fixture(t);
   const peer = f.create(f.root, 'annotation-peer');

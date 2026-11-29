@@ -1,0 +1,341 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import pg from 'pg';
+import { importGitHubTestResults } from './factory-ui/factory-ci-source.mjs';
+import { createFactoryTelemetryStore } from './factory-ui/factory-telemetry-store.mjs';
+import { factoryWorkActions } from './factory-ui/factory-telemetry.mjs';
+import { summarizeFactoryTests } from './factory-ui/factory-test-summary.mjs';
+import { createFactoryServer } from './factory-ui/http.mjs';
+import { FactoryUI } from './factory-ui/service.mjs';
+import { ciResultEnvironment, publishCITestResults } from './verify-test-results.mjs';
+
+const base = Date.UTC(2026, 8, 1);
+const iso = (minutes) => new Date(base + minutes * 60_000).toISOString();
+const range = [iso(0), iso(900)];
+const { chromium } = createRequire(createRequire(import.meta.url).resolve('@playwright/cli/package.json'))(
+  'playwright'
+);
+
+function postgres(t, output) {
+  const data = join(output, 'data');
+  execFileSync('initdb', ['-D', data, '-A', 'trust', '-U', 'fixture'], { stdio: 'pipe' });
+  const socket = mkdtempSync('/tmp/factory-telemetry-');
+  execFileSync('pg_ctl', ['-D', data, '-l', join(output, 'postgres.log'), '-o', `-h "" -k ${socket}`, '-w', 'start']);
+  const pool = new pg.Pool({ host: socket, user: 'fixture', database: 'postgres' });
+  t.after(async () => {
+    await pool.end();
+    execFileSync('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
+    rmSync(data, { force: true, recursive: true });
+    rmSync(socket, { force: true, recursive: true });
+  });
+  return pool;
+}
+
+function action(id, issue, status, summary = '', telemetryPaused = false) {
+  return { id, issues: [{ id: issue }], active: true, status, summary, telemetryPaused };
+}
+
+async function recordWork(store) {
+  const first = factoryWorkActions([
+    action('work-1', 'one', 'running'),
+    action('merge-1', 'one', 'running', 'Waiting for GitHub checks'),
+    action('human-input', 'x', 'awaiting-input'),
+    action('human-permission', 'x', 'running', 'Permission required', true),
+  ]);
+  const second = factoryWorkActions([
+    action('work-1', 'one', 'running'),
+    action('work-2', 'two', 'running'),
+    action('store-task', 'y', 'running', 'Shared storage is unavailable.', true),
+    action('review', 'z', 'running', 'Waiting for required PR review', true),
+  ]);
+  await store.sample({ runner: 'server-1', name: 'Runner 1', at: iso(1), heap: 30_000_000, actions: first });
+  await store.sample({ runner: 'server-2', name: 'Runner 2', at: iso(1), heap: 20_000_000, actions: second });
+  await store.sample({ runner: 'server-1', name: 'Runner 1', at: iso(9), heap: 33_000_000, actions: [] });
+  await store.issueEvents(
+    [
+      { kind: 'opened', issue: 'one', at: iso(0) },
+      { kind: 'opened', issue: 'old', at: iso(-1) },
+      { kind: 'closed', issue: 'one', at: iso(8) },
+      { kind: 'closed', issue: 'one', at: iso(8) },
+    ],
+    iso(0)
+  );
+}
+
+function workflow(id, runAttempt, at, pr, sha, name = 'Verify') {
+  const workflowId = name === 'Verify' ? 1 : 2;
+  return {
+    id,
+    run_attempt: runAttempt,
+    updated_at: iso(at),
+    head_sha: sha,
+    pull_requests: pr ? [{ number: pr }] : [],
+    name,
+    status: 'completed',
+    conclusion: 'success',
+    workflow_id: workflowId,
+    html_url: `https://github.com/example/project/actions/runs/${id}`,
+  };
+}
+
+function fixtureWorkflows() {
+  return [
+    workflow(11, 1, 10, 7, 'old'),
+    workflow(11, 2, 20, 7, 'old'),
+    workflow(11, 3, 40, 7, 'old'),
+    workflow(12, 1, 50, 7, 'second'),
+    workflow(13, 1, 60, 7, 'fixed'),
+    workflow(14, 1, 70, 8, 'another'),
+    workflow(15, 1, 80, null, 'other', 'Integration'),
+    workflow(16, 1, 90, null, 'no-report', 'Integration'),
+  ];
+}
+
+function report(run, attempt) {
+  const cases = {
+    '11-1': [
+      ['recovers CI', 'failed'],
+      ['always clean', 'passed'],
+    ],
+    '11-2': [['recovers CI', 'failed']],
+    '11-3': [['recovers CI', 'passed']],
+    '12-1': [['recovers CI', 'failed']],
+    '13-1': [['recovers CI', 'passed']],
+    '14-1': [['recovers CI', 'failed']],
+    '15-1': [['separate suite', 'failed']],
+  };
+  return {
+    version: 1,
+    configuration: 'Linux',
+    tests: cases[run + '-' + attempt].map(([name, status]) => ({
+      id: name,
+      name,
+      suite: run === 15 ? 'Integration' : 'Factory',
+      status,
+    })),
+  };
+}
+
+function artifactName(run, attempt) {
+  return `factory-test-results-${run}-attempt-${attempt}`;
+}
+
+function fixtureArtifacts(run, workflows) {
+  return workflows
+    .filter(({ id }) => id === run && id !== 16)
+    .map(({ id, run_attempt }) => ({ name: artifactName(id, run_attempt), expired: false }));
+}
+
+function fixtureAPI(workflows, path) {
+  if (path.includes('/artifacts?'))
+    return [{ artifacts: fixtureArtifacts(Number(path.match(/runs\/(\d+)/)[1]), workflows) }];
+  if (path.includes('/jobs?')) return [{ jobs: [{ name: 'Linux', conclusion: 'success' }] }];
+  const match = /\/runs\/(\d+)\/attempts\/(\d+)$/.exec(path);
+  if (match)
+    return workflows.find(({ id, run_attempt }) => id === Number(match[1]) && run_attempt === Number(match[2]));
+  return [
+    { workflow_runs: workflows.filter((row, index) => workflows.findLastIndex(({ id }) => id === row.id) === index) },
+  ];
+}
+
+function provider() {
+  const workflows = fixtureWorkflows();
+  return {
+    config: { repository: 'example/project' },
+    async gh(args) {
+      if (args[0] === 'api') return JSON.stringify(fixtureAPI(workflows, args.at(-1)));
+      const run = Number(args[2]);
+      const attempt = Number(
+        args
+          .find((part) => part.startsWith('factory-test-results'))
+          .split('-')
+          .at(-1)
+      );
+      writeFileSync(join(args.at(-1), 'factory-test-results.json'), JSON.stringify(report(run, attempt)));
+      return '';
+    },
+  };
+}
+
+async function verifyCI(store) {
+  const remote = provider();
+  await importGitHubTestResults(store, remote, iso(0), base);
+  await importGitHubTestResults(store, remote, iso(0), base);
+  const { executions, gaps } = await store.tests(...range);
+  const tests = summarizeFactoryTests(executions);
+  const flaky = tests.find(({ name }) => name === 'recovers CI');
+  const clean = tests.find(({ name }) => name === 'always clean');
+  const nonPR = tests.find(({ name }) => name === 'separate suite');
+  assert.deepEqual([flaky.runs, flaky.failures, flaky.failureRate, flaky.affectedPRs], [6, 4, 4 / 6, 2]);
+  assert.deepEqual([flaky.suspectedFlaky, flaky.lostMs, flaky.openIntervals], [true, 40 * 60_000, 1]);
+  assert.deepEqual([clean.runs, clean.failures, nonPR.failures, nonPR.affectedPRs], [1, 0, 1, 0]);
+  assert.deepEqual(
+    gaps.map(({ run }) => run),
+    ['16']
+  );
+  return { tests, gaps };
+}
+
+async function prepare(t, output, store) {
+  const root = join(output, 'project');
+  mkdirSync(root);
+  execFileSync('git', ['init', '-q', root]);
+  const fixture = {
+    start() {},
+    close() {},
+    async metrics(params) {
+      const [from, until] = [params.get('from'), params.get('until')];
+      return { ...(await store.metrics(from, until)), from, until, since: iso(0) };
+    },
+    async tests(params) {
+      const [from, until] = [params.get('from'), params.get('until')];
+      const { executions, gaps } = await store.tests(from, until);
+      return { tests: summarizeFactoryTests(executions), gaps, from, until, since: iso(0) };
+    },
+  };
+  const server = createFactoryServer(new FactoryUI(root, { preview: true }), {
+    telemetry: fixture,
+    projectAccountOrigin: '',
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const browser = await chromium.launch({ headless: true, channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
+  await page.goto(`http://127.0.0.1:${server.address().port}`);
+  return page;
+}
+
+async function customDate(panel) {
+  await panel.locator('[data-range]').selectOption('custom');
+  await panel.getByLabel('From', { exact: true }).fill('2026-09-01');
+  await panel.getByLabel('To', { exact: true }).fill('2026-09-01');
+}
+
+async function verifyCharts(page, output) {
+  await page.getByRole('tab', { name: 'Metrics' }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Metrics' });
+  await customDate(panel);
+  await panel.locator('[data-until="2026-09-02T00:00:00.000Z"]').first().waitFor();
+  const labels = await panel.locator('.telemetry-legend li').allTextContents();
+  assert.ok(
+    labels.some((label) => label.includes('Runner 2')),
+    labels.join(' | ')
+  );
+  const charts = panel.locator('.telemetry-card');
+  assert.equal(await charts.count(), 4);
+  const original = await charts.evaluateAll((nodes) => nodes.map(({ dataset }) => dataset.until));
+  const changed = page.waitForResponse((response) => response.url().includes('/api/project-metrics'));
+  await panel.getByLabel('To', { exact: true }).fill('2026-09-02');
+  await changed;
+  const expected = '2026-09-03T00:00:00.000Z';
+  await panel.locator(`[data-until="${expected}"]`).last().waitFor();
+  const updated = await charts.evaluateAll((nodes) => nodes.map(({ dataset }) => dataset.until));
+  assert.deepEqual(original, Array(4).fill('2026-09-02T00:00:00.000Z'));
+  assert.deepEqual(updated, Array(4).fill(expected));
+  await page.screenshot({ path: join(output, 'metrics.png') });
+  return { original, updated };
+}
+
+async function verifyTestLayouts(page, output) {
+  await page.getByRole('tab', { name: 'Tests', exact: true }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Tests', exact: true });
+  await customDate(panel);
+  const test = panel.getByRole('button', { name: 'recovers CI' });
+  await test.first().waitFor();
+  assert.equal(await panel.getByText('always clean', { exact: true }).count(), 1);
+  assert.equal(await panel.locator('[data-order]').inputValue(), 'affectedPRs');
+  await page.screenshot({ path: join(output, 'all-tests.png') });
+  await test.click();
+  await panel.getByRole('dialog').getByRole('link', { name: 'PR #7' }).first().waitFor();
+  await panel.getByRole('button', { name: 'Close', exact: true }).click();
+  await panel.getByLabel('Search tests or suites').fill('recover');
+  await panel.getByLabel('Failures only').check();
+  await panel.getByLabel('Suspected flaky').check();
+  await panel.locator('[data-order]').selectOption('runs');
+  for (const [layout, file] of [
+    ['Triage view', 'triage'],
+    ['By suite', 'by-suite'],
+  ]) {
+    await panel.getByRole('button', { name: layout, exact: true }).click();
+    assert.equal(await panel.getByLabel('Search tests or suites').inputValue(), 'recover');
+    assert.equal(await panel.locator('[data-order]').inputValue(), 'runs');
+    assert.equal(await panel.locator('[data-range]').inputValue(), 'custom');
+    assert.equal(await panel.getByLabel('From', { exact: true }).inputValue(), '2026-09-01');
+    assert.ok(await panel.getByLabel('Failures only').isChecked());
+    assert.ok(await panel.getByLabel('Suspected flaky').isChecked());
+    await page.screenshot({ path: join(output, file + '.png') });
+  }
+}
+
+test('Factory telemetry reads project totals and GitHub attempt results and switches chart ranges and test layouts', async (t) => {
+  const parent = join(import.meta.dirname, '../.issues/evidence');
+  mkdirSync(parent, { recursive: true });
+  const output = mkdtempSync(join(parent, 'factory-telemetry-'));
+  const store = createFactoryTelemetryStore(postgres(t, output), 'example/project');
+  await store.init();
+  await recordWork(store);
+  const ci = await verifyCI(store);
+  const metrics = await store.metrics(...range);
+  assert.deepEqual(metrics.heap.map(({ name }) => name).sort(), ['Runner 1', 'Runner 1', 'Runner 2']);
+  assert.deepEqual(
+    metrics.work.map(({ actions, issues }) => [Number(actions), Number(issues)]),
+    [
+      [3, 2],
+      [0, 0],
+    ]
+  );
+  assert.deepEqual(
+    metrics.activity.map(({ kind }) => kind),
+    ['opened', 'closed']
+  );
+  assert.equal(
+    metrics.failures.reduce((count, { count: amount }) => count + Number(amount), 0),
+    5
+  );
+  const page = await prepare(t, output, store);
+  const charts = await verifyCharts(page, output);
+  await verifyTestLayouts(page, output);
+  writeFileSync(join(output, 'factory-telemetry.json'), JSON.stringify({ metrics, ci, charts }, null, 2) + '\n');
+  t.diagnostic('Evidence ' + output);
+});
+
+test('the Verify artifact includes actual individual successful and failed Node test results', (t) => {
+  const evidence = join(import.meta.dirname, '../.issues/evidence');
+  mkdirSync(evidence, { recursive: true });
+  const dir = mkdtempSync(join(evidence, 'test-reporter-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const snapshot = join(import.meta.dirname, '..');
+  const file = join(dir, 'individual-cases.check.mjs');
+  writeFileSync(
+    file,
+    `import { test } from 'node:test';
+    test('successful case', () => {});
+    test('failed case', () => { throw Error('fixture failure'); });
+    test('skipped case', { skip: true }, () => {});
+  `
+  );
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const env = ciResultEnvironment('non-browser-1', 'factory', childEnv, snapshot, dir);
+  const call = spawnSync(process.execPath, ['--test', file], { env, cwd: dir, encoding: 'utf8' });
+  assert.equal(call.status, 1, call.stderr);
+  publishCITestResults({ configuration: 'Linux', dir, output: dir, snapshot, reportDir: dir });
+  const report = JSON.parse(readFileSync(join(dir, 'factory-test-results.json'), 'utf8'));
+  assert.deepEqual(
+    report.tests.map(({ suite, name, status }) => [suite, name, status]),
+    [
+      ['individual-cases.check.mjs', 'successful case', 'passed'],
+      ['individual-cases.check.mjs', 'failed case', 'failed'],
+    ]
+  );
+});
