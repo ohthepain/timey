@@ -1,3 +1,4 @@
+import { stackedMaster } from './stacked-master.mjs';
 import { reorderSequentialMemberships } from './stores/sequential-membership.mjs';
 import { orderedMasterChildren, sequentialMaster } from './sequential-master.mjs';
 import { randomUUID } from 'node:crypto';
@@ -315,7 +316,7 @@ export class FlowGrouping {
         rmSync(path, { force: true });
     }
     writeJson(join(this.previews, `${id}.json`), { grouping, type, expires: Date.now() + previewLifetime });
-    return { id, wording };
+    return { id, wording, stackedAvailable: ['bug', 'feature'].includes(type) };
   }
 
   sequentialStrategy(strategy, type) {
@@ -324,7 +325,15 @@ export class FlowGrouping {
     return { sequential: true };
   }
 
-  async create({ previewId, wording, requestId }) {
+  applyCreationMode(preview, mode = 'master') {
+    requireThat(['master', 'stacked'].includes(mode), 'Choose a Master mode.');
+    if (mode === 'master') return;
+    requireThat(['bug', 'feature'].includes(preview.type), 'Stacked Master requires bug or feature issues.');
+    delete preview.grouping.sequential;
+    preview.grouping.stacked = true;
+  }
+
+  async create({ previewId, wording, requestId, mode }) {
     requireThat(
       typeof previewId === 'string' && /^[a-f0-9-]{36}$/.test(previewId),
       'Review a current combined request first.'
@@ -332,6 +341,7 @@ export class FlowGrouping {
     const path = join(this.previews, `${previewId}.json`);
     const preview = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
     requireThat(preview && preview.expires > Date.now(), 'Review a current combined request first.');
+    this.applyCreationMode(preview, mode);
     const stores = registeredProjectStores(this.service.root);
     const ids = preview.grouping.children.map((child) => child.id);
     await stores?.refresh();
@@ -530,6 +540,41 @@ export class FlowGrouping {
       !issue.issue_group || groupChildren(issue).length,
       'Attach a sub-issue before resuming the empty master.'
     );
+  }
+
+  requireStackChildIdle(issue) {
+    requireThat(!issue.closed && issue.state !== 'needs-approval', `Approve and open ${issue.title} before Work.`);
+    requireThat(!this.flows.overnight.busy(issue.id), `Wait for ${issue.title} to be idle before Work.`);
+  }
+
+  async detachStackChildren(masterId, attemptId, reasons) {
+    const master = this.flows.selected(masterId);
+    const active = this.flows.active.get(masterId);
+    requireThat(
+      stackedMaster(master) && active?.attemptId === attemptId,
+      'Only the running Stacked Master can detach these children.'
+    );
+    const flow = this.flows.read(master);
+    const changes = reasons.reduce(
+      (scoped, { id, reason }) => {
+        const target = groupChildren(scoped).find((child) => child.id === id);
+        requireThat(target, 'An attached child changed during Stacked Master Work.');
+        return {
+          ...scoped,
+          ...detachedGroupMetadata(scoped, target, {
+            actor: { kind: 'issue', id: masterId },
+            reason,
+            revision: flow.revision,
+          }),
+        };
+      },
+      this.withSavedScope(master, flow)
+    );
+    const { issue_group, updated, human_checks } = changes;
+    const shared = this.service.sharedIssues?.acquire(master, true);
+    await updateStoredIssueMetadata(this.service.root, master, { issue_group, updated, human_checks });
+    if (shared) this.service.sharedIssues.checkpoint(masterId, 'Detached Stacked Master sub-issues', shared);
+    this.service.flowChanges?.notify('flow', masterId);
   }
 
   waitForScope(id) {
@@ -864,6 +909,7 @@ export class FlowGrouping {
       canAttach: canEdit && this.openScope(issue, flow),
       investigative: this.investigative(issue, flow),
       sequential: sequentialMaster(issue),
+      stacked: stackedMaster(issue),
       canReorder: this.canReorder(issue, flow),
     };
   }

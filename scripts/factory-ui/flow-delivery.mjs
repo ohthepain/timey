@@ -1,3 +1,4 @@
+import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
 import { issueTypes } from './flow-definitions.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
@@ -184,6 +185,14 @@ async function noChangesPublication(workspace, target, head, pr, repository) {
   };
 }
 
+function requireStackPublication(ctx, candidate, pr, draft) {
+  if (draft) {
+    requireThat(stackedMaster(ctx.issue) && !pr, 'A failed stack can only open a new draft PR.');
+    return;
+  }
+  requireStackedProof(ctx.issue, ctx.flow, candidate.head);
+}
+
 export async function prepareFlowPublication(service, ctx, workspace, options = {}) {
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
   const { branch: target, remote } = deliveryTarget(ctx.flow);
@@ -201,6 +210,7 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const blocker = publicationBlocker(pr, identity, target);
   if (blocker) return blocked(blocker);
   const candidate = committedCandidate(workspace);
+  requireStackPublication(ctx, candidate, pr, options.stackedDraft);
   const branches = await flowRemoteBranches(provider).catch(() => {
     throw Error('Couldn’t check branches. Retry Publish when GitHub is available.');
   });
@@ -386,7 +396,12 @@ async function updateFlowPR(ctx, workspace, provider, pr, preview, options) {
     'The GitHub PR changed during publication. Review Publish again.'
   );
   ctx.signal.throwIfAborted();
-  if (!latest) return provider.publish(workspace, preview.head, { title: preview.title, body: preview.body });
+  if (!latest)
+    return provider.publish(workspace, preview.head, {
+      title: preview.title,
+      body: preview.body,
+      ...(options.stackedDraft && { draft: true }),
+    });
   if (!preview.rename) return latest;
   await assertPublicationIdle(provider, latest, workspace.branch);
   ctx.signal.throwIfAborted();
