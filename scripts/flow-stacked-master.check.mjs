@@ -134,7 +134,10 @@ function workExecutor(event, commands, work, events) {
   };
 }
 
-async function project(t, { work = async () => {}, policy = 'automatic', suite = suiteSource, shared = false } = {}) {
+async function project(
+  t,
+  { work = async () => {}, policy = 'automatic', suite = suiteSource, shared = false, beforeFocused } = {}
+) {
   const f = gitFixture(t, 'stack-project-');
   f.root = f.git('rev-parse', '--show-toplevel');
   mkdirSync(join(f.root, '.issues'));
@@ -171,6 +174,7 @@ async function project(t, { work = async () => {}, policy = 'automatic', suite =
     const kind = commands ? 'focused' : 'suite';
     const event = { event: kind, head, base, commands };
     events.push(event);
+    if (commands) await beforeFocused?.();
     try {
       for (const [command, ...args] of commands ?? [['node', 'fixture/suite.mjs']])
         await run({ command, args, cwd: checkout, log, onProgress() {}, signal: ctx.signal });
@@ -430,6 +434,32 @@ test('Master creation defaults to the existing flow', async (t) => {
     master.grouping.children.map(({ id }) => id),
     children
   );
+});
+
+test('Retry reuses the saved stack and child commits after a focused runner error', async (t) => {
+  let interrupt = true;
+  const f = await project(t, {
+    beforeFocused() {
+      if (!interrupt) return;
+      interrupt = false;
+      throw Error('The focused runner rejected a new scenario.');
+    },
+  });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.match(saved.attempt.summary, /rejected a new scenario/);
+  const initialPR = f.remote.prs[0];
+  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
+  await f.action('continue', { issueId: master.id, blockId: block.id, revision: saved.flow.revision });
+  await f.flows.active.get(master.id)?.task;
+  const resumed = f.readWork(master.id);
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.report.branch, saved.report.branch);
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+  assert.equal(f.remote.prs.length, 2);
+  assert.equal(initialPR.state, 'closed');
+  assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
 });
 
 test.after(() => {

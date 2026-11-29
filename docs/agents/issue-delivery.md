@@ -266,8 +266,9 @@ report. Work for independent children starts in separate checkouts. Factory
 starts a dependent child at a stack commit containing its prerequisite's merged
 PR. Each child Work must leave a clean commit and report the focused commands
 that checked it. Factory prepares each PR against the current stack and reruns
-those commands serially before landing it. The final target uses the configured
-Merge policy and GitHub protection.
+those commands serially before landing it. Focused browser commands use the
+scenario registry from the commit being checked. The final target uses the
+configured Merge policy and GitHub protection.
 
 For Work that requires a newer running Factory, add `## Requires Factory protocol`
 with the required integer on the next line. Factory checks that requirement
@@ -276,7 +277,12 @@ Factory in an isolated instance from its issue checkout. Factory does not switch
 the executing process during assembly.
 
 The Master Work attempt retains the stack branch, child outcomes and review
-links, focused check evidence, and full-suite revisions. Factory attempts
+links, focused check evidence, and full-suite revisions. If Work stops before
+the first integration, Retry reuses the original stack and completed child
+commits when the delivery target, local stack and remote stack still agree at
+the saved base. Factory checks each saved checkout and reruns focused checks
+before merging its child PR. An advanced stack or target requires reconciliation.
+Factory attempts
 repair before detachment and records the reason on the Master. Detached reports
 stay open and keep their dependency annotations and any retained Work. If the
 assembled suite fails, Factory attempts repair in a separate checkout and tests
