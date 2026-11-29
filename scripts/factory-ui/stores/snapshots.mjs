@@ -112,6 +112,15 @@ function hydrateSnapshot(root, stored, cached) {
   return { snapshot: immutable({ ...stored, version: 1, authoritative: false, issues }), fragments };
 }
 
+const issueIndexes = new WeakMap();
+
+export function snapshotIssueIndex(snapshot) {
+  if (!snapshot) return new Map();
+  if (!issueIndexes.has(snapshot))
+    issueIndexes.set(snapshot, new Map(snapshot.issues.map((issue) => [issue.id, issue])));
+  return issueIndexes.get(snapshot);
+}
+
 export function readSnapshot(root) {
   const path = snapshotPath(root);
   const stamp = fileStamp(path);

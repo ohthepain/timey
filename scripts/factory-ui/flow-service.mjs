@@ -1,3 +1,5 @@
+import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
+import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
 import { runMetadataOperation } from './stores/metadata-operation.mjs';
 import {
@@ -10,6 +12,7 @@ import {
 } from './block-models.mjs';
 import { commandLogError } from './flow-command-error.mjs';
 import {
+  issueErrorHistory,
   lastBlockingError,
   retainBlockingError,
   resolveBlockingErrors,
@@ -23,7 +26,7 @@ import { sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
-import { readSnapshot } from './stores/snapshots.mjs';
+import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
@@ -82,6 +85,8 @@ import { trashDirectory, whileTrashingDirectory } from './folder-trash.mjs';
 import { FlowGrouping } from './flow-grouping.mjs';
 import { issueRunTools } from './issue-run-tools.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
+import { factoryVersionStatus } from './runtime.mjs';
+import { namedReference } from './issue-annotation-references.mjs';
 import { issueBadgeIndex, issueBadges } from './issue-badges.mjs';
 import { groupScope, scopedRequest, workScopeIds } from './flow-group-scope.mjs';
 import { FlowFollowups } from './flow-followups.mjs';
@@ -121,7 +126,7 @@ import {
   requireIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildScopes, groupChildren } from './issue-group.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
@@ -169,6 +174,7 @@ import {
   flowRemoteBranches,
   flowVerificationHead,
   lookupFlowPR,
+  observePublicationPR,
   prepareFlowPublication,
 } from './flow-delivery.mjs';
 import { openWorkFolder } from './open-issue-work-folder.mjs';
@@ -177,6 +183,11 @@ import { deleteIssueWorktree, issueHasActiveWork, worktreeCleanupService } from 
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
+
+function issueErrors(flow) {
+  const blocker = lastBlockingError(flow);
+  return { lastBlockingError: blocker, issueErrorHistory: issueErrorHistory(flow, blocker) };
+}
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
 const confirmationBlocks = new Set(['close', 'delete-worktree']);
@@ -207,6 +218,7 @@ const folderNightActions = new Set([
   'folder-night-start',
   'folder-night-stop',
   'project-night-save',
+  'project-night-close',
   'project-night-start',
   'project-night-stop',
   'project-night-group',
@@ -321,7 +333,14 @@ const completedBlock = (block, flow) =>
 
 function routeBlockComplete(issue, flow, block) {
   const sequential = sequentialWork(issue, flow, block);
-  return sequential ? sequential.finished : completedBlock(block, flow);
+  if (sequential) return sequential.finished;
+  if (latestCurrentAttempt(block)?.stackedChildOf) return false;
+  return completedBlock(block, flow);
+}
+
+function bindStackChildAttempt(attempt, { failure, masterId }) {
+  attempt.stackedChildOf = masterId;
+  if (failure) attempt.details.push({ key: 'stackedRepair', value: failure });
 }
 
 function requireRevisedRequestPrerequisites(flow, block) {
@@ -442,14 +461,18 @@ function captureIdentity(
   return digest(JSON.stringify(fields));
 }
 
-function captureGroupMetadata(grouping) {
+function capturedChildScopes(children, sequential, stores) {
+  return sequential && stores ? { childScopes: children } : { children };
+}
+function captureGroupMetadata(grouping, stores) {
   if (!grouping) return {};
-  const { children, reasoning, humanChecks, investigative, sequential } = grouping;
+  const { children, reasoning, humanChecks, investigative, sequential, stacked } = grouping;
   return {
     issue_group: {
-      children,
+      ...capturedChildScopes(children, sequential, stores),
       reasoning,
       ...(sequential && { sequential }),
+      ...(stacked && { stacked }),
       ...(investigative !== undefined && { investigative }),
     },
     ...(humanChecks?.length && { human_checks: humanChecks }),
@@ -553,16 +576,19 @@ class IssueFlows {
   issues(selectedId) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
-    const homes = this.service.projectStores
-      ? new Map((readSnapshot(this.service.root)?.issues || []).map((issue) => [issue.id, issue]))
-      : null;
+    const homes = this.service.projectStores ? snapshotIssueIndex(readSnapshot(this.service.root)) : null;
     const issues = [];
     const reportHeaders = selectedId ? this.reportHeaders : new Map();
     const closedState = closedIssueState(this.service.root);
     const locations = selectedId ? ['open', 'closed', 'archive'] : ['open', 'closed'];
     for (const location of locations) {
-      const paths = listStoredIssues(this.service.root, location);
-      for (const path of selectedId ? paths.filter((path) => basename(path, '.md') === selectedId) : paths) {
+      const selectedPath = selectedId && storedIssuePath(this.service.root, selectedId, location);
+      const paths = selectedId
+        ? existsSync(selectedPath)
+          ? [selectedPath]
+          : []
+        : listStoredIssues(this.service.root, location);
+      for (const path of paths) {
         if (homes && !homes.has(basename(path, '.md'))) continue;
         const content = readFileSync(path, 'utf8');
         const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
@@ -582,6 +608,8 @@ class IssueFlows {
           closed: location !== 'open' || metadata.state === closedState,
           issueNumber: numbers?.[basename(path, '.md')],
           storeId: homes?.get(basename(path, '.md'))?.storeId,
+          memberships: homes?.get(basename(path, '.md'))?.memberships,
+          membership: homes?.get(basename(path, '.md'))?.catalog.membership,
         });
       }
     }
@@ -704,7 +732,9 @@ class IssueFlows {
       state: issue.state,
       type: requestData(flow).fields?.type ?? flow.routeType,
       badges: issueBadges(issue, badgeIndex, { masterId, approvals, flow, root: this.service.root }),
+      incomingReferenceCount: badgeIndex.incoming.get(issue.id)?.length,
       masterId,
+      progressTrackingId: issue.closure?.fixed_by ?? masterId,
       isMaster: Boolean(issue.issue_group),
       ...(sequentialMaster(issue) && { subIssueOrder: orderedMasterChildren(issue, flow).map(({ id }) => id) }),
       folder: flow.folder,
@@ -715,13 +745,21 @@ class IssueFlows {
       groupEligible: this.groupEligible(issue, flow, resolveFolder, issues),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
-      activeBlock: activeBlock ? { id: activeBlock.id, kind: activeBlock.kind } : null,
+      activeBlock: activeBlock ? this.indexActiveBlock(activeBlock) : null,
       humanInput: availableHumanInput(issue, flow, approvals[0]),
       paused: Boolean(this.autoplay.get(issue.id)?.userPaused),
       waitingForApproval: this.autoplay.get(issue.id)?.mode === 'waiting',
       ...(masterId && !issue.closed ? { status: 'new' } : flowIndexState(flow, issue, active)),
     };
   }
+  indexActiveBlock(block) {
+    return {
+      id: block.id,
+      kind: block.kind,
+      sequentialChildId: block.attempts.at(-1)?.sequentialChild?.id,
+    };
+  }
+
   async storageView(id, { refresh = false } = {}) {
     if (!this.service.projectStores)
       return { sharedQueueWarning: await this.refreshSharedQueue(id), storeStatus: this.service.storeStatus };
@@ -757,8 +795,8 @@ class IssueFlows {
     return this.executor.approvals ? this.executor.approvals(issueId) : [];
   }
   async badgedList(result, rows = this.issues()) {
-    const { records, warning } = await issueAnnotations(this.service).view();
-    const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()]);
+    const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
+    const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
     return {
       ...result,
@@ -770,6 +808,7 @@ class IssueFlows {
         return {
           ...row,
           badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
+          incomingReferenceCount: incoming.get(row.id)?.length,
         };
       }),
       ...(warning && { annotationsWarning: warning }),
@@ -811,21 +850,33 @@ class IssueFlows {
     return selectedRow;
   }
 
+  visibleAnnotations(issues, selected, requestOnly) {
+    const ids = requestOnly ? [] : issues.map(({ id }) => id);
+    if (selected) ids.push(selected.id, ...groupChildren(selected).map(({ id }) => id));
+    return issueAnnotations(this.service).view(ids);
+  }
+
+  async branchView(requestOnly) {
+    if (requestOnly) return { branches: [] };
+    try {
+      return { branches: await this.codeBranches() };
+    } catch (error) {
+      return { branches: [], branchCatalogError: error.message };
+    }
+  }
+
   async view(id, { requestOnly = false, refresh = false } = {}) {
     const { ownership, ...storage } = await this.storageView(id, { refresh });
     const issues = this.issues();
-    const { records: annotations, warning: annotationsWarning } = await issueAnnotations(this.service).view();
-    const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()]);
+    const issue = id ? this.selected(id) : null;
+    const {
+      records: annotations,
+      incoming,
+      warning: annotationsWarning,
+    } = await this.visibleAnnotations(issues, issue, requestOnly);
+    const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const { entries: catalog, errors: catalogErrors } = this.catalog.read();
-    let branches = [];
-    let branchCatalogError;
-    if (!requestOnly) {
-      try {
-        branches = await this.codeBranches();
-      } catch (error) {
-        branchCatalogError = error.message;
-      }
-    }
+    const branchView = await this.branchView(requestOnly);
     const folderSnapshot = createFolderSettingsSnapshot(this.service.root);
     const assignableFolders = folderSnapshot.folders.filter((folder) => folder.id && !folder.duplicate);
     const folderSettings = requestOnly ? assignableFolders : folderSnapshot.folders;
@@ -846,8 +897,7 @@ class IssueFlows {
       ...(annotationsWarning && { annotationsWarning }),
       project: basename(this.service.root),
       folderMigrationErrors: this.folderMigrationErrors,
-      branches,
-      ...(branchCatalogError ? { branchCatalogError } : {}),
+      ...branchView,
       folders: [
         ...new Set([
           ...folderSettings.map(({ name }) => name),
@@ -872,8 +922,7 @@ class IssueFlows {
         data.defaultFolderError = error.message;
       }
     }
-    if (!id) return data;
-    const issue = this.selected(id);
+    if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
     const observedFlow = this.read(issue, catalog, assignableFolders, resolveFolder);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
@@ -923,6 +972,7 @@ class IssueFlows {
         status: selectedRow.status,
         isMaster: selectedRow.isMaster,
         badges: selectedRow.badges,
+        incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow),
         closure: issue.closure,
       },
@@ -931,7 +981,7 @@ class IssueFlows {
         liveProof: liveProofSummary(issue, flow, environment.worktreeExists && proofWorkspace),
       }),
       blockModels: issueBlockModels(this.service, issue, savedFlow, issueSettings, resolveFolder),
-      lastBlockingError: lastBlockingError(savedFlow),
+      ...issueErrors(savedFlow),
       humanInput: selectedHumanInput(issue, flow, agentApprovals[0], proofWorkspace, this.active.has(id)),
       agentApprovals,
       liveVerificationReviews: liveVerificationReviews(this.service, issue, savedFlow),
@@ -942,7 +992,10 @@ class IssueFlows {
         ),
       },
       grouping: this.groupingView(issue, flow, issues, index, badgeIndex),
-      annotations: annotations.filter(({ issueId }) => issueId === id),
+      annotations: annotations
+        .filter(({ issueId }) => issueId === id)
+        .map((record) => this.annotationWithVersion(record)),
+      incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
       closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
       closureBusy: this.closureBusy(id),
@@ -962,7 +1015,7 @@ class IssueFlows {
             : undefined,
       },
       flowDefinitions,
-      startingPointEditable: !branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
+      startingPointEditable: !branchView.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
       environment,
       branchRepair: this.branchRepairs.view(issue, savedFlow, environment.merge),
       artifacts: this.artifacts(flow, { fresh: false }),
@@ -994,12 +1047,27 @@ class IssueFlows {
       flow.blocks.splice(1, 0, block);
     }
   }
+  annotationWithVersion(record) {
+    return record.type === 'factory-version' && !record.cleared
+      ? { ...record, runtime: factoryVersionStatus(this.service.runtimeIdentity, record.requiredVersion) }
+      : record;
+  }
+  async namedIncomingReferences(references) {
+    const project = this.service.projectStores;
+    return Promise.all(
+      references.map(async (reference) => {
+        const named = await namedReference((id) => project.readIssue(id), reference);
+        return named.requirement ? { ...named, requirement: this.annotationWithVersion(named.requirement) } : named;
+      })
+    );
+  }
   groupingView(issue, flow, issues, index, badgeIndex) {
     const grouping = this.groups.view(issue, flow, issues);
     if (grouping) {
       const byId = new Map(index.map((row) => [row.id, row.badges]));
       for (const child of grouping.children) {
         child.badges = byId.get(child.id) ?? issueBadges(child, badgeIndex, { masterId: issue.id });
+        child.incomingReferenceCount = badgeIndex.incoming.get(child.id)?.length;
       }
     }
     return grouping;
@@ -2639,7 +2707,14 @@ class IssueFlows {
       'Run Work to create an issue checkout before publishing.'
     );
     const provider = this.deliveryProvider(flow, workspace);
-    const pr = await lookupFlowPR(provider, workspace.branch, flow.destination?.pr ?? workspace.pr);
+    const publicationContext = { issue, flow, block };
+    const pr = await observePublicationPR(
+      provider,
+      publicationContext,
+      this.deliveryOptions,
+      workspace.branch,
+      flow.destination?.pr ?? workspace.pr
+    );
     const current = this.read(issue, catalog);
     if (current.revision !== flow.revision || this.selected(issue.id).title !== issue.title)
       return { previewChanged: true };
@@ -2647,7 +2722,7 @@ class IssueFlows {
       flow.destination = this.lockedDestination(flowPRLink(pr));
       flow = await this.store.save(flow, flow.revision);
     }
-    const { preview } = await prepareFlowPublication(this.service, { issue, flow, block }, workspace, {
+    const { preview } = await prepareFlowPublication(this.service, { ...publicationContext, flow }, workspace, {
       ...this.deliveryOptions,
       observedPR: pr,
     });
@@ -2685,7 +2760,7 @@ class IssueFlows {
     const groupIssueIds = issue.issue_group && (workIssueIds ?? groupScope(issue));
     if (
       groupIssueIds &&
-      (issue.issue_group.children.some(({ detachedAt, appended }) => detachedAt || appended) ||
+      (groupChildScopes(issue).some(({ detachedAt, appended }) => detachedAt || appended) ||
         groupIssueIds.length !== groupScope(issue).length)
     ) {
       this.groups.projectDetails(
@@ -2881,18 +2956,22 @@ class IssueFlows {
       );
     }
   }
-  async start(issue, flow, input, catalog, publication = null) {
+  async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!input.closureId) {
       this.groups.requireChildren(issue);
       await this.requireEditableIssue(issue.id);
     }
     requireInvestigationBlock(this, issue, flow, input);
-    this.groups.requireIndependent(issue.id);
+    if (!stacked) this.groups.requireIndependent(issue.id);
     requireThat(
       !this.active.has(issue.id),
       'One block already owns this issue conversation. Stop it before starting another.'
     );
     const selectedKind = flow.blocks.find((item) => item.id === input.blockId)?.kind;
+    if (stackedMaster(issue) && ['publish', 'merge'].includes(selectedKind)) {
+      const checkout = flow.workspace?.checkout;
+      requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
+    }
     if (['retro', 'cleanup'].includes(selectedKind)) {
       requireThat(
         input.closureId && input.closureId === flow.closing?.id,
@@ -2918,7 +2997,10 @@ class IssueFlows {
       !block.skill || definition.skills?.includes(block.skill),
       'Choose a skill allowed by this block’s Markdown.'
     );
-    await assertBlockModelAvailable(this.service, issue, flow, block);
+    const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
+    if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
+    if (builtInStackWork)
+      requireThat(!input.workIssueIds, 'Stacked Master Work runs all eligible attached sub-issues.');
     if (!flow.executionSettings) {
       const settings = this.issueSettings(issue, flow);
       requireValidExecutionSettings(settings, block.model);
@@ -2930,6 +3012,7 @@ class IssueFlows {
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope);
     this.markSequentialAttempt(attempt, sequential);
+    if (stacked) bindStackChildAttempt(attempt, stacked);
     attachInvestigationAttempt(flow, issue, block, input, attempt);
     if (input.closureId) attempt.closureId = input.closureId;
     if (block.kind === 'cleanup' && flow.closing.cleanupGeneration)
@@ -2957,10 +3040,75 @@ class IssueFlows {
       {
         ...input,
         automaticPublication: block.kind === 'publish' && publication === 'play',
+        stacked,
       },
       definition
     );
     return { accepted: true, issueId: issue.id, blockId: block.id, attemptId: attempt.id };
+  }
+  async runStackChild(masterId, childId, workspace, failure, signal) {
+    const master = this.selected(masterId);
+    requireThat(
+      stackedMaster(master) && groupScope(master).includes(childId) && this.active.has(masterId),
+      'A running Stacked Master must own the attached child.'
+    );
+    let issue = this.selected(childId);
+    this.groups.requireStackChildIdle(issue);
+    const { entries } = this.catalog.read();
+    let flow = this.read(issue, entries);
+    const stop = () => this.active.get(childId)?.controller.abort(signal.reason);
+    signal.addEventListener('abort', stop);
+    try {
+      const request = requestBlock(flow);
+      if (!completedBlock(request, flow)) {
+        signal.throwIfAborted();
+        await this.refreshRequest(issue, flow, request.data.wording, entries, { keepPlaying: true });
+        issue = this.selected(childId);
+        flow = this.read(issue, entries);
+        const result = latestCurrentAttempt(requestBlock(flow));
+        if (!completedBlock(requestBlock(flow), flow)) return result;
+      }
+      signal.throwIfAborted();
+      const work = flow.blocks.filter(({ kind }) => kind === 'work');
+      requireThat(
+        work.length === 1 &&
+          work[0].after.every((id) => flow.blocks.some((block) => block.id === id && completedBlock(block, flow))),
+        'Stacked Master requires a single Work block with completed prerequisites on each child.'
+      );
+      const block = work[0];
+      requireThat(
+        !(await this.checkDefinition(issue, flow, block.id, entries)),
+        'The child Work definition changed during the run.'
+      );
+      const previous = latestCurrentAttempt(block);
+      const action = previous && previous.status !== 'completed' ? 'continue' : 'start';
+      await this.start(issue, flow, { blockId: block.id, action }, entries, null, { workspace, failure, masterId });
+      if (signal.aborted) stop();
+      await this.active.get(childId)?.task;
+      signal.throwIfAborted();
+      return latestCurrentAttempt(this.read(this.selected(childId), entries).blocks.find(({ id }) => id === block.id));
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
+  }
+  repairStackWork(ctx, workspace, failure) {
+    const issue = this.selected(ctx.issue.id);
+    return this.executor.run({
+      ...ctx,
+      issue,
+      flow: { ...ctx.flow, workspace },
+      continuing: false,
+      onWorkspace() {},
+      onWorkSource() {},
+      input: { stacked: true },
+      attempt: {
+        ...ctx.attempt,
+        id: ctx.attempt.id + '-repair',
+        details: [...ctx.attempt.details, { key: 'stackedRepair', value: failure }],
+        workIssueIds: groupScope(issue),
+      },
+      details: { ...ctx.details, stackedRepair: failure },
+    });
   }
   continuePlayback(issueId, blockId, input, sequential) {
     const waiting = this.autoplay.get(issueId);
@@ -3068,7 +3216,8 @@ class IssueFlows {
     let providerGuard;
     const queue = this.service.sharedIssues;
     try {
-      providerGuard = await this.guardAttemptProvider(issue, flow, block, attempt, controller);
+      const stackedWork = stackedMaster(issue) && block.kind === 'work';
+      if (!stackedWork) providerGuard = await this.guardAttemptProvider(issue, flow, block, attempt, controller);
       if (!owner && !['request', 'retro', 'cleanup', 'close'].includes(block.kind))
         claim = queue?.acquireFlowBlock(issue, blockId, input.action === 'continue');
       const tools = issueRunTools(
@@ -3093,13 +3242,20 @@ class IssueFlows {
               tools,
               issue.issue_group && this.groups.investigative(issue, flow)
             )
-          : await this.executor.run({
+          : await (
+              stackedWork
+                ? (context) =>
+                    executeStackedWork(this, context, (reasons) =>
+                      this.groups.detachStackChildren(issue.id, attempt.id, reasons)
+                    )
+                : (context) => this.executor.run(context)
+            )({
               definition,
               details: Object.fromEntries(
                 attempt.details.filter((detail) => detail.value !== undefined).map(({ key, value }) => [key, value])
               ),
               issue,
-              flow,
+              flow: input.stacked ? { ...flow, workspace: input.stacked.workspace } : flow,
               block,
               attempt,
               signal: controller.signal,
@@ -3127,9 +3283,12 @@ class IssueFlows {
                     }
                 }),
               onWorkspace: (workspace) =>
-                this.changeAttempt(issue, blockId, attemptId, (_, current) => {
-                  current.workspace = workspace;
-                  if (owner) current.workspaceRunnerId = owner.runnerId;
+                this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
+                  if (input.stacked) current.stackedWorkspace = workspace;
+                  else {
+                    saved.workspace = workspace;
+                    if (owner) saved.workspaceRunnerId = owner.runnerId;
+                  }
                 }),
               onEvent: (event) => {
                 if (owner)
@@ -3160,15 +3319,8 @@ class IssueFlows {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         Object.assign(current, result, { status: result.status || 'completed', endedAt: new Date().toISOString() });
         outcome = current;
-        if (result.workspace) saved.workspace = result.workspace;
-        if (block.kind === 'publish' && result.result?.pr && result.result?.target && !saved.destination?.pr) {
-          saved.destination = this.lockedDestination({
-            branch: result.result.target,
-            number: result.result.pr,
-            url: result.result.url,
-            title: result.result.title,
-          });
-        }
+        if (result.workspace && !input.stacked) saved.workspace = result.workspace;
+        this.recordAttemptDestination(saved, block, result.result);
         if (
           block.kind === 'request' &&
           !current.invalidatedAt &&
@@ -3241,6 +3393,16 @@ class IssueFlows {
         await this.autoClose(issue.id);
       } else this.finishAttemptPlayback(issue, block, attempt, outcome);
     }
+  }
+  recordAttemptDestination(flow, block, result = {}) {
+    const pr = block.kind === 'publish' ? result : result.stackedDraft;
+    if (!pr?.pr || !pr.target || flow.destination?.pr) return;
+    flow.destination = this.lockedDestination({
+      branch: pr.target,
+      number: pr.pr,
+      url: pr.url,
+      title: pr.title,
+    });
   }
   guardAttemptProvider(issue, flow, block, attempt, controller) {
     if (attempt.verificationOrigin) return;
@@ -3449,7 +3611,7 @@ class IssueFlows {
       return pending.task;
     }
     const task = this.captureIssue(input, identity, folder, grouping, storage);
-    this.captures.set(input.requestId, { identity, task });
+    this.captures.set(input.requestId, { identity, task, folder });
     try {
       return await task;
     } finally {
@@ -3496,7 +3658,7 @@ class IssueFlows {
       ...(input.sourceIssue && { source_issue: this.selected(input.sourceIssue).id }),
       ...(input.sourceAttempt && { source_attempt: input.sourceAttempt }),
       ...capturedFolderMetadata(this.service.root, folder),
-      ...captureGroupMetadata(grouping),
+      ...captureGroupMetadata(grouping, this.service.projectStores),
     };
     const content = formatIssueReport(
       '---\n' +

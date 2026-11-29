@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
-import { fixtureRoute } from './flow-browser-routes.mjs';
 
 const master = '20261124-group-master';
 const children = ['20261124-group-first', '20261124-group-second'];
@@ -165,8 +164,48 @@ async function removeSubIssue(page, button) {
   assert.equal(response.status(), 200, await response.text());
 }
 
-async function checkManualRemoval(page, output, { master, children, titles }) {
+async function checkProgressLock(page, service, master, child) {
+  const location = (selector) => page.locator(selector + ' [data-progress-lock="' + child + '"]');
+  const tooltip = 'Progress is tracked on the master issue';
+  await page.goto('/?issue=' + child);
+  await location('#playback-status').waitFor();
+  assert.equal(await location('#playback-status').getAttribute('title'), tooltip);
+  await page.goto('/?issue=' + master);
+  for (const selector of ['#issue-list', '#issue-sub-issues', '#issue-grouping']) {
+    await location(selector).waitFor();
+    assert.equal(await location(selector).getAttribute('title'), tooltip);
+  }
+  const control = location('#issue-sub-issues');
+  await confirmLock(page, control, false);
+  assert.equal(service.flows.groups.masterId(child), master);
+  service.flows.autoplay.set(master, { mode: 'playing' });
+  try {
+    await confirmLock(page, control, true);
+    await page.getByText('Wait for the master to be idle before detaching a sub-issue.', { exact: true }).waitFor();
+    assert.equal(service.flows.groups.masterId(child), master);
+  } finally {
+    service.flows.pause(master);
+  }
+  return {
+    tooltip,
+    locked: ['Issue sidebar', 'Sub-issues list', 'Sub-issue proof', 'Issue playback'],
+    cancelled: true,
+    activeMasterRejected: true,
+  };
+}
+
+async function confirmLock(page, control, confirmed) {
+  const dialog = page.waitForEvent('dialog');
+  const clicking = control.click();
+  const confirmation = await dialog;
+  assert.equal(confirmation.message(), 'Remove sub-issue from master?');
+  await (confirmed ? confirmation.accept() : confirmation.dismiss());
+  await clicking;
+}
+
+async function checkManualRemoval(page, output, { master, children, titles }, service) {
   const [first, second] = children;
+  const lockProof = await checkProgressLock(page, service, master, first);
   const subIssues = page.locator('#issue-heading').getByRole('list', { name: 'Sub-issues', exact: true });
   await page.goto('/?issue=' + master);
   await page.locator('#issue-attach-choice option[value="' + removalCandidate + '"]').waitFor({ state: 'attached' });
@@ -176,7 +215,8 @@ async function checkManualRemoval(page, output, { master, children, titles }) {
   const background = await detach.evaluate((button) => getComputedStyle(button).backgroundColor);
   assert.equal(background, 'rgba(0, 0, 0, 0)');
   await page.locator('#issue-heading').screenshot({ path: join(output, 'compact-master-controls.png') });
-  await removeSubIssue(page, detach);
+  const lock = subIssues.locator('[data-progress-lock="' + first + '"]');
+  await confirmLock(page, lock, true);
   await subIssues.locator(`[data-open-folder-issue="${first}"]`).waitFor({ state: 'hidden' });
   const remaining = await subIssues.getByRole('link').allTextContents();
   assert.equal(remaining.length, 1);
@@ -195,7 +235,14 @@ async function checkManualRemoval(page, output, { master, children, titles }) {
   await page.goto('/?issue=' + master);
   await page.getByRole('heading', { name: titles[master], exact: true }).waitFor();
   assert.equal(await subIssues.isVisible(), false);
-  return { remaining, attachedAfterBothRemovals: [], removedFromMasterPage, removedFromChildPage };
+  return {
+    ...lockProof,
+    confirmedDetach: true,
+    remaining,
+    attachedAfterBothRemovals: [],
+    removedFromMasterPage,
+    removedFromChildPage,
+  };
 }
 
 async function withIssueGroup({ page, project, root }, group, check) {
@@ -215,8 +262,12 @@ async function withIssueGroup({ page, project, root }, group, check) {
 }
 
 export async function masterIssueBrowserChecks({ page, project, root, output }) {
-  // Keep the restart watcher from reloading during this hierarchy check if a health probe times out.
-  const removeHealth = await fixtureRoute(page, '**/api/health', (route) => route.fulfill({ status: 204 }));
+  // Answer in the page so a delayed Playwright route cannot trigger restart recovery.
+  const health = await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, options) =>
+      input === '/api/health' ? Promise.resolve(new Response(null, { status: 204 })) : fetch(input, options);
+  });
   try {
     await withIssueGroup({ page, project, root }, { master, children, titles }, async () => {
       const { left, centerWidth } = await checkIssueWorkspace(page, output);
@@ -227,13 +278,13 @@ export async function masterIssueBrowserChecks({ page, project, root, output }) 
       writeFileSync(join(output, 'master-issues.json'), JSON.stringify({ left, issues, centerWidth }, null, 2) + '\n');
     });
   } finally {
-    await removeHealth();
+    await health.dispose();
   }
 }
 
-export async function manualSubIssueRemovalBrowserChecks({ page, project, root, output }) {
+export async function manualSubIssueRemovalBrowserChecks({ page, project, root, output, service }) {
   await withIssueGroup({ page, project, root }, removalGroup, async () => {
-    const removal = await checkManualRemoval(page, output, removalGroup);
+    const removal = await checkManualRemoval(page, output, removalGroup, service);
     writeFileSync(join(output, 'manual-sub-issue-removal.json'), JSON.stringify(removal, null, 2) + '\n');
   });
 }

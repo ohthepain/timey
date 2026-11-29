@@ -6,6 +6,10 @@
   const list = document.getElementById('github-calls-list');
   const message = document.getElementById('github-calls-message');
   const reset = document.getElementById('github-calls-reset');
+  const filter = document.getElementById('github-calls-filter');
+  const filterKey = 'factory-github-calls-filter';
+  filter.value = window.timeyView.read(filterKey, 'all');
+  let history;
   const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
   let loading;
   let resetting = false;
@@ -51,12 +55,24 @@
     failed.hidden = data.failed === 0;
     button.setAttribute('aria-label', `GitHub API calls: ${data.total} total, ${data.failed} failed`);
     reset.disabled = data.total === 0;
-    renderCalls(data.calls);
+    history = data.calls;
+    renderCalls();
   }
 
-  function renderCalls(calls) {
-    message.textContent = calls.length ? '' : 'No GitHub API calls yet.';
+  filter.addEventListener('change', () => {
+    window.timeyView.write(filterKey, filter.value);
+    if (history) renderCalls();
+  });
+
+  function renderCalls() {
+    const errorsOnly = filter.value === 'errors';
+    const calls = errorsOnly ? history.filter((call) => Boolean(call.error)) : history;
+    message.textContent = calls.length ? '' : errorsOnly ? 'No failed GitHub API calls.' : 'No GitHub API calls yet.';
     message.hidden = calls.length > 0;
+    renderRows(calls);
+  }
+
+  function renderRows(calls) {
     const serialized = JSON.stringify(calls);
     if (previousCalls === serialized) return;
     previousCalls = serialized;
@@ -79,6 +95,7 @@
   }
 
   function unavailable() {
+    history = undefined;
     reset.disabled = true;
     message.textContent = 'GitHub call history is unavailable.';
     message.hidden = false;

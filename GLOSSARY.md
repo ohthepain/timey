@@ -229,19 +229,42 @@ together.
 An issue that combines requests from selected issues and owns the work needed to
 fulfill them.
 
-**Stacked Master** (proposed):
-An opt-in Master issue that keeps each sub-issue’s contribution separately
-reviewable and delivers the verified contributions together.
+**Stacked Master**:
+An opt-in Master for a bug or feature group. Factory runs eligible sub-issues in
+separate checkouts, verifies and merges each contribution into the stack branch,
+then uses the normal Merge block to deliver the verified stack. Accepting the
+Master as Fixed closes its attached sub-issues.
+See [Stacked Master delivery](docs/agents/issue-delivery.md#stacked-master-delivery).
 
 **Sub-issue**:
 An original issue whose work belongs to a master issue. It keeps its own identity
 and report and cannot start work independently while attached.
 
 **Issue annotation**:
-A label or comment on an issue. Saved annotations retain the author, creation
-time, and first clearance in shared history. Active blocked and not-ready
-labels drive the corresponding issue badges. Flow derives the Investigate
-annotation from the issue's current Investigation type.
+A typed record owned by its source issue. Saved annotations retain the author,
+creation time, and first clearance in shared history. Active blocked and
+not-ready labels drive the corresponding issue badges. Flow derives the
+Investigate annotation from the issue’s current Investigation type.
+
+**Incoming issue reference**:
+A hold created by an active retaining annotation on another issue. Each
+retaining annotation contributes one hold. Labels, comments, ordinary
+mentions, and the derived Investigation annotation contribute zero. Archive
+preserves holds. Permanent Delete names the holders that must be cleared.
+
+**Depends on**:
+A retaining annotation from a dependent issue to a prerequisite. Both issue
+pages show the relationship.
+
+**Retains for review**:
+A retaining annotation that keeps an issue available for review. Its note
+can identify an attempt or evidence. Release it when review finishes or has
+a verified snapshot.
+
+**Requires Factory version**:
+A version tag or commit attached to a dependency. The attachment shares the
+dependency’s existing reference. Factory uses the serving runner’s startup
+revision to report availability. Restart and deployment are operator actions.
 
 **Work scope**:
 The attached sub-issues whose requirements and proof obligations a Work attempt

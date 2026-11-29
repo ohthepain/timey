@@ -19,8 +19,10 @@ const projectTabs = [
     screenshot: 'project-navigation-issues',
   },
   { name: 'Reports', route: 'reports', target: '.reports-heading h1' },
+  { name: 'Metrics', route: 'metrics', target: 'h2' },
+  { name: 'Tests', route: 'tests', target: 'h2' },
   { name: 'Discuss', route: 'discuss', target: '#discuss-new', screenshot: 'project-navigation-discuss' },
-  { name: 'Work All Night', visibleLabel: '☾', route: 'night', target: 'h2' },
+  { name: 'Night Run', visibleLabel: '☾', route: 'night', target: 'h2' },
   {
     name: 'Automate me',
     route: 'automate',

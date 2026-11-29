@@ -1,3 +1,4 @@
+import { groupChildScopes } from '../issue-group.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -27,10 +28,7 @@ function validateCatalog(config, catalogs, artifactStoreId) {
 function attachedChildren(issue) {
   const header = issue.report.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] || '';
   const metadata = parse(header) || {};
-  return attachedGroup(metadata).filter((child) => !child.detachedAt);
-}
-function attachedGroup(metadata) {
-  return metadata.issue_group?.children || [];
+  return groupChildScopes(metadata).filter((child) => !child.detachedAt);
 }
 function effectiveHome(issue, artifactStoreId) {
   return { storeId: issue.storeId, artifactStoreId: issue.artifactStoreId || artifactStoreId };

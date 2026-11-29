@@ -5,6 +5,7 @@ export const sequentialMaster = (issue) => issue.issue_group?.sequential === tru
 
 export function orderedMasterChildren(issue, flow) {
   const children = groupChildren(issue);
+  if (issue.memberships) return children;
   const positions = new Map((flow.sequentialOrder || []).map((id, index) => [id, index]));
   return children.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
 }

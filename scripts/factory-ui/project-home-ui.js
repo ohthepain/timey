@@ -87,6 +87,8 @@
       $('project-home-content').hidden = tab !== 'home';
       $('project-issues').hidden = tab !== 'issues';
       $('project-admin').hidden = tab !== 'admin';
+      $('project-metrics').hidden = tab !== 'metrics';
+      $('project-tests').hidden = tab !== 'tests';
       $('project-automate').hidden = tab !== 'automate';
       night.setVisible(state.visible && tab === 'night');
       updateChatVisibility(state.visible, projectTab, discuss, reports);
@@ -521,6 +523,8 @@
         night.setVisible(value && projectTab === 'night');
         if (value && !wasVisible) void refresh();
       },
+      canAddNightIssue: night.canAdd,
+      addNightIssue: night.addIssue,
       openIssuesTab() {
         navigateHome('issues');
       },

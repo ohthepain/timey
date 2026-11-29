@@ -120,6 +120,9 @@ async function verifyRun({ page, service, poll, rows, master }) {
       'The first saved item did not reach Work.'
     );
     assert.deepEqual(calls, [standalone]);
+    const runningTab = page.locator('[data-night-tab][aria-selected="true"]');
+    const runningId = await runningTab.getAttribute('data-night-tab');
+    assert.equal(await page.locator('[data-night-close="' + runningId + '"]').count(), 0);
     const runningStatus = await rows.first().innerText();
     release.resolve();
     await poll(
@@ -151,6 +154,7 @@ async function verifyIssueControls({ page, service, master, screenshot, output }
     { top: '0px', bottom: '0px', padding: '2px' },
     { top: '0px', bottom: '0px', padding: '2px' },
   ]);
+  await page.getByRole('button', { name: 'Night Run', exact: true }).waitFor();
   const original = service.flows.selected(master);
   assert.equal(await page.title(), `#${original.issueNumber} - ${original.title}`);
   const issueTitle = await page.title();
@@ -198,6 +202,40 @@ async function verifyStaleDraftGuard(page) {
   return observed;
 }
 
+async function checkDraftTabs(page) {
+  const add = page.getByRole('tab', { name: 'New draft' });
+  await add.click();
+  const draft = page.locator('[data-night-tab][aria-selected="true"]');
+  await draft.waitFor();
+  const firstDraftId = await draft.getAttribute('data-night-tab');
+  await add.click();
+  const temporary = page.locator('[data-night-tab][aria-selected="true"]:not([data-night-tab="' + firstDraftId + '"])');
+  await temporary.waitFor();
+  const id = await temporary.getAttribute('data-night-tab');
+  const discard = page.locator('[data-night-close="' + id + '"]');
+  page.once('dialog', (dialog) => void dialog.dismiss());
+  await discard.click();
+  await temporary.waitFor();
+  page.once('dialog', (dialog) => void dialog.accept());
+  await discard.click();
+  await discard.waitFor({ state: 'detached' });
+  await page.locator('[data-night-tab="' + firstDraftId + '"][aria-selected="true"]').waitFor();
+}
+
+async function checkFinishedRunTab(page, flows) {
+  const tab = page.locator('[data-night-tab][aria-selected="true"]');
+  const id = await tab.getAttribute('data-night-tab');
+  await page.locator('[data-night-close="' + id + '"]').click();
+  await page.locator('[data-night-tab="' + id + '"]').waitFor({ state: 'detached' });
+  const retained = flows.overnight.projectRun(id);
+  assert.ok(retained.hiddenAt);
+  assert.ok(retained.issues.length);
+  await page.reload();
+  await page.locator('#night-new').waitFor();
+  assert.equal(await page.locator('[data-night-tab="' + id + '"]').count(), 0);
+  return { id, status: retained.status, retainedIssues: retained.issues.length };
+}
+
 export async function projectNightBrowserChecks({ page, service, project, poll, screenshot, output }) {
   const flows = service.flows;
   await prepareIssues(project, flows);
@@ -215,9 +253,11 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
       : issues.map(({ id }) => ({ id, reason: 'Check independent execution scope.' }));
   try {
     await page.goto('/');
-    const moon = page.getByRole('tab', { name: 'Work All Night' });
+    const moon = page.getByRole('tab', { name: 'Night Run' });
     await moon.click();
     assert.equal((await moon.innerText()).trim(), '☾');
+    await page.locator('#project-night').getByRole('heading', { name: 'Night Run' }).waitFor();
+    await checkDraftTabs(page);
     const rows = page.locator('#night-order > li');
     await add(page, awaitingApproval);
     await page.getByRole('button', { name: 'Save draft' }).click();
@@ -226,7 +266,17 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
     await guard.waitFor();
     const approvalGuard = await guard.innerText();
     await rows.first().getByRole('button', { name: 'Remove' }).click();
-    for (const id of [first, second, standalone]) await add(page, id);
+    await add(page, first);
+    await add(page, second);
+    const sidebarIssue = page.locator('#open-issues [data-issue="' + standalone + '"]');
+    if (!(await sidebarIssue.isVisible()))
+      await page.getByRole('button', { name: 'Expand ' + folders[0], exact: true }).click();
+    await sidebarIssue.dragTo(page.locator('#night-drop'));
+    assert.deepEqual(await rows.evaluateAll((nodes) => nodes.map((node) => node.dataset.nightId)), [
+      first,
+      second,
+      standalone,
+    ]);
     const same = await suggest(page, 'same-blast-radius', 'Shared editor save behavior.');
     const different = await suggest(page, 'different-blast-radii', 'Check independent execution scope.');
     await page.getByRole('button', { name: 'Save draft' }).click();
@@ -260,6 +310,11 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
       .getByText('Verify editor saves', { exact: false })
       .waitFor();
     const master = await rows.first().getAttribute('data-night-id');
+    const locks = await rows
+      .first()
+      .locator('[data-progress-lock]')
+      .evaluateAll((controls) => controls.map(({ title }) => title));
+    assert.deepEqual(locks, ['Progress is tracked on the master issue', 'Progress is tracked on the master issue']);
     assert.equal(flows.read(flows.selected(first)).folder, folders[0]);
     assert.equal(flows.read(flows.selected(second)).folder, folders[1]);
     await rows.nth(1).getByRole('button', { name: 'Move up' }).click();
@@ -281,10 +336,15 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
     const staleDraftGuard = await verifyStaleDraftGuard(page);
     const run = await verifyRun({ page, service, poll, rows, master });
     await screenshot('night-status');
+    const hiddenRun = await checkFinishedRunTab(page, flows);
     await verifyIssueControls({ page, service, master, screenshot, output });
     writeFileSync(
       join(output, 'project-night.json'),
-      JSON.stringify({ approvalGuard, staleDraftGuard, same, different, turns, run, userBox }, null, 2)
+      JSON.stringify(
+        { approvalGuard, staleDraftGuard, same, different, turns, run, hiddenRun, locks, userBox },
+        null,
+        2
+      )
     );
   } finally {
     flows.folderSelection.recommend = before;

@@ -395,6 +395,7 @@ function auditFixture(t, extraFiles = {}) {
     'verify-ci-suites.mjs',
     'verify-scope.mjs',
     'verify-process.mjs',
+    'verify-test-results.mjs',
     'verify-merge-checks.mjs',
     'browser-scenario-policy.mjs',
     'verify-preflight.mjs',
@@ -571,6 +572,22 @@ function formatFixtureFile(root, path) {
   const result = spawnSync(resolve('node_modules/.bin/vp'), ['fmt', path], { cwd: root, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stdout + result.stderr);
 }
+
+test('Early CI checks clone the snapshot before preparing test results', (t) => {
+  const { run } = aggregateFixture(t);
+  const { result, summary } = run('--ci-suite', 'early');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(summary.ciSuite, 'early');
+  assert.deepEqual(summary.changed_files, ['index.js']);
+  assert.deepEqual(
+    summary.checks.map(({ name, passed }) => [name, passed]),
+    [
+      ['format-changed', true],
+      ['fallow', true],
+      ['typecheck', true],
+    ]
+  );
+});
 
 test('formatting handles changed symbolic links while still checking changed target source', (t) => {
   const { root, run } = aggregateFixture(t);
@@ -812,6 +829,7 @@ test('failed checks print assertion details for every failed test in the CI cons
   );
   const env = { ...process.env, FORCE_COLOR: '0' };
   delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_OPTIONS;
   const failed = spawnSync(process.execPath, ['--test', '--test-reporter=spec', path], {
     encoding: 'utf8',
     env,

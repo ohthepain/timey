@@ -45,6 +45,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     badgeFilter: '',
     attentionFirst: false,
     annotationSaving: false,
+    annotationSubmissions: new Map(),
     draggedIssueId: null,
     collapsedFolders: new Set(view.read('flow-collapsed-folders', [])),
     collapsedCollections: new Set(view.read('flow-collapsed-collections', ['closed-issues', 'archived-issues'])),
@@ -481,7 +482,13 @@ import { reorderedBlocks } from './flow-order.mjs';
     post,
     navigateHome: (projectTab) => navigateWorkspace({ projectTab }),
     navigateIssue: selectIssue,
-    nightIndex: () => ({ ...state.index, newActionsPaused: state.newActionsPaused, statusIcon, issueLink }),
+    nightIndex: () => ({
+      ...state.index,
+      newActionsPaused: state.newActionsPaused,
+      statusIcon,
+      issueLink,
+      issueProgress,
+    }),
     changed: () => load(true),
   });
   let discussOpen = false;
@@ -1010,6 +1017,59 @@ import { reorderedBlocks } from './flow-order.mjs';
     return (issue.waitingForApproval ? null : issue.flowOutcome) || issue.status;
   }
 
+  function progressMaster(issue) {
+    return state.index.issues?.find(({ id }) => id === issue.masterId);
+  }
+
+  function progressExplanation(issue, master) {
+    if (!issue.progressTrackingId || issue.progressTrackingId === master.id)
+      return 'Progress is tracked on the master issue';
+    const tracker = state.index.issues.find(({ id }) => id === issue.progressTrackingId) || {
+      id: issue.progressTrackingId,
+    };
+    return 'Progress is tracked on ' + issueLabel(tracker);
+  }
+
+  function progressLock(issue, master) {
+    const explanation = escape(progressExplanation(issue, master));
+    return `<button type="button" class="icon-button" data-progress-lock="${escape(issue.id)}" data-progress-master="${escape(master.id)}" title="${explanation}" aria-label="${explanation}">🔒</button>`;
+  }
+
+  function issueProgress(issue, master = progressMaster(issue)) {
+    if (master && !master.subIssueOrder) return progressLock(issue, master);
+    const block = sequentialChildBlock(issue, master) || issue.activeBlock;
+    return block ? activeSpinner(block) : '';
+  }
+
+  function sequentialChildBlock(issue, master) {
+    const block = master?.activeBlock;
+    return block?.sequentialChildId === issue.id ? block : null;
+  }
+
+  function issueIndexRow(issue) {
+    return state.index.issues?.find(({ id }) => id === issue.id) || issue;
+  }
+
+  $('issue-night-run').addEventListener('click', () => navigateWorkspace({ projectTab: 'night' }));
+
+  $('app').addEventListener('click', async (event) => {
+    const lock = event.target.closest('[data-progress-lock]');
+    if (!lock) return;
+    const master = state.index.issues.find(({ id }) => id === lock.dataset.progressMaster);
+    if (!master || !window.confirm('Remove sub-issue from master?')) return;
+    const result = await action(
+      'folder-detach',
+      {
+        issueId: master.id,
+        revision: master.flowRevision,
+        subIssueId: lock.dataset.progressLock,
+        requireIdleMaster: true,
+      },
+      { global: true }
+    );
+    if (result) await load(true);
+  });
+
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
@@ -1024,10 +1084,15 @@ import { reorderedBlocks } from './flow-order.mjs';
     const { issueGroups, issueBadges } = window.issueGroupUI;
     const row = (issue, subIssue = false) => {
       const status = issueRowStatus(issue);
-      const icon = issue.activeBlock
-        ? activeSpinner(issue.activeBlock)
-        : statusIcon(status, status === 'failed' ? '×' : undefined);
-      return `<button class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" title="${escape(issue.title)}"${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></button>`;
+      const master = progressMaster(issue);
+      const locked = master && !master.subIssueOrder;
+      const icon = locked
+        ? ''
+        : issueProgress(issue, master) || statusIcon(status, status === 'failed' ? '×' : undefined);
+      const row = `<button class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" title="${escape(issue.title)}"${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></button>`;
+      return locked
+        ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
+        : row;
     };
     const rows = (items) =>
       issueGroups(items, state.attentionFirst)
@@ -1086,6 +1151,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const issue = state.index.issues.find((row) => row.id === id);
     if (state.pending || !issue || issue.status === 'closed' || issue.activeBlock || issue.readOnly) return false;
     if (!target) return true;
+    if (target.issueNightDrop !== undefined) return projectHome.canAddNightIssue(id);
     if (target.issueMasterDrop) {
       const master = state.index.issues.find((row) => row.id === target.issueMasterDrop);
       return (
@@ -1106,6 +1172,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   async function moveSidebarIssue(issueId, target) {
     if (!canMoveSidebarIssue(issueId, target)) return;
+    if (target.issueNightDrop !== undefined) return projectHome.addNightIssue(issueId);
     const issue = state.index.issues.find((row) => row.id === issueId);
     const master = state.index.issues.find((row) => row.id === target.issueMasterDrop);
     const source = state.index.issues.find((row) => row.id === issue.masterId);
@@ -1218,7 +1285,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function folderIssueRow(issue, reason, field, children = '') {
     const check = `<input type="checkbox" name="${field}" value="${escape(issue.id)}" id="${field}-${escape(issue.id)}"${field === 'member' ? (folderSelection.issueIds.has(issue.id) ? ' checked' : '') : ' checked'} aria-label="Select ${escape(issueLabel(issue))}" />`;
-    return `<li>${check}<div>${issueLink(issue)} ${window.issueGroupUI.issueBadges(issue)}${reason ? `<p>${escape(reason)}</p>` : ''}${children}</div></li>`;
+    return `<li>${check}<div>${issueProgress(issue)}${issueLink(issue)} ${window.issueGroupUI.issueBadges(issue)}${reason ? `<p>${escape(reason)}</p>` : ''}${children}</div></li>`;
   }
 
   function folderMemberRows(members, reasons) {
@@ -1259,7 +1326,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     updateFolderMarkup(
       preview,
       plan
-        ? `<h2>Work All Night plan</h2><p>${escape(plan.finishLine)}</p><ul>${plan.issues.map((issue) => `<li>${issueLink(issue)}</li>`).join('')}</ul><div class="folder-controls"><button class="primary-button" type="button" data-folder-command="start-night"${state.newActionsPaused ? ' disabled' : ''}>Start overnight run</button><button class="small-button" type="button" data-folder-command="cancel-night">Cancel</button></div>`
+        ? `<h2>Night Run plan</h2><p>${escape(plan.finishLine)}</p><ul>${plan.issues.map((issue) => `<li>${issueLink(issue)}</li>`).join('')}</ul><div class="folder-controls"><button class="primary-button" type="button" data-folder-command="start-night"${state.newActionsPaused ? ' disabled' : ''}>Start overnight run</button><button class="small-button" type="button" data-folder-command="cancel-night">Cancel</button></div>`
         : ''
     );
     const report = $('folder-night-report');
@@ -1588,7 +1655,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       (children || [])
         .map(
           (child) =>
-            `<li data-ordered-child="${escape(child.id)}" draggable="${Boolean(canReorder)}">${issueLink(child)}<button class="icon-button sub-issue-remove" type="button" data-detach-action="folder-detach" data-detach-sub-issue="${escape(child.id)}" aria-label="Remove ${escape(issueLabel(child))}"${child.canDetach ? '' : ' disabled'}>×</button></li>`
+            `<li data-ordered-child="${escape(child.id)}" draggable="${Boolean(canReorder)}">${issueProgress(issueIndexRow(child))}${issueLink(child)}<button class="icon-button sub-issue-remove" type="button" data-detach-action="folder-detach" data-detach-sub-issue="${escape(child.id)}" aria-label="Remove ${escape(issueLabel(child))}"${child.canDetach ? '' : ' disabled'}>×</button></li>`
         )
         .join('')
     );
@@ -1654,25 +1721,92 @@ import { reorderedBlocks } from './flow-order.mjs';
       : proof?.status === 'failed'
         ? 'Detach and fix separately'
         : 'Detach';
-    return `<li data-group-child="${escape(child.id)}">${issueLink(child)} ${window.issueGroupUI.issueBadges(child)}${reason ? `<p>${escape(reason)}</p>` : ''}${requestedProof ? `<p>Requested proof: ${escape(requestedProof)}</p>` : ''}${proof ? `<p>${proof.status === 'passed' ? 'Passed' : 'Unmet'}: ${escape(proof.observation)}</p>` : ''}${nextAction ? `<p>${escape(nextAction)}</p>` : ''}<div class="folder-controls">${proof?.status === 'failed' ? '<button class="small-button" type="button" data-group-play>Continue on the master</button>' : ''}${(blocked ? child.canDetachBlocked : canDetach) ? `<button class="icon-button sub-issue-remove" type="button" data-detach-action="${detachAction}" data-detach-sub-issue="${escape(child.id)}" aria-label="${escape(detachLabel + ' ' + issueLabel(child))}" title="${escape(detachLabel)}">×</button>` : ''}</div></li>`;
+    return `<li data-group-child="${escape(child.id)}">${issueProgress(issueIndexRow(child))}${issueLink(child)} ${window.issueGroupUI.issueBadges(child)}${reason ? `<p>${escape(reason)}</p>` : ''}${requestedProof ? `<p>Requested proof: ${escape(requestedProof)}</p>` : ''}${proof ? `<p>${proof.status === 'passed' ? 'Passed' : 'Unmet'}: ${escape(proof.observation)}</p>` : ''}${nextAction ? `<p>${escape(nextAction)}</p>` : ''}<div class="folder-controls">${proof?.status === 'failed' ? '<button class="small-button" type="button" data-group-play>Continue on the master</button>' : ''}${(blocked ? child.canDetachBlocked : canDetach) ? `<button class="icon-button sub-issue-remove" type="button" data-detach-action="${detachAction}" data-detach-sub-issue="${escape(child.id)}" aria-label="${escape(detachLabel + ' ' + issueLabel(child))}" title="${escape(detachLabel)}">×</button>` : ''}</div></li>`;
   }
 
-  function annotationRow(annotation) {
-    const { id, author, type, label, createdAt, relatedIssueId, cleared } = annotation;
-    const title = type === 'label' ? window.issueGroupUI.badgeLabels[label] : 'Comment';
+  const annotationTitles = {
+    comment: 'Comment',
+    reference: 'Reference',
+    'contains-sub-issue': 'Contains sub-issue',
+    dependency: 'Depends on',
+    'review-hold': 'Retains for review',
+    'factory-version': 'Requires Factory version',
+  };
+  const versionStatusLabels = {
+    available: 'Available on this runner',
+    'restart-or-deploy': 'Restart or deployment required',
+    unknown: 'Availability unknown',
+  };
+  const issueTargetKinds = new Set(['dependency', 'review-hold']);
+  const annotationIssue = (id) => state.index.issues.find((issue) => issue.id === id) || { id };
+
+  function requirementMarkup({ requiredVersion, runtime }) {
+    const status = runtime
+      ? `<p>Running revision <code>${escape(runtime.revision || 'Unknown')}</code> · ${escape(versionStatusLabels[runtime.status])}</p>`
+      : '';
+    return `<strong>Requires Factory version</strong> <code>${escape(requiredVersion)}</code>${status}`;
+  }
+
+  function annotationRow(annotation, attachment) {
+    const { id, author, type, label, createdAt, relatedIssueId, targetIssueId, cleared } = annotation;
+    const title = type === 'label' ? window.issueGroupUI.badgeLabels[label] : annotationTitles[type];
     const byline = (actor, at) =>
       `${escape(actor.kind)} ${escape(actor.id)} · <time datetime="${escape(at)}" title="${escape(at)}">${escape(date(at))}</time>`;
     const body = type === 'comment' ? annotation.text : annotation.note;
-    const related =
-      relatedIssueId && (state.index.issues.find(({ id }) => id === relatedIssueId) || { id: relatedIssueId });
-    return `<li data-annotation-id="${escape(id)}"><strong>${escape(title)}</strong> <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${related ? `<p>Related issue ${issueLink(related)}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : `<button class="small-button" type="button" data-clear-annotation="${escape(id)}">Clear</button>`}</li>`;
+    const linkedId = targetIssueId || relatedIssueId;
+    const linkLabel = type === 'dependency' ? 'Prerequisite' : targetIssueId ? 'Target issue' : 'Related issue';
+    const heading = type === 'factory-version' ? requirementMarkup(annotation) : `<strong>${escape(title)}</strong>`;
+    const action = type === 'review-hold' ? 'Release review hold' : 'Clear';
+    const clearButton =
+      type === 'contains-sub-issue'
+        ? ''
+        : `<button class="small-button" type="button" data-clear-annotation="${escape(id)}">${action}</button>`;
+    return `<li data-annotation-id="${escape(id)}">${heading} <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${linkedId ? `<p>${linkLabel} ${issueLink(annotationIssue(linkedId))}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : clearButton}${attachment ? `<ul aria-label="Factory version requirement">${annotationRow(attachment)}</ul>` : ''}</li>`;
+  }
+
+  function incomingReferenceRow({ id, issueId, title, issueNumber, type, note, requirement }) {
+    const source = issueLink({ id: issueId, title, issueNumber });
+    const heading = type === 'dependency' ? 'Dependent' : annotationTitles[type];
+    return `<li data-incoming-reference="${escape(id)}"><strong>${escape(heading)}</strong> from ${source}${note ? `<p>${escape(note)}</p>` : ''}${requirement ? `<div>${requirementMarkup(requirement)}</div>` : ''}</li>`;
   }
 
   function syncAnnotationForm() {
     const form = $('issue-annotation-form');
-    const comment = form.elements.kind.value === 'comment';
-    $('issue-annotation-text-label').textContent = comment ? 'Comment' : 'Note (optional)';
-    form.elements.content.required = comment;
+    const kind = form.elements.kind.value;
+    const version = kind === 'factory-version';
+    const targetsIssue = issueTargetKinds.has(kind);
+    const textLabels = {
+      comment: 'Comment',
+      'review-hold': 'Review attempt or evidence (optional)',
+      'factory-version': 'Version tag or commit',
+    };
+    $('issue-annotation-text-label').textContent = textLabels[kind] || 'Note (optional)';
+    $('issue-annotation-related-label').textContent = targetsIssue ? 'Target issue ID' : 'Related issue ID (optional)';
+    $('issue-annotation-related-field').hidden = version;
+    $('issue-annotation-dependency-field').hidden = !version;
+    form.elements.content.required = kind === 'comment' || version;
+    form.elements.relatedIssueId.disabled = version;
+    form.elements.relatedIssueId.required = targetsIssue;
+    form.elements.dependencyId.disabled = !version;
+    form.elements.dependencyId.required = version;
+  }
+
+  function annotationDependencies(active) {
+    const attachments = new Map(
+      active.filter(({ type }) => type === 'factory-version').map((record) => [record.dependencyId, record])
+    );
+    const choices = active
+      .filter(({ type, id }) => type === 'dependency' && !attachments.has(id))
+      .map(
+        ({ id, targetIssueId }) =>
+          `<option value="${escape(id)}">${escape(issueLabel(annotationIssue(targetIssueId)))}</option>`
+      );
+    const prompt = choices.length ? 'Choose a dependency' : 'No dependency without a version requirement';
+    updateFolderMarkup(
+      $('issue-annotation-form').elements.dependencyId,
+      `<option value="">${prompt}</option>` + choices.join('')
+    );
+    return attachments;
   }
 
   function setAnnotationsExpanded(expanded) {
@@ -1694,18 +1828,25 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     const annotations = state.view?.annotations || [];
     const active = annotations.filter(({ cleared }) => !cleared);
+    const attachments = annotationDependencies(active);
     const history = annotations.filter(({ cleared }) => cleared);
     const investigate = issue?.badges?.includes('investigate');
     const warning = state.view?.annotationsWarning;
     $('issue-annotation-warning').hidden = !warning;
     $('issue-annotation-warning').textContent = warning || '';
+    const incoming = state.view?.incomingReferences || [];
+    $('incoming-issue-references').hidden = !incoming.length;
+    updateFolderMarkup($('incoming-issue-reference-list'), incoming.map(incomingReferenceRow).join(''));
     $('issue-annotation-history').hidden = !history.length;
     updateFolderMarkup(
       $('active-issue-annotations'),
       (investigate ? '<li data-annotation-label="investigate"><strong>Investigate</strong></li>' : '') +
-        active.map(annotationRow).join('')
+        active
+          .filter(({ type }) => type !== 'factory-version')
+          .map((record) => annotationRow(record, attachments.get(record.id)))
+          .join('')
     );
-    updateFolderMarkup($('cleared-issue-annotations'), history.map(annotationRow).join(''));
+    updateFolderMarkup($('cleared-issue-annotations'), history.map((record) => annotationRow(record)).join(''));
     $('issue-annotation-fields').disabled = state.annotationSaving;
     $('active-issue-annotations').inert = state.annotationSaving;
   }
@@ -1716,9 +1857,16 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.annotationSaving = true;
     $('issue-annotation-error').hidden = true;
     renderIssueAnnotations(state.view.issue);
+    const isAdd = fields.action === 'add';
+    const submission = JSON.stringify([issueId, fields]);
     try {
-      await post('issue-annotation', { ...fields, issueId });
-      if (state.issueId === issueId && fields.action === 'add') {
+      if (isAdd && !state.annotationSubmissions.has(submission)) {
+        state.annotationSubmissions.set(submission, crypto.randomUUID());
+      }
+      const annotationId = isAdd ? state.annotationSubmissions.get(submission) : fields.annotationId;
+      await post('issue-annotation', { ...fields, issueId, annotationId });
+      state.annotationSubmissions.delete(submission);
+      if (state.issueId === issueId && isAdd) {
         $('issue-annotation-form').elements.content.value = '';
         $('issue-annotation-form').elements.relatedIssueId.value = '';
       }
@@ -1769,6 +1917,9 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (!preview) return;
     folderSelection.group = { ...preview, requestId: crypto.randomUUID() };
     $('folder-master-wording').value = preview.wording;
+    $('folder-stacked-master').checked = false;
+    $('folder-stacked-master').disabled = !preview.stackedAvailable;
+    $('folder-stacked-option').hidden = !preview.stackedAvailable;
     renderFolderWorkspace();
     $('folder-master-wording').focus();
   }
@@ -1781,6 +1932,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       previewId: preview.id,
       wording: $('folder-master-wording').value,
       requestId: preview.requestId,
+      mode: $('folder-stacked-master').checked ? 'stacked' : 'master',
     });
     if (result) selectIssue(result.issue.id);
   }
@@ -2355,7 +2507,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     const graph = $('graph');
     const svg = graph.querySelector('svg');
     if (!svg || graph.hidden || !state.view?.flow) return;
-    svg.removeAttribute('style');
     const bounds = graph.getBoundingClientRect();
     const nodes = new Map([...graph.querySelectorAll('[data-node]')].map((node) => [node.dataset.node, node]));
     const blocks = projection()?.blocks || state.view.flow.blocks;
@@ -2372,9 +2523,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     for (const block of blocks) if (!parents.has(block.id)) edges.push([block.id, '__destination', block.suggested]);
     svg.replaceChildren();
-    svg.setAttribute('viewBox', `0 0 ${graph.scrollWidth} ${graph.scrollHeight}`);
-    svg.style.width = `${graph.scrollWidth}px`;
-    svg.style.height = `${graph.scrollHeight}px`;
+    svg.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`);
     for (const [from, to, suggested] of edges) {
       const source = nodes.get(from)?.getBoundingClientRect();
       const target = nodes.get(to)?.getBoundingClientRect();
@@ -2856,7 +3005,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function workScopePicker(block) {
     const children = groupWorkChildren(block);
-    if (state.view?.grouping?.sequential) return '';
+    if (state.view?.grouping?.sequential || state.view?.grouping?.stacked) return '';
     if (!children.length || isRunning(block) || state.view.issue.readOnly) return '';
     const excluded = excludedWorkChildren.get(draftKey());
     return `<section class="detail-section" aria-label="Work scope"><div class="section-label">Sub-issues for this run</div>${children
@@ -2868,7 +3017,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function selectedWorkChildren(block) {
-    if (state.view?.grouping?.sequential) return undefined;
+    if (state.view?.grouping?.sequential || state.view?.grouping?.stacked) return undefined;
     const children = groupWorkChildren(block);
     const excluded = excludedWorkChildren.get(draftKey());
     if (!excluded?.size || !children.length) return;
@@ -3091,6 +3240,14 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function playbackSpinner(blocks, playback, playing) {
+    const selected = state.view?.issue;
+    const row = selected && issueIndexRow(selected);
+    const progress = row?.masterId && issueProgress(row);
+    if (progress) return progress;
+    return independentPlaybackSpinner(blocks, playback, playing);
+  }
+
+  function independentPlaybackSpinner(blocks, playback, playing) {
     if (playback?.userPaused || state.view?.humanInput || playback?.mode === 'waiting') return '';
     return playing || issueWorking() ? activeSpinner(blocks.find(blockWorking) || { kind: 'issue' }) : '';
   }
@@ -3285,20 +3442,42 @@ import { reorderedBlocks } from './flow-order.mjs';
     attempt.scrollIntoView({ block: 'center' });
   });
 
+  let previousIssueError;
+  let displayedIssueError;
+
+  function renderIssueErrorDisclosure(issue, history, urgent, archived) {
+    const details = $('most-recent-error');
+    const blocker = $('issue-blocker');
+    const latest = history?.latest;
+    const identity = [issue?.id, latest?.id || latest?.message, history?.latestStart, archived].join('|');
+    if (identity !== previousIssueError) {
+      details.open = Boolean(!archived && latest && (!history.latestStart || latest.at > history.latestStart));
+      previousIssueError = identity;
+    }
+    details.hidden = !latest;
+    const retained = $('retained-issue-error');
+    retained.hidden = !urgent;
+    retained.textContent = urgent ? latest?.message || '' : '';
+    if (urgent && blocker.parentElement === details) $('issue-heading').after(blocker);
+    if (!urgent && blocker.parentElement !== details) details.append(blocker);
+  }
+
   function renderBlockingError() {
     const issue = state.view?.issue;
     const [permission] = currentPermissions();
     const unavailable = state.view?.liveVerificationReviews?.find(({ error }) => error);
+    const history = state.view?.issueErrorHistory;
+    const archived = issue?.readOnly || ['closed', 'archive'].includes(issue?.location);
+    renderIssueErrorDisclosure(issue, history, permission || (unavailable && !archived), archived);
     const error = permission
       ? {
           blockId: permission.blockId,
           blockLabel: state.view.flow.blocks.find(({ id }) => id === permission.blockId)?.label,
         }
-      : issue?.readOnly || ['closed', 'archive'].includes(issue?.location)
-        ? null
-        : unavailable
-          ? { ...unavailable, message: unavailable.error }
-          : state.view?.lastBlockingError;
+      : unavailable && !archived
+        ? { ...unavailable, message: unavailable.error }
+        : history?.latest;
+    displayedIssueError = error;
     $('issue-blocker').hidden = !error;
     $('issue-blocker-message').hidden = Boolean(permission);
     $('issue-blocker-message').textContent = error?.message || '';
@@ -3313,14 +3492,11 @@ import { reorderedBlocks } from './flow-order.mjs';
     updateFolderMarkup($('issue-permission-scope'), permission ? permissionScopeMarkup(permission) : '');
     updatePermissionReview();
     const release = $('release-issue-claim');
-    const precedingAction = $(permission ? 'issue-permission-review' : error ? 'issue-blocker-open' : 'waiting-block');
+    const precedingAction = $(permission ? 'issue-permission-review' : 'waiting-block');
     if (release.previousElementSibling !== precedingAction) precedingAction.after(release);
   }
   $('issue-blocker-open').addEventListener('click', () => {
-    const blockId =
-      currentPermissions()[0]?.blockId ??
-      state.view?.liveVerificationReviews?.find(({ error }) => error)?.blockId ??
-      state.view?.lastBlockingError?.blockId;
+    const blockId = displayedIssueError?.blockId;
     if (!blockId) return;
     state.tab = 'details';
     selectBlock(blockId);
@@ -3400,8 +3576,12 @@ import { reorderedBlocks } from './flow-order.mjs';
     issueNumber.textContent = issueNumber.hidden ? '' : `#${issue.issueNumber}`;
     $('rename-issue').textContent = issue?.title || '';
     $('issue-master-badge').hidden = !issue?.isMaster;
+    $('issue-night-run').hidden = !issue?.isMaster;
     const badges = issue?.badges?.filter((badge) => badge !== 'master-issue');
-    updateFolderMarkup($('issue-heading-badges'), window.issueGroupUI.issueBadges({ badges }));
+    updateFolderMarkup(
+      $('issue-heading-badges'),
+      window.issueGroupUI.issueBadges({ badges, incomingReferenceCount: issue?.incomingReferenceCount })
+    );
     renderIssueAnnotations(issue);
     renderBlockingError();
     renderMergedIssueNotice(issue);
@@ -4278,7 +4458,20 @@ import { reorderedBlocks } from './flow-order.mjs';
   $('issue-annotation-form').addEventListener('change', syncAnnotationForm);
   $('issue-annotation-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    const { kind, content, relatedIssueId } = Object.fromEntries(new FormData(event.currentTarget));
+    const { kind, content, relatedIssueId, dependencyId } = Object.fromEntries(new FormData(event.currentTarget));
+    if (kind === 'factory-version') {
+      void saveAnnotation({ action: 'add', type: kind, requiredVersion: content.trim(), dependencyId });
+      return;
+    }
+    if (issueTargetKinds.has(kind)) {
+      void saveAnnotation({
+        action: 'add',
+        type: kind,
+        targetIssueId: relatedIssueId.trim(),
+        ...(content.trim() && { note: content }),
+      });
+      return;
+    }
     const data =
       kind === 'comment'
         ? { type: 'comment', text: content }
@@ -4761,6 +4954,18 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
   });
 
+  $('issue-report-content').addEventListener('click', (event) => {
+    if (
+      [event.defaultPrevented, event.button, event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].some(Boolean)
+    )
+      return;
+    const link = event.target.closest('a:not([target]):not([download])');
+    if (!link || !/^\/\?issue=[^&#]+$/.test(link.getAttribute('href'))) return;
+    event.preventDefault();
+    $('issue-report-dialog').close();
+    selectIssue(new URL(link.href).searchParams.get('issue'));
+  });
+
   $('issue-archive-menu').addEventListener('change', async (event) => {
     const menu = event.target;
     const operation = menu.value;
@@ -4959,6 +5164,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.error = '';
     state.connectionError = '';
     renderErrors();
+  });
+  $('factory-revision')?.addEventListener('click', async ({ currentTarget }) => {
+    try {
+      await navigator.clipboard.writeText(currentTarget.dataset.revision);
+      toast('Factory revision copied.');
+    } catch {
+      toast('Clipboard unavailable. The full revision is in the tooltip.');
+    }
   });
   $('issue-search').addEventListener('input', (event) => {
     state.search = event.target.value;
@@ -5253,6 +5466,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       const refreshRemote = remoteCheck;
       remoteCheck = false;
       void load(false, false, refreshRemote);
+      if (state.archivedIssues && $('archived-issues')?.open) void loadArchive();
     }, 100);
   }
 

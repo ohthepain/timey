@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "an uncertain App create is discovered on retry; personal and closed PRs are preserved",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^an uncertain App create is discovered on retry; personal and closed PRs are preserved$",
+    "scripts/factory-strategy.check.mjs"
+  ],
+  "expectedTests": ["an uncertain App create is discovered on retry; personal and closed PRs are preserved"],
+  "source": {
+    "runId": "46236867095",
+    "jobId": "141267449082",
+    "checkout": "1117e2d10d3de85995afc0b03b41a97f3af5197d",
+    "tree": "16f2232dde3adc6c461870c88026894ee392f297"
+  }
+}

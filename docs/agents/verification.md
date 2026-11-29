@@ -1,5 +1,12 @@
 # Verification
 
+`node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
+issue dependency and review hold, their reference counts, and clearing those
+references. It records a version requirement on an old runner, after restarting
+at the same revision, and on a runner at the required revision. The check uses
+disposable Factory processes and retains the observations in
+`issue-dependencies.json`.
+
 `node --test --test-name-pattern='late provider output' scripts/flow-executor.check.mjs`
 delivers response fragments during connection shutdown and after completion.
 The completed investigation response must keep its original bytes and checksum,
@@ -384,7 +391,8 @@ must not be used by these checks.
 
 `node scripts/flow-browser.mjs --interface-state` checks expanded tool activity,
 editor size, drafts, caret and scroll preservation through refreshes, same-tab
-navigation, and reload. It checks that an idle issue sends no snapshot or UI
+navigation, and reload. Before exercising Back, it waits for the Home panel to
+be visible. It checks that an idle issue sends no snapshot or UI
 source requests after its initial loads and the live stream's catch-up read.
 The idle window keeps the stream open and gates delayed fixture notifications.
 Later edits exercise live notifications. The scenario drags a real selection
@@ -1236,6 +1244,10 @@ Flow-card reveal checks wait for the whole card to be visible in the current
 scroll viewport. Card bounds and viewport bounds are measured together; partial
 scroll movement alone does not mean the reveal has finished. Failures retain
 relative card bounds and viewport height in the polling diagnostic.
+`node scripts/flow-browser.mjs --ci-part=2 --edit-destination --graph-bounds`
+checks the scroll limits at two viewport heights and immediately after the header
+shrinks the available graph area. It retains the measured bounds in
+`graph-bounds.json`.
 `node scripts/flow-browser.mjs --ci-part=2 --capture-folder-issue --save-request-route --block-reveal`
 also checks that clicking the selected card reveals it without adding a history entry.
 The `--project-navigation` scenario preloads Chromium history so it checks the
@@ -1334,10 +1346,22 @@ readings against the running Factory process. It records the header write for ea
 response, including two consecutive fixture responses that round to the same label.
 A comparison failure includes the response bytes and the rendered label. The check
 covers refresh and recovery without navigation and saves `server-heap.json` and
-screenshots of the live and unavailable readings. The scenario configures the
+screenshots of the live and unavailable readings. It also saves
+`server-heap-layout.json` with the readout position, header height, workspace top
+and text fit across successive heap updates at each fixed viewport width.
+The layout check uses a separate browser context so its paused clock leaves
+animation frames running for later scenarios. The focused repair check runs
+`--ci-part=1a --server-heap --inbox-flow` to verify the drag after the heap check.
+The scenario configures the
 fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --server-heap --project-navigation --sidebar-labels --local-notes`
 to check the sidebar console after the intentional Close and heap errors. Each
 expected failed response accounts for one matching console entry.
+
+`node scripts/flow-browser.mjs --ci-part=1a --master-issues` checks hierarchy,
+badges, and navigation to child issues. The fixture answers health probes in
+the browser to keep restart recovery from interrupting those checks.
+`node --test scripts/flow-startup.check.mjs` checks that rapid issue-stream
+reconnects reuse filesystem watchers and that an idle project releases them.
 
 `node scripts/flow-browser.mjs --manual-sub-issue-removal` removes sub-issues
 from both the master and child pages. It checks active membership, links,
@@ -1361,6 +1385,9 @@ checks two-second action-list admission, no overlapping requests, preserved feed
 and drafts, block purposes, and named triggers for operations outside blocks.
 `node scripts/flow-browser.mjs --actions-menu` checks the rendered action headings,
 linked issues and stable feedback height while two disposable Flow blocks run.
+`node scripts/flow-browser.mjs --ci-part=1b --workspace-open --project-settings-initialize --action-list-toggle`
+checks the Action list's empty state and the header button's expanded state
+when the dialog opens and closes.
 
 ## Native agent integration
 

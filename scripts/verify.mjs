@@ -4,6 +4,7 @@ import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { ciSuites } from './verify-ci-suites.mjs';
+import { ciResultEnvironment, ciTestArguments, publishCITestResults } from './verify-test-results.mjs';
 import { execFileSync } from 'node:child_process';
 import {
   cpSync,
@@ -60,6 +61,7 @@ const snapshot = mkdtempSync(join(tmpdir(), 'timey-verify-'));
 const reportDir = join(root, '.issues', 'evidence');
 mkdirSync(reportDir, { recursive: true });
 const stamp = new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID();
+const testResultOutput = join(snapshot, '.issues/evidence', stamp + '-tests');
 const browserOutput = join(snapshot, '.issues/evidence', stamp + '-browser');
 const report = {
   revision: head,
@@ -145,6 +147,17 @@ function recordCheck(name, command, result) {
     for (const reason of details.reasons) console.error(`  - ${reason}`);
   }
 }
+function verificationEnvironment(name) {
+  const env = ciResultEnvironment(ciSuite, name, isolatedEnv, snapshot, testResultOutput);
+  if (!isBrowserCheck(name)) return env;
+  return {
+    ...env,
+    TIMEY_BROWSER_OUTPUT: browserOutput,
+    TIMEY_FLOW_BROWSER_OUTPUT: join(browserOutput, 'flow'),
+    TIMEY_RETURN_BROWSER_OUTPUT: join(browserOutput, 'timey'),
+  };
+}
+
 async function run(name, command, commandArgs) {
   if (cancellation.signal.aborted) throw Error('Verification cancelled. No remaining checks were started.');
   const startedAt = new Date().toISOString();
@@ -159,14 +172,7 @@ async function run(name, command, commandArgs) {
       streamOutput: true,
       timeoutMs,
       encoding: 'utf8',
-      env: isBrowserCheck(name)
-        ? {
-            ...isolatedEnv,
-            TIMEY_BROWSER_OUTPUT: browserOutput,
-            TIMEY_FLOW_BROWSER_OUTPUT: join(browserOutput, 'flow'),
-            TIMEY_RETURN_BROWSER_OUTPUT: join(browserOutput, 'timey'),
-          }
-        : isolatedEnv,
+      env: verificationEnvironment(name),
     },
     join(reportDir, `${stamp}-${name}.log`)
   );
@@ -211,7 +217,7 @@ function verificationCommands() {
     'timey-browser': [process.execPath, '--test', 'scripts/timey-factory-return.check.mjs'],
     factory: factoryVerificationCommand(),
     typecheck: [bin('tsc'), '--noEmit'],
-    tests: [bin('vp'), 'test', 'run'],
+    tests: [bin('vp'), 'test', 'run', ...ciTestArguments(ciSuite, testResultOutput)],
     build: ['pnpm', 'run', 'build'],
   };
   const names = ciSuite
@@ -229,6 +235,7 @@ async function checkExecutionPreflight() {
 
 async function runVerificationChecks() {
   if (ciSuite !== 'early') await checkExecutionPreflight();
+  if (ciSuite) mkdirSync(testResultOutput, { recursive: true });
   for (const [name, command, ...args] of verificationCommands()) await run(name, command, args);
 }
 
@@ -319,6 +326,14 @@ try {
   process.off('SIGINT', cancel);
   process.off('SIGTERM', cancel);
   report.finishedAt = new Date().toISOString();
+  if (ciSuite)
+    publishCITestResults({
+      configuration: suite.name,
+      dir: testResultOutput,
+      output: browserOutput,
+      snapshot,
+      reportDir,
+    });
   report.passed = !failure;
   writeFileSync(join(reportDir, `${stamp}-summary.json`), JSON.stringify(report, null, 2) + '\n');
   console.log('Verification summary: ' + join(reportDir, `${stamp}-summary.json`));

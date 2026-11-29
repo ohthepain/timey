@@ -187,6 +187,8 @@ const assets = [
   'investigation-followups-ui.js',
   'project-home-ui.js',
   'project-night-ui.js',
+  'project-telemetry-ui.js',
+  'project-telemetry.css',
   'project-workspace.css',
   'project-discuss-ui.js',
   'project-reports-ui.js',
@@ -283,6 +285,7 @@ const {
 } = flowBrowserScenarioNames;
 let requestClarification;
 const pendingResponses = [];
+const expectedScenarioErrors = [];
 const logs = {
   console: [],
   pageErrors: [],
@@ -433,8 +436,9 @@ function unexpectedConsoleErrors(entries) {
 }
 function consoleErrorsAfterExpectedResponses(expected) {
   const errors = unexpectedConsoleErrors(logs.console);
+  const allowed = [...expectedScenarioErrors, ...expected];
   const responses = logs.responses.filter(({ path, status, body }) =>
-    expected.some(
+    allowed.some(
       ([expectedPath, expectedStatus, error]) =>
         path === expectedPath && status === expectedStatus && body === JSON.stringify({ error })
     )
@@ -614,13 +618,16 @@ async function selectedGeometry() {
     };
   });
 }
-async function graphGeometry() {
-  return page.evaluate(() => {
+async function graphGeometry(headerPadding) {
+  return page.evaluate((padding) => {
+    const header = document.querySelector('.factory-header');
+    const previousPadding = header.style.paddingBottom;
+    if (padding) header.style.paddingBottom = padding;
     const scroll = document.getElementById('graph-scroll');
     const viewport = scroll.getBoundingClientRect();
     const first = document.querySelector('[data-node="__base"]').getBoundingClientRect();
     const last = document.querySelector('[data-node="__destination"]').getBoundingClientRect();
-    return {
+    const bounds = {
       start: first.top - viewport.top,
       end: last.bottom - viewport.top - scroll.clientHeight,
       leadingRoom: first.top - viewport.top + scroll.scrollTop,
@@ -629,7 +636,22 @@ async function graphGeometry() {
       viewportHeight: scroll.clientHeight,
       contentHeight: last.bottom - first.top,
     };
-  });
+    if (padding) header.style.paddingBottom = previousPadding;
+    return bounds;
+  }, headerPadding);
+}
+
+function assertGraphBounds(bounds) {
+  const measured = JSON.stringify(bounds);
+  assert.ok(bounds.leadingRoom >= 0 && bounds.leadingRoom <= 24, 'Excess space before Starting point. ' + measured);
+  assert.ok(
+    bounds.trailingRoom >= 0 && bounds.trailingRoom <= Math.max(0, bounds.viewportHeight - bounds.contentHeight) + 24,
+    'Excess scroll space after Destination. ' + measured
+  );
+  assert.ok(
+    bounds.range <= Math.max(0, bounds.contentHeight - bounds.viewportHeight) + 48,
+    'The graph has blank scroll extents beyond its content. ' + measured
+  );
 }
 
 async function seedSidebarOverflow() {
@@ -798,9 +820,22 @@ try {
   await check('Status pseudo-folders track project issues without moving them', () =>
     issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, root })
   );
-  await check(flowBrowserScenarioNames['--sequential-master'], () =>
-    sequentialWorkspaceChecks({ page, project, service, poll, screenshot, output })
-  );
+  await check(flowBrowserScenarioNames['--sequential-master'], async () => {
+    const { attachment } = await sequentialWorkspaceChecks({
+      page,
+      project,
+      service,
+      poll,
+      screenshot,
+      output,
+      root,
+      sourceCommit: candidate.revision,
+    });
+    expectedScenarioErrors.push(
+      ['/api/flow-action', attachment.denied.status, attachment.denied.error],
+      ['/api/folder-strategies', 400, 'Choose a listed selection strategy or default.']
+    );
+  });
   await check(flowBrowserScenarioNames['--issue-blocker-retries'], () =>
     blockerWorkspaceChecks({ page, project, service, poll, screenshot, output })
   );
@@ -823,7 +858,9 @@ try {
     masterDragBrowserChecks({ page, project, root, output, service, poll })
   );
   await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output }));
-  await check(manualSubIssueRemovalCheck, () => manualSubIssueRemovalBrowserChecks({ page, project, root, output }));
+  await check(manualSubIssueRemovalCheck, () =>
+    manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
+  );
   await check(investigativeGroupingCheck, () =>
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
@@ -1140,11 +1177,14 @@ try {
     await screenshot('project-settings-configured');
     await page.keyboard.press('Escape');
   });
-  await check('The Flow action count opens and closes the shared Action list', async () => {
+  await check(flowBrowserScenarioNames['--action-list-toggle'], async () => {
     const count = page.locator('#project-actions');
     await count.click();
     const dialog = page.getByRole('dialog', { name: 'Action list' });
-    await dialog.getByText('No issue-linked actions are running.').waitFor();
+    await dialog
+      .getByRole('status')
+      .filter({ hasText: /^No current actions\.$/ })
+      .waitFor();
     assert.equal(await count.getAttribute('aria-expanded'), 'true');
     await dialog.locator('[data-actions-close]').click();
     await dialog.waitFor({ state: 'hidden' });
@@ -1787,25 +1827,41 @@ try {
       'Destination did not resume following Starting point.'
     );
   });
-  await check('Graph bounds stay close to the first and last blocks at every viewport height', async () => {
+  await check(flowBrowserScenarioNames['--graph-bounds'], async () => {
+    await ensureBrowserFolderIssue();
+    const viewports = [];
     for (const height of [960, 1600]) {
       await page.setViewportSize({ width: 1440, height });
       await page.reload();
       await page.locator('#request-form').waitFor();
       await poll(graphGeometry, (value) => Math.abs(value.start) < 2, 'A new issue did not open at its top edge.');
       const bounds = await graphGeometry();
-      assert.ok(bounds.leadingRoom >= 0 && bounds.leadingRoom <= 24, 'Excess space before Starting point.');
-      assert.ok(
-        bounds.trailingRoom >= 0 &&
-          bounds.trailingRoom <= Math.max(0, bounds.viewportHeight - bounds.contentHeight) + 24,
-        'Excess scroll space after Destination.'
-      );
-      assert.ok(
-        bounds.range <= Math.max(0, bounds.contentHeight - bounds.viewportHeight) + 48,
-        'The graph has blank scroll extents beyond its content.'
-      );
+      assertGraphBounds(bounds);
+      viewports.push({ height, bounds });
     }
     await screenshot('bounded-new-tall');
+    await page.setViewportSize({ width: 1440, height: 2000 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const before = await graphGeometry();
+    const after = await graphGeometry('48px');
+    assert.ok(after.viewportHeight < before.viewportHeight, 'Header padding did not shrink the graph viewport.');
+    assertGraphBounds(after);
+    writeFileSync(
+      join(output, 'graph-bounds.json'),
+      JSON.stringify(
+        {
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+          fixture: 'An unopened issue in the local browser fixture.',
+          viewports,
+          headerResize: { before, after },
+        },
+        null,
+        2
+      ) + '\n'
+    );
     await page.setViewportSize({ width: 1440, height: 960 });
   });
   let closedId;

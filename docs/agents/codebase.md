@@ -61,6 +61,10 @@ archive/publication. Investigations archive directly and restore open, with
 ordinary issue closure and archive rules retained for other types.
 `project-home-stats.mjs` reads open, closed, and archived reports; shared closure
 history is preserved by `scripts/factory-completion.mjs`.
+Project Metrics and Tests use `factory-telemetry.mjs` to collect server samples
+and issue events and `factory-ci-source.mjs` to read GitHub Actions results.
+`factory-telemetry-store.mjs` owns their PostgreSQL tables and queries. See the
+[telemetry guide](../plans/factory-telemetry.md) for rollout and CI artifacts.
 
 `project-automate-me.mjs` owns saved sessions and reviewed skill application.
 `project-automate-history.mjs` gathers timestamped project conversations and
@@ -1068,7 +1072,18 @@ against current issue records. `flow-grouping.mjs` owns master issue grouping.
 `flow-group-scope.mjs` projects active child requirements and checks Work
 scope against checkout observations before an authorized detach.
 `issue-annotations.mjs` saves annotations in project coordination records,
-independently of report and Flow revisions. `issue-badges.mjs` combines saved
+independently of report and Flow revisions. Retaining annotations update
+a target-keyed incoming index in the same checked write. The `issue_annotation`
+tool requires a stable annotation ID for a retaining add and accepts one for
+labels and comments. Depends on and Retains for review use this index. A
+Requires Factory version annotation attaches to a dependency and updates the
+same target index entry. `runtime.mjs` checks the required tag or commit
+against the executing Factory's startup revision.
+`issue-annotation-references.mjs` defines the source and target key layout and
+resolves holder names. Issue views batch reads for their displayed IDs.
+`stores/deletion.mjs` checks incoming references under the deletion seal,
+then removes the source’s outgoing links, attachments, and index records.
+`issue-badges.mjs` combines saved
 annotations with the type-derived `investigate` annotation, pending approvals,
 and attachment history for issue views.
 `folder-strategies.mjs` owns strategy prompt reads, explicit copies to user Markdown,

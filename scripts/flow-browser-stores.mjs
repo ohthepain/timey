@@ -138,14 +138,19 @@ async function checkOwnershipRecovery({ page, service, issueId, poll, screenshot
     flow: {
       ...saved.flow,
       blockingErrors: [
-        { blockId: block.id, blockLabel: block.label, at: attempt.startedAt, message: 'Fixture runner disconnected.' },
+        {
+          blockId: block.id,
+          blockLabel: block.label,
+          at: new Date(Date.parse(attempt.startedAt) + 1).toISOString(),
+          message: 'Fixture runner disconnected.',
+        },
       ],
     },
   });
   await stores.refresh();
   await page.goto('/?issue=' + issueId);
   const banner = page.getByRole('region', { name: 'Issue blocker', exact: true });
-  const release = banner.locator('#release-issue-claim');
+  const release = page.locator('#issue-heading #release-issue-claim');
   await banner.locator('#issue-blocker-open').waitFor({ state: 'visible' });
   await release.click();
   await page.locator('#issue-ownership-controls').waitFor({ state: 'visible' });

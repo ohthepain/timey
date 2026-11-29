@@ -29,6 +29,11 @@ Adding credentials or a configured destination does not move existing data.
    dedicated database. Keep credential values out of `.issues/stores.json` and
    source files.
 
+Opening **Issue Storage** in Settings reads Postgres disk usage for each saved
+Postgres destination. The total covers the whole database. The list shows
+existing Factory storage tables, including their indexes, largest first.
+Select **Refresh** on a destination to read its current sizes again.
+
 ## Prepare S3
 
 1. Use the existing private artifact bucket. Set `FACTORY_ARTIFACTS_BUCKET` to its
@@ -144,6 +149,25 @@ A master and all attached sub-issues must use the same Issue and Artifact stores
 Grouping compares actual destinations, so profiles with different names can still
 be compatible. If either destination differs, move the issues explicitly before
 grouping them. Grouping never moves data automatically.
+
+### Sequential master references
+
+The Coordination store saves a master's active **Contains sub-issue**
+annotations together. Each annotation holds one child reference and a position
+that determines Sequential Work order. The child's catalog entry indexes its
+master reference, so Factory can show the holder and check deletion directly
+from the selected child.
+
+Create, attach, detach, and reorder use the guarded grouping controls. The
+membership transaction checks the affected child catalog revisions and matching
+destinations when membership changes. The same check prevents two masters from
+attaching one child. Detaching releases the master's reference. A **Fixed**
+closure keeps the references and closes the attached children as **Fixed by**.
+Other closure reasons release the references and leave the children open.
+Factory retains each child's Request scope and detach history in the master
+report, and keeps saved Work and Close scope with their proof. Existing
+Sequential masters retain their saved order when Factory migrates them to
+membership annotations.
 
 ## Upgrade an existing registry
 

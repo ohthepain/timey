@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "The Flow action count opens and closes the shared Action list",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1b",
+    "--workspace-open",
+    "--project-settings-initialize",
+    "--action-list-toggle"
+  ],
+  "source": {
+    "runId": "46174912356",
+    "jobId": "141074499864",
+    "checkout": "4802abb5b7cd532a0363589bbc1c2f546ca87e41",
+    "tree": "6e73e3120cf8506fffdee98beffd772601392293"
+  }
+}

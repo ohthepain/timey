@@ -133,14 +133,24 @@ Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
 onto a master to attach or transfer it. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
 the master without moving it to another folder. Transfers require both masters to be idle and
-the Issue and Coordination stores to support the same transaction.
-The moon tab opens **Work All Night**. Add issues from any project folder,
-order them, and save the draft. Use **Same blast radius** to review possible
+the Issue and Coordination stores to support the same transaction. On a combined
+master, the lock on a sub-issue identifies where Factory tracks its progress.
+Click the lock to confirm detachment. A sequential master shows the progress
+wheel on the sub-issue it is working on.
+
+The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
+from the sidebar or add them with the picker. Order the issues and save the
+draft. The **×** confirms removal of a draft or hides a finished run while
+retaining its history. Running tabs stay visible until the run ends. Use **Same blast radius** to review possible
 master groups or **Different blast radii** to review the overlap among
 independent work items. A master uses the first selected issue's folder and
 target. Its children keep their own folders. The issues must be eligible and
 share compatible stores and a target. Creating the master also saves the draft
-with the master in the reviewed order. Use **Discussion** on a saved draft or
+with the master in the reviewed order. Select **Stacked Master** for a bug or
+feature group to run child Work in parallel where dependencies allow and deliver
+through a single final PR.
+See [Stacked Master delivery](issue-delivery.md#stacked-master-delivery).
+Use **Discussion** on a saved draft or
 run to ask why issues might fit together. Apply edits in **Plan**.
 
 **Start overnight run** uses the saved order and each issue's configured Merge
@@ -178,6 +188,12 @@ from Request, with empty sections omitted. On later runs, Publish shows pending
 title and commit changes and preserves the existing GitHub description. A
 matching title and commit show **PR is up to date** with the link. **Confirm
 current PR** completes Publish using the existing PR.
+Publish and Merge retry temporary Git transport and GitHub API failures after
+increasing delays. If a push or PR operation loses its reply, Factory checks
+the remote state before trying the write again. An extended outage pauses the
+block and retains the last error. **Retry** checks the remote outcome first
+when Factory still has an uncertain write.
+
 Work and Merge run focused tests and retain their results. Publish uses the
 committed issue branch to create or update the PR.
 The PR menu beside Worktree and Close shows the PR number. **Open** opens the
@@ -518,6 +534,29 @@ reason and the issue link. To remove an issue awaiting approval, ask to delete
 the proposal, then confirm permanent deletion of the named proposal. If the
 proposal changes before you confirm, resolve it again before deleting it.
 
+## Project Metrics and Tests
+
+**Metrics** uses one date range for heap use, work in progress, issue openings
+and closures, and GitHub CI test failures. Each running Factory instance has
+its own heap series. Gaps mark periods without a sample. Work totals deduplicate
+action IDs and issue IDs across servers at each sample. Automated readiness
+polling counts as active work. Human, permission, PR review, and shared storage
+waits stay out of these totals.
+
+Collection begins when Factory first connects to the project's PostgreSQL
+telemetry store. Factory can use `FACTORY_METRICS_DB_URL` or an existing
+PostgreSQL Coordination connection. Servers that serve the same project must
+use the same database. Factory records coverage separately for workflows and
+jobs whose individual test results it cannot read.
+
+**Tests** defaults to **All tests**, ranked by distinct PRs affected over the
+past 30 days. Choose a test to inspect recent failures. The **Triage view**
+shows failures alongside the selected test. **By suite** groups the same results
+into expandable sections. The date range, search, filters, and ranking carry
+across layouts. Factory counts executions from reruns separately and deduplicates
+repeat imports. Open failure intervals stay separate from the estimated time
+lost to completed intervals.
+
 ## Delivery finalization and runtime identity
 
 `pnpm run factory -- runtime http://127.0.0.1:PORT` identifies the running UI's
@@ -668,6 +707,7 @@ normal source freshness and approval checks apply before the task starts.
 The header shows the running Factory server's Node.js heap usage and effective
 heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
+The server controls reserve a stable space for the reading as its value changes.
 
 The header counts running actions and open temporary chats. **No new actions** is
 an on/off switch. Turning it on blocks new work. All chats remain available, including opening
@@ -681,13 +721,15 @@ need their existing reconciliation workflow.
 
 The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.
-The count opens the **Action list**. It shows those actions,
-connected work, active cleanup, and recent stopped
-work that can be resumed or skipped. Completed and incomplete
-cleanup results are available on the issue page. The open list refreshes when
-the running count changes. An issue-linked Flow block shows one summary link
-in the form `#319: Group: Inbox: Work`. Other entries show their saved issue
-and current details. Entries retain their Action output link and
+The count opens the **Action list**. Every action and temporary chat counted in
+the header has a row, including archive deletion and other operations without an
+issue link. Unlinked rows show the action name, target and status and include
+an Action output link when one is available. The list also keeps recent stopped
+work that can be resumed or skipped. Completed and incomplete cleanup results
+are available on the issue page. The open list refreshes while it is visible.
+An issue-linked Flow block shows one summary link in the form
+`#319: Group: Inbox: Work`. Issue rows show their saved issue links and retain
+their Action output link where available. Action rows also show
 Stop, Restart, Skip, Pause issue and Steer controls. Stop interrupts an
 interruptible current response while retaining its saved work. Pause asks the
 issue to finish its current action before stopping later work; it does not
@@ -708,10 +750,9 @@ same port. It installs no build. Saved chats, pending questions and progress
 remain in the project. The button is hidden on preview copies and while a restart
 is already in progress.
 
-The header displays the last four characters of the server's reported startup
-commit, with the full hash and source path in its tooltip. Unknown revisions
-are shown as unknown, and source changes retain their warning. This is not an
-independent attestation of the browser’s loaded code or dirty source contents.
+The right edge of the header shows the first seven characters of the commit
+from which Factory started. Select the hash to copy the full commit ID. The
+value identifies the Factory source checkout and stays fixed until restart.
 
 Queue roles use 24-pixel squares. Future roles remain outlined squares on dotted
 connectors. Skipped roles use slightly smaller, lowered squares, with the dotted

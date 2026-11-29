@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { JSDOM } from 'jsdom';
 
 test('GitHub API history counts individual CLI requests and keeps only the latest 30', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'timey-github-calls-'));
@@ -92,4 +93,48 @@ setTimeout(() => {
   resetGitHubCalls();
   finishGitHubCall(inFlight, { durationMs: 100, status: 403 });
   assert.deepEqual(JSON.parse(JSON.stringify(readGitHubCalls())), { total: 0, failed: 0, calls: [] });
+});
+
+test('Errors only retains failed attempts and restores the selection when history reopens', async (t) => {
+  const load = (name) => readFileSync(new URL('./factory-ui/' + name, import.meta.url), 'utf8');
+  const dom = new JSDOM(load('flow.html'), { url: 'http://factory.test/', runScripts: 'outside-only' });
+  const { window } = dom;
+  t.after(() => window.close());
+  const calls = [
+    ['ordinary', '200 OK', null],
+    ['timeout', 'Timeout', 'Request timed out'],
+    ['limit', '429', 'Rate limit exceeded'],
+    ['first attempt', '503', 'Service unavailable'],
+    ['successful retry', '200 OK', null],
+  ].map(([operation, result, error], id) => ({ id, operation, result, error, startedAt: '2026-01-02T12:00:00Z' }));
+  window.fetch = async () => ({ ok: true, json: async () => ({ total: 5, failed: 3, calls }) });
+  window.eval(load('view-state.js'));
+  window.eval(load('github-calls-ui.js'));
+  const filter = window.document.getElementById('github-calls-filter');
+  const panel = window.document.getElementById('github-calls');
+  const names = () => Array.from(panel.querySelectorAll('li > strong'), ({ textContent }) => textContent);
+  function toggle(newState) {
+    const event = new window.Event('beforetoggle');
+    event.newState = newState;
+    panel.dispatchEvent(event);
+  }
+  await delay(0);
+  assert.deepEqual(
+    names(),
+    calls.map(({ operation }) => operation)
+  );
+  filter.value = 'errors';
+  filter.dispatchEvent(new window.Event('change'));
+  assert.deepEqual(names(), ['timeout', 'limit', 'first attempt']);
+  toggle('closed');
+  toggle('open');
+  await delay(0);
+  assert.equal(filter.value, 'errors');
+  assert.deepEqual(names(), ['timeout', 'limit', 'first attempt']);
+  filter.value = 'all';
+  filter.dispatchEvent(new window.Event('change'));
+  assert.deepEqual(
+    names(),
+    calls.map(({ operation }) => operation)
+  );
 });

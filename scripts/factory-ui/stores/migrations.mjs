@@ -1,3 +1,4 @@
+import { groupChildScopes } from '../issue-group.mjs';
 import { parse } from 'yaml';
 import { prepareIssueArtifactMove } from './issue-artifact-move.mjs';
 import {
@@ -13,12 +14,18 @@ function header(report) {
   return parse(report.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] || '') || {};
 }
 
+function attachedChildIds({ memberships, report }) {
+  if (memberships) return memberships.map(({ targetIssueId }) => targetIssueId);
+  return groupChildScopes(header(report))
+    .filter(({ detachedAt }) => !detachedAt)
+    .map(({ id }) => id);
+}
+
 async function validateGroups(project, ids) {
   const selected = new Set(ids);
   const issues = await project.listIssues();
   for (const issue of issues) {
-    const children = header(issue.report).issue_group?.children?.filter((child) => !child.detachedAt) || [];
-    const group = [issue.id, ...children.map((child) => child.id)];
+    const group = [issue.id, ...attachedChildIds(issue)];
     if (!group.some((id) => selected.has(id))) continue;
     assertStoreState(
       group.every((id) => selected.has(id)),

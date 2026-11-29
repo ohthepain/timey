@@ -1,3 +1,5 @@
+import { stackedMaster } from './stacked-master.mjs';
+import { reorderSequentialMemberships } from './stores/sequential-membership.mjs';
 import { orderedMasterChildren, sequentialMaster } from './sequential-master.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from 'node:fs';
@@ -14,7 +16,7 @@ import { sameOwner } from './stores/coordination.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
-import { groupChildren, groupMaster, storedGroups, wasDetachedByMasterRun } from './issue-group.mjs';
+import { groupChildren, groupChildScopes, groupMaster, storedGroups, wasDetachedByMasterRun } from './issue-group.mjs';
 import {
   issueStorageDirectory,
   moveStoredIssue,
@@ -56,18 +58,27 @@ function childRecord({ id, title, wording, fields, requestedProof, humanChecks, 
   return { id, title, wording, fields, requestedProof, previousState, ...(links.length && { humanChecks: links }) };
 }
 
+function groupWithChildScopes(master, scopes) {
+  const { children: _legacyChildren, ...group } = master.issue_group;
+  return master.memberships ? { ...group, childScopes: scopes } : { ...group, children: scopes };
+}
+
 function detachedGroupMetadata(master, target, record = {}) {
   const detachedAt = new Date().toISOString();
   const checks = new Set(target.humanChecks?.map(({ masterId }) => masterId));
   const history = (master.human_checks ?? []).filter(({ id }) => checks.has(id));
-  const children = master.issue_group.children.map((child) =>
+  const children = groupChildScopes(master).map((child) =>
     child.id === target.id ? { ...child, detachedAt, detach: { ...record, humanChecks: history } } : child
   );
   return {
     updated: detachedAt,
-    issue_group: { ...master.issue_group, children },
+    issue_group: groupWithChildScopes(master, children),
     ...(checks.size && { human_checks: master.human_checks?.filter(({ id }) => !checks.has(id)) ?? [] }),
   };
+}
+
+function proposedGroup(issue, changes) {
+  return { ...issue, ...changes, memberships: undefined };
 }
 
 function acceptedChildChecks(master, child, issue) {
@@ -96,13 +107,20 @@ export class FlowGrouping {
     this.scopeChanges = new Map();
   }
 
-  masterId(id, issues = this.flows.issues()) {
+  masterId(id, issues) {
+    const issue = issues ? issues.find((entry) => entry.id === id) : this.flows.issues(id)[0];
+    return issue?.membership?.issueId ?? this.legacyMasterId(id, issues);
+  }
+
+  legacyMasterId(id, issues = this.flows.issues()) {
     return groupMaster(issues, id, closedIssueState(this.service.root))?.id ?? null;
   }
 
   requireIndependent(id) {
-    const master = groupMaster(this.flows.issues(), id, closedIssueState(this.service.root));
-    requireThat(!master, `This issue is a sub-issue of ${master?.title}. Work on the master instead.`);
+    const masterId = this.masterId(id);
+    if (!masterId) return;
+    const master = this.flows.issues(masterId)[0];
+    requireThat(false, `This issue is a sub-issue of ${master?.title ?? masterId}. Work on the master instead.`);
   }
 
   candidate(issue, flow, issues) {
@@ -240,9 +258,15 @@ export class FlowGrouping {
         issueIds.every((id) => current.has(id)),
       'Order all currently attached sub-issues.'
     );
-    flow.sequentialOrder = issueIds;
-    await this.flows.store.save(flow, revision);
+    await this.saveOrder(issueId, flow, issueIds);
     return this.flows.view(issueId);
+  }
+
+  saveOrder(issueId, flow, issueIds) {
+    const stores = this.service.projectStores;
+    if (stores) return reorderSequentialMemberships(stores, issueId, flow, issueIds);
+    flow.sequentialOrder = issueIds;
+    return this.flows.store.save(flow, flow.revision);
   }
 
   async requireSequentialChild(child) {
@@ -292,7 +316,7 @@ export class FlowGrouping {
         rmSync(path, { force: true });
     }
     writeJson(join(this.previews, `${id}.json`), { grouping, type, expires: Date.now() + previewLifetime });
-    return { id, wording };
+    return { id, wording, stackedAvailable: ['bug', 'feature'].includes(type) };
   }
 
   sequentialStrategy(strategy, type) {
@@ -301,7 +325,15 @@ export class FlowGrouping {
     return { sequential: true };
   }
 
-  async create({ previewId, wording, requestId }) {
+  applyCreationMode(preview, mode = 'master') {
+    requireThat(['master', 'stacked'].includes(mode), 'Choose a Master mode.');
+    if (mode === 'master') return;
+    requireThat(['bug', 'feature'].includes(preview.type), 'Stacked Master requires bug or feature issues.');
+    delete preview.grouping.sequential;
+    preview.grouping.stacked = true;
+  }
+
+  async create({ previewId, wording, requestId, mode }) {
     requireThat(
       typeof previewId === 'string' && /^[a-f0-9-]{36}$/.test(previewId),
       'Review a current combined request first.'
@@ -309,6 +341,7 @@ export class FlowGrouping {
     const path = join(this.previews, `${previewId}.json`);
     const preview = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
     requireThat(preview && preview.expires > Date.now(), 'Review a current combined request first.');
+    this.applyCreationMode(preview, mode);
     const stores = registeredProjectStores(this.service.root);
     const ids = preview.grouping.children.map((child) => child.id);
     await stores?.refresh();
@@ -385,7 +418,7 @@ export class FlowGrouping {
     requireThat(record, 'Choose an attached sub-issue.');
     requireThat(this.flows.folderSelection.idle(child, childFlow), 'Choose an open, idle sub-issue.');
     const changes = detachedGroupMetadata(this.withSavedScope(source.issue, source.flow), record);
-    activeGroupRequest({ ...source.issue, ...changes }, source.flow);
+    activeGroupRequest(proposedGroup(source.issue, changes), source.flow);
     const destination = destinationMaster
       ? this.transferDestination(input, source.issue, changes, child)
       : this.folderDestination(input.folder, child, childFlow);
@@ -408,13 +441,17 @@ export class FlowGrouping {
     const { destinationMaster, destinationRevision } = input;
     requireThat(destinationMaster !== source.id, 'Choose a different master.');
     const { issue, flow } = this.requireMoveMaster(destinationMaster, destinationRevision);
-    const issues = this.flows.issues().map((entry) => (entry.id === source.id ? { ...entry, ...changes } : entry));
-    const existing = issue.issue_group.children.find(({ id }) => id === child.id);
+    const issues = this.flows.issues().map((entry) => {
+      if (entry.id === source.id) return proposedGroup(entry, changes);
+      if (entry.id === child.id) return { ...entry, membership: undefined };
+      return entry;
+    });
+    const existing = groupChildScopes(issue).find(({ id }) => id === child.id);
     const candidate = this.requireCompatibleChild(issue, flow, child.id, 'folder-attach', issues);
     const next = existing
       ? this.reattachedMetadata(this.withSavedScope(issue, flow), existing)
       : this.attachedMetadata(this.withSavedScope(issue, flow), candidate);
-    activeGroupRequest({ ...issue, ...next }, flow);
+    activeGroupRequest(proposedGroup(issue, next), flow);
     return { issue, flow, changes: next };
   }
 
@@ -437,19 +474,29 @@ export class FlowGrouping {
     return this.flows.view(issueId);
   }
 
-  async detach({ issueId, subIssueId, revision }) {
-    if ((await issueAnnotations(this.service).list(subIssueId)).some(isActiveBlocker)) {
+  async blockedDetachment(master, childId, requireIdleMaster) {
+    const annotations = await issueAnnotations(this.service).list(childId);
+    if (requireIdleMaster)
+      requireThat(
+        this.canDetach(master) && !['playing', 'waiting'].includes(this.flows.autoplay.get(master.id)?.mode),
+        'Wait for the master to be idle before detaching a sub-issue.'
+      );
+    return annotations.some(isActiveBlocker);
+  }
+
+  async detach({ issueId, subIssueId, revision, requireIdleMaster }) {
+    const master = this.flows.selected(issueId);
+    if (await this.blockedDetachment(master, subIssueId, requireIdleMaster)) {
       await this.changeBlockedScope({ issueId, subIssueId, revision });
       return this.flows.view(issueId);
     }
-    const master = this.flows.selected(issueId);
     const flow = this.flows.read(master);
     requireThat(this.canDetach(master), 'Wait for the master to be idle before detaching a sub-issue.');
     requireThat(revision === flow.revision, 'The master changed. Review its sub-issues again.');
     const target = groupChildren(master).find(({ id }) => id === subIssueId);
     requireThat(target, 'Choose an attached sub-issue.');
     const changes = detachedGroupMetadata(this.withSavedScope(master, flow), target);
-    activeGroupRequest({ ...master, ...changes }, flow);
+    activeGroupRequest(proposedGroup(master, changes), flow);
     this.flows.pause(
       issueId,
       groupChildren(master).length === 1
@@ -465,7 +512,7 @@ export class FlowGrouping {
   }
 
   withSavedScope(master, flow) {
-    const children = master.issue_group.children;
+    const children = groupChildScopes(master);
     if (children.every(({ wording }) => typeof wording === 'string')) return master;
     const original = requestData(flow).wording;
     const restored = children.map((child) => {
@@ -475,7 +522,7 @@ export class FlowGrouping {
       requireThat(match.length === 2 && end > 0, 'The original child scope is unavailable. Review this group.');
       return { ...child, wording: match[1].slice(0, end) };
     });
-    return { ...master, issue_group: { ...master.issue_group, children: restored } };
+    return { ...master, issue_group: groupWithChildScopes(master, restored) };
   }
 
   detailSources(block, definition) {
@@ -503,6 +550,41 @@ export class FlowGrouping {
       !issue.issue_group || groupChildren(issue).length,
       'Attach a sub-issue before resuming the empty master.'
     );
+  }
+
+  requireStackChildIdle(issue) {
+    requireThat(!issue.closed && issue.state !== 'needs-approval', `Approve and open ${issue.title} before Work.`);
+    requireThat(!this.flows.overnight.busy(issue.id), `Wait for ${issue.title} to be idle before Work.`);
+  }
+
+  async detachStackChildren(masterId, attemptId, reasons) {
+    const master = this.flows.selected(masterId);
+    const active = this.flows.active.get(masterId);
+    requireThat(
+      stackedMaster(master) && active?.attemptId === attemptId,
+      'Only the running Stacked Master can detach these children.'
+    );
+    const flow = this.flows.read(master);
+    const changes = reasons.reduce(
+      (scoped, { id, reason }) => {
+        const target = groupChildren(scoped).find((child) => child.id === id);
+        requireThat(target, 'An attached child changed during Stacked Master Work.');
+        return {
+          ...scoped,
+          ...detachedGroupMetadata(scoped, target, {
+            actor: { kind: 'issue', id: masterId },
+            reason,
+            revision: flow.revision,
+          }),
+        };
+      },
+      this.withSavedScope(master, flow)
+    );
+    const { issue_group, updated, human_checks } = changes;
+    const shared = this.service.sharedIssues?.acquire(master, true);
+    await updateStoredIssueMetadata(this.service.root, master, { issue_group, updated, human_checks });
+    if (shared) this.service.sharedIssues.checkpoint(masterId, 'Detached Stacked Master sub-issues', shared);
+    this.service.flowChanges?.notify('flow', masterId);
   }
 
   waitForScope(id) {
@@ -597,15 +679,16 @@ export class FlowGrouping {
 
   scopeTarget(master, subIssueId, operation) {
     requireThat(master.issue_group, 'Choose a master issue.');
-    const target = master.issue_group.children.find(({ id }) => id === subIssueId);
-    if (operation === 'folder-attach') return this.newScopeTarget(target, subIssueId);
+    const target = groupChildScopes(master).find(({ id }) => id === subIssueId);
+    const attached = groupChildren(master).some(({ id }) => id === subIssueId);
+    if (operation === 'folder-attach') return this.newScopeTarget(target, attached, subIssueId);
     requireThat(target, 'Choose a sub-issue of this master.');
-    return (operation === 'folder-reattach') === Boolean(target.detachedAt) ? target : null;
+    return (operation === 'folder-reattach') !== attached ? target : null;
   }
 
-  newScopeTarget(target, subIssueId) {
+  newScopeTarget(target, attached, subIssueId) {
     requireThat(!target?.detachedAt, 'Use Attach again for a detached sub-issue.');
-    return target ? null : { id: subIssueId };
+    return attached ? null : { id: subIssueId };
   }
 
   allowScopeChange(issueId) {
@@ -720,10 +803,10 @@ export class FlowGrouping {
     const { master, flow, operation } = context;
     const candidate = this.checkScopeChange(context, owned);
     const changes = this.scopeMetadata(context, candidate);
-    activeGroupRequest({ ...master, ...changes }, flow);
+    activeGroupRequest(proposedGroup(master, changes), flow);
     const shared = this.service.sharedIssues?.acquire(master, true);
     await updateStoredIssueMetadata(this.service.root, master, changes);
-    this.pauseEmpty(master.id, changes.issue_group);
+    this.pauseEmpty(master.id);
     if (operation === 'folder-attach') this.flows.pause(master.id, 'A sub-issue was attached.');
     const summary = scopeOperations[operation].label;
     if (shared) this.service.sharedIssues.checkpoint(master.id, summary, shared);
@@ -747,8 +830,8 @@ export class FlowGrouping {
     });
   }
 
-  pauseEmpty(id, group) {
-    if (!groupChildren({ issue_group: group }).length)
+  pauseEmpty(id) {
+    if (!groupChildren(this.flows.selected(id)).length)
       this.flows.pause(id, 'The master has no attached sub-issues. Review its scope.');
   }
 
@@ -761,17 +844,17 @@ export class FlowGrouping {
     };
     return {
       updated: new Date().toISOString(),
-      issue_group: {
-        ...master.issue_group,
-        children: master.issue_group.children.map((entry) =>
+      issue_group: groupWithChildScopes(
+        master,
+        groupChildScopes(master).map((entry) =>
           entry.id === target.id
             ? {
                 ...restored,
                 previousDetaches: [...(entry.previousDetaches ?? []), { ...entry.detach, at: entry.detachedAt }],
               }
             : entry
-        ),
-      },
+        )
+      ),
       human_checks: [...(master.human_checks ?? []), ...checks.map(({ check }) => check)],
     };
   }
@@ -779,10 +862,10 @@ export class FlowGrouping {
   attachedMetadata(master, candidate) {
     return {
       updated: new Date().toISOString(),
-      issue_group: {
-        ...master.issue_group,
-        children: [...master.issue_group.children, { ...childRecord(candidate), appended: true }],
-      },
+      issue_group: groupWithChildScopes(master, [
+        ...groupChildScopes(master),
+        { ...childRecord(candidate), appended: true },
+      ]),
       human_checks: [...(master.human_checks ?? []), ...candidate.humanChecks.map(({ check }) => check)],
     };
   }
@@ -807,7 +890,7 @@ export class FlowGrouping {
     const formerMasters = [...issues, ...this.archivedGroups()].filter(
       (entry) =>
         entry.id !== masterId &&
-        entry.issue_group?.children?.some(
+        groupChildScopes(entry).some(
           (child) => child.id === issue.id && (!child.detachedAt || wasDetachedByMasterRun(child))
         )
     );
@@ -826,7 +909,8 @@ export class FlowGrouping {
   }
 
   groupSettings(issue, flow, canDetach) {
-    const { reasoning = [], children = [] } = issue.issue_group ?? {};
+    const { reasoning = [] } = issue.issue_group ?? {};
+    const children = groupChildScopes(issue);
     const canEdit = canDetach && Boolean(issue.issue_group);
     return {
       reasoning,
@@ -835,6 +919,7 @@ export class FlowGrouping {
       canAttach: canEdit && this.openScope(issue, flow),
       investigative: this.investigative(issue, flow),
       sequential: sequentialMaster(issue),
+      stacked: stackedMaster(issue),
       canReorder: this.canReorder(issue, flow),
     };
   }

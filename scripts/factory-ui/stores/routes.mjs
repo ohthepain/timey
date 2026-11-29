@@ -1,8 +1,10 @@
+import { groupChildScopes } from '../issue-group.mjs';
 import { requireThat } from '../common.mjs';
 import { safeStoreView, writeStoreConfig, readStoreConfig, requireStore } from './config.mjs';
 import { resolveIssueStorage } from './settings.mjs';
 import { readSnapshot } from './snapshots.mjs';
 import { reconcileSupersededFlowSave } from './recovery.mjs';
+import { createFactoryPool } from './postgres-connection.mjs';
 import { parse } from 'yaml';
 const pendingViews = new WeakMap();
 const moveKinds = new Set(['move-issue', 'move-project-store']);
@@ -113,9 +115,13 @@ async function moveGroup(service, input, pending) {
       : readSnapshot(service.root)?.issues || [];
   for (const issue of reports) {
     const metadata = parse(String(issue.report).match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1] || '');
-    const children = metadata?.issue_group?.children?.filter((child) => !child.detachedAt) || [];
+    const children =
+      issue.memberships?.map(({ targetIssueId }) => targetIssueId) ??
+      groupChildScopes(metadata ?? {})
+        .filter((child) => !child.detachedAt)
+        .map(({ id }) => id);
     if (!children.length) continue;
-    const ids = [issue.id, ...children.map((child) => child.id)];
+    const ids = [issue.id, ...children];
     if (ids.includes(input.issueId)) return { issueIds: ids, masterId: issue.id, masterTitle: metadata?.title };
   }
   return { issueIds: [input.issueId] };
@@ -178,6 +184,33 @@ export async function issueStoresView(service, input = {}) {
     targetStorage,
     ...unavailableStatus(service),
   };
+}
+
+export async function postgresDiskUsage(service, storeId) {
+  const { root } = service;
+  const store = readStoreConfig(root).stores.find(({ id }) => id === storeId);
+  requireThat(store?.kind === 'postgres', 'Choose a configured Postgres store.');
+  const pool = createFactoryPool(store, { root });
+  try {
+    const { rows } = await pool.query(
+      `WITH table_sizes AS (
+        SELECT relname AS name, pg_total_relation_size(pg_class.oid) AS bytes
+        FROM pg_class
+        JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+        WHERE nspname = $1 AND relkind = 'r'
+          AND relname IN ('store_records', 'store_operations', 'artifact_objects')
+      )
+      SELECT pg_size_pretty(pg_database_size(current_database())) AS total,
+        COALESCE((
+          SELECT json_agg(json_build_object('name', name, 'size', pg_size_pretty(bytes)) ORDER BY bytes DESC, name)
+          FROM table_sizes
+        ), '[]'::json) AS tables`,
+      [store.schema]
+    );
+    return rows[0];
+  } finally {
+    await pool.end();
+  }
 }
 
 function configuredInput(value) {

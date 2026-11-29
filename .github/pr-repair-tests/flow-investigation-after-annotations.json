@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Investigations use ordinary flows and independent retained outputs after issue annotations",
+  "command": ["node", "scripts/flow-browser.mjs", "--issue-annotations", "--investigation-flows"],
+  "source": {
+    "attemptId": "62f4cf19-68b9-45ca-90a4-a21dbbd5d485",
+    "checkout": "6bcd8208cae25c3bcda34fef119a5a406b0f53e8",
+    "tree": "a9daf6017ea15de300018489cf22696cce63de0f"
+  }
+}

@@ -16,7 +16,7 @@ window.createIssueFolderDrag = ({ list, canMove, move, dragging }) => {
   }
 
   function destination(event) {
-    const row = event.target.closest('[data-issue-folder-drop], [data-issue-master-drop]');
+    const row = event.target.closest('[data-issue-folder-drop], [data-issue-master-drop], [data-issue-night-drop]');
     return row && list.contains(row) ? row : null;
   }
 

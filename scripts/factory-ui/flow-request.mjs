@@ -3,13 +3,13 @@ import { dirname, join } from 'node:path';
 import { createTextDiscussionRuntime } from './discussion-codex.mjs';
 import { digest, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildScopes, groupChildren } from './issue-group.mjs';
 
 import { issueTypes } from './flow-definitions.mjs';
 
 export function requestGroupDetails(issue, block) {
   if (block.kind !== 'request') return [];
-  const detached = issue.issue_group?.children?.filter(({ detachedAt }) => detachedAt);
+  const detached = groupChildScopes(issue).filter(({ detachedAt }) => detachedAt);
   if (!detached?.length) return [];
   const issueRef = ({ id, title }) => ({ id, title });
   return [
