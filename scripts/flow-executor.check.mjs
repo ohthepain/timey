@@ -2870,6 +2870,39 @@ test('unconfirmed provider input and accepted disconnect keep checkout ownership
   await assert.rejects(disconnected.run('understand'), (error) => error.uncertain === true);
 });
 
+test('Work declines interactive MCP input and continues the same turn', async (t) => {
+  const { CodexConnection } = await import('./factory-ui/codex.mjs');
+  const sent = [];
+  let transport;
+  const f = fixture(t, {
+    createConnection(options) {
+      transport = new CodexConnection(options);
+      transport.send = (message) => sent.push(message);
+      return f.connection;
+    },
+  });
+  f.connection.turn = async (threadId, _cwd, _prompt, _schema, _skills, _settings, receipt) => {
+    receipt.accepted({ threadId, turnId: 'work-prototype' });
+    transport.request({
+      id: 41,
+      method: 'mcpServer/elicitation/request',
+      params: {
+        threadId,
+        serverName: 'cua_repl',
+        mode: 'openai/userVerification',
+        title: 'Open Chrome',
+        challenge: 'transient-verification-challenge',
+      },
+    });
+    return 'Checked the prototype using the existing local browser fixture.';
+  };
+  const result = await f.run('work');
+  assert.deepEqual(sent, [{ id: 41, result: { action: 'decline' } }]);
+  assert.equal(transport.requests.size, 0);
+  assert.match(result.output, /Checked the prototype using the existing local browser fixture/);
+  assert.equal(f.calls.filter(({ method }) => method === 'interrupt').length, 0);
+});
+
 test('the next explicit block turn receives retained user feedback', async (t) => {
   const f = fixture(t);
   await f.run('prototype', { comments: [{ id: 'feedback', text: 'Keep the save control visible while scrolling.' }] });

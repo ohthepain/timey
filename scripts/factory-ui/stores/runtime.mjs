@@ -38,7 +38,11 @@ const methods = {
 
 const additionalMethods = {
   issue: { files: ['readSnapshot'], git: ['readSnapshot'], postgres: ['readSnapshot'] },
-  records: { files: ['readSnapshot'], git: ['readSnapshot', 'transaction'], postgres: ['readSnapshot'] },
+  records: {
+    files: ['readSnapshot'],
+    git: ['readSnapshot', 'transaction'],
+    postgres: ['readSnapshot', 'assetCounts', 'rebuildRetentionIndex', 'releasedArtifactUploads'],
+  },
   artifact: { files: ['localDirectory'], s3: ['describeUpload', 'removeRegisteredUpload'] },
 };
 function providerMethods(kind, config) {
@@ -87,6 +91,7 @@ function lazyProvider(runtime, kind, config) {
   };
   const proxy = {
     id: config.id,
+    ...(kind !== 'artifact' && config.kind === 'postgres' && { indexedRetention: true }),
     ...(kind === 'artifact' && { kind: config.kind }),
     ...(kind === 'issue' && { supportsCoordinatedCommit: true }),
   };

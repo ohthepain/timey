@@ -756,7 +756,9 @@ function modelPrompt(ctx, options) {
         issueId: ctx.issue.id,
         existingChanges:
           'Review the existing issue changes against the current request. Remove changes that only served an earlier version of the request and preserve unrelated edits.',
-        task: 'Implement the saved issue in this checkout. This Work invocation starts implementation of an already-created issue. Capture-only instructions to create an idle issue belong to its earlier creation and are satisfied; use the underlying requested change and its implementation acceptance criteria as the goal and proof. Preserve all product constraints, required human decisions, permission boundaries and later block guards. Issue creation controls and live idle-status checks are not prerequisites for this implementation. If the saved request contains only capture instructions and no underlying change, report the missing scope as human input.',
+        task:
+          'Implement the saved issue in this checkout. This Work invocation starts implementation of an already-created issue. Capture-only instructions to create an idle issue belong to its earlier creation and are satisfied; use the underlying requested change and its implementation acceptance criteria as the goal and proof. Preserve all product constraints, required human decisions, permission boundaries and later block guards. Issue creation controls and live idle-status checks are not prerequisites for this implementation. If the saved request contains only capture instructions and no underlying change, report the missing scope as human input. ' +
+          'When an interactive tool request is declined, continue with the tools available. If a required check still needs a person, identify the tool, the action it requires, and the proof it blocks.',
       },
       ...(ctx.issue.issue_group && {
         liveProofHandoff:
@@ -1026,6 +1028,8 @@ function modelNotifications(service, ctx, owned, outputPath) {
         appendFileSync(outputPath, redactValue(String(params.delta || '')), { mode: 0o600 });
       }
       if (params.delta) ctx.onProgress(params.delta);
+      else if (message.method === 'ui/mcpElicitationDeclined')
+        ctx.onProgress('Interactive tool request declined. Work can continue with available tools.\n');
       else if (message.method === 'item/started')
         ctx.onProgress(params.item?.command || params.item?.tool || params.item?.type || 'Working');
       progress.event(message.method, params.item);
@@ -1101,6 +1105,7 @@ async function runModel(service, ctx, owned, options) {
     ...(ctx.block.kind === 'sol' ? {} : settings),
     threadId: binding.threadId,
     experimentalApi: Boolean(tools),
+    declineMcpElicitation: ctx.block.kind === 'work',
     onEvent: notifications.onEvent,
   });
   owned.connection = connection;

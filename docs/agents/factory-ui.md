@@ -44,6 +44,11 @@ creates only the missing file, preserves reports and existing configuration, and
 starts no work. Retry a blocked flow step explicitly after setup. Read-only blocks
 remain available while the lifecycle file is missing.
 
+Codex Work declines interactive requests from MCP tools, such as a request to
+verify access to Chrome. The Work turn can continue with another tool or
+report the specific check it could not finish. Reviewable Git and command
+permissions still use Factory's approval controls.
+
 The default page opens **Project home**, with rolling seven-day issue statistics,
 saved investigations, and investigation controls. The shared header stays above
 the workspace columns and contains **Home**, **Issues**, **Reports**, **Discuss**,

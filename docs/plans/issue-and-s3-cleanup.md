@@ -79,6 +79,31 @@ destination it needs and, where required, the appropriate running Factory
 version. Planning can continue, and closure without a fix leaves the dependency
 unresolved. Verify the check on the executing runner before dispatch.
 
-Record asset ownership on publication. Keep owner references separate from
-physical copies, and use indexed lookups for Asset Storage and cleanup. Reserve
-S3 listings for explicit reconciliation.
+## Delete assets by source
+
+Record each asset reference when its source is saved. Index the references by
+source and by asset. Keep an asset's reference count independent of the number
+of physical copies. Give each source–asset pair a stable identity so that
+retrying a write or a delete changes the count once.
+
+Permanent Delete loads the selected issue's references by source. In the same
+guarded operation, remove those references and add any assets whose counts
+reach zero to the deletion queue. Before removing a physical copy, the cleanup
+worker checks that the asset is still eligible. A failed storage call leaves
+the same queued operation available for retry.
+
+Index issue-owned records and receipts by issue as well. The foreground delete
+must use scoped reads for the issue and its references. Keep receipt scans,
+reference reconciliation, and S3 listings off this path.
+
+Start write-time tracking with new assets. Keep existing Coordination records
+and their S3 overflow objects readable. A new asset may reuse a physical copy
+only when its prior owners are known. Inventory and retire older evidence
+separately from the new delete path.
+
+Verify deletion with 200 assets on one issue, including assets another source
+retains. Repeat with the same issue after adding unrelated issues, assets, and
+receipts. The delete must use the same number of scoped store calls and return
+the same number of records. Verify that a shared asset survives until its last
+reference is removed. Retry after a lost response and after a failed physical
+delete. Check that the count changes once and the storage deletion can resume.

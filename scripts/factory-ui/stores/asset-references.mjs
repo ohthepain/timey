@@ -7,10 +7,10 @@ function countsAsOwner(record) {
   return !record.key.startsWith('artifact-locations/') && record.value?.kind !== 'move-issue';
 }
 
-async function collectReferences(project, uploads) {
-  const objects = new Map(
-    uploads.map(({ value }) => [assetIdentity(value), { sha256: value.sha256, bytes: value.bytes }])
-  );
+export async function collectAssetReferences(project, uploads, { onReference, skipStoreId } = {}) {
+  const objects =
+    uploads &&
+    new Map(uploads.map(({ value }) => [assetIdentity(value), { sha256: value.sha256, bytes: value.bytes }]));
   const edges = new Map();
   const releases = new Map();
   for (const { key, value } of await project.coordination.list('artifact-releases/')) {
@@ -34,14 +34,19 @@ async function collectReferences(project, uploads) {
   const add = (owner, refs) => {
     for (const ref of refs) {
       const identity = assetIdentity(ref);
-      const object = objects.get(identity);
+      const object = objects ? objects.get(identity) : { sha256: ref.sha256, bytes: ref.bytes };
       if (!object || (ref.key && ref.key !== project.projectId + '/sha256/' + ref.sha256)) continue;
+      if (onReference) {
+        onReference(owner, object.sha256);
+        continue;
+      }
       const key = 'asset-references/' + identity + '/' + inputDigest(owner);
       edges.set(key, { owner, object, ...(ref.label && { label: ref.label }) });
     }
   };
   const sources = new Map([...project.issueStores, ...project.recordStores]);
   sources.set(project.records.id, project.records);
+  if (skipStoreId) sources.delete(skipStoreId);
   for (const store of sources.values()) {
     await store.retainedPayloads({
       excludeArtifactInventory: true,
@@ -70,7 +75,7 @@ function localOwner(owner) {
 }
 
 export async function assetReconciliationNeeded(project, registry, uploads, eligible) {
-  const next = await collectReferences(project, uploads);
+  const next = await collectAssetReferences(project, uploads);
   if (!next) return false;
   const prior = (await registry.list('asset-references/')).filter(
     ({ value }) => !localOwner(value.owner) || value.owner[1] === project.runnerId
@@ -81,7 +86,7 @@ export async function assetReconciliationNeeded(project, registry, uploads, elig
 }
 
 export async function reconcileAssetReferences(project, registry, uploads, token) {
-  const edges = await collectReferences(project, uploads);
+  const edges = await collectAssetReferences(project, uploads);
   if (!edges) return false;
   const rows = await registry.list('asset-references/');
   const previous = new Map(

@@ -3,9 +3,11 @@ import { inputDigest, sealCoordination } from './coordination.mjs';
 import {
   assetIdentity,
   assetReconciliationNeeded,
+  collectAssetReferences,
   reconcileAssetReferences,
   referencedAssetIdentities,
 } from './asset-references.mjs';
+import { retentionIndexPolicyKey } from './reference-backfill.mjs';
 
 export const assetCleanupRole = 'collect-s3-assets';
 const uploadQuietMs = 30 * 60 * 1000;
@@ -106,6 +108,14 @@ async function dropUploadRecords(registry, id, seal, removed) {
   }
 }
 
+async function finalizeSweep(project, registry, stores, id, seal, ready) {
+  const { removed, failure } = await sweepUploads(stores, project.coordination, ready);
+  await clearLocations(project.coordination, id, seal, removed);
+  await dropUploadRecords(registry, id, seal, removed);
+  if (failure) throw failure.reason;
+  return removed.length;
+}
+
 async function releaseCleanupSeal(coordination, gateKey, id, seal) {
   const gate = await coordination.get(gateKey);
   if (gate?.value.token !== seal.token) return;
@@ -117,36 +127,100 @@ async function releaseCleanupSeal(coordination, gateKey, id, seal) {
   );
 }
 
-async function collectSealedUploads(project, registry, stores, { id, cutoff, seal, selected }) {
+async function collectSealedUploads(project, registry, stores, { id, cutoff, seal }) {
   const uploads = await registry.list('artifact-uploads/');
   if (!(await reconcileAssetReferences(project, registry, uploads, seal.token))) return 0;
   const retained = await referencedAssetIdentities(registry);
   const ready = (await registry.list('artifact-uploads/')).filter((entry) => {
     const identity = assetIdentity(entry.value);
-    return (!selected || selected.has(identity)) && eligible(entry, cutoff) && !retained.has(identity);
+    return eligible(entry, cutoff) && !retained.has(identity);
   });
-  const { removed, failure } = await sweepUploads(stores, project.coordination, ready);
-  await clearLocations(project.coordination, id, seal, removed);
-  await dropUploadRecords(registry, id, seal, removed);
-  if (failure) throw failure.reason;
-  return removed.length;
+  return finalizeSweep(project, registry, stores, id, seal, ready);
 }
 
-export async function collectReleasedIssueAssets(project, registry, seal, removals) {
-  const selected = new Set();
-  for (const { ref, stores } of removals) {
-    for (const store of stores.filter((item) => item.kind === 's3')) {
-      await registry.registerArtifactUpload(await store.describeUpload(ref), { released: true });
-      selected.add(assetIdentity(ref));
-    }
-  }
-  if (!selected.size) return 0;
-  return collectSealedUploads(project, registry, s3Stores(project), {
-    id: seal.operationId,
-    cutoff: -Infinity,
-    seal,
-    selected,
+async function collectIndexedUploads(project, registry, stores, { id, seal }) {
+  const released = await registry.releasedArtifactUploads(sweepLimit);
+  if (!released.length) return 0;
+  const retained = new Set();
+  const scanned = await collectAssetReferences(project, released, {
+    skipStoreId: project.records.id,
+    onReference(_owner, sha256) {
+      retained.add(sha256);
+    },
   });
+  if (!scanned) return 0;
+  const ready = [];
+  for (const entry of released) {
+    if (retained.has(entry.value.sha256)) continue;
+    const savedLocal = await registry.list('asset-references/' + assetIdentity(entry.value) + '/', ({ value }) =>
+      ['report', 'discussion-attachment'].includes(value.owner[0]) ? true : undefined
+    );
+    if (!savedLocal.length) ready.push(entry);
+  }
+  return finalizeSweep(project, registry, stores, id, seal, ready);
+}
+
+function retiredOwners(scopes) {
+  const records = new Set(scopes.flatMap((scope) => scope.records.map(({ key }) => key)));
+  const receipts = new Set(scopes.flatMap((scope) => scope.receipts.map(({ id }) => id)));
+  return ([kind, id]) =>
+    kind === 'record' || kind === 'record-payload' ? records.has(id) : kind.startsWith('receipt') && receipts.has(id);
+}
+
+async function queueReleasedAsset(registry, { operationId, retired, retained }, { ref, stores }) {
+  const remote = stores.filter(({ kind }) => kind === 's3');
+  if (!remote.length) return false;
+  const references = await registry.list('asset-references/' + assetIdentity(ref) + '/');
+  const released = references.filter(({ value }) => retired(value.owner));
+  for (let offset = 0; offset < released.length; offset += sweepBatch) {
+    const expected = released.slice(offset, offset + sweepBatch).map(({ key, revision }) => ({ key, revision }));
+    await registry.commit({
+      operationId: operationId + '/release-asset/' + inputDigest(expected),
+      expected,
+      writes: expected.map(({ key }) => ({ key, value: null })),
+    });
+  }
+  if (retained.has(ref.sha256) || released.length !== references.length) return false;
+  for (const store of remote)
+    await registry.registerArtifactUpload(await store.describeUpload(ref), { released: true });
+  return true;
+}
+
+export async function queueReleasedIssueAssets(registry, { operationId, scopes, retained }, removals) {
+  const selection = { operationId, retired: retiredOwners(scopes), retained };
+  let queued = 0;
+  for (let offset = 0; offset < removals.length; offset += sweepBatch) {
+    const outcomes = await Promise.allSettled(
+      removals.slice(offset, offset + sweepBatch).map((item) => queueReleasedAsset(registry, selection, item))
+    );
+    const failure = outcomes.find(({ status }) => status === 'rejected');
+    if (failure) throw failure.reason;
+    queued += outcomes.filter(({ value }) => value).length;
+  }
+  return queued;
+}
+
+export async function queueIndexedIssueAssets(project, candidates) {
+  const registry = project.assetUploadRegistry();
+  const counts = await project.records.assetCounts(
+    candidates.map(([sha256, bytes]) => assetIdentity({ sha256, bytes }))
+  );
+  const ready = candidates.filter(([sha256, bytes]) => counts.get(assetIdentity({ sha256, bytes })) === 0);
+  let queued = 0;
+  for (let offset = 0; offset < ready.length; offset += sweepBatch) {
+    const results = await Promise.allSettled(
+      ready.slice(offset, offset + sweepBatch).map(async ([sha256, bytes, , locations]) => {
+        const stores = locations.map((id) => project.artifactStores.get(id)).filter((store) => store?.kind === 's3');
+        for (const store of stores)
+          await registry.registerArtifactUpload(await store.describeUpload({ sha256, bytes }), { released: true });
+        return stores.length > 0;
+      })
+    );
+    const failure = results.find(({ status }) => status === 'rejected');
+    if (failure) throw failure.reason;
+    queued += results.filter(({ value }) => value).length;
+  }
+  return queued;
 }
 
 export async function collectS3Uploads(project, registry, { now = Date.now() } = {}) {
@@ -157,10 +231,16 @@ export async function collectS3Uploads(project, registry, { now = Date.now() } =
   const gateKey = 'project/migration';
   const cutoff = now - uploadQuietMs;
   const existing = await coordination.get(gateKey);
-  if (!(await shouldCollect(project, registry, { id, existing, cutoff }))) return 0;
+  const indexed = (await coordination.get(retentionIndexPolicyKey))?.value.required;
+  if (indexed) {
+    if (existing && existing.value.id !== id) return 0;
+    if (!existing && !(await registry.releasedArtifactUploads(1)).length) return 0;
+  } else if (!(await shouldCollect(project, registry, { id, existing, cutoff }))) return 0;
   const seal = await sealCoordination(coordination, { id, role: assetCleanupRole, operationId: id });
   try {
-    return await collectSealedUploads(project, registry, stores, { id, cutoff, seal });
+    return indexed
+      ? await collectIndexedUploads(project, registry, stores, { id, seal })
+      : await collectSealedUploads(project, registry, stores, { id, cutoff, seal });
   } finally {
     await releaseCleanupSeal(coordination, gateKey, id, seal);
   }

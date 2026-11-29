@@ -48,6 +48,13 @@ function validateReport(id, report) {
   );
 }
 
+async function catalogRetentionIndex(project, storeId, homeEpoch) {
+  if (!project.records.indexedRetention || storeId !== project.records.id) return { fields: {}, expected: [] };
+  const key = 'project/store-roles';
+  const revision = recordRevision(await project.coordination.get(key));
+  return { fields: { retentionIndex: { homeEpoch, storeRolesRevision: revision } }, expected: [{ key, revision }] };
+}
+
 function merged(flow) {
   return flow ? mergedDelivery(flow) : null;
 }
@@ -436,21 +443,20 @@ export function createProjectStores({
           'Another issue already owns this number.'
         );
         const key = catalogKey(input.id);
+        const index = await catalogRetentionIndex(this, input.storeId, op.value.token);
         const value = {
           id: input.id,
           number: selected,
           storeId: input.storeId,
           artifactStoreId: input.artifactStoreId,
           epoch: op.value.token,
+          ...index.fields,
           state: 'creating',
           creationOperation: op.value.id,
         };
         await this.coordination.commit(
           op.value.id + '/reserve-' + (counter?.revision || 'new'),
-          [
-            { key, revision: null },
-            { key: 'project/numbers', revision: counter?.revision ?? null },
-          ],
+          [{ key, revision: null }, { key: 'project/numbers', revision: counter?.revision ?? null }, ...index.expected],
           [
             { key, value },
             { key: 'project/numbers', value: { next: Math.max(selected + 1, counter?.value.next || 1) } },
@@ -1167,9 +1173,11 @@ export function createProjectStores({
         throw error;
       },
       deleteIssue(input) {
+        if (this.records.indexedRetention) return deleteIssue(this, input);
         return withRecordPayloads(() => deleteIssue(this, input));
       },
       resumeDelete(input) {
+        if (this.records.indexedRetention) return resumeDelete(this, input);
         return withRecordPayloads(() => resumeDelete(this, input));
       },
       pauseProposalDelete(input) {

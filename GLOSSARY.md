@@ -229,6 +229,10 @@ together.
 An issue that combines requests from selected issues and owns the work needed to
 fulfill them.
 
+**Stacked Master** (proposed):
+An opt-in Master issue that keeps each sub-issue’s contribution separately
+reviewable and delivers the verified contributions together.
+
 **Sub-issue**:
 An original issue whose work belongs to a master issue. It keeps its own identity
 and report and cannot start work independently while attached.
