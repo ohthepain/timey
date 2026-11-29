@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import runningAction from '../../.github/pr-repair-tests/flow-running-action-output.json' with { type: 'json' };
 import storeOutage from '../../.github/pr-repair-tests/flow-controls-store-outage.json' with { type: 'json' };
@@ -11,6 +11,7 @@ import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
+import { affectedCIRecords } from './flow-ci-preflight.mjs';
 import { commandLogError } from './flow-command-error.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 
@@ -154,18 +155,14 @@ const repairSurfaces = [
   return { path, paths: [path, ...paths] };
 });
 
-const surfacePaths = [...new Set([...surfaces, ...repairSurfaces].flatMap(({ paths }) => paths))];
-
 function matchesChangedPath(changedPaths, paths) {
   return paths.some((path) =>
     path.endsWith('/') ? [...changedPaths].some((changed) => changed.startsWith(path)) : changedPaths.has(path)
   );
 }
 
-function changedSurfacePaths(checkout, from, to) {
-  return git(checkout, 'diff', '--name-only', '--no-renames', '-z', from, to, '--', ...surfacePaths)
-    .split('\0')
-    .filter(Boolean);
+function changedPathsBetween(checkout, from, to) {
+  return git(checkout, 'diff', '--name-only', '--no-renames', '-z', from, to).split('\0').filter(Boolean);
 }
 
 function namedNodeCases(args) {
@@ -181,8 +178,7 @@ function namedNodeCases(args) {
   return cases;
 }
 
-function readRepairCheck(checkout, head, manifest) {
-  const record = JSON.parse(git(checkout, 'show', `${head}:${manifest}`));
+function readRepairCheck(checkout, head, manifest, record = JSON.parse(git(checkout, 'show', `${head}:${manifest}`))) {
   requireThat(
     typeof record.name === 'string' && /^[^\r\n]*\S[^\r\n]*$/.test(record.name),
     `${manifest} must declare a single-line check name.`
@@ -194,8 +190,20 @@ function readRepairCheck(checkout, head, manifest) {
     `${manifest} must declare a focused Node or Flow browser check.`
   );
   const check = { name: record.name, source: record.source, command };
-  if (script === '--test') return { ...check, expectedCases: namedNodeCases(args) };
-  return check;
+  if (script === 'scripts/flow-browser.mjs') return check;
+  return { ...check, expectedCases: expectedNodeCases(record, args) };
+}
+
+function expectedNodeCases(record, args) {
+  if (!args.some((arg) => arg.startsWith('--test-name-pattern='))) return;
+  const cases = record.expectedTests ?? namedNodeCases(args);
+  requireThat(Array.isArray(cases) && cases.length, 'Declare the expected Node cases.');
+  requireThat(cases.every(validCaseName), 'Declare each expected Node case on a single line.');
+  return cases;
+}
+
+function validCaseName(name) {
+  return typeof name === 'string' && name.trim() && !/[\r\n]/.test(name);
 }
 
 function selectedRepairChecks(checkout, head, changedPaths) {
@@ -208,16 +216,38 @@ function selectedRepairChecks(checkout, head, changedPaths) {
     .map((manifest) => readRepairCheck(checkout, head, manifest));
 }
 
-export function compatibilityChecks(checkout, originalHead, { head, target }) {
+export function compatibilityChecks(checkout, originalHead, { head, target, jobs = [] }) {
   const fork = git(checkout, 'merge-base', originalHead, target);
   const changedPaths = new Set([
-    ...changedSurfacePaths(checkout, target, head),
-    ...changedSurfacePaths(checkout, fork, target),
+    ...changedPathsBetween(checkout, target, head),
+    ...changedPathsBetween(checkout, fork, target),
   ]);
   const existing = surfaces
     .filter(({ paths }) => matchesChangedPath(changedPaths, paths))
     .flatMap(({ checks }) => checks);
-  return [...existing, ...selectedRepairChecks(checkout, head, changedPaths)];
+  const { snapshot, checks } = affectedCIRecords(checkout, { head, target }, [...changedPaths], jobs);
+  const retained = checks.map(({ path, record }) => readRepairCheck(checkout, head, path, record));
+  const standalone = standaloneChecks(checkout, changedPaths);
+  const planned = [
+    snapshot,
+    ...retained,
+    ...standalone,
+    ...existing,
+    ...selectedRepairChecks(checkout, head, changedPaths),
+  ].filter(Boolean);
+  const unique = new Map();
+  for (const check of planned) {
+    const command = JSON.stringify(check.command);
+    if (!unique.has(command)) unique.set(command, check);
+  }
+  return [...unique.values()];
+}
+
+function standaloneChecks(checkout, changedPaths) {
+  return [...changedPaths]
+    .filter((path) => /^scripts\/(?:verify-[\w-]+|[\w-]+-recovery)\.check\.mjs$/.test(path))
+    .filter((path) => existsSync(join(checkout, path)))
+    .map((path) => ({ name: path, command: ['node', '--test', path] }));
 }
 
 function compatibilityBrowserReasons(result) {
@@ -249,6 +279,13 @@ function nodeOutputReason({ name, expectedCases }, output) {
   if (!output.includes(name)) return 'The Node test output did not include the named test.';
 }
 
+function compatibilityNodeEnvironment(args, expectedCases) {
+  const env = { NODE_TEST_CONTEXT: undefined };
+  if (args.includes('--ci-suite')) return { ...env, TIMEY_FALLOW_ENFORCE: '1', TIMEY_FALLOW_WARNINGS: 'error' };
+  if (expectedCases) env.NODE_OPTIONS = [process.env.NODE_OPTIONS, '--test-reporter=tap'].filter(Boolean).join(' ');
+  return env;
+}
+
 async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
   const [command, ...args] = record.command;
   const log = join(folder, 'check.log');
@@ -260,12 +297,7 @@ async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
     log,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
-    environment: {
-      NODE_TEST_CONTEXT: undefined,
-      ...(record.expectedCases && {
-        NODE_OPTIONS: [process.env.NODE_OPTIONS, '--test-reporter=tap'].filter(Boolean).join(' '),
-      }),
-    },
+    environment: compatibilityNodeEnvironment(args, record.expectedCases),
   }).then(
     () => 0,
     (error) => {
@@ -319,13 +351,15 @@ export async function runMergeCompatibility(ctx, workspace, folder, originalHead
   const records = compatibilityChecks(workspace.checkout, originalHead, comparison);
   if (!records.length) return [];
   const candidate = { head: comparison.head, tree: git(workspace.checkout, 'rev-parse', comparison.head + '^{tree}') };
-  const report = { candidate, target: comparison.target, originalHead, checks: [] };
+  const report = { candidate, target: comparison.target, originalHead, jobs: comparison.jobs, checks: [] };
   const evidence = [];
   for (const [index, record] of records.entries()) {
     const directory = join(folder, String(index + 1));
     mkdirSync(directory, { recursive: true });
     ctx.onProgress('Running ' + record.name + '\n', true);
-    const result = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute);
+    const started = performance.now();
+    const check = await runCompatibilityCheck(ctx, workspace, directory, candidate, record, execute);
+    const result = { ...check, runtimeMs: Math.round(performance.now() - started) };
     report.checks.push(result);
     evidence.push(...result.files);
     if (!result.passed) return compatibilityReport(folder, report, evidence, result);
