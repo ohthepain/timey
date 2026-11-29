@@ -172,10 +172,7 @@ export class FlowOvernight {
   }
 
   requireManualAction(issueId, action) {
-    requireThat(
-      !this.owns(issueId) || inspectionActions.has(action),
-      'Stop Work All Night before changing this issue.'
-    );
+    requireThat(!this.owns(issueId) || inspectionActions.has(action), 'Stop Night Run before changing this issue.');
   }
 
   action(input) {
@@ -227,8 +224,8 @@ export class FlowOvernight {
 
   plan({ folder: name, issueIds }) {
     const folder = folderName(name);
-    requireThat(folder, 'Choose a folder for Work All Night.');
-    requireThat(!this.running.has(folder), 'This folder already has a Work All Night run.');
+    requireThat(folder, 'Choose a folder for Night Run.');
+    requireThat(!this.running.has(folder), 'This folder already has a Night Run run.');
     const roster = this.roster(folder, issueIds);
     const id = randomUUID();
     this.plans.set(folder, { id, folder, issueIds: [...issueIds], basis: roster.map(identity) });
@@ -237,11 +234,11 @@ export class FlowOvernight {
 
   async start(planId) {
     const plan = [...this.plans.values()].find(({ id }) => id === planId);
-    requireThat(plan && !this.running.has(plan.folder), 'Preview the current Work All Night selection again.');
+    requireThat(plan && !this.running.has(plan.folder), 'Preview the current Night Run selection again.');
     await this.flows.service.projectStores?.refresh({ issueIds: plan.issueIds });
     requireThat(
       this.plans.get(plan.folder) === plan && !this.running.has(plan.folder),
-      'Preview the current Work All Night selection again.'
+      'Preview the current Night Run selection again.'
     );
     const roster = this.roster(plan.folder, plan.issueIds);
     requireThat(
@@ -273,12 +270,28 @@ export class FlowOvernight {
   projectAction(input) {
     const commands = {
       'project-night-save': () => this.saveDraft(input),
+      'project-night-close': () => this.closeTab(input.runId, input.revision),
       'project-night-suggest': () => this.suggest(input),
       'project-night-start': () => this.startDraft(input.runId, input.revision),
       'project-night-stop': () => this.stopDraft(input.runId),
       'project-night-group': () => this.previewGroup(input.issueIds),
     };
     return commands[input.action]();
+  }
+
+  closeTab(id, revision) {
+    const run = this.projectRun(id);
+    requireThat(!['running', 'stopping'].includes(run.status), 'A running Night Run must stay visible.');
+    if (run.status === 'draft') {
+      this.editableDraft(id, revision);
+      const drafts = this.drafts();
+      delete drafts[id];
+      writeJson(this.draftPath, drafts);
+      this.flows.service.flowChanges?.notify();
+    } else if (!run.hiddenAt) {
+      this.save({ ...run, hiddenAt: new Date().toISOString() });
+    }
+    return { id };
   }
 
   stopDraft(id) {
@@ -401,7 +414,7 @@ export class FlowOvernight {
       throw error;
     }
     void this.run(run, new Map(roster.map((entry) => [entry.issue.id, identity(entry)]))).catch((error) => {
-      console.warn('Could not save the Work All Night report: ' + redactValue(error.message));
+      console.warn('Could not save the Night Run report: ' + redactValue(error.message));
     });
     return run;
   }
@@ -457,7 +470,7 @@ export class FlowOvernight {
   async runIssue(run, row, basis) {
     try {
       const [entry] = this.roster(run.folder, [row.id]);
-      requireThat(identity(entry) === basis, 'This issue changed after Work All Night started.');
+      requireThat(identity(entry) === basis, 'This issue changed after Night Run started.');
       const dependency = this.unmetDependency(entry.issue);
       if (dependency)
         return end(
@@ -506,7 +519,7 @@ export class FlowOvernight {
   async runRoute(run, row) {
     while (this.canAdvance(run) && row.status === 'running') await this.advanceRoute(run, row);
     if (row.status === 'running')
-      end(row, 'stopped', 'Work All Night was stopped.', 'Inspect and continue the saved issue when ready.');
+      end(row, 'stopped', 'Night Run was stopped.', 'Inspect and continue the saved issue when ready.');
   }
 
   readRoute(issueId) {

@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Early CI checks clone the snapshot before preparing test results",
+  "expectedTests": ["Early CI checks clone the snapshot before preparing test results"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Early CI checks clone the snapshot before preparing test results$",
+    "scripts/verify.check.mjs"
+  ],
+  "source": {
+    "runId": "46236668232",
+    "jobId": "141265459522",
+    "checkout": "498f6353edffeea68b60d3ab880456d6d081e352",
+    "tree": "7126b73e7b5097255002871ac9d35dfbdade99d2"
+  }
+}

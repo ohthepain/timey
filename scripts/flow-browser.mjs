@@ -187,6 +187,8 @@ const assets = [
   'investigation-followups-ui.js',
   'project-home-ui.js',
   'project-night-ui.js',
+  'project-telemetry-ui.js',
+  'project-telemetry.css',
   'project-workspace.css',
   'project-discuss-ui.js',
   'project-reports-ui.js',
@@ -856,7 +858,9 @@ try {
     masterDragBrowserChecks({ page, project, root, output, service, poll })
   );
   await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output }));
-  await check(manualSubIssueRemovalCheck, () => manualSubIssueRemovalBrowserChecks({ page, project, root, output }));
+  await check(manualSubIssueRemovalCheck, () =>
+    manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
+  );
   await check(investigativeGroupingCheck, () =>
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );

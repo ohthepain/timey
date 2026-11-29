@@ -4,6 +4,7 @@
   const escape = window.timeyEscapeHTML;
   const view = window.timeyView;
   const strategy = () => $('night-strategy').value;
+  const addableIssue = ({ masterId, readOnly, status }) => !masterId && !readOnly && status !== 'closed';
   const label = (issue) => (issue.issueNumber ? '#' + issue.issueNumber + ' ' : '') + issue.title;
   const button = (action, text, disabled = false) =>
     `<button type="button" class="small-button" data-night-action="${action}"${disabled ? ' disabled' : ''}>${text}</button>`;
@@ -53,23 +54,33 @@
       resetEdits();
     }
 
+    function runTab(run) {
+      const id = escape(run.id);
+      const name = escape(new Date(run.startedAt || run.updatedAt).toLocaleString()) + ' · ' + escape(run.status);
+      const close = ['running', 'stopping'].includes(run.status)
+        ? ''
+        : `<button type="button" class="icon-button" data-night-close="${id}" aria-label="${run.status === 'draft' ? 'Discard draft' : 'Hide finished run'}">×</button>`;
+      return `<span><button type="button" class="small-button" role="tab" data-night-tab="${id}" aria-selected="${run.id === runId}">${name}</button>${close}</span>`;
+    }
+
     function runOptions(runs) {
-      const current = [
-        '<option value="">New draft</option>',
-        ...runs.map(
-          ({ id, updatedAt, status }) =>
-            `<option value="${escape(id)}">${escape(new Date(updatedAt).toLocaleString())} · ${escape(status)}</option>`
-        ),
-      ].join('');
-      view.render(selected, current);
-      selected.value = runId;
+      const add =
+        '<button type="button" class="small-button" id="night-new" role="tab" aria-selected="false" aria-label="New draft">+</button>';
+      view.render(
+        selected,
+        runs
+          .filter((run) => !run.hiddenAt)
+          .map(runTab)
+          .join('') + add
+      );
+      for (const control of selected.querySelectorAll('button')) control.disabled = pending;
     }
 
     function issueOptions(issues) {
       const select = $('night-issue');
       const current = select.value;
       const markup = issues
-        .filter(({ id, masterId, status }) => !issueIds.includes(id) && !masterId && status !== 'closed')
+        .filter(availableIssue)
         .map(
           (issue) =>
             `<option value="${escape(issue.id)}">${escape(label(issue) + ' · ' + (issue.folder || 'No folder'))}</option>`
@@ -80,8 +91,8 @@
       $('night-add').disabled = pending || !select.value;
     }
 
-    function issueStatus(issue, { issueLink, statusIcon }) {
-      return `${statusIcon(issue.humanInput ? 'needs-input' : issue.status)} ${issueLink(issue)} <small>${escape(issue.humanInput ? 'Needs your input' : issue.status)}</small>`;
+    function issueStatus(issue, { issueLink, statusIcon, issueProgress }) {
+      return `${issueProgress(issue) || statusIcon(issue.humanInput ? 'needs-input' : issue.status)} ${issueLink(issue)} <small>${escape(issue.humanInput ? 'Needs your input' : issue.status)}</small>`;
     }
 
     function findIssue(issues, id) {
@@ -140,7 +151,7 @@
       const data = index();
       const runs = data.projectNightRuns || [];
       syncRun(runs.find(({ id }) => id === runId));
-      const editable = !snapshot || snapshot.status === 'draft';
+      const editable = hasEditableDraft();
       runOptions(runs);
       issueOptions(data.issues);
       view.render(
@@ -188,8 +199,6 @@
       $('night-stop').hidden = snapshot?.status !== 'running';
       $('night-stop').disabled = pending;
       $('night-discuss-tab').disabled = [pending, dirty, !snapshot].some(Boolean);
-      $('night-new').disabled = pending;
-      selected.disabled = pending;
       $('night-status').textContent = runStatus();
     }
 
@@ -235,8 +244,36 @@
       render();
     }
 
-    $('night-new').onclick = () => open('');
-    selected.onchange = () => open(selected.value);
+    async function createDraft() {
+      const draft = await flowAction('project-night-save', { issueIds: [], strategy: 'same-blast-radius' });
+      await changed();
+      open(draft.id);
+    }
+
+    function selectRemainingRun(closedId) {
+      if (runId !== closedId) return;
+      open(index().projectNightRuns.find((entry) => !entry.hiddenAt)?.id || '');
+    }
+
+    async function closeTab(run) {
+      await flowAction('project-night-close', { runId: run.id, revision: run.revision });
+      await changed();
+      selectRemainingRun(run.id);
+    }
+
+    function confirmClose(id) {
+      const run = index().projectNightRuns.find((entry) => entry.id === id);
+      if (!run) return;
+      if (run.status === 'draft' && !window.confirm('Discard this draft?')) return;
+      void perform(() => closeTab(run));
+    }
+
+    selected.onclick = (event) => {
+      if (event.target.id === 'night-new') return void perform(createDraft);
+      const close = event.target.dataset.nightClose;
+      if (close) return confirmClose(close);
+      if (event.target.dataset.nightTab) open(event.target.dataset.nightTab);
+    };
     $('night-plan-tab').onclick = planTab;
     $('night-discuss-tab').onclick = () =>
       void perform(async () => {
@@ -266,7 +303,20 @@
         await chat.setVisible(true);
       });
 
-    $('night-add').onclick = () => edit([...issueIds, $('night-issue').value]);
+    function hasEditableDraft() {
+      return snapshot?.status === 'draft';
+    }
+    function canAdd(id) {
+      if (!visible || pending || !hasEditableDraft()) return false;
+      return index().issues.some((issue) => issue.id === id && availableIssue(issue));
+    }
+    function availableIssue(issue) {
+      return addableIssue(issue) && !issueIds.includes(issue.id);
+    }
+    function addIssue(id) {
+      if (canAdd(id)) edit([...issueIds, id]);
+    }
+    $('night-add').onclick = () => addIssue($('night-issue').value);
     $('night-strategy').onchange = () => {
       resetEdits();
       edit(issueIds);
@@ -374,6 +424,8 @@
     };
 
     return {
+      canAdd,
+      addIssue,
       setVisible(value) {
         if (!value && visible) planTab();
         visible = value;

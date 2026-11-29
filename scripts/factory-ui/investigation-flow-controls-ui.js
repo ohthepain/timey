@@ -3,9 +3,23 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
   panel.className = 'environment investigation-flow-controls';
   panel.hidden = true;
   panel.innerHTML =
-    '<button type="button" class="small-button" data-investigation-settings>Investigation settings</button><button type="button" class="small-button" data-investigation-again hidden>Run again</button><button type="button" class="small-button" data-investigation-archive>Archive</button><form hidden><label class="field"><span>Reusable</span><input name="reusable" type="checkbox"></label><label class="field">Branch<select name="branch"></select></label><label class="field">Investigation prompt<textarea name="prompt" rows="3" required></textarea></label><label class="field">Additional instructions<textarea name="instructions" rows="2"></textarea></label><button class="small-button" type="submit">Save investigation settings</button></form><span role="alert"></span>';
+    '<button type="button" class="small-button" data-investigation-again hidden>Run again</button><span role="alert"></span>';
   document.getElementById('graph-region').before(panel);
-  const form = panel.querySelector('form');
+  const settingsSection = document.createElement('details');
+  settingsSection.className = 'issue-settings';
+  settingsSection.innerHTML = `<summary>Investigation settings</summary>
+    <form hidden><label class="field"><span>Reusable</span><input name="reusable" type="checkbox"></label>
+    <label class="field">Branch<select name="branch"></select></label>
+    <label class="field">Investigation prompt<textarea name="prompt" rows="3" required></textarea></label>
+    <label class="field">Additional instructions<textarea name="instructions" rows="2"></textarea></label>
+    <button class="small-button" type="submit">Save investigation settings</button></form>`;
+  const archiveSection = document.createElement('details');
+  archiveSection.className = 'issue-settings';
+  archiveSection.innerHTML =
+    '<summary>Archive</summary><button type="button" class="small-button" data-investigation-archive>Archive issue</button>';
+  document.getElementById('issue-disclosures').append(settingsSection, archiveSection);
+  const form = settingsSection.querySelector('form');
+  const archiveButton = archiveSection.querySelector('button');
   const error = panel.querySelector('[role="alert"]');
   const again = panel.querySelector('[data-investigation-again]');
   let current;
@@ -34,7 +48,7 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
       request('/api/investigation?issue=' + encodeURIComponent(id)),
       request('/api/project-home'),
     ]);
-    if (id !== current.issue.id) return;
+    if (id !== identity(current)) return;
     configuration = saved;
     form.elements.reusable.checked = saved.reusable;
     form.elements.branch.replaceChildren(...options.branches.map(({ ref, name }) => new Option(name, ref)));
@@ -43,10 +57,10 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
     form.elements.instructions.value = saved.configuration.instructions;
     form.hidden = false;
   }
-  panel.querySelector('[data-investigation-settings]').addEventListener('click', () => void perform(settings));
-  panel
-    .querySelector('[data-investigation-archive]')
-    .addEventListener('click', () => void perform(() => archive(current.issue.id)));
+  settingsSection.addEventListener('toggle', () => {
+    if (settingsSection.open && form.hidden && !settingsSection.hidden) void perform(settings);
+  });
+  archiveButton.addEventListener('click', () => void perform(() => archive(current.issue.id)));
   again.addEventListener('click', () => void perform(() => send('investigation-run')));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -58,6 +72,7 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
         prompt: form.elements.prompt.value,
         instructions: form.elements.instructions.value,
       });
+      settingsSection.open = false;
       form.hidden = true;
     });
   });
@@ -78,19 +93,27 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
   }
   function render(view) {
     if (identity(current) !== identity(view)) {
+      settingsSection.open = false;
+      archiveSection.open = false;
       form.hidden = true;
       error.textContent = '';
     }
     current = view;
     panel.hidden = view?.flow?.routeType !== 'investigation';
-    if (panel.hidden) return;
+    settingsSection.hidden = panel.hidden;
+    if (panel.hidden) {
+      archiveSection.hidden = true;
+      return;
+    }
     updateControls(view);
   }
   function updateControls(view) {
     const locked = controlsLocked(view);
-    for (const field of panel.querySelectorAll('button,input,select,textarea')) field.disabled = locked;
+    archiveSection.hidden = view.issue.location === 'archive';
+    for (const field of form.elements) field.disabled = locked;
+    again.disabled = locked;
+    archiveButton.disabled = locked;
     again.hidden = !view.issue.reusable || !view.flow.blocks.some(hasCompletedInquiry);
-    panel.querySelector('[data-investigation-archive]').hidden = view.issue.location === 'archive';
   }
   return { render };
 };

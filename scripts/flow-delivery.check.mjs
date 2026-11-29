@@ -794,6 +794,117 @@ test('publication authorized by starting the route creates the PR without a prev
   );
 });
 
+for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
+  for (const failure of ['temporary', 'lost reply', 'extended outage']) {
+    test(`Publish connection recovery over ${transport}: ${failure}`, async (t) => {
+      const f = fixture(t);
+      const remoteState = publicationNetwork(f, transport, failure);
+      f.ctx.input.previewToken = (await f.preview()).token;
+      const result = await publishFlowPR(f.service, f.ctx, f.workspace, f.folder, f.options);
+      if (failure === 'extended outage') {
+        assert.equal(result.status, 'blocked');
+        assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
+        assert.match(result.summary, /Connection recovery paused/);
+        assert.ok(result.evidence.some(({ path }) => existsSync(path)));
+        assert.deepEqual(remoteState.delays, [1000, 2000, 4000]);
+        assert.equal(remoteState.writes, 1);
+        remoteState.online = true;
+        f.ctx.block.attempts = [{ ...f.ctx.attempt, status: 'blocked', result: result.result }];
+        f.ctx.attempt = { id: 'retry' };
+        const retried = await f.publish();
+        assert.equal(retried.result.pr, 17);
+      } else {
+        assert.equal(result.result.pr, 17);
+        assert.deepEqual(remoteState.delays, [1000]);
+      }
+      assert.equal(remoteState.writes, failure === 'temporary' ? 2 : 1);
+      assert.ok(remoteState.probes > 0);
+      t.diagnostic(
+        `${remoteState.writes} write attempts, ${remoteState.probes} remote observations, backoff ${remoteState.delays.join('/')} ms.`
+      );
+    });
+  }
+}
+
+function publicationNetwork(f, transport, failure) {
+  const state = { online: false, writes: 0, probes: 0, delays: [] };
+  const api = transport === 'GitHub API';
+  const error =
+    transport === 'Git HTTPS' ? 'OpenSSL SSL_read: Connection reset by peer' : 'remote end hung up unexpectedly';
+  if (transport === 'Git HTTPS') f.source.git('remote', 'set-url', 'origin', 'https://github.com/test/fixture.git');
+  const { revision: head, base } = f.input;
+  const { branch } = f.workspace;
+  const pr = {
+    number: 17,
+    title: f.ctx.issue.title,
+    state: 'open',
+    draft: false,
+    user: { login: 'factory[bot]' },
+    head: { ref: branch, sha: head, repo: { full_name: 'test/fixture' } },
+    base: { ref: 'dev', sha: base, repo: { full_name: 'test/fixture' } },
+  };
+  let remoteHead;
+  let opened;
+  const drop = failure === 'extended outage';
+  const afterWrite = failure !== 'temporary';
+  f.options.publicationDelay = async (milliseconds) => {
+    state.delays.push(milliseconds);
+  };
+  f.provider.findIssueBranchPR = async () => {
+    if (api && state.writes) return observe(opened, () => outage('HTTP 503 GitHub unavailable'));
+    return opened;
+  };
+  f.provider.inspect = async (number) => {
+    assert.equal(number, 17);
+    return f.provider.findIssueBranchPR();
+  };
+  f.provider.gh = async () => `dev\t${base}\nrelease\t${base}`;
+  f.options.execute = async ({ args, log }) => {
+    if (args[0] === 'ls-remote') {
+      assert.equal(
+        args[2],
+        transport === 'Git HTTPS' ? 'https://github.com/test/fixture.git' : 'git@github.com:test/fixture.git'
+      );
+      return observe(remoteHead ? `${remoteHead}\trefs/heads/${branch}` : '', gitFailure);
+    }
+    assert.equal(args[0], 'push');
+    writeFileSync(log, 'Git push attempt.\n', { flag: 'a' });
+    if (!api)
+      return write(() => {
+        remoteHead = head;
+      }, gitFailure);
+    remoteHead = head;
+  };
+  f.provider.publish = async () => {
+    assert.equal(remoteHead, head);
+    if (api)
+      return write(
+        () => (opened = pr),
+        () => outage('HTTP 503 GitHub unavailable')
+      );
+    return (opened = pr);
+  };
+  function observe(value, fail) {
+    state.probes++;
+    if (drop && !state.online) throw fail();
+    return value;
+  }
+  function write(apply, fail) {
+    state.writes++;
+    if (state.writes > 1) return apply();
+    if (afterWrite) apply();
+    throw fail();
+  }
+  function gitFailure() {
+    return Object.assign(Error('The block command failed. Inspect the log.'), { commandOutput: error });
+  }
+  return state;
+}
+
+function outage(message) {
+  return Object.assign(Error(message), { transient: true });
+}
+
 test('failed publication retains its sanitized GitHub validation response with the proposed head and target', async (t) => {
   const f = fixture(t);
   f.ctx.input = { automaticPublication: true };

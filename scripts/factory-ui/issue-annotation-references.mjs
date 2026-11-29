@@ -3,7 +3,7 @@ import { parse } from 'yaml';
 export const annotationPrefix = (issueId) => 'issue-annotations/' + issueId + '/';
 const incomingPrefix = (issueId) => 'issue-incoming/' + issueId + '/';
 
-export const retainingTypes = ['reference'];
+export const retainingTypes = ['reference', 'dependency', 'review-hold'];
 export const membershipType = 'contains-sub-issue';
 
 export function incomingKey({ issueId, type, targetIssueId }) {

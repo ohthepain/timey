@@ -252,6 +252,20 @@ retaining annotation contributes one hold. Labels, comments, ordinary
 mentions, and the derived Investigation annotation contribute zero. Archive
 preserves holds. Permanent Delete names the holders that must be cleared.
 
+**Depends on**:
+A retaining annotation from a dependent issue to a prerequisite. Both issue
+pages show the relationship.
+
+**Retains for review**:
+A retaining annotation that keeps an issue available for review. Its note
+can identify an attempt or evidence. Release it when review finishes or has
+a verified snapshot.
+
+**Requires Factory version**:
+A version tag or commit attached to a dependency. The attachment shares the
+dependency’s existing reference. Factory uses the serving runner’s startup
+revision to report availability. Restart and deployment are operator actions.
+
 **Work scope**:
 The attached sub-issues whose requirements and proof obligations a Work attempt
 receives. Factory records the scope before authorizing writes.

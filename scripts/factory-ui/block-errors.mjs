@@ -80,6 +80,26 @@ export function lastBlockingError(flow) {
   return errors.sort((a, b) => (a.at || '').localeCompare(b.at || '')).at(-1) || null;
 }
 
+export function issueErrorHistory(flow, blockingError) {
+  const attempts = visibleBlocks(flow).flatMap((block) =>
+    (block.attempts || []).filter((attempt) => admitted.has(attempt.status)).map((attempt) => ({ block, attempt }))
+  );
+  const latestStart =
+    attempts
+      .map(({ attempt }) => attempt.startedAt)
+      .filter(Boolean)
+      .sort()
+      .at(-1) || '';
+  const failures = attempts
+    .filter(({ attempt }) => failed.has(attempt.status))
+    .map(({ block, attempt }) => attemptError(block, attempt));
+  const latest =
+    [...(flow.blockingErrors || []), ...failures, ...[blockingError].filter(Boolean)]
+      .sort((a, b) => (a.at || '').localeCompare(b.at || ''))
+      .at(-1) || null;
+  return { latest, latestStart };
+}
+
 function visibleBlocks(flow) {
   return flow.closing?.skipRetro ? flow.blocks.filter(({ kind }) => kind !== 'retro') : flow.blocks;
 }

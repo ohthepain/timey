@@ -597,14 +597,14 @@ function fixturePublication(issueId, input, calls) {
   return { result: { pr: 91, target: 'dev', url: 'https://github.com/test/fixture/pull/91' } };
 }
 
-async function recordFixtureWork(calls, first, issueId, attempt) {
+async function recordFixtureWork(calls, gates, issueId, attempt) {
   calls.push({
     issueId,
     id: attempt.sequentialChild?.id,
     verification: attempt.sequentialVerification,
     scope: attempt.groupIssueIds,
   });
-  if (calls.length === 1) await first.promise;
+  await gates[calls.length - 1]?.promise;
 }
 
 function sequentialCandidate(project, master) {
@@ -638,14 +638,14 @@ function fixtureSequentialProof(project, attempt, candidate) {
 
 function watchSequentialWork(flows, project, candidate) {
   const calls = [];
-  const first = Promise.withResolvers();
+  const gates = Array.from({ length: 2 }, () => Promise.withResolvers());
   const original = flows.executor;
   flows.executor = {
     ...original,
     async run({ block, attempt, issue, input }) {
       if (block.kind === 'publish') return fixturePublication(issue.id, input, calls);
       if (block.kind === 'work') {
-        await recordFixtureWork(calls, first, issue.id, attempt);
+        await recordFixtureWork(calls, gates, issue.id, attempt);
         return { summary: 'Fixture finished ' + block.label, ...fixtureSequentialProof(project, attempt, candidate) };
       }
       return { summary: 'Fixture finished ' + block.label };
@@ -653,9 +653,9 @@ function watchSequentialWork(flows, project, candidate) {
   };
   return {
     calls,
-    first,
+    gates,
     restore: () => {
-      first.resolve();
+      for (const gate of gates) gate.resolve();
       flows.executor = original;
     },
   };
@@ -698,9 +698,9 @@ async function exerciseSequentialMembership({ page, project, service, output, po
     note: 'Waiting for the fixture approval.',
   });
   const candidate = sequentialCandidate(project, master);
-  const { calls, first, restore } = watchSequentialWork(service.flows, project, candidate);
+  const { calls, gates, restore } = watchSequentialWork(service.flows, project, candidate);
   try {
-    await exerciseSequentialRun({ page, poll, screenshot, master, rows, calls, first, blocker, order: savedOrder });
+    await exerciseSequentialRun({ page, poll, screenshot, master, rows, calls, gates, blocker, order: savedOrder });
     const pr = await verifySequentialPublication({ page, flows: service.flows, master, poll });
     assert.deepEqual(
       calls.filter(({ publication }) => publication),
@@ -808,7 +808,7 @@ async function verifySequentialPublication({ page, flows, master, poll }) {
   return saved.destination;
 }
 
-async function exerciseSequentialRun({ page, poll, screenshot, master, rows, calls, first, blocker, order }) {
+async function exerciseSequentialRun({ page, poll, screenshot, master, rows, calls, gates, blocker, order }) {
   await page.locator('#issue-playback[data-playback-mode="start"]').click();
   await poll(
     () => calls.length,
@@ -816,7 +816,8 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
     'The first sub-issue did not start.'
   );
   assert.equal(await rows.first().getAttribute('draggable'), 'false');
-  first.resolve();
+  await assertSequentialWheel(page, order[0], order[1]);
+  gates[0].resolve();
   await page
     .locator('#issue-blocker-message')
     .getByText(/Waiting for the fixture approval/)
@@ -828,6 +829,9 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
   await screenshot('sequential-blocked-middle');
   await post(page, 'issue-annotation', { action: 'clear', issueId: order[1], annotationId: blocker.id });
   await page.locator('#issue-playback[data-playback-mode="resume"]').click();
+  await assertSequentialWheel(page, order[1], order[0]);
+  await screenshot('sequential-wheel-moved');
+  gates[1].resolve();
   await poll(
     () => calls.length,
     (count) => count === 4,
@@ -847,14 +851,27 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
   await page.locator('#issue-blocker').waitFor({ state: 'hidden' });
 }
 
+async function assertSequentialWheel(page, active, inactive) {
+  for (const prefix of ['#issue-sub-issues [data-ordered-child', '#issue-list [data-issue']) {
+    const row = (id) => page.locator(prefix + '="' + id + '"]');
+    await row(active).locator('.active-spinner').waitFor();
+    await row(inactive).locator('.active-spinner').waitFor({ state: 'hidden' });
+    assert.equal(await row(active).locator('[data-progress-lock]').count(), 0);
+  }
+}
+
 function watchBlockerRetries(flowService) {
   const prior = flowService.executor;
-  const gates = Array.from({ length: 4 }, () => Promise.withResolvers());
+  const gates = Array.from({ length: 5 }, () => Promise.withResolvers());
   let attempts = 0;
   flowService.executor = {
     ...prior,
     async run({ block }) {
-      if (block.kind !== 'work') return { summary: 'Fixture finished ' + block.label };
+      if (block.id === 'other-work') {
+        await gates[4].promise;
+        return { summary: 'Fixture finished ' + block.label };
+      }
+      if (block.id !== 'work') return { summary: 'Fixture finished ' + block.label };
       const index = attempts++;
       await gates[index].promise;
       return { status: 'failed', summary: 'Fixture Work failure ' + (index + 1) };
@@ -909,10 +926,52 @@ export async function blockerWorkspaceChecks({ page, project, service, poll, out
   installRetryChat(service, issueId);
   try {
     const transitions = await exerciseBlockerRetries({ page, issueId, flows, poll, gates: retry.gates, screenshot });
+    transitions.directStart = await checkDifferentBlock({
+      page,
+      issueId,
+      flows,
+      poll,
+      screenshot,
+      done: retry.gates[4],
+    });
     proof(output, 'blocker-retries', transitions);
   } finally {
     retry.restore();
   }
+}
+
+async function checkDifferentBlock({ page, issueId, flows, poll, screenshot, done }) {
+  const issue = flows.selected(issueId);
+  const flow = flows.read(issue);
+  const work = flow.blocks.find(({ id }) => id === 'work');
+  flow.blocks.push({ ...work, id: 'other-work', label: 'Other Work', attempts: [] });
+  await flows.store.save(flow, flow.revision);
+  await page.goto('/?issue=' + issueId + '&block=other-work&tab=details');
+  await assertBlocker(page, 'Fixture Work failure 4');
+  await page.locator('#tab-details').click();
+  await page.locator('#run-block[data-action="start"]').click();
+  const other = () =>
+    flows
+      .read(issue)
+      .blocks.find(({ id }) => id === 'other-work')
+      .attempts.at(-1);
+  await poll(other, (attempt) => attempt?.status === 'running', 'The different block did not start.');
+  const disclosure = page.locator('#most-recent-error');
+  await page.locator('#most-recent-error:not([open])').waitFor();
+  await screenshot('issue-error-collapsed-on-direct-start');
+  done.resolve();
+  await poll(other, (attempt) => attempt?.status === 'completed', 'The different block did not complete.');
+  await page.reload();
+  await disclosure.locator('summary').waitFor();
+  assert.equal(await disclosure.evaluate((node) => node.open), false);
+  await disclosure.locator('summary').click();
+  await assertBlocker(page, 'Fixture Work failure 4');
+  await screenshot('issue-error-retained-after-success');
+  return {
+    block: 'other-work',
+    outcome: other().status,
+    retained: await page.locator('#issue-blocker-message').innerText(),
+  };
 }
 
 async function retryInChat(page) {
@@ -954,8 +1013,10 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
   for (const [index, [entry, start]] of controls.entries()) {
     await resume.waitFor();
     await start();
-    await assertBlocker(page, 'Unrelated worktree error');
-    const during = await page.locator('#issue-blocker-message').innerText();
+    const disclosure = page.locator('#most-recent-error');
+    await page.locator('#issue-blocker').waitFor({ state: 'hidden' });
+    assert.equal(await disclosure.evaluate((node) => node.open), false);
+    const during = await disclosure.locator('summary').innerText();
     const named = live.filter({ hasText: /^Retrying blocker · Work$/ });
     await named.waitFor();
     const liveStatus = await named.innerText();

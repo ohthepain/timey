@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { factoryVersionBrowserChecks } from './flow-browser-issue-dependencies.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
 
 const master = '20261125-annotation-master';
@@ -62,13 +63,14 @@ async function mutation(page, click) {
   return result.annotation || result;
 }
 
-async function addAnnotation(page, kind, message, relatedIssueId) {
+async function addAnnotation(page, kind, message, relatedIssueId, dependencyId) {
   const panel = page.locator('#issue-annotations');
   if (!(await panel.isVisible())) await page.getByRole('button', { name: 'Annotations', exact: true }).click();
   const form = panel.locator('form');
   await form.locator('select[name="kind"]').selectOption(kind);
   await form.locator('textarea').fill(message);
   if (relatedIssueId) await form.locator('input[name="relatedIssueId"]').fill(relatedIssueId);
+  if (dependencyId) await form.locator('select[name="dependencyId"]').selectOption(dependencyId);
   const record = await mutation(page, () => form.locator('button[type="submit"]').click());
   await panel.locator(`#active-issue-annotations [data-annotation-id="${record.id}"]`).waitFor();
   return record;
@@ -76,7 +78,7 @@ async function addAnnotation(page, kind, message, relatedIssueId) {
 
 async function clearAnnotation(page, record) {
   const row = page.locator(`#active-issue-annotations [data-annotation-id="${record.id}"]`);
-  const result = await mutation(page, () => row.locator('[data-clear-annotation]').click());
+  const result = await mutation(page, () => row.locator(`[data-clear-annotation="${record.id}"]`).click());
   await row.waitFor({ state: 'detached' });
   return result;
 }
@@ -244,6 +246,68 @@ async function checkAnnotationToggle(page, output) {
   return { name: 'Annotations', appearance, expandedHeight, collapsedHeight: await height() };
 }
 
+const referenceCount = (page) => page.locator('#issue-heading [data-incoming-reference-count]');
+
+async function sourceDependencies(page, output, version) {
+  await openIssue(page, child);
+  const dependency = await addAnnotation(page, 'dependency', 'Prepare the prerequisite first.', standalone);
+  const review = await addAnnotation(page, 'review-hold', 'Attempt 4 · verified snapshot pending', standalone);
+  const requirement = await addAnnotation(page, 'factory-version', version, undefined, dependency.id);
+  const panel = page.locator('#issue-annotations');
+  const sourceDetail = await panel.locator('#active-issue-annotations').innerText();
+  assert.match(sourceDetail, /Depends on[\s\S]*Prerequisite[\s\S]*Requires Factory version[\s\S]*9\.8\.7/);
+  assert.match(sourceDetail, /Retains for review[\s\S]*Attempt 4 · verified snapshot pending/);
+  await page.locator('#issue-heading').locator(badge('has-prerequisite')).waitFor();
+  await panel.screenshot({ path: join(output, 'dependency-outgoing.png') });
+  return { sourceDetail, dependency, review, requirement };
+}
+
+async function targetDependencies(page, output) {
+  await openIssue(page, standalone);
+  await page.locator('#issue-heading').locator(badge('has-dependent')).waitFor();
+  await page.locator(`#open-issues [data-issue="${standalone}"] ${badge('requires-factory-version')}`).waitFor();
+  const count = await referenceCount(page).innerText();
+  assert.equal(count, '2 references');
+  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  const panel = page.locator('#incoming-issue-references');
+  assert.equal(await panel.getByRole('link', { name: titles[child] }).count(), 2);
+  const targetDetail = await panel.innerText();
+  assert.match(targetDetail, /Dependent/);
+  assert.match(targetDetail, /Retains for review[\s\S]*Attempt 4 · verified snapshot pending/);
+  await panel.screenshot({ path: join(output, 'dependency-incoming.png') });
+  return { targetDetail, count };
+}
+
+async function clearDependencies(page, { review, dependency, requirement }) {
+  await openIssue(page, child);
+  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await clearAnnotation(page, review);
+  await openIssue(page, standalone);
+  const afterRelease = await referenceCount(page).innerText();
+  assert.equal(afterRelease, '1 reference');
+  await openIssue(page, child);
+  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await clearAnnotation(page, dependency);
+  await page.getByText('Cleared history', { exact: true }).click();
+  await page.locator(`#cleared-issue-annotations [data-annotation-id="${requirement.id}"]`).waitFor();
+  await openIssue(page, standalone);
+  const afterClear = await referenceCount(page).count();
+  assert.equal(afterClear, 0);
+  return { afterRelease, afterClear };
+}
+
+async function checkDependencies({ page, project, root, output }) {
+  const version = '9.8.7';
+  const { sourceDetail, ...records } = await sourceDependencies(page, output, version);
+  const target = await targetDependencies(page, output);
+  const runtime = await factoryVersionBrowserChecks({ page, project, root, output, issueId: standalone, version });
+  const cleared = await clearDependencies(page, records);
+  writeFileSync(
+    join(output, 'issue-dependencies.json'),
+    JSON.stringify({ sourceDetail, ...target, runtime, ...cleared }, null, 2) + '\n'
+  );
+}
+
 export async function issueAnnotationBrowserChecks({ page, project, root, output, poll }) {
   installHumanInput(project, root);
   await withQueueConfiguration({ page, project, root }, async () => {
@@ -260,6 +324,7 @@ export async function issueAnnotationBrowserChecks({ page, project, root, output
       const second = await addAnnotation(page, 'blocked', 'Missing a fixture.');
       const comment = await addAnnotation(page, 'comment', 'The comment stays active.', other);
       const incoming = await checkIncomingReference(page, output);
+      await checkDependencies({ page, project, root, output });
       const both = await badgeCounts(page, 1);
       const list = await checkListControls(page, output, poll);
       await page.getByRole('button', { name: 'Annotations', exact: true }).click();

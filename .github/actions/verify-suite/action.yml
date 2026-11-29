@@ -96,3 +96,12 @@ runs:
         path: .issues/evidence/
         include-hidden-files: true
         if-no-files-found: ignore
+
+    - name: Preserve individual CI test results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: factory-test-results-${{ github.job }}-${{ inputs.suite }}-attempt-${{ github.run_attempt }}
+        path: .issues/evidence/factory-test-results.json
+        include-hidden-files: true
+        if-no-files-found: ignore

@@ -70,7 +70,7 @@ function noteDiscussionTitle(text) {
 function conversationTitle(ownership) {
   if (!ownership) return 'New conversation';
   if (ownership.kind === 'issue') return 'Issue Discuss';
-  return ownership.kind === 'night' ? 'Work All Night' : 'Investigation discussion';
+  return ownership.kind === 'night' ? 'Night Run' : 'Investigation discussion';
 }
 
 function checkedId(id) {

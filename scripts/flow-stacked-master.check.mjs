@@ -387,6 +387,14 @@ test('Work All Night verifies an attributable reversion and withholds a stack th
   checked(recovered, run, report);
 
   const stalled = await project(t, { suite: "throw Error('A failure unrelated to any individual contribution');" });
+  const publish = stalled.remote.provider.publish;
+  let draftWrites = 0;
+  stalled.remote.provider.publish = async (workspace, head, publication) => {
+    const result = await publish(workspace, head, publication);
+    if (publication.draft && ++draftWrites === 1)
+      throw Object.assign(Error('GitHub connection closed after creating the draft'), { transient: true });
+    return result;
+  };
   const children = [await stalled.capture('one'), await stalled.capture('two')];
   const stopped = await stalled.group(children, 'stacked');
   const failed = await stalled.runNight(stopped.id);
@@ -397,6 +405,7 @@ test('Work All Night verifies an attributable reversion and withholds a stack th
   assert.equal(stalled.remote.read('dev'), saved.report.base);
   const final = stalled.remote.prs.find(({ target }) => target === 'dev');
   assert.ok(final?.draft);
+  assert.equal(draftWrites, 1);
   assert.equal(final.state, 'open');
   assert.equal(saved.report.finalDraft.pr, final.number);
   assert.equal(failed.issues[0].url, final.html_url);

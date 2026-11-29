@@ -1,3 +1,4 @@
+import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { nightDiscussionContext } from './flow-overnight.mjs';
 import { createProjectApp } from './project-app.mjs';
 import { createFlowChanges } from './flow-changes.mjs';
@@ -302,7 +303,7 @@ function nightDiscussAction(service, value) {
   );
   return projectDiscuss(service).action(
     { ...value, ...(value.action === 'create' && { requestId: 'night-' + ownership.runId }) },
-    { ownership, title: 'Work All Night' }
+    { ownership, title: 'Night Run' }
   );
 }
 
@@ -598,7 +599,10 @@ export function createFactoryServer(service, options = {}) {
     }
   });
   server.instanceId = randomBytes(16).toString('hex');
+  service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
+  server.once('listening', () => service.telemetry.start());
   server.once('close', () => {
+    void service.telemetry.close();
     service.flowChanges.close();
     service.serverControl.close();
     void closeProjectStores(service);
@@ -823,6 +827,8 @@ async function read(service, request, response, owner) {
       return { usedBytes, limitBytes };
     },
     '/api/github-calls': readGitHubCalls,
+    '/api/project-metrics': () => service.telemetry.metrics(url.searchParams),
+    '/api/project-tests': () => service.telemetry.tests(url.searchParams),
     '/api/diagnostic-activity': readDiagnosticActivity,
     '/api/codex-quota': async () => {
       if (!providerIsActive(service.root, 'codex')) return { status: 'disabled' };
@@ -983,6 +989,8 @@ function readResource(service, request, response, owner) {
     '/local-notes.css': 'local-notes.css',
     '/project-discuss-ui.js': 'project-discuss-ui.js',
     '/project-night-ui.js': 'project-night-ui.js',
+    '/project-telemetry-ui.js': 'project-telemetry-ui.js',
+    '/project-telemetry.css': 'project-telemetry.css',
     '/project-reports-ui.js': 'project-reports-ui.js',
     '/project-reports.css': 'project-reports.css',
     '/skill-select.js': 'skill-select.js',

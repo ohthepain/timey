@@ -21,17 +21,23 @@ const message = z
   .refine((value) => value.trim().length > 0, 'Enter annotation text.')
   .max(8000);
 const label = z.enum(['blocked', 'not-ready']);
+const version = z
+  .string()
+  .max(150)
+  .regex(/^(?:[a-fA-F0-9]{7,64}|v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?)$/);
 export const annotationToolSchema = z
   .object({
     action: z.enum(['add', 'clear']),
     issueId: identity,
-    type: z.enum(['label', 'comment', ...retainingTypes]).optional(),
+    type: z.enum(['label', 'comment', 'factory-version', ...retainingTypes]).optional(),
     label: label.optional(),
     note: message.optional(),
     text: message.optional(),
     relatedIssueId: identity.optional(),
     targetIssueId: identity.optional(),
     annotationId: identity.optional(),
+    dependencyId: identity.optional(),
+    requiredVersion: version.optional(),
   })
   .strict();
 const add = {
@@ -53,12 +59,21 @@ const annotationInput = z.union([
       note: message.optional(),
     })
     .strict(),
+  z
+    .object({
+      ...add,
+      type: z.literal('factory-version'),
+      annotationId: identity,
+      dependencyId: identity,
+      requiredVersion: version,
+    })
+    .strict(),
   z.object({ action: z.literal('clear'), issueId: identity, annotationId: identity }).strict(),
 ]);
 export const annotationTool = {
   name: 'issue_annotation',
   description:
-    'Add a label by passing action add, type label and the label, with an optional note. Add a comment by passing action add, type comment and text. Either can mention a relatedIssueId. To retain an issue, add type reference with targetIssueId, a stable annotationId and an optional note. Reuse annotationId when retrying an add. To clear, pass action clear and annotationId. This changes only annotations.',
+    'Add labels or comments with an optional relatedIssueId. Add reference, dependency, or review-hold with targetIssueId and an optional note. A review note can identify an attempt or evidence. Add factory-version with dependencyId and requiredVersion. Use a stable annotationId for retaining annotations or a version requirement. Reuse annotationId when retrying an add. To clear, pass action clear and annotationId.',
   inputSchema: z.toJSONSchema(annotationToolSchema, { target: 'draft-7' }),
 };
 
@@ -74,6 +89,51 @@ function sameAdd(saved, value) {
   const { createdAt: addedAt, ...requested } = value;
   requireThat(inputDigest(original) === inputDigest(requested), 'This annotation ID already names different input.');
   return saved;
+}
+
+function expectRecord(expected, { key, revision }) {
+  expected.push({ key, revision });
+}
+
+async function dependencyIndex(coordination, value, expected) {
+  const dependency = await coordination.get(annotationPrefix(value.issueId) + value.dependencyId);
+  requireThat(
+    dependency?.value.type === 'dependency' && !dependency.value.cleared,
+    'Choose an active dependency on this issue.'
+  );
+  const index = await coordination.get(incomingKey(dependency.value));
+  requireThat(index?.value.id === dependency.value.id, 'The active dependency changed. Refresh before editing.');
+  expectRecord(expected, dependency);
+  expectRecord(expected, index);
+  return index;
+}
+
+async function attachVersion(coordination, value, expected, writes) {
+  const index = await dependencyIndex(coordination, value, expected);
+  requireThat(!index.value.requirement, 'Clear the current Factory version requirement before adding another.');
+  writes.push({ key: index.key, value: { ...index.value, requirement: value } });
+}
+
+async function detachVersion(coordination, value, expected, writes) {
+  const index = await dependencyIndex(coordination, value, expected);
+  const { requirement, ...reference } = index.value;
+  requireThat(requirement?.id === value.id, 'The active version requirement changed. Refresh before clearing.');
+  writes.push({ key: index.key, value: reference });
+}
+
+async function clearAttachedVersion(coordination, requirement, cleared, expected, writes) {
+  if (!requirement) return;
+  const saved = await coordination.get(annotationPrefix(requirement.issueId) + requirement.id);
+  requireThat(saved && !saved.value.cleared, 'The active version requirement changed. Refresh before clearing.');
+  expectRecord(expected, saved);
+  writes.push({ key: saved.key, value: { ...saved.value, cleared } });
+}
+
+async function findIndexedReference(coordination, value) {
+  const key = incomingKey(value);
+  if (!key) return;
+  const index = await coordination.get(key);
+  return index?.value.id === value.id ? index : undefined;
 }
 
 class IssueAnnotations {
@@ -201,7 +261,8 @@ class IssueAnnotations {
     return value;
   }
 
-  async addReference(project, value, expected, writes) {
+  async addReference(coordination, project, value, expected, writes) {
+    if (value.type === 'factory-version') return attachVersion(coordination, value, expected, writes);
     const key = incomingKey(value);
     if (!key) return;
     expected.push(...(await this.issueCondition(value.targetIssueId, project)), { key, revision: null });
@@ -220,9 +281,9 @@ class IssueAnnotations {
     if (previous) return sameAdd(previous.value, value);
     const writes = [{ key, value }];
     expected.push({ key, revision: null });
-    await this.addReference(project, value, expected, writes);
-    signal?.throwIfAborted();
     try {
+      await this.addReference(coordination, project, value, expected, writes);
+      signal?.throwIfAborted();
       await coordination.commit('annotation-add/' + randomUUID(), expected, writes);
       return value;
     } catch (error) {
@@ -234,13 +295,12 @@ class IssueAnnotations {
   }
 
   async clearReference(coordination, value, expected, writes) {
-    const key = incomingKey(value);
-    if (!key) return;
-    const index = await coordination.get(key);
-    if (index?.value.id === value.id) {
-      expected.push({ key, revision: index.revision });
-      writes.push({ key, value: null });
-    }
+    if (value.type === 'factory-version') return detachVersion(coordination, value, expected, writes);
+    const index = await findIndexedReference(coordination, value);
+    if (!index) return;
+    expectRecord(expected, index);
+    writes.push({ key: index.key, value: null });
+    await clearAttachedVersion(coordination, index.value.requirement, value.cleared, expected, writes);
   }
 
   async clear(coordination, expected, key, actor, signal) {
@@ -250,9 +310,9 @@ class IssueAnnotations {
     const value = { ...saved.value, cleared: { at: coordination.now(), by: actor } };
     const writes = [{ key, value }];
     expected.push({ key, revision: saved.revision });
-    await this.clearReference(coordination, value, expected, writes);
-    signal?.throwIfAborted();
     try {
+      await this.clearReference(coordination, value, expected, writes);
+      signal?.throwIfAborted();
       await coordination.commit('annotation-clear/' + randomUUID(), expected, writes);
       return value;
     } catch (error) {

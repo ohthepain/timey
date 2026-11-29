@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "The shared Factory header keeps every project tab and relocated control usable",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--project-navigation"],
+  "source": {
+    "runId": "46239600696",
+    "jobId": "141276234588",
+    "checkout": "c07a9d2acfc86d59a826d2dcc0d273ce9a106c10",
+    "tree": "ad31f3e16e4ded7150e816f7f7fe99681f728a4d"
+  }
+}
