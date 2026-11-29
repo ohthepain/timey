@@ -425,6 +425,10 @@ and issues and starts no model work.
 `node --test scripts/interface-state.check.mjs` reproduces the original Discuss
 collapse and checks selection through growing and replaced activity.
 
+`node scripts/flow-browser.mjs --project-discuss` drives a long transcript with
+wheel input, streamed paragraphs, and a delayed reply image. It records the
+bottom distance and visible message position in `project-discuss-streaming-scroll.json`.
+
 `node scripts/flow-browser.mjs --stalled-flow-action` checks that a withheld Flow
 action response refreshes the issue and re-enables its controls without
 reloading or resubmitting the action.
