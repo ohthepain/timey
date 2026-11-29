@@ -378,12 +378,14 @@ removes the option when refreshed discovery finds the skill.
 It also checks opening a long conversation after delayed history and image loading,
 reloads, returning to Discuss, and preserving manual scrolling through a polling
 rerender. It retains those observations in `project-discuss-scroll.json`. Dictation
-uses an injected speech recognizer in this scenario. The spoken send checks
-verify automatic submission without the final "go", no submission for "go" alone,
-and no automatic submission for "go" in the middle. They retain the observed
-provider submissions in `project-discuss-dictation.json`. Real dictation requires
-browser speech-recognition support and microphone permission; audio is not saved
-by Timey. Native provider availability is a separate smoke check.
+uses an injected speech recognizer in this scenario. The browser check opens the
+tooltip by hover and keyboard focus, uses the microphone and both shortcut modes
+to enter text, and verifies that a failure after an interim result restores the
+draft. It also checks that a disabled shortcut disappears from the tooltip and
+that spoken send submits only for a final "go" with a nonempty prompt.
+`project-discuss-dictation.json` retains the observations and provider submissions.
+Real dictation requires browser speech recognition and microphone permission.
+On-device recognition also needs a browser language pack. Timey saves no audio.
 The Discuss scenario also opens enough conversations to overflow at desktop and
 narrow widths. It checks container bounds, hidden scrollbar styles, and scrolling
 to every tab, saving the observed styles, widths and visibility in
@@ -817,6 +819,16 @@ retain strict validation and cannot infer empty scope from a saved tool report.
 
 GitHub Actions runs Verify for pull requests to any branch, including the
 Destination selected in Flow. Direct pushes trigger Verify on `main` and `dev`.
+
+The **Verify job timings** table in the run summary records elapsed time for
+each suite's verification commands. Early checks include the previously failing
+PR tests step when it runs. Setup and evidence uploads are outside the timer.
+A completed command can contribute a duration even if it exits with an error.
+Each row compares the current duration with the last 20 prior successful Verify
+runs triggered by pushes to `main`, including in pull request summaries.
+The series lists runs from oldest to newest. A dash marks a missing timing,
+which the mean and sample count exclude. Runs before timing was added and runs
+whose timing artifacts have expired can have missing measurements.
 
 Factory formats issue reports when it captures an issue, saves report metadata
 or a lifecycle result, or completes archive. Captured original wording keeps

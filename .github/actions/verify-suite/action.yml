@@ -14,6 +14,9 @@ outputs:
   base:
     description: Resolved comparison base
     value: ${{ steps.base.outputs.revision }}
+  duration-ms:
+    description: Wall-clock milliseconds spent running verification commands
+    value: ${{ steps.timing.outputs.duration-ms }}
 runs:
   using: composite
   steps:
@@ -40,13 +43,23 @@ runs:
         fi
         echo "revision=$(git rev-parse "$AUDIT_BASE^{commit}")" >> "$GITHUB_OUTPUT"
     - name: Previously failing PR tests first
+      id: repair
       if: inputs.suite == 'early'
       shell: bash
       env:
         NODE_V8_COVERAGE: ${{ github.workspace }}/.issues/repair-first-coverage
         AUDIT_BASE: ${{ steps.base.outputs.revision }}
-      run: node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE"
+      run: |
+        status=0
+        exec 3>&1 4>&2
+        elapsed=$(
+          TIMEFORMAT='%3R'
+          { time node scripts/pr-repair-tests.mjs --base "$AUDIT_BASE" >&3 2>&4; } 2>&1
+        ) || status=$?
+        printf 'duration-ms=%s\n' "${elapsed/./}" >> "$GITHUB_OUTPUT"
+        exit "$status"
     - name: Verify snapshot
+      id: verify
       shell: bash
       env:
         AUDIT_BASE: ${{ steps.base.outputs.revision }}
@@ -59,7 +72,28 @@ runs:
           export FALLOW_COVERAGE="$coverage"
           export FALLOW_COVERAGE_ROOT="$GITHUB_WORKSPACE"
         fi
-        node scripts/verify.mjs --base "$AUDIT_BASE" --ci-suite "$VERIFY_SUITE"
+        status=0
+        exec 3>&1 4>&2
+        elapsed=$(
+          TIMEFORMAT='%3R'
+          { time node scripts/verify.mjs --base "$AUDIT_BASE" --ci-suite "$VERIFY_SUITE" >&3 2>&4; } 2>&1
+        ) || status=$?
+        if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+          printf 'duration-ms=%s\n' "${elapsed/./}" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$status"
+    - name: Collect verification command duration
+      id: timing
+      if: always()
+      shell: bash
+      env:
+        REPAIR_DURATION_MS: ${{ steps.repair.outputs.duration-ms }}
+        VERIFY_DURATION_MS: ${{ steps.verify.outputs.duration-ms }}
+      run: |
+        if [[ -n "$REPAIR_DURATION_MS$VERIFY_DURATION_MS" ]]; then
+          elapsed=$((10#${REPAIR_DURATION_MS:-0} + 10#${VERIFY_DURATION_MS:-0}))
+          printf 'duration-ms=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"
+        fi
     - name: Show exact verification failures
       if: failure()
       shell: bash
