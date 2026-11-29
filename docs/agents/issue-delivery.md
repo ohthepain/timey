@@ -254,3 +254,36 @@ Retro includes historical group proof even when a later Merge or Close
 succeeds. It retains the proof turn, candidate tree, child verdicts, and
 available command logs. For older Merge attempts, Retro matches the saved
 response hash to a unique turn and reads the tree from the candidate commit.
+
+## Stacked Master delivery
+
+Select **Stacked Master** when creating a bug or feature Master. The checkbox
+starts clear. Add the Master to a Work All Night plan, or run its Work block
+directly. Work All Night uses the saved group membership.
+
+List a source prerequisite by full issue ID under `## Blocked by` in the dependent
+report. Work for independent children starts in separate checkouts. Factory
+starts a dependent child at a stack commit containing its prerequisite's merged
+PR. Each child Work must leave a clean commit and report the focused commands
+that checked it. Factory prepares each PR against the current stack and reruns
+those commands serially before landing it. The final target uses the configured
+Merge policy and GitHub protection.
+
+For Work that requires a newer running Factory, add `## Requires Factory protocol`
+with the required integer on the next line. Factory checks that requirement
+against the protocol loaded in the running process. Work can still test a newer
+Factory in an isolated instance from its issue checkout. Factory does not switch
+the executing process during assembly.
+
+The Master Work attempt retains the stack branch, child outcomes and review
+links, focused check evidence, and full-suite revisions. Factory attempts
+repair before detachment and records the reason on the Master. Detached reports
+stay open and keep their dependency annotations and any retained Work. If the
+assembled suite fails, Factory attempts repair in a separate checkout and tests
+any changed candidate. It can test reversions of a contribution and its
+dependents in another checkout. A passing reversion is required before Factory
+removes their changes and detaches the reports. Final delivery needs a passing
+suite at the recorded stack head and target. A changed target or a check that
+Factory cannot repair pauses delivery for reconciliation. When an assembled stack
+cannot pass, Factory opens a draft PR for inspection and retains the failed suite
+evidence.

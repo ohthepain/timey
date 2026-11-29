@@ -1,3 +1,4 @@
+import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { browserFailure, runCandidateBrowser } from './flow-browser-evidence.mjs';
 import { runMergeCompatibility } from './flow-compatibility.mjs';
 import { mergeGitHubProvider, inspectMergeOutcome } from './flow-merge-github.mjs';
@@ -591,6 +592,7 @@ async function updateMergeCandidate(ctx, workspace, invoke, state) {
   requireMergeBranch(workspace);
   const target = await fetchTarget(ctx, workspace, invoke, state, headOf(workspace));
   state.comparisonTarget = target;
+  requireStackedProof(ctx.issue, ctx.flow, headOf(workspace), target);
   await synchronize(workspace, target, invoke);
   const head = headOf(workspace);
   requireCleanCandidate(workspace, head);
@@ -695,6 +697,7 @@ async function requireOpenMergePR(workspace, provider, pr) {
 
 async function handleMergeBlocker(service, ctx, workspace, error, options, state) {
   if (error.code === 'STRATEGY_PENDING') await waitForMergeChecks(ctx, state, error, state.candidate.head, options);
+  else if (stackedMaster(ctx.issue)) throw error;
   else await repairCandidate(service, ctx, workspace, error, options, state);
 }
 

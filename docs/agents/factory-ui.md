@@ -141,7 +141,11 @@ master groups or **Different blast radii** to review the overlap among
 independent work items. A master uses the first selected issue's folder and
 target. Its children keep their own folders. The issues must be eligible and
 share compatible stores and a target. Creating the master also saves the draft
-with the master in the reviewed order. Use **Discussion** on a saved draft or
+with the master in the reviewed order. Select **Stacked Master** for a bug or
+feature group to run child Work in parallel where dependencies allow and deliver
+through a single final PR.
+See [Stacked Master delivery](issue-delivery.md#stacked-master-delivery).
+Use **Discussion** on a saved draft or
 run to ask why issues might fit together. Apply edits in **Plan**.
 
 **Start overnight run** uses the saved order and each issue's configured Merge

@@ -796,6 +796,9 @@
             <form id="folder-group-form" class="folder-preview" hidden>
               <h2>Combined request</h2>
               <label for="folder-master-wording">Review and edit the master issue request</label>
+              <label id="folder-stacked-option" class="check-row">
+                <input type="checkbox" id="folder-stacked-master" /> Stacked Master
+              </label>
               <textarea id="folder-master-wording" rows="8" maxlength="24000" required></textarea>
               <div class="folder-controls">
                 <button class="primary-button" type="submit">Create master issue</button>
@@ -1004,6 +1007,9 @@
                 <div id="night-reasoning" aria-live="polite"></div>
                 <form id="night-master" class="night-master" hidden>
                   <label>Combined request <textarea id="night-master-wording" required></textarea></label>
+                  <label id="night-stacked-option" class="check-row">
+                    <input type="checkbox" id="night-stacked-master" /> Stacked Master
+                  </label>
                   <button type="submit" class="small-button">Create master and save draft</button>
                   <button type="button" class="small-button" id="night-cancel-group">Cancel</button>
                 </form>

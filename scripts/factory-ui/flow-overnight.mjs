@@ -1,3 +1,4 @@
+import { stackedMaster } from './stacked-master.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -49,7 +50,13 @@ function interrupted(report) {
 
 function recordFailure(row, block, attempt) {
   row.failedCheck = block.label;
+  recordDraft(row, attempt?.result);
   end(row, 'paused', attempt?.summary || `${block.label} needs attention.`, `Open ${block.label} to continue.`);
+}
+
+function recordDraft(row, result) {
+  const draft = result?.stackedDraft;
+  if (draft) Object.assign(row, { pr: draft.pr, url: draft.url });
 }
 
 function recordMergedIssue(row, attempt, flow, merged) {
@@ -489,6 +496,7 @@ export class FlowOvernight {
   }
 
   unmetDependency(issue) {
+    if (stackedMaster(issue)) return null;
     const root = this.flows.service.root;
     const ids = ['open', 'closed', 'archive'].flatMap((location) =>
       listStoredIssues(root, location).map((path) => basename(path, '.md'))

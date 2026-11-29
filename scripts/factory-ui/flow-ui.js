@@ -1917,6 +1917,9 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (!preview) return;
     folderSelection.group = { ...preview, requestId: crypto.randomUUID() };
     $('folder-master-wording').value = preview.wording;
+    $('folder-stacked-master').checked = false;
+    $('folder-stacked-master').disabled = !preview.stackedAvailable;
+    $('folder-stacked-option').hidden = !preview.stackedAvailable;
     renderFolderWorkspace();
     $('folder-master-wording').focus();
   }
@@ -1929,6 +1932,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       previewId: preview.id,
       wording: $('folder-master-wording').value,
       requestId: preview.requestId,
+      mode: $('folder-stacked-master').checked ? 'stacked' : 'master',
     });
     if (result) selectIssue(result.issue.id);
   }
@@ -3001,7 +3005,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function workScopePicker(block) {
     const children = groupWorkChildren(block);
-    if (state.view?.grouping?.sequential) return '';
+    if (state.view?.grouping?.sequential || state.view?.grouping?.stacked) return '';
     if (!children.length || isRunning(block) || state.view.issue.readOnly) return '';
     const excluded = excludedWorkChildren.get(draftKey());
     return `<section class="detail-section" aria-label="Work scope"><div class="section-label">Sub-issues for this run</div>${children
@@ -3013,7 +3017,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function selectedWorkChildren(block) {
-    if (state.view?.grouping?.sequential) return undefined;
+    if (state.view?.grouping?.sequential || state.view?.grouping?.stacked) return undefined;
     const children = groupWorkChildren(block);
     const excluded = excludedWorkChildren.get(draftKey());
     if (!excluded?.size || !children.length) return;
