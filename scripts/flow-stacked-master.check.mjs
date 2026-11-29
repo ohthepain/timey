@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
 import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { git } from './factory-ui/common.mjs';
@@ -273,19 +274,39 @@ const proof = [];
 const checked = (fixture, run, report) => proof.push({ status: run.issues[0].status, events: fixture.events, report });
 
 test('Work All Night integrates parallel child Work serially before the protected target merge', async (t) => {
+  const liveCheck = 'Dictate using the live microphone.';
   let release;
   const parallel = new Set();
   const siblingsStarted = new Promise((resolve) => {
     release = resolve;
   });
   const f = await project(t, {
-    async work(name, checkout) {
+    async work(name, checkout, ctx) {
       if (name === 'source' || name === 'sibling') {
         parallel.add(name);
         if (parallel.size === 2) release();
         await siblingsStarted;
       }
       if (name === 'dependent') assert.ok(existsSync(join(checkout, 'source')));
+      if (name === 'source') {
+        const { proofChild } = ctx.input.stacked;
+        assert.equal(proofChild.id, ctx.issue.id);
+        const liveProofRequirements = reportedLiveProofRequirements(
+          { ...ctx, proofChildren: [proofChild] },
+          { liveProofRequirements: [{ id: proofChild.id, check: liveCheck, source: 'live-observation' }] }
+        );
+        writeFileSync(join(checkout, name), name + '\n');
+        git(checkout, 'add', '--', name);
+        git(checkout, 'commit', '-qm', name);
+        return {
+          workspace: ctx.flow.workspace,
+          result: {
+            head: git(checkout, 'rev-parse', 'HEAD'),
+            focusedTests: [['node', 'fixture/focus.mjs', name]],
+            liveProofRequirements,
+          },
+        };
+      }
     },
   });
   const source = await f.capture('source', '', 'bug');
@@ -298,6 +319,12 @@ test('Work All Night integrates parallel child Work serially before the protecte
   assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
   assert.equal(attempt.status, 'completed');
   assert.equal(report.suites.length, 1);
+  assert.equal(report.suites[0].status, 'passed');
+  assert.deepEqual(
+    report.liveProof.map(({ id, check, status }) => ({ id, check, status })),
+    [{ id: source, check: liveCheck, status: 'unresolved' }]
+  );
+  assert.deepEqual(attempt.result.liveProofRequirements, report.liveProofRequirements);
   const names = f.events.filter(({ event }) => event === 'work').map(({ name }) => name);
   assert.deepEqual(names.slice(0, 2).sort(), ['sibling', 'source']);
   assert.equal(names.at(-1), 'dependent');

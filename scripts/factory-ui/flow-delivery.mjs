@@ -17,6 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
+import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { requireGroupProof } from './flow-group-proof.mjs';
 import { exactDeliveryReceipt, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
@@ -592,6 +593,13 @@ export function deliveryWorkProof(ctx, candidate) {
   return {
     requested,
     ...(ctx.issue.issue_group && {
+      requirements: groupLiveProofSummary(
+        ctx.issue,
+        ctx.flow,
+        { head: candidate.head ?? candidate.commit, tree: candidate.tree },
+        ctx.evidenceRoot,
+        ctx.liveProofRequirements
+      ),
       groupAttempts: work
         .flatMap(({ attempts }) => attempts)
         .filter((attempt) => attempt.artifacts?.files?.subIssueProof && !attempt.cancelledByEdit)
@@ -679,6 +687,9 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
     revision: candidate.head,
     checkout: workspace.checkout,
     evidence: [
+      ...(workProof.requirements ?? [])
+        .filter(({ status }) => status === 'satisfied')
+        .flatMap(({ evidence }) => evidence),
       ...workProof.attempts.flatMap(({ file }) => (file ? [file] : [])),
       ...(deliveryReceipt ? [deliveryReceipt] : []),
       ...[browser?.log, browser?.results, ...(browser?.files ?? [])].filter(

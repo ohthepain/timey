@@ -38,6 +38,7 @@ import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
 import { mergeTiming } from './flow-merge-timing.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
+import { liveProofRequirementKey } from './flow-live-proof.mjs';
 const headOf = (workspace) => git(workspace.checkout, 'rev-parse', 'HEAD');
 const treeOf = (workspace) => git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
 
@@ -218,20 +219,13 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
         failedChecks: failure.failedChecks,
         ...record,
       });
+      outcome.liveProofRequirements = repair.result?.liveProofRequirements;
       outcome.evidence = repair.evidence;
       state.evidence.push(...(repair.evidence ?? []));
       requireThat(repair.status !== 'blocked', repair.summary);
       return repair.artifacts?.files?.result;
     });
-    const candidate = committedRepair(workspace, before);
-    requireThat(
-      includesCommit(workspace, candidate, state.comparisonTarget),
-      'The repair did not retain the fetched target in the issue branch.'
-    );
-    requireThat(
-      error.code === 'target-conflict' || treeOf(workspace) !== tree,
-      'The repair did not change the candidate tree. Review the retained work before retrying.'
-    );
+    const candidate = checkedRepair(workspace, before, tree, state.comparisonTarget, error.code);
     const repairedRevision = commitIdentity(workspace, candidate);
     const browserProof = repairBrowserProof(artifact, repairedRevision, {
       attemptId: ctx.attempt.id,
@@ -239,16 +233,44 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
     });
     Object.assign(outcome, { status: 'committed', candidate, repairedRevision, browserProof });
   } catch (failure) {
+    retainRepairFailure(outcome, failure);
     outcome.message = failure.message;
     outcome.code = failure.code;
     outcome.terminalStatus = failure.terminalStatus;
-    outcome.evidence ??= failure.evidence;
     outcome.checkoutFingerprint = pausedCheckout(workspace, { trackPause, failure, outcome });
     throw failure;
   } finally {
+    recordLiveRequirements(state, outcome.liveProofRequirements);
     record.finish(outcome);
     recordRepairTiming(state, ctx.attempt, error, { before, outcome, record, startedAt });
   }
+}
+
+function checkedRepair(workspace, before, tree, comparisonTarget, code) {
+  const candidate = committedRepair(workspace, before);
+  requireThat(
+    includesCommit(workspace, candidate, comparisonTarget),
+    'The repair did not retain the fetched target in the issue branch.'
+  );
+  requireThat(
+    code === 'target-conflict' || treeOf(workspace) !== tree,
+    'The repair did not change the candidate tree. Review the retained work before retrying.'
+  );
+  return candidate;
+}
+
+function retainRepairFailure(outcome, failure) {
+  outcome.liveProofRequirements ??= failure.liveProofRequirements;
+  outcome.evidence ??= failure.evidence;
+}
+
+function recordLiveRequirements(state, requirements = []) {
+  for (const requirement of requirements)
+    state.liveProofRequirements.set(liveProofRequirementKey(requirement), requirement);
+}
+
+function retainLiveRequirements(result, state) {
+  if (state.liveProofRequirements.size) result.liveProofRequirements = [...state.liveProofRequirements.values()];
 }
 
 function canRecordPausedCheckout(workspace, error) {
@@ -554,7 +576,10 @@ function failedBrowserCandidate(head, result) {
 function retainDeliveryReceipt(service, ctx, state, provider, workspace, result) {
   const candidate = commitIdentity(workspace, result.head);
   const browser = state.browser.get(candidate.commit);
-  const workProof = deliveryWorkProof({ ...ctx, evidenceRoot: service.root }, candidate);
+  const workProof = deliveryWorkProof(
+    { ...ctx, evidenceRoot: service.root, liveProofRequirements: result.liveProofRequirements },
+    candidate
+  );
   const repairProof =
     state.repairHistory.browserProof(candidate) ?? priorRepairBrowserProof(service.root, ctx.block.attempts, candidate);
   const checks = result.checks ?? [];
@@ -737,6 +762,7 @@ function mergeEvidence(state, log) {
 }
 
 function completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log) {
+  retainLiveRequirements(outcome.result, state);
   outcome.result.deliveryReceipt = retainDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result);
   return { ...outcome, evidence: mergeEvidence(state, log), workspace: { ...workspace, pr: pr.number } };
 }
@@ -767,6 +793,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
     compatibility: new Map(),
     repairs: 0,
     blockers: new Map(),
+    liveProofRequirements: new Map(),
     evidence: [],
     repairHistory: mergeRepairHistory(folder, ctx.attempt.id, log),
     timing: mergeTiming(folder, ctx.attempt, provider.config.repository),
@@ -785,6 +812,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
     return completed(state.pr, outcome);
   } catch (error) {
     retainMergeFailure(error, state.pr, provider.config.repository, evidence());
+    retainLiveRequirements(error, state);
     if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr);
     throw error;
   }
@@ -825,7 +853,11 @@ function pauseMergeForConnection(error, pr) {
   return {
     status: 'blocked',
     summary: error.message,
-    result: { pr: pr?.number, deliveryRecovery: error.deliveryRecovery },
+    result: {
+      pr: pr?.number,
+      deliveryRecovery: error.deliveryRecovery,
+      liveProofRequirements: error.liveProofRequirements,
+    },
     evidence: error.evidence,
   };
 }
