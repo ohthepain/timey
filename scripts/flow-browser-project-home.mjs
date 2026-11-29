@@ -152,6 +152,40 @@ async function runInvestigationBlock(page, service, issueId, kind, poll) {
     kind + ' did not complete.'
   );
 }
+async function controlsAboveGraph(page, controls) {
+  const bounds = await Promise.all(
+    controls.map(async (control) => {
+      await control.waitFor();
+      return control.boundingBox();
+    })
+  );
+  const graph = await page.locator('#graph-region').boundingBox();
+  assert.ok(graph && bounds.every(Boolean));
+  assert.ok(
+    bounds.every(({ y, height }) => y + height <= graph.y + 1),
+    'Investigation controls stay above the graph.'
+  );
+  const left = Math.min(...bounds.map(({ x }) => x));
+  const right = Math.max(...bounds.map(({ x, width }) => x + width));
+  assert.ok(graph.width > right - left, 'Investigation controls do not consume a column beside the graph.');
+  return bounds;
+}
+
+function investigationDisclosure(page, name) {
+  return page.locator('#issue-disclosures').getByText(name, { exact: true });
+}
+
+async function checkInvestigationDisclosureLayout(page) {
+  const [issueSettings, ...investigation] = await controlsAboveGraph(
+    page,
+    ['Issue settings', 'Investigation settings', 'Archive'].map((name) => investigationDisclosure(page, name))
+  );
+  assert.ok(
+    investigation.every(({ y }) => Math.abs(y - issueSettings.y) <= 1),
+    'Investigation settings and Archive sit on the same line as Issue settings.'
+  );
+}
+
 async function checkInvestigationDisclosures(page, owner, issueId, poll, screenshot) {
   const settings = page
     .locator('#issue-disclosures details')
@@ -209,13 +243,7 @@ async function investigate(page, service, calls, screenshot, poll) {
   assert.equal(calls.investigations, 0, 'Creation starts no model work.');
   assert.equal(await page.locator('#investigation-page').isVisible(), false);
   assert.equal(await page.locator('#issue-playback').isVisible(), true);
-  const toolbar = await page.locator('.investigation-flow-controls').boundingBox();
-  const graphRegion = await page.locator('#graph-region').boundingBox();
-  assert.ok(toolbar && graphRegion);
-  assert.ok(
-    toolbar.y + toolbar.height <= graphRegion.y + 1,
-    'Investigation controls remain above the graph instead of creating a side column.'
-  );
+  await checkInvestigationDisclosureLayout(page);
   await screenshot('investigation-toolbar-layout');
   const issueId = new URL(page.url()).searchParams.get('issue');
   const owner = service.projectHome.investigations;
@@ -233,6 +261,7 @@ async function investigate(page, service, calls, screenshot, poll) {
   assert.equal(first.runs.length, 1);
   assert.equal(first.runs[0].issues[0].state, 'needs-approval');
   await screenshot('investigation-independent-outputs');
+  await controlsAboveGraph(page, [page.locator('.investigation-flow-controls')]);
   await page.locator('[data-investigation-again]').click();
   await poll(
     () => owner.issueView(issueId),
@@ -304,19 +333,15 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   flow.routeType = 'investigation';
   await service.flows.store.save(flow, flow.revision);
   await page.goto('/?issue=' + id);
-  const panel = page.locator('.investigation-flow-controls');
-  await panel.waitFor();
-  const toolbar = await panel.boundingBox(),
-    graph = await page.locator('#graph-region').boundingBox();
-  assert.ok(toolbar && graph);
-  assert.ok(toolbar.y + toolbar.height <= graph.y + 1, 'Investigation controls stay above the graph.');
-  assert.ok(graph.width > toolbar.width, 'The toolbar does not consume a column beside the graph.');
+  await checkInvestigationDisclosureLayout(page);
   await screenshot('investigation-toolbar-layout');
   const saved = service.flows.read(service.flows.selected(id));
   saved.routeType = originalType;
   await service.flows.store.save(saved, saved.revision);
   await page.reload();
-  await panel.waitFor({ state: 'hidden' });
+  await investigationDisclosure(page, 'Issue settings').waitFor();
+  for (const name of ['Investigation settings', 'Archive'])
+    await investigationDisclosure(page, name).waitFor({ state: 'hidden' });
 }
 
 export async function investigationFlowsBrowserChecks({ page, service, screenshot, poll }) {
