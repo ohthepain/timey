@@ -70,12 +70,20 @@ export async function interfaceStateBrowserChecks({ page, service, project, scre
   }
   const id = await capture('Preserve reading and editing');
   const error = 'This error message must stay selected while the issue refreshes.';
-  const removeFlow = await fixtureRoute(page, '**/api/flow?**', async (route) => {
-    const response = await route.fetch();
-    const result = await response.json();
+  const view = service.flows.view;
+  service.flows.view = async function (...args) {
+    const result = await view.apply(this, args);
     if (result.issue?.id === id) result.error = error;
-    await route.fulfill({ response, json: result });
-  });
+    return result;
+  };
+  try {
+    await checkIssueInterfaceState({ page, service, project, screenshot, capture, selected, id, error });
+  } finally {
+    service.flows.view = view;
+  }
+}
+
+async function checkIssueInterfaceState({ page, service, project, screenshot, capture, selected, id, error }) {
   await page.clock.install();
   const wording = page.locator('[data-field="wording"]');
   await assertIdleIssue(page, service.flowChanges, id, wording);
@@ -172,7 +180,6 @@ export async function interfaceStateBrowserChecks({ page, service, project, scre
   await page.goBack();
   await assertRestoredEditor();
   await screenshot('interface-state');
-  await removeFlow();
 }
 
 async function assertIdleIssue(page, changes, id, wording) {
