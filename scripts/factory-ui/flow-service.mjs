@@ -2016,6 +2016,7 @@ class IssueFlows {
     if (title !== issue.title) {
       if (!existsSync(this.store.path(issue.id))) await this.store.save(flow, flow.revision);
       await renameStoredIssue(this.service.root, issue, title);
+      this.service.flowChanges?.notify('flow', issue.id);
     }
     return this.view(issue.id);
   }

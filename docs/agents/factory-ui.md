@@ -798,7 +798,8 @@ available levels. Saving changes keeps each issue’s report and route history.
 
 ## Issue PR delivery
 
-**Publish PR** uses the saved Destination. **Merge** starts by fetching that
+**Publish PR** uses the saved Destination. The preview refreshes when the issue
+is renamed. **Merge** starts by fetching that
 target into the issue checkout and combining it with the issue branch. Factory
 resolves conflicts in the checkout and pushes the resulting commit. GitHub must
 observe that commit before Factory checks PR readiness. If the target advances,
