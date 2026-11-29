@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { ciSuiteNames } from '../verify-ci-suites.mjs';
 import { digest, requireThat } from './common.mjs';
 
 export function githubCheckRuns(repository, checks) {
@@ -143,8 +144,20 @@ function settledRuns(settled, retained) {
   return results;
 }
 
+function isFailedSuite({ name, conclusion }) {
+  return ciSuiteNames.has(name) && ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE'].includes(conclusion);
+}
+
+function failedCheckRuns(repository, error) {
+  const required = githubCheckRuns(repository, error.githubChecks ?? []);
+  const failedRuns = new Set(required.map(({ runId }) => runId));
+  const suites = githubCheckRuns(repository, (error.observedChecks ?? []).filter(isFailedSuite));
+  const combined = [...required, ...suites.filter(({ runId }) => failedRuns.has(runId))];
+  return [...new Map(combined.map((check) => [check.url, check])).values()];
+}
+
 export async function retainGitHubFailure(provider, error, head, root, retained = []) {
-  const checks = githubCheckRuns(provider.config.repository, error.githubChecks ?? []);
+  const checks = failedCheckRuns(provider.config.repository, error);
   const ids = [...new Set(checks.map(({ runId }) => runId))];
   const settled = await Promise.allSettled(
     ids.map((id) =>
