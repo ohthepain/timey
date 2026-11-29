@@ -62,7 +62,6 @@ const reportDir = join(root, '.issues', 'evidence');
 mkdirSync(reportDir, { recursive: true });
 const stamp = new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID();
 const testResultOutput = join(snapshot, '.issues/evidence', stamp + '-tests');
-if (ciSuite) mkdirSync(testResultOutput, { recursive: true });
 const browserOutput = join(snapshot, '.issues/evidence', stamp + '-browser');
 const report = {
   revision: head,
@@ -236,6 +235,7 @@ async function checkExecutionPreflight() {
 
 async function runVerificationChecks() {
   if (ciSuite !== 'early') await checkExecutionPreflight();
+  if (ciSuite) mkdirSync(testResultOutput, { recursive: true });
   for (const [name, command, ...args] of verificationCommands()) await run(name, command, args);
 }
 

@@ -572,6 +572,22 @@ function formatFixtureFile(root, path) {
   assert.equal(result.status, 0, result.stdout + result.stderr);
 }
 
+test('Early CI checks clone the snapshot before preparing test results', (t) => {
+  const { run } = aggregateFixture(t);
+  const { result, summary } = run('--ci-suite', 'early');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(summary.ciSuite, 'early');
+  assert.deepEqual(summary.changed_files, ['index.js']);
+  assert.deepEqual(
+    summary.checks.map(({ name, passed }) => [name, passed]),
+    [
+      ['format-changed', true],
+      ['fallow', true],
+      ['typecheck', true],
+    ]
+  );
+});
+
 test('formatting handles changed symbolic links while still checking changed target source', (t) => {
   const { root, run } = aggregateFixture(t);
   symlinkSync('index.js', join(root, 'helper-link'));
