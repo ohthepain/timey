@@ -2622,6 +2622,8 @@ html[data-project-issue-request-embed='true'] .factory-header {
   }
 }
 .server-heap {
+  flex: none;
+  inline-size: 30ch;
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;

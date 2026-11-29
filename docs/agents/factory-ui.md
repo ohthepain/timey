@@ -702,6 +702,7 @@ normal source freshness and approval checks apply before the task starts.
 The header shows the running Factory server's Node.js heap usage and effective
 heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
+The server controls reserve a stable space for the reading as its value changes.
 
 The header counts running actions and open temporary chats. **No new actions** is
 an on/off switch. Turning it on blocks new work. All chats remain available, including opening
