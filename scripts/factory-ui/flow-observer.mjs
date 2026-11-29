@@ -30,7 +30,7 @@ export function flowTarget(root) {
   return { remote: 'origin', branch: 'dev', base: null };
 }
 export function flowWorkspace(service, flow) {
-  const record = flow.reopen ? undefined : service.lifecycleRuns?.[flow.issueId];
+  const record = [flow.reopen, flow.discarded].some(Boolean) ? undefined : service.lifecycleRuns?.[flow.issueId];
   return flow.workspace ?? legacyWorkspace(record);
 }
 function legacyWorkspace(record = {}) {

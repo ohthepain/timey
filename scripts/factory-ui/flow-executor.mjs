@@ -300,7 +300,8 @@ function assertIdle(service, issueId) {
 }
 
 async function sharedSourceWorkspace(service, ctx, record) {
-  if (ctx.flow.reopen && !ctx.flow.sourceCheckpoint) return ctx.flow.workspace;
+  if (ctx.input?.stacked) return ctx.flow.workspace;
+  if ((ctx.flow.reopen || ctx.flow.discarded) && !ctx.flow.sourceCheckpoint) return ctx.flow.workspace;
   const { sourceCheckpoint: checkpoint, sourceUnavailable: unavailable } = ctx.flow;
   const sourceRunner = ctx.flow.sourceUnavailableRunnerId || ctx.flow.workspaceRunnerId;
   let saved = ctx.flow.workspace || record.chatCheckout;
@@ -352,7 +353,10 @@ async function workspaceFor(service, ctx, prepare = true) {
   };
   const saved = await sharedSourceWorkspace(service, ctx, record);
   requireThat(prepare || saved?.checkout, 'The issue needs a saved checkout before accepting its result.');
-  const suffix = ctx.flow.reopen ? '-follow-up-' + ctx.flow.reopen.id.slice(0, 8) : '';
+  const restart = ctx.flow.discarded && (!ctx.flow.reopen || ctx.flow.discarded.at >= ctx.flow.reopen.at);
+  const generation = restart ? ctx.flow.discarded : ctx.flow.reopen;
+  const label = restart ? 'restart' : 'follow-up';
+  const suffix = generation ? '-' + label + '-' + generation.id.slice(0, 8) : '';
   const workspace = saved?.checkout
     ? { checkout: saved.checkout, branch: saved.branch, base: saved.base }
     : {
@@ -1123,7 +1127,9 @@ async function runModel(service, ctx, owned, options) {
       : 'workspace-write';
   if (sandbox === 'workspace-write' && !workspace.temporary) guardBlock(service, ctx, 'implement', workspace.base);
   const state = conversationState(service.root, ctx.issue.id);
-  const savedBlock = state.flowBlocks?.[ctx.block.id];
+  const prior = ctx.block.attempts?.findLast(({ id }) => id !== ctx.attempt.id);
+  const newStack = ctx.input?.stacked && prior?.stackedWorkspace?.branch !== workspace.branch;
+  const savedBlock = newStack ? undefined : state.flowBlocks?.[ctx.block.id];
   requireThat(
     !savedBlock?.startup || savedBlock.startup.status === 'ready',
     'Chat startup is uncertain. Reconcile the original connection before continuing.'

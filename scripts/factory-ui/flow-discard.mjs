@@ -1,0 +1,540 @@
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { cleanEnvironment, git, requireThat } from './common.mjs';
+import { conversationState, saveConversationState } from './conversation-store.mjs';
+import { deliveryTarget, requestBlock } from './flow-block-data.mjs';
+import { assertFlowRemote, lookupFlowPR } from './flow-delivery.mjs';
+import { flowWorkspace } from './flow-observer.mjs';
+import { heads, refs, worktrees } from './project-branch-resources.mjs';
+import { assertWorktreeIdle } from './issue-cleanup.mjs';
+import { stackedMaster } from './stacked-master.mjs';
+
+const managed = '.issues/issue-work';
+const identifier = /^[\w-]{1,100}$/;
+const revision = /^[a-f0-9]{40,64}$/;
+const execute = promisify(execFile);
+
+function managedCheckout(root, originalRoot, workspace) {
+  if (workspace.checkout.startsWith(root + '/')) return workspace.checkout;
+  return resolve(root, relative(originalRoot, workspace.checkout));
+}
+
+function attemptSuffixes(flow) {
+  const reopen = flow.reopen && ['follow-up', flow.reopen.id];
+  const discarded = flow.discarded && ['restart', flow.discarded.id];
+  return [reopen, discarded].filter(Boolean).map(([label, id]) => '-' + label + '-' + id.slice(0, 8));
+}
+
+function ownsIssueBranch(branch, checkout, root, issue, suffix) {
+  const path = join(root, managed, issue.id + suffix);
+  return [issue.id, issue.issueNumber].some(
+    (id) => branch === 'codex/issue-' + id + suffix && resolve(checkout) === path
+  );
+}
+
+function checkpointBranch(branch, issueId) {
+  return (
+    typeof branch === 'string' &&
+    branch.startsWith('codex/checkpoint-' + issueId + '-') &&
+    /^[a-f0-9]{8}$/.test(branch.slice(-8))
+  );
+}
+
+function checkpointDirectory(flow) {
+  const head = flow.sourceCheckpoint?.head ?? '';
+  return head.slice(0, 12);
+}
+
+function ownsCheckpoint(branch, checkout, root, issue, flow) {
+  return (
+    checkpointBranch(branch, issue.id) &&
+    resolve(checkout) === join(root, managed, issue.id + '-' + checkpointDirectory(flow))
+  );
+}
+
+function ordinaryWorkspace(root, originalRoot, issue, flow, workspace) {
+  if (!workspace) return [];
+  const { branch } = workspace;
+  const checkout = managedCheckout(root, originalRoot, workspace);
+  const owned = ['', ...attemptSuffixes(flow)].some((suffix) => ownsIssueBranch(branch, checkout, root, issue, suffix));
+  requireThat(
+    owned || ownsCheckpoint(branch, checkout, root, issue, flow),
+    'The saved worktree and branch do not belong to this issue run.'
+  );
+  return [{ branch, checkout, issueId: issue.id }];
+}
+
+function stackAttempts(flow) {
+  return flow.blocks
+    .filter(({ kind }) => kind === 'work')
+    .flatMap(({ attempts }) => attempts)
+    .filter(({ reopenId }) => !flow.reopen || reopenId === flow.reopen.id)
+    .map(({ id }) => id)
+    .filter((id) => identifier.test(id));
+}
+
+function stackChildId(candidate, id) {
+  const prefix = 'stack-child-' + id + '-';
+  if (!candidate.startsWith(prefix)) return '';
+  return candidate.slice(prefix.length);
+}
+
+function stackCandidate(candidate, id) {
+  if (candidate === 'stack-' + id) return { childId: '' };
+  const childId = stackChildId(candidate, id);
+  if (childId && identifier.test(childId)) return { childId };
+  return null;
+}
+
+function rememberStack(results, root, issue, id, candidate) {
+  const match = stackCandidate(candidate, id);
+  if (!match) return;
+  const branch = 'codex/' + candidate;
+  results.set(branch, {
+    branch,
+    checkout: join(root, managed, candidate),
+    issueId: match.childId || issue.id,
+    ...(match.childId && { child: true, stack: 'codex/stack-' + id }),
+  });
+}
+
+function stackWorkspaces(root, issue, attempts, names) {
+  const results = new Map();
+  for (const id of attempts) {
+    for (const candidate of names) rememberStack(results, root, issue, id, candidate);
+  }
+  return [...results.values()];
+}
+
+async function remoteGit(flows, ...args) {
+  if (flows.deliveryOptions?.discardGit) return flows.deliveryOptions.discardGit(flows.service.root, ...args);
+  const { stdout } = await execute('git', ['-C', flows.service.root, ...args], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...cleanEnvironment(), GIT_TERMINAL_PROMPT: '0' },
+  });
+  return stdout.trim();
+}
+
+async function remoteHeads(flows, remote, branches) {
+  if (!branches.length) return new Map();
+  requireThat(typeof remote === 'string' && /^[\w.][\w.-]*$/.test(remote), 'Configure a valid delivery remote.');
+  if (!git(flows.service.root, 'remote').split('\n').includes(remote)) return new Map();
+  const result = await remoteGit(
+    flows,
+    'ls-remote',
+    '--refs',
+    '--heads',
+    remote,
+    ...branches.map((branch) => heads + branch)
+  );
+  return new Map(
+    result
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [head, ref] = line.split('\t');
+        return [ref.slice(heads.length), head];
+      })
+  );
+}
+
+function ownerMatches(row, checkout, branch) {
+  return row.path === checkout && row.branch === heads + branch && !row.locked;
+}
+
+function soleOwner(owners, checkout, branch) {
+  return owners.every((row) => ownerMatches(row, checkout, branch)) && owners.length <= 1;
+}
+
+function requireManagedCheckout(checkout, owners) {
+  if (!existsSync(checkout)) return;
+  requireThat(
+    owners.length === 1 && realpathSync(checkout) === checkout,
+    'The saved checkout is not a managed Git worktree.'
+  );
+}
+
+function workspaceSnapshot(resource, local, attached) {
+  const { branch, checkout } = resource;
+  const owners = attached.filter((row) => row.branch === heads + branch || row.path === checkout);
+  requireThat(
+    soleOwner(owners, checkout, branch),
+    'A branch or worktree is shared, locked, or checked out at a different path.'
+  );
+  requireManagedCheckout(checkout, owners);
+  return { ...resource, local: local.get(heads + branch) ?? null, registered: owners.length === 1 };
+}
+
+function runCheckout(saved) {
+  return saved.work || saved.chatCheckout;
+}
+
+function usesResource(work, resource) {
+  return work?.branch === resource.branch || work?.checkout === resource.checkout;
+}
+
+function conflictingRun(saved, resource) {
+  if (saved.issueId === resource.issueId) return false;
+  return usesResource(runCheckout(saved), resource);
+}
+
+async function requireOwnership(service, issue, flow, resource) {
+  requireThat(resource.branch !== deliveryTarget(flow).branch, 'The run branch is the delivery target.');
+  const scoped = Object.assign(Object.create(service), { flowOperationIssueId: issue.id });
+  assertWorktreeIdle(scoped, resource.issueId);
+  const claim = await service.projectStores?.coordination.get('claims/' + resource.issueId);
+  requireThat(!claim, 'Another runner still owns work for this branch or worktree.');
+  for (const saved of Object.values(service.lifecycleRuns || {})) {
+    requireThat(!conflictingRun(saved, resource), 'Another issue uses this run branch or worktree.');
+  }
+}
+
+function workspaceBranch(flow) {
+  return flow.workspace?.branch;
+}
+
+function linkedPR(flow, resource) {
+  if (resource.child) return undefined;
+  if (workspaceBranch(flow) !== resource.branch) return undefined;
+  return flow.destination?.pr;
+}
+
+function internalStackMerge(pr, resource, branch) {
+  return resource.child && pr.base.ref === resource.stack && pr.base.ref !== branch;
+}
+
+function mergedOutsideStack(pr, resource, branch) {
+  if (!pr?.merged_at) return false;
+  return !internalStackMerge(pr, resource, branch);
+}
+
+function openPRSummary(pr) {
+  if (pr?.state !== 'open') return null;
+  return { number: pr.number, draft: pr.draft };
+}
+
+async function inspectRemote(flows, flow, resource, remoteHead) {
+  const provider = flows.deliveryProvider(flow, { checkout: flows.service.root });
+  const { root } = flows.service;
+  const { remote, branch } = deliveryTarget(flow);
+  assertFlowRemote({ checkout: root }, remote, provider.config.repository);
+  assertFlowRemote({ checkout: root }, remote, provider.config.repository, 'fetch');
+  const pr = await lookupFlowPR(provider, resource.branch, linkedPR(flow, resource));
+  if (pr?.state === 'open') requireDiscardablePR(pr, resource, remoteHead);
+  requireThat(!mergedOutsideStack(pr, resource, branch), 'This run contains a PR merged outside its own stack.');
+  return { head: remoteHead, pr: openPRSummary(pr), repository: provider.config.repository };
+}
+
+function stablePR(pr, head) {
+  return pr.head.sha === head && !pr.auto_merge;
+}
+
+function discardablePR(pr, resource, head) {
+  if (!stablePR(pr, head)) return false;
+  return pr.draft || (resource.child && pr.base.ref === resource.stack);
+}
+
+function requireDiscardablePR(pr, resource, head) {
+  requireThat(
+    discardablePR(pr, resource, head),
+    'The PR must be an unchanged draft or belong to this run’s internal stack.'
+  );
+}
+
+function refName(ref) {
+  const prefix = heads + 'codex/';
+  if (!ref.startsWith(prefix)) return '';
+  return ref.slice(prefix.length);
+}
+
+function collectCodexNames(names, refsToRead) {
+  for (const ref of refsToRead) {
+    const name = refName(ref);
+    if (name) names.add(name);
+  }
+}
+
+function codexNames(local, attached) {
+  const names = new Set();
+  collectCodexNames(names, local.keys());
+  collectCodexNames(
+    names,
+    attached.map((row) => row.branch ?? '')
+  );
+  return names;
+}
+
+function includeWorkspaceName(names, workspace) {
+  if (workspace?.branch) names.add(basename(workspace.branch));
+}
+
+function includeRemoteNames(names, stackHeads) {
+  for (const branch of stackHeads.keys()) names.add(basename(branch));
+}
+
+function stackAttemptIds(issue, flow) {
+  if (!stackedMaster(issue)) return [];
+  return stackAttempts(flow);
+}
+
+function stackPatterns(attempts) {
+  return attempts.flatMap((id) => ['codex/stack-' + id, 'codex/stack-child-' + id + '-*']);
+}
+
+function ownedResources(stack, workspace, ordinary) {
+  if (!workspace || stack.some(({ branch }) => branch === workspace.branch)) return stack;
+  return [...stack, ...ordinary()];
+}
+
+function activeRunner(service) {
+  return service.projectStores?.runnerId;
+}
+
+function foreignRunner(flow, runner) {
+  return [flow.workspaceRunnerId, flow.sourceUnavailableRunnerId].filter(Boolean).some((saved) => saved !== runner);
+}
+
+async function reviewedResource(flows, flow, resource, local, attached, live) {
+  const snapshot = workspaceSnapshot(resource, local, attached);
+  const head = live.get(resource.branch);
+  if (!head) return snapshot;
+  requireThat(revision.test(head), 'The remote did not return a valid branch tip.');
+  snapshot.remote = await inspectRemote(flows, flow, resource, head);
+  return snapshot;
+}
+
+async function reviewOwned(flows, flow, owned, local, attached, live) {
+  const resources = [];
+  for (const resource of owned) resources.push(await reviewedResource(flows, flow, resource, local, attached, live));
+  return resources;
+}
+
+async function assertOwned(service, issue, flow, owned) {
+  for (const resource of owned) await requireOwnership(service, issue, flow, resource);
+}
+
+export async function planDiscard(flows, issue, flow) {
+  const { service } = flows;
+  const root = realpathSync(service.root);
+  const local = refs(root);
+  const attached = worktrees(root);
+  const names = codexNames(local, attached);
+  const workspace = flowWorkspace(service, flow);
+  includeWorkspaceName(names, workspace);
+  const { remote } = deliveryTarget(flow);
+  const attempts = stackAttemptIds(issue, flow);
+  const stackHeads = await remoteHeads(flows, remote, stackPatterns(attempts));
+  includeRemoteNames(names, stackHeads);
+  const stack = stackWorkspaces(root, issue, attempts, names);
+  const owned = ownedResources(stack, workspace, () => ordinaryWorkspace(root, service.root, issue, flow, workspace));
+  requireThat(!foreignRunner(flow, activeRunner(service)), 'Discard this run from the runner that owns its worktree.');
+  await assertOwned(service, issue, flow, owned);
+  const live = await remoteHeads(
+    flows,
+    remote,
+    owned.map(({ branch }) => branch)
+  );
+  return {
+    id: randomUUID(),
+    runner: activeRunner(service) ?? root,
+    remote,
+    resources: await reviewOwned(flows, flow, owned, local, attached, live),
+  };
+}
+
+function preserveConversation(root, { checkout, issueId, child }) {
+  if (child) return;
+  const from = join(checkout, '.issues/conversations', issueId);
+  if (!existsSync(from)) return;
+  const to = join(root, '.issues/conversations', issueId);
+  requireThat(!existsSync(to), 'The issue conversation exists in two places. Reconcile it before discarding work.');
+  mkdirSync(dirname(to), { recursive: true });
+  renameSync(from, to);
+}
+
+function sameReviewedPR(pr, remote) {
+  return pr.number === remote.pr?.number && pr.draft === remote.pr?.draft;
+}
+
+async function confirmedDraftClose(provider, remote, pr) {
+  const closed = JSON.parse(
+    await provider.gh([
+      'api',
+      '--method',
+      'PATCH',
+      'repos/' + remote.repository + '/pulls/' + pr.number,
+      '-f',
+      'state=closed',
+    ])
+  );
+  requireThat(
+    closed.number === pr.number && closed.state === 'closed' && !closed.merged_at,
+    'GitHub did not confirm the draft PR was closed.'
+  );
+}
+
+function mergedDuringCleanup(pr, resource) {
+  if (!pr?.merged_at) return false;
+  return !(resource.child && pr.base.ref === resource.stack);
+}
+
+async function closeOpenDraft(provider, remote, resource, pr, actual) {
+  if (pr?.state !== 'open') return;
+  requireDiscardablePR(pr, resource, actual);
+  requireThat(sameReviewedPR(pr, remote), 'The PR changed after review.');
+  if (pr.draft) await confirmedDraftClose(provider, remote, pr);
+}
+
+async function deleteRemoteBranch(flows, plan, branch, actual) {
+  const ref = heads + branch;
+  await remoteGit(
+    flows,
+    'push',
+    '--no-follow-tags',
+    '--recurse-submodules=no',
+    '--force-with-lease=' + ref + ':' + actual,
+    '--',
+    plan.remote,
+    ':' + ref
+  );
+}
+
+async function removeRemote(flows, flow, plan, resource, actual) {
+  if (!actual) return;
+  const { branch, remote } = resource;
+  requireThat(remote?.head === actual, 'The remote branch changed. Review the run before retrying.');
+  const root = flows.service.root;
+  const provider = flows.deliveryProvider(flow, { checkout: root });
+  requireThat(provider.config.repository === remote.repository, 'The saved repository changed.');
+  assertFlowRemote({ checkout: root }, plan.remote, remote.repository);
+  assertFlowRemote({ checkout: root }, plan.remote, remote.repository, 'fetch');
+  const pr = await lookupFlowPR(provider, branch);
+  await closeOpenDraft(provider, remote, resource, pr, actual);
+  requireThat(!mergedDuringCleanup(pr, resource), 'The run PR merged during cleanup.');
+  await deleteRemoteBranch(flows, plan, branch, actual);
+}
+
+function currentWorkspace(root, resource) {
+  const current = workspaceSnapshot(resource, refs(root), worktrees(root));
+  requireThat(!current.local || current.local === resource.local, 'The local branch changed after review.');
+  requireThat(resource.registered || !current.registered, 'A new worktree is attached to the run branch.');
+  return current;
+}
+
+function planRepository(plan) {
+  return plan.resources.find(({ remote }) => remote)?.remote.repository;
+}
+
+function confirmRepository(root, plan, repository) {
+  if (!repository) return;
+  assertFlowRemote({ checkout: root }, plan.remote, repository, 'fetch');
+  assertFlowRemote({ checkout: root }, plan.remote, repository);
+}
+
+function remoteStillMatches(live, resource) {
+  return !live.has(resource.branch) || live.get(resource.branch) === resource.remote?.head;
+}
+
+async function confirmPlan(service, issue, flow, root, plan, live) {
+  for (const resource of plan.resources) {
+    await requireOwnership(service, issue, flow, resource);
+    currentWorkspace(root, resource);
+    requireThat(remoteStillMatches(live, resource), 'The remote branch changed after review.');
+  }
+}
+
+function discardOrder(resources) {
+  return resources.toSorted((a, b) => Number(Boolean(b.child)) - Number(Boolean(a.child)));
+}
+
+function removeLocal(root, resource, current) {
+  if (current.registered) {
+    preserveConversation(root, resource);
+    git(root, 'worktree', 'remove', '--force', '--', resource.checkout);
+  }
+  if (current.local) git(root, 'update-ref', '-d', heads + resource.branch, current.local);
+}
+
+function deleteLocals(root, ordered) {
+  for (const resource of ordered) removeLocal(root, resource, currentWorkspace(root, resource));
+}
+
+async function deleteRemotes(flows, flow, plan, ordered, live) {
+  for (const resource of ordered) await removeRemote(flows, flow, plan, resource, live.get(resource.branch));
+}
+
+function expectedRunner(service, root) {
+  return service.projectStores?.runnerId ?? root;
+}
+
+export async function discardResources(flows, issue, flow, plan) {
+  const { service } = flows;
+  const root = realpathSync(service.root);
+  requireThat(plan.runner === expectedRunner(service, root), 'Resume discard on its original runner.');
+  confirmRepository(root, plan, planRepository(plan));
+  const branches = plan.resources.map(({ branch }) => branch);
+  const live = await remoteHeads(flows, plan.remote, branches);
+  await confirmPlan(service, issue, flow, root, plan, live);
+  // Child drafts target the stack branch. Close them before deleting their base.
+  const ordered = discardOrder(plan.resources);
+  await deleteRemotes(flows, flow, plan, ordered, live);
+  requireThat(!(await remoteHeads(flows, plan.remote, branches)).size, 'Remote branch deletion was not confirmed.');
+  deleteLocals(root, ordered);
+}
+
+function clearConversationFlow(root, issueId) {
+  const state = conversationState(root, issueId);
+  if (!state.flowBlocks) return;
+  delete state.flowBlocks;
+  saveConversationState(root, issueId, state);
+}
+
+function clearFlowFields(flow) {
+  for (const field of [
+    'discarding',
+    'workspace',
+    'workspaceRunnerId',
+    'sourceCheckpoint',
+    'sourceUnavailable',
+    'sourceUnavailableRunnerId',
+    'destination',
+    'executionSettings',
+    'resolvedBranch',
+    'liveProof',
+    'blockingErrors',
+    'autoClose',
+    'closing',
+    'retiredBlocks',
+  ])
+    delete flow[field];
+}
+
+function clearAttempts(flow) {
+  for (const block of flow.blocks) {
+    block.attempts = [];
+    delete block.modelHandoff;
+  }
+}
+
+function requestData(request) {
+  return {
+    wording: request.data.wording,
+    fields: null,
+    ...(request.data.runRetro && { runRetro: true }),
+  };
+}
+
+export function resetDiscardedFlow(root, flow) {
+  const { issueId, discarding } = flow;
+  clearConversationFlow(root, issueId);
+  flow.discarded = { id: discarding.id, at: new Date().toISOString() };
+  clearFlowFields(flow);
+  flow.target = { ...flow.target, base: null };
+  clearAttempts(flow);
+  const request = requestBlock(flow);
+  request.data = requestData(request);
+}

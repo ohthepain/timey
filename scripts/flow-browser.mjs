@@ -2793,8 +2793,14 @@ try {
     await page.locator(`#open-issues [data-issue="${issueId}"]`).click();
     await page.locator('#issue-playback[data-playback-mode="pause"]').click();
     await poll(view, (data) => data.autoplay.mode === 'paused', 'Pause was not applied.');
+    const discard = page.getByRole('button', { name: 'Discard work', exact: true });
+    await discard.waitFor();
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await discard.click();
+    assert.equal((await view()).flow.blocks.find(({ id }) => id === 'work').attempts.length, 1);
     await page.locator('#issue-playback[data-playback-mode="resume"]').click();
     await poll(view, (data) => data.autoplay.mode === 'playing', 'Resume did not continue during Work.');
+    await discard.waitFor({ state: 'hidden' });
     const noNewActions = page.locator('#flow-actions-switch [data-server-toggle]');
     await noNewActions.check();
     await poll(
@@ -2833,6 +2839,17 @@ try {
     assert.equal(await page.locator('#waiting-block').isVisible(), false);
     await page.reload();
     assert.equal((await view()).flow.blocks.find(({ id }) => id === sync.id).attempts.at(-1).status, 'completed');
+    const interrupted = service.flows.read(issue);
+    interrupted.blocks.find(({ id }) => id === 'work').attempts.at(-1).status = 'blocked';
+    await service.flows.store.save(interrupted, interrupted.revision);
+    await page.reload();
+    await discard.waitFor();
+    page.once('dialog', (dialog) => dialog.accept());
+    await discard.click();
+    await page.locator('#issue-playback[data-playback-mode="start"]').waitFor();
+    assert.equal(await discard.isVisible(), false);
+    await page.reload();
+    await page.locator('#issue-playback[data-playback-mode="start"]').waitFor();
     assert.deepEqual(logs.pageErrors, []);
   });
   await check(issueHeaderCloseCheck, async () => {

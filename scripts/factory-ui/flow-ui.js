@@ -467,7 +467,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function postFlowAction(input) {
     // Proposal deletion may scan retained evidence across stores before it can confirm.
-    if (input.action === 'delete-pending-issue') return post('flow-action', input);
+    if (['delete-pending-issue', 'discard-work'].includes(input.action)) return post('flow-action', input);
     return waitForFlowResponse((signal) => post('flow-action', input, signal), 30_000);
   }
 
@@ -914,6 +914,16 @@ import { reorderedBlocks } from './flow-order.mjs';
       : ['start', 'resume'].includes(mode) && state.newActionsPaused
         ? 'Turn off No new actions to start or resume this issue'
         : '';
+    updateDiscardAvailability(mode, busy);
+  }
+
+  function updateDiscardAvailability(mode, busy) {
+    const { autoplay, issue, flow } = state.view ?? {};
+    const discard = $('discard-issue-work');
+    discard.hidden = mode !== 'resume' || autoplay?.mode !== 'paused' || issue?.state === 'needs-approval';
+    discard.disabled = busy || state.newActionsPaused || storeUnavailable();
+    discard.title = flow?.discarding ? 'Finish discarding work' : 'Discard work';
+    if (flow?.discarding) $('issue-playback').disabled = true;
   }
 
   function selectIssue(id) {
@@ -5127,6 +5137,19 @@ import { reorderedBlocks } from './flow-order.mjs';
     );
     if (hasDraft) return showError('Save your block settings before starting or resuming. Your drafts are still here.');
     void action('play');
+  });
+  $('discard-issue-work').addEventListener('click', () => {
+    const title = state.view.issue.title;
+    if (
+      !window.confirm(
+        'Discard work for ' +
+          title +
+          '?\n\n' +
+          'Factory will stop active work, close the run’s draft PRs, and delete its worktrees and branches, including uncommitted changes. The issue will return to Start.'
+      )
+    )
+      return;
+    void action('discard-work', { confirmed: true });
   });
   document.addEventListener('factory-actions-paused', ({ detail }) => {
     state.newActionsPaused = detail;
