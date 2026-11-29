@@ -48,11 +48,24 @@
         }
         initializeFields(session, closureReasons, sharedQueue);
         session.heading.insertAdjacentHTML('afterend', closureProofSummary(subIssues, groupProof));
+        addProofDecision(groupProof);
       } catch (failure) {
         showError(session, failure);
       } finally {
         loading.remove();
       }
+    }
+
+    function addProofDecision(groupProof) {
+      if (groupProof?.children.some(({ requirements }) => requirements?.some(({ status }) => status === 'unresolved')))
+        panel.insertAdjacentHTML(
+          'beforeend',
+          '<label><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
+        );
+    }
+
+    function proofDecision() {
+      return panel.querySelector('#close-with-unresolved-proof')?.checked ? { closeWithUnresolvedProof: true } : {};
     }
 
     function initializeFields(session, reasons, sharedQueue) {
@@ -182,6 +195,7 @@
         ...decision,
         reason: panel.querySelector('#reopen-reason').value,
         resolution,
+        ...proofDecision(),
         ...(fixedRetroDefault !== undefined
           ? { runClosureRetro: panel.querySelector('#run-closure-retro').checked }
           : {}),
@@ -238,9 +252,18 @@
     return tree ? `${label} · Proof tree <code>${esc(tree)}</code>` : label;
   }
 
-  function subIssueProof({ verdict, applicability, outstandingProof, browserReplay, repairObservation }) {
+  function subIssueProof({ verdict, applicability, outstandingProof, browserReplay, repairObservation, requirements }) {
+    const prior = `<p>Latest verdict · ${proofVerdict(verdict ?? undefined)}</p>`;
+    const evidence = replaySummary(browserReplay) + repairSummary(repairObservation);
+    const detail = requirements?.length
+      ? requirementSummary(requirements)
+      : workProofSummary(applicability, outstandingProof);
+    return prior + evidence + detail;
+  }
+
+  function workProofSummary(applicability, outstandingProof) {
     const outstanding = outstandingProof ? `<p>Outstanding proof · ${esc(outstandingProof)}</p>` : '';
-    return `<p>Latest verdict · ${proofVerdict(verdict ?? undefined)}</p><p>${esc(applicability)}</p>${replaySummary(browserReplay)}${repairSummary(repairObservation)}${outstanding}`;
+    return `<p>${esc(applicability)}</p>${outstanding}`;
   }
 
   function repairSummary(proof) {
@@ -248,6 +271,15 @@
     const status = verdictLabels[proof.status];
     const fixture = proof.environment?.fixture ? ` <span>${esc(proof.environment.fixture)}</span>` : '';
     return `<p>Repair proof · ${status} · ${esc(proof.observation)}${fixture}</p>`;
+  }
+
+  function requirementSummary(requirements) {
+    return requirements
+      .map(
+        ({ check, status, reason }) =>
+          `<p>${status === 'satisfied' ? 'Satisfied' : 'Outstanding proof'} · ${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</p>`
+      )
+      .join('');
   }
 
   function replaySummary(replay) {

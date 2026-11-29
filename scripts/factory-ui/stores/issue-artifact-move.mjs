@@ -43,15 +43,15 @@ async function artifactCollector(project, target, ids) {
   const ownedCopies = new Map(ids.map((id) => [id, new Map()]));
   const visited = new Set();
   async function copy(ref, issueId) {
-    const identity = JSON.stringify([ref.storeId, ref.sha256, ref.bytes]);
+    const identity = JSON.stringify([ref.storeId, ref.sha256, ref.bytes, ref.purpose]);
     const ownerKey = JSON.stringify([issueId, identity, ref.mediaType]);
     if (visited.has(ownerKey)) return;
     visited.add(ownerKey);
     const body = await readers.get(issueId).get(ref);
-    const saved = copies.get(identity) || (await target.put({ body, mediaType: ref.mediaType }));
+    const saved = copies.get(identity) || (await target.put({ body, mediaType: ref.mediaType, purpose: ref.purpose }));
     await verifyCopy(target, ref, saved, body);
     copies.set(identity, saved);
-    ownedCopies.get(issueId).set(saved.sha256, saved);
+    ownedCopies.get(issueId).set(JSON.stringify([saved.sha256, saved.purpose]), saved);
     await visit(nestedSnapshot(ref, body), issueId);
   }
   async function visit(value, issueId) {

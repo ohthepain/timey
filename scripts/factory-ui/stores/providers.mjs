@@ -68,6 +68,7 @@ function issueProvider(records) {
   }
   return {
     id: records.id,
+    indexedRetention: records.indexedRetention,
     supportsCoordinatedCommit: true,
     ...(records.readSnapshot && {
       readSnapshot: (read) =>

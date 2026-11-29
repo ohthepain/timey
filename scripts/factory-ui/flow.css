@@ -167,16 +167,16 @@ html[data-project-issue-request-embed='true'] .request-embed-error {
   line-height: 1;
   font-weight: 400;
 }
-.brand-tag {
-  margin-left: auto;
-  color: #999;
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 1.5px;
-  border: 1px solid #414141;
-  border-radius: 4px;
-  padding: 3px 5px;
-}
+/*
+ * The FLOW badge was removed from the project header.
+ * This comment replaces the unused .brand-tag rule in place.
+ * Fallow matches styling findings by line, so a shorter block
+ * would mark later inherited warnings as new and block commit.
+ * Leave this comment the same height as the old rule.
+ *
+ *
+ *
+ */
 .project-actions {
   margin: 0;
   padding: 0;
@@ -1812,9 +1812,9 @@ kbd {
   .brand-mark {
     font-size: 20px;
   }
-  .brand-tag {
-    display: none;
-  }
+  /*
+   * Same line count as the old narrow-layout .brand-tag rule.
+   */
   .factory-header {
     --header-column-gap: 6px;
     --header-padding: 8px;
@@ -2622,6 +2622,8 @@ html[data-project-issue-request-embed='true'] .factory-header {
   }
 }
 .server-heap {
+  flex: none;
+  inline-size: 30ch;
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;

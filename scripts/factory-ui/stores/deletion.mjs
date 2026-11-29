@@ -4,10 +4,19 @@ import { readFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { parse } from 'yaml';
-import { assertStoreState, deletionBlockers, inputDigest, sealCoordination, storeFailure } from './coordination.mjs';
+import {
+  artifactLocationKey,
+  assertStoreState,
+  deletionBlockers,
+  inputDigest,
+  sealCoordination,
+  storeFailure,
+} from './coordination.mjs';
 import { planRetirement, redactDeletedMove } from './deletion-retention.mjs';
 import { deletedFilePlanner, removeDeletedFiles } from './deletion-files.mjs';
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
+import { queueIndexedIssueAssets, queueReleasedIssueAssets } from './asset-cleanup.mjs';
+import { retentionIndexPolicyKey } from './reference-backfill.mjs';
 import {
   annotationPrefix,
   incomingKey,
@@ -16,7 +25,6 @@ import {
   namedReference,
 } from '../issue-annotation-references.mjs';
 import { membershipRecords } from '../issue-memberships.mjs';
-import { collectReleasedIssueAssets } from './asset-cleanup.mjs';
 
 const chunks = (values) =>
   Array.from({ length: Math.ceil(values.length / 90) }, (_, i) => values.slice(i * 90, i * 90 + 90));
@@ -95,10 +103,12 @@ async function requireNoIncoming(project, issueId) {
     const label = type === membershipType ? 'Contains sub-issue' : type;
     return `${source}, ${label} ${id}${note ? ' — ' + note : ''}`;
   });
-  throw storeFailure('STORE_ISSUE_REFERENCED', 'Active issue references prevent deletion. ' + holders.join('; '));
+  throw storeFailure('STORE_ISSUE_REFERENCED', 'Active issue references prevent deletion. ' + holders.join('; '), {
+    referenceIssueIds: named.map(({ issueId }) => issueId),
+  });
 }
 
-async function retirementScopes(project, operation, files, annotationPairs, seal) {
+async function retirementScopes(project, operation, files, annotationPairs, seal, indexed) {
   const { issueId } = operation.value.input;
   const options = { operationKey: operation.key };
   const scopes = [];
@@ -111,7 +121,8 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
     checkAfter = performance.now() + 1000;
     requireDeletionSeal(await project.coordination.get('project/migration'), seal);
   }
-  for (const [id, store] of await usedStores(project)) {
+  const stores = indexed ? [[project.records.id, project.records]] : await usedStores(project);
+  for (const [id, store] of stores) {
     await checkPreparation();
     const scope = { id, records: [], receipts: [], replacements: [] };
     const retainPlan = (plan) => {
@@ -121,11 +132,12 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
       for (const value of plan.values) files.own(value);
       for (const ref of plan.refs) {
         if (ref.key === project.projectId + '/sha256/' + ref.sha256)
-          refs.set(JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes]), ref);
+          refs.set(JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes, ref.purpose]), ref);
       }
       for (const ref of plan.survivingRefs) surviving.add(ref.sha256);
     };
     await store.retainedPayloads({
+      ...(indexed && { issueId }),
       excludeArtifactInventory: true,
       async onRecord(record) {
         await checkPreparation();
@@ -151,9 +163,16 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
 function candidates(refs) {
   const result = new Map();
   for (const ref of refs) {
-    if (!result.has(identity(ref)))
-      result.set(identity(ref), [ref.sha256, ref.bytes, ref.mediaType || 'application/octet-stream', []]);
-    const item = result.get(identity(ref));
+    const key = JSON.stringify([identity(ref), ref.purpose]);
+    if (!result.has(key))
+      result.set(key, [
+        ref.sha256,
+        ref.bytes,
+        ref.mediaType || 'application/octet-stream',
+        [],
+        ...(ref.purpose ? [ref.purpose] : []),
+      ]);
+    const item = result.get(key);
     if (!item[3].includes(ref.storeId)) item[3].push(ref.storeId);
   }
   return [...result.values()];
@@ -204,6 +223,34 @@ function requireUnopenedProposal(current, expectedFlowRevision) {
   );
 }
 
+async function canUseRetentionIndex(project, current) {
+  const { retentionIndex, epoch } = current.catalog;
+  if (
+    !project.records.indexedRetention ||
+    !project.assetUploadRegistry ||
+    !retentionIndex ||
+    retentionIndex?.homeEpoch !== epoch ||
+    current.storeId !== project.records.id ||
+    project.artifactStores.get(current.artifactStoreId)?.kind !== 's3'
+  )
+    return false;
+  const storeRoles = await project.coordination.get('project/store-roles');
+  return retentionIndex.storeRolesRevision === (storeRoles?.revision ?? null);
+}
+
+async function indexedRetentionForDeletion(project, current) {
+  const indexed = await canUseRetentionIndex(project, current);
+  if (!indexed && project.artifactStores.get(current.artifactStoreId)?.kind === 's3') {
+    const policy = await project.coordination.get(retentionIndexPolicyKey);
+    assertStoreState(
+      !policy?.value.required,
+      'STORE_RETENTION_INDEX_REQUIRED',
+      'Rebuild the issue’s reference index before permanently deleting evidence.'
+    );
+  }
+  return indexed;
+}
+
 async function prepare(project, operation, seal) {
   const { issueId } = operation.value.input;
   const current = await project.readIssue(issueId);
@@ -211,8 +258,9 @@ async function prepare(project, operation, seal) {
   await requireNoIncoming(project, issueId);
   const annotationPairs = await outgoingAnnotationPairs(project.coordination, issueId);
   const memberships = await membershipRecords(project.coordination, issueId);
+  const indexed = await indexedRetentionForDeletion(project, current);
   const files = deletedFilePlanner(project.root, issueId);
-  const { scopes, refs } = await retirementScopes(project, operation, files, annotationPairs, seal);
+  const { scopes, refs } = await retirementScopes(project, operation, files, annotationPairs, seal, indexed);
   const flowPath = join(project.root, '.issues/flows', issueId, 'flow.json');
   try {
     const bytes = readFileSync(flowPath);
@@ -223,6 +271,7 @@ async function prepare(project, operation, seal) {
   }
   const cleanup = {
     phase: 'prepared',
+    ...(indexed && { indexed }),
     annotationPairs,
     memberships: memberships?.map(({ id, targetIssueId }) => ({ id, targetIssueId })),
     scopes,
@@ -409,9 +458,10 @@ async function artifactRemoval(
   migratedHomes,
   removeS3,
   keepLocal,
-  [sha256, bytes, mediaType, locations]
+  [sha256, bytes, mediaType, locations, purpose]
 ) {
-  const alias = await project.coordination.get('artifact-locations/' + sha256);
+  const ref = { key: project.projectId + '/sha256/' + sha256, sha256, bytes, mediaType, ...(purpose && { purpose }) };
+  const alias = await project.coordination.get(artifactLocationKey(ref));
   const ids = new Set([...locations, ...migratedHomes, ...(alias ? [alias.value.ref.storeId] : [])]);
   const local = [];
   const s3 = [];
@@ -429,7 +479,7 @@ async function artifactRemoval(
   const stores = s3.length + local.length === ids.size ? [...s3, ...local] : s3;
   if (!stores.length) return null;
   return {
-    ref: { key: project.projectId + '/sha256/' + sha256, sha256, bytes, mediaType },
+    ref,
     stores,
     alias: stores.some(({ id }) => id === alias?.value.ref.storeId) ? alias : null,
   };
@@ -470,12 +520,12 @@ async function removeArtifactCopies(project, operationId, removals, token) {
     );
     const failed = outcomes.find(({ status }) => status === 'rejected');
     if (failed) throw failed.reason;
-    for (const { ref, alias } of batch.filter(
+    for (const { alias } of batch.filter(
       ({ alias, stores }) =>
         alias && stores.some((store) => store.kind !== 's3' && store.id === alias.value.ref.storeId)
     )) {
       await project.coordination.commit(
-        operationId + '/remove-alias/' + ref.sha256,
+        operationId + '/remove-alias/' + alias.key.slice('artifact-locations/'.length),
         [{ key: alias.key, revision: alias.revision }],
         [{ key: alias.key, value: null }],
         token
@@ -486,6 +536,10 @@ async function removeArtifactCopies(project, operationId, removals, token) {
 
 async function eraseArtifacts(project, operation, stores, seal) {
   const { cleanup } = operation.value;
+  if (cleanup.indexed) {
+    const queued = await queueIndexedIssueAssets(project, cleanup.candidates);
+    return { removed: 0, queued, retained: cleanup.candidates.length - queued };
+  }
   const { issueId } = operation.value.input;
   const files = deletedFilePlanner(project.root, issueId);
   files.own(cleanup.localFiles);
@@ -504,13 +558,16 @@ async function eraseArtifacts(project, operation, stores, seal) {
       seal.token
     );
   await removeArtifactCopies(project, operation.value.id, removals, seal.token);
-  const released = project.assetUploadRegistry
-    ? await collectReleasedIssueAssets(project, project.assetUploadRegistry(), seal, removals)
+  const queued = project.assetUploadRegistry
+    ? await queueReleasedIssueAssets(
+        project.assetUploadRegistry(),
+        { operationId: operation.value.id, scopes: cleanup.scopes, retained: retained.hashes },
+        removals
+      )
     : 0;
-  const localOnly = removals.filter(({ stores }) => stores.every((store) => store.kind !== 's3')).length;
+  const removed = removals.filter(({ stores }) => stores.every((store) => store.kind !== 's3')).length;
   const local = removeDeletedFiles(project.root, files.finish(), { issueId });
-  const removed = Math.min(cleanup.candidates.length, localOnly + released);
-  return { removed, retained: cleanup.candidates.length - removed, local };
+  return { removed, queued, retained: cleanup.candidates.length - removed - queued, local };
 }
 
 function proposalTarget({ purpose, issueId }) {
@@ -621,7 +678,7 @@ async function deleteFailure(project, operation, error, seal) {
     );
     throw Object.assign(error, { operationId, pending: false });
   }
-  const stale = ['STORE_CONFLICT', 'STORE_MERGED'].includes(error.code);
+  const stale = ['STORE_CONFLICT', 'STORE_MERGED', 'STORE_RETENTION_INDEX_REQUIRED'].includes(error.code);
   if (stale && (await needsPreparation(project, current))) {
     await releaseDeletionSeal(
       coordination,
@@ -739,6 +796,7 @@ export async function deleteIssue(
     await requireIdleForDeletion(project.coordination, proposalTarget(input));
     const issue = await project.readIssue(issueId);
     requireDeletionTarget(issue, input);
+    await indexedRetentionForDeletion(project, issue);
   }
   await project.coordination.operation(operationId, 'delete-issue', input);
   return resumeDelete(project, { operationId });

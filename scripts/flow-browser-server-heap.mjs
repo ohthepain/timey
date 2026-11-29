@@ -44,6 +44,120 @@ function observeHeapSamples(page) {
   }, heapPath);
 }
 
+// These ranges reproduced the row jump in Chromium before the header change.
+const wrapWidths = [
+  ...Array.from({ length: 4 }, (_, index) => 266 + index),
+  ...Array.from({ length: 16 }, (_, index) => 284 + index),
+  ...Array.from({ length: 34 }, (_, index) => 673 + index),
+];
+
+function measureHeapLayout(reading) {
+  const header = reading.closest('header').getBoundingClientRect();
+  const readout = reading.getBoundingClientRect();
+  const textRange = document.createRange();
+  textRange.selectNodeContents(reading);
+  const text = textRange.getBoundingClientRect();
+  return {
+    label: reading.textContent,
+    viewportWidth: innerWidth,
+    readoutX: readout.x,
+    readoutY: readout.y,
+    readoutWidth: readout.width,
+    readoutHeight: readout.height,
+    headerHeight: header.height,
+    workspaceTop: document.querySelector('#app').getBoundingClientRect().top,
+    textLines: textRange.getClientRects().length,
+    textFits: [
+      text.width > 0,
+      text.left >= readout.left,
+      text.right <= Math.min(readout.right, document.documentElement.clientWidth),
+      text.top >= header.top,
+      text.bottom <= header.bottom,
+    ].every(Boolean),
+  };
+}
+
+function assertStableHeapLayouts(observations) {
+  for (const { width, samples } of observations) {
+    const expected = samples[0];
+    for (const sample of samples) {
+      const diagnostic = `Heap layout at ${width}px after "${sample.label}"`;
+      assert.equal(sample.viewportWidth, width, diagnostic);
+      assert.equal(sample.readoutX, expected.readoutX, diagnostic);
+      assert.equal(sample.readoutY, expected.readoutY, diagnostic);
+      assert.equal(sample.headerHeight, expected.headerHeight, diagnostic);
+      assert.equal(sample.workspaceTop, expected.workspaceTop, diagnostic);
+      assert.equal(sample.textLines, 1, diagnostic);
+      assert.ok(sample.textFits, diagnostic);
+    }
+  }
+}
+
+async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
+  // Playwright pauses the clock for the entire browser context.
+  const layoutPage = await page
+    .context()
+    .browser()
+    .newPage({ baseURL: new URL(page.url()).origin });
+  try {
+    const fixtures = [
+      ...[
+        ['9 MiB', 9 * mib],
+        ['999 MiB', 999 * mib],
+        ['1.1 GiB', Math.round(1.1 * gib)],
+      ].map(([used, usedBytes]) => ({
+        label: `Heap ${used} / ${limitLabel}`,
+        response: { status: 200, json: { usedBytes, limitBytes } },
+      })),
+      {
+        label: 'Heap unavailable',
+        response: { status: 503, json: { error: 'The test made the heap reading unavailable.' } },
+      },
+    ];
+    let fixtureIndex = 0;
+    await layoutPage.route('**' + heapPath, (route) => {
+      const { response } = fixtures[fixtureIndex++ % fixtures.length];
+      return route.fulfill(response);
+    });
+    await layoutPage.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await layoutPage.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    const widths = [240, ...wrapWidths, 320, 390, 1180, 1181, 1440];
+    const reading = layoutPage.locator('header .server-heap');
+    const observations = [];
+    for (const width of widths) {
+      await layoutPage.setViewportSize({ width, height: 960 });
+      const samples = [];
+      for (const { label } of fixtures) {
+        if (fixtureIndex === 0) {
+          await layoutPage.goto('/');
+          // The initial server status can remove the Restart control and reflow the header.
+          await poll(
+            () => layoutPage.locator('#connection-status').textContent(),
+            (text) => text.includes('Live'),
+            'The Factory header did not finish loading.'
+          );
+          await poll(
+            () => layoutPage.locator('#flow-actions-switch [data-server-toggle]').isEnabled(),
+            Boolean,
+            'The Factory action controls did not finish loading.'
+          );
+        } else await layoutPage.clock.fastForward(2000);
+        const sample = await poll(
+          () => reading.evaluate(measureHeapLayout),
+          (sample) => sample.label === label,
+          `The heap sample "${label}" did not render at ${width}px.`
+        );
+        samples.push(sample);
+      }
+      observations.push({ width, samples });
+    }
+    writeFileSync(join(output, 'server-heap-layout.json'), JSON.stringify(observations, null, 2) + '\n');
+    assertStableHeapLayouts(observations);
+  } finally {
+    await layoutPage.close();
+  }
+}
+
 export async function serverHeapBrowserChecks({ page, output, poll, screenshot }) {
   const header = page.locator('header .server-heap');
   const expectedLimitBytes = getHeapStatistics().heap_size_limit;
@@ -114,6 +228,14 @@ export async function serverHeapBrowserChecks({ page, output, poll, screenshot }
       return index >= 0 ? samples[index + 1] : undefined;
     });
     assert.equal(recovered.navigationTime, initial.navigationTime);
+
+    await checkHeapLayout({
+      page,
+      output,
+      poll,
+      limitBytes: expectedLimitBytes,
+      limitLabel: initial.label.split(' / ')[1],
+    });
 
     writeFileSync(
       join(output, 'server-heap.json'),

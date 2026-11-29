@@ -14,6 +14,7 @@ import { createArtifactRouter, inputDigest, assertStoreState as assertStore } fr
 import { registerProjectStores } from './report-access.mjs';
 import { readSnapshot } from './snapshots.mjs';
 import { listStoredIssues } from '../issue-report-storage.mjs';
+import { queueIssueNumbers } from '../issue-numbers.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from '../shared-issue-config.mjs';
 import { collectEvidence, hydrateEvidence, registerEvidenceResolver } from './evidence.mjs';
 import { activateStorageProfiles, persistStorageProfiles } from './profile-activation.mjs';
@@ -31,6 +32,7 @@ const methods = {
     'listPendingOperations',
     'commit',
     'retainedPayloads',
+    'retainedReceipt',
     'retireReceipts',
     'removeRecords',
     'registerArtifactUpload',
@@ -40,7 +42,11 @@ const methods = {
 
 const additionalMethods = {
   issue: { files: ['readSnapshot'], git: ['readSnapshot'], postgres: ['readSnapshot'] },
-  records: { files: ['readSnapshot'], git: ['readSnapshot', 'transaction'], postgres: ['readSnapshot'] },
+  records: {
+    files: ['readSnapshot'],
+    git: ['readSnapshot', 'transaction'],
+    postgres: ['readSnapshot', 'assetCounts', 'rebuildRetentionIndex', 'releasedArtifactUploads'],
+  },
   artifact: { files: ['localDirectory'], s3: ['describeUpload', 'removeRegisteredUpload'] },
 };
 function providerMethods(kind, config) {
@@ -89,6 +95,7 @@ function lazyProvider(runtime, kind, config) {
   };
   const proxy = {
     id: config.id,
+    ...(kind !== 'artifact' && config.kind === 'postgres' && { indexedRetention: true }),
     ...(kind === 'artifact' && { kind: config.kind }),
     ...(kind === 'issue' && { supportsCoordinatedCommit: true }),
   };
@@ -350,11 +357,20 @@ async function prepareLegacy(runtime) {
   return reports;
 }
 
+function reserveLegacyNumbers(root, reports) {
+  const numbers = queueIssueNumbers(
+    root,
+    reports.map(({ id }) => id)
+  );
+  for (const report of reports) report.number = numbers[report.id];
+}
+
 async function importLegacy(runtime) {
   const records = runtime.project.records;
   let marker = await records.get(bootstrapKey);
   if (marker?.value.status === 'confirmed') return;
   const reports = await prepareLegacy(runtime);
+  if (!marker) reserveLegacyNumbers(runtime.service.root, reports);
   const manifest = inputDigest(
     reports.map(({ id, number, location, report, flow }) => ({ id, number: number ?? null, location, report, flow }))
   );

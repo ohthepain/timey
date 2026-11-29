@@ -21,6 +21,7 @@ export class CodexConnection {
     args = ['app-server', '--listen', 'stdio://'],
     onEvent = () => {},
     experimentalApi = false,
+    declineMcpElicitation = false,
     mcpTools,
     model,
   } = {}) {
@@ -29,6 +30,7 @@ export class CodexConnection {
     this.args = args;
     this.onEvent = onEvent;
     this.experimentalApi = experimentalApi;
+    this.declineMcpElicitation = declineMcpElicitation;
     this.mcpTools = mcpTools;
     this.model = model;
     this.pending = new Map();
@@ -155,7 +157,14 @@ export class CodexConnection {
       pending.resolve(result);
     }
   }
+  declineInteractiveTool(message) {
+    if (!this.declineMcpElicitation || message.method !== 'mcpServer/elicitation/request') return false;
+    this.send({ id: message.id, result: { action: 'decline' } });
+    this.onEvent({ method: 'ui/mcpElicitationDeclined', params: { threadId: message.params?.threadId } });
+    return true;
+  }
   request(message) {
+    if (this.declineInteractiveTool(message)) return;
     const methods = [
       'item/commandExecution/requestApproval',
       'item/fileChange/requestApproval',

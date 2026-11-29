@@ -15,6 +15,10 @@ migration that is outside the initial profile implementation.
 
 Adding credentials or a configured destination does not move existing data.
 
+At the start of a new legacy import, Factory reserves display numbers for the
+local reports before it starts writing the shared catalog. The import and local
+issue list then use the same numbers if a list request arrives during import.
+
 ## Prepare Postgres
 
 1. Create a database dedicated to Factory, such as `timey_issues_db`. The database
@@ -40,9 +44,13 @@ Select **Refresh** on a destination to read its current sizes again.
    name and `FACTORY_ARTIFACTS_BUCKET_REGION` to `eu-central-1` for the supplied
    bucket. Factory passes this region explicitly to the S3 client.
 2. Give the runner's existing AWS role or profile `s3:ListBucket` on the bucket
-   and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on the configured
-   artifact prefix. The default prefix is `factory/artifacts/`. Contract tests use
-   `factory/tests/artifacts/`; grant that prefix separately when running them.
+   and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on both object
+   prefixes. The configured issue evidence prefix defaults to
+   `factory/artifacts/`. Coordination artifacts and overflow operation
+   receipts use `factory/coordination-artifacts/` in the same bucket. Older
+   references use their existing locations. Use the checked Artifact store
+   migration to move existing objects. Grant access to
+   `factory/tests/artifacts/` separately for contract tests.
    `HeadObject` uses `s3:GetObject`, and `ListObjectsV2` uses `s3:ListBucket`.
    See [S3 API permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html).
 3. If the bucket requires a customer-managed KMS key, allow the corresponding
@@ -237,13 +245,28 @@ finished operation, so later checks can skip it. A changed revision is checked
 again. The proposal Delete button waits for confirmation while the store checks
 admitted work and shared evidence.
 
-Permanent Delete now removes S3 objects tied to the deleted issue after checking
-surviving shared records and receipts. It also checks publications and Discuss
+Permanent Delete releases the selected issue's indexed S3 references. It queues
+objects with no remaining indexed references. The idle cleanup worker verifies
+surviving shared records and receipts before removing those objects. The worker
+also checks publications and Discuss
 attachments in the current checkout. Publications and attachments on another
 runner have their own local copies. If a reference source is unavailable,
 Factory keeps the candidate artifacts. Deleting an unopened proposal during
 another active claim keeps the proposal's S3 evidence. Files in stores outside
 the checkout retain their existing policy.
+
+For issues created with PostgreSQL as both the Issue and Coordination store
+and S3 as the Artifact store, PostgreSQL indexes the issue's records and receipts
+as they are written. It changes the stored asset counts in the same transaction.
+Delete reads that issue's index and checks only its candidate counts. The
+request completes after queueing zero-count candidates. Shared content and
+copies outside the indexed stores remain subject to the worker's ownership
+check. Older issues and issues whose stores moved use the retained-history
+path until a project requires the reference index. Run
+`node scripts/factory-reference-backfill.mjs` with the project idle to rebuild
+the PostgreSQL index from current records and receipts, and enable that
+requirement. Later S3 deletions require a current index. If a store move changes
+the index basis, rebuild it before deleting again.
 
 Factory records an S3 object's bucket, key, and digest in a separate
 Coordination namespace before uploading it. This entry survives a failed
@@ -270,6 +293,9 @@ Expired uploads and objects whose last recorded reference has gone are checked
 against the same sources. The cleanup uses the existing storage seal and
 processes a bounded batch on each pass. An unavailable reference source pauses
 cleanup for that pass. Retained receipts keep their references until retired.
+When the project requires the reference index, the idle worker reads queued
+releases and checks PostgreSQL counts. It also checks references from other
+stores and runner-local content that PostgreSQL does not own.
 The sweep uses registered object keys and the keys derived from deleted reports.
 Publishers' runner-local report and attachment references are recorded by
 runner. A different runner preserves those ownership records.
@@ -277,10 +303,45 @@ It also reclaims their history in versioned buckets. The S3 role needs
 `s3:GetBucketVersioning`, and versioned buckets also need
 `s3:ListBucketVersions` and `s3:DeleteObjectVersion`.
 
+### Retire a deletion cleanup receipt
+
+Keep the final confirmed Permanent Delete operation, its completion receipt,
+and its catalog tombstone. Retry and recovery use the intermediate cleanup
+receipts until the final operation confirms success and the matching catalog
+tombstone exists. After that point, `resumeDelete` returns the saved final
+result without reading the cleanup state.
+
+With the project idle, run
+`node scripts/factory-retire-deletion-receipt.mjs --apply DELETION_ID CLEANUP_RECEIPT_ID`
+for an explicitly selected cleanup plan, cleanup start, or cleanup error
+receipt. The command checks confirmation and the tombstone, seals the store,
+and retires only that receipt. Repeating the command after retirement leaves
+the same state. New S3 coordination payloads released by retirement enter the
+usual batch cleanup queue. Remaining owners protect shared payloads. The
+command keeps legacy payload locations in place and does not run during
+Permanent Delete or the idle sweep. Apply it to deployed data only after
+reviewing the exact target receipt against this trigger.
+
+Run `node scripts/factory-s3-orphan-plan.mjs /absolute/path/to/new-manifest.json`
+from the project root to preview a bulk S3 cleanup. It lists the project's S3
+keys (including versions and delete markers in versioned buckets) and reads
+retained references once. The manifest distinguishes unreferenced candidates
+from keys referenced only by archived issues. For archive-only keys, retire the
+archived records before removing their objects. Existing references with
+unclear ownership protect their keys. The command makes no remote writes.
+Revalidate the manifest under the storage seal before applying any deletion.
+
+For an approved archive purge on an indexed PostgreSQL project, run
+`node scripts/factory-reference-backfill.mjs --purge-archive` to permanently
+delete the archived issue records and retain their S3 candidate identities.
+Then run `node scripts/factory-archive-s3-cleanup.mjs` to recheck surviving
+references and remove eligible S3 versions under the storage seal.
+
 1. Finish running project work before deleting an issue. Deletion holds shared
    changes while Factory checks retained references and removes unused evidence.
    Factory processes retained records and receipts in batches where the store
-   supports it. The cleanup plan saves record identities, revisions, and
+   supports it. Indexed PostgreSQL deletion reads up to four payloads at a time
+   and processes them in index order. The cleanup plan saves record identities, revisions, and
    reference and file checks for the selected issue.
 2. If a proposal deletion still holds shared changes before Factory saves its
    cleanup plan, choose **Pause deletion** in **Project settings → Issue Storage**.

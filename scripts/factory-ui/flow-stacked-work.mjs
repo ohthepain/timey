@@ -6,6 +6,7 @@ import { issueDependencies } from './data.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR, publishFlowPR } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
+import { groupLiveProofSummary, liveProofRequirementKey } from './flow-live-proof.mjs';
 import { runStackVerification } from './flow-verification.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
@@ -40,6 +41,17 @@ function workspace(root, prefix, id, base) {
   return { checkout: realpathSync(checkout), branch, base };
 }
 
+function requireSavedCheckout(work, branch, checkout) {
+  requireThat(
+    work.branch === branch && existsSync(checkout) && work.checkout === realpathSync(checkout),
+    'The saved stack checkout differs from the original workspace. Inspect the retained run before retrying.'
+  );
+  requireThat(
+    clean(checkout) && git(checkout, 'branch', '--show-current') === branch,
+    'The saved stack checkout must be clean and on its original branch before retrying.'
+  );
+}
+
 function stackChildren(flows, issue) {
   const children = groupChildren(issue);
   const attached = children.map(({ id }) => id);
@@ -71,11 +83,48 @@ function artifact(path) {
   return { path, sha256: digest(readFileSync(path)) };
 }
 
+function readStackReport(attempt) {
+  const evidence = attempt.evidence?.find(({ key }) => key === 'stackedRun');
+  if (!evidence || !existsSync(evidence.path)) return null;
+  const bytes = readFileSync(evidence.path);
+  requireThat(digest(bytes) === evidence.sha256, 'The retained stack report changed. Reconcile it before retrying.');
+  return JSON.parse(bytes);
+}
+
+function retainedStackReport(block, branch, head) {
+  const matches = (report) => report?.branch === branch && report.suites[0]?.head === head;
+  for (const attempt of [...block.attempts].reverse()) {
+    const report = readStackReport(attempt);
+    if (matches(report)) return report;
+  }
+}
+
+function sameIntegratedChildren(saved, current) {
+  const ids = (children) => JSON.stringify(children.map(({ id }) => id));
+  return (
+    ids(saved) === ids(current) &&
+    saved.every(
+      ({ status, focused, integration }) =>
+        status === 'integrated' && [focused, integration].every((outcome) => outcome?.status === 'passed')
+    )
+  );
+}
+
 function assertSettledChild(result, title) {
   requireThat(
     !result?.input && !['running', 'stopping', 'uncertain'].includes(result?.status),
     `${title} has an unresolved Work attempt. Inspect the saved issue before continuing.`
   );
+}
+
+function retainedChildAttempt(flow, masterId, base, title) {
+  const block = flow.blocks.find(({ kind }) => kind === 'work');
+  requireThat(block, `${title} has no Work block for its saved checkout.`);
+  const attempt = latestCurrentAttempt(block);
+  assertSettledChild(attempt, title);
+  requireThat(attempt?.stackedChildOf === masterId, `${title} has a checkout without matching saved Work.`);
+  requireThat(attempt.stackedWorkspace?.base === base, `${title} has a checkout from a different stack base.`);
+  return attempt;
 }
 
 function failedWork(result) {
@@ -149,10 +198,12 @@ export async function executeStackedWork(flows, ctx, detach) {
     const verification = await runStackedMaster(run.children, run, stackedFactoryProtocol);
     return run.complete(verification);
   } catch (error) {
+    run.retainLiveProof(error.liveProofRequirements);
     run.report.failure = redactValue(error.message);
     if (error.code === 'STACK_VERIFICATION_FAILED') return run.withhold();
     run.save();
     error.evidence = [...(error.evidence ?? []), ...run.evidenceFiles()];
+    error.liveProofRequirements = run.report.liveProofRequirements;
     throw error;
   }
 }
@@ -179,14 +230,14 @@ class StackedWork {
       removals: [],
     };
     this.childWorkspaces = new Map();
+    this.retainedWork = new Map();
+    this.liveProofRequirements = new Map();
+    this.stackId = ctx.attempt.id;
     mkdirSync(this.folder, { recursive: true });
   }
 
   async initialize() {
-    requireThat(
-      this.target.branch && !this.ctx.flow.workspace,
-      'Stacked Work needs a selected target and a fresh Master workspace.'
-    );
+    requireThat(this.target.branch, 'Stacked Work needs a selected delivery target.');
     const { branch, remote } = this.target;
     const provider = this.flows.deliveryProvider(this.ctx.flow);
     assertFlowRemote({ checkout: this.root }, remote, provider.config.repository);
@@ -195,21 +246,93 @@ class StackedWork {
     await provider.credentials.session();
     const base = fetchBranch(this.root, remote, branch);
     this.service.guard(this.root, { id: this.ctx.attempt.id, issues: [this.ctx.issue.id] }, 'implement', base);
-    this.stack = workspace(this.root, 'stack-', this.ctx.attempt.id, base);
+    const saved = this.ctx.flow.workspace;
+    if (saved) this.resumeStack(saved, base);
+    else {
+      this.stack = workspace(this.root, 'stack-', this.stackId, base);
+      await this.ctx.onWorkspace(this.stack);
+      await this.command(this.stack.checkout, 'stack-start', 'git', [
+        'push',
+        remote,
+        `--force-with-lease=refs/heads/${this.stack.branch}:`,
+        `${base}:refs/heads/${this.stack.branch}`,
+      ]);
+    }
     this.report.base = base;
     this.report.branch = this.stack.branch;
-    await this.ctx.onWorkspace(this.stack);
-    await this.command(this.stack.checkout, 'stack-start', 'git', [
-      'push',
-      remote,
-      `--force-with-lease=refs/heads/${this.stack.branch}:`,
-      `${base}:refs/heads/${this.stack.branch}`,
-    ]);
     this.save();
+  }
+
+  resumeStack(saved, base) {
+    const origin = this.ctx.block.attempts.find(({ id }) => saved.branch === 'codex/stack-' + id);
+    requireThat(this.ctx.continuing && origin, 'Retry the Work attempt that created the saved stack.');
+    requireSavedCheckout(saved, saved.branch, join(this.root, namespace, 'stack-' + origin.id));
+    requireThat(base === saved.base, 'The delivery target has advanced. Reconcile it before retrying Stacked Work.');
+    this.stack = saved;
+    this.stackId = origin.id;
+    const local = checkoutHead(saved.checkout);
+    const remote = remoteRevision(saved.checkout, this.target.remote, saved.branch);
+    if (![local, remote].every((head) => head === base)) return this.resumeIntegratedStack(local, remote);
+    for (const child of this.children) this.retainChildWork(child, base);
+  }
+
+  resumeIntegratedStack(local, remote) {
+    const previous = retainedStackReport(this.ctx.block, this.stack.branch, remote);
+    requireThat(previous, 'The remote stack differs from the retained assembled candidate.');
+    requireThat(
+      sameIntegratedChildren(previous.children, this.children),
+      'The stack membership or child proof changed.'
+    );
+    requireThat(git(this.stack.checkout, 'merge-base', local, remote) === remote, 'The saved stack history diverged.');
+    this.children = previous.children;
+    this.report.children = this.children;
+    this.retainLiveProof(previous.liveProofRequirements);
+  }
+
+  retainChildWork(child, base) {
+    const name = 'stack-child-' + this.stackId + '-' + child.id;
+    const checkout = join(this.root, namespace, name);
+    if (!existsSync(checkout)) return;
+    const flow = this.flows.read(this.flows.selected(child.id));
+    const attempt = retainedChildAttempt(flow, this.ctx.issue.id, base, child.title);
+    this.retainLiveProof(attempt.result?.liveProofRequirements);
+    const saved = attempt.stackedWorkspace;
+    requireSavedCheckout(saved, 'codex/' + name, checkout);
+    this.childWorkspaces.set(child.id, saved);
+    if (attempt.status !== 'completed') return;
+    const verified = checkedWork(attempt, checkout);
+    requireThat(verified.status === 'passed', `${child.title}: ${verified.summary}`);
+    this.retainedWork.set(child.id, verified);
   }
 
   save() {
     writeJson(this.path, this.report);
+  }
+
+  retainLiveProof(requirements = []) {
+    if (!requirements.length) return;
+    for (const requirement of requirements)
+      this.liveProofRequirements.set(liveProofRequirementKey(requirement), requirement);
+    this.report.liveProofRequirements = [...this.liveProofRequirements.values()];
+  }
+
+  retainAttemptLiveProof(attempt) {
+    this.retainLiveProof(attempt?.result?.liveProofRequirements);
+  }
+
+  liveProof() {
+    const { liveProofRequirements } = this.report;
+    const { checkout } = this.stack;
+    const candidate = { head: checkoutHead(checkout), tree: tree(checkout) };
+    const statuses = groupLiveProofSummary(
+      this.flows.selected(this.ctx.issue.id),
+      this.ctx.flow,
+      candidate,
+      this.root,
+      liveProofRequirements
+    );
+    if (statuses.length) this.report.liveProof = statuses;
+    return liveProofRequirements ? { liveProofRequirements } : {};
   }
 
   evidenceFiles() {
@@ -247,15 +370,21 @@ class StackedWork {
     const existing =
       this.flows.read(this.flows.selected(child.id)).workspace ?? this.service.lifecycleRuns?.[child.id]?.chatCheckout;
     requireThat(!existing, `${child.title} already has a checkout. Reconcile it before starting the stack.`);
-    const created = workspace(this.root, 'stack-child-', this.ctx.attempt.id + '-' + child.id, base);
+    const created = workspace(this.root, 'stack-child-', this.stackId + '-' + child.id, base);
     this.childWorkspaces.set(child.id, created);
     return created;
   }
 
-  async work(child, base, failure) {
+  work(child, base, failure) {
     this.ctx.signal.throwIfAborted();
+    const retained = failure ? undefined : this.retainedWork.get(child.id);
+    return retained ? Promise.resolve(retained) : this.runChildWork(child, base, failure);
+  }
+
+  async runChildWork(child, base, failure) {
     const checkout = { ...this.childWorkspace(child, base), base };
     const result = await this.flows.runStackChild(this.ctx.issue.id, child.id, checkout, failure, this.ctx.signal);
+    this.retainAttemptLiveProof(result);
     assertSettledChild(result, child.title);
     if (result?.status !== 'completed' || !result.result) return failedWork(result);
     return checkedWork(result, checkout.checkout);
@@ -342,11 +471,17 @@ class StackedWork {
     return passed({ revision, base, head: candidate.head });
   }
 
-  async suite(work = this.stack) {
+  async suite(work = this.stack, phase = 'stack-verification') {
     const { checkout } = work;
     const head = checkoutHead(checkout);
     const folder = join(this.folder, 'suite-' + this.report.suites.length);
-    const row = { head, log: join(folder, 'command.log') };
+    const row = {
+      head,
+      phase,
+      startedAt: new Date().toISOString(),
+      status: 'running',
+      log: join(folder, 'command.log'),
+    };
     this.report.suites.push(row);
     this.save();
     try {
@@ -354,20 +489,25 @@ class StackedWork {
       requireUnchanged(checkout, head);
       return Object.assign(row, passed({ head }));
     } catch (error) {
-      if (!error.verificationFailure) throw error;
+      if (!error.verificationFailure) {
+        Object.assign(row, failed(error));
+        throw error;
+      }
       return Object.assign(row, failed(error));
     } finally {
+      row.finishedAt = new Date().toISOString();
       this.save();
     }
   }
 
   async withhold() {
     await this.publishFailedDraft();
+    const liveProof = this.liveProof();
     this.save();
     return {
       status: 'blocked',
       summary: this.report.failure,
-      result: { stackedDraft: this.report.finalDraft },
+      result: { stackedDraft: this.report.finalDraft, ...liveProof },
       evidence: this.evidenceFiles(),
       artifacts: { values: {}, files: { proof: artifact(this.path) } },
     };
@@ -396,13 +536,28 @@ class StackedWork {
     mkdirSync(evidence, { recursive: true });
     const log = join(evidence, 'stack-suite.log');
     copyFileSync(failure.log, log);
-    const result = await this.flows.repairStackWork(this.ctx, work, { summary: failure.summary, log });
-    this.report.repair = { checkout: work.checkout, ...repairOutcome(result) };
-    this.save();
-    if (this.report.repair.status !== 'completed' || !changed(work)) return;
-    const outcome = await this.suite(work);
+    const repair = await this.runRepair(work, failure.summary, log);
+    if (repair.status !== 'completed' || !changed(work)) return;
+    const outcome = await this.suite(work, 'stack-repair-recheck');
     if (outcome.status === 'passed') this.promote(outcome.head);
     return outcome;
+  }
+
+  async runRepair(work, summary, log) {
+    const repair = { checkout: work.checkout, startedAt: new Date().toISOString(), status: 'running' };
+    this.report.repair = repair;
+    this.save();
+    try {
+      const result = await this.flows.repairStackWork(this.ctx, work, { summary, log });
+      this.retainAttemptLiveProof(result);
+      return Object.assign(repair, repairOutcome(result));
+    } catch (error) {
+      Object.assign(repair, failed(error));
+      throw error;
+    } finally {
+      repair.finishedAt = new Date().toISOString();
+      this.save();
+    }
   }
 
   async tryRemoval(children) {
@@ -424,7 +579,7 @@ class StackedWork {
     const revisions = new Set(children.map(({ integration }) => integration.revision));
     const conflict = revertIntegrations(work, revisions);
     if (conflict) return conflict;
-    const outcome = await this.suite(work);
+    const outcome = await this.suite(work, 'detachment-recheck');
     if (outcome.status === 'passed') this.promote(outcome.head);
     return outcome;
   }
@@ -445,6 +600,8 @@ class StackedWork {
         observation: `PR #${pr.number} (${pr.url}) passed focused checks against ${focused.base}. The assembled stack passed its full suite.`,
       }))
     );
+    const liveProof = this.liveProof();
+    this.save();
     return {
       summary: 'The assembled stack passed its full suite.',
       workspace: this.stack,
@@ -454,6 +611,7 @@ class StackedWork {
       ],
       artifacts: { values: {}, files: { subIssueProof: artifact(path), proof: artifact(this.path) } },
       result: {
+        ...liveProof,
         head: verification.head,
         tree: tree(this.stack.checkout),
         base: this.stack.base,

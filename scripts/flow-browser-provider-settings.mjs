@@ -123,8 +123,13 @@ async function checkWorkspace(page, view, screenshot) {
   const project = page.locator('#app');
   const sidebar = project.getByRole('complementary', { name: 'Factory sidebar' });
   await sidebar.waitFor();
+  const resizer = project.locator('#sidebar-resizer');
+  const originalWidth = (await sidebar.boundingBox()).width;
+  await resizer.press('ArrowRight');
+  await resizer.press('ArrowRight');
   const projectBounds = await project.boundingBox();
   const sidebarBounds = await sidebar.boundingBox();
+  assert.ok(sidebarBounds.width > originalWidth, 'Settings must be checked with a resized sidebar.');
   await page.locator('#project-settings').click();
   const { settingsBounds, categoryBounds, contentBounds, headerBottom } = await view.evaluate((element) => ({
     settingsBounds: element.getBoundingClientRect().toJSON(),
@@ -149,6 +154,8 @@ async function checkWorkspace(page, view, screenshot) {
   assert.equal(await view.isVisible(), false);
   assert.equal(new URL(page.url()).searchParams.get('projectTab'), 'home');
   await screenshot('factory-project-restored');
+  await resizer.press('ArrowLeft');
+  await resizer.press('ArrowLeft');
   return { projectBounds, settingsBounds, categoryBounds, contentBounds, restoredProjectTab: 'home' };
 }
 

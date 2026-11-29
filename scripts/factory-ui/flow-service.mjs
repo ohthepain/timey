@@ -1280,6 +1280,15 @@ class IssueFlows {
       requireThat(!input.automatic, 'Accept the master issue explicitly before closing its attached sub-issues.');
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
+    const checkout = flowWorkspace(this.service, flow)?.checkout;
+    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
+    const unresolved = groupProof?.children.flatMap(({ requirements = [] }) =>
+      requirements.filter(({ status }) => status === 'unresolved')
+    );
+    requireThat(
+      !unresolved?.length || (!input.automatic && input.closeWithUnresolvedProof === true),
+      'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
+    );
     const branches = (input.cleanup?.selectedResources || []).filter((item) =>
       ['local-branch', 'remote-branch'].includes(item.kind)
     );
@@ -1287,15 +1296,20 @@ class IssueFlows {
       id: randomUUID(),
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
+      ...(groupProof && {
+        groupProof: {
+          ...groupProof,
+          ...(unresolved?.length && {
+            proofDecision: { resolution: input.resolution ?? 'fixed', reason: input.reason?.trim() || null },
+          }),
+        },
+      }),
       retro:
         typeof input.runClosureRetro === 'boolean'
           ? input.runClosureRetro
           : (input.resolution ?? 'fixed') === 'fixed' && requestBlock(flow).data.runRetro === true,
       branches,
     };
-    const checkout = flowWorkspace(this.service, flow)?.checkout;
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
-    if (groupProof) flow.closing.groupProof = groupProof;
     delete flow.autoClose;
     closureBlocks(flow, catalog);
     await this.store.save(flow, flow.revision);
@@ -2016,6 +2030,7 @@ class IssueFlows {
     if (title !== issue.title) {
       if (!existsSync(this.store.path(issue.id))) await this.store.save(flow, flow.revision);
       await renameStoredIssue(this.service.root, issue, title);
+      this.service.flowChanges?.notify('flow', issue.id);
     }
     return this.view(issue.id);
   }
@@ -2571,7 +2586,7 @@ class IssueFlows {
       this.prepareRequest(issue, flow, wording, catalog, options)
     );
   }
-  async prepareRequest(issue, flow, wording, catalog, { keepPlaying = false, background = false } = {}) {
+  async prepareRequest(issue, flow, wording, catalog, { keepPlaying = false, background = false, nightOwner } = {}) {
     const previousRequest = requestBlock(flow);
     const priorFields = previousRequest.data.fields;
     const wordingChanged = previousRequest.data.wording !== wording;
@@ -2592,7 +2607,7 @@ class IssueFlows {
     const current = requestBlock(flow);
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(current));
     await assertBlockModelAvailable(this.service, issue, flow, current);
-    const attempt = this.makeAttempt(flow, issue, current, catalog);
+    const attempt = this.makeAttempt(flow, issue, current, catalog, undefined, nightOwner);
     if (priorFields) {
       current.data.lastVerificationCriteria = Object.fromEntries(
         ['goal', 'requestedProof'].map((key) => [key, priorFields[key]])
@@ -2753,7 +2768,7 @@ class IssueFlows {
       'reviewed'
     );
   }
-  makeAttempt(flow, issue, block, catalog, workIssueIds) {
+  makeAttempt(flow, issue, block, catalog, workIssueIds, nightOwner = issue.id) {
     const definitions = definitionMap(catalog);
     const definition = definitions.get(blockDefinitionId(block));
     const details = blockDetails(flow, issue, block, definitions).map(({ candidates, ...detail }) => detail);
@@ -2773,8 +2788,10 @@ class IssueFlows {
     block.links ??= {};
     for (const { key, selected } of details) if (selected) block.links[key] = selected;
     const startedAt = new Date().toISOString();
+    const nightRunId = this.overnight.attemptRunId(nightOwner);
     return {
       id: randomUUID(),
+      ...(nightRunId && { nightRunId }),
       ...(flow.reopen && { reopenId: flow.reopen.id }),
       ...(groupIssueIds && { groupIssueIds }),
       ...(workIssueIds && { workIssueIds }),
@@ -3010,7 +3027,8 @@ class IssueFlows {
     await prepareInvestigationBlock(this, issue, flow, block, input);
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
-    const attempt = this.makeAttempt(flow, issue, block, catalog, scope);
+    const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
+    if (attempt.nightRunId && (input.action === 'continue' || stacked?.failure)) attempt.nightRetry = true;
     this.markSequentialAttempt(attempt, sequential);
     if (stacked) bindStackChildAttempt(attempt, stacked);
     attachInvestigationAttempt(flow, issue, block, input, attempt);
@@ -3062,7 +3080,10 @@ class IssueFlows {
       const request = requestBlock(flow);
       if (!completedBlock(request, flow)) {
         signal.throwIfAborted();
-        await this.refreshRequest(issue, flow, request.data.wording, entries, { keepPlaying: true });
+        await this.refreshRequest(issue, flow, request.data.wording, entries, {
+          keepPlaying: true,
+          nightOwner: masterId,
+        });
         issue = this.selected(childId);
         flow = this.read(issue, entries);
         const result = latestCurrentAttempt(requestBlock(flow));
@@ -3082,7 +3103,13 @@ class IssueFlows {
       );
       const previous = latestCurrentAttempt(block);
       const action = previous && previous.status !== 'completed' ? 'continue' : 'start';
-      await this.start(issue, flow, { blockId: block.id, action }, entries, null, { workspace, failure, masterId });
+      const proofChild = groupChildren(master).find(({ id }) => id === childId);
+      await this.start(issue, flow, { blockId: block.id, action }, entries, null, {
+        workspace,
+        failure,
+        masterId,
+        proofChild,
+      });
       if (signal.aborted) stop();
       await this.active.get(childId)?.task;
       signal.throwIfAborted();
@@ -3096,6 +3123,7 @@ class IssueFlows {
     return this.executor.run({
       ...ctx,
       issue,
+      block: { ...ctx.block, attempts: ctx.block.attempts.filter(({ id }) => id !== ctx.attempt.id) },
       flow: { ...ctx.flow, workspace },
       continuing: false,
       onWorkspace() {},

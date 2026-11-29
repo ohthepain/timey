@@ -17,14 +17,20 @@ function operationIssues(record) {
   ];
 }
 
-export function ownsDeletedRecord(record, issueId) {
-  if (['flows/', 'evidence/', 'classic/', 'catalog/'].some((prefix) => record.key === prefix + issueId)) return true;
+export function retainedIssueIds(record) {
+  const [prefix, id, ...suffix] = record.key.split('/');
+  if (!id) return [];
+  if (['flows', 'evidence', 'classic', 'catalog'].includes(prefix) && !suffix.length) return [id];
   if (
-    ['issues/', 'progress/', 'commands/', 'issue-history/', 'issue-annotations/', 'artifact-releases/'].some((prefix) =>
-      record.key.startsWith(prefix + issueId + '/')
-    )
+    ['issues', 'progress', 'commands', 'issue-history', 'issue-annotations', 'artifact-releases'].includes(prefix) &&
+    suffix.length
   )
-    return true;
+    return [id];
+  return operationIssues(record);
+}
+
+export function ownsDeletedRecord(record, issueId) {
+  if (retainedIssueIds(record).includes(issueId)) return true;
   if (record.key.startsWith('issue-incoming/')) return record.key.split('/')[2] === issueId;
   return operationIssues(record).includes(issueId);
 }
@@ -58,7 +64,11 @@ function removable(record, issueId, operationKey) {
 }
 
 function uniqueReferences(refs) {
-  return [...new Map(refs.map((ref) => [JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes]), ref])).values()];
+  return [
+    ...new Map(
+      refs.map((ref) => [JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes, ref.purpose]), ref])
+    ).values(),
+  ];
 }
 
 export function planRetirement(snapshot, issueId, { operationKey } = {}) {

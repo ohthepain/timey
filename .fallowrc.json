@@ -82,6 +82,9 @@
           "scripts/factory-ui/flow-delivery.mjs",
           "scripts/factory-ui/flow-update-branch.mjs",
           "scripts/factory-ui/project-settings-ui.js",
+          "scripts/factory-archive-s3-cleanup.mjs",
+          "scripts/factory-reference-backfill.mjs",
+          "scripts/factory-s3-orphan-plan.mjs",
           "scripts/factory-ui/project-issue-deletion.mjs",
           "scripts/factory-ui/project-asset-retained-content.mjs",
           "scripts/factory-ui/project-asset-storage.mjs",
@@ -95,6 +98,8 @@
           "scripts/factory-ui/stores/asset-references.mjs",
           "scripts/factory-ui/stores/evidence.mjs",
           "scripts/factory-ui/stores/flow-evidence.mjs",
+          "scripts/factory-ui/stores/reference-backfill.mjs",
+          "scripts/factory-ui/stores/providers/postgres.mjs",
           "scripts/factory-ui/stores/providers/records.mjs",
           "scripts/factory.mjs"
         ],

@@ -41,6 +41,69 @@ async function writeFixture(project, service, folders, reports, entry) {
   if (entry.waiting) service.flows.autoplay.set(entry.id, { mode: 'waiting', blockId: 'confirmation' });
 }
 
+export async function folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot }) {
+  await ensureProjectStores(service);
+  const folder = createIssueFolderSettings(project, 'Progress fixture');
+  const active = { id: '20261129-folder-active', key: 'active', folder: 0, active: true };
+  const idle = { id: '20261129-folder-idle', key: 'idle', folder: 0 };
+  const fixtures = [active, idle];
+  const reports = new Map();
+  const list = page.getByRole('list', { name: 'Issues in this folder', exact: true });
+  const row = ({ id }) => list.locator(`li:has(> div > [data-issue="${id}"])`);
+  const spinner = (entry) => row(entry).locator('.active-spinner');
+  const observe = () =>
+    Promise.all(
+      fixtures.map(async (entry) => ({
+        id: entry.id,
+        spinnerVisible: await spinner(entry).isVisible(),
+      }))
+    );
+  try {
+    for (const entry of fixtures) await writeFixture(project, service, [folder], reports, entry);
+    await page.goto('/');
+    await page.locator('[data-folder="Progress fixture"]').click();
+    await row(idle).waitFor();
+    await spinner(active).waitFor();
+    const duringWork = await observe();
+    assert.deepEqual(
+      duringWork.map(({ spinnerVisible }) => spinnerVisible),
+      [true, false]
+    );
+    const animation = await spinner(active).evaluate((element) => getComputedStyle(element).animationName);
+    assert.notEqual(animation, 'none');
+    await screenshot('folder-issue-progress-active');
+
+    service.flows.active.delete(active.id);
+    await setAttempt(service, active, 'stopped');
+    await spinner(active).waitFor({ state: 'detached' });
+    await row(active).waitFor();
+    await row(idle).waitFor();
+    const afterStop = await observe();
+    assert.deepEqual(
+      afterStop.map(({ spinnerVisible }) => spinnerVisible),
+      [false, false]
+    );
+    await screenshot('folder-issue-progress-stopped');
+    writeFileSync(
+      join(output, 'folder-issue-progress.json'),
+      JSON.stringify(
+        {
+          candidate,
+          activity: 'Simulated active issue without a running Flow block',
+          duringWork,
+          animation,
+          afterStop,
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  } finally {
+    await page.goto('about:blank');
+    await removeFixtures(project, service, [folder], fixtures);
+  }
+}
+
 async function createFixtures(project, service) {
   const folders = ['Status folder one', 'Status folder two'].map((name) => createIssueFolderSettings(project, name));
   const fixtures = [

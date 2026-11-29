@@ -1,5 +1,12 @@
 import { createFactoryPool } from '../postgres-connection.mjs';
 import { checkExpected, verifyReceipt, retireReceipt } from './records.mjs';
+import {
+  rebuildReferenceIndex,
+  referenceSchema,
+  referencesForIssue,
+  storedAssetCounts,
+  updateReferences,
+} from './postgres-references.mjs';
 
 const pendingOperations = `key >= 'operations/' AND key < 'operations0' AND starts_with(key,'operations/')
    AND (value->>'encoding' IS DISTINCT FROM 'json' OR value#>>'{value,status}'='pending')`;
@@ -41,7 +48,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         receipt jsonb NOT NULL, PRIMARY KEY(project_id, store_id, operation_id));
       CREATE TABLE IF NOT EXISTS factory.store_finished_operations (
         project_id text NOT NULL, store_id text NOT NULL, key text NOT NULL, revision text NOT NULL,
-        PRIMARY KEY(project_id, store_id, key));`);
+        PRIMARY KEY(project_id, store_id, key));
+      ${referenceSchema}`);
   } catch (error) {
     await pool.end();
     throw error;
@@ -111,11 +119,12 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       after = rows.at(-1).id;
     }
   }
+  const readPageSize = readOnly ? 64 : 16;
   function visitPrefix(client, prefix, visit) {
     return visitPages(
       client,
       `SELECT key AS id,key,revision,value FROM factory.store_records
-       WHERE project_id=$1 AND store_id=$2 AND key>$3 AND starts_with(key,$4) ORDER BY key LIMIT 16`,
+       WHERE project_id=$1 AND store_id=$2 AND key>$3 AND starts_with(key,$4) ORDER BY key LIMIT ${readPageSize}`,
       (row) => visit(record(row)),
       [prefix]
     );
@@ -125,7 +134,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     await visitPages(
       client,
       `SELECT operation_id AS id,receipt FROM factory.store_operations
-       WHERE project_id=$1 AND store_id=$2 AND operation_id>$3 ORDER BY operation_id LIMIT 16`,
+       WHERE project_id=$1 AND store_id=$2 AND operation_id>$3 ORDER BY operation_id LIMIT ${readPageSize}`,
       visitReceipt
     );
     return { records: [], receipts: [] };
@@ -150,6 +159,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         'INSERT INTO factory.store_operations(project_id,store_id,operation_id,receipt) VALUES($1,$2,$3,$4::jsonb)',
         [...scope, request.operationId, JSON.stringify(request.receipt)]
       );
+      if (request.receiptProjection)
+        await updateReferences(client, scope, 'receipt', request.operationId, request.receiptProjection);
       return request.receipt;
     });
   }
@@ -161,6 +172,41 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         visitors ? scanRetained(client, visitors) : readRetained(client)
       );
     },
+    retainedIssuePayloads(issueId, visitBatch) {
+      return transaction('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', async (client) => {
+        let after = ['', ''];
+        for (;;) {
+          const page = await referencesForIssue(client, scope, issueId, after);
+          if (!page.length) return;
+          for (let offset = 0; offset < page.length; offset += 4) {
+            await visitBatch(
+              page.slice(offset, offset + 4).map((source) => ({
+                record: record(source.key ? source : null),
+                receipt: source.receipt && { id: source.source_id, receipt: source.receipt },
+              }))
+            );
+          }
+          after = [page.at(-1).kind, page.at(-1).source_id];
+        }
+      });
+    },
+    assetCounts: (assets) => storedAssetCounts(pool, projectId, assets),
+    async releasedArtifactUploads(limit) {
+      const { rows } = await pool.query(
+        `SELECT upload.key,upload.revision,upload.value FROM factory.store_records AS upload
+         WHERE upload.project_id=$1 AND upload.store_id=$2
+         AND upload.key>='artifact-uploads/' AND upload.key<'artifact-uploads0'
+         AND upload.value#>>'{value,released}'='true'
+         AND NOT EXISTS (
+           SELECT 1 FROM factory.store_asset_counts AS counts
+           WHERE counts.project_id=$1 AND counts.ref_count>0
+           AND counts.asset_id=(upload.value#>>'{value,sha256}') || ':' || (upload.value#>>'{value,bytes}')
+         ) ORDER BY upload.key LIMIT $3`,
+        [...scope, limit]
+      );
+      return rows.map(record);
+    },
+    rebuildRetentionIndex: (scan) => transaction('BEGIN', (client) => rebuildReferenceIndex(client, scope, scan)),
     retireReceipts(request) {
       return writeOperation(request, async (client) => {
         for (const item of request.receipts) {
@@ -169,6 +215,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
             'UPDATE factory.store_operations SET receipt=$4::jsonb WHERE project_id=$1 AND store_id=$2 AND operation_id=$3',
             [...scope, item.id, JSON.stringify(retired)]
           );
+          await updateReferences(client, scope, 'receipt', item.id, null);
         }
       });
     },
@@ -219,7 +266,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
           [...scope, request.expected.map((item) => item.key)]
         );
         checkExpected(request.expected, new Map(rows.rows.map((row) => [row.key, record(row)])));
-        for (const { key, record: next } of request.writes) {
+        for (const [index, { key, record: next }] of request.writes.entries()) {
           if (next)
             await client.query(
               `INSERT INTO factory.store_records(project_id,store_id,key,revision,value) VALUES($1,$2,$3,$4,$5::jsonb)
@@ -231,6 +278,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
               ...scope,
               key,
             ]);
+          await updateReferences(client, scope, 'record', key, request.projection[index]);
         }
       });
     },

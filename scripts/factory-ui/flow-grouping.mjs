@@ -14,6 +14,7 @@ import { flowWorkspace } from './flow-observer.mjs';
 import { runOwnedOperation } from './stores/owned-operation.mjs';
 import { sameOwner } from './stores/coordination.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
+import { groupLiveProofSummary, liveProofSummary } from './flow-live-proof.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
 import { groupChildren, groupChildScopes, groupMaster, storedGroups, wasDetachedByMasterRun } from './issue-group.mjs';
@@ -896,16 +897,41 @@ export class FlowGrouping {
     );
     const children = orderedMasterChildren(issue, flow);
     if (!masterId && !formerMasters.length && !children.length && !issue.issue_group) return undefined;
-    const proofRows = groupProofRows(flow, undefined, {}, this.service.root);
     const canDetach = this.canDetach(issue);
     return {
       ...(masterId && { master: this.masterView(issue, masterId) }),
       formerMasters: formerMasters.map(issueLink),
       ...this.groupSettings(issue, flow, canDetach),
-      children: children.map((child) =>
-        this.childView(child, issues, proofRows.get(child.id), canDetach, this.canDetachBlocked(issue, flow, child.id))
-      ),
+      children: this.childRows(issue, flow, issues, children, canDetach),
     };
+  }
+
+  childRows(issue, flow, issues, children, canDetach) {
+    const proofRows = groupProofRows(flow, undefined, {}, this.service.root);
+    const requirements = this.liveRequirements(issue, flow);
+    return children.map((child) =>
+      this.childView(
+        child,
+        issues,
+        proofRows.get(child.id),
+        canDetach,
+        this.canDetachBlocked(issue, flow, child.id),
+        requirements.filter(({ id }) => id === child.id)
+      )
+    );
+  }
+
+  liveRequirements(issue, flow) {
+    const closed = flow.closing?.groupProof;
+    if (closed) return closed.children.flatMap(({ requirements = [] }) => requirements);
+    const { candidate } = liveProofSummary(issue, flow, this.liveProofWorkspace(flow));
+    return groupLiveProofSummary(issue, flow, candidate ?? {}, this.service.root);
+  }
+
+  liveProofWorkspace(flow) {
+    const workspace = flowWorkspace(this.service, flow);
+    if (workspace && existsSync(workspace.checkout)) return workspace;
+    return mergedDelivery(flow) ? { checkout: this.service.root } : null;
   }
 
   groupSettings(issue, flow, canDetach) {
@@ -924,14 +950,21 @@ export class FlowGrouping {
     };
   }
 
-  childView({ wording: _wording, fields: _fields, ...child }, issues, proof, canDetach, canDetachBlocked) {
+  childView(
+    { wording: _wording, fields: _fields, ...child },
+    issues,
+    proof,
+    canDetach,
+    canDetachBlocked,
+    requirements
+  ) {
     const current = issues.find(({ id }) => id === child.id);
     return {
       ...child,
       ...issueLink(current ?? child),
       canDetach,
       canDetachBlocked,
-      ...this.childProof(proof),
+      ...(requirements.length ? { requirements } : this.childProof(proof)),
     };
   }
 

@@ -1375,6 +1375,7 @@ test('Work surfaces an attached live check before Merge without granting remote 
     title: 'Verify the live transition',
     requestedProof: 'Observe a disposable live PR merge after its required checks.',
   };
+  const liveMicrophone = 'Dictate a sentence with the live microphone.';
   const f = fixture(t, {
     prepareWorkDependencies: async () => {},
     respond(prompt) {
@@ -1384,14 +1385,22 @@ test('Work surfaces an attached live check before Merge without granting remote 
         input.subIssues.attached.map(({ id }) => id),
         [child.id]
       );
-      const manifest = { liveProofRequirements: [{ id: child.id, check: child.requestedProof }] };
+      const manifest = {
+        liveProofRequirements: [
+          { id: child.id, check: child.requestedProof },
+          { id: child.id, check: liveMicrophone, source: 'live-observation' },
+        ],
+      };
       return `The candidate is ready for an authorized live check.\n\`\`\`flow-result\n${JSON.stringify(manifest)}\n\`\`\``;
     },
   });
   f.issue.issue_group = { children: [child] };
   const result = await f.run('work');
   assert.equal(result.status, undefined);
-  assert.equal(result.result.liveProofRequirements[0].check, child.requestedProof);
+  assert.deepEqual(
+    result.result.liveProofRequirements.map(({ check }) => check),
+    [child.requestedProof, liveMicrophone]
+  );
   assert.ok(result.result.head);
 });
 
@@ -1496,7 +1505,11 @@ test('An authorized live attachment remains in history while Merge uses GitHub r
   const ready = await prepare();
   assert.equal(ready.result.mergeConfirmation.pr, 9);
   assert.ok(!f.observations.some(({ operation }) => operation === 'merge'));
-  assert.equal((await f.run('merge', { after: merge.after })).result.revision, 'actual-merge');
+  const merged = await f.run('merge', { after: merge.after });
+  assert.equal(merged.result.revision, 'actual-merge');
+  const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path, 'utf8'));
+  assert.equal(receipt.workProof.requirements[0].status, 'satisfied');
+  assert.deepEqual(receipt.workProof.requirements[0].evidence, attachment.evidence);
   assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
   assert.deepEqual(f.flow.liveProof.attachments, [attachment]);
   for (const { path, sha256 } of attachment.evidence) assert.equal(digest(readFileSync(path)), sha256);
@@ -2909,6 +2922,39 @@ test('unconfirmed provider input and accepted disconnect keep checkout ownership
   await assert.rejects(disconnected.run('understand'), (error) => error.uncertain === true);
 });
 
+test('Work declines interactive MCP input and continues the same turn', async (t) => {
+  const { CodexConnection } = await import('./factory-ui/codex.mjs');
+  const sent = [];
+  let transport;
+  const f = fixture(t, {
+    createConnection(options) {
+      transport = new CodexConnection(options);
+      transport.send = (message) => sent.push(message);
+      return f.connection;
+    },
+  });
+  f.connection.turn = async (threadId, _cwd, _prompt, _schema, _skills, _settings, receipt) => {
+    receipt.accepted({ threadId, turnId: 'work-prototype' });
+    transport.request({
+      id: 41,
+      method: 'mcpServer/elicitation/request',
+      params: {
+        threadId,
+        serverName: 'cua_repl',
+        mode: 'openai/userVerification',
+        title: 'Open Chrome',
+        challenge: 'transient-verification-challenge',
+      },
+    });
+    return 'Checked the prototype using the existing local browser fixture.';
+  };
+  const result = await f.run('work');
+  assert.deepEqual(sent, [{ id: 41, result: { action: 'decline' } }]);
+  assert.equal(transport.requests.size, 0);
+  assert.match(result.output, /Checked the prototype using the existing local browser fixture/);
+  assert.equal(f.calls.filter(({ method }) => method === 'interrupt').length, 0);
+});
+
 test('the next explicit block turn receives retained user feedback', async (t) => {
   const f = fixture(t);
   await f.run('prototype', { comments: [{ id: 'feedback', text: 'Keep the save control visible while scrolling.' }] });
@@ -3492,6 +3538,9 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
     },
   });
   await f.run('understand');
+  const child = { id: 'dictation', title: 'Dictation', requestedProof: 'Dictate a sentence with the live microphone.' };
+  f.issue.issue_group = { children: [child] };
+  const declarations = [{ id: child.id, check: child.requestedProof, source: 'live-observation' }];
   const turn = f.connection.turn.bind(f.connection);
   f.connection.turn = async (...args) => {
     const input = JSON.parse(args[2]);
@@ -3502,12 +3551,34 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
     writeFileSync(join(f.flow.workspace.checkout, 'source.txt'), 'CI repair\n');
     f.git('-C', f.flow.workspace.checkout, 'commit', '-am', 'Repair CI failure');
     failed = false;
-    return turn(...args);
+    await turn(...args);
+    return (
+      'The injected fixture passed. A live microphone observation is still required.\n```flow-result\n' +
+      JSON.stringify({ liveProofRequirements: declarations }) +
+      '\n```'
+    );
   };
   const result = await f.run('merge');
   assert.equal(downloads, 1);
   assert.equal(result.result.revision, 'actual-merge');
+  assert.deepEqual(
+    result.result.liveProofRequirements.map(({ id, check, source }) => ({ id, check, source })),
+    declarations
+  );
   assert.equal(f.observations.filter(({ operation }) => operation === 'push').length, 2);
+  const receipt = JSON.parse(readFileSync(result.result.deliveryReceipt.path, 'utf8'));
+  assert.deepEqual(
+    receipt.checks.map(({ name }) => name),
+    ['Verify']
+  );
+  assert.deepEqual(receipt.workProof.requirements, [
+    { ...declarations[0], status: 'unresolved', reason: 'no bounded authorization is recorded' },
+  ]);
+  t.diagnostic(
+    JSON.stringify({
+      receipt: { candidate: receipt.candidate, checks: receipt.checks, requirements: receipt.workProof.requirements },
+    })
+  );
   const timing = result.evidence.find(({ key }) => key === 'mergeTiming');
   const { intervals, elapsedMs, coveredMs, unclassifiedMs } = JSON.parse(readFileSync(timing.path, 'utf8'));
   const interval = (phase) => intervals.find((entry) => entry.phase === phase);

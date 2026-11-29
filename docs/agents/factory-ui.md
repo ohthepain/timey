@@ -3,6 +3,7 @@
 The gear beside **Flow** opens **Project settings**. It edits tracked execution
 defaults in root `folder.md` and displays the human-input rules from the project
 adapter and the contents of `.issues/triage-labels.md`.
+On wider screens, the Settings category pane follows the width of the workspace sidebar.
 There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's
 human-input policy.
@@ -43,6 +44,11 @@ the original file instead if the project used custom states. Initialization
 creates only the missing file, preserves reports and existing configuration, and
 starts no work. Retry a blocked flow step explicitly after setup. Read-only blocks
 remain available while the lifecycle file is missing.
+
+Codex Work declines interactive requests from MCP tools, such as a request to
+verify access to Chrome. The Work turn can continue with another tool or
+report the specific check it could not finish. Reviewable Git and command
+permissions still use Factory's approval controls.
 
 The default page opens **Project home**, with rolling seven-day issue statistics,
 saved investigations, and investigation controls. The shared header stays above
@@ -155,6 +161,24 @@ confirms readiness. Human-first Merge waits for approval in the issue. The
 folder's overnight control also runs its reviewed selection and shows its report.
 See the [folder design](../plans/issue-folder-strategies.md) for the master issue's
 acceptance and detachment rules.
+
+Open **Delivery timing history** in **Plan** to compare retained Night Runs by
+grouping mode and original sub-issue count. The means use measurements from
+deliveries that reached their finish condition. Savings estimates use standalone
+runs with matching request types, folder, target, and finish condition. Factory
+adds the mean standalone duration for each sub-issue type to estimate delivering
+the sub-issues one at a time. Each estimate shows elapsed and worker time savings
+separately and counts the distinct standalone runs used. Resumed runs and groups
+whose membership changed still show their costs. Factory excludes them from
+savings estimates.
+
+Expand an issue's timing row to see when delivery reached its configured finish
+condition, both from Night Run start and from the issue's own start. Worker time
+adds recorded worker attempt and repair durations, so concurrent children each
+contribute their time. The phase list includes waiting and verification evidence.
+A new run after a pause keeps the earlier report and counts only worker attempts
+it starts. **Unknown** means the run has insufficient timing evidence. A
+recorded duration of zero displays as **0 ms**.
 
 Discussion suggestions come from the latest completed reply. They can propose
 one next prompt, several distinct prompts, or none. Sending a suggestion uses
@@ -328,6 +352,12 @@ GitHub repository. Select eligible
 branches, review their names, then confirm. Factory rechecks the reviewed tips
 and references before deleting local refs.
 
+In **Issues → Archived**, **Delete selected** can remove a master and its
+sub-issues in one reviewed batch. If a selected issue is kept because of
+references, Factory checks it again after all the issues holding those references
+have been deleted in that batch. References from issues outside the selection
+still protect the referenced issue.
+
 **Admin → Preview archived issues** lists archived reports for permanent
 deletion. Select one or more reports and optionally select eligible local
 branches under each one. Branch selection starts off. Review the exact reports
@@ -380,6 +410,7 @@ the resolved value and its source. The reference is excluded from folder discove
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
 Folder views indent sub-issues under their master without divider lines.
+The issue list shows a spinner beside active issues and clears it when work stops.
 
 **Is default folder** appears first in Folder defaults and never inherits. Exactly one issue folder
 is the default for creation without an explicit destination. Zero or multiple
@@ -702,6 +733,7 @@ normal source freshness and approval checks apply before the task starts.
 The header shows the running Factory server's Node.js heap usage and effective
 heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
+The server controls reserve a stable space for the reading as its value changes.
 
 The header counts running actions and open temporary chats. **No new actions** is
 an on/off switch. Turning it on blocks new work. All chats remain available, including opening
@@ -715,9 +747,10 @@ need their existing reconciliation workflow.
 
 The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.
-The count opens the **Action list**. Every action and temporary chat counted in
-the header has a row, including archive deletion and other operations without an
-issue link. Unlinked rows show the action name, target and status and include
+The count opens the **Action list** once Factory has loaded the server status.
+Every action and temporary chat counted in the header has a row, including
+archive deletion and other operations without an issue link. Unlinked rows show
+the action name, target and status and include
 an Action output link when one is available. The list also keeps recent stopped
 work that can be resumed or skipped. Completed and incomplete cleanup results
 are available on the issue page. The open list refreshes while it is visible.
@@ -792,7 +825,8 @@ available levels. Saving changes keeps each issue’s report and route history.
 
 ## Issue PR delivery
 
-**Publish PR** uses the saved Destination. **Merge** starts by fetching that
+**Publish PR** uses the saved Destination. The preview refreshes when the issue
+is renamed. **Merge** starts by fetching that
 target into the issue checkout and combining it with the issue branch. Factory
 resolves conflicts in the checkout and pushes the resulting commit. GitHub must
 observe that commit before Factory checks PR readiness. If the target advances,

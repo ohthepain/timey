@@ -556,7 +556,9 @@ test('Flow workspace exposes overnight reports and drafts only in the full view'
   const flows = createIssueFlows(service);
   t.after(() => flows.close());
   const folder = 'Save repairs';
+  const previous = { id: 'earlier-folder-run', folder, status: 'stopped', issues: [] };
   const report = { id: 'folder-run', folder, status: 'finished', issues: [] };
+  flows.overnight.save(previous);
   flows.overnight.save(report);
   const draft = await flows.action({
     action: 'project-night-save',
@@ -566,6 +568,7 @@ test('Flow workspace exposes overnight reports and drafts only in the full view'
 
   const full = await flows.view();
   assert.deepEqual(full.folderRuns, { [folder]: report });
+  assert.deepEqual(full.nightTiming.history, [report, previous]);
   assert.deepEqual(full.projectNightRuns, [draft]);
 
   const request = await flows.view(id, { requestOnly: true });

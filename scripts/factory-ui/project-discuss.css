@@ -609,3 +609,26 @@
 .project-discuss-main {
   --discuss-chat-background: #171717;
 }
+
+.discuss-dictation-control {
+  position: relative;
+}
+.discuss-dictation-tooltip {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  inset-block-end: calc(100% + 4px);
+  inset-inline-end: 0;
+  white-space: nowrap;
+  padding: 5px 8px;
+  border: 1px solid #454848;
+  border-radius: 6px;
+  color: #eee;
+  background: #262828;
+  font-size: 12px;
+  pointer-events: none;
+}
+.discuss-icon-control:hover + .discuss-dictation-tooltip,
+.discuss-icon-control:focus-visible + .discuss-dictation-tooltip {
+  display: block;
+}

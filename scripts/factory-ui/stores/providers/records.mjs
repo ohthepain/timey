@@ -2,6 +2,7 @@ import { observeActivity } from '../../diagnostic-activity.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { recordPayload, withRecordPayloads } from './record-payloads.mjs';
+import { retainedIssueIds } from '../deletion-retention.mjs';
 
 const readScopes = new AsyncLocalStorage();
 
@@ -119,7 +120,10 @@ async function pack(value, artifacts, allowInlineLarge, inlineLimit) {
   if (body.length <= inlineLimit || (!artifacts && allowInlineLarge))
     return { encoding: 'json', value: JSON.parse(body.toString()) };
   assertStore(artifacts?.put && artifacts?.get, 'Large store values require a configured Artifact store.');
-  return { encoding: 'artifact', ref: await artifacts.put({ body, mediaType: 'application/json' }) };
+  return {
+    encoding: 'artifact',
+    ref: await artifacts.put({ body, mediaType: 'application/json', purpose: 'coordination' }),
+  };
 }
 
 function boundedReferenceIndex(index) {
@@ -131,12 +135,13 @@ function indexRecordReferences(payload, value) {
   const referenceIndex = {
     version: 1,
     ...(typeof value?.kind === 'string' && { kind: value.kind }),
-    refs: references(value).map(({ storeId, key, sha256, bytes, mediaType }) => ({
+    refs: references(value).map(({ storeId, key, sha256, bytes, mediaType, purpose }) => ({
       storeId,
       key,
       sha256,
       bytes,
       ...(typeof mediaType === 'string' && { mediaType }),
+      ...(purpose === 'coordination' && { purpose }),
     })),
   };
   return boundedReferenceIndex(referenceIndex) ? { ...payload, referenceIndex } : payload;
@@ -169,6 +174,17 @@ function references(value) {
   }
   visit(value);
   return [...retained.values()];
+}
+
+function projectReferences(sources) {
+  const issues = new Set();
+  const assets = new Set();
+  for (const { key, value, payload } of sources) {
+    for (const issueId of retainedIssueIds({ key, value })) issues.add(issueId);
+    const ownsAssets = !key.startsWith('artifact-locations/') && value?.kind !== 'move-issue';
+    for (const ref of references(ownsAssets ? [value, payload] : payload)) assets.add(ref.sha256 + ':' + ref.bytes);
+  }
+  return { issues: [...issues].sort(), assets: [...assets].sort() };
 }
 
 function inventoryRecord(record, storeId) {
@@ -286,19 +302,39 @@ async function collectRetained(backend, decode, unpackPayload, settings) {
   const receipts = [];
   const projectRecord = referencesOnly ? referenceDetails : unchanged;
   const projectReceipt = referencesOnly ? referenceReceiptDetails : unchanged;
-  const visitRecord = async (record) => {
-    const decoded = await decodedWithRefs(record, decode, onUnreadable, referencesOnly);
+  const readRecord = (record) => decodedWithRefs(record, decode, onUnreadable, referencesOnly);
+  const readReceipt = (entry) => readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly);
+  const keepRecord = async (decoded) => {
     if (excludeArtifactInventory && inventoryRecord(decoded, storeId)) return;
     if (onRecord) await onRecord(decoded);
     else records.push(projectRecord(decoded));
   };
-  const visitReceipt = async (entry) => {
-    const receipt = await readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly);
+  const keepReceipt = async (receipt) => {
     if (!receipt || (excludeArtifactInventory && isInventoryReceipt(receipt, storeId))) return;
     if (onReceipt) await onReceipt(receipt);
     else receipts.push(projectReceipt(receipt));
   };
-  await visitRetained(backend, referencesOnly || onRecord || onReceipt, visitRecord, visitReceipt);
+  if (settings.issueId) {
+    await backend.retainedIssuePayloads(settings.issueId, async (batch) => {
+      const entries = await Promise.all(
+        batch.map(async ({ record, receipt }) => ({
+          record: record && (await readRecord(record)),
+          receipt: receipt && (await readReceipt(receipt)),
+        }))
+      );
+      for (const { record, receipt } of entries) {
+        if (record) await keepRecord(record);
+        if (receipt) await keepReceipt(receipt);
+      }
+    });
+  } else {
+    await visitRetained(
+      backend,
+      referencesOnly || onRecord || onReceipt,
+      async (record) => keepRecord(await readRecord(record)),
+      async (entry) => keepReceipt(await readReceipt(entry))
+    );
+  }
   return { records, receipts };
 }
 
@@ -368,6 +404,29 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
   }
   return {
     id: storeId,
+    ...(backend.retainedIssuePayloads && {
+      indexedRetention: true,
+      assetCounts: (assets) => backend.assetCounts(assets),
+      releasedArtifactUploads: async (limit) => Promise.all((await backend.releasedArtifactUploads(limit)).map(decode)),
+      rebuildRetentionIndex: () =>
+        backend.rebuildRetentionIndex((stage) =>
+          collectRetained(backend, decode, unpackPayload, {
+            storeId,
+            onRecord: (record) =>
+              stage('record', record.key, projectReferences([{ ...record, payload: record.payloadRef }])),
+            onReceipt(receipt) {
+              const projection = projectReferences(
+                receipt.records.map((record) => ({ ...record, payload: record.payloadRef }))
+              );
+              if (receipt.payloadRef) {
+                const { sha256, bytes } = receipt.payloadRef;
+                projection.assets.push(sha256 + ':' + bytes);
+              }
+              return stage('receipt', receipt.id, projection);
+            },
+          })
+        ),
+    }),
     ...(backend.transaction && {
       transaction: (run) =>
         observeActivity('stores', 'Metadata transaction', { store: storeId }, () =>
@@ -483,6 +542,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
       referencesOnly = false,
       onRecord,
       onReceipt,
+      issueId,
     } = {}) {
       return collectRetained(backend, decode, unpackPayload, {
         excludeArtifactInventory,
@@ -491,6 +551,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         referencesOnly,
         onRecord,
         onReceipt,
+        issueId,
       });
     },
     async artifactReceipts(ref) {
@@ -507,6 +568,10 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         }
       );
       return receipts;
+    },
+    async retainedReceipt(id) {
+      const receipt = await backend.receipt(id);
+      return receipt && !receipt.deleted ? retainedReceipt({ id, receipt }, decode, unpackPayload) : null;
     },
     async retireReceipts(input) {
       return readScopes.exit(async () => {
@@ -560,8 +625,24 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
           ...(recordReferenceIndexes.some(Boolean) &&
             boundedReferenceIndex(recordReferenceIndexes) && { recordReferenceIndexes }),
         };
+        const projection = backend.retainedIssuePayloads
+          ? request.writes.map(({ key, value }, index) =>
+              value === null ? null : projectReferences([{ key, value, payload: writes[index].record.value.ref }])
+            )
+          : undefined;
+        const receiptProjection =
+          projection &&
+          projectReferences(
+            writes.flatMap(({ key, record }, index) =>
+              record ? [{ key, value: request.writes[index].value, payload: record.value.ref }] : []
+            )
+          );
+        if (receiptProjection && receipt.result.ref) {
+          const { sha256, bytes } = receipt.result.ref;
+          receiptProjection.assets.push(sha256 + ':' + bytes);
+        }
         const committed = await observeActivity('stores', 'Write records', { store: storeId }, () =>
-          backend.commit({ ...request, writes, receipt })
+          backend.commit({ ...request, writes, receipt, projection, receiptProjection })
         );
         if (committed === receipt) return writtenValues(request, records);
         const result = await unpack(committed.result, artifacts);

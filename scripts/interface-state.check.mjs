@@ -8,11 +8,22 @@ function discussFixture(t) {
     url: 'http://localhost/?projectTab=discuss',
     runScripts: 'outside-only',
   });
-  t.after(() => dom.window.close());
   const { window } = dom;
+  const observers = [];
+  window.MutationObserver = class extends window.MutationObserver {
+    constructor(callback) {
+      super(callback);
+      observers.push(this);
+    }
+  };
+  t.after(() => {
+    for (const observer of observers) observer.disconnect();
+    window.close();
+  });
   const load = (name) => window.eval(readFileSync(new URL('./factory-ui/' + name, import.meta.url), 'utf8'));
   load('view-state.js');
   load('activity-indicator-ui.js');
+  load('ai-text-ui.js');
   load('issue-chat-ui.js');
   load('skill-select.js');
   load('project-discuss-ui.js');

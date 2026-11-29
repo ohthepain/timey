@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readRequiredSkillSets } from './factory-ui/required-skills.mjs';
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
 
 export async function projectDiscussBrowserChecks({ page, service, project, poll, screenshot, output }) {
@@ -58,14 +59,32 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     }),
   };
   await page.addInitScript(() => {
+    window.discussSpeech = { starts: [], installs: [], languagePack: 'downloadable' };
     window.SpeechRecognition = class {
+      quality = 'command';
+      get processLocally() {
+        return this.local ?? false;
+      }
+      set processLocally(value) {
+        this.local = value;
+      }
+      static async available({ quality }) {
+        if (quality === 'dictation' && window.discussSpeech.dictationPackUnavailable) return 'unavailable';
+        return window.discussSpeech.languagePack;
+      }
+      static async install(options) {
+        window.discussSpeech.installs.push(options);
+        window.discussSpeech.languagePack = 'available';
+        return true;
+      }
       start() {
         window.discussSpeechRecognition = this;
-        if (window.manualDiscussDictation) return;
-        setTimeout(() => {
-          this.onresult?.({ results: [Object.assign([{ transcript: 'dictated words' }], { isFinal: true })] });
+        window.discussSpeech.starts.push(this.processLocally);
+        if (this.processLocally) return;
+        queueMicrotask(() => {
+          this.onerror?.({ error: 'network' });
           this.onend?.();
-        }, 30);
+        });
       }
       stop() {
         this.onend?.();
@@ -113,13 +132,17 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     (value) => value === 'Persisted unsent draft',
     'Draft was lost after reload.'
   );
-  await page.locator('#discuss-mic').click();
-  await poll(
-    () => page.locator('#discuss-draft').inputValue(),
-    (value) => value.endsWith('dictated words'),
-    'Dictation was not added to editable input.'
-  );
+  const dictationEvidence = {
+    sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    recognizer: 'Injected browser speech recognition. No live microphone used.',
+    observations: [],
+  };
+  const dictationProofPath = join(output, 'project-discuss-dictation.json');
+  const saveDictationEvidence = () =>
+    writeFileSync(dictationProofPath, JSON.stringify(dictationEvidence, null, 2) + '\n');
+  dictationEvidence.entryPoints = await checkDictationEntryPoints(page);
   assert.equal(calls.length, 1, 'Dictation must not send');
+  saveDictationEvidence();
   await page.locator('#discuss-draft').fill('/grilling');
   await page.locator('#discuss-form .skill-option').filter({ hasText: 'grilling' }).waitFor();
   await page.locator('#discuss-draft').press('Enter');
@@ -265,34 +288,18 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   );
   assert.equal(calls.at(-1).text, 'Continue after failure');
 
-  const dictationEvidence = { recognizer: 'Injected browser speech recognition', observations: [] };
-  const dictationProofPath = join(dirname(project), 'project-discuss-dictation.json');
-  async function speechResult(transcript, isFinal = true) {
-    await page.evaluate(
-      ({ transcript, isFinal }) => {
-        window.discussSpeechRecognition.onresult({
-          results: [Object.assign([{ transcript }], { isFinal })],
-        });
-      },
-      { transcript, isFinal }
-    );
-  }
   async function dictate(text, { interim = null, original = '', beforeEnd = null } = {}) {
     await page.locator('#discuss-draft').fill(original);
-    await page.evaluate(() => {
-      window.manualDiscussDictation = true;
-    });
     const before = calls.length;
-    await page.locator('#discuss-mic').click();
+    await startSpeech(page, () => page.locator('#discuss-mic').click());
     if (interim !== null) {
-      await speechResult(interim, false);
+      await speechResult(page, interim, false);
       assert.equal(calls.length, before, 'An interim spoken command must not send.');
       assert.equal(await page.locator('#discuss-draft').inputValue(), original + (original ? ' ' : '') + interim);
     }
-    await speechResult(text);
+    await speechResult(page, text);
     if (beforeEnd) await beforeEnd();
-    await page.evaluate(() => window.discussSpeechRecognition.onend());
-    await page.locator('#discuss-mic[aria-label="Start dictation"]').waitFor();
+    await endSpeech(page);
     return before;
   }
   async function recordDictation(text, before) {
@@ -304,7 +311,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
       status: await page.locator('#discuss-voice-status').textContent(),
     };
     dictationEvidence.observations.push(observation);
-    writeFileSync(dictationProofPath, JSON.stringify(dictationEvidence, null, 2) + '\n');
+    saveDictationEvidence();
     return observation;
   }
   const spokenSendBefore = await dictate('Explain this code go', { interim: 'Explain this code go' });
@@ -366,7 +373,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   const editedBefore = await dictate('Explain this code go', {
     beforeEnd: async () => {
       await page.locator('#discuss-draft').fill('Edited prompt go');
-      await speechResult('Late transcript go');
+      await speechResult(page, 'Late transcript go');
     },
   });
   await poll(
@@ -386,7 +393,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
         'The conversation did not switch during dictation.'
       );
       await page.locator('#discuss-draft').fill('Other conversation go');
-      await speechResult('Late transcript go');
+      await speechResult(page, 'Late transcript go');
     },
   });
   await poll(
@@ -608,6 +615,149 @@ async function conversationTabOverflowChecks({ page, service, project, screensho
     await screenshot('project-discuss-tabs-' + width);
   }
   await page.setViewportSize({ width: 1440, height: 960 });
+}
+
+async function startSpeech(page, start) {
+  const before = await page.evaluate(() => window.discussSpeech.starts.length);
+  await start();
+  await page.waitForFunction((count) => window.discussSpeech.starts.length === count + 1, before);
+  await page.locator('#discuss-mic[aria-label="Stop dictation"]').waitFor();
+}
+
+function speechResult(page, transcript, isFinal = true) {
+  return page.evaluate(
+    ({ transcript, isFinal }) => {
+      window.discussSpeechRecognition.onresult?.({ results: [Object.assign([{ transcript }], { isFinal })] });
+    },
+    { transcript, isFinal }
+  );
+}
+
+async function endSpeech(page) {
+  await page.evaluate(() => window.discussSpeechRecognition.onend?.());
+  await page.locator('#discuss-mic[aria-label="Start dictation"]').waitFor();
+}
+
+async function saveDictationShortcuts(page, hotkeys) {
+  const preferences = await page.request.get('/api/project-preferences');
+  assert.equal(preferences.status(), 200);
+  const { revision } = await preferences.json();
+  const saved = await page.request.post('/api/project-preferences', {
+    headers: { 'X-Factory-Action': 'manual', Origin: new URL(page.url()).origin },
+    data: { revision, hotkeys },
+  });
+  assert.equal(saved.status(), 200, await saved.text());
+  await page.evaluate(() => window.FactoryHotkeys.refresh());
+}
+
+async function checkDictationEntryPoints(page) {
+  const microphone = page.locator('#discuss-mic');
+  const draft = page.locator('#discuss-draft');
+  const tooltip = page.locator('#discuss-form').getByRole('tooltip');
+  const idleMicrophone = page.locator('#discuss-mic[aria-label="Start dictation"]');
+  const initialDraft = await draft.inputValue();
+
+  await microphone.hover();
+  await tooltip.waitFor();
+  const hoverHint = await tooltip.textContent();
+  assert.equal(hoverHint, 'Dictate (Alt+D)');
+  await startSpeech(page, () => microphone.click());
+  await speechResult(page, 'spoken by click');
+  await endSpeech(page);
+  const clickDraft = await draft.inputValue();
+  assert.equal(clickDraft, initialDraft + ' spoken by click');
+
+  await page.locator('#project-tab-discuss').hover();
+  await microphone.focus();
+  await page.keyboard.press('Shift+Tab');
+  await tooltip.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Tab');
+  assert.equal(await microphone.evaluate((node) => node === document.activeElement), true);
+  await tooltip.waitFor();
+  const focusHint = await tooltip.textContent();
+  assert.equal(focusHint, hoverHint);
+  await page.keyboard.down('Alt');
+  await startSpeech(page, () => page.keyboard.down('d'));
+  await speechResult(page, 'spoken by held shortcut');
+  await page.keyboard.up('d');
+  await page.keyboard.up('Alt');
+  await idleMicrophone.waitFor();
+  const holdDraft = await draft.inputValue();
+  assert.equal(holdDraft, clickDraft + ' spoken by held shortcut');
+
+  await saveDictationShortcuts(page, { dictateCold: 'Ctrl+Shift+K' });
+  await microphone.hover();
+  await tooltip.waitFor();
+  const combinedHint = await tooltip.textContent();
+  assert.equal(combinedHint, 'Dictate (Alt+D / Ctrl+Shift+K)');
+  await draft.hover();
+  await draft.focus();
+  await startSpeech(page, () => page.keyboard.press('Control+Shift+k'));
+  await speechResult(page, 'spoken by toggle shortcut');
+  await page.keyboard.press('Control+Shift+k');
+  await idleMicrophone.waitFor();
+  const toggleDraft = await draft.inputValue();
+  assert.equal(toggleDraft, holdDraft + ' spoken by toggle shortcut');
+
+  const failedDictation = await checkFailedDictation(page, toggleDraft);
+  const defaultPack = await checkDefaultDictationPack(page, toggleDraft);
+  await saveDictationShortcuts(page, { dictateHot: '', dictateCold: '' });
+  await microphone.hover();
+  await tooltip.waitFor();
+  const disabledHint = await tooltip.textContent();
+  assert.equal(disabledHint, 'Dictate');
+
+  const { starts, installs } = await page.evaluate(() => window.discussSpeech);
+  assert.deepEqual(starts, [true, true, true, true, true], 'Each entry point should use the on-device recognizer.');
+  assert.deepEqual(installs, [
+    { langs: ['en-US'], processLocally: true, quality: 'dictation' },
+    { langs: ['en-US'], processLocally: true },
+  ]);
+  return {
+    hoverHint,
+    focusHint,
+    combinedHint,
+    disabledHint,
+    initialDraft,
+    clickDraft,
+    holdDraft,
+    toggleDraft,
+    failedDictation,
+    defaultPack,
+    onDeviceStarts: starts.length,
+    installedLanguagePack: installs[0],
+  };
+}
+
+async function checkDefaultDictationPack(page, originalDraft) {
+  await page.evaluate(() => {
+    window.discussSpeech.dictationPackUnavailable = true;
+    window.discussSpeech.languagePack = 'downloadable';
+  });
+  await startSpeech(page, () => page.locator('#discuss-mic').click());
+  const quality = await page.evaluate(() => window.discussSpeechRecognition.quality);
+  assert.equal(quality, 'command');
+  await speechResult(page, 'spoken with the default pack');
+  await endSpeech(page);
+  const draft = await page.locator('#discuss-draft').inputValue();
+  assert.equal(draft, originalDraft + ' spoken with the default pack');
+  return { quality, draft };
+}
+
+async function checkFailedDictation(page, originalDraft) {
+  const draft = page.locator('#discuss-draft');
+  await startSpeech(page, () => page.locator('#discuss-mic').click());
+  await speechResult(page, 'interim words', false);
+  const interimDraft = await draft.inputValue();
+  assert.equal(interimDraft, originalDraft + ' interim words');
+  await page.evaluate(() => window.discussSpeechRecognition.onerror?.({ error: 'network' }));
+  await speechResult(page, 'late transcript go');
+  await endSpeech(page);
+  const status = await page.locator('#discuss-voice-status').textContent();
+  assert.match(status, /Dictation failed: network/);
+  const restoredDraft = await draft.inputValue();
+  assert.equal(restoredDraft, originalDraft);
+  return { originalDraft, interimDraft, restoredDraft, status };
 }
 
 function contextFixture(text) {

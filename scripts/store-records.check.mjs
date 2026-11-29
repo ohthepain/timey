@@ -851,6 +851,47 @@ test('a projected Postgres scan returns matching operations across snapshot page
   assert.deepEqual(statements, ['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', 'COMMIT']);
 });
 
+test('Postgres reads indexed deletion payloads concurrently and visits them in index order', async (t) => {
+  const keys = Array.from({ length: 6 }, (_, index) => 'evidence/example/' + index);
+  let activeReads = 0;
+  let maxActiveReads = 0;
+  const query = async (_statement, args) => ({
+    rows:
+      args?.[2] === 'example' && args[4] === ''
+        ? keys.map((key) => ({
+            kind: 'record',
+            source_id: key,
+            key,
+            revision: 'stored',
+            value: { encoding: 'artifact', ref: { key } },
+          }))
+        : [],
+  });
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  const store = await openRecordStore(
+    { kind: 'postgres', id: 'readonly', connectionString: 'postgresql://fixture@localhost/factory_readonly_fixture' },
+    {
+      root: process.cwd(),
+      projectId: 'readonly-fixture',
+      readOnly: true,
+      artifacts: {
+        async get({ key }) {
+          maxActiveReads = Math.max(maxActiveReads, ++activeReads);
+          await new Promise((resolve) => setImmediate(resolve));
+          activeReads--;
+          return Buffer.from(JSON.stringify({ key }));
+        },
+      },
+    }
+  );
+  t.after(() => store.close());
+
+  const visited = [];
+  await store.retainedPayloads({ issueId: 'example', onRecord: ({ value }) => visited.push(value.key) });
+  assert.deepEqual(visited, keys);
+  assert.equal(maxActiveReads, 4);
+});
+
 test('Postgres deletion admission selects pending operations and checks legacy external payloads', async (t) => {
   const artifactReads = [];
   const operation = (id, status, input) => ({ id, kind: 'save-flow', status, input });

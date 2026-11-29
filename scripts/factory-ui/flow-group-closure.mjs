@@ -9,7 +9,7 @@ import {
   repairChildObservations,
 } from './flow-repair-evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
-import { groupLiveProofStatuses } from './flow-live-proof.mjs';
+import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
@@ -74,21 +74,15 @@ function workVerdicts(root, flow) {
   return new Map(attempts.flatMap((attempt) => attemptVerdicts(root, attempt)));
 }
 
-function liveVerdict(flow, attachment) {
-  const authorization = flow.liveProof.authorizations.find(({ id }) => id === attachment.authorizationId);
+function liveClosureProof(requirements, candidate) {
+  const missing = requirements.filter(({ status }) => status === 'unresolved');
   return {
-    status: attachment.status,
-    ...authorization.candidate,
-    attachmentId: attachment.id,
-    observation: attachment.observations.map(({ observed }) => observed).join('\n'),
-  };
-}
-
-function liveClosureProof(flow, live, work) {
-  return {
-    verdict: live.latest ? liveVerdict(flow, live.latest) : work,
-    applicability: live.usable ? 'Live proof matches the current candidate.' : live.reason,
-    outstandingProof: live.usable ? null : live.check,
+    requirements,
+    verdict: missing.length ? null : { status: 'passed', ...candidate },
+    applicability: missing.length
+      ? missing.map(({ reason }) => reason).join('; ')
+      : 'Live proof matches the current candidate.',
+    outstandingProof: missing.map(({ check }) => check).join('\n') || null,
   };
 }
 
@@ -115,17 +109,18 @@ function workClosureProof(child, verdict, candidate) {
   return { verdict, applicability, outstandingProof: null };
 }
 
-function childClosureProof(child, work, live, flow, candidate, browserReplay, repairObservation) {
+function childClosureProof(child, work, live, candidate, browserReplay, repairObservation) {
   const verdict = work.get(child.id) ?? null;
-  const liveStatus = live.get(child.id);
+  const requirements = live.filter(({ id }) => id === child.id);
   const replay = qualifyReplay(browserReplay, verdict);
-  const proof = liveStatus
-    ? liveClosureProof(flow, liveStatus, verdict)
+  const proof = requirements.length
+    ? liveClosureProof(requirements, candidate)
     : replayClosureProof(child, verdict, candidate, replay, repairObservation);
   return {
     id: child.id,
     title: child.title,
     ...proof,
+    verdict: verdict ?? proof.verdict,
     browserReplay: replay,
     repairObservation,
   };
@@ -205,13 +200,12 @@ function closureChildren(root, issue, flow, candidate, receipt, children) {
     repairChildObservations(root, repair, candidate).map(({ id, ...observation }) => [id, observation])
   );
   const work = workVerdicts(root, flow);
-  const live = new Map(groupLiveProofStatuses(issue, flow, candidate, root).map((status) => [status.child.id, status]));
+  const live = groupLiveProofSummary(issue, flow, candidate, root);
   return children.map((child) =>
     childClosureProof(
       child,
       work,
       live,
-      flow,
       candidate,
       childReplay(replay, child.id),
       childRepair(repair, repairs.get(child.id))
