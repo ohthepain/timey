@@ -16,7 +16,10 @@ import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
 import { investigationReportsBrowserChecks } from './flow-browser-investigation-reports.mjs';
 import { folderLayoutBrowserChecks, reportLibraryBrowserChecks } from './flow-browser-list-layouts.mjs';
-import { issueStatusFoldersBrowserChecks } from './flow-browser-issue-status-folders.mjs';
+import {
+  folderIssueProgressBrowserChecks,
+  issueStatusFoldersBrowserChecks,
+} from './flow-browser-issue-status-folders.mjs';
 import {
   issueDiscussWorkspaceChecks,
   reopenWorkspaceChecks,
@@ -819,6 +822,9 @@ try {
   });
   await check('Status pseudo-folders track project issues without moving them', () =>
     issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, root })
+  );
+  await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
+    folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
   );
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
