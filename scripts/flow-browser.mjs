@@ -2979,7 +2979,9 @@ try {
     const uncommitted = join(checkout, 'draft.txt');
     writeFileSync(uncommitted, 'Uncommitted work.');
     page.once('dialog', (dialog) => void dialog.accept());
-    await Promise.all([page.getByText('Worktree deleted.', { exact: true }).waitFor(), menu.selectOption('delete')]);
+    await menu.selectOption('delete');
+    await page.getByText('Worktree deleted.', { exact: true }).waitFor({ state: 'attached' });
+    await page.locator('#worktree-menu:disabled[title="This issue’s worktree has been deleted."]').waitFor();
     assert.equal(await menu.isDisabled(), true);
     assert.equal(await menu.getAttribute('title'), 'This issue’s worktree has been deleted.');
     assert.throws(() => readFileSync(join(checkout, 'source.txt')), /ENOENT/);
