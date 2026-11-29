@@ -5,6 +5,7 @@ import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { listAvailableSkills } from './factory-ui/skills.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
+import { writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 export async function localNotesBrowserChecks({ page, service, project, poll, screenshot, output, candidate }) {
   if (await page.locator('#discuss-draft').isVisible())
@@ -43,73 +44,9 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     }),
   };
   const notes = new LocalNotes(project);
-  await page.goto('/');
+  const second = await checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate });
   const field = page.locator('#local-note-text');
-  const disclosure = page.locator('#local-notes-toggle');
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
-  assert.equal(await field.isVisible(), false);
-  await disclosure.click();
-  await field.fill('Remember the quick thought');
-  await field.press('Enter');
-  await page.getByRole('button', { name: 'Remember the quick thought', exact: true }).waitFor();
-  assert.equal(await field.inputValue(), '');
-  const otherDisclosure = page.locator('.sidebar-files .folder-disclosure').first();
-  await otherDisclosure.waitFor();
-  const caretStyle = (button) => {
-    const style = getComputedStyle(button, '::before');
-    return { clipPath: style.clipPath, width: style.width, height: style.height, background: style.backgroundColor };
-  };
-  assert.deepEqual(await disclosure.evaluate(caretStyle), await otherDisclosure.evaluate(caretStyle));
-  const expandedTransform = await disclosure.evaluate((button) => getComputedStyle(button, '::before').transform);
-  await field.fill('Unfinished local note');
-  await disclosure.click();
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
-  assert.equal(await disclosure.getAttribute('aria-label'), 'Expand Local notes');
-  assert.equal(await field.isVisible(), false);
-  assert.equal(await page.locator('#local-note-list').isVisible(), false);
-  const collapsedTransform = await disclosure.evaluate((button) => getComputedStyle(button, '::before').transform);
-  assert.notEqual(collapsedTransform, expandedTransform);
-  await page.reload();
-  await disclosure.waitFor();
-  const collapsedAfterReload = await disclosure.getAttribute('aria-expanded');
-  assert.equal(collapsedAfterReload, 'false', 'Notes must stay collapsed after refresh.');
-  assert.equal(await field.isVisible(), false);
-  assert.equal(await disclosure.getAttribute('aria-label'), 'Expand Local notes');
-  await screenshot('local-notes-collapsed');
-  await disclosure.click();
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
-  assert.equal(await field.isVisible(), true);
-  assert.equal(await field.inputValue(), 'Unfinished local note');
-  await page.getByRole('button', { name: 'Remember the quick thought', exact: true }).waitFor();
-  assert.equal(
-    await disclosure.evaluate((button) => getComputedStyle(button, '::before').transform),
-    expandedTransform
-  );
-  await page.reload();
-  await disclosure.waitFor();
-  const expandedAfterReload = await disclosure.getAttribute('aria-expanded');
-  assert.equal(expandedAfterReload, 'true', 'Notes must stay expanded after refresh.');
-  assert.equal(await field.isVisible(), true);
-  assert.equal(await field.inputValue(), 'Unfinished local note');
-  assert.equal(await disclosure.getAttribute('aria-label'), 'Collapse Local notes');
-  await screenshot('local-notes-expanded');
-  writeFileSync(
-    join(output, 'local-notes-disclosure.json'),
-    JSON.stringify(
-      { candidate, collapsedAfterReload, expandedAfterReload, draftAfterReload: await field.inputValue() },
-      null,
-      2
-    ) + '\n'
-  );
-  await field.fill('');
-  await page.reload();
-  await page.getByRole('button', { name: 'Remember the quick thought', exact: true }).waitFor();
-  await page.keyboard.press('Alt+n');
-  await page.locator('#local-note-editor[open]').waitFor();
-  await page.locator('#local-note-edit-text').fill('Second thought');
-  await page.locator('#local-note-edit-form').locator('button[type="submit"]').click();
-  await page.getByRole('button', { name: 'Second thought', exact: true }).waitFor();
-  const second = notes.view().notes.find((note) => note.text === 'Second thought');
+  const quick = page.locator('#local-note-quick');
   const row = page.locator(`[data-note-id="${second.id}"]`);
   await row.locator('summary').click();
   await row.locator('[data-note-action="down"]').click();
@@ -120,13 +57,6 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   );
   await row.getByRole('checkbox').check();
   await poll(() => notes.get(second.id).done, Boolean, 'Note completion');
-  await row.locator('[data-note-edit]').click();
-  await page.locator('#local-note-edit-text').fill('Edited second thought');
-  await page.locator('#local-note-edit-form').locator('button[type="submit"]').click();
-  await row
-    .locator('[data-note-edit]')
-    .filter({ hasText: /^Edited second thought$/ })
-    .waitFor();
   await screenshot('local-notes-sidebar');
   await row.locator('[data-note-action="discuss"]').click();
   await page.locator('#discuss-draft').waitFor();
@@ -213,6 +143,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   );
   await page.getByText('Original note deleted.', { exact: true }).waitFor();
   assert.equal(turns.length, 1);
+  await quick.click();
   await field.fill('Draft survives reload');
   await page.reload();
   assert.equal(await field.inputValue(), 'Draft survives reload');
@@ -223,6 +154,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     { text: '<Count> & listen.\nKeep this next line hidden.', preview: '<Count> & listen.' },
   ];
   for (const note of sentenceNotes) {
+    await quick.click();
     await field.fill(note.text);
     await field.press('Enter');
     await page.getByRole('button', { name: note.preview, exact: true }).waitFor();
@@ -234,20 +166,180 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     await button.waitFor();
     assert.equal(await button.textContent(), note.preview);
     await button.click();
-    assert.equal(await page.locator('#local-note-edit-text').inputValue(), note.text);
+    assert.equal(await field.inputValue(), note.text);
     await page.locator('#local-note-edit-cancel').click();
   }
   await screenshot('local-notes-first-sentences');
   await checkNoteRecommendations({ page, notes, turns, poll, screenshot, output });
   return [
-    'Inline and shortcut capture persist across reloads',
-    'Edit, completion and order are retained',
+    'The hidden inline editor opens and receives focus from + Note and Alt+N',
+    'Create, edit in place, cancel, and stale edit protection preserve the intended saved text',
+    'An unsaved draft stays visible and can be saved after using the issue sidebar',
+    'Note completion and order are retained',
     'Discuss prepares quietly and only Send starts a reply',
     'Issue creation is prefilled and links back before optional deletion',
     `The sidebar retains Open issue #${issueNumber} after reload and opens that issue`,
     'Unsaved capture draft survives reload',
     'Multi-sentence notes show only their first sentence and retain the full text in the editor',
   ];
+}
+
+async function checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate }) {
+  const issues = ['First issue for the notes draft', 'Second issue for the notes draft'];
+  const issueIds = issues.map((_, index) => '20261129-inline-notes-fixture-' + index);
+  for (const [index, title] of issues.entries())
+    await writeBrowserIssue(project, { id: issueIds[index], title, body: 'Navigation keeps the Notes draft.' });
+  const original = notes.action({ action: 'create', text: 'Remember the quick thought' }).notes[0];
+  await page.goto('/?issue=' + issueIds[0]);
+  const field = page.locator('#local-note-text');
+  const quick = page.locator('#local-note-quick');
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true }).and(page.locator('#local-note-edit-cancel'));
+  const saveChanges = page
+    .getByRole('button', { name: 'Save changes', exact: true })
+    .and(page.locator('#local-note-form button[type="submit"]'));
+  const originalRow = page.getByRole('button', { name: original.text, exact: true });
+  await originalRow.waitFor();
+  assert.equal(await quick.isVisible(), true);
+  assert.equal(await field.isVisible(), false);
+  await screenshot('local-notes-initial');
+  const verifyBlankFocus = async () => {
+    await field.waitFor();
+    assert.equal(await field.evaluate((element) => document.activeElement === element), true);
+    assert.equal(await field.inputValue(), '');
+  };
+  await page.keyboard.press('Alt+n');
+  await verifyBlankFocus();
+  await cancel.click();
+  assert.equal(await field.isVisible(), false);
+  await quick.click();
+  await verifyBlankFocus();
+
+  const newText = 'Second thought. Keep the entire note.\nIt spans multiple lines.';
+  await field.fill(newText);
+  const titles = [];
+  for (const index of [1, 0]) {
+    await page.locator('#issue-list button[data-issue="' + issueIds[index] + '"]').click();
+    await poll(
+      () => page.locator('#issue-title').innerText(),
+      (value) => value === issues[index],
+      issues[index]
+    );
+    assert.equal(await field.isVisible(), true);
+    assert.equal(await field.inputValue(), newText);
+    titles.push(await page.locator('#issue-title').innerText());
+  }
+  await screenshot('local-notes-draft-after-navigation');
+  await field.press('Enter');
+  const preview = page.getByRole('button', { name: 'Second thought.', exact: true });
+  await preview.waitFor();
+  const created = notes.view().notes.find(({ text }) => text === newText);
+  assert.ok(created);
+  assert.equal(await field.isVisible(), false);
+
+  await preview.click();
+  assert.equal(await field.inputValue(), newText);
+  await field.fill('Edited second thought');
+  await saveChanges.click();
+  const edited = page.locator('[data-note-id="' + created.id + '"]').getByRole('button', {
+    name: 'Edited second thought',
+    exact: true,
+  });
+  await edited.waitFor();
+  const saved = notes.get(created.id);
+  assert.equal(saved.text, 'Edited second thought');
+  assert.equal(notes.view().notes.length, 2);
+  await edited.click();
+  await field.fill('Discard this draft');
+  await cancel.click();
+  assert.equal(await field.isVisible(), false);
+  assert.deepEqual(notes.get(created.id), saved);
+  await edited.click();
+  const textAfterCancel = await field.inputValue();
+  assert.equal(textAfterCancel, saved.text);
+  await cancel.click();
+
+  await originalRow.click();
+  const staleDraft = 'Edited in the browser';
+  await field.fill(staleDraft);
+  notes.action({ action: 'edit', id: original.id, text: 'Edited elsewhere', basis: notes.view().basis });
+  await page.getByRole('button', { name: 'Edited elsewhere', exact: true }).waitFor();
+  await saveChanges.click();
+  const conflict = page.getByText('Local notes changed. Refresh before saving this edit.', { exact: true });
+  await conflict.waitFor();
+  assert.equal(await field.isVisible(), true);
+  assert.equal(await field.inputValue(), staleDraft);
+  const textAfterConflict = notes.get(original.id).text;
+  assert.equal(textAfterConflict, 'Edited elsewhere');
+  const conflictMessage = await conflict.innerText();
+  await screenshot('local-notes-stale-draft');
+  await cancel.click();
+
+  await checkNotesDisclosure({ page, screenshot, candidate, output });
+  writeFileSync(
+    join(output, 'local-notes-inline-editor-proof.json'),
+    JSON.stringify(
+      {
+        candidate,
+        initially: 'Notes list and + Note visible, editor hidden',
+        openedBlankAndFocused: ['Alt+N', '+ Note'],
+        draftAfterIssueNavigation: { issues: titles, text: newText },
+        created,
+        edited: saved,
+        textAfterCancel,
+        conflict: { message: conflictMessage, draft: staleDraft, saved: textAfterConflict },
+      },
+      null,
+      2
+    ) + '\n'
+  );
+  return saved;
+}
+
+async function checkNotesDisclosure({ page, screenshot, candidate, output }) {
+  const field = page.locator('#local-note-text');
+  const disclosure = page.locator('#local-notes-toggle');
+  const otherDisclosure = page.locator('.sidebar-files .folder-disclosure').first();
+  await otherDisclosure.waitFor();
+  const caretStyle = (button) => {
+    const style = getComputedStyle(button, '::before');
+    return { clipPath: style.clipPath, width: style.width, height: style.height, background: style.backgroundColor };
+  };
+  assert.deepEqual(await disclosure.evaluate(caretStyle), await otherDisclosure.evaluate(caretStyle));
+  const transform = () => disclosure.evaluate((button) => getComputedStyle(button, '::before').transform);
+  const expandedTransform = await transform();
+  await page.locator('#local-note-quick').click();
+  await field.fill('Unfinished local note');
+  await disclosure.click();
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+  assert.equal(await disclosure.getAttribute('aria-label'), 'Expand Local notes');
+  assert.equal(await field.isVisible(), false);
+  assert.equal(await page.locator('#local-note-list').isVisible(), false);
+  assert.notEqual(await transform(), expandedTransform);
+  await page.reload();
+  const collapsedAfterReload = await disclosure.getAttribute('aria-expanded');
+  assert.equal(collapsedAfterReload, 'false', 'Notes stay collapsed after refresh.');
+  await screenshot('local-notes-collapsed');
+  await disclosure.click();
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
+  assert.equal(await field.isVisible(), true);
+  assert.equal(await field.inputValue(), 'Unfinished local note');
+  assert.equal(await transform(), expandedTransform);
+  await page.reload();
+  const expandedAfterReload = await disclosure.getAttribute('aria-expanded');
+  assert.equal(expandedAfterReload, 'true', 'Notes stay expanded after refresh.');
+  assert.equal(await disclosure.getAttribute('aria-label'), 'Collapse Local notes');
+  assert.equal(await field.isVisible(), true);
+  assert.equal(await field.inputValue(), 'Unfinished local note');
+  await screenshot('local-notes-expanded');
+  writeFileSync(
+    join(output, 'local-notes-disclosure.json'),
+    JSON.stringify(
+      { candidate, collapsedAfterReload, expandedAfterReload, draftAfterReload: await field.inputValue() },
+      null,
+      2
+    ) + '\n'
+  );
+  await page.locator('#local-note-edit-cancel').click();
 }
 
 async function fixtureCreateAndAdvance(service, session, context) {

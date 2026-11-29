@@ -463,6 +463,7 @@ async function assertCleanSidebarConsole() {
   assert.deepEqual(
     consoleErrorsAfterExpectedResponses([
       ['/api/issue-decision', 400, 'The test rejected the pending close.'],
+      ['/api/local-notes-action', 400, 'Local notes changed. Refresh before saving this edit.'],
       ['/api/server-heap', 503, 'The test made the heap reading unavailable.'],
       ['/api/flow-action', 400, 'Approve this issue before starting work.'],
       ['/api/flow-action', 400, 'A selected issue changed. Review and save the draft again before starting.'],
@@ -750,7 +751,6 @@ try {
     const ids = await seedSidebarOverflow();
     await page.goto('/');
     await page.locator('#sidebar-file-tree details').first().waitFor();
-    await page.locator('#local-notes-toggle').click();
     await page.evaluate(() => {
       const notes = document.getElementById('local-note-list');
       const files = document.getElementById('sidebar-file-tree');

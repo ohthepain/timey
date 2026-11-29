@@ -9,7 +9,7 @@
     disclosure.setAttribute('aria-expanded', String(!collapsed));
     disclosure.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Collapse ') + 'Local notes');
   }
-  setCollapsed(window.timeyView.read('local-notes-collapsed', true));
+  setCollapsed(window.timeyView.read('local-notes-collapsed', false));
   disclosure.addEventListener('click', () => {
     setCollapsed(!body.hidden);
     window.timeyView.write('local-notes-collapsed', body.hidden);
@@ -20,19 +20,47 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
   const list = document.getElementById('local-note-list');
+  const editor = document.getElementById('local-note-form');
   const field = document.getElementById('local-note-text');
+  const cancel = document.getElementById('local-note-edit-cancel');
+  const save = editor.querySelector('[type="submit"]');
+  const quick = document.getElementById('local-note-quick');
   const status = document.getElementById('local-note-status');
-  const editor = document.getElementById('local-note-editor');
-  const editText = document.getElementById('local-note-edit-text');
   const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
   let current = { notes: [], basis: '', issueNumbers: {} };
   let busy = false;
-  let editing = null;
-  let captureId = null;
-  const draftKey = 'timey-local-note-draft:' + location.host;
-  try {
-    field.value = sessionStorage.getItem(draftKey) || '';
-  } catch {}
+  const draftKey = 'timey-local-note-editor-draft:' + location.host;
+  const legacyDraftKey = 'timey-local-note-draft:' + location.host;
+  let draft = restoreDraft();
+  renderEditor();
+
+  function newDraft(text = '') {
+    return { action: 'create', id: crypto.randomUUID(), text };
+  }
+  function restoreLegacyDraft() {
+    const text = sessionStorage.getItem(legacyDraftKey);
+    return text ? newDraft(text) : null;
+  }
+  function restoreDraft() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(draftKey));
+      return typeof saved?.text === 'string' ? saved : restoreLegacyDraft();
+    } catch {
+      return null;
+    }
+  }
+  function persistDraft() {
+    try {
+      if (draft) sessionStorage.setItem(draftKey, JSON.stringify(draft));
+      else sessionStorage.removeItem(draftKey);
+      sessionStorage.removeItem(legacyDraftKey);
+    } catch {}
+  }
+  function renderEditor() {
+    field.value = draft ? draft.text : '';
+    save.textContent = draft && draft.action === 'edit' ? 'Save changes' : 'Save note';
+    editor.hidden = !draft;
+  }
 
   async function request(path, input) {
     const response = await fetch(
@@ -97,15 +125,32 @@
       root.removeAttribute('aria-busy');
     }
   }
-  function openEditor(note) {
-    editing = note
-      ? { action: 'edit', id: note.id, basis: current.basis }
-      : { action: 'create', id: crypto.randomUUID() };
-    editText.value = note?.text || '';
-    document.getElementById('local-note-editor-heading').textContent = note ? 'Edit note' : 'Quick note';
-    document.getElementById('local-note-edit-error').textContent = '';
-    editor.showModal();
-    editText.focus();
+  function openEditor(nextDraft) {
+    draft = nextDraft;
+    persistDraft();
+    renderEditor();
+    if (body.hidden) {
+      setCollapsed(false);
+      window.timeyView.write('local-notes-collapsed', false);
+    }
+    status.textContent = '';
+    field.focus();
+  }
+  function openNewNote() {
+    if (busy) return;
+    openEditor(draft?.action === 'create' ? draft : newDraft());
+  }
+  function openSavedNote(note) {
+    const saved = { action: 'edit', id: note.id, basis: current.basis, text: note.text };
+    openEditor(draft?.id === note.id ? draft : saved);
+  }
+  function closeEditor() {
+    const restoreFocus = editor.contains(document.activeElement);
+    const noteButton = list.querySelector(`[data-note-edit="${CSS.escape(draft.id)}"]`);
+    draft = null;
+    persistDraft();
+    renderEditor();
+    if (restoreFocus) (noteButton || quick).focus();
   }
   function openDiscuss(result) {
     const url = new URL('/', location.href);
@@ -113,56 +158,42 @@
     url.searchParams.set('conversation', result.conversationId);
     location.assign(url);
   }
-  async function saveCapture(event) {
+  editor.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!field.value.trim() || busy) return;
-    captureId ||= crypto.randomUUID();
-    const capturedText = field.value;
+    if (busy || !field.value.trim()) return;
+    field.readOnly = true;
+    save.disabled = cancel.disabled = true;
     try {
-      await change({ action: 'create', id: captureId, text: capturedText });
-      if (field.value === capturedText) {
-        field.value = '';
-        try {
-          sessionStorage.removeItem(draftKey);
-        } catch {}
-      }
-      captureId = null;
+      await change(draft);
+      closeEditor();
       status.textContent = 'Note saved.';
-      field.focus();
     } catch (error) {
       status.textContent = error.message;
+    } finally {
+      field.readOnly = false;
+      save.disabled = cancel.disabled = false;
     }
-  }
-  document.getElementById('local-note-form').addEventListener('submit', saveCapture);
+  });
   field.addEventListener('input', () => {
-    captureId = null;
-    try {
-      sessionStorage.setItem(draftKey, field.value);
-    } catch {}
+    if (!draft) return;
+    draft = draft.action === 'create' ? newDraft(field.value) : { ...draft, text: field.value };
+    persistDraft();
   });
   field.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      document.getElementById('local-note-form').requestSubmit();
+      editor.requestSubmit();
     }
   });
-  document.getElementById('local-note-edit-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (busy) return;
-    try {
-      await change({ ...editing, text: editText.value });
-      editor.close();
-      status.textContent = 'Note saved.';
-    } catch (error) {
-      document.getElementById('local-note-edit-error').textContent = error.message;
-    }
+  cancel.addEventListener('click', () => {
+    closeEditor();
+    status.textContent = '';
   });
-  document.getElementById('local-note-edit-cancel').onclick = () => editor.close();
-  document.getElementById('local-note-quick').onclick = () => openEditor();
+  quick.addEventListener('click', openNewNote);
   document.addEventListener('keydown', (event) => {
     if (window.FactoryHotkeys.matches(event, 'newNote') && !document.querySelector('dialog[open]')) {
       event.preventDefault();
-      openEditor();
+      openNewNote();
     }
   });
   list.addEventListener('change', async (event) => {
@@ -180,7 +211,7 @@
     if (!button || busy) return;
     const note = current.notes.find((entry) => entry.id === (button.dataset.note || button.dataset.noteEdit));
     if (!note) return;
-    if (button.dataset.noteEdit) return openEditor(note);
+    if (button.dataset.noteEdit) return openSavedNote(note);
     const action = button.dataset.noteAction;
     try {
       if (action === 'issue') return window.openFlowCaptureFromNote(note);
