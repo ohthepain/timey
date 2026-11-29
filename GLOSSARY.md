@@ -229,6 +229,13 @@ together.
 An issue that combines requests from selected issues and owns the work needed to
 fulfill them.
 
+**Stacked Master**:
+An opt-in Master for a bug or feature group. Factory runs eligible sub-issues in
+separate checkouts, verifies and merges each contribution into the stack branch,
+then uses the normal Merge block to deliver the verified stack. Accepting the
+Master as Fixed closes its attached sub-issues.
+See [Stacked Master delivery](docs/agents/issue-delivery.md#stacked-master-delivery).
+
 **Sub-issue**:
 An original issue whose work belongs to a master issue. It keeps its own identity
 and report and cannot start work independently while attached.

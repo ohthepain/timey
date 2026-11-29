@@ -1,0 +1,443 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'node:test';
+import { latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
+import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { git } from './factory-ui/common.mjs';
+import { gitFixture } from './git-fixture.mjs';
+
+const suiteSource = `
+  import assert from 'node:assert/strict';
+  import { existsSync } from 'node:fs';
+  assert.ok(!existsSync('unrepairable'), 'A project-wide check failed');
+  assert.ok(!(existsSync('regression') && existsSync('sibling')), 'These contributions conflict');
+`;
+const focusedSource = `
+  import assert from 'node:assert/strict';
+  import { existsSync } from 'node:fs';
+  assert.ok(existsSync(process.argv[2]));
+`;
+
+function transport(t, fixture, events) {
+  const { root, git: source } = fixture;
+  const remote = gitFixture(t, 'stack-remote-');
+  remote.git('config', 'core.bare', 'true');
+  const repository = 'factory/fixture';
+  const ssh = join(root, '.issues', 'ssh');
+  writeFileSync(
+    ssh,
+    `#!/bin/sh\ncase "$*" in\n *git-receive-pack*) exec git-receive-pack "${remote.root}/.git";;\n *git-upload-pack*) exec git-upload-pack "${remote.root}/.git";;\nesac\nexit 1\n`,
+    { mode: 0o700 }
+  );
+  source('config', 'core.sshCommand', ssh);
+  source('remote', 'add', 'origin', 'git@github.com:' + repository + '.git');
+  source('push', 'origin', 'HEAD:refs/heads/dev');
+  const prs = [];
+  const read = (ref) => remote.git('rev-parse', ref);
+  const describe = (pr) => ({
+    ...pr,
+    base: { ref: pr.target, repo: { full_name: repository } },
+    head: { ref: pr.branch, sha: read(pr.branch), repo: { full_name: repository } },
+  });
+  const provider = {
+    config: { repository, target: 'dev' },
+    credentials: {
+      async session() {
+        return { slug: 'factory' };
+      },
+    },
+    async findIssueBranchPR(branch) {
+      const found = prs.find((pr) => pr.branch === branch);
+      return found ? describe(found) : null;
+    },
+    async inspect(number) {
+      return describe(prs[number - 1]);
+    },
+    async gh(args) {
+      if (args[1].includes('/branches?'))
+        return remote.git('for-each-ref', '--format=%(refname:short)%09%(objectname)', 'refs/heads');
+      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      assert.fail('Unexpected GitHub request ' + args.join(' '));
+    },
+    async publish({ branch }, head, { title, draft = false }) {
+      const refs = remote.git('for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
+      const target = branch.startsWith('codex/stack-child-')
+        ? refs.find((ref) => /^codex\/stack-[a-f0-9]{8}-/.test(ref))
+        : 'dev';
+      assert.ok(target);
+      assert.equal(read(branch), head);
+      const number = prs.length + 1;
+      const pr = {
+        number,
+        title,
+        target,
+        branch,
+        state: 'open',
+        draft,
+        html_url: 'https://example.invalid/pr/' + number,
+        user: { login: 'factory[bot]' },
+      };
+      prs.push(pr);
+      events.push({ event: 'publish', title, target, number, head });
+      return describe(pr);
+    },
+    async ready(pr) {
+      assert.equal(pr.target, 'dev', 'Child PRs should not enter final review.');
+      return { head: pr.head.sha, target: read(pr.target), checks: [] };
+    },
+    async merge(number, head, { beforeMerge, requireFreshTarget }) {
+      const pr = prs[number - 1];
+      await beforeMerge();
+      assert.equal(read(pr.branch), head);
+      const base = read(pr.target);
+      assert.equal(remote.git('merge-base', pr.target, head), base);
+      const tree = read(head + '^{tree}');
+      const revision = remote.git('commit-tree', tree, '-p', base, '-p', head, '-m', 'Merge PR #' + number);
+      remote.git('update-ref', 'refs/heads/' + pr.target, revision, base);
+      Object.assign(pr, { state: 'closed', merged_at: new Date().toISOString(), merge_commit_sha: revision });
+      events.push({
+        event: 'merge',
+        title: pr.title,
+        target: pr.target,
+        number,
+        base,
+        head,
+        revision,
+        requireFreshTarget,
+      });
+      return { url: pr.html_url, revision };
+    },
+  };
+  return { provider, prs, read };
+}
+
+function workExecutor(event, commands, work, events) {
+  return async (ctx) => {
+    const { issue, flow, onWorkspace } = ctx;
+    const { checkout, base } = flow.workspace;
+    await onWorkspace(flow.workspace);
+    const name = issue.title;
+    events.push({ event, name, base, repair: Boolean(ctx.details.stackedRepair) });
+    if (ctx.details.stackedRepair && event === 'stack-repair') return { status: 'blocked', summary: 'No repair found' };
+    const outcome = await work(name, checkout, ctx);
+    if (outcome) return outcome;
+    writeFileSync(join(checkout, name), name + '\n');
+    git(checkout, 'add', '--', name);
+    git(checkout, 'commit', '-qm', name);
+    const head = git(checkout, 'rev-parse', 'HEAD');
+    return { workspace: flow.workspace, result: { head, focusedTests: [commands(name)] } };
+  };
+}
+
+async function project(t, { work = async () => {}, policy = 'automatic', suite = suiteSource, shared = false } = {}) {
+  const f = gitFixture(t, 'stack-project-');
+  f.root = f.git('rev-parse', '--show-toplevel');
+  mkdirSync(join(f.root, '.issues'));
+  mkdirSync(join(f.root, 'fixture'));
+  writeFileSync(join(f.root, 'fixture', 'focus.mjs'), focusedSource);
+  writeFileSync(join(f.root, 'fixture', 'suite.mjs'), suite);
+  f.git('add', '.');
+  f.git('commit', '-qm', 'base');
+  f.git('branch', 'dev');
+  const events = [];
+  const remote = transport(t, f, events);
+  writeFileSync(
+    join(f.root, '.issues', 'issue-delivery-config.json'),
+    JSON.stringify({
+      provider: 'github',
+      remote: 'origin',
+      target: 'dev',
+      repository: remote.provider.config.repository,
+    })
+  );
+  const service = {
+    root: f.root,
+    lifecycleRuns: {},
+    lifecycleTasks: new Map(),
+    store: { runs: [], connected: new Set() },
+    issueChats: { active: new Map() },
+    ownServer() {},
+    guard() {},
+  };
+  const verifyStack = async (ctx, { checkout, base }, folder, run, commands) => {
+    const log = join(folder, 'command.log');
+    mkdirSync(folder, { recursive: true });
+    const head = git(checkout, 'rev-parse', 'HEAD');
+    const kind = commands ? 'focused' : 'suite';
+    const event = { event: kind, head, base, commands };
+    events.push(event);
+    try {
+      for (const [command, ...args] of commands ?? [['node', 'fixture/suite.mjs']])
+        await run({ command, args, cwd: checkout, log, onProgress() {}, signal: ctx.signal });
+      event.status = 'passed';
+    } catch (error) {
+      event.status = 'failed';
+      event.diagnostic = error.commandOutput;
+      throw Object.assign(error, { verificationFailure: {} });
+    }
+  };
+  const options = { provider: remote.provider, verifyStack, verifyWork: async () => ({ evidence: [] }) };
+  const commands = (name) => ['node', 'fixture/focus.mjs', name];
+  const executor = createFlowExecutor(service, options);
+  const childWork = workExecutor('work', commands, work, events);
+  const stackRepair = workExecutor('stack-repair', commands, work, events);
+  if (shared) {
+    await ensureProjectStores(service, { fresh: true });
+    t.after(() => closeProjectStores(service));
+  }
+  const flows = createIssueFlows(service, {
+    deliveryOptions: options,
+    observer: {
+      async observe() {
+        return {};
+      },
+    },
+    clarify: async (_root, _def, attempt, _signal, _options, _tools) => ({
+      artifacts: {
+        files: {},
+        values: {
+          type: attempt.details.find(({ key }) => key === 'type')?.value || 'feature',
+          goal: 'Fixture',
+          requestedProof: 'Run the fixture check.',
+        },
+      },
+    }),
+    executor: {
+      close: () => executor.close(),
+      async run(ctx) {
+        if (ctx.block.kind === 'work') return (ctx.issue.issue_group ? stackRepair : childWork)(ctx);
+        if (ctx.block.kind === 'merge') {
+          const definition = { ...ctx.definition, mergeWorkflow: { ...ctx.definition.mergeWorkflow, policy } };
+          return executor.run({ ...ctx, definition });
+        }
+        return executor.run(ctx);
+      },
+    },
+  });
+  t.after(() => flows.close());
+  const folder = 'Overnight fixture';
+  await flows.action({ action: 'create-folder', name: folder });
+  const action = (name, payload) => flows.action({ action: name, ...payload });
+  const capture = async (name, content = '', type = 'feature') => {
+    const view = await action('capture', {
+      requestId: randomUUID(),
+      folder,
+      type,
+      description: `# ${name}\n\nDo ${name}.\n\n${content}`,
+      storageProfile: 'files',
+    });
+    return view.issue.id;
+  };
+  const group = async (issueIds, mode) => {
+    const preview = await action('folder-group-preview', { folder, issueIds });
+    const { issue, grouping } = await action('folder-group-create', {
+      previewId: preview.id,
+      requestId: randomUUID(),
+      wording: preview.wording,
+      mode,
+    });
+    return { id: issue.id, grouping };
+  };
+  const runNight = async (id) => {
+    const draft = await action('project-night-save', { issueIds: [id], strategy: 'different-blast-radii' });
+    const run = await action('project-night-start', { runId: draft.id, revision: draft.revision });
+    for (let poll = 0; poll < 1000 && flows.overnight.running.has(run.id); poll++) await delay(10);
+    assert.ok(!flows.overnight.running.has(run.id), 'The overnight run did not finish.');
+    return flows.overnight.projectRun(run.id);
+  };
+  const readWork = (id) => {
+    const issue = flows.selected(id);
+    const flow = flows.read(issue);
+    const attempt = latestCurrentAttempt(flow.blocks.find(({ kind }) => kind === 'work'));
+    const result = attempt.evidence.find(({ key }) => key === 'stackedRun');
+    return { issue, flow, attempt, report: JSON.parse(readFileSync(result.path, 'utf8')) };
+  };
+  return { action, capture, events, flows, group, remote, runNight, readWork };
+}
+
+const dependency = (id) => '## Blocked by\n\n' + id + '\n';
+const proof = [];
+const checked = (fixture, run, report) => proof.push({ status: run.issues[0].status, events: fixture.events, report });
+
+test('Work All Night integrates parallel child Work serially before the protected target merge', async (t) => {
+  let release;
+  const parallel = new Set();
+  const siblingsStarted = new Promise((resolve) => {
+    release = resolve;
+  });
+  const f = await project(t, {
+    async work(name, checkout) {
+      if (name === 'source' || name === 'sibling') {
+        parallel.add(name);
+        if (parallel.size === 2) release();
+        await siblingsStarted;
+      }
+      if (name === 'dependent') assert.ok(existsSync(join(checkout, 'source')));
+    },
+  });
+  const source = await f.capture('source', '', 'bug');
+  const sibling = await f.capture('sibling');
+  const dependent = await f.capture('dependent', dependency(source));
+  const master = await f.group([source, sibling, dependent], 'stacked');
+  assert.equal(master.grouping.stacked, true);
+  const run = await f.runNight(master.id);
+  const { attempt, report } = f.readWork(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  assert.equal(attempt.status, 'completed');
+  assert.equal(report.suites.length, 1);
+  const names = f.events.filter(({ event }) => event === 'work').map(({ name }) => name);
+  assert.deepEqual(names.slice(0, 2).sort(), ['sibling', 'source']);
+  assert.equal(names.at(-1), 'dependent');
+  const sourceLanded = f.events.findIndex(({ event, title }) => event === 'merge' && title === 'source');
+  const dependentStarted = f.events.findIndex(({ event, name }) => event === 'work' && name === 'dependent');
+  assert.ok(sourceLanded < dependentStarted);
+  const [first, second, third, final] = f.events.filter(({ event }) => event === 'merge');
+  assert.equal(second.base, first.revision);
+  assert.equal(third.base, second.revision);
+  assert.equal(report.children.find(({ id }) => id === dependent).base, report.children[0].integration.revision);
+  assert.equal(final.target, 'dev');
+  assert.equal(final.requireFreshTarget, true);
+  assert.ok(report.children.every(({ pr, focused, integration }) => pr.url && focused.base === integration.base));
+  const suite = f.events.findIndex(({ event }) => event === 'suite');
+  assert.ok(f.events.indexOf(third) < suite && suite < f.events.indexOf(final));
+  checked(f, run, report);
+});
+
+test('Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only', async (t) => {
+  const f = await project(t, {
+    policy: 'human-first',
+    shared: true,
+    async work(name) {
+      if (name === 'failure') return { status: 'blocked', summary: 'Fixture repair still fails.' };
+    },
+  });
+  const failure = await f.capture('failure');
+  const fromFailure = await f.capture('from-failure', dependency(failure));
+  const indirectlyFailed = await f.capture('indirect', dependency(fromFailure));
+  const newer = await f.capture('newer', '## Requires Factory protocol\n\n2\n');
+  const fromNewer = await f.capture('from-newer', dependency(newer));
+  const indirectlyNewer = await f.capture('indirect-newer', dependency(fromNewer));
+  const sibling = await f.capture('sibling');
+  const master = await f.group(
+    [failure, fromFailure, indirectlyFailed, newer, fromNewer, indirectlyNewer, sibling],
+    'stacked'
+  );
+  const run = await f.runNight(master.id);
+  const { issue, flow, report } = f.readWork(master.id);
+  assert.equal(run.issues[0].status, 'ready', run.issues[0].summary);
+  assert.deepEqual(
+    f.events
+      .filter(({ event }) => event === 'work')
+      .map(({ name }) => name)
+      .toSorted(),
+    ['failure', 'failure', 'sibling']
+  );
+  for (const child of issue.issue_group.children.slice(0, -1)) {
+    assert.ok(child.detachedAt && child.detach.reason);
+    assert.equal(f.flows.selected(child.id).closed, false);
+  }
+  assert.match(f.flows.selected(indirectlyFailed).content, new RegExp(fromFailure));
+  const protocol = report.children.find(({ id }) => id === newer);
+  assert.equal(protocol.factoryRequirement, '2');
+  assert.match(protocol.reason, /Work requires Factory protocol 2. This run uses protocol 1./);
+  assert.match(f.flows.selected(fromNewer).content, new RegExp(newer));
+  assert.match(f.flows.selected(indirectlyNewer).content, new RegExp(fromNewer));
+  assert.equal(report.children.at(-1).status, 'integrated');
+  assert.equal(f.remote.prs.length, 2);
+  assert.equal(f.remote.prs[0].state, 'closed');
+  assert.equal(f.remote.prs[1].state, 'open');
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  const { mergeConfirmation } = latestCurrentAttempt(merge).result;
+  await f.action('continue', {
+    issueId: master.id,
+    blockId: merge.id,
+    revision: flow.revision,
+    confirmed: true,
+    mergeToken: mergeConfirmation.token,
+  });
+  await f.flows.active.get(master.id)?.task;
+  assert.equal(f.remote.prs[1].state, 'closed');
+  checked(f, run, report);
+});
+
+test('Work All Night verifies an attributable reversion and withholds a stack that cannot pass', async (t) => {
+  const recovered = await project(t);
+  const sibling = await recovered.capture('sibling');
+  const regression = await recovered.capture('regression');
+  const dependent = await recovered.capture('dependent', dependency(regression));
+  const group = await recovered.group([regression, dependent, sibling], 'stacked');
+  const run = await recovered.runNight(group.id);
+  const { issue, report } = recovered.readWork(group.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  assert.equal(report.repair.status, 'blocked');
+  assert.equal(report.suites[0].status, 'failed');
+  assert.equal(report.suites.at(-1).status, 'passed');
+  assert.notEqual(report.suites[0].head, report.suites.at(-1).head);
+  assert.ok(issue.issue_group.children[0].detachedAt && issue.issue_group.children[1].detachedAt);
+  assert.equal(issue.issue_group.children[2].detachedAt, undefined);
+  assert.equal(
+    recovered.remote.read('dev^{tree}'),
+    git(recovered.flows.service.root, 'rev-parse', report.suites.at(-1).head + '^{tree}')
+  );
+  checked(recovered, run, report);
+
+  const stalled = await project(t, { suite: "throw Error('A failure unrelated to any individual contribution');" });
+  const children = [await stalled.capture('one'), await stalled.capture('two')];
+  const stopped = await stalled.group(children, 'stacked');
+  const failed = await stalled.runNight(stopped.id);
+  const saved = stalled.readWork(stopped.id);
+  assert.equal(failed.issues[0].status, 'paused');
+  assert.match(saved.attempt.summary, /withheld final delivery/);
+  assert.ok(saved.report.suites.every(({ status }) => status === 'failed'));
+  assert.equal(stalled.remote.read('dev'), saved.report.base);
+  const final = stalled.remote.prs.find(({ target }) => target === 'dev');
+  assert.ok(final?.draft);
+  assert.equal(final.state, 'open');
+  assert.equal(saved.report.finalDraft.pr, final.number);
+  assert.equal(failed.issues[0].url, final.html_url);
+  await assert.rejects(
+    stalled.action('start', {
+      issueId: stopped.id,
+      revision: saved.flow.revision,
+      blockId: saved.flow.blocks.find(({ kind }) => kind === 'merge').id,
+    }),
+    /verify the current stack/
+  );
+  assert.equal(final.state, 'open');
+  checked(stalled, failed, saved.report);
+});
+
+test('Master creation defaults to the existing flow', async (t) => {
+  const f = await project(t);
+  const children = [await f.capture('bug', '', 'bug'), await f.capture('feature')];
+  const master = await f.group(children);
+  assert.equal(master.grouping.stacked, false);
+  assert.deepEqual(
+    master.grouping.children.map(({ id }) => id),
+    children
+  );
+});
+
+test.after(() => {
+  if (proof.length) {
+    mkdirSync('.issues/evidence', { recursive: true });
+    const candidate = git(process.cwd(), 'rev-parse', 'HEAD');
+    writeFileSync(
+      '.issues/evidence/stacked-master-proof.json',
+      JSON.stringify(
+        {
+          candidate,
+          fixture: 'Real Git commits and refs, local fixture checks, simulated GitHub API and Work provider',
+          runs: proof,
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  }
+});

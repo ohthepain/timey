@@ -348,6 +348,9 @@
         const preview = await flowAction('project-night-group', { issueIds: ids });
         group = { ids, previewId: preview.id, requestId: crypto.randomUUID() };
         $('night-master-wording').value = preview.wording;
+        $('night-stacked-master').checked = false;
+        $('night-stacked-master').disabled = !preview.stackedAvailable;
+        $('night-stacked-option').hidden = !preview.stackedAvailable;
         masterForm.hidden = false;
         $('night-master-wording').focus();
       });
@@ -356,7 +359,11 @@
       event.preventDefault();
       void perform(async () => {
         const { ids, ...input } = group;
-        const result = await flowAction('folder-group-create', { ...input, wording: $('night-master-wording').value });
+        const result = await flowAction('folder-group-create', {
+          ...input,
+          wording: $('night-master-wording').value,
+          mode: $('night-stacked-master').checked ? 'stacked' : 'master',
+        });
         const insert = issueIds.indexOf(ids[0]);
         const next = issueIds.filter((id) => !ids.includes(id));
         next.splice(insert, 0, result.issue.id);

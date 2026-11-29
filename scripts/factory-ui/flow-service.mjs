@@ -1,3 +1,5 @@
+import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
+import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
 import { runMetadataOperation } from './stores/metadata-operation.mjs';
 import {
@@ -321,7 +323,14 @@ const completedBlock = (block, flow) =>
 
 function routeBlockComplete(issue, flow, block) {
   const sequential = sequentialWork(issue, flow, block);
-  return sequential ? sequential.finished : completedBlock(block, flow);
+  if (sequential) return sequential.finished;
+  if (latestCurrentAttempt(block)?.stackedChildOf) return false;
+  return completedBlock(block, flow);
+}
+
+function bindStackChildAttempt(attempt, { failure, masterId }) {
+  attempt.stackedChildOf = masterId;
+  if (failure) attempt.details.push({ key: 'stackedRepair', value: failure });
 }
 
 function requireRevisedRequestPrerequisites(flow, block) {
@@ -444,12 +453,13 @@ function captureIdentity(
 
 function captureGroupMetadata(grouping) {
   if (!grouping) return {};
-  const { children, reasoning, humanChecks, investigative, sequential } = grouping;
+  const { children, reasoning, humanChecks, investigative, sequential, stacked } = grouping;
   return {
     issue_group: {
       children,
       reasoning,
       ...(sequential && { sequential }),
+      ...(stacked && { stacked }),
       ...(investigative !== undefined && { investigative }),
     },
     ...(humanChecks?.length && { human_checks: humanChecks }),
@@ -2881,18 +2891,22 @@ class IssueFlows {
       );
     }
   }
-  async start(issue, flow, input, catalog, publication = null) {
+  async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!input.closureId) {
       this.groups.requireChildren(issue);
       await this.requireEditableIssue(issue.id);
     }
     requireInvestigationBlock(this, issue, flow, input);
-    this.groups.requireIndependent(issue.id);
+    if (!stacked) this.groups.requireIndependent(issue.id);
     requireThat(
       !this.active.has(issue.id),
       'One block already owns this issue conversation. Stop it before starting another.'
     );
     const selectedKind = flow.blocks.find((item) => item.id === input.blockId)?.kind;
+    if (stackedMaster(issue) && ['publish', 'merge'].includes(selectedKind)) {
+      const checkout = flow.workspace?.checkout;
+      requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
+    }
     if (['retro', 'cleanup'].includes(selectedKind)) {
       requireThat(
         input.closureId && input.closureId === flow.closing?.id,
@@ -2918,7 +2932,10 @@ class IssueFlows {
       !block.skill || definition.skills?.includes(block.skill),
       'Choose a skill allowed by this block’s Markdown.'
     );
-    await assertBlockModelAvailable(this.service, issue, flow, block);
+    const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
+    if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
+    if (builtInStackWork)
+      requireThat(!input.workIssueIds, 'Stacked Master Work runs all eligible attached sub-issues.');
     if (!flow.executionSettings) {
       const settings = this.issueSettings(issue, flow);
       requireValidExecutionSettings(settings, block.model);
@@ -2930,6 +2947,7 @@ class IssueFlows {
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope);
     this.markSequentialAttempt(attempt, sequential);
+    if (stacked) bindStackChildAttempt(attempt, stacked);
     attachInvestigationAttempt(flow, issue, block, input, attempt);
     if (input.closureId) attempt.closureId = input.closureId;
     if (block.kind === 'cleanup' && flow.closing.cleanupGeneration)
@@ -2957,10 +2975,75 @@ class IssueFlows {
       {
         ...input,
         automaticPublication: block.kind === 'publish' && publication === 'play',
+        stacked,
       },
       definition
     );
     return { accepted: true, issueId: issue.id, blockId: block.id, attemptId: attempt.id };
+  }
+  async runStackChild(masterId, childId, workspace, failure, signal) {
+    const master = this.selected(masterId);
+    requireThat(
+      stackedMaster(master) && groupScope(master).includes(childId) && this.active.has(masterId),
+      'A running Stacked Master must own the attached child.'
+    );
+    let issue = this.selected(childId);
+    this.groups.requireStackChildIdle(issue);
+    const { entries } = this.catalog.read();
+    let flow = this.read(issue, entries);
+    const stop = () => this.active.get(childId)?.controller.abort(signal.reason);
+    signal.addEventListener('abort', stop);
+    try {
+      const request = requestBlock(flow);
+      if (!completedBlock(request, flow)) {
+        signal.throwIfAborted();
+        await this.refreshRequest(issue, flow, request.data.wording, entries, { keepPlaying: true });
+        issue = this.selected(childId);
+        flow = this.read(issue, entries);
+        const result = latestCurrentAttempt(requestBlock(flow));
+        if (!completedBlock(requestBlock(flow), flow)) return result;
+      }
+      signal.throwIfAborted();
+      const work = flow.blocks.filter(({ kind }) => kind === 'work');
+      requireThat(
+        work.length === 1 &&
+          work[0].after.every((id) => flow.blocks.some((block) => block.id === id && completedBlock(block, flow))),
+        'Stacked Master requires a single Work block with completed prerequisites on each child.'
+      );
+      const block = work[0];
+      requireThat(
+        !(await this.checkDefinition(issue, flow, block.id, entries)),
+        'The child Work definition changed during the run.'
+      );
+      const previous = latestCurrentAttempt(block);
+      const action = previous && previous.status !== 'completed' ? 'continue' : 'start';
+      await this.start(issue, flow, { blockId: block.id, action }, entries, null, { workspace, failure, masterId });
+      if (signal.aborted) stop();
+      await this.active.get(childId)?.task;
+      signal.throwIfAborted();
+      return latestCurrentAttempt(this.read(this.selected(childId), entries).blocks.find(({ id }) => id === block.id));
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
+  }
+  repairStackWork(ctx, workspace, failure) {
+    const issue = this.selected(ctx.issue.id);
+    return this.executor.run({
+      ...ctx,
+      issue,
+      flow: { ...ctx.flow, workspace },
+      continuing: false,
+      onWorkspace() {},
+      onWorkSource() {},
+      input: { stacked: true },
+      attempt: {
+        ...ctx.attempt,
+        id: ctx.attempt.id + '-repair',
+        details: [...ctx.attempt.details, { key: 'stackedRepair', value: failure }],
+        workIssueIds: groupScope(issue),
+      },
+      details: { ...ctx.details, stackedRepair: failure },
+    });
   }
   continuePlayback(issueId, blockId, input, sequential) {
     const waiting = this.autoplay.get(issueId);
@@ -3068,7 +3151,8 @@ class IssueFlows {
     let providerGuard;
     const queue = this.service.sharedIssues;
     try {
-      providerGuard = await this.guardAttemptProvider(issue, flow, block, attempt, controller);
+      const stackedWork = stackedMaster(issue) && block.kind === 'work';
+      if (!stackedWork) providerGuard = await this.guardAttemptProvider(issue, flow, block, attempt, controller);
       if (!owner && !['request', 'retro', 'cleanup', 'close'].includes(block.kind))
         claim = queue?.acquireFlowBlock(issue, blockId, input.action === 'continue');
       const tools = issueRunTools(
@@ -3093,13 +3177,20 @@ class IssueFlows {
               tools,
               issue.issue_group && this.groups.investigative(issue, flow)
             )
-          : await this.executor.run({
+          : await (
+              stackedWork
+                ? (context) =>
+                    executeStackedWork(this, context, (reasons) =>
+                      this.groups.detachStackChildren(issue.id, attempt.id, reasons)
+                    )
+                : (context) => this.executor.run(context)
+            )({
               definition,
               details: Object.fromEntries(
                 attempt.details.filter((detail) => detail.value !== undefined).map(({ key, value }) => [key, value])
               ),
               issue,
-              flow,
+              flow: input.stacked ? { ...flow, workspace: input.stacked.workspace } : flow,
               block,
               attempt,
               signal: controller.signal,
@@ -3127,9 +3218,12 @@ class IssueFlows {
                     }
                 }),
               onWorkspace: (workspace) =>
-                this.changeAttempt(issue, blockId, attemptId, (_, current) => {
-                  current.workspace = workspace;
-                  if (owner) current.workspaceRunnerId = owner.runnerId;
+                this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
+                  if (input.stacked) current.stackedWorkspace = workspace;
+                  else {
+                    saved.workspace = workspace;
+                    if (owner) saved.workspaceRunnerId = owner.runnerId;
+                  }
                 }),
               onEvent: (event) => {
                 if (owner)
@@ -3160,15 +3254,8 @@ class IssueFlows {
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         Object.assign(current, result, { status: result.status || 'completed', endedAt: new Date().toISOString() });
         outcome = current;
-        if (result.workspace) saved.workspace = result.workspace;
-        if (block.kind === 'publish' && result.result?.pr && result.result?.target && !saved.destination?.pr) {
-          saved.destination = this.lockedDestination({
-            branch: result.result.target,
-            number: result.result.pr,
-            url: result.result.url,
-            title: result.result.title,
-          });
-        }
+        if (result.workspace && !input.stacked) saved.workspace = result.workspace;
+        this.recordAttemptDestination(saved, block, result.result);
         if (
           block.kind === 'request' &&
           !current.invalidatedAt &&
@@ -3241,6 +3328,16 @@ class IssueFlows {
         await this.autoClose(issue.id);
       } else this.finishAttemptPlayback(issue, block, attempt, outcome);
     }
+  }
+  recordAttemptDestination(flow, block, result = {}) {
+    const pr = block.kind === 'publish' ? result : result.stackedDraft;
+    if (!pr?.pr || !pr.target || flow.destination?.pr) return;
+    flow.destination = this.lockedDestination({
+      branch: pr.target,
+      number: pr.pr,
+      url: pr.url,
+      title: pr.title,
+    });
   }
   guardAttemptProvider(issue, flow, block, attempt, controller) {
     if (attempt.verificationOrigin) return;

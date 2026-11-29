@@ -1,3 +1,4 @@
+import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -160,4 +161,40 @@ function retainVerificationFailure(error, workspace, evidence) {
 
 function summaryEvidence(path) {
   return { path, key: 'report', label: 'Verification summary' };
+}
+
+export async function runStackVerification(ctx, workspace, folder, execute, focused) {
+  const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
+  return stackCheck(ctx, workspace, log, () =>
+    focused ? runStackFocused(ctx, workspace, folder, execute, invoke, focused) : runStackSuite(workspace, invoke)
+  );
+}
+
+async function runStackSuite(workspace, invoke) {
+  const output = await invoke(
+    process.execPath,
+    [workVerificationScript, '--base', workspace.base],
+    'Running the assembled stack full suite.'
+  );
+  return [summaryEvidence(commandSummary(workspace.checkout, output))];
+}
+
+async function stackCheck(ctx, workspace, log, run) {
+  try {
+    return await run();
+  } catch (error) {
+    if (!ctx.signal.aborted && stackCheckFailure(error))
+      retainVerificationFailure(error, workspace, [{ path: log, label: 'Stack verification output' }]);
+    throw error;
+  }
+}
+
+function stackCheckFailure(error) {
+  return error.exitCode && !/listen (EPERM|EACCES)|PREFLIGHT_/i.test(error.commandOutput ?? '');
+}
+
+async function runStackFocused(ctx, workspace, folder, execute, invoke, focused) {
+  const { evidence } = await runWorkVerification(ctx, workspace, folder, execute);
+  for (const [command, ...args] of normalizeFocusedTests(focused)) await invoke(command, args);
+  return evidence;
 }

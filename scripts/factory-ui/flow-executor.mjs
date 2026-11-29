@@ -402,9 +402,14 @@ async function workspaceFor(service, ctx, prepare = true) {
   );
   git(canonical, 'rev-parse', '--verify', workspace.base);
   workspace.checkout = canonical;
-  if (prepare && !record.work) saveLifecycle(service, record, { chatCheckout: { ...workspace } });
+  if (prepare) rememberWorkspace(service, ctx, record, workspace);
   await ctx.onWorkspace?.(workspace);
   return workspace;
+}
+
+function rememberWorkspace(service, ctx, record, workspace) {
+  if (ctx.input?.stacked || record.work) return;
+  saveLifecycle(service, record, { chatCheckout: { ...workspace } });
 }
 
 export async function manualFlowClosureArtifact(service, issue, flow, options) {
@@ -798,6 +803,7 @@ function modelPrompt(ctx, options) {
 }
 
 function workScope(ctx, workspace) {
+  if (ctx.input?.stacked) return { workBase: workspace.base };
   const { remote, branch } = deliveryTarget(ctx.flow);
   if (!remote || !branch) return { workBase: workspace.base };
   let destinationRevision;
@@ -918,6 +924,9 @@ function blockInstruction(ctx) {
 function modelInstructions(ctx, workspace, outputExecution) {
   return [
     ctx.definition.prompt,
+    ctx.details?.stackedRepair
+      ? 'Diagnose the retained stack failure in this checkout and commit the smallest repair that preserves the requested child behavior. Run focused checks for your repair. Factory reruns the full suite after a changed stack.'
+      : '',
     ctx.block.kind === 'investigate' ? liveVerificationInstructions : executionPermissionInstructions,
     chatProgressInstructions,
     blockInstruction(ctx),
