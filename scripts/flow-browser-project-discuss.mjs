@@ -140,7 +140,8 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   const dictationProofPath = join(output, 'project-discuss-dictation.json');
   const saveDictationEvidence = () =>
     writeFileSync(dictationProofPath, JSON.stringify(dictationEvidence, null, 2) + '\n');
-  dictationEvidence.entryPoints = await checkDictationEntryPoints(page);
+  dictationEvidence.otherPlatform = await checkOtherPlatformDictationHint(page);
+  dictationEvidence.entryPoints = await checkDictationEntryPoints(page, screenshot);
   assert.equal(calls.length, 1, 'Dictation must not send');
   saveDictationEvidence();
   await page.locator('#discuss-draft').fill('/grilling');
@@ -650,17 +651,46 @@ async function saveDictationShortcuts(page, hotkeys) {
   await page.evaluate(() => window.FactoryHotkeys.refresh());
 }
 
-async function checkDictationEntryPoints(page) {
+async function dictationPlatform(page) {
+  return page.evaluate(() => navigator.userAgentData?.platform || navigator.platform);
+}
+
+async function checkOtherPlatformDictationHint(page) {
+  const mac = /^mac/i.test(await dictationPlatform(page));
+  const platform = mac ? 'Win32' : 'MacIntel';
+  const otherPage = await page.context().newPage();
+  try {
+    await otherPage.addInitScript((platform) => {
+      Object.defineProperty(navigator, 'userAgentData', { value: undefined });
+      Object.defineProperty(navigator, 'platform', { value: platform });
+      window.SpeechRecognition = class {};
+    }, platform);
+    await otherPage.goto(page.url());
+    await otherPage.locator('#discuss-mic').hover();
+    const tooltip = otherPage.getByRole('tooltip').filter({ hasText: mac ? 'Dictate (Alt+D)' : 'Dictate (Option+D)' });
+    await tooltip.waitFor();
+    return { simulatedPlatform: platform, hoverHint: await tooltip.textContent() };
+  } finally {
+    await otherPage.close();
+  }
+}
+
+async function checkDictationEntryPoints(page, screenshot) {
   const microphone = page.locator('#discuss-mic');
   const draft = page.locator('#discuss-draft');
   const tooltip = page.locator('#discuss-form').getByRole('tooltip');
   const idleMicrophone = page.locator('#discuss-mic[aria-label="Start dictation"]');
   const initialDraft = await draft.inputValue();
+  const platform = await dictationPlatform(page);
+  const mac = /^mac/i.test(platform);
+  const holdShortcut = mac ? 'Option+D' : 'Alt+D';
+  const expectedHoverHint = 'Dictate (' + holdShortcut + ')';
 
   await microphone.hover();
-  await tooltip.waitFor();
+  await tooltip.filter({ hasText: expectedHoverHint }).waitFor();
   const hoverHint = await tooltip.textContent();
-  assert.equal(hoverHint, 'Dictate (Alt+D)');
+  assert.equal(hoverHint, expectedHoverHint);
+  await screenshot('project-discuss-dictation-hover');
   await startSpeech(page, () => microphone.click());
   await speechResult(page, 'spoken by click');
   await endSpeech(page);
@@ -676,8 +706,10 @@ async function checkDictationEntryPoints(page) {
   await tooltip.waitFor();
   const focusHint = await tooltip.textContent();
   assert.equal(focusHint, hoverHint);
+  await screenshot('project-discuss-dictation-focus');
   await page.keyboard.down('Alt');
   await startSpeech(page, () => page.keyboard.down('d'));
+  await screenshot('project-discuss-dictation-listening');
   await speechResult(page, 'spoken by held shortcut');
   await page.keyboard.up('d');
   await page.keyboard.up('Alt');
@@ -685,16 +717,16 @@ async function checkDictationEntryPoints(page) {
   const holdDraft = await draft.inputValue();
   assert.equal(holdDraft, clickDraft + ' spoken by held shortcut');
 
-  await saveDictationShortcuts(page, { dictateCold: 'Ctrl+Shift+K' });
+  await saveDictationShortcuts(page, { dictateCold: 'Meta+Shift+K' });
   await microphone.hover();
   await tooltip.waitFor();
   const combinedHint = await tooltip.textContent();
-  assert.equal(combinedHint, 'Dictate (Alt+D / Ctrl+Shift+K)');
+  assert.equal(combinedHint, `Dictate (${holdShortcut} / Shift+${mac ? 'Command' : 'Meta'}+K)`);
   await draft.hover();
   await draft.focus();
-  await startSpeech(page, () => page.keyboard.press('Control+Shift+k'));
+  await startSpeech(page, () => page.keyboard.press('Meta+Shift+k'));
   await speechResult(page, 'spoken by toggle shortcut');
-  await page.keyboard.press('Control+Shift+k');
+  await page.keyboard.press('Meta+Shift+k');
   await idleMicrophone.waitFor();
   const toggleDraft = await draft.inputValue();
   assert.equal(toggleDraft, holdDraft + ' spoken by toggle shortcut');
@@ -714,6 +746,7 @@ async function checkDictationEntryPoints(page) {
     { langs: ['en-US'], processLocally: true },
   ]);
   return {
+    platform,
     hoverHint,
     focusHint,
     combinedHint,

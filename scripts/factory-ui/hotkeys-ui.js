@@ -2,6 +2,8 @@
   'use strict';
   let bindings = {};
   const modifiers = { ctrlKey: 'Ctrl', altKey: 'Alt', shiftKey: 'Shift', metaKey: 'Meta' };
+  const mac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+  const macModifierLabels = { Ctrl: 'Control', Alt: 'Option', Meta: 'Command' };
   function keyCode(key) {
     if (/^[A-Z]$/.test(key)) return 'Key' + key;
     return /^\d$/.test(key) ? 'Digit' + key : key;
@@ -19,6 +21,14 @@
     );
     return modifiersMatch && keyMatches(event, key);
   }
+  function label(action) {
+    const binding = bindings[action];
+    if (!mac || !binding) return binding;
+    return binding
+      .split('+')
+      .map((key) => macModifierLabels[key] ?? key)
+      .join('+');
+  }
   function apply(values) {
     bindings = { ...values };
     const noteButton = document.getElementById('local-note-quick');
@@ -31,6 +41,6 @@
     const preferences = await response.json();
     apply(preferences.hotkeys.values);
   }
-  window.FactoryHotkeys = { matches, apply, refresh, binding: (action) => bindings[action] };
+  window.FactoryHotkeys = { matches, apply, refresh, label };
   void refresh().catch(() => {});
 })();
