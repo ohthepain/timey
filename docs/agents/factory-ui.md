@@ -3,6 +3,7 @@
 The gear beside **Flow** opens **Project settings**. It edits tracked execution
 defaults in root `folder.md` and displays the human-input rules from the project
 adapter and the contents of `.issues/triage-labels.md`.
+On wider screens, the Settings category pane follows the width of the workspace sidebar.
 There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's
 human-input policy.

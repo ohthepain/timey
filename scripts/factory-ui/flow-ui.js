@@ -4277,7 +4277,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     return {
       sidebar: { min: 180, max: width <= 1180 ? 420 : 520, initial: width <= 1180 ? 205 : width >= 1650 ? 264 : 242 },
       inspector: { min: 280, max: 680, initial: width <= 1180 ? 335 : width >= 1650 ? 435 : 390 },
-      available: $('app').clientWidth - (width <= 1180 ? 310 : width >= 1650 ? 460 : 380),
+      available: document.body.clientWidth - (width <= 1180 ? 310 : width >= 1650 ? 460 : 380),
     };
   }
 
@@ -4294,7 +4294,8 @@ import { reorderedBlocks } from './flow-order.mjs';
   function applyColumnWidth(name, width, bounds) {
     const { min, max, initial } = bounds;
     const value = Math.round(Math.max(min, Math.min(max, width ?? initial)));
-    $('app').style.setProperty(`--${name}-width`, `${value}px`);
+    const layout = name === 'sidebar' ? document.body : $('app');
+    layout.style.setProperty(`--${name}-width`, `${value}px`);
     return value;
   }
 
