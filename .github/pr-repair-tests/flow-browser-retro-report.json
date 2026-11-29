@@ -3,9 +3,8 @@
   "name": "Closed issue reports retain the Retro summary and open every follow-up",
   "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2", "--retro-report"],
   "source": {
-    "runId": "46066650303",
-    "jobId": "140734496312",
-    "checkout": "2ab2a4212285c4bae4442e64f100aa00b797513b",
-    "tree": "d3dcfe0c3f38ad27350346a89f26085040106155"
+    "attemptId": "f6f15d4e-fbc7-43ba-88ed-e20951219ef8",
+    "checkout": "26b0cd309743cb86cea5c0171a862dbe85b10a13",
+    "tree": "446f13dc3c4f56010fcebd81121758e173fefe38"
   }
 }

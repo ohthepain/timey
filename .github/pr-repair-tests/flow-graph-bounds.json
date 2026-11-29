@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "name": "Graph bounds stay close to the first and last blocks at every viewport height",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=2",
+    "--issue-nicknames",
+    "--capture-folder-issue",
+    "--folder-workspace-grouping",
+    "--tab-source",
+    "--starting-point-top",
+    "--starting-point",
+    "--edit-destination",
+    "--graph-bounds"
+  ],
+  "source": {
+    "runId": "46172925269",
+    "jobId": "141067391731",
+    "checkout": "c5c3481780f78e418e4731ba3b993f4dc38dc62c",
+    "tree": "051fa6bfe9a4e2c0728074d4f9a5b80e2f337317"
+  }
+}

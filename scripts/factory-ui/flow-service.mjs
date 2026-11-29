@@ -25,7 +25,7 @@ import { sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
-import { readSnapshot } from './stores/snapshots.mjs';
+import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
@@ -84,6 +84,7 @@ import { trashDirectory, whileTrashingDirectory } from './folder-trash.mjs';
 import { FlowGrouping } from './flow-grouping.mjs';
 import { issueRunTools } from './issue-run-tools.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
+import { namedReference } from './issue-annotation-references.mjs';
 import { issueBadgeIndex, issueBadges } from './issue-badges.mjs';
 import { groupScope, scopedRequest, workScopeIds } from './flow-group-scope.mjs';
 import { FlowFollowups } from './flow-followups.mjs';
@@ -123,7 +124,7 @@ import {
   requireIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildScopes, groupChildren } from './issue-group.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
@@ -451,12 +452,15 @@ function captureIdentity(
   return digest(JSON.stringify(fields));
 }
 
-function captureGroupMetadata(grouping) {
+function capturedChildScopes(children, sequential, stores) {
+  return sequential && stores ? { childScopes: children } : { children };
+}
+function captureGroupMetadata(grouping, stores) {
   if (!grouping) return {};
   const { children, reasoning, humanChecks, investigative, sequential, stacked } = grouping;
   return {
     issue_group: {
-      children,
+      ...capturedChildScopes(children, sequential, stores),
       reasoning,
       ...(sequential && { sequential }),
       ...(stacked && { stacked }),
@@ -563,16 +567,19 @@ class IssueFlows {
   issues(selectedId) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
-    const homes = this.service.projectStores
-      ? new Map((readSnapshot(this.service.root)?.issues || []).map((issue) => [issue.id, issue]))
-      : null;
+    const homes = this.service.projectStores ? snapshotIssueIndex(readSnapshot(this.service.root)) : null;
     const issues = [];
     const reportHeaders = selectedId ? this.reportHeaders : new Map();
     const closedState = closedIssueState(this.service.root);
     const locations = selectedId ? ['open', 'closed', 'archive'] : ['open', 'closed'];
     for (const location of locations) {
-      const paths = listStoredIssues(this.service.root, location);
-      for (const path of selectedId ? paths.filter((path) => basename(path, '.md') === selectedId) : paths) {
+      const selectedPath = selectedId && storedIssuePath(this.service.root, selectedId, location);
+      const paths = selectedId
+        ? existsSync(selectedPath)
+          ? [selectedPath]
+          : []
+        : listStoredIssues(this.service.root, location);
+      for (const path of paths) {
         if (homes && !homes.has(basename(path, '.md'))) continue;
         const content = readFileSync(path, 'utf8');
         const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
@@ -592,6 +599,8 @@ class IssueFlows {
           closed: location !== 'open' || metadata.state === closedState,
           issueNumber: numbers?.[basename(path, '.md')],
           storeId: homes?.get(basename(path, '.md'))?.storeId,
+          memberships: homes?.get(basename(path, '.md'))?.memberships,
+          membership: homes?.get(basename(path, '.md'))?.catalog.membership,
         });
       }
     }
@@ -714,6 +723,7 @@ class IssueFlows {
       state: issue.state,
       type: requestData(flow).fields?.type ?? flow.routeType,
       badges: issueBadges(issue, badgeIndex, { masterId, approvals, flow, root: this.service.root }),
+      incomingReferenceCount: badgeIndex.incoming.get(issue.id)?.length,
       masterId,
       isMaster: Boolean(issue.issue_group),
       ...(sequentialMaster(issue) && { subIssueOrder: orderedMasterChildren(issue, flow).map(({ id }) => id) }),
@@ -767,8 +777,8 @@ class IssueFlows {
     return this.executor.approvals ? this.executor.approvals(issueId) : [];
   }
   async badgedList(result, rows = this.issues()) {
-    const { records, warning } = await issueAnnotations(this.service).view();
-    const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()]);
+    const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
+    const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
     return {
       ...result,
@@ -780,6 +790,7 @@ class IssueFlows {
         return {
           ...row,
           badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
+          incomingReferenceCount: incoming.get(row.id)?.length,
         };
       }),
       ...(warning && { annotationsWarning: warning }),
@@ -821,21 +832,33 @@ class IssueFlows {
     return selectedRow;
   }
 
+  visibleAnnotations(issues, selected, requestOnly) {
+    const ids = requestOnly ? [] : issues.map(({ id }) => id);
+    if (selected) ids.push(selected.id, ...groupChildren(selected).map(({ id }) => id));
+    return issueAnnotations(this.service).view(ids);
+  }
+
+  async branchView(requestOnly) {
+    if (requestOnly) return { branches: [] };
+    try {
+      return { branches: await this.codeBranches() };
+    } catch (error) {
+      return { branches: [], branchCatalogError: error.message };
+    }
+  }
+
   async view(id, { requestOnly = false, refresh = false } = {}) {
     const { ownership, ...storage } = await this.storageView(id, { refresh });
     const issues = this.issues();
-    const { records: annotations, warning: annotationsWarning } = await issueAnnotations(this.service).view();
-    const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()]);
+    const issue = id ? this.selected(id) : null;
+    const {
+      records: annotations,
+      incoming,
+      warning: annotationsWarning,
+    } = await this.visibleAnnotations(issues, issue, requestOnly);
+    const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const { entries: catalog, errors: catalogErrors } = this.catalog.read();
-    let branches = [];
-    let branchCatalogError;
-    if (!requestOnly) {
-      try {
-        branches = await this.codeBranches();
-      } catch (error) {
-        branchCatalogError = error.message;
-      }
-    }
+    const branchView = await this.branchView(requestOnly);
     const folderSnapshot = createFolderSettingsSnapshot(this.service.root);
     const assignableFolders = folderSnapshot.folders.filter((folder) => folder.id && !folder.duplicate);
     const folderSettings = requestOnly ? assignableFolders : folderSnapshot.folders;
@@ -856,8 +879,7 @@ class IssueFlows {
       ...(annotationsWarning && { annotationsWarning }),
       project: basename(this.service.root),
       folderMigrationErrors: this.folderMigrationErrors,
-      branches,
-      ...(branchCatalogError ? { branchCatalogError } : {}),
+      ...branchView,
       folders: [
         ...new Set([
           ...folderSettings.map(({ name }) => name),
@@ -882,8 +904,7 @@ class IssueFlows {
         data.defaultFolderError = error.message;
       }
     }
-    if (!id) return data;
-    const issue = this.selected(id);
+    if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
     const observedFlow = this.read(issue, catalog, assignableFolders, resolveFolder);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
@@ -933,6 +954,7 @@ class IssueFlows {
         status: selectedRow.status,
         isMaster: selectedRow.isMaster,
         badges: selectedRow.badges,
+        incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow),
         closure: issue.closure,
       },
@@ -953,6 +975,7 @@ class IssueFlows {
       },
       grouping: this.groupingView(issue, flow, issues, index, badgeIndex),
       annotations: annotations.filter(({ issueId }) => issueId === id),
+      incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
       closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
       closureBusy: this.closureBusy(id),
@@ -972,7 +995,7 @@ class IssueFlows {
             : undefined,
       },
       flowDefinitions,
-      startingPointEditable: !branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
+      startingPointEditable: !branchView.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
       environment,
       branchRepair: this.branchRepairs.view(issue, savedFlow, environment.merge),
       artifacts: this.artifacts(flow, { fresh: false }),
@@ -1004,12 +1027,17 @@ class IssueFlows {
       flow.blocks.splice(1, 0, block);
     }
   }
+  namedIncomingReferences(references) {
+    const project = this.service.projectStores;
+    return Promise.all(references.map((reference) => namedReference((id) => project.readIssue(id), reference)));
+  }
   groupingView(issue, flow, issues, index, badgeIndex) {
     const grouping = this.groups.view(issue, flow, issues);
     if (grouping) {
       const byId = new Map(index.map((row) => [row.id, row.badges]));
       for (const child of grouping.children) {
         child.badges = byId.get(child.id) ?? issueBadges(child, badgeIndex, { masterId: issue.id });
+        child.incomingReferenceCount = badgeIndex.incoming.get(child.id)?.length;
       }
     }
     return grouping;
@@ -2695,7 +2723,7 @@ class IssueFlows {
     const groupIssueIds = issue.issue_group && (workIssueIds ?? groupScope(issue));
     if (
       groupIssueIds &&
-      (issue.issue_group.children.some(({ detachedAt, appended }) => detachedAt || appended) ||
+      (groupChildScopes(issue).some(({ detachedAt, appended }) => detachedAt || appended) ||
         groupIssueIds.length !== groupScope(issue).length)
     ) {
       this.groups.projectDetails(
@@ -3593,7 +3621,7 @@ class IssueFlows {
       ...(input.sourceIssue && { source_issue: this.selected(input.sourceIssue).id }),
       ...(input.sourceAttempt && { source_attempt: input.sourceAttempt }),
       ...capturedFolderMetadata(this.service.root, folder),
-      ...captureGroupMetadata(grouping),
+      ...captureGroupMetadata(grouping, this.service.projectStores),
     };
     const content = formatIssueReport(
       '---\n' +

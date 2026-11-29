@@ -3,11 +3,16 @@ import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, syml
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
 import { retainBlockingError } from './factory-ui/block-errors.mjs';
-import { importBrowserIssue, installBrowserHumanInput } from './flow-browser-fixture.mjs';
+import { digest, git } from './factory-ui/common.mjs';
+import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
+import { updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
+import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
+import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const manual = (page) => ({ Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' });
 async function post(page, path, data) {
@@ -430,17 +435,21 @@ async function verifyAppWorkspace({ page, project, service, output, server, url,
   });
 }
 
-async function createSequentialMaster(page, project, service) {
-  const folder = 'Sequential fixture';
+const sequentialFolder = 'Sequential fixture';
+
+async function sequentialChildFixture(project, flows, id, title) {
+  await fixture(project, id, title);
+  const issue = flows.selected(id);
+  await flows.moveIssueToFolder(issue, flows.read(issue), sequentialFolder);
+}
+
+async function createSequentialMaster(page, project, flows) {
   const children = ['20261126-sequential-one', '20261126-sequential-two', '20261126-sequential-three'];
   await page.goto('/');
-  await post(page, 'flow-action', { action: 'create-folder', name: folder });
-  for (const [index, id] of children.entries()) {
-    await fixture(project, id, 'Sequential child ' + (index + 1));
-    const selected = service.flows.selected(id);
-    await service.flows.moveIssueToFolder(selected, service.flows.read(selected), folder);
-  }
-  await page.goto('/?folder=' + encodeURIComponent(folder));
+  await post(page, 'flow-action', { action: 'create-folder', name: sequentialFolder });
+  for (const [index, id] of children.entries())
+    await sequentialChildFixture(project, flows, id, 'Sequential child ' + (index + 1));
+  await page.goto('/?folder=' + encodeURIComponent(sequentialFolder));
   await page.locator('#folder-selection-strategy').selectOption('sequential');
   const members = page.getByRole('list', { name: 'Issues in this folder', exact: true });
   for (const id of children) await members.locator('input[value="' + id + '"]').check();
@@ -451,6 +460,137 @@ async function createSequentialMaster(page, project, service) {
   return new URL(page.url()).searchParams.get('issue');
 }
 
+async function deleteSequentialProposal(page) {
+  page.once('dialog', (dialog) => dialog.accept());
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (entry) =>
+        entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'delete-pending-issue'
+    ),
+    page.locator('#delete-pending-issue').click(),
+  ]);
+  const { error } = await response.json();
+  return { status: response.status(), error };
+}
+
+async function showSequentialReference(page, flows, master, child) {
+  await page.goto('/?issue=' + child);
+  const count = page.locator('#issue-heading [data-incoming-reference-count]');
+  assert.equal(await count.innerText(), '1 reference');
+  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  const reference = page.locator('#incoming-issue-reference-list [data-incoming-reference]');
+  const holder = await reference.innerText();
+  assert.match(holder, /Contains sub-issue from/);
+  assert.ok(holder.includes(flows.selected(master).title));
+  return holder;
+}
+
+async function checkSequentialAttachment({ page, project, service, master, order, poll }) {
+  const child = '20261126-sequential-four';
+  const { flows } = service;
+  const title = 'Sequential child 4';
+  await sequentialChildFixture(project, flows, child, title);
+  await page.reload();
+  await page.locator('#issue-attach-choice').selectOption(child);
+  await page.getByRole('button', { name: 'Attach sub-issue' }).click();
+  const attached = await poll(order, (ids) => ids.at(-1) === child, 'The attached child did not appear last.');
+  const holder = await showSequentialReference(page, flows, master, child);
+
+  // A disposable proposal is eligible for deletion so the reference is the remaining guard.
+  await updateStoredIssueMetadata(project, flows.selected(child), { state: 'needs-approval' });
+  await page.reload();
+  const denied = await deleteSequentialProposal(page);
+  assert.equal(denied.status, 400);
+  assert.match(denied.error, /Active issue references prevent deletion/);
+  assert.ok(denied.error.includes(master));
+
+  await page.goto('/?issue=' + master);
+  await page.locator('#issue-sub-issues [data-detach-sub-issue="' + child + '"]').click();
+  const detached = await poll(order, (ids) => !ids.includes(child), 'The detached child remained in the sequence.');
+  assert.deepEqual(detached, attached.slice(0, -1));
+  await page.goto('/?issue=' + child);
+  await page.locator('#issue-title').getByText(title, { exact: true }).waitFor();
+  assert.equal(await page.locator('#issue-heading [data-incoming-reference-count]').count(), 0);
+  const deleted = await deleteSequentialProposal(page);
+  assert.equal(deleted.status, 200);
+  await page.waitForURL((url) => url.searchParams.get('issue') !== child);
+  await page.goto('/?issue=' + master);
+  return { attached, detached, holder, denied, deleted };
+}
+
+async function scopedMembershipReads(service, master, child, order) {
+  const project = service.projectStores;
+  const { records } = project.coordination;
+  const original = records.readSnapshot;
+  const reads = [];
+  const measuring = new AsyncLocalStorage();
+  records.readSnapshot = (read) =>
+    original.call(records, (reader) =>
+      read(
+        measuring.getStore()
+          ? {
+              ...reader,
+              async get(key) {
+                const row = await reader.get(key);
+                reads.push({ key, rows: Number(Boolean(row)) });
+                return row;
+              },
+              async list(prefix, select) {
+                const rows = await reader.list(prefix, select);
+                reads.push({ prefix, rows: rows.length });
+                return rows;
+              },
+            }
+          : reader
+      )
+    );
+  try {
+    const [{ records: annotations, incoming }, saved] = await measuring.run(true, () =>
+      Promise.all([
+        issueAnnotations(service).view([master, child]),
+        project.pinnedRead((snapshot) => snapshot.readIssue(master)),
+      ])
+    );
+    const membership = annotations.filter(({ type, cleared }) => type === 'contains-sub-issue' && !cleared);
+    assert.deepEqual(
+      membership.sort((a, b) => a.position - b.position).map(({ targetIssueId }) => targetIssueId),
+      order
+    );
+    assert.deepEqual(
+      saved.memberships.map(({ targetIssueId }) => targetIssueId),
+      order
+    );
+    const references = incoming.get(child);
+    assert.equal(references.length, 1);
+    assert.equal(references[0].issueId, master);
+    assert.equal(references[0].type, 'contains-sub-issue');
+    return reads.sort((a, b) => (a.prefix ?? a.key).localeCompare(b.prefix ?? b.key));
+  } finally {
+    records.readSnapshot = original;
+  }
+}
+
+async function verifyScopedMembership({ page, project, service, master, order }) {
+  const before = await scopedMembershipReads(service, master, order[0], order);
+  const unrelated = Array.from({ length: 8 }, (_, index) => '20261126-sequential-unrelated-' + index);
+  for (const id of unrelated) await fixture(project, id, id);
+  try {
+    await post(page, 'issue-annotation', {
+      action: 'add',
+      issueId: unrelated[0],
+      type: 'reference',
+      targetIssueId: unrelated[1],
+      annotationId: 'unrelated-reference',
+    });
+    const after = await scopedMembershipReads(service, master, order[0], order);
+    assert.equal(before.filter(({ prefix }) => prefix).length, 4);
+    assert.deepEqual(after, before);
+    return { unrelatedIssuesAdded: unrelated.length, before, after };
+  } finally {
+    for (const id of unrelated) await removeBrowserIssue(project, id);
+  }
+}
+
 function fixturePublication(issueId, input, calls) {
   assert.equal(input.automaticPublication, true);
   calls.push({ issueId, publication: 91 });
@@ -458,11 +598,45 @@ function fixturePublication(issueId, input, calls) {
 }
 
 async function recordFixtureWork(calls, first, issueId, attempt) {
-  calls.push({ issueId, id: attempt.sequentialChild?.id, verification: attempt.sequentialVerification });
+  calls.push({
+    issueId,
+    id: attempt.sequentialChild?.id,
+    verification: attempt.sequentialVerification,
+    scope: attempt.groupIssueIds,
+  });
   if (calls.length === 1) await first.promise;
 }
 
-function watchSequentialWork(flows) {
+function sequentialCandidate(project, master) {
+  const base = git(project, 'rev-parse', 'HEAD');
+  const branch = 'sequential-fixture-' + master;
+  const checkout = join(project, '.issues/issue-work', master);
+  git(project, 'worktree', 'add', '-qb', branch, checkout, base);
+  writeFileSync(join(checkout, 'source.txt'), 'Sequential fixture result.\n');
+  git(checkout, 'commit', '-qam', 'Sequential fixture result');
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  const tree = git(checkout, 'rev-parse', 'HEAD^{tree}');
+  return { workspace: { checkout: realpathSync(checkout), branch, base }, head, tree, base };
+}
+
+function fixtureSequentialProof(project, attempt, candidate) {
+  if (!attempt.sequentialVerification) return {};
+  const path = join(project, '.issues', attempt.id + '-sub-issue-proof.json');
+  const rows = attempt.sequentialVerification.map((id) => ({
+    id,
+    status: 'passed',
+    observation: 'Fixture check passed for ' + id + '.',
+  }));
+  writeFileSync(path, JSON.stringify(rows));
+  const { head, tree, base, workspace } = candidate;
+  return {
+    workspace,
+    result: { head, tree, base },
+    artifacts: { files: { subIssueProof: { path, sha256: digest(readFileSync(path)) } }, values: {} },
+  };
+}
+
+function watchSequentialWork(flows, project, candidate) {
   const calls = [];
   const first = Promise.withResolvers();
   const original = flows.executor;
@@ -470,7 +644,10 @@ function watchSequentialWork(flows) {
     ...original,
     async run({ block, attempt, issue, input }) {
       if (block.kind === 'publish') return fixturePublication(issue.id, input, calls);
-      if (block.kind === 'work') await recordFixtureWork(calls, first, issue.id, attempt);
+      if (block.kind === 'work') {
+        await recordFixtureWork(calls, first, issue.id, attempt);
+        return { summary: 'Fixture finished ' + block.label, ...fixtureSequentialProof(project, attempt, candidate) };
+      }
       return { summary: 'Fixture finished ' + block.label };
     },
   };
@@ -484,16 +661,35 @@ function watchSequentialWork(flows) {
   };
 }
 
-export async function sequentialWorkspaceChecks({ page, project, service, output, poll, screenshot }) {
-  const master = await createSequentialMaster(page, project, service);
+export async function sequentialWorkspaceChecks(context) {
+  const { project, service, root } = context;
+  return withBrowserScenarioFixture({ project, service }, async () => {
+    initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
+    installBrowserHumanInput(project, root);
+    return exerciseSequentialMembership(context);
+  });
+}
+
+async function exerciseSequentialMembership({ page, project, service, output, poll, screenshot, sourceCommit }) {
+  const master = await createSequentialMaster(page, project, service.flows);
   const rows = page.locator('#issue-sub-issues [data-ordered-child]');
   const order = () => rows.evaluateAll((elements) => elements.map((row) => row.dataset.orderedChild));
-  const [a, b, c] = await order();
+  const initial = await order();
+  const [a, b, c] = initial;
+  const attachment = await checkSequentialAttachment({ page, project, service, master, order, poll });
+  await rows.first().waitFor();
   await rows.nth(2).dragTo(rows.first());
   await poll(order, (ids) => ids[0] === c, 'The master order was not saved.');
   await page.reload();
   await rows.first().waitFor();
-  assert.deepEqual(await order(), [c, a, b]);
+  const savedOrder = await order();
+  assert.deepEqual(savedOrder, [c, a, b]);
+  const scopedLookups = await verifyScopedMembership({ page, project, service, master, order: savedOrder });
+  const references = [];
+  for (const child of savedOrder)
+    references.push({ child, holder: await showSequentialReference(page, service.flows, master, child) });
+  await page.goto('/?issue=' + master);
+  await rows.first().waitFor();
   const blocker = await post(page, 'issue-annotation', {
     action: 'add',
     issueId: a,
@@ -501,18 +697,92 @@ export async function sequentialWorkspaceChecks({ page, project, service, output
     label: 'blocked',
     note: 'Waiting for the fixture approval.',
   });
-  const { calls, first, restore } = watchSequentialWork(service.flows);
+  const candidate = sequentialCandidate(project, master);
+  const { calls, first, restore } = watchSequentialWork(service.flows, project, candidate);
   try {
-    await exerciseSequentialRun({ page, poll, screenshot, master, rows, calls, first, blocker, order: [c, a, b] });
+    await exerciseSequentialRun({ page, poll, screenshot, master, rows, calls, first, blocker, order: savedOrder });
     const pr = await verifySequentialPublication({ page, flows: service.flows, master, poll });
     assert.deepEqual(
       calls.filter(({ publication }) => publication),
       [{ issueId: master, publication: 91 }]
     );
-    proof(output, 'sequential-workspace', { master, savedOrder: [c, a, b], calls, fixturePr: pr });
+    const closure = await closeSequentialMaster({
+      page,
+      flows: service.flows,
+      master,
+      order: savedOrder,
+      candidate,
+      pr,
+      poll,
+    });
+    const observed = {
+      sourceCommit,
+      fixture: 'Factory browser and stores, with a fixture Work executor and delivery provider.',
+      master,
+      initial,
+      attachment,
+      savedOrder,
+      references,
+      scopedLookups,
+      calls,
+      fixturePr: pr,
+      closure,
+    };
+    proof(output, 'sequential-workspace', observed);
+    return observed;
   } finally {
     restore();
   }
+}
+
+async function closeSequentialMaster({ page, flows, master, order, candidate, pr, poll }) {
+  const { provider } = flows.deliveryOptions;
+  const { head, workspace } = candidate;
+  const delivery = {
+    number: pr.pr,
+    branch: workspace.branch,
+    target: pr.branch,
+    head,
+    mergeCommit: head,
+    targetRevision: head,
+    mergedAt: new Date().toISOString(),
+  };
+  provider.findByBranch = async () => ({ number: delivery.number });
+  provider.inspectExternalDelivery = async () => delivery;
+  const verdicts = page.locator('#issue-grouping [data-group-child]').getByText(/^Passed: Fixture check passed/);
+  await verdicts.last().waitFor();
+  assert.deepEqual(
+    await verdicts.allTextContents(),
+    order.map((child) => 'Passed: Fixture check passed for ' + child + '.')
+  );
+  await page.locator('#issue-playback[data-playback-mode="close"]').click();
+  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  await dialog.getByText('Closing as Fixed also closes the attached sub-issues.').waitFor();
+  await dialog.locator('#closure-reason').selectOption('fixed');
+  const [response] = await Promise.all([
+    page.waitForResponse((entry) => entry.url().endsWith('/api/issue-decision')),
+    dialog.locator('#confirm-issue-closure').click(),
+  ]);
+  assert.equal(response.status(), 200, await response.text());
+  await poll(
+    () => [master, ...order].map((id) => flows.selected(id).closure),
+    (closures) => closures.every(Boolean),
+    'The master or an attached child did not close.'
+  );
+  const masterIssue = flows.selected(master);
+  assert.equal(masterIssue.closure.reason, 'fixed');
+  const children = order.map((id) => ({ id, ...flows.selected(id).closure }));
+  assert.deepEqual(
+    children.map(({ reason, fixed_by }) => [reason, fixed_by]),
+    order.map(() => ['fixed-by', master])
+  );
+  const { groupProof } = flows.read(masterIssue).closing;
+  assert.deepEqual(new Set(groupProof.children.map(({ id }) => id)), new Set(order));
+  assert.deepEqual(
+    groupProof.children.map(({ verdict, outstandingProof }) => [verdict?.status, outstandingProof]),
+    order.map(() => ['passed', null])
+  );
+  return { master: masterIssue.closure, children, groupProof };
 }
 
 async function verifySequentialPublication({ page, flows, master, poll }) {
@@ -525,6 +795,16 @@ async function verifySequentialPublication({ page, flows, master, poll }) {
   await page.locator('#issue-pr-menu').waitFor();
   await page.locator('#issue-pr-label').click();
   assert.equal(await page.locator('#issue-pr-link').getAttribute('href'), saved.destination.url);
+  await poll(
+    () =>
+      flows
+        .read(flows.selected(master))
+        .blocks.find(({ kind }) => kind === 'merge')
+        ?.attempts.at(-1),
+    (attempt) => attempt?.status === 'completed' && !flows.active.has(master),
+    'The fixture Merge did not finish and release its issue claim.'
+  );
+  await page.reload();
   return saved.destination;
 }
 
@@ -557,7 +837,12 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
     calls.slice(0, 3).map(({ id }) => id),
     order
   );
+  assert.deepEqual(
+    calls.slice(0, 3).map(({ scope }) => scope),
+    order.map((id) => [id])
+  );
   assert.deepEqual(new Set(calls[3].verification), new Set(order));
+  assert.deepEqual(new Set(calls[3].scope), new Set(order));
   assert.deepEqual(new Set(calls.map(({ issueId }) => issueId)), new Set([master]));
   await page.locator('#issue-blocker').waitFor({ state: 'hidden' });
 }

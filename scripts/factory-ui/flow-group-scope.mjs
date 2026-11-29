@@ -2,7 +2,7 @@ import { readFileSync, readlinkSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanEnvironment, digest, git, requireThat } from './common.mjs';
 import { execFileSync } from 'node:child_process';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildScopes, groupChildren } from './issue-group.mjs';
 import { requestData } from './flow-block-data.mjs';
 import { isWorkBlock } from './flow-store.mjs';
 
@@ -55,7 +55,7 @@ export function scopedRequest(issue, flow, ids) {
     children.every(({ wording }) => typeof wording === 'string'),
     'The original child scope is unavailable. Review this group.'
   );
-  const excluded = issue.issue_group.children.filter(({ id, appended }) => !appended && !selected.has(id));
+  const excluded = groupChildScopes(issue).filter(({ id, appended }) => !appended && !selected.has(id));
   const original = excluded.reduce(omitChildWording, requestData(flow).wording).trim();
   const scope = [original, ...children.filter(({ appended }) => appended).map(childRequestSection)].join('\n\n');
   const requestedProof = children
@@ -79,10 +79,10 @@ export function scopedRequest(issue, flow, ids) {
   };
 }
 
-export function activeGroupRequest(issue, flow, ids) {
+export function activeGroupRequest(issue = {}, flow, ids) {
   const request = requestData(flow);
   if (
-    !issue?.issue_group?.children.some(({ detachedAt, appended }) => detachedAt || appended) &&
+    !groupChildScopes(issue).some(({ detachedAt, appended }) => detachedAt || appended) &&
     (!ids || ids.length === groupScope(issue).length)
   )
     return request;
