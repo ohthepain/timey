@@ -1090,7 +1090,9 @@ import { reorderedBlocks } from './flow-order.mjs';
         ? ''
         : issueProgress(issue, master) || statusIcon(status, status === 'failed' ? '×' : undefined);
       const row = `<button class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" title="${escape(issue.title)}"${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></button>`;
-      return locked ? `<div class="sidebar-folder-row">${progressLock(issue, master)}${row}</div>` : row;
+      return locked
+        ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
+        : row;
     };
     const rows = (items) =>
       issueGroups(items, state.attentionFirst)

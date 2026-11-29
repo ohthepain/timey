@@ -3,8 +3,8 @@
   "name": "Master issue hierarchy and badges across the workspace",
   "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--master-issues"],
   "source": {
-    "attemptId": "c5c8a546-1033-4413-8346-fc2fe59c41f2",
-    "checkout": "738e890aad85bc9ef36da9913a52a7d328e53fb2",
-    "tree": "d63acc66bef1e3c3b77ceb8517dde28d56e507e3"
+    "attemptId": "62f4cf19-68b9-45ca-90a4-a21dbbd5d485",
+    "checkout": "2704519a046b62ba3d4ec17554b1567df216a78e",
+    "tree": "b8b210476f35f8f97d19f6d18d043384f94ae2da"
   }
 }
