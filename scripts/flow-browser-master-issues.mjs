@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
+import { withHealthyBrowserFixture } from './flow-browser-routes.mjs';
 
 const master = '20261124-group-master';
 const children = ['20261124-group-first', '20261124-group-second'];
@@ -262,13 +263,7 @@ async function withIssueGroup({ page, project, root }, group, check) {
 }
 
 export async function masterIssueBrowserChecks({ page, project, root, output }) {
-  // Answer in the page so a delayed Playwright route cannot trigger restart recovery.
-  const health = await page.addInitScript(() => {
-    const fetch = window.fetch.bind(window);
-    window.fetch = (input, options) =>
-      input === '/api/health' ? Promise.resolve(new Response(null, { status: 204 })) : fetch(input, options);
-  });
-  try {
+  await withHealthyBrowserFixture(page, async () => {
     await withIssueGroup({ page, project, root }, { master, children, titles }, async () => {
       const { left, centerWidth } = await checkIssueWorkspace(page, output);
       const issues = await checkIssuesTab(page, output);
@@ -277,9 +272,7 @@ export async function masterIssueBrowserChecks({ page, project, root, output }) 
       assert.ok(centerWidth > compactWidth);
       writeFileSync(join(output, 'master-issues.json'), JSON.stringify({ left, issues, centerWidth }, null, 2) + '\n');
     });
-  } finally {
-    await health.dispose();
-  }
+  });
 }
 
 export async function manualSubIssueRemovalBrowserChecks({ page, project, root, output, service }) {

@@ -3,6 +3,7 @@
 The gear beside **Flow** opens **Project settings**. It edits tracked execution
 defaults in root `folder.md` and displays the human-input rules from the project
 adapter and the contents of `.issues/triage-labels.md`.
+On wider screens, the Settings category pane follows the width of the workspace sidebar.
 There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's
 human-input policy.
@@ -385,6 +386,7 @@ the resolved value and its source. The reference is excluded from folder discove
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
 Folder views indent sub-issues under their master without divider lines.
+The issue list shows a spinner beside active issues and clears it when work stops.
 
 **Is default folder** appears first in Folder defaults and never inherits. Exactly one issue folder
 is the default for creation without an explicit destination. Zero or multiple
@@ -721,9 +723,10 @@ need their existing reconciliation workflow.
 
 The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.
-The count opens the **Action list**. Every action and temporary chat counted in
-the header has a row, including archive deletion and other operations without an
-issue link. Unlinked rows show the action name, target and status and include
+The count opens the **Action list** once Factory has loaded the server status.
+Every action and temporary chat counted in the header has a row, including
+archive deletion and other operations without an issue link. Unlinked rows show
+the action name, target and status and include
 an Action output link when one is available. The list also keeps recent stopped
 work that can be resumed or skipped. Completed and incomplete cleanup results
 are available on the issue page. The open list refreshes while it is visible.
@@ -798,7 +801,8 @@ available levels. Saving changes keeps each issue’s report and route history.
 
 ## Issue PR delivery
 
-**Publish PR** uses the saved Destination. **Merge** starts by fetching that
+**Publish PR** uses the saved Destination. The preview refreshes when the issue
+is renamed. **Merge** starts by fetching that
 target into the issue checkout and combining it with the issue branch. Factory
 resolves conflicts in the checkout and pushes the resulting commit. GitHub must
 observe that commit before Factory checks PR readiness. If the target advances,

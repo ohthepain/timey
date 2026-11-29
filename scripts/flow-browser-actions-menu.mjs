@@ -44,7 +44,7 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     );
     assert.equal(service.serverControl.status().actions, 2);
     await page.goto('/');
-    await page.locator('#project-actions').click();
+    await page.getByRole('button', { name: '2 actions running', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
     await dialog.waitFor();
     await screenshot('actions-menu-open');
@@ -100,7 +100,7 @@ async function followActionLinks(page, dialog, row) {
   await page.waitForURL(new URL(row.issueHref, page.url()).href);
   await page.locator('#issue-heading').getByRole('heading', { name: 'Group: Inbox', exact: true }).waitFor();
   const issue = page.url();
-  await page.locator('#project-actions').click();
+  await page.getByRole('button', { name: '1 action running', exact: true }).click();
   await dialog.getByRole('link', { name: 'Action output', exact: true }).click();
   await page.waitForURL(new URL(row.href, page.url()).href);
   return { issue, actionOutput: page.url() };

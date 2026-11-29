@@ -202,6 +202,7 @@
             type="button"
             aria-haspopup="dialog"
             aria-expanded="false"
+            disabled
           >
             0 actions running
           </button>
@@ -1789,19 +1790,17 @@
                   ><svg viewBox="0 0 16 16" aria-hidden="true">
                     <path d="m6 8.5 4.1-4.1a2.1 2.1 0 0 1 3 3l-5.7 5.7a3.3 3.3 0 0 1-4.7-4.7l5.5-5.5" /></svg
                   ><span class="visually-hidden">Attach files</span
-                  ><input id="discuss-files" type="file" multiple hidden /></label
-                ><button
-                  id="discuss-mic"
-                  class="discuss-icon-control"
-                  type="button"
-                  aria-label="Start dictation"
-                  title="Dictate"
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="6" y="2" width="4" height="8" rx="2" />
-                    <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2m-2 0h4" />
-                  </svg>
-                </button>
+                  ><input id="discuss-files" type="file" multiple hidden
+                /></label>
+                <span class="discuss-dictation-control">
+                  <button id="discuss-mic" class="discuss-icon-control" type="button" aria-label="Start dictation">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <rect x="6" y="2" width="4" height="8" rx="2" />
+                      <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2m-2 0h4" />
+                    </svg>
+                  </button>
+                  <span id="discuss-mic-tooltip" class="discuss-dictation-tooltip" role="tooltip">Dictate</span>
+                </span>
               </div>
               <span id="discuss-voice-status" class="muted" role="status"></span>
             </div>

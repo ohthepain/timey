@@ -128,8 +128,20 @@ async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
       await layoutPage.setViewportSize({ width, height: 960 });
       const samples = [];
       for (const { label } of fixtures) {
-        if (fixtureIndex === 0) await layoutPage.goto('/');
-        else await layoutPage.clock.fastForward(2000);
+        if (fixtureIndex === 0) {
+          await layoutPage.goto('/');
+          // The initial server status can remove the Restart control and reflow the header.
+          await poll(
+            () => layoutPage.locator('#connection-status').textContent(),
+            (text) => text.includes('Live'),
+            'The Factory header did not finish loading.'
+          );
+          await poll(
+            () => layoutPage.locator('#flow-actions-switch [data-server-toggle]').isEnabled(),
+            Boolean,
+            'The Factory action controls did not finish loading.'
+          );
+        } else await layoutPage.clock.fastForward(2000);
         const sample = await poll(
           () => reading.evaluate(measureHeapLayout),
           (sample) => sample.label === label,

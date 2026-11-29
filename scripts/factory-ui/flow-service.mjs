@@ -2016,6 +2016,7 @@ class IssueFlows {
     if (title !== issue.title) {
       if (!existsSync(this.store.path(issue.id))) await this.store.save(flow, flow.revision);
       await renameStoredIssue(this.service.root, issue, title);
+      this.service.flowChanges?.notify('flow', issue.id);
     }
     return this.view(issue.id);
   }
@@ -3096,6 +3097,7 @@ class IssueFlows {
     return this.executor.run({
       ...ctx,
       issue,
+      block: { ...ctx.block, attempts: ctx.block.attempts.filter(({ id }) => id !== ctx.attempt.id) },
       flow: { ...ctx.flow, workspace },
       continuing: false,
       onWorkspace() {},

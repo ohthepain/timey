@@ -818,6 +818,36 @@ test('browser interaction failures block aggregate verification while remaining 
   assert.equal(summary.checks.find((check) => check.name === 'build').passed, true);
 });
 
+test('stack verification runs every browser shard with separate retained evidence', (t) => {
+  const { root, run } = aggregateFixture(t);
+  writeFileSync(
+    join(root, 'scripts/flow-browser.mjs'),
+    `import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const part = process.argv[2];
+const output = process.env.TIMEY_FLOW_BROWSER_OUTPUT;
+mkdirSync(output, { recursive: true });
+writeFileSync(join(output, 'results.json'), JSON.stringify({ part }));
+if (part === '--ci-part=1b') process.exitCode = 1;
+`
+  );
+  formatFixtureFile(root, 'scripts/flow-browser.mjs');
+  const { result, summary, factory } = run('--stack-browser-parts');
+  assert.equal(result.status, 1);
+  assert.equal(factory.passed, true);
+  const browsers = summary.checks.filter(({ name }) => name.startsWith('flow-browser-'));
+  assert.equal(browsers.length, 3);
+  const parts = browsers.map(({ passed, artifacts }) => [
+    JSON.parse(readFileSync(artifacts[0].path, 'utf8')).part,
+    passed,
+  ]);
+  assert.deepEqual(Object.fromEntries(parts), {
+    '--ci-part=1a': true,
+    '--ci-part=1b': false,
+    '--ci-part=2': true,
+  });
+});
+
 test('failed checks print assertion details for every failed test in the CI console', (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'verify-failure-output-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
@@ -835,8 +865,11 @@ test('failed checks print assertion details for every failed test in the CI cons
     env,
   });
   assert.equal(failed.status, 1);
-  const html = readFileSync('scripts/verify.mjs', 'utf8');
-  const source = html.slice(html.indexOf('function recordCheck('), html.indexOf('async function run('));
+  const verifier = readFileSync('scripts/verify.mjs', 'utf8');
+  const source = verifier.slice(
+    verifier.indexOf('function browserEvidence('),
+    verifier.indexOf('function verificationEnvironment(')
+  );
   const lines = [];
   const record = new Function(
     'join',
