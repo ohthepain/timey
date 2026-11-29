@@ -15,6 +15,10 @@ migration that is outside the initial profile implementation.
 
 Adding credentials or a configured destination does not move existing data.
 
+At the start of a new legacy import, Factory reserves display numbers for the
+local reports before it starts writing the shared catalog. The import and local
+issue list then use the same numbers if a list request arrives during import.
+
 ## Prepare Postgres
 
 1. Create a database dedicated to Factory, such as `timey_issues_db`. The database

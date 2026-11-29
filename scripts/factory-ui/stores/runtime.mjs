@@ -14,6 +14,7 @@ import { createArtifactRouter, inputDigest, assertStoreState as assertStore } fr
 import { registerProjectStores } from './report-access.mjs';
 import { readSnapshot } from './snapshots.mjs';
 import { listStoredIssues } from '../issue-report-storage.mjs';
+import { queueIssueNumbers } from '../issue-numbers.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from '../shared-issue-config.mjs';
 import { collectEvidence, hydrateEvidence, registerEvidenceResolver } from './evidence.mjs';
 import { activateStorageProfiles, persistStorageProfiles } from './profile-activation.mjs';
@@ -355,11 +356,20 @@ async function prepareLegacy(runtime) {
   return reports;
 }
 
+function reserveLegacyNumbers(root, reports) {
+  const numbers = queueIssueNumbers(
+    root,
+    reports.map(({ id }) => id)
+  );
+  for (const report of reports) report.number = numbers[report.id];
+}
+
 async function importLegacy(runtime) {
   const records = runtime.project.records;
   let marker = await records.get(bootstrapKey);
   if (marker?.value.status === 'confirmed') return;
   const reports = await prepareLegacy(runtime);
+  if (!marker) reserveLegacyNumbers(runtime.service.root, reports);
   const manifest = inputDigest(
     reports.map(({ id, number, location, report, flow }) => ({ id, number: number ?? null, location, report, flow }))
   );

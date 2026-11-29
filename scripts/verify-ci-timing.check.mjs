@@ -66,6 +66,8 @@ void test('Publishes timings for completed jobs when a peer fails and compares a
   assert.equal(aggregate.if, 'always()');
   assert.deepEqual(aggregate.needs, Object.keys(jobs));
   const report = aggregate.steps.find(({ name }) => name === 'Report Verify job timings');
+  const retained = aggregate.steps.find(({ name }) => name === 'Retain Verify job timings');
+  assert.equal(retained.with['include-hidden-files'], true, 'The uploader must include the generated .issues file.');
   const required = aggregate.steps.find(({ name }) => name === 'Require all suites to pass');
   assert.equal(report.env.SUITES, required.env.SUITES);
   const suites = Object.fromEntries(

@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, 
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
+import { ensureIssueNumbers } from './factory-ui/issue-numbers.mjs';
 import { ensureProjectStores, closeProjectStores, hydrateProjectEvidence } from './factory-ui/stores/runtime.mjs';
 import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
@@ -311,6 +312,29 @@ void test('unused configured remote stores are lazy, while local edits become re
   assert.equal(readFileSync(join(f.root, '.issues/20261122-runtime.md'), 'utf8'), f.report);
   const drafts = join(f.root, '.issues/store-runtime/drafts/20261122-runtime');
   assert.match(readFileSync(join(drafts, readdirSync(drafts)[0]), 'utf8'), /Local draft/);
+});
+
+void test('runtime preserves a legacy number assigned during bootstrap', async (t) => {
+  const f = fixture(t);
+  const id = '20261122-runtime';
+  rmSync(join(f.root, '.issues/issue-numbers.json'));
+  let assigned;
+  Object.defineProperty(f.service, 'projectStores', {
+    configurable: true,
+    set(stores) {
+      Object.defineProperty(this, 'projectStores', { configurable: true, writable: true, value: stores });
+      const commit = stores.records.commit.bind(stores.records);
+      stores.records.commit = (request) => {
+        if (request.writes.some(({ key, value }) => key === 'project/bootstrap' && value.status === 'pending'))
+          assigned = ensureIssueNumbers(f.root, [id])[id];
+        return commit(request);
+      };
+    },
+  });
+  const stores = await ensureProjectStores(f.service, { fresh: true });
+  assert.equal(assigned, 1);
+  assert.equal((await stores.readIssue(id)).number, assigned);
+  assert.equal(readSnapshot(f.root).issues[0].number, assigned);
 });
 
 void test('an active legacy attempt blocks bootstrap until explicit recovery', async (t) => {

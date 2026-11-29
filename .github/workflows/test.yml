@@ -181,6 +181,7 @@ jobs:
         with:
           name: verify-job-timings
           path: .issues/verify-timing/timings.json
+          include-hidden-files: true
           overwrite: true
           if-no-files-found: ignore
       - name: Select evidence from the suite job outputs
