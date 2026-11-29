@@ -174,7 +174,7 @@ export async function runStackVerification(ctx, workspace, folder, execute, focu
 async function runStackSuite(workspace, invoke) {
   const output = await invoke(
     process.execPath,
-    [workVerificationScript, '--base', workspace.base],
+    [workVerificationScript, '--stack-browser-parts', '--base', workspace.base],
     'Running the assembled stack full suite.'
   );
   return [summaryEvidence(commandSummary(workspace.checkout, output))];

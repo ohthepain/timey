@@ -39,7 +39,12 @@ const ciSuite = ciIndex < 0 ? null : args[ciIndex + 1];
 if (ciIndex >= 0 && (!Object.hasOwn(ciSuites, ciSuite) || staged || auditOnly || workChecks || step))
   throw Error('Run exactly one recognized CI suite using --ci-suite.');
 const suite = ciSuites[ciSuite];
-const isBrowserCheck = (name) => ['browser', 'flow-browser', 'timey-browser'].includes(name);
+const stackBrowserParts = args.includes('--stack-browser-parts')
+  ? Object.entries(ciSuites).flatMap(([name, { flowPart }]) => (flowPart ? [[name, flowPart]] : []))
+  : [];
+const stackBrowserNames = new Set(stackBrowserParts.map(([name]) => name));
+const isBrowserCheck = (name) =>
+  stackBrowserNames.has(name) || ['browser', 'flow-browser', 'timey-browser'].includes(name);
 // Preserve the source index (including an alternate hook index), but never leak
 // repository-local Git variables into the disposable clone or child checks.
 const sourceEnv = { ...process.env };
@@ -63,6 +68,7 @@ mkdirSync(reportDir, { recursive: true });
 const stamp = new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID();
 const testResultOutput = join(snapshot, '.issues/evidence', stamp + '-tests');
 const browserOutput = join(snapshot, '.issues/evidence', stamp + '-browser');
+const browserOutputFor = (output, name) => (stackBrowserNames.has(name) ? join(output, name) : output);
 const report = {
   revision: head,
   checkpoint: ciSuite ? 'ci-suite' : workChecks ? 'work' : staged ? 'commit' : step ? 'step' : 'verification',
@@ -109,6 +115,16 @@ function recordSkippedFallow() {
   });
   console.log(`SKIP fallow: ${log}`);
 }
+function browserEvidence(name) {
+  if (!isBrowserCheck(name)) return {};
+  return {
+    artifacts: retainBrowserEvidence(
+      browserOutputFor(browserOutput, name),
+      browserOutputFor(join(reportDir, stamp + '-browser'), name)
+    ),
+  };
+}
+
 function recordCheck(name, command, result) {
   const log = join(reportDir, `${stamp}-${name}.log`);
   const output = [result.stdout, result.stderr, result.error].filter(Boolean).join('');
@@ -123,9 +139,7 @@ function recordCheck(name, command, result) {
     command,
     cwd: snapshot,
     log,
-    ...(isBrowserCheck(name)
-      ? { artifacts: retainBrowserEvidence(browserOutput, join(reportDir, stamp + '-browser')) }
-      : {}),
+    ...browserEvidence(name),
     pid: result.pid,
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
@@ -146,22 +160,25 @@ function recordCheck(name, command, result) {
     console.error(`${name}:`);
     for (const reason of details.reasons) console.error(`  - ${reason}`);
   }
+  return details.passed;
 }
 function verificationEnvironment(name) {
   const env = ciResultEnvironment(ciSuite, name, isolatedEnv, snapshot, testResultOutput);
   if (!isBrowserCheck(name)) return env;
+  const output = browserOutputFor(browserOutput, name);
   return {
     ...env,
-    TIMEY_BROWSER_OUTPUT: browserOutput,
-    TIMEY_FLOW_BROWSER_OUTPUT: join(browserOutput, 'flow'),
-    TIMEY_RETURN_BROWSER_OUTPUT: join(browserOutput, 'timey'),
+    TIMEY_BROWSER_OUTPUT: output,
+    TIMEY_FLOW_BROWSER_OUTPUT: join(output, 'flow'),
+    TIMEY_RETURN_BROWSER_OUTPUT: join(output, 'timey'),
   };
 }
 
 async function run(name, command, commandArgs) {
   if (cancellation.signal.aborted) throw Error('Verification cancelled. No remaining checks were started.');
   const startedAt = new Date().toISOString();
-  report.phases.push({ name, startedAt });
+  const phase = { name, startedAt };
+  report.phases.push(phase);
   console.log(`START ${name}: ${[command, ...commandArgs].join(' ')}`);
   const result = await runVerificationProcess(
     command,
@@ -176,10 +193,10 @@ async function run(name, command, commandArgs) {
     },
     join(reportDir, `${stamp}-${name}.log`)
   );
-  recordCheck(name, [command, ...commandArgs], result);
-  Object.assign(report.phases.at(-1), {
+  const passed = recordCheck(name, [command, ...commandArgs], result);
+  Object.assign(phase, {
     finishedAt: new Date().toISOString(),
-    passed: report.checks.at(-1).passed,
+    passed,
   });
   if (result.timedOut)
     throw Error(
@@ -222,7 +239,7 @@ function verificationCommands() {
   };
   const names = ciSuite
     ? suite.checks.filter((name) => name !== 'fallow')
-    : ['browser', 'factory', 'typecheck', 'tests', 'build'];
+    : [...(stackBrowserParts.length ? [] : ['browser']), 'factory', 'typecheck', 'tests', 'build'];
   return names.map((name) => [name, ...commands[name]]);
 }
 
@@ -236,7 +253,18 @@ async function checkExecutionPreflight() {
 async function runVerificationChecks() {
   if (ciSuite !== 'early') await checkExecutionPreflight();
   if (ciSuite) mkdirSync(testResultOutput, { recursive: true });
+  await runStackBrowserParts();
   for (const [name, command, ...args] of verificationCommands()) await run(name, command, args);
+}
+
+async function runStackBrowserParts() {
+  const outcomes = await Promise.allSettled(
+    stackBrowserParts.map(([name, part]) =>
+      run(name, process.execPath, ['scripts/flow-browser.mjs', '--ci-part=' + part])
+    )
+  );
+  const interrupted = outcomes.find(({ status }) => status === 'rejected');
+  if (interrupted) throw interrupted.reason;
 }
 
 async function checkFormatting(base) {

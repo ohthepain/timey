@@ -560,6 +560,9 @@ base and snapshot mode; a failed or unavailable check remains a failure/blocker.
 The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
+Stacked Work runs the Flow browser scenarios in the same three shards as GitHub
+Actions. Each shard gets its own browser project, deadline, log and evidence
+directory. A failure in any shard fails the assembled verification.
 
 The Flow **Verify** block can check saved, uncommitted source changes. Its
 verification and step audit must report the same snapshot tree. The source
