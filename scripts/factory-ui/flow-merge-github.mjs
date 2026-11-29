@@ -29,7 +29,8 @@ export async function inspectMergeOutcome(observePR, error) {
   try {
     return await observePR();
   } catch (inspectionError) {
-    error.message += ' Merge outcome could not be checked: ' + inspectionError.message;
+    error.message +=
+      ' Merge outcome could not be checked: ' + (inspectionError.deliveryRecovery?.message ?? inspectionError.message);
     throw error;
   }
 }

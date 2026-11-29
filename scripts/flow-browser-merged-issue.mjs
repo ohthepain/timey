@@ -51,6 +51,10 @@ export async function mergedIssueBrowserChecks({ page, project, service, screens
   );
   const before = readFileSync(flows.store.path(id), 'utf8');
   assert.equal(await page.locator('#issue-blocker').isVisible(), false);
+  const errorDisclosure = page.locator('#most-recent-error > summary');
+  await errorDisclosure.click();
+  await page.locator('#issue-blocker').getByText(blocker, { exact: true }).waitFor();
+  await errorDisclosure.click();
   assert.equal(await page.locator('#rename-issue').isDisabled(), true);
   assert.equal(await page.locator('#issue-playback').isVisible(), false);
   assert.equal(await page.locator('#rebuild-flow').isDisabled(), true);

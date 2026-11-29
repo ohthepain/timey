@@ -3583,7 +3583,10 @@ test('Merge bounds temporary lookup failures and retains the final reason withou
     },
   });
   await f.run('understand');
-  await assert.rejects(f.run('merge'), /GitHub gateway unavailable HTTP 503/);
+  const result = await f.run('merge');
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.result.deliveryRecovery.outcome, 'unavailable');
+  assert.match(result.summary, /GitHub gateway unavailable HTTP 503/);
   assert.equal(requests, 4);
   assert.deepEqual(f.observations, []);
   assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
@@ -4052,10 +4055,10 @@ test('Merge bounds unsuccessful merge requests and reports the last GitHub error
     },
   });
   await f.run('understand');
-  await assert.rejects(f.run('merge'), (error) => {
-    assert.match(error.message, /HTTP 502 merge gateway unavailable/);
-    return true;
-  });
+  const result = await f.run('merge');
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.result.deliveryRecovery.outcome, 'uncertain');
+  assert.match(result.summary, /HTTP 502 merge gateway unavailable/);
   assert.equal(requests, 4);
   assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
 });

@@ -3449,7 +3449,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const details = $('most-recent-error');
     const blocker = $('issue-blocker');
     const latest = history?.latest;
-    const identity = [issue?.id, latest?.id || latest?.message, history?.latestStart].join('|');
+    const identity = [issue?.id, latest?.id || latest?.message, history?.latestStart, archived].join('|');
     if (identity !== previousIssueError) {
       details.open = Boolean(!archived && latest && (!history.latestStart || latest.at > history.latestStart));
       previousIssueError = identity;

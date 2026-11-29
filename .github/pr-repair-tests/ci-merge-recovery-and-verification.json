@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "name": "Merge recovery and CI verification diagnostics",
+  "expectedTests": [
+    "Merge bounds temporary lookup failures and retains the final reason without repairing tests",
+    "Merge bounds unsuccessful merge requests and reports the last GitHub error",
+    "Merge retains the original merge error when outcome inspection also fails",
+    "pre-commit hook blocks introduced dead code even when optional enforcement is disabled",
+    "the pre-merge-commit hook audits a clean automatic merge before Git commits it",
+    "failed checks print assertion details for every failed test in the CI console"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Merge bounds (temporary lookup|unsuccessful merge)|^Merge retains the original merge error|^pre-commit hook blocks introduced|^the pre-merge-commit hook audits|^failed checks print assertion details",
+    "scripts/flow-executor.check.mjs",
+    "scripts/verify.check.mjs"
+  ],
+  "source": {
+    "runId": "46239600696",
+    "jobId": "141276234588",
+    "checkout": "c07a9d2acfc86d59a826d2dcc0d273ce9a106c10",
+    "tree": "ad31f3e16e4ded7150e816f7f7fe99681f728a4d"
+  }
+}

@@ -395,6 +395,7 @@ function auditFixture(t, extraFiles = {}) {
     'verify-ci-suites.mjs',
     'verify-scope.mjs',
     'verify-process.mjs',
+    'verify-test-results.mjs',
     'verify-merge-checks.mjs',
     'browser-scenario-policy.mjs',
     'verify-preflight.mjs',
@@ -828,6 +829,7 @@ test('failed checks print assertion details for every failed test in the CI cons
   );
   const env = { ...process.env, FORCE_COLOR: '0' };
   delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_OPTIONS;
   const failed = spawnSync(process.execPath, ['--test', '--test-reporter=spec', path], {
     encoding: 'utf8',
     env,
