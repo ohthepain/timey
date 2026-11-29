@@ -1000,11 +1000,13 @@ supplies files/Git, Postgres, and S3 bytes. `stores/snapshots.mjs` installs
 validated local display projections and preserves report drafts; report writers
 enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`
 retains and resolves immutable evidence without rewriting hashed proof JSON.
-The runtime registers S3 uploads in a separate Coordination namespace before
-the S3 write. The record provider includes a bounded reference projection with
-large records and their receipts for reference-only inventory.
-`stores/asset-cleanup.mjs` checks that namespace against surviving references
-and removes verified unused S3 objects under the existing storage seal.
+`stores/asset-claims.mjs` uses the S3 upload registry to coordinate writes,
+reference publication, and deletion for each physical object. The record
+provider includes a bounded reference projection with large records and their
+receipts for reference-only inventory. `stores/asset-cleanup.mjs` rechecks
+surviving references after claiming queued objects, groups deletes by bucket,
+and records each object's result. Unrelated issue work can continue during the
+S3 request. Factory's Action list shows progress and the latest sweep result.
 A view shares its observed folder catalogue and field choices across issue
 settings and folder forms. The next view reads a new snapshot; mutation helpers
 retain fresh discovery. Evidence display metadata is bounded by bytes so large

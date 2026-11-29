@@ -165,7 +165,7 @@ function artifactReference(value) {
   );
 }
 
-function references(value) {
+export function references(value) {
   const retained = new Map();
   function visit(input) {
     if (!input || typeof input !== 'object') return;
@@ -373,7 +373,7 @@ function writtenValues(request, records) {
   };
 }
 
-export function recordStore(backend, artifacts, { allowInlineLarge = false, storeId } = {}) {
+export function recordStore(backend, artifacts, { allowInlineLarge = false, storeId, protectReferences } = {}) {
   const identity = {};
   const inlineLimit = backend.inlineLimit ?? 16_384;
   const unpackPayload = (payload) => {
@@ -482,7 +482,9 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         );
         if (released && current.value.released) return;
       }
-      const next = { ...value, touchedAt: new Date().toISOString(), released };
+      if (current?.value.deletingBy)
+        throw storeError('ARTIFACT_BUSY', 'This artifact is being reclaimed. Retry after artifact cleanup.');
+      const next = { ...current?.value, ...value, touchedAt: new Date().toISOString(), released };
       const statusKey = key.replace('artifact-uploads/', 'asset-deletions/');
       const deleted = await this.get(statusKey);
       const clear = deleted && !released;
@@ -641,9 +643,13 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
           const { sha256, bytes } = receipt.result.ref;
           receiptProjection.assets.push(sha256 + ':' + bytes);
         }
-        const committed = await observeActivity('stores', 'Write records', { store: storeId }, () =>
-          backend.commit({ ...request, writes, receipt, projection, receiptProjection })
-        );
+        const publish = () =>
+          observeActivity('stores', 'Write records', { store: storeId }, () =>
+            backend.commit({ ...request, writes, receipt, projection, receiptProjection })
+          );
+        const committed = protectReferences
+          ? await protectReferences(references([request.writes, writes, receipt]), publish)
+          : await publish();
         if (committed === receipt) return writtenValues(request, records);
         const result = await unpack(committed.result, artifacts);
         return {

@@ -364,6 +364,21 @@ deletion and retention with two disposable runner roots. Set
 The check writes to a unique prefix, reads back the exact versions from the
 retaining runner, and removes only the versions under its test prefix.
 
+## Discard paused work
+
+Choose **Discard work** beside **Resume** and confirm the paused run. Factory
+releases that run's references and queues unreferenced S3 objects before the
+issue returns to **Start**. The issue report, final discard receipt, and
+artifacts referenced by other retained work remain available. Retry **Discard
+work** on the same runner if storage fails before confirmation.
+
+The background artifact cleanup action removes queued objects. You can start
+other issues or save progress while S3 handles the deletion. Source branches
+and worktrees remain available for the existing cleanup controls.
+
+`node --test scripts/store-discard-work.check.mjs` checks the discard receipt,
+reference release, and queue confirmation with a disposable storage fixture.
+
 ## Recover ownership
 
 The ownership panel in Issue settings identifies a retained claim. When Factory
