@@ -24,7 +24,7 @@ function pending(children) {
 }
 
 function recordedFailure(outcome) {
-  return outcome.status === 'failed';
+  return outcome.status === 'failed' || outcome.status === 'ineligible';
 }
 
 async function detach(children, child, summary, io) {
@@ -74,6 +74,7 @@ async function settleChild(children, result, io, tasks) {
   const { child, work } = result;
   tasks.delete(child);
   child.work = work;
+  if (work.status === 'ineligible') return detach(children, child, work.summary, io);
   const integration = await integrateChild(child, io);
   if (recordedFailure(integration)) return detach(children, child, integration.summary, io);
   Object.assign(child, { status: 'integrated', integration });

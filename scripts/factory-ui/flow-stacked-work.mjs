@@ -3,12 +3,14 @@ import { basename, join } from 'node:path';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { issueDependencies } from './data.mjs';
+import { deliveryConnection } from './delivery-connection.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR, publishFlowPR } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
 import { groupLiveProofSummary, liveProofRequirementKey } from './flow-live-proof.mjs';
 import { runStackVerification } from './flow-verification.mjs';
 import { groupChildren } from './issue-group.mjs';
+import { flowWorkspace } from './flow-observer.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import { runtimeInfo } from './runtime.mjs';
 import { runStackedMaster, stackedFactoryProtocol } from './stacked-master.mjs';
@@ -110,18 +112,31 @@ function sameIntegratedChildren(saved, current) {
   );
 }
 
-function assertSettledChild(result, title) {
+function childNeedsInput(result) {
+  return result?.input || result?.result?.humanInput;
+}
+
+function childStillPrompting(result, leaveInput) {
+  if (leaveInput) return false;
+  return Boolean(result?.input);
+}
+
+function childStillRunning(result) {
+  return ['running', 'stopping', 'uncertain'].includes(result?.status);
+}
+
+function assertSettledChild(result, title, leaveInput = false) {
   requireThat(
-    !result?.input && !['running', 'stopping', 'uncertain'].includes(result?.status),
+    !childStillPrompting(result, leaveInput) && !childStillRunning(result),
     `${title} has an unresolved Work attempt. Inspect the saved issue before continuing.`
   );
 }
 
-function retainedChildAttempt(flow, masterId, base, title) {
+function retainedChildAttempt(flow, masterId, base, title, leaveInput) {
   const block = flow.blocks.find(({ kind }) => kind === 'work');
   requireThat(block, `${title} has no Work block for its saved checkout.`);
   const attempt = latestCurrentAttempt(block);
-  assertSettledChild(attempt, title);
+  assertSettledChild(attempt, title, leaveInput);
   requireThat(attempt?.stackedChildOf === masterId, `${title} has a checkout without matching saved Work.`);
   requireThat(attempt.stackedWorkspace?.base === base, `${title} has a checkout from a different stack base.`);
   return attempt;
@@ -129,6 +144,34 @@ function retainedChildAttempt(flow, masterId, base, title) {
 
 function failedWork(result) {
   return { status: 'failed', summary: result?.summary || 'Work did not complete.', attempt: result?.id };
+}
+
+function deferChildInput(child, attempt) {
+  return {
+    status: 'ineligible',
+    summary: `${child.title} needs human input. Review the saved request on the child issue.`,
+    attempt: attempt.id,
+  };
+}
+
+function ineligibleCheckout(child) {
+  return {
+    status: 'ineligible',
+    summary: `${child.title} already has a standalone checkout. Continue that work on the child issue.`,
+  };
+}
+
+function incompleteWork(result) {
+  return result?.status !== 'completed' || !result.result;
+}
+
+function nightInput(nightRun, child, result) {
+  if (!nightRun || !childNeedsInput(result)) return null;
+  return deferChildInput(child, result);
+}
+
+function rethrowVerification(error) {
+  if (error.deliveryRecovery || !error.verificationFailure) throw error;
 }
 
 function checkedWork(result, checkout) {
@@ -218,6 +261,7 @@ class StackedWork {
     this.options = flows.deliveryOptions;
     this.execute = this.options.execute || executeCommand;
     this.verify = this.options.verifyStack || runStackVerification;
+    this.nightRun = Boolean(ctx.attempt.nightRunId);
     this.target = deliveryTarget(ctx.flow);
     this.folder = join(this.root, attemptDirectory, ctx.attempt.id);
     this.path = join(this.folder, 'stacked-run.json');
@@ -294,11 +338,22 @@ class StackedWork {
     const checkout = join(this.root, namespace, name);
     if (!existsSync(checkout)) return;
     const flow = this.flows.read(this.flows.selected(child.id));
-    const attempt = retainedChildAttempt(flow, this.ctx.issue.id, base, child.title);
+    const attempt = retainedChildAttempt(flow, this.ctx.issue.id, base, child.title, this.nightRun);
     this.retainLiveProof(attempt.result?.liveProofRequirements);
+    if (this.rememberDeferredInput(child, attempt)) return;
     const saved = attempt.stackedWorkspace;
     requireSavedCheckout(saved, 'codex/' + name, checkout);
     this.childWorkspaces.set(child.id, saved);
+    this.keepCompletedWork(child, attempt, checkout);
+  }
+
+  rememberDeferredInput(child, attempt) {
+    if (!this.nightRun || !childNeedsInput(attempt)) return false;
+    this.retainedWork.set(child.id, deferChildInput(child, attempt));
+    return true;
+  }
+
+  keepCompletedWork(child, attempt, checkout) {
     if (attempt.status !== 'completed') return;
     const verified = checkedWork(attempt, checkout);
     requireThat(verified.status === 'passed', `${child.title}: ${verified.summary}`);
@@ -367,9 +422,7 @@ class StackedWork {
   childWorkspace(child, base) {
     const saved = this.childWorkspaces.get(child.id);
     if (saved) return saved;
-    const existing =
-      this.flows.read(this.flows.selected(child.id)).workspace ?? this.service.lifecycleRuns?.[child.id]?.chatCheckout;
-    requireThat(!existing, `${child.title} already has a checkout. Reconcile it before starting the stack.`);
+    if (flowWorkspace(this.service, this.flows.read(this.flows.selected(child.id)))) return null;
     const created = workspace(this.root, 'stack-child-', this.stackId + '-' + child.id, base);
     this.childWorkspaces.set(child.id, created);
     return created;
@@ -382,11 +435,15 @@ class StackedWork {
   }
 
   async runChildWork(child, base, failure) {
-    const checkout = { ...this.childWorkspace(child, base), base };
+    const workspace = this.childWorkspace(child, base);
+    if (!workspace) return ineligibleCheckout(child);
+    const checkout = { ...workspace, base };
     const result = await this.flows.runStackChild(this.ctx.issue.id, child.id, checkout, failure, this.ctx.signal);
     this.retainAttemptLiveProof(result);
-    assertSettledChild(result, child.title);
-    if (result?.status !== 'completed' || !result.result) return failedWork(result);
+    assertSettledChild(result, child.title, this.nightRun);
+    const deferred = nightInput(this.nightRun, child, result);
+    if (deferred) return deferred;
+    if (incompleteWork(result)) return failedWork(result);
     return checkedWork(result, checkout.checkout);
   }
 
@@ -420,13 +477,24 @@ class StackedWork {
     const folder = join(this.folder, 'focused-' + attempt);
     const evidence = { head, base, commands, log: join(folder, 'command.log') };
     try {
-      await this.verify(this.ctx, { checkout, base }, folder, this.execute, commands);
+      await this.verifyCandidate({ checkout, base }, folder, commands);
     } catch (error) {
-      if (!error.verificationFailure) throw error;
+      rethrowVerification(error);
       return { ...failed(error), ...evidence };
     }
     requireUnchanged(checkout, head);
     return passed({ ...evidence, tree: tree(checkout) });
+  }
+
+  verifyCandidate(workspace, folder, commands) {
+    const run = () => this.verify(this.ctx, workspace, folder, this.execute, commands);
+    if (!this.nightRun) return run();
+    const head = checkoutHead(workspace.checkout);
+    const label = commands ? 'focused stack verification' : 'assembled stack verification';
+    return deliveryConnection(this.ctx, this.options.deliveryDelay).read(label, () => {
+      requireUnchanged(workspace.checkout, head);
+      return run();
+    });
   }
 
   async integrate(child) {
@@ -485,11 +553,11 @@ class StackedWork {
     this.report.suites.push(row);
     this.save();
     try {
-      await this.verify(this.ctx, { checkout, base: this.stack.base }, folder, this.execute);
+      await this.verifyCandidate({ checkout, base: this.stack.base }, folder);
       requireUnchanged(checkout, head);
       return Object.assign(row, passed({ head }));
     } catch (error) {
-      if (!error.verificationFailure) {
+      if (error.deliveryRecovery || !error.verificationFailure) {
         Object.assign(row, failed(error));
         throw error;
       }

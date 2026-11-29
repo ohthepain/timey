@@ -585,6 +585,78 @@ test('Master creation defaults to the existing flow', async (t) => {
   );
 });
 
+test('Stacked Work detaches a child with its own checkout and preserves its committed work', async (t) => {
+  const f = await project(t, { policy: 'human-first' });
+  const child = await f.capture('already-started');
+  const dependent = await f.capture('dependent', dependency(child));
+  const sibling = await f.capture('independent');
+  const master = await f.group([child, dependent, sibling], 'stacked');
+  const issue = f.flows.selected(child);
+  const flow = f.flows.read(issue);
+  const root = f.flows.service.root;
+  const checkout = join(root, '.issues', 'issue-work', child);
+  const base = git(root, 'rev-parse', 'HEAD');
+  const branch = 'codex/issue-' + child;
+  mkdirSync(join(root, '.issues', 'issue-work'), { recursive: true });
+  git(root, 'worktree', 'add', '-b', branch, checkout, base);
+  writeFileSync(join(checkout, 'saved.txt'), 'Independent work\n');
+  git(checkout, 'add', 'saved.txt');
+  git(checkout, 'commit', '-qm', 'Keep standalone work');
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  flow.workspace = { checkout, branch, base };
+  const saved = await f.flows.store.save(flow, flow.revision);
+
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'ready', run.issues[0].summary);
+  const outcome = f.readWork(master.id);
+  assert.deepEqual(
+    outcome.report.children.map(({ status }) => status),
+    ['detached', 'detached', 'integrated']
+  );
+  assert.match(outcome.report.children[0].reason, /standalone checkout/);
+  assert.match(outcome.report.children[1].reason, /Depends on already-started/);
+  assert.deepEqual(
+    f.events.filter(({ event }) => event === 'work').map(({ name }) => name),
+    ['independent']
+  );
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), head);
+  assert.deepEqual(f.flows.read(f.flows.selected(child)).workspace, saved.workspace);
+  assert.equal(f.flows.selected(child).closed, false);
+});
+
+test('Night Run leaves child input for separate work and retries a temporary focused check', async (t) => {
+  let checks = 0;
+  const f = await project(t, {
+    policy: 'human-first',
+    beforeFocused() {
+      if (++checks === 1) throw Object.assign(Error('Fixture connection timed out.'), { code: 'ETIMEDOUT' });
+    },
+    async work(name) {
+      if (name === 'needs-input')
+        return { status: 'blocked', summary: 'A child decision is needed.', input: { message: 'Choose an option.' } };
+    },
+  });
+  const blocked = await f.capture('needs-input');
+  const dependent = await f.capture('dependent', dependency(blocked));
+  const sibling = await f.capture('sibling');
+  const master = await f.group([blocked, dependent, sibling], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'ready', run.issues[0].summary);
+  const outcome = f.readWork(master.id);
+  assert.deepEqual(
+    outcome.report.children.map(({ status }) => status),
+    ['detached', 'detached', 'integrated']
+  );
+  assert.match(outcome.report.children[0].reason, /needs human input/);
+  const child = f.flows.read(f.flows.selected(blocked));
+  const attempt = child.blocks.find(({ kind }) => kind === 'work').attempts.at(-1);
+  assert.equal(attempt.input.message, 'Choose an option.');
+  assert.ok(existsSync(attempt.stackedWorkspace.checkout));
+  assert.equal(checks, 2);
+  assert.equal(f.events.filter(({ event, name }) => event === 'work' && name === 'sibling').length, 1);
+  assert.equal(f.remote.prs.length, 2);
+});
+
 test('Retry reuses the saved stack and child commits after a focused runner error', async (t) => {
   let interrupt = true;
   const f = await project(t, {

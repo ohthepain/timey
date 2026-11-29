@@ -264,11 +264,22 @@ directly. Work All Night uses the saved group membership.
 List a source prerequisite by full issue ID under `## Blocked by` in the dependent
 report. Work for independent children starts in separate checkouts. Factory
 starts a dependent child at a stack commit containing its prerequisite's merged
-PR. Each child Work must leave a clean commit and report the focused commands
-that checked it. Factory prepares each PR against the current stack and reruns
-those commands serially before landing it. Focused browser commands use the
+PR. A child with a saved standalone checkout cannot start in the stack.
+Factory detaches it and any children that depend on it, records the reason, and
+continues with eligible children. The standalone checkout and its saved work
+remain available from the child issue. Each child Work must leave a clean
+commit and report the focused commands that checked it. Factory prepares each PR
+against the current stack and reruns those commands serially before landing it.
+Focused browser commands use the
 scenario registry from the commit being checked. The final target uses the
 configured Merge policy and GitHub protection.
+
+In Night Run, a child whose Work has stopped and needs human input is detached
+with its dependents. Factory preserves the saved request and checkout on the
+child and continues with eligible work. Night Run retries temporary connection
+failures during focused and assembled checks on the same clean commit up to
+three times, with delays. Work whose status is uncertain still pauses the run
+for reconciliation.
 
 For Work that requires a newer running Factory, add `## Requires Factory protocol`
 with the required integer on the next line. Factory checks that requirement
