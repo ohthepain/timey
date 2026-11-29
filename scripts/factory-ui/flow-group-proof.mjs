@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { digest } from './common.mjs';
 import { latestCurrentAttempt, upstreamBlocks } from './flow-block-data.mjs';
 import { issueNumberLabel, savedIssueNumbers } from './issue-numbers.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildScopes, groupChildren } from './issue-group.mjs';
 import { evidencePath } from './stores/evidence.mjs';
 
 const supportedBlocks = new Set(['work', 'understand', 'advice', 'playbook']);
@@ -15,13 +15,15 @@ export function withGroupProof(ctx) {
 }
 
 export function groupProofRequest(issue, ids) {
-  if (!issue.issue_group?.children?.length) return null;
+  if (!groupChildScopes(issue).length) return null;
   return {
     task: 'Only the currently attached sub-issues are in scope. Check each one against its requested proof. Write a JSON array to the subIssueProof artifact with one entry per checked issue: {"id": "full issue id", "status": "passed" or "failed", "observation": "command or validation performed and its actual outcome", "nextAction": "optional specific action for a failure", "focusedTests": "optional array of the focused command argument arrays from flow-result that verified this child"}. Report only checks you actually performed. Include relevant supporting output in the normal evidence. If any check fails, also report the issue under the flow-result failure field.',
     attached: groupChildren(issue)
       .filter(({ id }) => !ids || ids.includes(id))
       .map(({ id, title, requestedProof }) => ({ id, title, requestedProof })),
-    detached: issue.issue_group.children.filter((child) => child.detachedAt).map(({ id, title }) => ({ id, title })),
+    detached: groupChildScopes(issue)
+      .filter((child) => child.detachedAt)
+      .map(({ id, title }) => ({ id, title })),
   };
 }
 

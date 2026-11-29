@@ -1725,6 +1725,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   const annotationTitles = {
     comment: 'Comment',
     reference: 'Reference',
+    'contains-sub-issue': 'Contains sub-issue',
     dependency: 'Depends on',
     'review-hold': 'Retains for review',
     'factory-version': 'Requires Factory version',
@@ -1754,7 +1755,11 @@ import { reorderedBlocks } from './flow-order.mjs';
     const linkLabel = type === 'dependency' ? 'Prerequisite' : targetIssueId ? 'Target issue' : 'Related issue';
     const heading = type === 'factory-version' ? requirementMarkup(annotation) : `<strong>${escape(title)}</strong>`;
     const action = type === 'review-hold' ? 'Release review hold' : 'Clear';
-    return `<li data-annotation-id="${escape(id)}">${heading} <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${linkedId ? `<p>${linkLabel} ${issueLink(annotationIssue(linkedId))}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : `<button class="small-button" type="button" data-clear-annotation="${escape(id)}">${action}</button>`}${attachment ? `<ul aria-label="Factory version requirement">${annotationRow(attachment)}</ul>` : ''}</li>`;
+    const clearButton =
+      type === 'contains-sub-issue'
+        ? ''
+        : `<button class="small-button" type="button" data-clear-annotation="${escape(id)}">${action}</button>`;
+    return `<li data-annotation-id="${escape(id)}">${heading} <span>${byline(author, createdAt)}</span>${body ? `<p>${escape(body)}</p>` : ''}${linkedId ? `<p>${linkLabel} ${issueLink(annotationIssue(linkedId))}</p>` : ''}${cleared ? `<p>Cleared by ${byline(cleared.by, cleared.at)}</p>` : clearButton}${attachment ? `<ul aria-label="Factory version requirement">${annotationRow(attachment)}</ul>` : ''}</li>`;
   }
 
   function incomingReferenceRow({ id, issueId, title, issueNumber, type, note, requirement }) {
