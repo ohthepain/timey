@@ -1346,7 +1346,10 @@ readings against the running Factory process. It records the header write for ea
 response, including two consecutive fixture responses that round to the same label.
 A comparison failure includes the response bytes and the rendered label. The check
 covers refresh and recovery without navigation and saves `server-heap.json` and
-screenshots of the live and unavailable readings. The scenario configures the
+screenshots of the live and unavailable readings. It also saves
+`server-heap-layout.json` with the readout position, header height, workspace top
+and text fit across successive heap updates at each fixed viewport width.
+The scenario configures the
 fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --server-heap --project-navigation --sidebar-labels --local-notes`
 to check the sidebar console after the intentional Close and heap errors. Each
 expected failed response accounts for one matching console entry.
