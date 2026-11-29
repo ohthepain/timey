@@ -120,12 +120,15 @@
     const order = $('night-order');
     const masterForm = $('night-master');
     const selected = $('night-runs');
+    const folderForm = $('night-folder-form');
+    const folderSelect = $('night-folder');
+    const plannerToggle = $('night-planner-toggle');
     let runId = view.read('night-run', '');
     let issueIds = [];
     let snapshot;
     let group;
     let chat;
-    let mounting;
+    let conversation;
     let visible = false;
     let pending = false;
     let dirty = false;
@@ -171,14 +174,12 @@
     }
 
     function runOptions(runs) {
-      const add =
-        '<button type="button" class="small-button" id="night-new" role="tab" aria-selected="false" aria-label="New draft">+</button>';
       view.render(
         selected,
         runs
           .filter((run) => !run.hiddenAt)
           .map(runTab)
-          .join('') + add
+          .join('')
       );
       for (const control of selected.querySelectorAll('button')) control.disabled = pending;
     }
@@ -281,6 +282,7 @@
       );
       renderPlanControls(editable, data.newActionsPaused);
       renderRunControls();
+      renderPlanner(data.newActionsPaused);
     }
 
     function syncRun(current) {
@@ -312,13 +314,15 @@
       $('night-group').disabled = pending || picked.size < 2;
       $('night-strategy').disabled = pending;
       $('night-issue').disabled = pending;
+      $('night-plan-folder').disabled = pending;
       masterForm.querySelector('button[type="submit"]').disabled = pending;
     }
 
     function renderRunControls() {
       $('night-stop').hidden = snapshot?.status !== 'running';
       $('night-stop').disabled = pending;
-      $('night-discuss-tab').disabled = [pending, dirty, !snapshot].some(Boolean);
+      plannerToggle.disabled = pending;
+      $('night-new').disabled = pending;
       $('night-status').textContent = runStatus();
     }
 
@@ -344,19 +348,34 @@
       render();
     }
 
-    function planTab() {
-      $('night-plan').hidden = false;
-      $('night-discuss').hidden = true;
-      $('night-plan-tab').setAttribute('aria-selected', 'true');
-      $('night-discuss-tab').setAttribute('aria-selected', 'false');
-      void chat?.setVisible(false);
+    function setPlannerVisibility(show) {
+      $('project-home').toggleAttribute('data-planning', show);
+      $('project-night').toggleAttribute('data-planning', show);
+      $('night-discuss').hidden = !show;
+      plannerToggle.setAttribute('aria-expanded', String(show));
+      return chat?.setVisible(show);
+    }
+
+    function showFolderForm(show) {
+      folderForm.hidden = !show;
+      $('night-plan-folder').setAttribute('aria-expanded', String(show));
+      if (!show) return;
+      const folders = index().folders ?? [];
+      view.render(
+        folderSelect,
+        folders.map((folder) => `<option value="${escape(folder)}">${escape(folder)}</option>`).join('')
+      );
+      folderSelect.focus();
     }
 
     function open(id) {
-      planTab();
+      void setPlannerVisibility(false);
+      showFolderForm(false);
       chat?.destroy();
       chat = null;
-      mounting = null;
+      conversation = null;
+      const host = $('night-conversation');
+      host.replaceWith(host.cloneNode(false));
       runId = id;
       view.write('night-run', id);
       restore(index().projectNightRuns?.find((run) => run.id === id));
@@ -388,39 +407,128 @@
       void perform(() => closeTab(run));
     }
 
+    $('night-new').onclick = () => void perform(createDraft);
     selected.onclick = (event) => {
-      if (event.target.id === 'night-new') return void perform(createDraft);
       const close = event.target.dataset.nightClose;
       if (close) return confirmClose(close);
       if (event.target.dataset.nightTab) open(event.target.dataset.nightTab);
     };
-    $('night-plan-tab').onclick = planTab;
-    $('night-discuss-tab').onclick = () =>
+
+    function mountPlanner(id, conversationId) {
+      return window.createProjectDiscussUI({
+        rootId: 'night-conversation',
+        idPrefix: 'night-',
+        fixedConversation: true,
+        draftKey: () => id,
+        request: (path) =>
+          path.startsWith('/api/project-discuss?') || path === '/api/project-discuss'
+            ? request('/api/night-discuss?run=' + encodeURIComponent(id))
+            : request(path),
+        post: (_path, input) => post('night-discuss-action', { ...input, runId: id, conversationId }),
+        conversationChanged(current) {
+          if (id !== runId) return;
+          conversation = current;
+          renderPlanner(index().newActionsPaused);
+        },
+      });
+    }
+
+    async function ensurePlannerDraft(folder) {
+      if (!snapshot || (folder !== undefined && !hasEditableDraft())) await createDraft();
+    }
+
+    async function ensurePlannerConversation(folder) {
+      if (chat && folder === undefined) return;
+      const id = runId;
+      const result = await post('night-discuss-action', { action: 'create', runId: id, folder });
+      if ([visible, id === runId, !chat].every(Boolean)) chat = mountPlanner(id, result.selected.id);
+    }
+
+    async function showPlanner(folder) {
+      await ensurePlannerDraft(folder);
+      await ensurePlannerConversation(folder);
+      if (![visible, chat].every(Boolean)) return;
+      await setPlannerVisibility(true);
+      const prompt = reviewPrompt(folder);
+      if ([visible, prompt].every(Boolean)) await chat.sendPrompt(prompt);
+    }
+
+    function reviewPrompt(folder) {
+      if (folder !== undefined) return 'Review the eligible issues in ' + folder + ' and recommend a Night Run plan.';
+      if (initialReview(conversation))
+        return 'Review the eligible issues in the selected folders and recommend a Night Run plan.';
+    }
+
+    function initialReview({ status, nightPlan, messages } = {}) {
+      return [hasEditableDraft(), status === 'idle', nightPlan?.folders.length, messages?.length === 0].every(Boolean);
+    }
+
+    function planFolder(folder) {
+      return perform(async () => {
+        showFolderForm(false);
+        await showPlanner(folder);
+      });
+    }
+
+    function applyResultText(result) {
+      if (!result) return '';
+      const masters = result.masters.length;
+      const dependencies = result.annotations.length;
+      const counts = `${masters} ${masterCountLabel(masters)} and ${dependencies} ${dependencyCountLabel(dependencies)}`;
+      return result.status === 'partial'
+        ? `Saved ${counts}. ${result.error || 'The proposal is only partially applied.'}`
+        : `Saved the Night Run draft with ${counts}.`;
+    }
+
+    const masterCountLabel = (count) => (count === 1 ? 'Master' : 'Masters');
+    const dependencyCountLabel = (count) => (count === 1 ? 'dependency' : 'dependencies');
+
+    function renderPlanner(paused) {
+      const plan = conversation?.nightPlan;
+      const scope = plan?.folders.join(', ');
+      $('night-planner-folders').textContent = scope ? 'Folders · ' + scope : 'Choose a folder to plan.';
+      renderProposal(plan?.proposal, paused);
+    }
+
+    function renderProposal(proposal, paused) {
+      const result = proposal?.result;
+      renderApplyButton(Boolean(proposal), result?.status, paused);
+      const status = $('night-apply-result');
+      status.hidden = !result;
+      status.textContent = applyResultText(result);
+    }
+
+    function renderApplyButton(hasProposal, result, paused) {
+      const apply = $('night-apply-plan');
+      apply.hidden = [!hasProposal, result === 'applied', !hasEditableDraft()].some(Boolean);
+      apply.disabled = [pending, dirty, paused, conversation?.status !== 'idle'].some(Boolean);
+      apply.title = dirty ? 'Save draft changes before applying a proposal.' : '';
+      apply.textContent = result === 'partial' ? 'Retry applying proposal' : 'Apply proposal';
+    }
+
+    plannerToggle.onclick = () => {
+      if (plannerToggle.getAttribute('aria-expanded') === 'true') return void setPlannerVisibility(false);
+      void perform(() => showPlanner());
+    };
+    $('night-plan-folder').onclick = () => showFolderForm(folderForm.hidden);
+    folderForm.onsubmit = (event) => {
+      event.preventDefault();
+      void planFolder(folderSelect.value);
+    };
+    $('night-apply-plan').onclick = () =>
       void perform(async () => {
-        if (!chat) {
-          const id = runId;
-          const token = (mounting = {});
-          const result = await post('night-discuss-action', { action: 'create', runId: id });
-          if (mounting !== token) return;
-          chat = window.createProjectDiscussUI({
-            rootId: 'night-conversation',
-            idPrefix: 'night-',
-            fixedConversation: true,
-            draftKey: () => id,
-            request: (path) =>
-              path.startsWith('/api/project-discuss?') || path === '/api/project-discuss'
-                ? request('/api/night-discuss?run=' + encodeURIComponent(id))
-                : request(path),
-            post: (_path, input) =>
-              post('night-discuss-action', { ...input, runId: id, conversationId: result.selected.id }),
-          });
-        }
-        if (!visible) return;
-        $('night-plan').hidden = true;
-        $('night-discuss').hidden = false;
-        $('night-plan-tab').setAttribute('aria-selected', 'false');
-        $('night-discuss-tab').setAttribute('aria-selected', 'true');
-        await chat.setVisible(true);
+        const { id: conversationId, nightPlan } = conversation;
+        const result = await post('night-discuss-action', {
+          action: 'apply-plan',
+          runId,
+          conversationId,
+          proposalId: nightPlan.proposal.id,
+        });
+        conversation = result.selected;
+        const saved = conversation.nightPlan.proposal.result?.draft;
+        await changed();
+        if (saved) restore(index().projectNightRuns.find(({ id }) => id === runId) ?? { ...snapshot, ...saved });
+        await chat?.refresh();
       });
 
     function hasEditableDraft() {
@@ -546,8 +654,9 @@
     return {
       canAdd,
       addIssue,
+      planFolder,
       setVisible(value) {
-        if (!value && visible) planTab();
+        if (!value && visible) void setPlannerVisibility(false);
         visible = value;
         $('project-night').hidden = !value;
         render();

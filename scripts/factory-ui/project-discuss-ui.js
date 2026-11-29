@@ -210,6 +210,7 @@
       view.keepChatScroll(log, render, oldId === selectedId && !openingScroll);
       scrollOpeningHistory();
       options.titleChanged?.(noteTitle());
+      options.conversationChanged?.(session());
     }
     function openNoteDiscussion(id) {
       const url = new URL(location.href);
@@ -893,6 +894,9 @@
         root.hidden = !value;
       },
       refresh,
+      sendPrompt(prompt) {
+        return sendRecommendation({ prompt });
+      },
       noteTitle,
       draft() {
         return draft.value;

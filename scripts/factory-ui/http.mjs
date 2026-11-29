@@ -1,5 +1,4 @@
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
-import { nightDiscussionContext } from './flow-overnight.mjs';
 import { createProjectApp } from './project-app.mjs';
 import { createFlowChanges } from './flow-changes.mjs';
 import { issueAnnotations } from './issue-annotations.mjs';
@@ -301,10 +300,7 @@ function nightDiscussAction(service, value) {
     !['close', 'delete-note', 'open-skill-extension'].includes(value.action),
     'Use the overnight planner to manage this run.'
   );
-  return projectDiscuss(service).action(
-    { ...value, ...(value.action === 'create' && { requestId: 'night-' + ownership.runId }) },
-    { ownership, title: 'Night Run' }
-  );
+  return projectDiscuss(service).action(value, { ownership });
 }
 
 const queueMutations = new Set([
@@ -1084,7 +1080,6 @@ function archiveDeletion(service) {
 function projectDiscuss(service) {
   service.projectDiscuss ||= new ProjectDiscuss(service, {
     ...service.projectDiscussOptions,
-    nightContext: (id) => nightDiscussionContext(flows(service), id),
     home: () => projectHome(service),
     flows: () => flows(service),
     closeIssue: async (value) => {

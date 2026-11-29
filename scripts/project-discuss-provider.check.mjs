@@ -93,6 +93,54 @@ void test('a new Discuss chat registers the server’s current issue tools on it
   assert.ok(dynamicTools.find(({ name }) => name === 'issue_create').inputSchema.properties.storageProfile);
 });
 
+test('Night Run injects the built-in skill and only offers draft planning tools', async (t) => {
+  const requests = [];
+  const f = fixture(
+    t,
+    async (connection) => {
+      const invoke = (tool, args) =>
+        connection.toolHandler({
+          threadId: 'thread',
+          turnId: 'turn',
+          callId: tool,
+          tool,
+          arguments: args,
+        });
+      const scope = await invoke('night_plan_scope', { folders: ['Second folder'] });
+      assert.equal(scope.success, true);
+      assert.match(scope.contentItems[0].text, /Second folder/);
+      const proposal = await invoke('night_plan_propose', {
+        groups: [],
+        standalone: [],
+        deferred: [],
+        dependencies: [],
+      });
+      assert.equal(proposal.success, true);
+      assert.match(proposal.contentItems[0].text, /proposal-id/);
+      assert.equal((await invoke('issue_action', {})).success, false);
+    },
+    { useProjectTools: true }
+  );
+  f.session.ownership = { kind: 'night', runId: 'current-draft' };
+  f.context.nightPlanScope = (input) => {
+    requests.push(input);
+    return { run: 'current-draft', folders: input?.folders ?? ['First folder'] };
+  };
+  f.context.nightPlanPropose = () => ({ id: 'proposal-id' });
+  await f.provider.turn(f.session, f.message, f.context);
+  const start = f.calls.find(({ method }) => method === 'thread/start').params;
+  assert.equal(start.sandbox, 'read-only');
+  assert.equal(start.approvalPolicy, 'never');
+  assert.deepEqual(
+    start.dynamicTools.map(({ name }) => name),
+    ['night_plan_scope', 'night_plan_propose']
+  );
+  const turn = f.calls.find(({ method }) => method === 'provider/turn').params;
+  assert.match(turn.prompt, /current-draft/);
+  assert.match(turn.inputs[0].text, /Selected project skill: plan-night-run/);
+  assert.deepEqual(requests, [undefined, { folders: ['Second folder'] }]);
+});
+
 test('project provider uses current folder, writable permission guards, conditional skills and same-turn suggestion', async (t) => {
   const f = fixture(t);
   assert.deepEqual(f.calls, []);

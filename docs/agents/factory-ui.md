@@ -151,14 +151,26 @@ with the master in the reviewed order. Select **Stacked Master** for a bug or
 feature group to run child Work in parallel where dependencies allow and deliver
 through a single final PR.
 See [Stacked Master delivery](issue-delivery.md#stacked-master-delivery).
-Use **Discussion** on a saved draft or
-run to ask why issues might fit together. Apply edits in **Plan**.
+Open the chat bubble beside **+** to plan the current draft. **Plan folder** in
+the **Plan** tab opens that same conversation with the selected folder. In a
+folder, **Plan Night Run** sits beside **Create master issue** and adds that
+folder to the current draft's planning scope. The draft remains editable above
+the conversation. Ask the planner to review or add folders and revise the
+proposal. It explains the proposed Master modes, standalone issues, dependencies
+and deferrals.
+
+**Apply proposal** is the approval to create the proposed Masters and typed
+**Depends on** annotations, then save the idle draft. Apply checks the current
+draft and issue eligibility before writing. A partial result retains completed
+writes and explains where it stopped. Retry reuses the recorded operations.
+Replanning can include existing Masters and dependencies from earlier proposals.
+Starting the run uses its separate control and the saved draft's existing checks.
 
 **Start overnight run** uses the saved order and each issue's configured Merge
 policy. The ordered list displays the run result and current issue status,
 with children below their master. Automatic Merge proceeds after GitHub
-confirms readiness. Human-first Merge waits for approval in the issue. The
-folder's overnight control also runs its reviewed selection and shows its report.
+confirms readiness. Human-first Merge waits for approval in the issue.
+Night Run history retains the reports from earlier runs.
 See the [folder design](../plans/issue-folder-strategies.md) for the master issue's
 acceptance and detachment rules.
 
