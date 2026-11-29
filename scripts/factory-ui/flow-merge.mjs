@@ -9,8 +9,10 @@ import {
   resumeDeliveryWrite,
 } from './delivery-connection.mjs';
 import {
+  deliveryFeatureProof,
   mergeRepairHistory,
   pausedMergeRepair,
+  previousRepairRevisions,
   priorRepairBrowserProof,
   repairBrowserProof,
   repairInterrupted,
@@ -18,7 +20,7 @@ import {
   verificationFailureKey,
   verificationFailureMessage,
 } from './flow-repair-evidence.mjs';
-import { githubCheckRuns, retainGitHubFailure } from './flow-ci-evidence.mjs';
+import { githubCheckRuns, mergeCICheckpoint } from './flow-ci-evidence.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -214,6 +216,7 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
       );
       outcome.failureEvidence = failure.copies;
       outcome.failedChecks = failure.recordedChecks;
+      outcome.failureHandoff = state.timing.failureHandoff(error.ciFailure);
       const repair = await options.repair(error, state.repairs, {
         evidence: failure.evidence,
         failedChecks: failure.failedChecks,
@@ -305,6 +308,7 @@ async function continuePausedRepair(service, ctx, workspace, provider, pr, { tar
   error.resumeRepair = failure.resumedFrom;
   error.failedRevision = failure.revision.commit;
   error.githubRuns = failure.ciRuns;
+  error.ciFailure = failure.ciFailure;
   error.retainedChecks = failure.checks;
   await repairCandidate(service, ctx, workspace, error, options, state);
 }
@@ -466,7 +470,8 @@ async function reconcileMergeRequest(provider, observePR, branch, { head, target
   throw error;
 }
 
-async function readMergeReadiness(ctx, workspace, provider, pr, head, timing) {
+async function readMergeReadiness(ctx, workspace, provider, pr, state) {
+  const { head } = state.candidate;
   try {
     ctx.onProgress('Checking GitHub PR readiness.\n', true);
     const actual = await lookupFlowPR(provider, workspace.branch, pr.number);
@@ -474,37 +479,30 @@ async function readMergeReadiness(ctx, workspace, provider, pr, head, timing) {
     const readiness = await provider.ready(actual, workspace.branch, head, {
       waitForChecks: true,
     });
-    timing.checks(head, readiness.checks);
+    state.timing.checks(head, readiness.checks);
+    state.ci.observe(state.candidate, pr.number, readiness.checks);
     return { readiness };
   } catch (readinessError) {
     if (!['STRATEGY_PENDING', 'target-outdated', 'target-conflict', 'ci-failure'].includes(readinessError.code))
       throw readinessError;
-    timing.checks(head, readinessError.observedChecks);
+    state.timing.checks(head, readinessError.observedChecks);
+    state.ci.observe(state.candidate, pr.number, readinessError.observedChecks ?? readinessError.githubChecks);
     return { readinessError };
   }
 }
 
-async function requireObservedChecks(root, ctx, provider, error, head, timing) {
+async function requireObservedChecks(ctx, provider, error, pr, state) {
   if (!error) return;
   if (error.code === 'ci-failure') {
     ctx.onProgress('Reading the failed GitHub check output before repair.\n', true);
     const startedAt = new Date().toISOString();
-    await retainGitHubFailure(provider, error, head, root);
-    const finishedAt = new Date().toISOString();
-    timing.record('failure-evidence-collection', { revision: head, startedAt, finishedAt });
-    for (const { runId, attempt: runAttempt, checks } of error.githubRuns) {
-      const urls = new Set(checks.map(({ url }) => url));
-      timing.record('failure-evidence-available', {
-        revision: head,
-        runId,
-        runAttempt,
-        startedAt: error.observedChecks
-          ?.filter(({ detailsUrl }) => urls.has(detailsUrl))
-          .map(({ completedAt }) => completedAt)
-          .filter(Boolean)
-          .sort()
-          .at(-1),
-        finishedAt,
+    try {
+      await state.ci.retain(provider, error, state.candidate, pr.number);
+    } finally {
+      state.timing.record('failure-evidence-collection', {
+        revision: state.candidate.head,
+        startedAt,
+        finishedAt: new Date().toISOString(),
       });
     }
   }
@@ -595,6 +593,8 @@ function retainDeliveryReceipt(service, ctx, state, provider, workspace, result)
     compatibility: state.compatibility.get(candidate.commit),
     ...(browser && { browser, browserProofReason: 'Focused scenarios rerun on this candidate commit and tree.' }),
   };
+  const repairs = [...previousRepairRevisions(service.root, ctx.block.attempts), ...state.repairHistory.revisions()];
+  receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
   const path = join(state.folder, 'delivery-receipt.json');
   writeJson(path, receipt);
   const file = {
@@ -669,9 +669,9 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   await pushMergeCandidate(ctx, workspace, provider, pr, invoke, state);
   if (pr.head.sha !== head) throw pending('Waiting for GitHub to observe the pushed PR commit.');
   const refreshTarget = () => fetchTarget(ctx, workspace, invoke, state, head);
-  const { readiness, readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, head, state.timing);
+  const { readiness, readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, state);
   if ((await refreshTarget()) !== target) return undefined;
-  await requireObservedChecks(service.root, ctx, provider, readinessError, head, state.timing);
+  await requireObservedChecks(ctx, provider, readinessError, pr, state);
   if (readiness.target !== target) throw pending('GitHub and the fetched target differ. Refreshing both revisions.');
   return mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget);
 }
@@ -798,6 +798,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
     evidence: [],
     repairHistory: mergeRepairHistory(folder, ctx.attempt.id, log),
     timing: mergeTiming(folder, ctx.attempt, provider.config.repository),
+    ci: mergeCICheckpoint(service.root, provider.config.repository, ctx),
   };
   const evidence = () => mergeEvidence(state, log);
   const completed = (pr, outcome) => completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log);
@@ -814,7 +815,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
   } catch (error) {
     retainMergeFailure(error, state.pr, provider.config.repository, evidence());
     retainLiveRequirements(error, state);
-    if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr);
+    if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr, state.ci.saved());
     throw error;
   }
 }
@@ -850,13 +851,14 @@ async function resumeUncertainMerge(ctx, workspace, provider, lookup, state) {
   return observeMergedPR(state, provider, workspace, pr, state.originalHead);
 }
 
-function pauseMergeForConnection(error, pr) {
+function pauseMergeForConnection(error, pr, ciCheckpoint) {
   return {
     status: 'blocked',
     summary: error.message,
     result: {
       pr: pr?.number,
       deliveryRecovery: error.deliveryRecovery,
+      ciCheckpoint,
       liveProofRequirements: error.liveProofRequirements,
     },
     evidence: error.evidence,

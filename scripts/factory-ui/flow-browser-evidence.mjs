@@ -130,6 +130,10 @@ function replayedCommand(command, replay) {
   return flags.length && flags.every((flag) => replay.includes(flag));
 }
 
+export function coversFocusedCommands(replay, required) {
+  return Boolean(required?.length && required.every((command) => replayedCommand(command, replay)));
+}
+
 function replayAttemptCommands({ attemptId, scope, verdicts }, commands, replay) {
   const available = commands.filter((command) => replayedCommand(command, replay));
   return verdicts
