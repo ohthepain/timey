@@ -42,6 +42,8 @@ export function mergedIssueState(flow) {
 
 const mergedReadActions = [
   'open-block',
+  'live-proof-authorize',
+  'live-proof-attach',
   'open-worktree',
   'delete-worktree',
   'restate-artifact',

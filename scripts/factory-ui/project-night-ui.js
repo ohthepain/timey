@@ -8,6 +8,113 @@
   const label = (issue) => (issue.issueNumber ? '#' + issue.issueNumber + ' ' : '') + issue.title;
   const button = (action, text, disabled = false) =>
     `<button type="button" class="small-button" data-night-action="${action}"${disabled ? ' disabled' : ''}>${text}</button>`;
+  const groupingModes = new Map([
+    ['standalone', 'Standalone'],
+    ['sequential', 'Sequential Master'],
+    ['stacked', 'Stacked Master'],
+    ['master', 'Master'],
+  ]);
+  const finishConditions = new Map([
+    ['merged', 'Merged'],
+    ['merge-ready', 'Ready for merge approval'],
+  ]);
+  const verificationModes = new Map([
+    ['sequential-shared', 'Sequential shared verification'],
+    ['stack-suite', 'Stacked shared verification'],
+  ]);
+  const durationNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+  const durationUnits = [
+    [3_600_000, 'hr'],
+    [60_000, 'min'],
+    [1000, 's'],
+  ];
+
+  function duration(ms) {
+    if (!Number.isFinite(ms)) return 'Unknown';
+    const [scale, unit] = durationUnits.find(([scale]) => Math.abs(ms) >= scale) ?? [1, 'ms'];
+    return durationNumber.format(ms / scale) + ' ' + unit;
+  }
+
+  function groupingLabel({ mode, originalChildCount }) {
+    return `${groupingModes.get(mode) ?? 'Unknown grouping'} · ${originalChildCount ?? 'Unknown'} original sub-issues`;
+  }
+
+  function savings({ elapsedSavingsMs, workerSavingsMs }) {
+    return `Elapsed savings ${duration(elapsedSavingsMs)} · Worker savings ${duration(workerSavingsMs)}`;
+  }
+
+  function timingGroup(group) {
+    const costs = `Mean delivery elapsed ${duration(group.elapsedMs)} · Mean worker time ${duration(group.workerMs)}`;
+    const coverage = `${group.observations} observed · ${group.delivered} delivered`;
+    return `<li>
+      <strong>${escape(groupingLabel(group))}</strong>
+      <div>${escape(`${coverage} · ${costs}`)}</div>
+      ${group.mode === 'standalone' ? '' : `<div>${escape(groupEstimate(group))}</div>`}
+    </li>`;
+  }
+
+  function groupEstimate(group) {
+    if (!group.comparisons) return 'No comparable standalone estimate';
+    return `${savings(group)} · ${group.comparisons} compared · ${group.baselineSamples} standalone samples`;
+  }
+
+  function phaseDetail({ phase, issueId, status, startedAt, finishedAt, elapsedMs }, issues) {
+    const issue = issues.find(({ id }) => id === issueId);
+    const time = (value) => (value ? new Date(value).toLocaleString() : 'Unknown');
+    const interval = `${time(startedAt)} to ${time(finishedAt)}`;
+    return `<li>${escape([phase.replaceAll('-', ' '), issue ? label(issue) : issueId, status ?? 'Unknown', duration(elapsedMs), interval].filter(Boolean).join(' · '))}</li>`;
+  }
+
+  function elapsedLabel({ finishedAt, elapsedMs, runElapsedMs, observedElapsedMs }) {
+    return finishedAt
+      ? `Delivery elapsed ${duration(elapsedMs)} · Night Run start to delivery ${duration(runElapsedMs)}`
+      : `Delivery elapsed unknown · Observed elapsed ${duration(observedElapsedMs)}`;
+  }
+
+  function workerLabel({ workerMs, observedWorkerMs }) {
+    return workerMs == null && observedWorkerMs != null
+      ? `Worker time unknown · Known worker time ${duration(observedWorkerMs)}`
+      : `Worker time ${duration(workerMs)}`;
+  }
+
+  function rowEstimate({ mode, baseline }) {
+    if (mode === 'standalone') return '';
+    const text = baseline
+      ? `${savings(baseline)} · ${baseline.samples} comparable standalone samples`
+      : 'No comparable standalone estimate';
+    return `<p>${escape(text)}</p>`;
+  }
+
+  function timingMetadata({ finishCondition, sharedVerification, dependencyDepth }) {
+    const finish = finishConditions.get(finishCondition) ?? 'Unknown';
+    const verification = verificationModes.get(sharedVerification) ?? 'Unknown';
+    return `Finish condition ${finish} · Dependency depth ${dependencyDepth ?? 'Unknown'} · Shared verification ${verification}`;
+  }
+
+  function timingDetails(timing, issues, key = 'night-timing') {
+    if (!timing) return '<p>Delivery timing unknown</p>';
+    const { phases } = timing;
+    return `<details data-view-key="${escape(key)}">
+      <summary>${escape(`${elapsedLabel(timing)} · ${workerLabel(timing)}`)}</summary>
+      <p>${escape(groupingLabel(timing))}</p>
+      <p>${escape(timingMetadata(timing))}</p>
+      ${rowEstimate(timing)}
+      ${phases.length ? `<ul aria-label="Delivery phases">${phases.map((phase) => phaseDetail(phase, issues)).join('')}</ul>` : '<p>Phase timing unknown</p>'}
+    </details>`;
+  }
+
+  function historicalRun(run, issues) {
+    const time = new Date(run.startedAt ?? run.updatedAt).toLocaleString();
+    return `<details data-view-key="${escape(run.id)}">
+      <summary>${escape([run.folder, time, run.status].filter(Boolean).join(' · '))}</summary>
+      <ul>${run.issues
+        .map(
+          (row) => `<li><p>${escape([label(row), row.status, row.summary].filter(Boolean).join(' · '))}</p>
+        ${timingDetails(row.timing, issues, row.id)}</li>`
+        )
+        .join('')}</ul>
+    </details>`;
+  }
 
   window.createProjectNightUI = ({ request, post, changed, index }) => {
     const order = $('night-order');
@@ -134,7 +241,7 @@
     function rowMarkup(issue, result, children, data, controls) {
       return `<li data-view-key="${escape(issue.id)}" data-night-id="${escape(issue.id)}">
         <div>${issueStatus(issue, data)}${issue.folder ? ' · ' + escape(issue.folder) : ''}</div>
-        ${result ? `<p>${escape([result.status, result.block, result.summary].filter(Boolean).join(' · '))}</p>` : ''}
+        ${resultMarkup(result, data.issues)}
         ${controls}
         ${
           children.length
@@ -146,6 +253,18 @@
       </li>`;
     }
 
+    function resultMarkup(result, issues) {
+      if (!result) return '';
+      const summary = [result.status, result.block, result.summary].filter(Boolean).join(' · ');
+      return `<p>${escape(summary)}</p>${timingDetails(result.timing, issues)}`;
+    }
+
+    function renderTiming({ groups = [], history = [] } = {}, issues) {
+      $('night-timing-history').hidden = !groups.length;
+      view.render($('night-timing-groups'), groups.map(timingGroup).join(''));
+      view.render($('night-timing-runs'), history.map((run) => historicalRun(run, issues)).join(''));
+    }
+
     function render() {
       if (!visible) return;
       const data = index();
@@ -154,6 +273,7 @@
       const editable = hasEditableDraft();
       runOptions(runs);
       issueOptions(data.issues);
+      renderTiming(data.nightTiming, data.issues);
       view.render(
         order,
         issueIds.map((id, position) => row(id, position, data, editable)).join(''),

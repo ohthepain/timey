@@ -228,6 +228,16 @@ to the operator or a separately authorized collector.
    changes, use the Merge message to identify the check to authorize and rerun.
    `live-proof status` still lists the earlier attachments.
 
+For a reported `live-observation` check, such as real microphone input, use the
+same commands with `source: "live-observation"` in the authorization and
+attachment. Omit `scope` in the authorization and `pr` in the attachment.
+Record what you observed on the authorized commit and tree and attach the
+supporting logs. The attachment is an operator attestation. Group verification
+and Close show the current status. The delivery receipt records the status at
+Merge. To close with a declared check unresolved, select **Close with
+outstanding child proof** in Close. The Close snapshot retains the check and
+the decision.
+
 ## Verify a live check from Investigate
 
 Investigate can propose a live verification from a read-only run. Open **Review

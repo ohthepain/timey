@@ -4,7 +4,14 @@ import { readFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { parse } from 'yaml';
-import { assertStoreState, deletionBlockers, inputDigest, sealCoordination, storeFailure } from './coordination.mjs';
+import {
+  artifactLocationKey,
+  assertStoreState,
+  deletionBlockers,
+  inputDigest,
+  sealCoordination,
+  storeFailure,
+} from './coordination.mjs';
 import { planRetirement, redactDeletedMove } from './deletion-retention.mjs';
 import { deletedFilePlanner, removeDeletedFiles } from './deletion-files.mjs';
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
@@ -125,7 +132,7 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
       for (const value of plan.values) files.own(value);
       for (const ref of plan.refs) {
         if (ref.key === project.projectId + '/sha256/' + ref.sha256)
-          refs.set(JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes]), ref);
+          refs.set(JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes, ref.purpose]), ref);
       }
       for (const ref of plan.survivingRefs) surviving.add(ref.sha256);
     };
@@ -156,9 +163,16 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
 function candidates(refs) {
   const result = new Map();
   for (const ref of refs) {
-    if (!result.has(identity(ref)))
-      result.set(identity(ref), [ref.sha256, ref.bytes, ref.mediaType || 'application/octet-stream', []]);
-    const item = result.get(identity(ref));
+    const key = JSON.stringify([identity(ref), ref.purpose]);
+    if (!result.has(key))
+      result.set(key, [
+        ref.sha256,
+        ref.bytes,
+        ref.mediaType || 'application/octet-stream',
+        [],
+        ...(ref.purpose ? [ref.purpose] : []),
+      ]);
+    const item = result.get(key);
     if (!item[3].includes(ref.storeId)) item[3].push(ref.storeId);
   }
   return [...result.values()];
@@ -444,9 +458,10 @@ async function artifactRemoval(
   migratedHomes,
   removeS3,
   keepLocal,
-  [sha256, bytes, mediaType, locations]
+  [sha256, bytes, mediaType, locations, purpose]
 ) {
-  const alias = await project.coordination.get('artifact-locations/' + sha256);
+  const ref = { key: project.projectId + '/sha256/' + sha256, sha256, bytes, mediaType, ...(purpose && { purpose }) };
+  const alias = await project.coordination.get(artifactLocationKey(ref));
   const ids = new Set([...locations, ...migratedHomes, ...(alias ? [alias.value.ref.storeId] : [])]);
   const local = [];
   const s3 = [];
@@ -464,7 +479,7 @@ async function artifactRemoval(
   const stores = s3.length + local.length === ids.size ? [...s3, ...local] : s3;
   if (!stores.length) return null;
   return {
-    ref: { key: project.projectId + '/sha256/' + sha256, sha256, bytes, mediaType },
+    ref,
     stores,
     alias: stores.some(({ id }) => id === alias?.value.ref.storeId) ? alias : null,
   };
@@ -505,12 +520,12 @@ async function removeArtifactCopies(project, operationId, removals, token) {
     );
     const failed = outcomes.find(({ status }) => status === 'rejected');
     if (failed) throw failed.reason;
-    for (const { ref, alias } of batch.filter(
+    for (const { alias } of batch.filter(
       ({ alias, stores }) =>
         alias && stores.some((store) => store.kind !== 's3' && store.id === alias.value.ref.storeId)
     )) {
       await project.coordination.commit(
-        operationId + '/remove-alias/' + ref.sha256,
+        operationId + '/remove-alias/' + alias.key.slice('artifact-locations/'.length),
         [{ key: alias.key, revision: alias.revision }],
         [{ key: alias.key, value: null }],
         token

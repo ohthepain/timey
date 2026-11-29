@@ -45,6 +45,12 @@ receipts. Issue artifacts use each issue's selected destination. Coordination
 artifacts use the explicit project selection. This selection must be compatible
 with the project's storage mode.
 
+An S3 destination can serve both roles in the same bucket. Issue evidence uses
+the issue evidence prefix, which defaults to `factory/artifacts/`. New packed
+coordination data and operation receipts use `factory/coordination-artifacts/`.
+References for the new coordination objects identify that prefix. Existing
+references retain their original meaning across the change.
+
 A master issue and all its sub-issues must use the same configured Issue store
 and the same configured Artifact store.
 Grouping compares the actual configured destinations rather than profile names.

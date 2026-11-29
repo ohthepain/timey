@@ -120,7 +120,10 @@ async function pack(value, artifacts, allowInlineLarge, inlineLimit) {
   if (body.length <= inlineLimit || (!artifacts && allowInlineLarge))
     return { encoding: 'json', value: JSON.parse(body.toString()) };
   assertStore(artifacts?.put && artifacts?.get, 'Large store values require a configured Artifact store.');
-  return { encoding: 'artifact', ref: await artifacts.put({ body, mediaType: 'application/json' }) };
+  return {
+    encoding: 'artifact',
+    ref: await artifacts.put({ body, mediaType: 'application/json', purpose: 'coordination' }),
+  };
 }
 
 function boundedReferenceIndex(index) {
@@ -132,12 +135,13 @@ function indexRecordReferences(payload, value) {
   const referenceIndex = {
     version: 1,
     ...(typeof value?.kind === 'string' && { kind: value.kind }),
-    refs: references(value).map(({ storeId, key, sha256, bytes, mediaType }) => ({
+    refs: references(value).map(({ storeId, key, sha256, bytes, mediaType, purpose }) => ({
       storeId,
       key,
       sha256,
       bytes,
       ...(typeof mediaType === 'string' && { mediaType }),
+      ...(purpose === 'coordination' && { purpose }),
     })),
   };
   return boundedReferenceIndex(referenceIndex) ? { ...payload, referenceIndex } : payload;
@@ -564,6 +568,10 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         }
       );
       return receipts;
+    },
+    async retainedReceipt(id) {
+      const receipt = await backend.receipt(id);
+      return receipt && !receipt.deleted ? retainedReceipt({ id, receipt }, decode, unpackPayload) : null;
     },
     async retireReceipts(input) {
       return readScopes.exit(async () => {

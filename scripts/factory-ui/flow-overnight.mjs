@@ -11,6 +11,7 @@ import { issueHasActiveWork } from './issue-cleanup.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
+import { nightMergeFinishedAt, nightTimingReport, nightTimingScope, refreshNightTiming } from './flow-night-timing.mjs';
 
 const strategies = new Set(['same-blast-radius', 'different-blast-radii']);
 const finishLine = 'Follow each issue’s configured merge policy';
@@ -61,6 +62,7 @@ function recordDraft(row, result) {
 
 function recordMergedIssue(row, attempt, flow, merged) {
   Object.assign(row, { pr: merged.pr, url: flow.destination?.url });
+  row.timing.finishedAt = nightMergeFinishedAt(attempt, merged);
   end(row, 'merged', attempt.summary, 'Open the issue to review the result.');
 }
 
@@ -68,13 +70,14 @@ function recordMergeAttempt(row, block, attempt, flow) {
   const merged = mergedDelivery(flow);
   if (merged) return recordMergedIssue(row, attempt, flow, merged);
   const mergeConfirmation = attempt.result?.mergeConfirmation;
-  if (mergeConfirmation) {
-    const { pr, url } = mergeConfirmation;
-    Object.assign(row, { pr, url });
-    end(row, 'ready', attempt.summary, 'Open Merge to approve the current candidate.');
-    return;
-  }
-  recordFailure(row, block, attempt);
+  if (!mergeConfirmation) return recordFailure(row, block, attempt);
+  recordMergeReady(row, attempt, mergeConfirmation);
+}
+
+function recordMergeReady(row, attempt, { pr, url }) {
+  Object.assign(row, { pr, url });
+  if (row.timing.finishCondition === 'merge-ready') row.timing.finishedAt = attempt.endedAt;
+  end(row, 'ready', attempt.summary, 'Open Merge to approve the current candidate.');
 }
 
 function savedAttempt(flow, blockId) {
@@ -117,7 +120,12 @@ function runKey(run) {
 }
 
 export function nightDiscussionContext(flows, id) {
-  const run = flows.overnight.projectRun(id);
+  const {
+    projectNightRuns,
+    nightTiming: { groups },
+  } = flows.overnight.workspaceView(false);
+  const run = projectNightRuns.find((entry) => entry.id === id);
+  requireThat(run, 'Choose a saved overnight run.');
   const candidates = flows.folderSelection
     .entries()
     .filter(({ issue, flow }) => flows.groupEligible(issue, flow) && issue.state !== 'needs-approval')
@@ -133,6 +141,7 @@ export function nightDiscussionContext(flows, id) {
       'Give suggestions and reasons only. The person applies changes through the overnight planner. Explain concrete overlap and target or store restrictions.',
     run,
     candidates,
+    nightTiming: { groups },
   });
 }
 
@@ -147,28 +156,58 @@ export class FlowOvernight {
     this.closed = false;
   }
 
-  reports() {
+  retainedRuns() {
     const saved = existsSync(this.path) ? readJson(this.path) : {};
-    return Object.fromEntries(
-      Object.entries(saved).map(([folder, report]) => [folder, this.running.has(folder) ? report : interrupted(report)])
-    );
+    return [...new Map(Object.values(saved).map((run) => [run.id, run])).values()];
+  }
+
+  currentReports(runs) {
+    return Object.fromEntries(runs.map((run) => [runKey(run), run]));
+  }
+
+  observedRuns() {
+    return this.retainedRuns().map((run) => {
+      if (this.running.get(runKey(run))?.id === run.id) return run;
+      const report = interrupted(run);
+      if (report !== run) this.observeInterrupted(report, run);
+      return report;
+    });
+  }
+
+  observeInterrupted(report, run) {
+    for (const [index, row] of report.issues.entries())
+      if (['queued', 'running'].includes(run.issues[index].status))
+        refreshNightTiming(this.flows, report, row, report.finishedAt);
+  }
+
+  reports() {
+    return this.currentReports(this.observedRuns());
   }
 
   workspaceView(requestOnly) {
     if (requestOnly) return { folderRuns: {}, projectNightRuns: [] };
-    return { folderRuns: this.reports(), projectNightRuns: this.projectView() };
+    const { groups, runs } = nightTimingReport(this.observedRuns());
+    return {
+      folderRuns: this.currentReports(runs),
+      projectNightRuns: this.projectView(runs),
+      nightTiming: { groups, history: runs.filter((run) => !run.project || run.hiddenAt).reverse() },
+    };
   }
 
   save(run) {
     mkdirSync(this.flows.store.directory, { recursive: true });
     run.updatedAt = new Date().toISOString();
-    writeJson(this.path, { ...this.reports(), [runKey(run)]: run });
+    writeJson(this.path, Object.fromEntries([...this.observedRuns(), run].map((entry) => [entry.id, entry])));
     this.flows.service.flowChanges?.notify();
   }
 
   owns(issueId, runId) {
     const owner = this.owners.get(issueId);
     return Boolean(owner && (runId === undefined || runId === owner.id));
+  }
+
+  attemptRunId(issueId) {
+    return this.owners.get(issueId)?.id;
   }
 
   requireManualAction(issueId, action) {
@@ -253,8 +292,8 @@ export class FlowOvernight {
     return existsSync(this.draftPath) ? readJson(this.draftPath) : {};
   }
 
-  projectView() {
-    const reports = Object.values(this.reports()).filter((run) => run.project);
+  projectView(runs = this.observedRuns()) {
+    const reports = runs.filter((run) => run.project);
     const started = new Set(reports.map(({ id }) => id));
     return [...Object.values(this.drafts()).filter(({ id }) => !started.has(id)), ...reports].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt)
@@ -397,6 +436,7 @@ export class FlowOvernight {
   }
 
   launch(plan, roster) {
+    const { entries } = this.flows.catalog.read();
     const run = {
       id: plan.id,
       folder: plan.folder,
@@ -404,7 +444,11 @@ export class FlowOvernight {
       finishLine,
       status: 'running',
       startedAt: new Date().toISOString(),
-      issues: roster.map(({ issue }) => ({ ...publicIssue(issue), status: 'queued' })),
+      issues: roster.map(({ issue, flow }) => ({
+        ...publicIssue(issue),
+        status: 'queued',
+        timing: nightTimingScope(this.flows, issue, flow, entries),
+      })),
     };
     this.running.set(runKey(run), run);
     try {
@@ -439,7 +483,9 @@ export class FlowOvernight {
     this.closed = true;
     for (const [folder, run] of this.running) {
       this.running.delete(folder);
-      this.save(interrupted(run));
+      const report = interrupted(run);
+      this.observeInterrupted(report, run);
+      this.save(report);
     }
   }
 
@@ -460,14 +506,17 @@ export class FlowOvernight {
   }
 
   finish(run) {
-    for (const row of run.issues.filter(({ status }) => status === 'queued'))
-      end(row, 'stopped', 'This issue did not start.', 'Start this issue when ready.');
-    run.status = run.status === 'stopping' ? 'stopped' : 'finished';
     run.finishedAt = new Date().toISOString();
+    for (const row of run.issues.filter(({ status }) => status === 'queued')) {
+      end(row, 'stopped', 'This issue did not start.', 'Start this issue when ready.');
+      refreshNightTiming(this.flows, run, row, run.finishedAt);
+    }
+    run.status = run.status === 'stopping' ? 'stopped' : 'finished';
     this.save(run);
   }
 
   async runIssue(run, row, basis) {
+    row.timing.startedAt = new Date().toISOString();
     try {
       const [entry] = this.roster(run.folder, [row.id]);
       requireThat(identity(entry) === basis, 'This issue changed after Night Run started.');
@@ -492,7 +541,13 @@ export class FlowOvernight {
 
   release(run, row) {
     if (this.owns(row.id, run.id)) this.owners.delete(row.id);
-    if (!this.closed) this.save(run);
+    this.saveTiming(run, row);
+  }
+
+  saveTiming(run, row) {
+    if (this.closed) return;
+    refreshNightTiming(this.flows, run, row);
+    this.save(run);
   }
 
   unmetDependency(issue) {
@@ -549,6 +604,7 @@ export class FlowOvernight {
     this.save(run);
     await this.runBlock(issue, flow, block, entries);
     if (this.canAdvance(run)) recordAttempt(row, block, this.flows.read(this.flows.selected(row.id), entries));
+    this.saveTiming(run, row);
   }
 
   async runBlock(issue, flow, block, catalog) {
