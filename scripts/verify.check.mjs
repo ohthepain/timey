@@ -865,8 +865,11 @@ test('failed checks print assertion details for every failed test in the CI cons
     env,
   });
   assert.equal(failed.status, 1);
-  const html = readFileSync('scripts/verify.mjs', 'utf8');
-  const source = html.slice(html.indexOf('function recordCheck('), html.indexOf('async function run('));
+  const verifier = readFileSync('scripts/verify.mjs', 'utf8');
+  const source = verifier.slice(
+    verifier.indexOf('function browserEvidence('),
+    verifier.indexOf('function verificationEnvironment(')
+  );
   const lines = [];
   const record = new Function(
     'join',
