@@ -342,6 +342,7 @@ function repairPullRequest(provider, pr) {
 function recordRepairTiming(state, attempt, error, { before, outcome, record, startedAt }) {
   state.timing.record('repair', {
     revision: before,
+    status: outcome.status,
     repairedRevision: outcome.candidate,
     repairAttemptId: attempt.id + '-repair-' + state.repairs,
     turnId: record.conversation.turnId ?? null,
