@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
-import { exactDeliveryReceipt, receiptBrowserReplay } from './flow-repair-evidence.mjs';
+import {
+  exactDeliveryReceipt,
+  receiptBrowserReplay,
+  receiptFeatureProof,
+  receiptRepairBrowserProof,
+  repairChildObservations,
+} from './flow-repair-evidence.mjs';
+import { coversFocusedCommands } from './flow-browser-evidence.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
@@ -102,14 +109,71 @@ function workClosureProof(child, verdict, candidate) {
   return { verdict, applicability, outstandingProof: null };
 }
 
-function childClosureProof(child, work, requirements, candidate) {
+function childClosureProof(child, work, live, candidate, browserReplay, repairObservation) {
   const verdict = work.get(child.id) ?? null;
-  const live = requirements.filter(({ id }) => id === child.id);
+  const requirements = live.filter(({ id }) => id === child.id);
+  const replay = qualifyReplay(browserReplay, verdict);
+  const proof = requirements.length
+    ? liveClosureProof(requirements, candidate)
+    : replayClosureProof(child, verdict, candidate, replay, repairObservation);
   return {
     id: child.id,
     title: child.title,
-    ...(live.length ? liveClosureProof(live, candidate) : workClosureProof(child, verdict, candidate)),
+    ...proof,
+    verdict: verdict ?? proof.verdict,
+    browserReplay: replay,
+    repairObservation,
   };
+}
+
+function replayClosureProof(child, verdict, candidate, replay = {}, repair) {
+  const work = workClosureProof(child, verdict, candidate);
+  if (!work.outstandingProof) return work;
+  if (completeRepairObservation(repair))
+    return {
+      verdict,
+      applicability: 'Repair proof covers this check on the current candidate.',
+      outstandingProof: null,
+    };
+  if (replay.coversEarlierCheck)
+    return { verdict, applicability: 'The current candidate replay covers the earlier check.', outstandingProof: null };
+  return outstandingReplay(work, replay, repair);
+}
+
+function completeRepairObservation(repair) {
+  return repair?.status === 'passed' && !repair.nextAction;
+}
+
+function outstandingReplay(work, replay, repair) {
+  const applicability = replay.command
+    ? 'The current candidate replay covers part of the requested check.'
+    : work.applicability;
+  return { ...work, applicability, outstandingProof: repair?.nextAction ?? work.outstandingProof };
+}
+
+function qualifyReplay(replay, verdict) {
+  if (replay) return { ...replay, coversEarlierCheck: scopedReplay(replay, verdict) };
+}
+
+function scopedReplay(replay, verdict) {
+  if (!verdict || !replaySourceMatches(replay, verdict) || !replayableVerdict(verdict)) return false;
+  return coversReplayBinding(replay, verdict.focusedTests);
+}
+
+function replaySourceMatches(replay, verdict) {
+  return !replay.shared && Boolean(replay.attemptId) && replay.attemptId === verdict.attemptId;
+}
+
+function replayableVerdict(verdict) {
+  return !verdict.invalidatedAt && verdict.status === 'passed' && verdict.blockStatus === 'completed';
+}
+
+function coversReplayBinding(replay, required = []) {
+  return (
+    coversFocusedCommands(replay.command, replay.checks) &&
+    required.length > 0 &&
+    required.every((check) => replay.checks.some((bound) => JSON.stringify(bound) === JSON.stringify(check)))
+  );
 }
 
 function childReplay(replay, id) {
@@ -121,18 +185,36 @@ function childReplay(replay, id) {
 
 export function groupClosureProof(root, issue, flow, checkout, acceptedHead) {
   const children = groupChildren(issue);
-  if (!children.length) return null;
   const delivery = mergedDelivery(flow) ?? {};
   const candidate = closureCandidate(root, delivery, checkout, acceptedHead);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
+  const featureProof = receiptFeatureProof(root, receipt, candidate);
+  if (!children.length && !featureProof) return null;
+  return { candidate, featureProof, children: closureChildren(root, issue, flow, candidate, receipt, children) };
+}
+
+function closureChildren(root, issue, flow, candidate, receipt, children) {
   const replay = receiptBrowserReplay(root, receipt, candidate);
+  const repair = receiptRepairBrowserProof(root, receipt, { commit: candidate.head, tree: candidate.tree });
+  const repairs = new Map(
+    repairChildObservations(root, repair, candidate).map(({ id, ...observation }) => [id, observation])
+  );
   const work = workVerdicts(root, flow);
   const live = groupLiveProofSummary(issue, flow, candidate, root);
-  return {
-    candidate,
-    children: children.map((child) => ({
-      ...childClosureProof(child, work, live, candidate),
-      browserReplay: childReplay(replay, child.id),
-    })),
-  };
+  return children.map((child) =>
+    childClosureProof(
+      child,
+      work,
+      live,
+      candidate,
+      childReplay(replay, child.id),
+      childRepair(repair, repairs.get(child.id))
+    )
+  );
+}
+
+function childRepair(proof, observation) {
+  if (!observation) return;
+  const { sourceCommit, sourceTree, environment, round, attemptId, file } = proof;
+  return { ...observation, sourceCommit, sourceTree, environment, round, attemptId, file };
 }

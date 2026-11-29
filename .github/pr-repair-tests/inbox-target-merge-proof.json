@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "name": "Inbox target merge preserves Close proof and CI retry context",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Inbox Close applies matching repair observations and keeps the narrow Action list replay visible$|^Close reconciles five browser bindings with earlier verdicts and keeps unmet proof visible$|^Merge retains the final candidate observations and earlier Work proof through the Artifact store$|^Merge Retry links the interrupted CI failure and attributes only Retry time to the handoff$|^Close shows prior verdicts, candidate trees, and outstanding child proof$",
+    "scripts/flow-delivery.check.mjs",
+    "scripts/flow-executor.check.mjs",
+    "scripts/closure-menu.check.mjs"
+  ],
+  "expectedTests": [
+    "Inbox Close applies matching repair observations and keeps the narrow Action list replay visible",
+    "Close reconciles five browser bindings with earlier verdicts and keeps unmet proof visible",
+    "Merge retains the final candidate observations and earlier Work proof through the Artifact store",
+    "Merge Retry links the interrupted CI failure and attributes only Retry time to the handoff",
+    "Close shows prior verdicts, candidate trees, and outstanding child proof"
+  ],
+  "source": {
+    "attemptId": "2d0bd61f-4d0b-4bd3-8f60-072ee0aa62b7",
+    "checkout": "17feb6afdfba8d0636a54a8d0f8a8ca8b295b1a6",
+    "tree": "44087f0c12983c4247c9bc1acdb1d52f795d11b2"
+  }
+}

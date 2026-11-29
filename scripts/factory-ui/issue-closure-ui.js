@@ -47,7 +47,7 @@
           approve.textContent = 'Run Cleanup';
         }
         initializeFields(session, closureReasons, sharedQueue);
-        session.heading.insertAdjacentHTML('afterend', subIssueSummary(subIssues, groupProof));
+        session.heading.insertAdjacentHTML('afterend', closureProofSummary(subIssues, groupProof));
         addProofDecision(groupProof);
       } catch (failure) {
         showError(session, failure);
@@ -216,11 +216,25 @@
   const sharedExplanation = 'The factory prepares a queue PR for the report. Local work is preserved.';
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
 
+  function closureProofSummary(subIssues, groupProof) {
+    return featureCheckSummary(groupProof?.featureProof?.current) + subIssueSummary(subIssues, groupProof);
+  }
+
   function subIssueSummary(subIssues, groupProof) {
     if (!subIssues?.length) return '';
     const proof = new Map(groupProof?.children.map((row) => [row.id, row]));
     const rows = subIssues.map((child) => subIssueRow(child, proof.get(child.id))).join('');
     return `<section aria-labelledby="closure-sub-issues"><h3 id="closure-sub-issues">Sub-issues</h3><p>Closing as Fixed also closes the attached sub-issues.</p>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
+  }
+
+  function featureCheckSummary(check) {
+    if (!check) return '';
+    if (check.status !== 'passed') return `<p>Feature replay · ${esc(check.reason)}</p>`;
+    const scenarios = (check.scenarios ?? [])
+      .map(({ name }) => name)
+      .filter(Boolean)
+      .join(', ');
+    return `<p>Feature replay passed · ${esc(scenarios)} <code>${esc(check.command.join(' '))}</code></p>`;
   }
 
   function candidateTree(groupProof) {
@@ -238,16 +252,25 @@
     return tree ? `${label} · Proof tree <code>${esc(tree)}</code>` : label;
   }
 
-  function subIssueProof(proof) {
-    const { requirements, browserReplay } = proof;
-    return requirements?.length
-      ? requirementSummary(requirements) + replaySummary(browserReplay)
-      : workProofSummary(proof);
+  function subIssueProof({ verdict, applicability, outstandingProof, browserReplay, repairObservation, requirements }) {
+    const prior = `<p>Latest verdict · ${proofVerdict(verdict ?? undefined)}</p>`;
+    const evidence = replaySummary(browserReplay) + repairSummary(repairObservation);
+    const detail = requirements?.length
+      ? requirementSummary(requirements)
+      : workProofSummary(applicability, outstandingProof);
+    return prior + evidence + detail;
   }
 
-  function workProofSummary({ verdict, applicability, outstandingProof, browserReplay }) {
+  function workProofSummary(applicability, outstandingProof) {
     const outstanding = outstandingProof ? `<p>Outstanding proof · ${esc(outstandingProof)}</p>` : '';
-    return `<p>Latest verdict · ${proofVerdict(verdict ?? undefined)}</p><p>${esc(applicability)}</p>${replaySummary(browserReplay)}${outstanding}`;
+    return `<p>${esc(applicability)}</p>${outstanding}`;
+  }
+
+  function repairSummary(proof) {
+    if (!proof) return '';
+    const status = verdictLabels[proof.status];
+    const fixture = proof.environment?.fixture ? ` <span>${esc(proof.environment.fixture)}</span>` : '';
+    return `<p>Repair proof · ${status} · ${esc(proof.observation)}${fixture}</p>`;
   }
 
   function requirementSummary(requirements) {
@@ -261,9 +284,13 @@
 
   function replaySummary(replay) {
     if (!replay) return '';
-    const label = replay.shared ? 'Shared final browser replay' : 'Final browser replay';
     const qualification = replay.qualification ? ` <span>${esc(replay.qualification)}</span>` : '';
-    return `<p>${label} · <code>${esc(replay.command.join(' '))}</code> · Exit ${esc(replay.exit)}${qualification}</p>`;
+    return `<p>${replayLabel(replay)} · <code>${esc(replay.command.join(' '))}</code> · Exit ${esc(replay.exit)}${qualification}</p>`;
+  }
+
+  function replayLabel(replay) {
+    if (replay.shared) return 'Shared final browser replay';
+    return replay.coversEarlierCheck ? 'Final browser replay' : 'Partial final browser replay';
   }
 
   function reasonOption(choice) {
