@@ -61,6 +61,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   await page.addInitScript(() => {
     window.discussSpeech = { starts: [], installs: [], languagePack: 'downloadable' };
     window.SpeechRecognition = class {
+      quality = 'command';
       get processLocally() {
         return this.local ?? false;
       }
@@ -706,7 +707,7 @@ async function checkDictationEntryPoints(page) {
 
   const { starts, installs } = await page.evaluate(() => window.discussSpeech);
   assert.deepEqual(starts, [true, true, true, true], 'Each entry point should use the on-device recognizer.');
-  assert.equal(installs.length, 1, 'Only the missing language pack should need installation.');
+  assert.deepEqual(installs, [{ langs: ['en-US'], processLocally: true, quality: 'dictation' }]);
   return {
     hoverHint,
     focusHint,

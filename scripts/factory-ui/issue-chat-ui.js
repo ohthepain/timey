@@ -91,10 +91,17 @@ function startChatSpeech(SpeechRecognition, recognition, status, begin) {
     begin(false);
     return;
   }
-  recognition.lang = document.documentElement.lang || navigator.language;
+  const language = document.documentElement.lang;
+  recognition.lang = language === 'en' ? 'en-US' : language;
   const options = { langs: [recognition.lang], processLocally: true };
+  setDictationQuality(recognition, options);
   status.textContent = 'Preparing dictation…';
   void prepareLocalSpeech(SpeechRecognition, options).then(begin);
+}
+function setDictationQuality(recognition, options) {
+  if (!('quality' in recognition)) return;
+  recognition.quality = 'dictation';
+  options.quality = recognition.quality;
 }
 window.createChatDictation = ({ button, tooltip, draft, status, getConversationId, changed, submit }) => {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
