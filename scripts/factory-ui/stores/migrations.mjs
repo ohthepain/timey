@@ -3,6 +3,7 @@ import { parse } from 'yaml';
 import { prepareIssueArtifactMove } from './issue-artifact-move.mjs';
 import {
   createCoordination,
+  artifactLocationKey,
   sealCoordination,
   inputDigest,
   assertStoreState,
@@ -287,27 +288,36 @@ async function redirectCoordination(project, source, operation, seal, target) {
   project.coordination = createCoordination(target, { runnerId: project.runnerId });
 }
 
+async function artifactMigrationSources(project) {
+  const inventory = await project.artifacts.list({ includeCoordination: true });
+  const sources = new Map(inventory.map((ref) => [artifactLocationKey(ref), ref]));
+  const aliases = await project.coordination.list('artifact-locations/coordination/');
+  for (const { key, value } of aliases)
+    if (value.ref.storeId === project.artifacts.id && !sources.has(key))
+      sources.set(key, { ...value.ref, purpose: 'coordination' });
+  return sources;
+}
+
 async function copyArtifacts(project, operation, seal, target) {
   assertStoreState(
     typeof project.artifacts.list === 'function',
     'STORE_ARTIFACT_INVENTORY',
     'An Artifact inventory is required before moving project storage.'
   );
-  for (const ref of await project.artifacts.list()) {
+  for (const [key, ref] of await artifactMigrationSources(project)) {
     const body = await project.artifacts.get(ref);
-    const replacement = await target.put({ body, mediaType: ref.mediaType });
+    const replacement = await target.put({ body, mediaType: ref.mediaType, purpose: ref.purpose });
     const verified = await target.get(replacement);
     assertStoreState(
       verified.equals(body),
       'STORE_MIGRATION_VERIFY',
       'The destination artifact differs from its source.'
     );
-    const key = 'artifact-locations/' + ref.sha256;
     const previous = await project.coordination.get(key);
     const value = { ref: replacement };
     if (previous && inputDigest(previous.value) === inputDigest(value)) continue;
     await project.coordination.commit(
-      operation.value.id + '/artifact/' + ref.sha256,
+      operation.value.id + '/artifact/' + key.slice('artifact-locations/'.length),
       [{ key, revision: previous?.revision ?? null }],
       [{ key, value }],
       seal.token
