@@ -3096,6 +3096,7 @@ class IssueFlows {
     return this.executor.run({
       ...ctx,
       issue,
+      block: { ...ctx.block, attempts: ctx.block.attempts.filter(({ id }) => id !== ctx.attempt.id) },
       flow: { ...ctx.flow, workspace },
       continuing: false,
       onWorkspace() {},

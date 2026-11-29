@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dependencyPreflight, workspacePackages } from '../verify-preflight.mjs';
-import { requireThat } from './common.mjs';
+import { git, requireThat } from './common.mjs';
+import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { commandSummary } from './checks.mjs';
 
 export const workVerificationScript = fileURLToPath(new URL('../verify.mjs', import.meta.url));
@@ -195,6 +196,8 @@ function stackCheckFailure(error) {
 
 async function runStackFocused(ctx, workspace, folder, execute, invoke, focused) {
   const { evidence } = await runWorkVerification(ctx, workspace, folder, execute);
-  for (const [command, ...args] of normalizeFocusedTests(focused)) await invoke(command, args);
+  const { checkout } = workspace;
+  const policy = candidateBrowserTestPolicy(checkout, git(checkout, 'rev-parse', 'HEAD'));
+  for (const [command, ...args] of normalizeFocusedTests(focused, policy)) await invoke(command, args);
   return evidence;
 }
