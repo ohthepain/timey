@@ -298,22 +298,38 @@ async function collectRetained(backend, decode, unpackPayload, settings) {
   const receipts = [];
   const projectRecord = referencesOnly ? referenceDetails : unchanged;
   const projectReceipt = referencesOnly ? referenceReceiptDetails : unchanged;
-  const visitRecord = async (record) => {
-    const decoded = await decodedWithRefs(record, decode, onUnreadable, referencesOnly);
+  const readRecord = (record) => decodedWithRefs(record, decode, onUnreadable, referencesOnly);
+  const readReceipt = (entry) => readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly);
+  const keepRecord = async (decoded) => {
     if (excludeArtifactInventory && inventoryRecord(decoded, storeId)) return;
     if (onRecord) await onRecord(decoded);
     else records.push(projectRecord(decoded));
   };
-  const visitReceipt = async (entry) => {
-    const receipt = await readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly);
+  const keepReceipt = async (receipt) => {
     if (!receipt || (excludeArtifactInventory && isInventoryReceipt(receipt, storeId))) return;
     if (onReceipt) await onReceipt(receipt);
     else receipts.push(projectReceipt(receipt));
   };
   if (settings.issueId) {
-    await backend.retainedIssuePayloads(settings.issueId, { visitRecord, visitReceipt });
+    await backend.retainedIssuePayloads(settings.issueId, async (batch) => {
+      const entries = await Promise.all(
+        batch.map(async ({ record, receipt }) => ({
+          record: record && (await readRecord(record)),
+          receipt: receipt && (await readReceipt(receipt)),
+        }))
+      );
+      for (const { record, receipt } of entries) {
+        if (record) await keepRecord(record);
+        if (receipt) await keepReceipt(receipt);
+      }
+    });
   } else {
-    await visitRetained(backend, referencesOnly || onRecord || onReceipt, visitRecord, visitReceipt);
+    await visitRetained(
+      backend,
+      referencesOnly || onRecord || onReceipt,
+      async (record) => keepRecord(await readRecord(record)),
+      async (entry) => keepReceipt(await readReceipt(entry))
+    );
   }
   return { records, receipts };
 }

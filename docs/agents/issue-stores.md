@@ -317,7 +317,8 @@ references and remove eligible S3 versions under the storage seal.
 1. Finish running project work before deleting an issue. Deletion holds shared
    changes while Factory checks retained references and removes unused evidence.
    Factory processes retained records and receipts in batches where the store
-   supports it. The cleanup plan saves record identities, revisions, and
+   supports it. Indexed PostgreSQL deletion reads up to four payloads at a time
+   and processes them in index order. The cleanup plan saves record identities, revisions, and
    reference and file checks for the selected issue.
 2. If a proposal deletion still holds shared changes before Factory saves its
    cleanup plan, choose **Pause deletion** in **Project settings → Issue Storage**.

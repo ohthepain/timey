@@ -334,6 +334,12 @@ GitHub repository. Select eligible
 branches, review their names, then confirm. Factory rechecks the reviewed tips
 and references before deleting local refs.
 
+In **Issues → Archived**, **Delete selected** can remove a master and its
+sub-issues in one reviewed batch. If a selected issue is kept because of
+references, Factory checks it again after all the issues holding those references
+have been deleted in that batch. References from issues outside the selection
+still protect the referenced issue.
+
 **Admin → Preview archived issues** lists archived reports for permanent
 deletion. Select one or more reports and optionally select eligible local
 branches under each one. Branch selection starts off. Review the exact reports
