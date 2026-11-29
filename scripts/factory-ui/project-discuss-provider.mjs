@@ -16,6 +16,12 @@ import { chatProgressInstructions } from './chat-progress.mjs';
 const writerRechecks = 45;
 const waitForWriter = (signal) => delay(2000, undefined, { signal });
 
+const workspaceContexts = new Map([
+  ['night', (provider, owner) => provider.options.nightContext(owner.runId)],
+  ['folder', (provider, owner) => provider.options.folderContext(owner.folderId)],
+  ['issue', (provider, owner) => provider.issueContext(owner.issueId)],
+]);
+
 function conversationPromptKind(session, message) {
   if (session.ownership?.kind === 'issue') return 'issue';
   return message.reportContext ? 'report' : 'project';
@@ -227,10 +233,8 @@ class ProjectDiscussProvider {
     this.service.serverControl?.allow('/api/flow-action', { issueId, action });
   }
   workspaceContext(session) {
-    const owner = session.ownership || {};
-    if (owner.kind === 'night') return this.options.nightContext(owner.runId);
-    if (owner.kind !== 'issue') return null;
-    return this.issueContext(owner.issueId);
+    const owner = session.ownership;
+    return workspaceContexts.get(owner?.kind)?.(this, owner) ?? null;
   }
   issueContext(issueId) {
     const flows = this.flows();

@@ -53,7 +53,7 @@ import { createIssueFlows, prepareFlowActionStores } from './flow-service.mjs';
 import { SidebarFiles } from './sidebar-files.mjs';
 import { folderSettingsView, changeFolderSettings } from './folder-settings-routes.mjs';
 import { folderStrategies, changeFolderStrategy } from './folder-strategies.mjs';
-import { defaultIssueFolder } from './issue-folder-settings.mjs';
+import { defaultIssueFolder, readIssueFolderSettings, requireIssueFolder } from './issue-folder-settings.mjs';
 import { projectAssetStorage, projectAssetStorageStatus } from './project-asset-storage.mjs';
 import { initializeProjectLifecycle } from './project-settings.mjs';
 import { readProjectSettingsOverview, changeProjectSettings } from './project-settings-overview.mjs';
@@ -95,6 +95,7 @@ async function body(request) {
     '/api/project-discuss-action',
     '/api/report-discuss-action',
     '/api/issue-discuss-action',
+    '/api/folder-discuss-action',
     '/api/night-discuss-action',
   ].includes(request.url)
     ? 12000000
@@ -209,6 +210,7 @@ const pauseSafeActions = {
   '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/project-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued', 'delete-note'],
   '/api/issue-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
+  '/api/folder-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/night-discuss-action': ['stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/report-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/flow-action': [
@@ -291,8 +293,27 @@ function issueDiscussAction(service, value) {
   );
 }
 
+function folderDiscussContext(service, folderId) {
+  const folders = readIssueFolderSettings(service.root);
+  const folder = folders.find(({ id }) => id === folderId);
+  requireThat(folder, 'Choose an existing issue folder.');
+  return requireIssueFolder(service.root, folder.name, folders);
+}
+
+function folderDiscussAction(service, value) {
+  const { action, folderId } = value;
+  const folder = folderDiscussContext(service, folderId);
+  requireThat(!['close', 'delete-note'].includes(action), 'Folder discussion remains attached to its folder.');
+  return projectDiscuss(service).action(
+    { ...value, ...(action === 'create' && { requestId: 'folder-' + folder.id }) },
+    { ownership: { kind: 'folder', folderId: folder.id }, title: folder.label }
+  );
+}
+
 function nightDiscussOwner(service, id) {
-  return { kind: 'night', runId: flows(service).overnight.projectRun(id).id };
+  const run = flows(service).overnight.projectRun(id);
+  requireThat(!run.hiddenAt, 'Choose a visible overnight run.');
+  return { kind: 'night', runId: run.id };
 }
 
 function nightDiscussAction(service, value) {
@@ -426,6 +447,7 @@ async function mutation(service, path, value, onStorageProgress) {
     '/api/night-discuss-action': () => nightDiscussAction(service, value),
     '/api/report-discuss-action': () => reportChatAction(service, value),
     '/api/issue-discuss-action': () => issueDiscussAction(service, value),
+    '/api/folder-discuss-action': () => folderDiscussAction(service, value),
     '/api/investigation-report-delete': async () => {
       const reports = new InvestigationReports(service.root);
       await stageReportDeletionAssets(service, value.ids);
@@ -725,6 +747,7 @@ async function read(service, request, response, owner) {
       issueIds: scopedReadIds(service, url),
     });
   const selectedIssue = url.searchParams.get('issue');
+  const conversation = url.searchParams.get('conversation');
   const issue = (value) => resolveIssueNumber(service, value);
   const routes = {
     '/api/issue-store-recovery': () => readOwnership(service, Object.fromEntries(url.searchParams)),
@@ -777,10 +800,15 @@ async function read(service, request, response, owner) {
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/issue-discuss': () =>
-      projectDiscuss(service).view(undefined, issueDiscussOwner(service, issue(selectedIssue))),
+      projectDiscuss(service).view(conversation, issueDiscussOwner(service, issue(selectedIssue))),
+    '/api/folder-discuss': () =>
+      projectDiscuss(service).view(conversation, {
+        kind: 'folder',
+        folderId: folderDiscussContext(service, url.searchParams.get('folder')).id,
+      }),
     '/api/night-discuss': () =>
-      projectDiscuss(service).view(undefined, nightDiscussOwner(service, url.searchParams.get('run'))),
-    '/api/project-discuss': () => projectDiscuss(service).view(url.searchParams.get('conversation')),
+      projectDiscuss(service).view(conversation, nightDiscussOwner(service, url.searchParams.get('run'))),
+    '/api/project-discuss': () => projectDiscuss(service).view(conversation),
     '/api/project-discuss-skills': async () => {
       const skills = await projectDiscussionSkills(
         projectDiscuss(service),
@@ -987,6 +1015,7 @@ function readResource(service, request, response, owner) {
     '/activity-indicator-ui.js': 'activity-indicator-ui.js',
     '/local-notes-ui.js': 'local-notes-ui.js',
     '/local-notes.css': 'local-notes.css',
+    '/chat-composer-dock.js': 'chat-composer-dock.js',
     '/project-discuss-ui.js': 'project-discuss-ui.js',
     '/project-night-ui.js': 'project-night-ui.js',
     '/project-telemetry-ui.js': 'project-telemetry-ui.js',
@@ -1084,6 +1113,10 @@ function archiveDeletion(service) {
 function projectDiscuss(service) {
   service.projectDiscuss ||= new ProjectDiscuss(service, {
     ...service.projectDiscussOptions,
+    folderContext: (id) => {
+      const { name } = folderDiscussContext(service, id);
+      return { folder: { id, name } };
+    },
     nightContext: (id) => nightDiscussionContext(flows(service), id),
     home: () => projectHome(service),
     flows: () => flows(service),

@@ -116,7 +116,7 @@
     </details>`;
   }
 
-  window.createProjectNightUI = ({ request, post, changed, index }) => {
+  window.createProjectNightUI = ({ request, post, changed, index, composerDock }) => {
     const order = $('night-order');
     const masterForm = $('night-master');
     const selected = $('night-runs');
@@ -354,7 +354,11 @@
 
     function open(id) {
       planTab();
-      chat?.destroy();
+      if (chat) {
+        chat.destroy();
+        const host = $('night-conversation');
+        host.replaceWith(host.cloneNode(false));
+      }
       chat = null;
       mounting = null;
       runId = id;
@@ -395,33 +399,39 @@
       if (event.target.dataset.nightTab) open(event.target.dataset.nightTab);
     };
     $('night-plan-tab').onclick = planTab;
-    $('night-discuss-tab').onclick = () =>
-      void perform(async () => {
-        if (!chat) {
-          const id = runId;
-          const token = (mounting = {});
-          const result = await post('night-discuss-action', { action: 'create', runId: id });
-          if (mounting !== token) return;
-          chat = window.createProjectDiscussUI({
-            rootId: 'night-conversation',
-            idPrefix: 'night-',
-            fixedConversation: true,
-            draftKey: () => id,
-            request: (path) =>
-              path.startsWith('/api/project-discuss?') || path === '/api/project-discuss'
-                ? request('/api/night-discuss?run=' + encodeURIComponent(id))
-                : request(path),
-            post: (_path, input) =>
-              post('night-discuss-action', { ...input, runId: id, conversationId: result.selected.id }),
-          });
-        }
-        if (!visible) return;
+    async function mountDiscussion() {
+      if (chat) return true;
+      const id = runId;
+      const token = (mounting = {});
+      const context = $('night-runs').querySelector('[aria-selected="true"]')?.textContent.trim();
+      const workspaceChat = { kind: 'night', ownerId: id, context };
+      const options = window.workspaceDiscussion(workspaceChat, request, post);
+      const result = await options.post('', { action: 'create' });
+      if (mounting !== token) return false;
+      chat = window.createProjectDiscussUI({
+        ...options,
+        rootId: 'night-conversation',
+        idPrefix: 'night-',
+        dock: composerDock,
+        workspaceChat,
+        initialConversation: result.selected.id,
+      });
+      return true;
+    }
+
+    function openDiscussion(id = runId) {
+      if (id !== runId) open(id);
+      return perform(async () => {
+        if (!(await mountDiscussion()) || !visible) return;
         $('night-plan').hidden = true;
         $('night-discuss').hidden = false;
         $('night-plan-tab').setAttribute('aria-selected', 'false');
         $('night-discuss-tab').setAttribute('aria-selected', 'true');
         await chat.setVisible(true);
       });
+    }
+
+    $('night-discuss-tab').onclick = () => void openDiscussion();
 
     function hasEditableDraft() {
       return snapshot?.status === 'draft';
@@ -546,6 +556,7 @@
     return {
       canAdd,
       addIssue,
+      openDiscussion,
       setVisible(value) {
         if (!value && visible) planTab();
         visible = value;

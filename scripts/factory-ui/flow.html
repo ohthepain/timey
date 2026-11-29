@@ -33,6 +33,7 @@
     <script src="/issue-chat-ui.js" defer></script>
     <script src="../../node_modules/markdown-it/dist/markdown-it.min.js" defer></script>
     <script src="/skill-select.js" defer></script>
+    <script src="/chat-composer-dock.js" defer></script>
     <script src="/project-discuss-ui.js" defer></script>
     <script src="/project-reports-ui.js" defer></script>
     <script src="/server-control-ui.js" defer></script>
@@ -721,6 +722,16 @@
             <h1 id="folder-workspace-title"></h1>
             <div class="folder-landing-actions">
               <button
+                id="folder-discuss-toggle"
+                class="small-button"
+                type="button"
+                aria-controls="folder-discuss-panel"
+                aria-pressed="false"
+                hidden
+              >
+                Discuss
+              </button>
+              <button
                 type="button"
                 class="icon-button"
                 id="open-sidebar-folder"
@@ -740,8 +751,16 @@
               </button>
             </div>
           </div>
-          <section id="folder-settings-panel" class="folder-settings-panel" aria-label="Folder settings"></section>
-          <div id="issue-folder-content">
+          <section id="folder-discuss-panel" class="folder-discuss-panel" aria-label="Folder Discuss" hidden>
+            <p id="folder-discuss-error" class="inline-error" role="alert" hidden></p>
+            <div id="folder-discuss" class="project-discuss"></div>
+          </section>
+          <section
+            id="folder-settings-panel"
+            class="folder-settings-panel folder-details"
+            aria-label="Folder settings"
+          ></section>
+          <div id="issue-folder-content" class="folder-details">
             <div class="folder-controls">
               <label for="folder-selection-strategy">Selection strategy</label>
               <select id="folder-selection-strategy">
@@ -1279,8 +1298,19 @@
           </div>
         </div>
       </aside>
+      <section id="chat-composer-dock" class="chat-composer-dock" aria-label="Chat composer" hidden>
+        <div id="chat-composer-controls" class="chat-composer-controls">
+          <span id="chat-composer-target" class="chat-composer-target"></span>
+          <button id="chat-composer-switch" type="button" class="small-button" hidden>Pin this chat</button>
+          <div class="chat-pin-controls">
+            <button id="chat-composer-back" type="button" class="small-button">Back to chat</button>
+            <button id="chat-composer-pin" type="button" class="small-button" aria-pressed="false">Pin</button>
+          </div>
+        </div>
+        <div id="pinned-chat-transcript" hidden></div>
+      </section>
     </div>
-    <section id="project-settings-view" aria-labelledby="project-settings-title" hidden>
+    <section id="project-settings-view" class="settings-workspace" aria-labelledby="project-settings-title" hidden>
       <nav id="settings-navigation" aria-label="Settings categories"></nav>
       <header class="settings-heading">
         <h2 id="project-settings-title">Factory settings</h2>
@@ -1754,7 +1784,8 @@
       </footer>
     </dialog>
     <template id="shared-discuss-template"
-      ><div class="discuss-conversations">
+      ><button id="discuss-reopen" class="small-button discuss-reopen" type="button" hidden>Show composer</button>
+      <div class="discuss-conversations">
         <button id="discuss-new" class="discuss-new-tab" type="button" aria-label="New chat" title="New chat">+</button>
         <div id="discuss-conversation-tabs" role="tablist" aria-label="Project conversations"></div>
       </div>

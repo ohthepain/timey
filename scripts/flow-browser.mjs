@@ -87,6 +87,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
 import { assetStorageBrowserChecks } from './flow-browser-asset-storage.mjs';
@@ -194,6 +195,7 @@ const assets = [
   'project-telemetry.css',
   'project-workspace.css',
   'project-discuss-ui.js',
+  'chat-composer-dock.js',
   'project-reports-ui.js',
   'project-reports.css',
   'project-discuss.css',
@@ -889,6 +891,9 @@ try {
     )
   );
   await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
+  await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
+    pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
+  );
   await check(flowBrowserScenarioNames['--project-night'], () =>
     projectNightBrowserChecks({ page, project, service, poll, screenshot, output })
   );
