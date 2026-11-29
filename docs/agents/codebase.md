@@ -903,8 +903,14 @@ Renderers mark AI content with `data-ai-text`, a stable
 the simplified version until toggled off. `ai-text-bro.mjs` loads the installed bro
 skill and rewrites in a separate read-only model conversation. Dictating into an
 output opens a local editable copy. It does not rewrite retained AI evidence.
-Alt+D targets the hovered dictatable field, then the focused field, then the
-Discuss composer. Dictation preserves an existing caret or appends at the end.
+The default dictation shortcut, Alt+D, targets the hovered dictatable field, then
+the focused field, then the Discuss composer. A focused Dictate button targets
+its own composer. The button tooltip shows the configured shortcuts on hover and
+keyboard focus. Clicking the button and using a shortcut share the same
+composer session. It uses on-device recognition when the browser can supply a
+language pack, and otherwise uses the browser's default recognizer. Dictation
+preserves an existing caret or appends at the end. A recognition failure restores
+the draft if the user has not edited it during dictation.
 Editable AI drafts use their existing field and save controls. The shared
 `chatMessageMarkup` envelope accepts AI source text and a stable key, so project
 and report conversations retain these controls. Shared chat dictation uses the

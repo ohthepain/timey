@@ -863,6 +863,7 @@
     });
     const dictation = window.createChatDictation({
       button: byId('discuss-mic'),
+      tooltip: byId('discuss-mic-tooltip'),
       draft,
       status: byId('discuss-voice-status'),
       getConversationId: () => selectedId,
