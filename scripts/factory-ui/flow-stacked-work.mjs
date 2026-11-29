@@ -6,6 +6,7 @@ import { issueDependencies } from './data.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR, publishFlowPR } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
+import { groupLiveProofSummary, liveProofRequirementKey } from './flow-live-proof.mjs';
 import { runStackVerification } from './flow-verification.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
@@ -197,10 +198,12 @@ export async function executeStackedWork(flows, ctx, detach) {
     const verification = await runStackedMaster(run.children, run, stackedFactoryProtocol);
     return run.complete(verification);
   } catch (error) {
+    run.retainLiveProof(error.liveProofRequirements);
     run.report.failure = redactValue(error.message);
     if (error.code === 'STACK_VERIFICATION_FAILED') return run.withhold();
     run.save();
     error.evidence = [...(error.evidence ?? []), ...run.evidenceFiles()];
+    error.liveProofRequirements = run.report.liveProofRequirements;
     throw error;
   }
 }
@@ -228,6 +231,7 @@ class StackedWork {
     };
     this.childWorkspaces = new Map();
     this.retainedWork = new Map();
+    this.liveProofRequirements = new Map();
     this.stackId = ctx.attempt.id;
     mkdirSync(this.folder, { recursive: true });
   }
@@ -282,6 +286,7 @@ class StackedWork {
     requireThat(git(this.stack.checkout, 'merge-base', local, remote) === remote, 'The saved stack history diverged.');
     this.children = previous.children;
     this.report.children = this.children;
+    this.retainLiveProof(previous.liveProofRequirements);
   }
 
   retainChildWork(child, base) {
@@ -290,6 +295,7 @@ class StackedWork {
     if (!existsSync(checkout)) return;
     const flow = this.flows.read(this.flows.selected(child.id));
     const attempt = retainedChildAttempt(flow, this.ctx.issue.id, base, child.title);
+    this.retainLiveProof(attempt.result?.liveProofRequirements);
     const saved = attempt.stackedWorkspace;
     requireSavedCheckout(saved, 'codex/' + name, checkout);
     this.childWorkspaces.set(child.id, saved);
@@ -301,6 +307,32 @@ class StackedWork {
 
   save() {
     writeJson(this.path, this.report);
+  }
+
+  retainLiveProof(requirements = []) {
+    if (!requirements.length) return;
+    for (const requirement of requirements)
+      this.liveProofRequirements.set(liveProofRequirementKey(requirement), requirement);
+    this.report.liveProofRequirements = [...this.liveProofRequirements.values()];
+  }
+
+  retainAttemptLiveProof(attempt) {
+    this.retainLiveProof(attempt?.result?.liveProofRequirements);
+  }
+
+  liveProof() {
+    const { liveProofRequirements } = this.report;
+    const { checkout } = this.stack;
+    const candidate = { head: checkoutHead(checkout), tree: tree(checkout) };
+    const statuses = groupLiveProofSummary(
+      this.flows.selected(this.ctx.issue.id),
+      this.ctx.flow,
+      candidate,
+      this.root,
+      liveProofRequirements
+    );
+    if (statuses.length) this.report.liveProof = statuses;
+    return liveProofRequirements ? { liveProofRequirements } : {};
   }
 
   evidenceFiles() {
@@ -352,6 +384,7 @@ class StackedWork {
   async runChildWork(child, base, failure) {
     const checkout = { ...this.childWorkspace(child, base), base };
     const result = await this.flows.runStackChild(this.ctx.issue.id, child.id, checkout, failure, this.ctx.signal);
+    this.retainAttemptLiveProof(result);
     assertSettledChild(result, child.title);
     if (result?.status !== 'completed' || !result.result) return failedWork(result);
     return checkedWork(result, checkout.checkout);
@@ -459,11 +492,12 @@ class StackedWork {
 
   async withhold() {
     await this.publishFailedDraft();
+    const liveProof = this.liveProof();
     this.save();
     return {
       status: 'blocked',
       summary: this.report.failure,
-      result: { stackedDraft: this.report.finalDraft },
+      result: { stackedDraft: this.report.finalDraft, ...liveProof },
       evidence: this.evidenceFiles(),
       artifacts: { values: {}, files: { proof: artifact(this.path) } },
     };
@@ -493,6 +527,7 @@ class StackedWork {
     const log = join(evidence, 'stack-suite.log');
     copyFileSync(failure.log, log);
     const result = await this.flows.repairStackWork(this.ctx, work, { summary: failure.summary, log });
+    this.retainAttemptLiveProof(result);
     this.report.repair = { checkout: work.checkout, ...repairOutcome(result) };
     this.save();
     if (this.report.repair.status !== 'completed' || !changed(work)) return;
@@ -541,6 +576,8 @@ class StackedWork {
         observation: `PR #${pr.number} (${pr.url}) passed focused checks against ${focused.base}. The assembled stack passed its full suite.`,
       }))
     );
+    const liveProof = this.liveProof();
+    this.save();
     return {
       summary: 'The assembled stack passed its full suite.',
       workspace: this.stack,
@@ -550,6 +587,7 @@ class StackedWork {
       ],
       artifacts: { values: {}, files: { subIssueProof: artifact(path), proof: artifact(this.path) } },
       result: {
+        ...liveProof,
         head: verification.head,
         tree: tree(this.stack.checkout),
         base: this.stack.base,

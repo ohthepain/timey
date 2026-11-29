@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { exactDeliveryReceipt, receiptBrowserReplay } from './flow-repair-evidence.mjs';
-import { groupLiveProofStatuses } from './flow-live-proof.mjs';
+import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
@@ -67,21 +67,15 @@ function workVerdicts(root, flow) {
   return new Map(attempts.flatMap((attempt) => attemptVerdicts(root, attempt)));
 }
 
-function liveVerdict(flow, attachment) {
-  const authorization = flow.liveProof.authorizations.find(({ id }) => id === attachment.authorizationId);
+function liveClosureProof(requirements, candidate) {
+  const missing = requirements.filter(({ status }) => status === 'unresolved');
   return {
-    status: attachment.status,
-    ...authorization.candidate,
-    attachmentId: attachment.id,
-    observation: attachment.observations.map(({ observed }) => observed).join('\n'),
-  };
-}
-
-function liveClosureProof(flow, live, work) {
-  return {
-    verdict: live.latest ? liveVerdict(flow, live.latest) : work,
-    applicability: live.usable ? 'Live proof matches the current candidate.' : live.reason,
-    outstandingProof: live.usable ? null : live.check,
+    requirements,
+    verdict: missing.length ? null : { status: 'passed', ...candidate },
+    applicability: missing.length
+      ? missing.map(({ reason }) => reason).join('; ')
+      : 'Live proof matches the current candidate.',
+    outstandingProof: missing.map(({ check }) => check).join('\n') || null,
   };
 }
 
@@ -108,13 +102,13 @@ function workClosureProof(child, verdict, candidate) {
   return { verdict, applicability, outstandingProof: null };
 }
 
-function childClosureProof(child, work, live, flow, candidate) {
+function childClosureProof(child, work, requirements, candidate) {
   const verdict = work.get(child.id) ?? null;
-  const liveStatus = live.get(child.id);
+  const live = requirements.filter(({ id }) => id === child.id);
   return {
     id: child.id,
     title: child.title,
-    ...(liveStatus ? liveClosureProof(flow, liveStatus, verdict) : workClosureProof(child, verdict, candidate)),
+    ...(live.length ? liveClosureProof(live, candidate) : workClosureProof(child, verdict, candidate)),
   };
 }
 
@@ -133,11 +127,11 @@ export function groupClosureProof(root, issue, flow, checkout, acceptedHead) {
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
   const replay = receiptBrowserReplay(root, receipt, candidate);
   const work = workVerdicts(root, flow);
-  const live = new Map(groupLiveProofStatuses(issue, flow, candidate, root).map((status) => [status.child.id, status]));
+  const live = groupLiveProofSummary(issue, flow, candidate, root);
   return {
     candidate,
     children: children.map((child) => ({
-      ...childClosureProof(child, work, live, flow, candidate),
+      ...childClosureProof(child, work, live, candidate),
       browserReplay: childReplay(replay, child.id),
     })),
   };
