@@ -723,9 +723,10 @@ need their existing reconciliation workflow.
 
 The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.
-The count opens the **Action list** once server status loads. Every action and temporary chat counted in
-the header has a row, including archive deletion and other operations without an
-issue link. Unlinked rows show the action name, target and status and include
+The count opens the **Action list** once Factory has loaded the server status.
+Every action and temporary chat counted in the header has a row, including
+archive deletion and other operations without an issue link. Unlinked rows show
+the action name, target and status and include
 an Action output link when one is available. The list also keeps recent stopped
 work that can be resumed or skipped. Completed and incomplete cleanup results
 are available on the issue page. The open list refreshes while it is visible.
