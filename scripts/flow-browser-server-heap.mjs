@@ -94,7 +94,11 @@ function assertStableHeapLayouts(observations) {
 }
 
 async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
-  const layoutPage = await page.context().newPage();
+  // Playwright pauses the clock for the entire browser context.
+  const layoutPage = await page
+    .context()
+    .browser()
+    .newPage({ baseURL: new URL(page.url()).origin });
   try {
     const fixtures = [
       ...[

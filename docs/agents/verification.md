@@ -1349,6 +1349,9 @@ covers refresh and recovery without navigation and saves `server-heap.json` and
 screenshots of the live and unavailable readings. It also saves
 `server-heap-layout.json` with the readout position, header height, workspace top
 and text fit across successive heap updates at each fixed viewport width.
+The layout check uses a separate browser context so its paused clock leaves
+animation frames running for later scenarios. The focused repair check runs
+`--ci-part=1a --server-heap --inbox-flow` to verify the drag after the heap check.
 The scenario configures the
 fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --server-heap --project-navigation --sidebar-labels --local-notes`
 to check the sidebar console after the intentional Close and heap errors. Each
