@@ -373,12 +373,14 @@ removes the option when refreshed discovery finds the skill.
 It also checks opening a long conversation after delayed history and image loading,
 reloads, returning to Discuss, and preserving manual scrolling through a polling
 rerender. It retains those observations in `project-discuss-scroll.json`. Dictation
-uses an injected speech recognizer in this scenario. The spoken send checks
-verify automatic submission without the final "go", no submission for "go" alone,
-and no automatic submission for "go" in the middle. They retain the observed
-provider submissions in `project-discuss-dictation.json`. Real dictation requires
-browser speech-recognition support and microphone permission; audio is not saved
-by Timey. Native provider availability is a separate smoke check.
+uses an injected speech recognizer in this scenario. The browser check opens the
+tooltip by hover and keyboard focus, uses the microphone and both shortcut modes
+to enter text, and verifies that a failure after an interim result restores the
+draft. It also checks that a disabled shortcut disappears from the tooltip and
+that spoken send submits only for a final "go" with a nonempty prompt.
+`project-discuss-dictation.json` retains the observations and provider submissions.
+Real dictation requires browser speech recognition and microphone permission.
+On-device recognition also needs a browser language pack. Timey saves no audio.
 The Discuss scenario also opens enough conversations to overflow at desktop and
 narrow widths. It checks container bounds, hidden scrollbar styles, and scrolling
 to every tab, saving the observed styles, widths and visibility in

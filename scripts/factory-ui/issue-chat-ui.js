@@ -15,75 +15,153 @@ function dictationParts(draft) {
   const caret = window.FactoryTextControls?.selection(draft) || { start: original.length, end: original.length };
   return [original.slice(0, caret.start), original.slice(caret.end)];
 }
-window.createChatDictation = ({ button, draft, status, getConversationId, changed, submit }) => {
-  let recognition = null;
-  let disposed = false;
+async function prepareLocalSpeech(SpeechRecognition, options) {
+  try {
+    const availability = await SpeechRecognition.available(options);
+    if (availability === 'available') return true;
+    if (['downloadable', 'downloading'].includes(availability)) return await SpeechRecognition.install(options);
+  } catch {
+    return false;
+  }
+  return false;
+}
+function dictationTooltip(button, tooltip, supported) {
+  button.setAttribute('aria-describedby', tooltip.id);
+  const paint = () => {
+    const shortcuts = supported
+      ? ['dictateHot', 'dictateCold'].map((action) => window.FactoryHotkeys.binding(action)).filter(Boolean)
+      : [];
+    const label = button.getAttribute('aria-label') === 'Stop dictation' ? 'Stop dictation' : 'Dictate';
+    tooltip.textContent = shortcuts.length ? label + ' (' + shortcuts.join(' / ') + ')' : label;
+  };
+  paint();
+  return paint;
+}
+function paintDictationButton(button, paintTooltip, active) {
+  const icon = active
+    ? '<rect x="4" y="4" width="8" height="8" rx="1"/>'
+    : '<rect x="6" y="2" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2m-2 0h4"/>';
+  button.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true">' + icon + '</svg>';
+  button.setAttribute('aria-label', active ? 'Stop dictation' : 'Start dictation');
+  paintTooltip();
+}
+function applySpokenSend(draft, transcript, changed, submit, status) {
+  if (!/(?:^|\s)go[.!?]*\s*$/i.test(transcript)) return;
+  draft.value = draft.value.replace(/(?:^|\s)go[.!?]*\s*$/i, '').trimEnd();
+  changed();
+  status.textContent = 'Dictation finished. There is no prompt to send.';
+  if (!draft.value.trim()) return;
+  status.textContent = 'Dictation finished. Sending your prompt.';
+  submit();
+}
+function createChatSpeech({ recognition, draft, getConversationId, changed, submit, status, finish }) {
+  const original = draft.value;
+  const [before, after] = dictationParts(draft);
+  const dictation = { conversationId: getConversationId(), draft: original, finalTranscript: '', failed: false };
+  const ownsDraft = () => getConversationId() === dictation.conversationId && draft.value === dictation.draft;
+  recognition.onresult = (event) => {
+    if (dictation.failed || !ownsDraft()) return;
+    const results = [...event.results];
+    const text = results.map((result) => result[0].transcript).join(' ');
+    dictation.finalTranscript = results.every((result) => result.isFinal) ? text : '';
+    dictation.draft = spokenInsertion(before, text, after);
+    draft.value = dictation.draft;
+    changed();
+  };
+  recognition.onerror = (event) => {
+    if (dictation.failed) return;
+    dictation.failed = true;
+    if (ownsDraft() && draft.value !== original) {
+      draft.value = original;
+      changed();
+    }
+    status.textContent = 'Dictation failed: ' + event.error + '. Your draft is preserved; retry or type.';
+  };
+  recognition.onend = () => {
+    if (!dictation.failed && ownsDraft()) applySpokenSend(draft, dictation.finalTranscript, changed, submit, status);
+    finish();
+  };
+  return () => {
+    dictation.failed = true;
+  };
+}
+function startChatSpeech(SpeechRecognition, recognition, status, begin) {
+  const supportsPacks = ['available', 'install'].every((method) => typeof SpeechRecognition[method] === 'function');
+  if (!('processLocally' in recognition && supportsPacks)) {
+    begin(false);
+    return;
+  }
+  const language = document.documentElement.lang;
+  recognition.lang = language === 'en' ? 'en-US' : language;
+  const options = { langs: [recognition.lang], processLocally: true };
+  setDictationQuality(recognition, options);
+  status.textContent = 'Preparing dictation…';
+  void prepareLocalSpeech(SpeechRecognition, options).then(begin);
+}
+function setDictationQuality(recognition, options) {
+  if (!('quality' in recognition)) return;
+  recognition.quality = 'dictation';
+  options.quality = recognition.quality;
+}
+window.createChatDictation = ({ button, tooltip, draft, status, getConversationId, changed, submit }) => {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  button.addEventListener('click', () => {
+  const paintTooltip = dictationTooltip(button, tooltip, Boolean(SpeechRecognition));
+  const listeners = new AbortController();
+  document.addEventListener('factory-hotkeys-changed', paintTooltip, { signal: listeners.signal });
+  let disposeSession;
+  function startDictation(continuous, finished) {
     if (!SpeechRecognition) {
       status.textContent = 'Dictation is unavailable in this browser. You can keep typing.';
       return;
     }
-    if (recognition) {
-      recognition.stop();
-      return;
-    }
-    const original = draft.value;
-    const [before, after] = dictationParts(draft);
-    const dictation = { conversationId: getConversationId(), draft: original, finalTranscript: '' };
-    const isCurrentDictation = () =>
-      !disposed && getConversationId() === dictation.conversationId && draft.value === dictation.draft;
-    function sendSpokenPrompt() {
-      if (!isCurrentDictation()) return;
-      if (!/(?:^|\s)go[.!?]*\s*$/i.test(dictation.finalTranscript)) return;
-      dictation.finalTranscript = '';
-      draft.value = draft.value.replace(/(?:^|\s)go[.!?]*\s*$/i, '').trimEnd();
-      changed();
-      status.textContent = 'Dictation finished. There is no prompt to send.';
-      if (!draft.value.trim()) return;
-      status.textContent = 'Dictation finished. Sending your prompt.';
-      submit();
-    }
-    recognition = new SpeechRecognition();
-    recognition.continuous = false;
+    const recognition = new SpeechRecognition();
+    recognition.continuous = continuous;
     recognition.interimResults = true;
-    recognition.onresult = (event) => {
-      if (!isCurrentDictation()) return;
-      const text = [...event.results].map((result) => result[0].transcript).join(' ');
-      dictation.finalTranscript = [...event.results].every((result) => result.isFinal) ? text : '';
-      dictation.draft = spokenInsertion(before, text, after);
-      draft.value = dictation.draft;
-      changed();
-    };
-    recognition.onerror = (event) => {
-      dictation.finalTranscript = '';
-      status.textContent = 'Dictation failed: ' + event.error + '. Your draft is preserved; retry or type.';
-    };
-    recognition.onend = () => {
-      recognition = null;
-      button.innerHTML =
-        '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2m-2 0h4"/></svg>';
-      button.setAttribute('aria-label', 'Start dictation');
-      button.title = 'Dictate';
-      sendSpokenPrompt();
+    let started = false;
+    let ended = false;
+    function finish() {
+      ended = true;
+      disposeSession = null;
+      paintDictationButton(button, paintTooltip, false);
       if (status.textContent === 'Listening…') status.textContent = 'Dictation finished. Edit the text before sending.';
-    };
-    try {
-      recognition.start();
-      status.textContent = 'Listening…';
-      button.innerHTML =
-        '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/></svg>';
-      button.setAttribute('aria-label', 'Stop dictation');
-      button.title = 'Stop dictation';
-    } catch (failure) {
-      recognition = null;
-      status.textContent = 'Dictation could not start. Your draft is preserved. ' + failure.message;
+      finished();
     }
-  });
+    const discard = createChatSpeech({ recognition, draft, getConversationId, changed, submit, status, finish });
+    const session = {
+      stop() {
+        if (ended) return;
+        if (started) recognition.stop();
+        else {
+          status.textContent = '';
+          finish();
+        }
+      },
+    };
+    disposeSession = () => {
+      discard();
+      session.stop();
+    };
+    paintDictationButton(button, paintTooltip, true);
+    function begin(local) {
+      if (ended) return;
+      try {
+        if (local) recognition.processLocally = true;
+        recognition.start();
+        started = true;
+        status.textContent = 'Listening…';
+      } catch (failure) {
+        status.textContent = 'Dictation could not start. Your draft is preserved. ' + failure.message;
+        finish();
+      }
+    }
+    startChatSpeech(SpeechRecognition, recognition, status, begin);
+    return ended ? undefined : session;
+  }
+  window.FactoryTextControls.registerDictation(button, draft, startDictation);
   return {
     stop() {
-      disposed = true;
-      recognition?.stop();
+      listeners.abort();
+      disposeSession?.();
     },
   };
 };
