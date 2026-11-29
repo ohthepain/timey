@@ -1285,7 +1285,9 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function folderIssueRow(issue, reason, field, children = '') {
     const check = `<input type="checkbox" name="${field}" value="${escape(issue.id)}" id="${field}-${escape(issue.id)}"${field === 'member' ? (folderSelection.issueIds.has(issue.id) ? ' checked' : '') : ' checked'} aria-label="Select ${escape(issueLabel(issue))}" />`;
-    return `<li>${check}<div>${issueProgress(issue)}${issueLink(issue)} ${window.issueGroupUI.issueBadges(issue)}${reason ? `<p>${escape(reason)}</p>` : ''}${children}</div></li>`;
+    const progress =
+      issueProgress(issue) || (issueRowStatus(issue) === 'running' ? activeSpinner({ kind: 'issue' }) : '');
+    return `<li>${check}<div>${progress} ${issueLink(issue)} ${window.issueGroupUI.issueBadges(issue)}${reason ? `<p>${escape(reason)}</p>` : ''}${children}</div></li>`;
   }
 
   function folderMemberRows(members, reasons) {

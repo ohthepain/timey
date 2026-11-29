@@ -385,6 +385,7 @@ the resolved value and its source. The reference is excluded from folder discove
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
 Folder views indent sub-issues under their master without divider lines.
+The issue list shows a spinner beside active issues and clears it when work stops.
 
 **Is default folder** appears first in Folder defaults and never inherits. Exactly one issue folder
 is the default for creation without an explicit destination. Zero or multiple
