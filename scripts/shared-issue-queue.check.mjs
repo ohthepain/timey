@@ -413,6 +413,14 @@ test('two Flow clones share the separate branch without advancing code', async (
   const entered = Promise.withResolvers();
   function flowFor(runner, run) {
     runner.service.sharedIssues = runner.queue;
+    writeFileSync(
+      join(runner.service.root, '.issues/stores.json'),
+      JSON.stringify({
+        version: 1,
+        projectId: 'local-queue-clone',
+        stores: [{ id: 'files', label: 'Local files', kind: 'files' }],
+      })
+    );
     const flows = createIssueFlows(runner.service, {
       executor: { run, close() {} },
     });

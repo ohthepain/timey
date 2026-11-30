@@ -2317,13 +2317,16 @@ try {
     const skillOptions = page.locator('#block-form [name="skill"] option');
     assert.ok((await skillOptions.allTextContents()).includes('poteto-mode'));
     const card = page.locator('[data-block="' + id + '"]');
-    await page.locator('#view-inspect').click();
+    const inspect = page.locator('#view-inspect');
+    await inspect.click();
+    assert.equal(await inspect.getAttribute('aria-pressed'), 'true');
     await card.hover();
     await page
       .getByRole('tooltip')
       .filter({ hasText: 'Optional user extension user/flow/extensions/blocks/work.md' })
       .waitFor();
-    await page.locator('#view-inspect').click();
+    await inspect.click();
+    assert.equal(await inspect.getAttribute('aria-pressed'), 'false');
     const layout = () => card.locator(':scope > span').evaluateAll((items) => items.map((item) => item.className));
     const originalLayout = await layout();
     const draft = page.locator('#block-form [name="label"]');

@@ -109,7 +109,8 @@ both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
 The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
 sits on the right of the second header row. Find **Inspect UI** and **View index**
-in the workspace sidebar footer. In Details, click the displayed model name to
+in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
+and resume normal interaction. In Details, click the displayed model name to
 choose a model where selection is available. The **.md** menu and definition
 refresh wand appear on the same row.
 Opening an unattempted issue aligns Starting point with the graph viewport's top.
