@@ -44,7 +44,16 @@ export async function retroReportBrowserChecks({ page, project, service, output,
     installBrowserHumanInput(project, root);
     const flows = service.flows;
     const outcomes = new Map();
-    flows.executor = createFlowExecutor(service, { runRetro: (_service, { issue }) => outcomes.get(issue.id) });
+    let firstRetro = true;
+    flows.executor = createFlowExecutor(service, {
+      runRetro(_service, { issue }) {
+        if (firstRetro) {
+          firstRetro = false;
+          throw Error('Retro timed out while reviewing issue history.');
+        }
+        return outcomes.get(issue.id);
+      },
+    });
     const observations = [];
     await page.goto('/');
     for (const scenario of cases) {
@@ -68,7 +77,13 @@ export async function retroReportBrowserChecks({ page, project, service, output,
       await page.locator(`#open-issues [data-issue="${id}"]`).click();
       await page.locator('#issue-heading').getByRole('heading', { name: title, exact: true }).waitFor();
       await closeWithRetro(page);
-      await poll(() => !flows.closureBusy(id), Boolean, 'Closure is still running. ' + id, 30_000);
+      await retryTimedOutRetro(page, name);
+      await poll(
+        () => flows.read(flows.selected(id)).closing?.complete && !flows.closureBusy(id),
+        Boolean,
+        'Retro and Cleanup did not finish. ' + id,
+        30_000
+      );
       const issue = flows.selected(id);
       const { closing } = flows.read(issue);
       assert.equal(closing?.complete, true, 'Retro and Cleanup did not finish. ' + id + '\n' + JSON.stringify(closing));
@@ -139,6 +154,15 @@ async function openReport(page) {
   const report = page.getByRole('dialog', { name: 'Issue report' });
   await report.getByRole('heading', { name: 'Retro', exact: true }).waitFor();
   return report;
+}
+
+async function retryTimedOutRetro(page, scenario) {
+  if (scenario !== 'with-followups') return;
+  await page.locator('#graph [data-block="closure-retro"]').click();
+  const inspector = page.locator('#inspector-body');
+  await inspector.getByText('Retro timed out while reviewing issue history.', { exact: true }).first().waitFor();
+  await inspector.getByRole('button', { name: 'Continue to Cleanup', exact: true }).waitFor({ timeout: 5000 });
+  await inspector.getByRole('button', { name: 'Retry Retro', exact: true }).click({ timeout: 5000 });
 }
 
 async function verifyLinks(page, flows, id, followups, report) {
