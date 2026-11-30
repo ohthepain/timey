@@ -532,6 +532,10 @@
       },
       canAddNightIssue: night.canAdd,
       addNightIssue: night.addIssue,
+      planNightFolder(folder) {
+        navigateHome('night');
+        return night.planFolder(folder);
+      },
       openIssuesTab() {
         navigateHome('issues');
       },

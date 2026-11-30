@@ -98,12 +98,13 @@
     }
 
     const view = window.timeyView;
-    let openingScroll = null;
+    const chatScroll = followChatScroll(log, view);
+    let openingScroll = false;
     for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
       log.addEventListener(
         event,
         () => {
-          openingScroll = null;
+          openingScroll = false;
         },
         { passive: true }
       );
@@ -214,7 +215,7 @@
       timer = setTimeout(() => void saveDraft(), 450);
     }
     function selectConversation(id) {
-      if (id !== selectedId) openingScroll = {};
+      if (id !== selectedId) openingScroll = true;
       selectedId = id;
     }
     function acceptConversation(id) {
@@ -236,7 +237,7 @@
         restoreConversationDraft(value.selected);
         editId = null;
       }
-      renderSession(oldId);
+      renderSession();
     }
     function restoreConversationDraft(current) {
       const {
@@ -254,11 +255,17 @@
       attachments = [...files];
       skillComposer.restore(skills);
     }
-    function renderSession(oldId) {
-      view.keepChatScroll(log, render, oldId === selectedId && !openingScroll);
-      scrollOpeningHistory();
+    function renderSession() {
+      render();
+      openHistory();
       options.titleChanged?.(noteTitle());
+      options.conversationChanged?.(session());
       notifyComposer();
+    }
+    function openHistory() {
+      if (!openingScroll || !visible || !session()) return;
+      openingScroll = false;
+      chatScroll.open();
     }
     function openNoteDiscussion(id) {
       const url = new URL(location.href);
@@ -520,29 +527,6 @@
       const { model = '', effort = '' } = entry.settings || {};
       return `<div class="discuss-queued"><span>${escape(entry.text)}</span><small>${escape(model)} · ${escape(effort)}</small><button type="button" class="small-button" data-discuss-draft-edit data-discuss-queue-edit="${escape(entry.id)}">Edit queued</button><button type="button" class="small-button" data-discuss-queue-remove="${escape(entry.id)}">Remove</button><button type="button" class="small-button" data-discuss-steer="${escape(entry.id)}"${active ? '' : ' disabled'}>Steer</button></div>`;
     }
-    function scrollOpeningHistory() {
-      if (!openingScroll || !visible || !session()) return;
-      const opening = {};
-      openingScroll = opening;
-      log.scrollTop = log.scrollHeight;
-      const images = [...log.querySelectorAll('img')].filter((image) => !image.complete);
-      Promise.all(images.map(waitForImage)).then(() => {
-        if (openingScroll !== opening) return;
-        log.scrollTop = log.scrollHeight;
-        openingScroll = null;
-      });
-    }
-    function waitForImage(image) {
-      return new Promise((resolve) => {
-        const settled = () => {
-          image.removeEventListener('load', settled);
-          image.removeEventListener('error', settled);
-          resolve();
-        };
-        image.addEventListener('load', settled);
-        image.addEventListener('error', settled);
-      });
-    }
     function renderAttachments() {
       view.render(
         byId('discuss-draft-attachments'),
@@ -602,11 +586,9 @@
       node.hidden = Boolean(draft.value || editId || !suggestion);
     }
     function syncResponseLine(active) {
-      const follow = view.follows(log, view.captureSelection(log));
       const line = log.querySelector(':scope > .chat-live');
       if (line) removeIdleResponseLine(line, active);
       else if (pendingResponses) log.insertAdjacentHTML('beforeend', liveResponseMarkup());
-      if (follow) log.scrollTop = log.scrollHeight;
     }
     function removeIdleResponseLine(line, active) {
       if (!active && !pendingResponses) line.remove();
@@ -723,7 +705,7 @@
       if (selectedId !== conversationId || !(await ensureConversation(submitted))) return;
       const sentId = selectedId;
       const result = await sendDraft(submitted);
-      if (result && sentId === selectedId) view.keepChatScroll(log, () => finishSubmission(submitted));
+      if (result && sentId === selectedId) finishSubmission(submitted);
     }
     async function ensureConversation(submitted) {
       if (selectedId) return true;
@@ -986,7 +968,7 @@
     }, 1500);
     async function showChat() {
       root.hidden = false;
-      openingScroll = {};
+      openingScroll = true;
       if (!fixedConversation) {
         const id = conversationFromUrl();
         if (id !== selectedId) {
@@ -1024,7 +1006,7 @@
       root.hidden = !value;
       if (value === was) return;
       if (!value) {
-        openingScroll = null;
+        openingScroll = false;
         flush();
       }
       updateControls();
@@ -1039,6 +1021,7 @@
 
     function destroy() {
       visible = false;
+      chatScroll.destroy();
       clearInterval(polling);
       clearTimeout(timer);
       dictation.stop();
@@ -1093,6 +1076,9 @@
       openConversation,
       composer,
       refresh,
+      sendPrompt(prompt) {
+        return sendRecommendation({ prompt });
+      },
       noteTitle,
       draft() {
         return draft.value;
@@ -1104,4 +1090,73 @@
       destroy,
     };
   };
+
+  function followChatScroll(log, view) {
+    log.setAttribute('data-view-manual-scroll', '');
+    let following = false;
+    let lastTop = 0;
+    const bottom = () => Math.max(0, log.scrollHeight - log.clientHeight);
+    const atBottom = () => bottom() - log.scrollTop < 1;
+    const canFollow = () => following && !view.dragging(log) && !view.captureSelection(log);
+
+    function followLatest() {
+      if (!canFollow()) return;
+      const target = bottom();
+      if (log.scrollTop !== target) log.scrollTop = target;
+      lastTop = log.scrollTop;
+    }
+
+    function scrolled() {
+      const top = log.scrollTop;
+      if (top === lastTop) return;
+      following = (following || top > lastTop) && atBottom();
+      lastTop = top;
+    }
+
+    function releaseForWheelUp(target) {
+      if (log.scrollTop === 0 || target.closest('pre')?.scrollTop > 0) return;
+      following = false;
+    }
+
+    function nestedCanScrollDown(target) {
+      const nested = target.closest('pre');
+      return nested && nested.scrollTop + nested.clientHeight < nested.scrollHeight;
+    }
+
+    function resumeForWheelDown(target, delta) {
+      if (delta > 0 && atBottom() && !nestedCanScrollDown(target)) following = true;
+    }
+
+    function wheel(event) {
+      if (event.ctrlKey || event.shiftKey) return;
+      if (event.deltaY < 0) releaseForWheelUp(event.target);
+      else resumeForWheelDown(event.target, event.deltaY);
+    }
+
+    const size = window.ResizeObserver && new ResizeObserver(followLatest);
+    function observeSizes() {
+      size.disconnect();
+      size.observe(log);
+      for (const child of log.children) size.observe(child, { box: 'border-box' });
+    }
+    const children = new MutationObserver(observeSizes);
+    if (size) {
+      observeSizes();
+      children.observe(log, { childList: true });
+    }
+    log.addEventListener('scroll', scrolled, { passive: true });
+    log.addEventListener('wheel', wheel, { passive: true });
+    return {
+      open() {
+        following = true;
+        followLatest();
+      },
+      destroy() {
+        children.disconnect();
+        size?.disconnect();
+        log.removeEventListener('scroll', scrolled);
+        log.removeEventListener('wheel', wheel);
+      },
+    };
+  }
 })();

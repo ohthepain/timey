@@ -196,6 +196,14 @@ function skipMissingS3(error) {
   throw error;
 }
 
+function deletionFailure(providerCode) {
+  const code = typeof providerCode === 'string' && /^[a-zA-Z0-9]+$/.test(providerCode) ? providerCode : 'UnknownError';
+  return Object.assign(Error(`S3 could not delete an artifact (${code}).`), {
+    code: 'ARTIFACT_DELETE_FAILED',
+    providerCode: code,
+  });
+}
+
 class S3Artifacts extends ArtifactStore {
   constructor(config, options) {
     super(config, options);
@@ -206,6 +214,7 @@ class S3Artifacts extends ArtifactStore {
     this.prefix = String(config.prefix || 'factory/artifacts').replace(/^\/+|\/+$/g, '');
     this.client = options.s3Client || new S3Client({ region: this.region });
     this.registerUpload = options.registerUpload;
+    this.withUpload = options.withUpload;
   }
   objectKey({ key, purpose }) {
     const prefix = purpose === 'coordination' ? 'factory/coordination-artifacts' : this.prefix;
@@ -220,22 +229,47 @@ class S3Artifacts extends ArtifactStore {
       bytes,
     };
   }
-  async removeRegisteredUpload(upload) {
-    if (
-      this.bucket !== upload.bucket ||
-      ![undefined, 'coordination'].some(
+  matchesRegisteredUpload(upload) {
+    return (
+      this.bucket === upload.bucket &&
+      validDigest(upload.sha256) &&
+      [undefined, 'coordination'].some(
         (purpose) => this.describeUpload({ ...upload, purpose }).objectKey === upload.objectKey
       )
-    )
-      return false;
-    const key = upload.objectKey;
-    const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key })).catch(skipMissingS3);
+    );
+  }
+  async headUpload(upload) {
+    const head = await this.client
+      .send(new HeadObjectCommand({ Bucket: this.bucket, Key: upload.objectKey }))
+      .catch(skipMissingS3);
     if (head) requireArtifact(Number(head.ContentLength) === upload.bytes, 'The S3 artifact size changed.');
+    return head;
+  }
+  bucketVersioning() {
     this.versioning ??= this.client.send(new GetBucketVersioningCommand({ Bucket: this.bucket })).catch((error) => {
       this.versioning = null;
       throw error;
     });
-    if ((await this.versioning).Status) {
+    return this.versioning;
+  }
+  async versionPage(key) {
+    const page = await this.client.send(
+      new ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: key, MaxKeys: 1000 })
+    );
+    const objects = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
+      .filter(({ Key }) => Key === key)
+      .map(({ Key, VersionId }) => ({ Key, VersionId }));
+    requireArtifact(
+      objects.every(({ VersionId }) => typeof VersionId === 'string' && VersionId.length),
+      'S3 returned an unverified version.'
+    );
+    return { objects, more: objects.length > 0 && page.IsTruncated === true };
+  }
+  async removeRegisteredUpload(upload) {
+    if (!this.matchesRegisteredUpload(upload)) return false;
+    const key = upload.objectKey;
+    const head = await this.headUpload(upload);
+    if ((await this.bucketVersioning()).Status) {
       await this.removeVersions(key);
     } else if (head) {
       await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: head.ETag }));
@@ -244,26 +278,94 @@ class S3Artifacts extends ArtifactStore {
   }
   async removeVersions(key) {
     for (;;) {
-      const page = await this.client.send(
-        new ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: key, MaxKeys: 1000 })
-      );
-      const versions = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
-        .filter(({ Key }) => Key === key)
-        .map(({ Key, VersionId }) => ({ Key, VersionId }));
-      if (!versions.length) return;
-      requireArtifact(
-        versions.every(({ VersionId }) => typeof VersionId === 'string'),
-        'S3 returned an unverified version.'
-      );
-      const result = await this.client.send(
-        new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: versions, Quiet: true } })
-      );
+      const { objects } = await this.versionPage(key);
+      if (!objects.length) return;
+      const result = await this.deleteObjectEntries(objects);
       requireArtifact(!result.Errors?.length, 'S3 could not remove all artifact versions.');
     }
   }
+  deleteObjectEntries(objects) {
+    return this.client.send(
+      new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: objects, Quiet: true } })
+    );
+  }
+  async deletionObjects(upload, versioned, firstPage) {
+    const Key = upload.objectKey;
+    const head = firstPage && (await this.headUpload(upload));
+    if (versioned) return this.versionPage(Key);
+    if (!head) return { objects: [] };
+    requireArtifact(
+      typeof head.ETag === 'string' && head.ETag.length && head.ETag.replaceAll('"', '') !== '*',
+      'S3 returned an unverified artifact ETag.'
+    );
+    return { objects: [{ Key, ETag: head.ETag }] };
+  }
+  async deleteBatches(objects, outcomes) {
+    for (let offset = 0; offset < objects.length; offset += 1000) {
+      const batch = objects.slice(offset, offset + 1000).filter(({ Key }) => !outcomes.get(Key));
+      if (!batch.length) continue;
+      const keys = new Set(batch.map(({ Key }) => Key));
+      try {
+        const result = await this.deleteObjectEntries(batch);
+        for (const { Key, Code } of result.Errors ?? []) {
+          if (!keys.has(Key)) throw deletionFailure('UnidentifiedEntry');
+          outcomes.set(Key, deletionFailure(Code));
+        }
+      } catch (error) {
+        for (const key of keys) outcomes.set(key, storageFailure(error, 'deletion'));
+      }
+    }
+  }
+  async collectDeletionObjects(uploads, versioned, firstPage, outcomes) {
+    const objects = [];
+    const nextPage = [];
+    for (let offset = 0; offset < uploads.length; offset += 16) {
+      const group = uploads.slice(offset, offset + 16);
+      const results = await Promise.allSettled(
+        group.map((upload) => this.deletionObjects(upload, versioned, firstPage))
+      );
+      for (const [index, result] of results.entries()) {
+        const upload = group[index];
+        if (result.status === 'rejected') {
+          outcomes.set(upload.objectKey, storageFailure(result.reason, 'deletion'));
+        } else {
+          objects.push(...result.value.objects);
+          if (result.value.more) nextPage.push(upload);
+        }
+      }
+    }
+    return { objects, nextPage };
+  }
+  async removeRegisteredUploads(uploads) {
+    const outcomes = new Map(uploads.map(({ objectKey }) => [objectKey, null]));
+    if (!uploads.length) return outcomes;
+    for (const upload of uploads)
+      requireArtifact(
+        upload.bucket === this.bucket &&
+          validDigest(upload.sha256) &&
+          typeof upload.objectKey === 'string' &&
+          upload.objectKey.endsWith(`/${this.projectId}/sha256/${upload.sha256}`),
+        'Choose a registered object in this project and bucket.'
+      );
+    const { Status } = await this.bucketVersioning();
+    let pending = uploads;
+    let firstPage = true;
+    while (pending.length) {
+      const { objects, nextPage } = await this.collectDeletionObjects(pending, Boolean(Status), firstPage, outcomes);
+      await this.deleteBatches(objects, outcomes);
+      pending = nextPage.filter(({ objectKey }) => !outcomes.get(objectKey));
+      firstPage = false;
+    }
+    return outcomes;
+  }
   async write(ref, bytes) {
-    const objectKey = this.objectKey(ref);
-    await this.registerUpload?.(this.describeUpload(ref));
+    const upload = this.describeUpload(ref);
+    const write = () => this.writeObject(ref, bytes, upload.objectKey);
+    if (this.withUpload) return this.withUpload(upload, write);
+    await this.registerUpload?.(upload);
+    return write();
+  }
+  async writeObject(ref, bytes, objectKey) {
     try {
       await this.client.send(
         new PutObjectCommand({

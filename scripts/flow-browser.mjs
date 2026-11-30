@@ -547,6 +547,26 @@ async function observeAction(interact) {
 function clickAction(locator) {
   return observeAction(() => locator.click());
 }
+async function checkDiscardPlayback() {
+  const discard = page.getByRole('button', { name: 'Discard work', exact: true });
+  await discard.waitFor();
+  page.once('dialog', (dialog) => void dialog.accept());
+  const discarded = await clickAction(discard);
+  assert.ok(discarded.flow.blocks.every(({ attempts }) => attempts.length === 0));
+  const start = page.locator('#issue-playback[data-playback-mode="start"]:enabled');
+  await start.waitFor();
+  assert.equal(await discard.isVisible(), false);
+  writeFileSync(
+    join(output, 'discard-work-playback.json'),
+    JSON.stringify(
+      { issueId, revision: discarded.flow.revision, playback: await start.getAttribute('data-playback-mode') },
+      null,
+      2
+    )
+  );
+  await screenshot('discard-work-playback');
+}
+
 async function selectBlock(id) {
   const locator = page.locator('.block-card[data-block="' + id + '"]');
   if ((await locator.getAttribute('aria-pressed')) === 'true') return;
@@ -865,7 +885,7 @@ try {
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
-  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output }));
+  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output, candidate }));
   await check(manualSubIssueRemovalCheck, () =>
     manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
   );
@@ -895,7 +915,7 @@ try {
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--project-night'], () =>
-    projectNightBrowserChecks({ page, project, service, poll, screenshot, output })
+    projectNightBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--discuss-ui-design'], () =>
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
@@ -1597,12 +1617,6 @@ try {
     await page.getByText('2 selected', { exact: true }).waitFor();
     assert.equal(await members.getByRole('checkbox', { checked: true }).count(), 2);
 
-    await clickAction(page.locator('[data-folder-command="plan-night"]'));
-    await page
-      .getByRole('region', { name: 'Overnight plan' })
-      .getByText('Follow each issue’s configured merge policy', { exact: true })
-      .waitFor();
-    await page.locator('[data-folder-command="cancel-night"]').click();
     const groupButton = page.locator('[data-folder-command="group"]');
     assert.equal(await groupButton.innerText(), 'Create master issue');
     assert.equal(await page.locator('[data-folder-command="bulk"] + [data-folder-command="group"]').count(), 1);
@@ -2838,6 +2852,7 @@ try {
     assert.equal(await page.locator('#waiting-block').isVisible(), false);
     await page.reload();
     assert.equal((await view()).flow.blocks.find(({ id }) => id === sync.id).attempts.at(-1).status, 'completed');
+    await checkDiscardPlayback();
     assert.deepEqual(logs.pageErrors, []);
   });
   await check(issueHeaderCloseCheck, async () => {

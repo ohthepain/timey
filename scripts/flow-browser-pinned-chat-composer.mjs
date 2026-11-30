@@ -316,7 +316,7 @@ function nightSurface(page, run, otherRun) {
     async open() {
       await page.locator('#project-tab-night').press('Enter');
       await tab(run.id).press('Enter');
-      await page.locator('#night-discuss-tab').press('Enter');
+      await page.locator('#night-planner-toggle').press('Enter');
     },
     leave: () => tab(otherRun.id).press('Enter'),
     destination: page.locator('[data-night-tab="' + otherRun.id + '"][aria-selected="true"]'),

@@ -27,7 +27,11 @@ export async function openRecordStore(config, options = {}) {
   return recordStore(
     await factories[config.kind](config, options),
     options.inlinePayloads ? undefined : options.artifacts,
-    { allowInlineLarge: options.inlinePayloads === true, storeId: config.id }
+    {
+      allowInlineLarge: options.inlinePayloads === true,
+      storeId: config.id,
+      protectReferences: options.protectReferences,
+    }
   );
 }
 

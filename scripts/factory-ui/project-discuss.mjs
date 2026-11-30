@@ -1,3 +1,4 @@
+import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
 import { readSkillExtension, personalSkillExtension, ensureSkillExtension } from './skill-list.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -147,10 +148,24 @@ function isNoteCreation(message) {
   return ['create', 'create-delete-next'].includes(message.recommendation?.id);
 }
 
+function exposeNightPlan(plan) {
+  if (plan) plan.proposal = publicNightProposal(plan.proposal);
+}
+
+function migrateNightThread(session) {
+  if (!session.threadId) return;
+  session.priorConversations = [
+    ...(session.priorConversations ?? []),
+    { threadId: session.threadId, at: stamp(), summary: 'Night Run planning tools were added.' },
+  ];
+  Object.assign(session, { threadId: null, turnId: null, startup: null });
+}
+
 export class ProjectDiscuss {
   constructor(service, options = {}) {
     this.service = service;
     this.options = options;
+    this.nightPlanner = new NightRunPlanner(() => options.flows());
     this.directory = join(service.root, '.issues/factory-ui/project-discuss');
     this.active = new Map();
     this.providers = new Map();
@@ -275,6 +290,7 @@ export class ProjectDiscuss {
     delete result.startup;
     delete result.turnId;
     delete result.toolReceipts;
+    exposeNightPlan(result.nightPlan);
     const expose = (message) => {
       if (message.role === 'assistant')
         message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations)[\s\S]*$/, '');
@@ -423,6 +439,75 @@ export class ProjectDiscuss {
       activeMessageId: null,
     };
   }
+  setupNightPlan(session, folder) {
+    const runId = session.ownership.runId;
+    this.requireNightPlanIdle(runId);
+    if (!session.nightPlan) {
+      requireThat(!session.activeMessageId, 'Stop or reconcile the current conversation first.');
+      session.nightPlan = { folders: this.nightPlanner.initialFolders(runId, folder) };
+      migrateNightThread(session);
+    } else if (folder !== undefined) {
+      session.nightPlan.folders = this.nightPlanner.folders([...session.nightPlan.folders, folder]);
+    }
+    return this.save(session);
+  }
+  requireNightPlanIdle(runId) {
+    requireThat(!this.nightPlanner.applying.has(runId), 'Wait for the proposal to finish applying.');
+  }
+  nightAction(input, context) {
+    const { ownership = {} } = context;
+    if (ownership.kind !== 'night') return;
+    this.requireNightPlanIdle(ownership.runId);
+    if (input.action === 'create') {
+      const view = this.create({ ...input, requestId: 'night-' + ownership.runId }, context);
+      const session = this.readOwned(view.selected.id, ownership);
+      this.setupNightPlan(session, input.folder);
+      return this.view(session.id, ownership);
+    }
+    if (input.action === 'apply-plan')
+      return this.applyNightPlan(this.readOwned(input.conversationId, ownership), input.proposalId);
+  }
+  async nightPlanScope(id, { folders = [] } = {}) {
+    const session = this.read(id);
+    requireThat(session.ownership?.kind === 'night' && session.nightPlan, 'Open a Night Run planning conversation.');
+    const planner = this.nightPlanner;
+    if (folders.length) {
+      requireThat(!planner.applying.has(session.ownership.runId), 'Wait for the proposal to finish applying.');
+      session.nightPlan.folders = planner.folders([...session.nightPlan.folders, ...folders]);
+      this.save(session);
+    }
+    return planner.scope(session.ownership.runId, session.nightPlan);
+  }
+  async nightPlanPropose(id, input) {
+    const session = this.read(id);
+    requireThat(session.ownership?.kind === 'night' && session.nightPlan, 'Open a Night Run planning conversation.');
+    const planner = this.nightPlanner;
+    const { runId } = session.ownership;
+    const proposal = await planner.propose(runId, session.nightPlan, input);
+    this.change(id, (current) => {
+      requireThat(
+        !planner.applying.has(runId) && current.nightPlan.folders.join('\0') === proposal.folders.join('\0'),
+        'The planning scope changed. Review it again before proposing.'
+      );
+      current.nightPlan.proposal = proposal;
+    });
+    return publicNightProposal(proposal);
+  }
+  async applyNightPlan(session, proposalId) {
+    const proposal = session.nightPlan?.proposal;
+    requireThat(proposal?.id === String(proposalId), 'Review the current Night Run proposal before applying.');
+    requireThat(!session.activeMessageId && !session.queue.length, 'Wait for the planning conversation to finish.');
+    requireThat(
+      session.nightPlan.folders.join('\0') === proposal.folders.join('\0'),
+      'The planning scope changed. Review a new proposal before applying.'
+    );
+    await this.nightPlanner.apply(session.ownership.runId, proposal, (updated) =>
+      this.change(session.id, (saved) => {
+        saved.nightPlan.proposal = updated;
+      })
+    );
+    return this.view(session.id, session.ownership);
+  }
   create(input, context) {
     const ownership = context.ownership;
     const resultView = (id) => this.view(id, ownership);
@@ -435,14 +520,19 @@ export class ProjectDiscuss {
     this.save(session);
     return resultView(session.id);
   }
+  admitAction(input) {
+    requireThat(!this.closed && this.service.reviewMode !== 'preview', 'Open the live project to use Discuss.');
+    this.service.ownServer();
+    if (['send', 'retry', 'resume', 'steer'].includes(input.action))
+      this.service.serverControl?.allow('/api/project-discuss-action', input);
+  }
   async action(input, context = {}) {
     const ownership = context.ownership;
     const resultView = (id) => this.view(id, ownership);
-    requireThat(!this.closed && this.service.reviewMode !== 'preview', 'Open the live project to use Discuss.');
-    this.service.ownServer();
+    this.admitAction(input);
+    const nightResult = this.nightAction(input, context);
+    if (nightResult) return nightResult;
     const operation = input.action;
-    if (['send', 'retry', 'resume', 'steer'].includes(operation))
-      this.service.serverControl?.allow('/api/project-discuss-action', input);
     if (operation === 'open-skill-extension') {
       const path = ensureSkillExtension(join(this.service.root, 'user/chat/grilling.md'));
       if (this.options.openFile) await this.options.openFile(path);
@@ -673,6 +763,8 @@ export class ProjectDiscuss {
       const session = this.read(id);
       return this.provider(id).turn(session, message, {
         ...context,
+        nightPlanScope: (input) => this.nightPlanScope(id, input),
+        nightPlanPropose: (input) => this.nightPlanPropose(id, input),
         prepareIssueCreation: (input) => this.prepareNoteIssue(message, input),
         issueCreated: (issueId) => this.noteIssueCreated(id, message, issueId),
         retainPrototypeFiles: (paths) => this.retainPrototypeFiles(session, paths),
