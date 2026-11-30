@@ -1,3 +1,5 @@
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { approveBossPolicy, runBossAssetCleanups, scheduleBossAssetCleanup } from './factory-ui/boss-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
@@ -989,6 +991,41 @@ test('S3 collection handles deleted reports, abandoned uploads, and non-issue la
   assert.equal((await registry.list('asset-references/')).length, 0);
   assert.equal((await registry.list('asset-deletions/')).length, 4);
   assert.equal(await f.records.get('project/migration'), null);
+});
+
+test('Boss cleanup skips a scheduled disposable S3 asset after a new reference', async (t) => {
+  const removed = [];
+  const f = await fixture(t, 'files', {
+    config: { bucket: 'disposable-fixture', prefix: 'boss-cleanup', region: 'us-east-1' },
+    client: mockS3((objects) => {
+      removed.push(...objects);
+      return [];
+    }),
+    fence: true,
+  });
+  const registry = f.project.assetUploadRegistry();
+  const store = f.project.coordination;
+  const boss = new BossDelivery(store, 'fixture/timey', 'dev');
+  await boss.enable();
+  await approveBossPolicy(boss, { id: randomUUID(), branchAssignments: false, automaticCleanup: true });
+
+  const saved = await f.physical.put({ body: 'Disposable Boss cleanup fixture' });
+  await registry.registerArtifactUpload(f.physical.describeUpload(saved), { released: true });
+  const id = randomUUID();
+  await scheduleBossAssetCleanup(boss, f.project, { id, sha256: saved.sha256, bytes: saved.bytes });
+  await f.records.commit({
+    operationId: 'new-reference-after-boss-scheduled-cleanup',
+    expected: [{ key: 'private/boss-reference', revision: null }],
+    writes: [{ key: 'private/boss-reference', value: saved }],
+  });
+  await runBossAssetCleanups(store, registry, (only, authorize) =>
+    collectS3Uploads(f.project, registry, { only, authorize })
+  );
+
+  const receipt = await store.get('operations/' + id);
+  assert.equal(receipt.value.result.status, 'skipped');
+  assert.deepEqual(removed, []);
+  assert.equal((await f.physical.get(saved)).toString(), 'Disposable Boss cleanup fixture');
 });
 
 test('artifact cleanup fences a delayed S3 batch and resumes only failed keys', async (t) => {

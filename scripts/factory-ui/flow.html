@@ -35,6 +35,7 @@
     <script src="/skill-select.js" defer></script>
     <script src="/chat-composer-dock.js" defer></script>
     <script src="/project-discuss-ui.js" defer></script>
+    <script src="/boss-chat-ui.js" defer></script>
     <script src="/project-reports-ui.js" defer></script>
     <script src="/server-control-ui.js" defer></script>
     <script src="/issue-closure-ui.js" defer></script>
@@ -390,6 +391,12 @@
             <div id="sidebar-file-tree"></div>
             <p id="sidebar-file-status" class="sidebar-empty" aria-live="polite" hidden></p>
           </section>
+          <details id="sidebar-chats" open>
+            <summary class="sidebar-folder-row">
+              <span class="folder-disclosure" aria-hidden="true"></span>Chats
+            </summary>
+            <nav id="sidebar-chat-list" aria-label="Chats"></nav>
+          </details>
           <div class="sidebar-heading">
             <button class="sidebar-issues-link" type="button" data-open-project-issues>Issues</button
             ><button class="icon-button" id="new-folder" aria-label="New folder" title="New folder">＋</button>
@@ -1056,6 +1063,14 @@
             aria-labelledby="project-tab-discuss"
             hidden
           ></section>
+          <section id="project-boss" aria-label="The Boss" hidden>
+            <h2>The Boss</h2>
+            <p id="boss-status" class="muted" role="status"></p>
+            <div id="boss-targets"></div>
+            <p id="boss-read-error" role="alert" hidden></p>
+            <p><a href="/?projectTab=admin#boss-settings">Boss coordination settings</a></p>
+            <div id="boss-messages" class="discuss-messages" role="log"></div>
+          </section>
           <section
             id="project-night"
             class="night-workspace"
@@ -1219,6 +1234,47 @@
                 <button id="admin-archive-open" class="small-button" type="button">Preview archived issues</button>
               </article>
             </div>
+            <section id="boss-settings" aria-label="Boss coordination settings">
+              <h2>Boss coordination</h2>
+              <form id="boss-enable">
+                <label>Managed target <input name="branch" required autocomplete="off" /></label>
+                <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
+                <label>Reason <input name="reason" maxlength="500" /></label>
+                <button name="action" value="hold" type="submit" class="small-button">Hold target</button>
+                <button name="action" value="release" type="submit" class="small-button">Release target</button>
+                <label>Morning handoff <input name="local" type="datetime-local" /></label>
+                <label
+                  >Project time zone <input name="timeZone" placeholder="Europe/Stockholm" maxlength="100"
+                /></label>
+                <label><input name="fullSuite" type="checkbox" /> Reserve time for the full suite</label>
+                <button name="action" value="morning" type="submit" class="small-button">Approve morning goal</button>
+                <fieldset>
+                  <legend>Standing policy</legend>
+                  <label><input name="branchAssignments" type="checkbox" /> Allow eligible branch assignments</label>
+                  <label><input name="automaticCleanup" type="checkbox" /> Allow eligible automatic S3 cleanup</label>
+                  <button name="action" value="policy" type="submit" class="small-button">
+                    Approve standing policy
+                  </button>
+                </fieldset>
+                <fieldset>
+                  <legend>Branch assignment</legend>
+                  <label>Issue <input name="issueId" autocomplete="off" /></label>
+                  <button name="action" value="assign-branch" type="submit" class="small-button">
+                    Assign target branch
+                  </button>
+                </fieldset>
+                <fieldset>
+                  <legend>Automatic S3 cleanup</legend>
+                  <label>Asset digest <input name="sha256" autocomplete="off" maxlength="64" /></label>
+                  <label>Bytes <input name="bytes" inputmode="numeric" /></label>
+                  <button name="action" value="schedule-asset" type="submit" class="small-button">
+                    Schedule eligible cleanup
+                  </button>
+                </fieldset>
+              </form>
+              <p id="boss-error" role="alert" hidden></p>
+              <p id="boss-control-status" role="status"></p>
+            </section>
             <dialog id="admin-prune-dialog" class="home-dialog" aria-labelledby="admin-prune-title">
               <header>
                 <h2 id="admin-prune-title" class="home-dialog-title">Prune worktrees</h2>

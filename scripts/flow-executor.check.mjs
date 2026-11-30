@@ -1,3 +1,7 @@
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
@@ -1887,6 +1891,22 @@ function approveMerge(f, result) {
   });
 }
 
+async function fixtureBoss(f) {
+  const files = await openFilesRecords({ id: 'boss-delivery' }, { root: f.root, projectId: 'fixture' });
+  const coordination = createCoordination(recordStore(files, null));
+  f.service.projectStores = { coordination };
+  const boss = new BossDelivery(coordination, 'test/fixture', 'dev');
+  await boss.enable();
+  return boss;
+}
+
+async function assertBossOwns(boss, issue) {
+  const { value } = await boss.store.get(boss.key);
+  assert.ok(value.holder);
+  assert.deepEqual(value.active, [value.holder]);
+  assert.equal(value.queue.find(({ attempt }) => attempt === value.holder).issue, issue);
+}
+
 test('Merge requires approval of its exact commit and target', async (t) => {
   const f = mergeFixture(t);
   await f.run('understand');
@@ -1930,6 +1950,7 @@ test('Merge pushes each new candidate, then expires approval if the target moves
     },
   });
   await f.run('understand');
+  const boss = await fixtureBoss(f);
   f.advanceTarget();
   const first = await f.run('merge', humanFirstMerge);
   assert.equal(first.status, 'blocked');
@@ -1941,6 +1962,9 @@ test('Merge pushes each new candidate, then expires approval if the target moves
   f.advanceTarget();
   const second = await approveMerge(f, first);
   assert.equal(second.status, 'blocked');
+  const { value: paused } = await boss.store.get(boss.key);
+  assert.equal(paused.holder, null);
+  assert.equal(paused.queue[0].state, 'paused');
   assert.notEqual(second.result.mergeConfirmation.token, first.result.mergeConfirmation.token);
   assert.equal(
     f.observations.some(({ operation }) => operation === 'merge'),
@@ -2094,8 +2118,10 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   const candidates = [];
   let repaired = false;
   let waiting = true;
+  let boss;
   const f = mergeFixture(t, {
     async browser({ command, args, cwd, log }) {
+      await assertBossOwns(boss, f.issue.id);
       assert.deepEqual([command, ...args], record.command);
       assert.deepEqual(f.observations, []);
       candidates.push(f.git('-C', cwd, 'rev-parse', 'HEAD'));
@@ -2125,13 +2151,15 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
       };
       return inspectReadiness(provider, pr, branch, head, undefined, settings?.waitForChecks);
     },
-    onWait() {
+    async onWait() {
+      await assertBossOwns(boss, f.issue.id);
       assert.equal(f.observations[0].operation, 'push');
       assert.ok(f.observations.every(({ operation }) => operation !== 'merge'));
       if (f.observations.some(({ operation }) => operation === 'ready')) waiting = false;
     },
   });
   await f.run('understand');
+  boss = await fixtureBoss(f);
   const { checkout } = f.flow.workspace;
   const commit = (path, contents) => {
     mkdirSync(dirname(join(checkout, path)), { recursive: true });
@@ -2143,6 +2171,7 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   f.advanceTarget();
   const turn = f.connection.turn.bind(f.connection);
   f.connection.turn = async (...args) => {
+    await assertBossOwns(boss, f.issue.id);
     assert.match(args[2], /Failed compatibility check/);
     assert.deepEqual(f.observations, []);
     commit('source.txt', 'Repaired combined candidate.\n');
@@ -2150,6 +2179,9 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
     return turn(...args);
   };
   const result = await f.run('merge');
+  const { value: delivered } = await boss.store.get(boss.key);
+  assert.equal(delivered.holder, null);
+  assert.deepEqual(delivered.queue, []);
   const receipt = JSON.parse(readFileSync(result.result.deliveryReceipt.path, 'utf8'));
   const report = JSON.parse(readFileSync(receipt.compatibility.path, 'utf8'));
   assert.equal(candidates.length, 2);
@@ -3980,6 +4012,23 @@ test('Merge retries an uncertain successful merge by inspecting GitHub without a
   const result = await f.run('merge');
   assert.equal(result.result.revision, 'actual-merge');
   assert.equal(merges, 1);
+});
+
+test('Boss Merge reconciles an older uncertain write after an intermediate retry also fails', async (t) => {
+  const { f, state } = mergeNetwork(t, 'GitHub API', 'extended outage');
+  await f.run('understand');
+  const boss = await fixtureBoss(f);
+  const initial = await f.run('merge');
+  const older = { id: 'attempt-2', status: initial.status, result: initial.result };
+  assert.equal(initial.status, 'blocked');
+  await assert.rejects(f.run('merge', { attempts: [older] }));
+  const { value: pending } = await boss.store.get(boss.key);
+  assert.equal(pending.holder, null);
+  assert.ok(pending.writes[older.id]);
+  state.online = true;
+  const result = await f.run('merge', { attempts: [older, { id: 'attempt-3', status: 'failed' }] });
+  assert.equal(result.result.revision, 'actual-merge');
+  assert.equal(state.writes, 1);
 });
 
 for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {

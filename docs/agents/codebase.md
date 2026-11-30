@@ -30,6 +30,15 @@ share the store. See the [local notes design](../plans/local-notes.md).
 | Verification checkpoints | `scripts/verify.mjs`, `scripts/audit-result.mjs`, `.githooks/pre-commit`                                                                                                                                             | Isolated staged/working snapshots, strict audit and step evidence                                                                                                                                                   |
 | Factory controls         | `scripts/factory.mjs`, `scripts/factory-ledger.mjs`, `scripts/factory-interface.mjs`, `scripts/factory-status.mjs`, `scripts/factory-ui/flow.html`, [interface guide](factory.md), [factory UI guide](factory-ui.md) | Issue listing and responsive navigation, ledger CLI, saved progress, timers, manual decisions, explicit strategy verification retries and guarded worker dispatch                                                   |
 
+Boss coordination reads and writes the project's Coordination store through
+`boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
+existing target refresh, focused checks, repair, and protected GitHub merge.
+`boss-handoff.mjs` records the morning goal and result. `boss-runtime.mjs` runs
+the scheduled suite on an isolated checkout of the observed commit.
+`boss-chat.mjs` stores addressed status requests and projects their outcomes into
+the saved chats. `boss-policy.mjs` uses the Destination and automatic asset
+cleanup operations. See [Boss coordination](../plans/boss-coordination.md).
+
 The Flow sidebar's In progress and Blocked pseudo-folders derive membership from
 its project index in `scripts/factory-ui/flow-ui.js`. In progress contains running
 issues. Blocked contains blocked, interrupted and confirmation-waiting issues,

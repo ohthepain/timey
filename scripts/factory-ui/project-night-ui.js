@@ -123,7 +123,8 @@
     const folderForm = $('night-folder-form');
     const folderSelect = $('night-folder');
     const plannerToggle = $('night-planner-toggle');
-    let runId = view.read('night-run', '');
+    const route = new URL(location.href).searchParams;
+    let runId = route.get('run') || view.read('night-run', '');
     let issueIds = [];
     let snapshot;
     let group;
@@ -271,6 +272,7 @@
       const data = index();
       const runs = data.projectNightRuns || [];
       syncRun(runs.find(({ id }) => id === runId));
+      openRoutedDiscussion(runs.find(({ id }) => id === runId));
       const editable = hasEditableDraft();
       runOptions(runs);
       issueOptions(data.issues);
@@ -434,6 +436,12 @@
           renderPlanner(index().newActionsPaused);
         },
       });
+    }
+
+    function openRoutedDiscussion(run) {
+      const conversation = route.get('nightChat');
+      if ([visible, run?.id === route.get('run'), conversation, !chat].every(Boolean))
+        openDiscussion(run.id, conversation);
     }
 
     function openDiscussion(id, conversationId) {
