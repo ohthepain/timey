@@ -29,7 +29,7 @@ function dictationTooltip(button, tooltip, supported) {
   button.setAttribute('aria-describedby', tooltip.id);
   const paint = () => {
     const shortcuts = supported
-      ? ['dictateHot', 'dictateCold'].map((action) => window.FactoryHotkeys.binding(action)).filter(Boolean)
+      ? ['dictateHot', 'dictateCold'].map((action) => window.FactoryHotkeys.label(action)).filter(Boolean)
       : [];
     const label = button.getAttribute('aria-label') === 'Stop dictation' ? 'Stop dictation' : 'Dictate';
     tooltip.textContent = shortcuts.length ? label + ' (' + shortcuts.join(' / ') + ')' : label;

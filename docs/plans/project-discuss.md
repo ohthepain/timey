@@ -42,6 +42,8 @@ authorizes this documentation update; it does not authorize implementation.
   message, including the Automate me interview.
 - Model, effort, and skill changes apply to subsequent messages. Running and
   already-queued messages retain the settings submitted with them.
+- The Dictate tooltip shows the configured shortcuts on hover and keyboard focus.
+  On macOS, it uses the Option, Command, and Control key names.
 - Voice input is dictation into editable composer text. A final spoken word "go"
   is an explicit send command. Remove it and submit the remaining prompt
   automatically, unless that prompt is empty or whitespace only. A "go" in the

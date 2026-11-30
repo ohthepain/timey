@@ -398,9 +398,11 @@ It also checks opening a long conversation after delayed history and image loadi
 reloads, returning to Discuss, and preserving manual scrolling through a polling
 rerender. It retains those observations in `project-discuss-scroll.json`. Dictation
 uses an injected speech recognizer in this scenario. The browser check opens the
-tooltip by hover and keyboard focus, uses the microphone and both shortcut modes
-to enter text, and verifies that a failure after an interim result restores the
-draft. It also checks that a disabled shortcut disappears from the tooltip and
+tooltip by hover and keyboard focus, checks the browser's platform labels, and
+checks the default label on a simulated alternate platform. It uses the microphone
+button and both shortcut modes to enter text with the injected recognizer. It
+verifies that a failure after an interim result restores the draft. It also
+checks that a disabled shortcut disappears from the tooltip and
 that spoken send submits only for a final "go" with a nonempty prompt.
 `project-discuss-dictation.json` retains the observations and provider submissions.
 Real dictation requires browser speech recognition and microphone permission.
