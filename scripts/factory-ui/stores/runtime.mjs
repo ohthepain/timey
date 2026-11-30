@@ -1,8 +1,17 @@
 import { runMetadataOperation } from './metadata-operation.mjs';
 import { beginActivity, observeActivity, diagnosticContext, countStoreRead } from '../diagnostic-activity.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
-import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  mkdirSync,
+  writeFileSync,
+  renameSync,
+  realpathSync,
+} from 'node:fs';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { parse } from 'yaml';
@@ -17,7 +26,13 @@ import { readSnapshot } from './snapshots.mjs';
 import { listStoredIssues } from '../issue-report-storage.mjs';
 import { queueIssueNumbers } from '../issue-numbers.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from '../shared-issue-config.mjs';
-import { collectEvidence, hydrateEvidence, registerEvidenceResolver } from './evidence.mjs';
+import {
+  assertEvidenceManifest,
+  collectEvidence,
+  hydrateEvidence,
+  materializeEvidenceFile,
+  registerEvidenceResolver,
+} from './evidence.mjs';
 import { activateStorageProfiles, persistStorageProfiles } from './profile-activation.mjs';
 import { assetCleanupRole, collectS3Uploads, stageReportAssets } from './asset-cleanup.mjs';
 import { assetIdentity } from './asset-references.mjs';
@@ -56,7 +71,7 @@ const methods = {
     'removeRecords',
     'registerArtifactUpload',
   ],
-  artifact: ['put', 'get', 'inspect', 'list', 'remove', 'open', 'probe'],
+  artifact: ['put', 'get', 'inspect', 'list', 'remove', 'open', 'probe', 'objectIdentity'],
 };
 
 const additionalMethods = {
@@ -750,74 +765,153 @@ export async function openProjectStores(root, options = {}) {
   return { stores, service, close: () => closeProjectStores(service) };
 }
 
-function cachedEvidence(root) {
-  const directory = join(root, '.issues/store-runtime/evidence');
-  if (!existsSync(directory)) return [];
-  const found = [];
-  for (const child of readdirSync(directory, { withFileTypes: true })) {
-    if (!child.isDirectory()) continue;
-    const path = join(directory, child.name, 'manifest.json');
-    try {
-      found.push(JSON.parse(readFileSync(path, 'utf8')));
-    } catch {
-      /* Unavailable cached manifests remain evidence gaps. */
-    }
-  }
-  return found;
+function evidenceCache(root, id) {
+  assertStore(/^[\w-]+$/.test(id), 'STORE_INVALID_ID', 'The evidence issue identity is invalid.');
+  return join(root, '.issues/store-runtime/evidence', id);
 }
 
-async function hydrateManifest(runtime, record) {
+function cachedEvidenceRecord(root, id) {
+  try {
+    const record = JSON.parse(readFileSync(join(evidenceCache(root, id), 'manifest.json'), 'utf8'));
+    assertEvidenceManifest(record.value);
+    if (record.key === 'evidence/' + id) return record;
+  } catch {
+    /* Unavailable cached manifests remain evidence gaps. */
+  }
+}
+
+function cacheEvidenceRecord(root, record) {
+  assertEvidenceManifest(record.value);
   const id = record.key.slice('evidence/'.length);
-  assertStore(/^[\w-]+$/.test(id), 'STORE_INVALID_ID', 'The evidence issue identity is invalid.');
-  runtime.evidence ||= new Map();
-  const cached = runtime.evidence.get(id);
-  if (cached?.revision === record.revision && cached.resolver.files.length === record.value.files.length)
-    return cached.resolver;
-  const directory = join(runtime.service.root, '.issues/store-runtime/evidence', id);
-  const resolver = await hydrateEvidence({
-    manifest: record.value,
-    directory,
-    artifacts: {
-      get: (ref) => {
-        assertStore(
-          /^[a-f0-9]{64}$/.test(ref?.sha256),
-          'STORE_ARTIFACT_REFERENCE',
-          'The retained evidence digest is invalid.'
-        );
-        const path = join(directory, ref.sha256);
-        return existsSync(path)
-          ? readFileSync(path)
-          : runtime.project.issueArtifacts(id).then((artifacts) => artifacts.get(ref));
-      },
-    },
-  });
-  mkdirSync(directory, { recursive: true });
+  const directory = evidenceCache(root, id);
+  if (cachedEvidenceRecord(root, id)?.revision === record.revision) return;
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  assertStore(
+    lstatSync(directory).isDirectory(),
+    'STORE_EVIDENCE_GAP',
+    'The evidence cache requires a real directory.'
+  );
   const path = join(directory, 'manifest.json');
   const pending = path + '.' + randomUUID();
   writeFileSync(pending, JSON.stringify(record), { mode: 0o600 });
   renameSync(pending, path);
+}
+
+async function issueEvidenceRecord(service, issueId) {
+  const runtime = runtimes.get(service);
+  if (!runtime || !service.projectStores) return;
+  if (service.storeStatus?.unavailable) return cachedEvidenceRecord(service.root, issueId);
+  const record = await runtime.project.records.get('evidence/' + issueId);
+  if (record) cacheEvidenceRecord(service.root, record);
+  return record;
+}
+
+export async function projectEvidenceManifest(service, issueId) {
+  return (await issueEvidenceRecord(service, issueId))?.value;
+}
+
+function retainedMaterialization(runtime, record) {
+  const id = record.key.slice('evidence/'.length);
+  return {
+    id,
+    directory: evidenceCache(runtime.service.root, id),
+    artifacts: {
+      get: async (ref) => (await runtime.project.issueArtifacts(id)).get(ref),
+    },
+  };
+}
+
+async function hydrateManifest(runtime, record) {
+  const { id, directory, artifacts } = retainedMaterialization(runtime, record);
+  runtime.evidence ||= new Map();
+  const cached = runtime.evidence.get(id);
+  if (cached?.revision === record.revision && cached.resolver.files.length === record.value.files.length)
+    return cached.resolver;
+  const resolver = await hydrateEvidence({ manifest: record.value, directory, artifacts });
   cached?.unregister();
   const unregister = registerEvidenceResolver(runtime.service.root, resolver, { originId: 'issue-' + id });
   runtime.evidence.set(id, { revision: record.revision, resolver, unregister });
   return resolver;
 }
 
-export async function hydrateProjectEvidence(service, issueId, { path } = {}) {
+async function evidenceRecords(service, issueId) {
   const runtime = runtimes.get(service);
   if (!runtime || !service.projectStores) return [];
-  let records;
-  if (service.storeStatus?.unavailable) records = cachedEvidence(service.root);
-  else if (issueId) {
-    const record = await runtime.project.records.get('evidence/' + issueId);
-    records = record ? [record] : [];
-  } else records = await runtime.project.records.list('evidence/');
-  const selected = records.filter(
-    (record) =>
-      (!issueId || record.key === 'evidence/' + issueId) &&
-      (!path ||
-        [...record.value.files, ...record.value.gaps].some(
-          (file) => file.path === path || file.path === resolve(record.value.root, path)
-        ))
+  if (issueId) {
+    const record = await issueEvidenceRecord(service, issueId);
+    return record ? [record] : [];
+  }
+  if (!service.storeStatus?.unavailable) return runtime.project.records.list('evidence/');
+  const directory = join(service.root, '.issues/store-runtime/evidence');
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((child) => child.isDirectory())
+    .map((child) => cachedEvidenceRecord(service.root, child.name))
+    .filter(Boolean);
+}
+
+function cachedEvidenceLocator(root, path) {
+  const absolute = resolve(root, path);
+  for (const project of new Set([root, realpathSync(root)])) {
+    const [id, sha256, ...rest] = relative(join(project, '.issues/store-runtime/evidence'), absolute).split(sep);
+    if (/^[\w-]+$/.test(id) && /^[a-f0-9]{64}$/.test(sha256 ?? '') && !rest.length)
+      return { key: 'evidence/' + id, sha256 };
+  }
+}
+
+function matchesEvidencePath(record, file, path, cached) {
+  return cached
+    ? record.key === cached.key && file.sha256 === cached.sha256
+    : file.path === path || file.path === resolve(record.value.root, path);
+}
+
+export async function openProjectEvidence(service, issueId, path, sha256) {
+  if (typeof path !== 'string' || !path || path.length >= 8192 || path.includes('\0')) return;
+  const cached = cachedEvidenceLocator(service.root, path);
+  const records = await evidenceRecords(service, issueId ?? cached?.key.slice('evidence/'.length));
+  let found;
+  let known = false;
+  for (const record of records) {
+    const matches = (file) => matchesEvidencePath(record, file, path, cached);
+    const files = record.value.files.filter(matches);
+    known ||= files.length > 0 || record.value.gaps.some(matches);
+    for (const file of files) {
+      if (sha256 && file.sha256 !== sha256) continue;
+      assertStore(
+        !found || found.file.sha256 === file.sha256,
+        'STORE_EVIDENCE_GAP',
+        'The retained evidence path is ambiguous.'
+      );
+      found ??= { record, file };
+    }
+  }
+  if (!known && !cached) return;
+  assertStore(found, 'STORE_EVIDENCE_GAP', 'The retained evidence file is unavailable.');
+  const { record, file } = found;
+  cacheEvidenceRecord(service.root, record);
+  try {
+    const options = retainedMaterialization(runtimes.get(service), record);
+    return (await materializeEvidenceFile({ ...options, file })).localPath;
+  } catch (cause) {
+    throw Object.assign(Error('The retained evidence file is unavailable or corrupt.', { cause }), {
+      code: 'STORE_EVIDENCE_GAP',
+    });
+  }
+}
+
+export async function hydrateProjectEvidence(service, issueId, { path } = {}) {
+  const runtime = runtimes.get(service);
+  const records = await evidenceRecords(service, issueId);
+  const cached = path && cachedEvidenceLocator(service.root, path);
+  const selected = path
+    ? records.filter((record) =>
+        [...record.value.files, ...record.value.gaps].some((file) => matchesEvidencePath(record, file, path, cached))
+      )
+    : records;
+  return Promise.all(
+    selected.map((record) => {
+      cacheEvidenceRecord(service.root, record);
+      return hydrateManifest(runtime, record);
+    })
   );
-  return Promise.all(selected.map((record) => hydrateManifest(runtime, record)));
 }

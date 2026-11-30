@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "name": "Issue retries replace their matching blocker and keep Results current",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--report-library",
+    "--folder-layout",
+    "--manual-close",
+    "--error-recovery",
+    "--no-changes",
+    "--sidebar-scroll",
+    "--issue-status-folders",
+    "--folder-issue-progress",
+    "--folder-delete-selection",
+    "--sequential-master",
+    "--issue-blocker-retries"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "82af8b4f-6646-4bc4-b467-8a15379add47",
+    "checkout": "11b5edb97ada3276d821b5778189eb0490c37b6b",
+    "tree": "64d27118fbf323c28c7c459414295283406cdc74"
+  }
+}

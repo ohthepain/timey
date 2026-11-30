@@ -286,7 +286,10 @@ async function runMergeControl(harness) {
 }
 
 function assertPublicationOrder(events) {
-  assert.equal(events[1].action, 'Target fetched');
+  assert.deepEqual(
+    events.slice(1, 3).map(({ action }) => action),
+    ['PR metadata read', 'Target fetched']
+  );
   const pushed = new Set();
   for (const { action, head } of events) {
     if (action === 'Issue head pushed') pushed.add(head);
@@ -295,9 +298,12 @@ function assertPublicationOrder(events) {
 }
 
 function assertConflictDelivery(remote, pr, result) {
-  const repair = pr.events.find((event) => event.action === 'Owning issue repair committed');
+  const repair = pr.events.find(({ action }) => action === 'Owning issue repair committed');
   assert.equal(repair?.head, result.head);
-  assert.ok(pr.events.indexOf(repair) < pr.events.findIndex((event) => event.action === 'PR metadata read'));
+  const fetched = pr.events.findIndex(({ action }) => action === 'Target fetched');
+  const repaired = pr.events.indexOf(repair);
+  const pushed = pr.events.findIndex(({ action, head }) => action === 'Issue head pushed' && head === repair.head);
+  assert.ok(fetched < repaired && repaired < pushed, 'The fetched conflict must be repaired before publication.');
   assert.deepEqual(git(remote, 'show', '-s', '--format=%P', repair.head).split(' '), [
     pr.initialHead,
     pr.initialTarget,

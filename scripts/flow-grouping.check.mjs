@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { gitFixture } from './git-fixture.mjs';
@@ -10,7 +10,7 @@ import { requireGroupProof } from './factory-ui/flow-group-proof.mjs';
 import { groupLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { activeGroupRequest, sourceObservation } from './factory-ui/flow-group-scope.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
-import { closeProjectStores, ensureProjectStores, hydrateProjectEvidence } from './factory-ui/stores/runtime.mjs';
+import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { requireIndependentIssue } from './factory-ui/issue-group.mjs';
 import { moveStoredIssue, storedIssuePath, updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
@@ -872,7 +872,7 @@ test('Grouped issue moves publish both master reports in one shared transaction'
   assert.equal((await flows.view(child)).flow.folder, 'Moved independently');
 });
 
-test('The live proof attachment action persists hashed observations in the shared Artifact store', async (t) => {
+test('The live proof attachment action persists and bulk restores hashed observations from the shared Artifact store', async (t) => {
   const { root, git, newFlows, service } = fixture(t);
   writeFileSync(join(root, '.gitignore'), '/.issues/\n');
   git('add', '.gitignore');
@@ -917,11 +917,21 @@ test('The live proof attachment action persists hashed observations in the share
     assert.ok(manifest.value.files.some((file) => file.path === path && file.sha256 === sha256));
     unlinkSync(path);
   }
-  await hydrateProjectEvidence(service, issueId);
-  const restarted = newFlows();
-  const restored = restarted.read(restarted.selected(issueId));
-  assert.deepEqual(groupLiveProof(issue, restored, candidate, root).evidence, attached.record.evidence);
+  await closeProjectStores(service);
+  rmSync(join(root, '.issues/store-runtime/evidence', issueId), { recursive: true, force: true });
+  const cold = await ensureProjectStores(service, { fresh: true });
+  const physical = (await cold.issueArtifacts(issueId)).physical;
+  const get = physical.get.bind(physical);
+  const reads = new Set();
+  t.mock.method(physical, 'get', async (ref) => {
+    reads.add(ref.sha256);
+    return get(ref);
+  });
   const repeat = await submit('attach', attached.revision, bundle);
   assert.equal(repeat.revision, attached.revision);
   assert.deepEqual(repeat.record, attached.record);
+  assert.deepEqual(reads, new Set(manifest.value.files.map(({ sha256 }) => sha256)));
+  const restarted = newFlows();
+  const restored = restarted.read(restarted.selected(issueId));
+  assert.deepEqual(groupLiveProof(issue, restored, candidate, root).evidence, attached.record.evidence);
 });

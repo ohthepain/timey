@@ -203,8 +203,8 @@
     const changedCheck = current.defaultChecked !== next.defaultChecked;
     if (typeof next.onclick === 'function') current.onclick = next.onclick;
     patchAttributes(current, next);
-    patchChildren(current, next);
     patchValue(current, next, changedValue);
+    patchChildren(current, next);
     if (changedCheck) current.checked = next.checked;
   }
 

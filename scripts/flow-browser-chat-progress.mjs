@@ -145,7 +145,15 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     });
     await poll(() => !service.flows.active.has(issue.id), Boolean, 'Issue work released its claim');
     const userNote = 'Retain the completed progress with this note.';
-    await page.locator('#comment-form [name="comment"]').fill(userNote);
+    const noteField = page.locator('#comment-form [name="comment"]');
+    await noteField.fill(userNote);
+    await page.locator('#refresh').click();
+    await page.getByText('Current view refreshed.', { exact: true }).waitFor();
+    assert.equal(
+      await noteField.inputValue(),
+      userNote,
+      'Refreshing the issue conversation must preserve the comment draft.'
+    );
     await clickAction(page.locator('#comment-form button[type="submit"]'));
     results.blockUserBox = await assertUserMessageBox(page.locator('#inspector-body'), userNote);
     await screenshot('block-conversation-user-message');

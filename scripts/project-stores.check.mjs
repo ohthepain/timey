@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { gitFixture } from './git-fixture.mjs';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
@@ -278,6 +279,154 @@ test('self-contained source bundles restore committed code on a fresh runner', a
   });
   assert.equal(restored.head, checkpoint.head);
   assert.equal(readFileSync(join(restored.checkout, 'source.txt'), 'utf8'), 'Committed source\n');
+});
+
+async function checkpointFixture(t) {
+  const sender = gitFixture(t, 'checkpoint-sender-');
+  const objects = new Map();
+  const transfers = [];
+  const openStore = (root) =>
+    openArtifactStore(
+      { id: 's3', kind: 's3', bucket: 'checkpoint-fixture', region: 'us-east-1' },
+      {
+        root,
+        projectId: 'fixture',
+        s3Client: {
+          async send({ constructor, input }) {
+            const { Key, Body, ContentLength } = input;
+            switch (constructor.name) {
+              case 'PutObjectCommand':
+                assert.equal(ContentLength, Body.length);
+                transfers.push({ operation: 'PUT', key: Key, bytes: Body.length });
+                objects.set(Key, Buffer.from(Body));
+                return {};
+              case 'GetObjectCommand': {
+                const bytes = objects.get(Key);
+                assert.ok(bytes, Key);
+                transfers.push({ operation: 'GET', key: Key, bytes: bytes.length });
+                return { Body: { transformToByteArray: async () => Uint8Array.from(bytes) } };
+              }
+              default:
+                assert.fail('Unexpected S3 command ' + constructor.name);
+            }
+          },
+        },
+      }
+    );
+  const history = Buffer.concat(
+    Array.from({ length: 8192 }, (_, index) => createHash('sha256').update(String(index)).digest())
+  );
+  writeFileSync(join(sender.root, 'history.bin'), history);
+  sender.git('add', 'history.bin');
+  sender.git('commit', '-qm', 'Shared history');
+  const base = sender.git('rev-parse', 'HEAD');
+  writeFileSync(join(sender.root, 'source.txt'), 'New source for the receiving runner.\n');
+  sender.git('add', 'source.txt');
+  sender.git('commit', '-qm', 'Issue source');
+  const head = sender.git('rev-parse', 'HEAD');
+  const tree = sender.git('rev-parse', 'HEAD^{tree}');
+  const projectId = 'fixture';
+  const artifacts = await openStore(sender.root);
+  const checkpoint = await createSourceCheckpoint({ checkout: sender.root, artifacts, projectId, base });
+  return { sender, openStore, transfers, objects, head, tree, projectId, checkpoint };
+}
+
+test('base-aware source checkpoints report transfer bytes and restore the exact source on separate runners', async (t) => {
+  const { sender, openStore, transfers, head, tree, projectId, checkpoint } = await checkpointFixture(t);
+  const uploads = transfers.splice(0);
+  const { version, base, artifact, sha256 } = checkpoint;
+  const retainedFull = { version, projectId, head, tree, base, artifact, sha256 };
+  const results = [];
+  for (const scenario of ['base available', 'base missing', 'empty repository', 'no repository', 'retained full']) {
+    const receiver = gitFixture(t, 'checkpoint-receiver-');
+    const artifacts = await openStore(receiver.root);
+    if (scenario === 'base available') receiver.git('fetch', '--no-tags', sender.root, base);
+    if (scenario === 'base missing') receiver.git('commit', '--allow-empty', '-qm', 'Unrelated history');
+    if (scenario === 'base available') {
+      assert.throws(() => receiver.git('cat-file', '-e', head));
+    } else {
+      assert.throws(() => receiver.git('cat-file', '-e', base));
+    }
+    const checkout = join(receiver.root, 'restored');
+    await restoreSourceCheckpoint({
+      checkpoint: scenario === 'retained full' ? retainedFull : checkpoint,
+      artifacts,
+      projectId,
+      checkout,
+      repositoryRoot: scenario === 'no repository' ? undefined : receiver.root,
+    });
+    assert.equal(receiver.git('-C', checkout, 'rev-parse', 'HEAD'), head);
+    assert.equal(receiver.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'), tree);
+    assert.equal(receiver.git('-C', checkout, 'status', '--porcelain'), '');
+    const downloaded = transfers.splice(0);
+    assert.equal(downloaded.length, 1);
+    assert.equal(downloaded[0].operation, 'GET');
+    if (scenario !== 'base available') assert.equal(downloaded[0].bytes, artifact.bytes);
+    results.push({ scenario, head, tree, download: downloaded[0] });
+  }
+  const warm = results[0].download;
+  assert.ok(warm.bytes < artifact.bytes);
+  assert.deepEqual(
+    uploads.map(({ operation }) => operation),
+    ['PUT', 'PUT']
+  );
+  assert.deepEqual(uploads.map(({ key }) => key).sort(), [warm.key, results[1].download.key].sort());
+  const uploaded = uploads.reduce((total, entry) => total + entry.bytes, 0);
+  const previousRoundTrip = artifact.bytes * 2;
+  t.diagnostic(
+    JSON.stringify({
+      scope: 'S3 object bodies at the SDK boundary, one fixture run, successful writes to new keys',
+      base,
+      uploads,
+      uploaded,
+      previousRoundTrip,
+      results: results.map((result) =>
+        result.scenario === 'retained full'
+          ? result
+          : { ...result, netBytesSaved: previousRoundTrip - (uploaded + result.download.bytes) }
+      ),
+    })
+  );
+});
+
+test('base-aware source checkpoints reject corrupt bundles and mismatched identities before restoring', async (t) => {
+  const { sender, openStore, transfers, objects, projectId, checkpoint } = await checkpointFixture(t);
+  const receiver = gitFixture(t, 'checkpoint-receiver-');
+  const artifacts = await openStore(receiver.root);
+  receiver.git('fetch', '--no-tags', sender.root, checkpoint.base);
+  const checkout = join(receiver.root, 'restored');
+  const restore = (candidate) =>
+    restoreSourceCheckpoint({ checkpoint: candidate, artifacts, projectId, checkout, repositoryRoot: receiver.root });
+  const key = artifacts.describeUpload(checkpoint.incremental).objectKey;
+  const invalidPack = Buffer.from(objects.get(key));
+  invalidPack[invalidPack.length - 1] ^= 1;
+  const invalidArtifact = await artifacts.put({ body: invalidPack, mediaType: 'application/x-git-bundle' });
+  await t.test('invalid Git pack with a matching artifact digest', async () => {
+    await assert.rejects(restore({ ...checkpoint, incremental: invalidArtifact }), /checksum|pack/i);
+    assert.equal(existsSync(checkout), false);
+  });
+  const baseTree = sender.git('rev-parse', checkpoint.base + '^{tree}');
+  for (const [name, candidate] of [
+    ['wrong project', { ...checkpoint, projectId: 'another-project' }],
+    ['wrong head', { ...checkpoint, head: checkpoint.base }],
+    ['wrong tree', { ...checkpoint, tree: baseTree }],
+    ['full bundle substituted for incremental', { ...checkpoint, incremental: checkpoint.artifact }],
+  ]) {
+    await t.test(name, async () => {
+      await assert.rejects(restore(candidate));
+      assert.equal(existsSync(checkout), false);
+    });
+  }
+  await t.test('corrupt incremental artifact does not trigger fallback', async () => {
+    objects.get(key)[0] ^= 1;
+    transfers.length = 0;
+    await assert.rejects(restore(checkpoint), { code: 'ARTIFACT_CORRUPT' });
+    assert.deepEqual(
+      transfers.map((entry) => entry.key),
+      [key]
+    );
+    assert.equal(existsSync(checkout), false);
+  });
 });
 
 test('Artifact cutover preserves old immutable references and Coordination cutover preserves catalog state', async (t) => {

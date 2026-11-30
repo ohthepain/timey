@@ -121,6 +121,7 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     service.lifecycleTasks.set(changed.id, operation);
     await confirm.click();
     await dialog.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    await dismiss.waitFor();
     const kept = dialog.getByRole('listitem').filter({ hasText: changed.title });
     await kept.locator('summary').press('Enter');
     await kept.getByText(busy.reason, { exact: true }).waitFor();
