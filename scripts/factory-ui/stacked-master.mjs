@@ -55,7 +55,9 @@ async function integrateChild(child, io) {
   const first = recordedFailure(child.work) ? child.work : await io.integrate(child);
   child.firstIntegration = first;
   if (!recordedFailure(first)) return first;
-  child.repair = await io.work(child, io.head(), first);
+  child.repairBase = io.head();
+  io.save();
+  child.repair = await io.work(child, child.repairBase, first);
   if (recordedFailure(child.repair)) return child.repair;
   return io.integrate(child);
 }
@@ -66,7 +68,8 @@ function launchWork(children, io, tasks) {
     if (!child.dependencies.every((id) => landed.has(id))) continue;
     child.status = 'working';
     child.dispatchedAt = new Date().toISOString();
-    child.base = io.head();
+    child.base ??= io.head();
+    io.save();
     tasks.set(
       child,
       io.work(child, child.base).then(
@@ -75,7 +78,6 @@ function launchWork(children, io, tasks) {
       )
     );
   }
-  io.save();
 }
 
 async function settleChild(children, result, io, tasks) {
@@ -83,6 +85,7 @@ async function settleChild(children, result, io, tasks) {
   const { child, work } = result;
   tasks.delete(child);
   child.work = work;
+  io.save();
   const integration = await integrateChild(child, io);
   if (recordedFailure(integration)) return detach(children, child, integration.summary, io);
   Object.assign(child, { status: 'integrated', integration });

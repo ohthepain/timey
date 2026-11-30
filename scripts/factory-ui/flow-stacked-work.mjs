@@ -1,52 +1,34 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
-import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
+import { deliveryTarget } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR, publishFlowPR } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
 import { flowIssueDependencies } from './flow-issue-dependencies.mjs';
 import { groupLiveProofSummary, liveProofRequirementKey } from './flow-live-proof.mjs';
+import {
+  reconcileStack,
+  retainedInitialWorkspace,
+  requireIntegratedRevision,
+  stackNamespace,
+  stackReportPath,
+} from './flow-stacked-resume.mjs';
 import { runStackVerification } from './flow-verification.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { runtimeInfo } from './runtime.mjs';
 import { runStackGit } from './stack-git.mjs';
-import { readStackReport, runStackedMaster, stackedFactoryProtocol } from './stacked-master.mjs';
+import { runStackedMaster, stackedFactoryProtocol } from './stacked-master.mjs';
 
 const checkoutHead = (checkout) => git(checkout, 'rev-parse', 'HEAD');
 const tree = (checkout) => git(checkout, 'rev-parse', 'HEAD^{tree}');
 const passed = (fields) => ({ status: 'passed', ...fields });
 const failed = (error) => ({ status: 'failed', summary: redactValue(error.message) });
-const namespace = '.issues/issue-work';
-const attemptDirectory = '.issues/factory-ui/flow-evidence';
-const pendingGitOperations = [
-  'MERGE_HEAD',
-  'CHERRY_PICK_HEAD',
-  'REVERT_HEAD',
-  'rebase-merge',
-  'rebase-apply',
-  'sequencer',
-];
-
-function stackWorktreeMatches(root, checkout, work) {
-  const commonDir = (path) => git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-  return (
-    existsSync(checkout) &&
-    work.checkout === realpathSync(checkout) &&
-    git(checkout, 'rev-parse', '--show-toplevel') === work.checkout &&
-    commonDir(checkout) === commonDir(root)
-  );
-}
-
-function hasPendingGitOperation(checkout) {
-  return pendingGitOperations.some((name) =>
-    existsSync(resolve(checkout, git(checkout, 'rev-parse', '--git-path', name)))
-  );
-}
+const integrationWork = ({ repair, work }) => repair ?? work;
 
 function workspacePlan(root, prefix, id, base) {
   const branch = 'codex/' + prefix + id;
-  const checkout = join(root, namespace, prefix + id);
+  const checkout = join(root, stackNamespace, prefix + id);
   return { checkout, branch, base };
 }
 
@@ -75,41 +57,11 @@ function artifact(path) {
   return { path, sha256: digest(readFileSync(path)) };
 }
 
-function retainedStackReport(block, branch, head) {
-  const matches = (report) => report?.branch === branch && report.suites[0]?.head === head;
-  for (const attempt of [...block.attempts].reverse()) {
-    const report = readStackReport(attempt);
-    if (matches(report)) return report;
-  }
-}
-
-function sameIntegratedChildren(saved, current) {
-  const scope = (children) => JSON.stringify(children.map(({ id, dependencies }) => [id, dependencies.toSorted()]));
-  return (
-    scope(saved) === scope(current) &&
-    current.every(({ blockedReason }) => !blockedReason) &&
-    saved.every(
-      ({ status, focused, integration }) =>
-        status === 'integrated' && [focused, integration].every((outcome) => outcome?.status === 'passed')
-    )
-  );
-}
-
 function assertSettledChild(result, title) {
   requireThat(
     !result?.input && !['running', 'stopping', 'uncertain'].includes(result?.status),
     `${title} has an unresolved Work attempt. Inspect the saved issue before continuing.`
   );
-}
-
-function retainedChildAttempt(flow, masterId, base, title) {
-  const block = flow.blocks.find(({ kind }) => kind === 'work');
-  requireThat(block, `${title} has no Work block for its saved checkout.`);
-  const attempt = latestCurrentAttempt(block);
-  assertSettledChild(attempt, title);
-  requireThat(attempt?.stackedChildOf === masterId, `${title} has a checkout without matching saved Work.`);
-  requireThat(attempt.stackedWorkspace?.base === base, `${title} has a checkout from a different stack base.`);
-  return attempt;
 }
 
 function failedWork(result) {
@@ -131,6 +83,10 @@ function assertStackPR(pr, head, branch) {
     'The child PR must be open and ready for integration.'
   );
   requireThat(pr.head.sha === head && pr.base.ref === branch, 'The checked child PR changed before integration.');
+}
+
+function matchesFocused(focused, base, checkout) {
+  return focused?.status === 'passed' && focused.base === base && focused.head === checkoutHead(checkout);
 }
 
 function repairOutcome({ status = 'completed', summary } = {}) {
@@ -176,8 +132,8 @@ class StackedWork {
     this.execute = this.options.execute || executeCommand;
     this.verify = this.options.verifyStack || runStackVerification;
     this.target = deliveryTarget(ctx.flow);
-    this.folder = join(this.root, attemptDirectory, ctx.attempt.id);
-    this.path = join(this.folder, 'stacked-run.json');
+    this.path = stackReportPath(this.root, ctx.attempt.id);
+    this.folder = dirname(this.path);
     this.children = [];
     this.report = {
       factory: stackFactoryIdentity(this.service),
@@ -206,138 +162,85 @@ class StackedWork {
     this.children = await stackChildren(this.flows, this.ctx.issue, this.ctx.flow, base);
     this.report.children = this.children;
     this.service.guard(this.root, { id: this.ctx.attempt.id, issues: [this.ctx.issue.id] }, 'implement', base);
-    const saved = this.ctx.flow.workspace ?? this.retainedInitialWorkspace();
-    if (saved) await this.resumeStack(saved, base);
-    else {
-      const planned = workspacePlan(realpathSync(this.root), 'stack-', this.stackId, base);
-      this.report.initialWorkspace = planned;
-      this.stack = await this.createWorkspace(planned);
-      await this.ctx.onWorkspace(this.stack);
-      await this.publishStackBase();
-    }
+    const bootstrap = await this.initializeCheckout(base);
     this.report.base = base;
     this.report.branch = this.stack.branch;
+    this.report.remoteReady = !bootstrap;
     this.save();
-  }
-
-  retainedInitialWorkspace() {
-    for (const attempt of this.previousAttempts().toReversed()) {
-      const report = this.previousReport(attempt);
-      if (report?.initialWorkspace) return report.initialWorkspace;
-    }
-  }
-
-  previousAttempts() {
-    return this.ctx.block.attempts.filter(({ id }) => id !== this.ctx.attempt.id);
-  }
-
-  previousReport(attempt) {
-    const retained = readStackReport(attempt);
-    if (retained) return retained;
-    const path = join(this.root, attemptDirectory, attempt.id, 'stacked-run.json');
-    if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8'));
-  }
-
-  async resumeStack(saved, base) {
-    const origin = this.ctx.block.attempts.find(({ id }) => saved.branch === 'codex/stack-' + id);
-    requireThat(this.ctx.continuing && origin, 'Retry the Work attempt that created the saved stack.');
-    requireThat(base === saved.base, 'The delivery target has advanced. Reconcile it before retrying Stacked Work.');
-    const planned = workspacePlan(realpathSync(this.root), 'stack-', origin.id, base);
-    requireThat(saved.checkout === planned.checkout, 'The saved stack checkout differs from the original workspace.');
-    const remote = await this.remoteRevision(this.root, this.target.remote, saved.branch);
-    this.stack = await this.reconcileStackWorkspace(saved, planned, remote);
-    this.stackId = origin.id;
-    await this.resumeStackContents(origin, base, remote);
-  }
-
-  async resumeStackContents(origin, base, remote) {
-    const local = checkoutHead(this.stack.checkout);
-    if (local !== base) return this.resumeIntegratedStack(local, remote);
-    await this.reconcileStackBase(origin, base, remote);
-    for (const child of this.children) await this.retainChildWork(child, base);
-  }
-
-  async reconcileStackBase(origin, base, remote) {
-    if (remote === base) return;
-    requireThat(
-      !remote && this.canPublishMissingBase(origin),
-      'The remote stack differs from the retained assembled candidate.'
-    );
-    await this.publishStackBase();
-  }
-
-  canPublishMissingBase(origin) {
-    const original = this.previousReport(origin);
-    if (!original?.initialWorkspace) return false;
-    return !this.previousAttempts().some((attempt) => {
-      const report = this.previousReport(attempt);
-      return (
-        report?.branch === this.stack.branch ||
-        report?.gitOperations?.some(
-          ({ operation, args, exitStatus }) =>
-            operation === 'push' &&
-            args[2] === `--force-with-lease=refs/heads/${this.stack.branch}:` &&
-            exitStatus === 0
-        )
+    if (bootstrap) {
+      this.ctx.signal.throwIfAborted();
+      await this.git(
+        this.stack.checkout,
+        [
+          'push',
+          remote,
+          `--force-with-lease=refs/heads/${this.stack.branch}:`,
+          `${base}:refs/heads/${this.stack.branch}`,
+        ],
+        { log: join(this.folder, 'stack-start.log') }
       );
-    });
-  }
-
-  async reconcileStackWorkspace(saved, planned, remote) {
-    if (this.ctx.flow.workspace) {
-      await this.requireSavedCheckout(saved, planned.branch, planned.checkout);
-      return saved;
+      this.report.remoteReady = true;
+      this.save();
     }
-    requireThat(
-      !remote || remote === planned.base,
-      'The initial remote stack branch changed. Reconcile it before retrying Stacked Work.'
-    );
-    this.report.initialWorkspace = planned;
-    if (!existsSync(planned.checkout)) {
-      requireThat(!remote, 'The initial stack branch exists remotely without its saved checkout.');
-      await this.createWorkspace(planned);
-    }
-    await this.requireSavedCheckout(planned, planned.branch, planned.checkout);
-    requireThat(checkoutHead(planned.checkout) === planned.base, 'The initial stack checkout moved from its base.');
-    await this.ctx.onWorkspace(planned);
-    return planned;
   }
 
-  publishStackBase() {
-    const { checkout, branch, base } = this.stack;
-    const ref = 'refs/heads/' + branch;
-    return this.git(checkout, ['push', this.target.remote, `--force-with-lease=${ref}:`, `${base}:${ref}`], {
-      log: join(this.folder, 'stack-start.log'),
-    });
+  async initializeCheckout(base) {
+    const workspace = this.ctx.flow.workspace ?? retainedInitialWorkspace(this.root, this.ctx);
+    if (!workspace) return this.startCheckout(base);
+    const saved = await reconcileStack(this.flows, this.ctx, this.children, base, workspace, this);
+    this.ctx.signal.throwIfAborted();
+    this.ctx.onReconciled('Retained stack and child checkouts matched the saved Work checkpoint.');
+    await this.restoreWorkspace(saved);
+    this.restoreCheckpoint(saved);
+    return saved.bootstrap;
   }
 
-  resumeIntegratedStack(local, remote) {
-    const previous = retainedStackReport(this.ctx.block, this.stack.branch, remote);
-    requireThat(previous, 'The remote stack differs from the retained assembled candidate.');
-    requireThat(
-      sameIntegratedChildren(previous.children, this.children),
-      'The stack membership, dependencies or child proof changed.'
-    );
-    requireThat(git(this.stack.checkout, 'merge-base', local, remote) === remote, 'The saved stack history diverged.');
-    this.children = previous.children;
+  async restoreWorkspace({ create, stack, fastForward }) {
+    this.stack = create ? await this.createWorkspace(stack) : stack;
+    if (!this.ctx.flow.workspace) await this.ctx.onWorkspace(this.stack);
+    if (fastForward) await this.git(this.stack.checkout, ['merge', '--ff-only', fastForward]);
+  }
+
+  restoreCheckpoint(saved) {
+    this.stackId = saved.stackId;
+    this.children = saved.children;
     this.report.children = this.children;
-    this.retainLiveProof(previous.liveProofRequirements);
+    this.report.finalDraft = saved.finalDraft;
+    this.report.suiteBase = saved.suiteBase;
+    this.retainLiveProof(saved.liveProofRequirements);
+    for (const [id, { workspace, work, liveProofRequirements }] of saved.retained) {
+      this.childWorkspaces.set(id, workspace);
+      this.retainedWork.set(id, work);
+      this.retainLiveProof(liveProofRequirements);
+    }
   }
 
-  async retainChildWork(child, base) {
-    const name = 'stack-child-' + this.stackId + '-' + child.id;
-    const checkout = join(this.root, namespace, name);
-    if (!existsSync(checkout)) return;
-    const flow = this.flows.read(this.flows.selected(child.id));
-    const attempt = retainedChildAttempt(flow, this.ctx.issue.id, base, child.title);
-    this.retainLiveProof(attempt.result?.liveProofRequirements);
-    const saved = attempt.stackedWorkspace;
-    await this.requireSavedCheckout(saved, 'codex/' + name, checkout);
-    this.childWorkspaces.set(child.id, saved);
-    if (attempt.status !== 'completed') return;
-    const verified = await checkedWork(attempt, checkout, (path) => this.clean(path));
-    requireThat(verified.status === 'passed', `${child.title}: ${verified.summary}`);
-    this.retainedWork.set(child.id, verified);
+  async startCheckout(base) {
+    this.requireNoUnrecordedStack();
+    const planned = workspacePlan(realpathSync(this.root), 'stack-', this.stackId, base);
+    this.report.initialWorkspace = planned;
+    this.stack = await this.createWorkspace(planned);
+    this.report.base = base;
+    this.report.branch = this.stack.branch;
+    this.report.remoteReady = false;
+    this.save();
+    await this.ctx.onWorkspace(this.stack);
+    return true;
+  }
+
+  requireNoUnrecordedStack() {
+    const refs = new Set(
+      git(this.root, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/codex/stack-*').split('\n')
+    );
+    for (const { id } of this.ctx.block.attempts) {
+      const name = 'stack-' + id;
+      const branch = 'codex/' + name;
+      const checkout = join(this.root, stackNamespace, name);
+      requireThat(
+        !existsSync(checkout) && !refs.has(branch),
+        `Found retained stack branch ${branch} or checkout ${checkout} without a saved workspace. Reconcile it before retrying.`
+      );
+    }
   }
 
   save() {
@@ -414,22 +317,9 @@ class StackedWork {
       !existsSync(checkout),
       'The stacked checkout already exists. Inspect the retained run before retrying.'
     );
-    mkdirSync(join(this.root, namespace), { recursive: true });
+    mkdirSync(join(this.root, stackNamespace), { recursive: true });
     await this.git(this.root, ['worktree', 'add', '-b', branch, checkout, base], { statePath: checkout });
     return { ...planned, checkout: realpathSync(checkout) };
-  }
-
-  async requireSavedCheckout(work, branch, checkout) {
-    requireThat(
-      work.branch === branch && stackWorktreeMatches(this.root, checkout, work),
-      'The saved stack checkout differs from the original workspace. Inspect the retained run before retrying.'
-    );
-    requireThat(
-      git(checkout, 'branch', '--show-current') === branch &&
-        !hasPendingGitOperation(checkout) &&
-        (await this.clean(checkout)),
-      'The saved stack checkout must be clean and on its original branch before retrying.'
-    );
   }
 
   async remoteRevision(checkout, remote, branch) {
@@ -505,7 +395,7 @@ class StackedWork {
     );
     requireThat(output.status !== 'blocked', output.summary);
     requireThat(output.result?.pr, output.summary);
-    child.pr = { number: output.result.pr, url: output.result.url };
+    child.pr = { number: output.result.pr, url: output.result.url, head: output.result.head };
     this.save();
   }
 
@@ -532,15 +422,18 @@ class StackedWork {
 
   async prepareIntegration(child, workspace, base) {
     const { checkout } = workspace;
+    if (child.pr && matchesFocused(child.focused, base, checkout)) return child.focused;
     const conflict = await this.mergeStackIntoChild(checkout, base);
     if (conflict) return conflict;
+    child.prepared = { head: checkoutHead(checkout), attempt: integrationWork(child).attempt };
+    this.save();
     await this.publishChild(child, workspace);
     return this.focus(child, checkout, base);
   }
 
   async focus(child, checkout, base) {
     const head = checkoutHead(checkout);
-    const { commands, attempt } = child.repair || child.work;
+    const { commands, attempt } = integrationWork(child);
     const folder = join(this.folder, 'focused-' + attempt);
     const evidence = { head, base, commands, log: join(folder, 'command.log') };
     try {
@@ -582,15 +475,10 @@ class StackedWork {
     const merged = await provider.merge(child.pr.number, candidate.head, { beforeMerge: assertCurrent });
     const revision = await this.fetchBranch(checkout, this.target.remote, branch);
     requireThat(
-      revision === merged.revision &&
-        git(checkout, 'rev-parse', revision + '^1') === base &&
-        git(checkout, 'rev-parse', revision + '^{tree}') === candidate.tree,
-      'The remote stack differs from the checked child integration. Final delivery is paused.'
+      revision === merged.revision,
+      `Remote stack ${branch} revision mismatch. Expected ${merged.revision}, found ${revision}.`
     );
-    requireThat(
-      git(checkout, 'rev-parse', revision + '^2') === candidate.head,
-      'The merged child head differs from the checked PR head.'
-    );
+    requireIntegratedRevision(checkout, revision, candidate);
     await this.git(checkout, ['merge', '--ff-only', revision]);
     return passed({ revision, base, head: candidate.head });
   }
@@ -638,6 +526,7 @@ class StackedWork {
   }
 
   async publishFailedDraft() {
+    if (this.report.finalDraft) return;
     try {
       const output = await publishFlowPR(
         this.service,
