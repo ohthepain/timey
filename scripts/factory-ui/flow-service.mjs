@@ -26,6 +26,7 @@ import { sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
+import { discardableWork, discardStoredWork, discardWorkId, resetDiscardedWork } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
@@ -189,6 +190,7 @@ import {
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
+import { issueDependencyBlocker } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -225,6 +227,7 @@ const folderNightActions = new Set([
   'folder-night-stop',
   'project-night-save',
   'project-night-close',
+  'project-night-delete',
   'project-night-start',
   'project-night-stop',
   'project-night-group',
@@ -254,6 +257,7 @@ const scopedFolderActions = new Set([
   'folder-night-plan',
   'folder-night-start',
   'folder-night-stop',
+  'project-night-delete',
 ]);
 const cachedFlowActions = new Set(['agent-answer', 'cancel-confirmation', 'reveal-definition', 'open-block-extension']);
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
@@ -1010,6 +1014,7 @@ class IssueFlows {
       closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
       closureBusy: this.closureBusy(id),
       autoplay: this.autoplay.get(id) ?? { mode: 'paused' },
+      canDiscardWork: this.canDiscardWork(issue, savedFlow, ownership),
       destination: {
         branch: deliveryTarget(flow).branch,
         follows: !flow.destination?.branch,
@@ -1667,6 +1672,8 @@ class IssueFlows {
   async requireAvailableClaim(input) {
     const claim = await this.service.projectStores.coordination.get('claims/' + input.issueId);
     if (!claim) return;
+    if (input.action === 'discard-work' && claim.value.attemptId === discardWorkId(input.issueId, input.revision))
+      return;
     const owner = this.active.get(input.issueId)?.storeOwner;
     requireThat(
       ['play', 'folder-detach-blocked'].includes(input.action) && sameOwner(claim.value, owner),
@@ -1946,8 +1953,8 @@ class IssueFlows {
       }
       return this.refreshRequest(issue, flow, wording, catalog, { background: input.background === true });
     }
-    if (['rebuild-flow', 'select-flow'].includes(input.action))
-      return this.applyFlowDefinition(issue, flow, catalog, input);
+    if (['rebuild-flow', 'select-flow', 'discard-work'].includes(input.action))
+      return this.changeFlowRoute(issue, flow, catalog, input);
     if (input.action === 'export-flow') return await this.exportFlow(issue, flow, catalog, input);
     if (input.action === 'reveal-flow') return this.revealFlow(issue, flow, catalog);
     if (input.action === 'update-worktree') return this.updateWorktree(issue, flow, catalog, input);
@@ -1962,6 +1969,45 @@ class IssueFlows {
   requireActionRevision(input, flow) {
     if (!['comment', 'open-block', 'decide-live-verification'].includes(input.action))
       requireThat(input.revision === flow.revision, 'This flow changed. Refresh before saving this edit.');
+  }
+  canDiscardWork(issue, flow, claim) {
+    const mode = this.autoplay.get(issue.id)?.mode;
+    return (
+      !issue.closed &&
+      issue.location !== 'archive' &&
+      issue.state !== 'needs-approval' &&
+      !issue.membership &&
+      !flow.closing &&
+      !mergedDelivery(flow) &&
+      !['playing', 'waiting'].includes(mode) &&
+      (!claim || claim.attemptId === discardWorkId(issue.id, flow.revision)) &&
+      discardableWork(flow) &&
+      !issueHasActiveWork(this.service, issue.id)
+    );
+  }
+  changeFlowRoute(issue, flow, catalog, input) {
+    return input.action === 'discard-work'
+      ? this.discardWork(issue, flow, input)
+      : this.applyFlowDefinition(issue, flow, catalog, input);
+  }
+  async discardWork(issue, flow, input) {
+    requireThat(input.confirmed === true, 'Confirm Discard work for this paused issue.');
+    requireThat(this.canDiscardWork(issue, flow), 'Choose an idle, paused issue with work to discard.');
+    this.flowBuilds.add(issue.id);
+    try {
+      const project = this.service.projectStores;
+      if (project) {
+        await discardStoredWork(project, { issueId: issue.id, expectedRevision: flow.revision });
+        await project.refresh({ issueIds: [issue.id] });
+      } else {
+        const next = resetDiscardedWork(flow, discardWorkId(issue.id, flow.revision));
+        await this.store.save(next, flow.revision);
+      }
+      this.pause(issue.id);
+    } finally {
+      this.flowBuilds.delete(issue.id);
+    }
+    return this.view(issue.id);
   }
   answerAgent(issue, flow, { blockId, attemptId, requestId, response }) {
     requireThat(this.active.has(issue.id), 'This issue has no running block on this runner.');
@@ -3080,6 +3126,10 @@ class IssueFlows {
       !block.skill || definition.skills?.includes(block.skill),
       'Choose a skill allowed by this block’s Markdown.'
     );
+    if (isWorkBlock(block) && !stacked) {
+      const blocked = await issueDependencyBlocker(this, issue, flow);
+      requireThat(!blocked, blocked);
+    }
     const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
     if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
     if (builtInStackWork)

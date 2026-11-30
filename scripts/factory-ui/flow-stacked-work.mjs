@@ -1,19 +1,18 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
-import { issueDependencies } from './data.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR, publishFlowPR } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
+import { flowIssueDependencies } from './flow-issue-dependencies.mjs';
 import { groupLiveProofSummary, liveProofRequirementKey } from './flow-live-proof.mjs';
 import { runStackVerification } from './flow-verification.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
-import { listStoredIssues } from './issue-report-storage.mjs';
 import { runtimeInfo } from './runtime.mjs';
-import { runStackedMaster, stackedFactoryProtocol } from './stacked-master.mjs';
+import { readStackReport, runStackedMaster, stackedFactoryProtocol } from './stacked-master.mjs';
 
 const checkoutHead = (checkout) => git(checkout, 'rev-parse', 'HEAD');
 const tree = (checkout) => git(checkout, 'rev-parse', 'HEAD^{tree}');
@@ -54,43 +53,29 @@ function requireSavedCheckout(work, branch, checkout) {
   );
 }
 
-function stackChildren(flows, issue) {
+async function stackChildren(flows, issue, flow, targetRevision) {
   const children = groupChildren(issue);
-  const attached = children.map(({ id }) => id);
-  const allIds = ['open', 'closed', 'archive'].flatMap((location) =>
-    listStoredIssues(flows.service.root, location).map((path) => basename(path, '.md'))
+  const internal = new Set(children.map(({ id }) => id));
+  const graph = flowIssueDependencies(flows);
+  return Promise.all(
+    children.map(async ({ id, title }) => {
+      const report = flows.selected(id);
+      const references = await graph.references(report);
+      const blockedReason = await graph.blocker(report, flow, { internal, targetRevision });
+      return {
+        id,
+        title,
+        status: 'queued',
+        dependencies: [...references.keys()].filter((ref) => internal.has(ref)),
+        factoryRequirement: factoryProtocolRequirement(report.content),
+        ...(blockedReason && { blockedReason }),
+      };
+    })
   );
-  return children.map(({ id, title }) => {
-    const report = flows.selected(id);
-    const references = issueDependencies(report.content, allIds);
-    const blocked = references
-      .filter((ref) => !attached.includes(ref))
-      .map((ref) => flows.selected(ref))
-      .find((prerequisite) => !flows.overnight.dependencyDelivered(prerequisite));
-    const factoryRequirement = factoryProtocolRequirement(report.content);
-    return {
-      id,
-      title,
-      status: 'queued',
-      dependencies: references.filter((ref) => attached.includes(ref)),
-      factoryRequirement,
-      ...(blocked && {
-        blockedReason: `External prerequisite ${blocked.title} (${blocked.id}) is open and undelivered.`,
-      }),
-    };
-  });
 }
 
 function artifact(path) {
   return { path, sha256: digest(readFileSync(path)) };
-}
-
-function readStackReport(attempt) {
-  const evidence = attempt.evidence?.find(({ key }) => key === 'stackedRun');
-  if (!evidence || !existsSync(evidence.path)) return null;
-  const bytes = readFileSync(evidence.path);
-  requireThat(digest(bytes) === evidence.sha256, 'The retained stack report changed. Reconcile it before retrying.');
-  return JSON.parse(bytes);
 }
 
 function retainedStackReport(block, branch, head) {
@@ -160,9 +145,10 @@ function matchesRetainedIntegration(checkout, revision, parent, child) {
 }
 
 function sameIntegratedChildren(saved, current) {
-  const ids = (children) => JSON.stringify(children.map(({ id }) => id));
+  const scope = (children) => JSON.stringify(children.map(({ id, dependencies }) => [id, dependencies.toSorted()]));
   return (
-    ids(saved) === ids(current) &&
+    scope(saved) === scope(current) &&
+    current.every(({ blockedReason }) => !blockedReason) &&
     saved.every(
       ({ status, focused, integration }) =>
         status === 'integrated' && [focused, integration].every((outcome) => outcome?.status === 'passed')
@@ -332,7 +318,7 @@ class StackedWork {
     this.target = deliveryTarget(ctx.flow);
     this.folder = join(this.root, attemptDirectory, ctx.attempt.id);
     this.path = join(this.folder, 'stacked-run.json');
-    this.children = stackChildren(flows, ctx.issue);
+    this.children = [];
     this.report = {
       factory: stackFactoryIdentity(this.service),
       target: this.target.branch,
@@ -356,6 +342,8 @@ class StackedWork {
     requireThat(provider.credentials, 'Stacked Master delivery requires configured GitHub App credentials.');
     await provider.credentials.session();
     const base = fetchBranch(this.root, remote, branch);
+    this.children = await stackChildren(this.flows, this.ctx.issue, this.ctx.flow, base);
+    this.report.children = this.children;
     this.service.guard(this.root, { id: this.ctx.attempt.id, issues: [this.ctx.issue.id] }, 'implement', base);
     this.comparisonTarget = base;
     const saved = this.ctx.flow.workspace;
@@ -414,7 +402,7 @@ class StackedWork {
   retainIntegratedStack(local, remote, previous) {
     requireThat(
       sameIntegratedChildren(previous.children, this.children),
-      'The stack membership or child proof changed.'
+      'The stack membership, dependencies or child proof changed.'
     );
     requireThat(git(this.stack.checkout, 'merge-base', local, remote) === remote, 'The saved stack history diverged.');
     this.children = previous.children;
@@ -798,6 +786,9 @@ class StackedWork {
           head: verification.head,
           target: this.comparisonTarget,
           children: attached.map(({ id }) => id),
+          contributions: Object.fromEntries(
+            attached.map(({ id, integration: { base, revision } }) => [id, { base, revision }])
+          ),
         },
       },
     };

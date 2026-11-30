@@ -51,11 +51,11 @@ report the specific check it could not finish. Reviewable Git and command
 permissions still use Factory's approval controls.
 
 The default page opens **Project home**, with rolling seven-day issue statistics,
-saved investigations, and investigation controls. The shared header stays above
-the workspace columns and contains **Home**, **Issues**, **Reports**, **Discuss**,
-**Automate me**, and **Admin**, in that order. **Investigate** is a separate
-header action. **Automate me** contains the session history and the control to
-start a conversation.
+saved investigations, and investigation controls. Select **Investigate** immediately
+after **Discuss** in the shared header. Start an investigation or choose a saved
+one to open its flow across the workspace. The header and tabs stay available,
+and returning to **Investigate** restores your selection. **Automate me** contains
+the session history and the control to start a conversation.
 Investigations always cover the project and use a selected branch, defaulting to
 the branch in Project settings. Optional discussion retains goals and codebase
 questions in the investigation conversation. Its ordinary route is Request,
@@ -107,10 +107,12 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
-**Inspect UI**, **View index**, and Refresh sit on the right of the issue's
-second header row. In Details, click the displayed model name to choose a model
-where selection is available. The **.md** menu and definition refresh wand appear
-on the same row.
+The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
+sits on the right of the second header row. Find **Inspect UI** and **View index**
+in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
+and resume normal interaction. In Details, click the displayed model name to
+choose a model where selection is available. The **.md** menu and definition
+refresh wand appear on the same row.
 Opening an unattempted issue aligns Starting point with the graph viewport's top.
 Starting point includes a Git branch selector. It lists local and cached remote
 branches by latest commit date, newest first. Branches sharing a commit remain
@@ -130,6 +132,7 @@ folder moves, enable **Prevent moves into folders** on its Request block.
 
 **Group into one** previews a master issue with the selected requests. Creating
 it leaves the original issues linked and assigns their work to the master.
+The master's sub-issue links are left-aligned.
 Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
 onto a master to attach or transfer it. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
@@ -142,23 +145,38 @@ wheel on the sub-issue it is working on.
 The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
 from the sidebar or add them with the picker. Order the issues and save the
 draft. The **×** confirms removal of a draft or hides a finished run while
-retaining its history. Running tabs stay visible until the run ends. Use **Same blast radius** to review possible
-master groups or **Different blast radii** to review the overlap among
-independent work items. A master uses the first selected issue's folder and
+retaining its history. To remove a finished report and its timing history,
+select its tab, choose **Delete** in **Plan**, and confirm. The issues and their
+current state are kept. Running tabs stay visible until the run ends. Use
+**Same blast radius** to review possible master groups or **Different blast radii**
+to review the overlap among independent work items. A master uses the first selected issue's folder and
 target. Its children keep their own folders. The issues must be eligible and
 share compatible stores and a target. Creating the master also saves the draft
 with the master in the reviewed order. Select **Stacked Master** for a bug or
 feature group to run child Work in parallel where dependencies allow and deliver
 through a single final PR.
 See [Stacked Master delivery](issue-delivery.md#stacked-master-delivery).
-Use **Discussion** on a saved draft or
-run to ask why issues might fit together. Apply edits in **Plan**.
+Open the chat bubble beside **+** to plan the current draft. **Plan folder** in
+the **Plan** tab opens that same conversation with the selected folder. In a
+folder, **Plan Night Run** sits beside **Create master issue** and adds that
+folder to the current draft's planning scope. If a draft save is in progress,
+Factory opens the planner after it finishes. The draft remains editable above
+the conversation. Ask the planner to review or add folders and revise the
+proposal. It explains the proposed Master modes, standalone issues, dependencies
+and deferrals.
+
+**Apply proposal** is the approval to create the proposed Masters and typed
+**Depends on** annotations, then save the idle draft. Apply checks the current
+draft and issue eligibility before writing. A partial result retains completed
+writes and explains where it stopped. Retry reuses the recorded operations.
+Replanning can include existing Masters and dependencies from earlier proposals.
+Starting the run uses its separate control and the saved draft's existing checks.
 
 **Start overnight run** uses the saved order and each issue's configured Merge
 policy. The ordered list displays the run result and current issue status,
 with children below their master. Automatic Merge proceeds after GitHub
-confirms readiness. Human-first Merge waits for approval in the issue. The
-folder's overnight control also runs its reviewed selection and shows its report.
+confirms readiness. Human-first Merge waits for approval in the issue.
+Night Run history retains the reports from earlier runs.
 See the [folder design](../plans/issue-folder-strategies.md) for the master issue's
 acceptance and detachment rules.
 
@@ -410,6 +428,12 @@ the resolved value and its source. The reference is excluded from folder discove
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
 Folder views indent sub-issues under their master without divider lines.
+
+Use **Delete selected** in a folder to review the selected issues. The dialog
+lists the proposals eligible for permanent deletion. Use Tab or Shift+Tab to
+reach a blocked issue and Enter to open its reason. Cancel to keep the selection
+or confirm to delete the listed proposals. Factory checks eligibility again and
+reports any proposals it kept.
 The issue list shows a spinner beside active issues and clears it when work stops.
 
 **Is default folder** appears first in Folder defaults and never inherits. Exactly one issue folder

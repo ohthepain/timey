@@ -1,14 +1,17 @@
 # Local notes
 
-Local notes capture thoughts and todos without leaving the current work. They
-have a separate **Local notes** section in the Flow sidebar. Enter saves an
-inline note; Shift+Enter adds a line. **＋ Note** and Alt+N open a small editor.
-Notes retain the supplied text and support editing, completion, deletion and
-manual ordering. Each sidebar preview shows only the first sentence. Selecting
-the preview opens the full text in the editor. The section opens expanded. Its
-caret uses the same control as the sidebar folders and hides or shows the inline
-form and notes without losing the draft. The quick-note button remains available
-while collapsed.
+The **Local notes** section in the Flow sidebar opens expanded with the notes
+list and **＋ Note** visible. Select **＋ Note** or press Alt+N to open and focus
+the inline editor. Select a note's first-sentence preview to open its full text
+in the same editor. Use **Save note** to create a note or **Save changes** to
+update it. Enter saves the note, and Shift+Enter adds a line.
+
+You can switch issues while editing and return to the same draft. The editor
+keeps one active draft. Opening a different note replaces it. Choose **Cancel**
+to clear the draft and close the editor without saving. Use the section's caret
+to hide or show the list and editor while keeping the draft.
+The quick-note button remains available while the section is collapsed.
+Notes also support completion, deletion, and manual ordering.
 
 The bundled `local-note` skill uses the same store through project chat tools
 or the installed `scripts/local-note.mjs` command. Capturing a note starts no

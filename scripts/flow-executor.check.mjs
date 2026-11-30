@@ -3749,13 +3749,45 @@ test('GitHub repair retains failed job output when verification artifacts are un
     },
   };
   const error = {
-    githubChecks: [{ url: 'https://github.com/test/fixture/actions/runs/77/job/88' }],
+    githubChecks: [{ name: 'test', url: 'https://github.com/test/fixture/actions/runs/77/job/88' }],
+    observedChecks: [
+      {
+        name: 'Flow browser (1a/2)',
+        conclusion: 'FAILURE',
+        detailsUrl: 'https://github.com/test/fixture/actions/runs/77/job/89',
+      },
+      {
+        name: 'Early checks',
+        conclusion: 'SUCCESS',
+        detailsUrl: 'https://github.com/test/fixture/actions/runs/77/job/90',
+      },
+      {
+        name: 'Flow browser (1b/2)',
+        conclusion: 'FAILURE',
+        detailsUrl: 'https://github.com/test/fixture/actions/runs/76/job/87',
+      },
+    ],
   };
   await retainGitHubFailure(provider, error, 'expected', f.root);
   assert.match(readFileSync(error.evidence[0].path, 'utf8'), /CI test failed before evidence upload/);
   assert.deepEqual(
-    error.githubRuns.map(({ head, runId, attempt, checks }) => [head, runId, attempt, checks[0].jobId]),
-    [['expected', '77', 1, '88']]
+    error.githubRuns.map(({ head, runId, attempt, checks }) => [
+      head,
+      runId,
+      attempt,
+      checks.map(({ name, jobId }) => [name, jobId]),
+    ]),
+    [
+      [
+        'expected',
+        '77',
+        1,
+        [
+          ['test', '88'],
+          ['Flow browser (1a/2)', '89'],
+        ],
+      ],
+    ]
   );
 });
 

@@ -30,8 +30,14 @@ export function flowTarget(root) {
   return { remote: 'origin', branch: 'dev', base: null };
 }
 export function flowWorkspace(service, flow) {
-  const record = [flow.reopen, flow.discarded].some(Boolean) ? undefined : service.lifecycleRuns?.[flow.issueId];
-  return flow.workspace ?? legacyWorkspace(record);
+  return flow.workspace ?? legacyWorkspace(legacyLifecycle(service, flow));
+}
+function replacedLifecycle(flow) {
+  return flow.reopen || flow.discarded || flow.discardedWork;
+}
+function legacyLifecycle(service, flow) {
+  if (replacedLifecycle(flow)) return;
+  return service.lifecycleRuns?.[flow.issueId];
 }
 function legacyWorkspace(record = {}) {
   return record.work || record.chatCheckout || null;
@@ -80,7 +86,7 @@ export function createFlowObserver(service, options = {}) {
         result.error = error.message;
       }
     }
-    const record = service.lifecycleRuns?.[flow.issueId];
+    const record = legacyLifecycle(service, flow);
     const number =
       flow.destination?.pr ||
       workspace?.pr?.number ||

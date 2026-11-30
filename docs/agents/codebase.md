@@ -870,13 +870,21 @@ UUIDs preserve capture idempotency across retries and server replacement. See
 horizontal conversation tabs, message alignment and hover actions, settings,
 attachments, dictation, and suggested prompts. Dictation recognizes the final
 [spoken send command](../../GLOSSARY.md#language) and submits through the existing
-composer form after removing it. The composer overlays the bottom
-of the scrollable history with enough trailing space to keep the final message
-visible. First opening a conversation scrolls the loaded history to the bottom,
-including after initial images settle. Interacting with the history cancels that
-opening scroll. Polling, same-tab reload, and returning to Discuss preserve the
-reader's position. Expanded activity and editor dimensions also survive these
-updates. New events within an existing message retain its activity expansion.
+composer form after removing it. `chat-composer-dock.js` places Project Discuss,
+Issue Discuss, configured issue folder chats, and Night Run planning composers
+below the workspace's middle and right columns. The dock saves a pin in tab
+session storage using the chat's surface, owner and conversation ID. The pinned
+composer reads and sends to that exact conversation while workspace navigation
+selects the transcript. The pinned composer is also available in Factory
+Settings. To transfer the pin, open the other conversation and
+choose **Pin this chat**. **Back to chat** reopens the pinned transcript. A
+missing conversation disables sending until it becomes available or is unpinned.
+Opening a Discuss conversation shows the latest message. While following,
+the transcript stays at the bottom as messages stream or images load. Scrolling up
+leaves the reader in place through polling and stream updates. Scrolling back to
+the bottom resumes following. Project, Issue, Report, and Night Discuss share this
+behavior. Expanded activity and editor dimensions survive refreshes. New events
+within an existing message retain its activity expansion.
 Its settings and attachment
 controls share a row with Send. Discuss hides
 the shared Flow footer. The shared skill composer, message envelope, send icon, and dictation handler
@@ -999,11 +1007,13 @@ supplies files/Git, Postgres, and S3 bytes. `stores/snapshots.mjs` installs
 validated local display projections and preserves report drafts; report writers
 enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`
 retains and resolves immutable evidence without rewriting hashed proof JSON.
-The runtime registers S3 uploads in a separate Coordination namespace before
-the S3 write. The record provider includes a bounded reference projection with
-large records and their receipts for reference-only inventory.
-`stores/asset-cleanup.mjs` checks that namespace against surviving references
-and removes verified unused S3 objects under the existing storage seal.
+`stores/asset-claims.mjs` uses the S3 upload registry to coordinate writes,
+reference publication, and deletion for each physical object. The record
+provider includes a bounded reference projection with large records and their
+receipts for reference-only inventory. `stores/asset-cleanup.mjs` rechecks
+surviving references after claiming queued objects, groups deletes by bucket,
+and records each object's result. Unrelated issue work can continue during the
+S3 request. Factory's Action list shows progress and the latest sweep result.
 A view shares its observed folder catalogue and field choices across issue
 settings and folder forms. The next view reads a new snapshot; mutation helpers
 retain fresh discovery. Evidence display metadata is bounded by bytes so large

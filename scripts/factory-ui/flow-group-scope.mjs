@@ -8,8 +8,13 @@ import { isWorkBlock } from './flow-store.mjs';
 
 export const groupScope = (issue) => groupChildren(issue).map(({ id }) => id);
 
-export function childRequestSection({ id, issueNumber, title, wording, requestedProof }) {
-  return `## ${issueNumber ? `#${issueNumber} ` : ''}${title}\n\nIssue ID: ${id}\n\n${wording}\n\nRequested proof:\n${requestedProof}`;
+export function childRequestBody({ id, wording, requestedProof }) {
+  return `Issue ID: ${id}\n\n${wording}\n\nRequested proof:\n${requestedProof}`;
+}
+
+export function childRequestSection(child) {
+  const { issueNumber, title } = child;
+  return `## ${issueNumber ? `#${issueNumber} ` : ''}${title}\n\n${childRequestBody(child)}`;
 }
 
 function selectWorkScope(attached, ids) {
@@ -33,7 +38,7 @@ export function workScopeIds(issue, block, requested) {
 }
 
 function omitChildWording(text, child) {
-  const section = `\n\nIssue ID: ${child.id}\n\n${child.wording}\n\nRequested proof:\n${child.requestedProof}`;
+  const section = '\n\n' + childRequestBody(child);
   const start = text.indexOf(section);
   requireThat(
     start >= 0 && start === text.lastIndexOf(section),

@@ -4,6 +4,7 @@ import { mergedDelivery } from '../merged-issue.mjs';
 import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { parse } from 'yaml';
 import { readStoreConfig, writeStoreConfig } from './config.mjs';
 import { openIssueStore, openRecordStore } from './providers.mjs';
@@ -20,9 +21,27 @@ import { collectEvidence, hydrateEvidence, registerEvidenceResolver } from './ev
 import { activateStorageProfiles, persistStorageProfiles } from './profile-activation.mjs';
 import { assetCleanupRole, collectS3Uploads, stageReportAssets } from './asset-cleanup.mjs';
 import { assetIdentity } from './asset-references.mjs';
+import { withProtectedReferences, withProtectedUpload } from './asset-claims.mjs';
 import { backgroundAction } from '../server-action-inventory.mjs';
 
 const runtimes = new WeakMap();
+const transactionReservations = new AsyncLocalStorage();
+
+function artifactOwner(runtime) {
+  return { runnerId: runtime.project.runnerId, session: (runtime.assetSession ??= randomUUID()) };
+}
+
+function protectUpload(runtime, upload, write) {
+  return withProtectedUpload(artifactUploadRegistry(runtime), artifactOwner(runtime), upload, async () => {
+    const gate = await runtime.project.coordination.get('project/migration');
+    assertStore(
+      gate?.value.role !== assetCleanupRole,
+      'ARTIFACT_BUSY',
+      'Wait for the checked archive cleanup before uploading artifacts.'
+    );
+    return write();
+  });
+}
 const bootstrapKey = 'project/bootstrap';
 const methods = {
   issue: ['read', 'list', 'commit', 'commitGroup', 'history', 'retainedPayloads', 'retireReceipts', 'removeRecords'],
@@ -47,7 +66,10 @@ const additionalMethods = {
     git: ['readSnapshot', 'transaction'],
     postgres: ['readSnapshot', 'assetCounts', 'rebuildRetentionIndex', 'releasedArtifactUploads'],
   },
-  artifact: { files: ['localDirectory'], s3: ['describeUpload', 'removeRegisteredUpload'] },
+  artifact: {
+    files: ['localDirectory'],
+    s3: ['describeUpload', 'matchesRegisteredUpload', 'removeRegisteredUpload', 'removeRegisteredUploads'],
+  },
 };
 function providerMethods(kind, config) {
   return [...methods[kind], ...(additionalMethods[kind]?.[config.kind] || [])];
@@ -65,22 +87,24 @@ function lazyProvider(runtime, kind, config) {
         artifacts: runtime.artifacts,
         readOnly: runtime.readOnly,
         ...(config.id.startsWith('artifact-uploads:') && config.kind !== 'dynamodb' && { inlinePayloads: true }),
-        ...(kind === 'artifact' &&
-          config.kind === 's3' &&
-          !runtime.readOnly && {
-            registerUpload: async (upload) => {
-              async function requireIdleCleanup() {
-                const gate = await runtime.project.coordination.get('project/migration');
-                assertStore(
-                  gate?.value.role !== assetCleanupRole,
-                  'STORE_BUSY',
-                  'Factory is cleaning up unused S3 artifacts. Retry the upload.'
-                );
-              }
-              await requireIdleCleanup();
-              await artifactUploadRegistry(runtime).registerArtifactUpload(upload);
-              await requireIdleCleanup();
-            },
+        ...(!runtime.readOnly &&
+          kind === 'artifact' &&
+          config.kind === 's3' && {
+            withUpload: (upload, work) => protectUpload(runtime, upload, work),
+          }),
+        ...(!runtime.readOnly &&
+          kind !== 'artifact' &&
+          !config.id.startsWith('artifact-uploads:') &&
+          runtime.config.stores.some((store) => store.kind === 's3') && {
+            protectReferences: (refs, work) =>
+              withProtectedReferences(
+                runtime.project,
+                artifactUploadRegistry(runtime),
+                artifactOwner(runtime),
+                refs,
+                work,
+                transactionReservations.getStore()
+              ),
           }),
       };
       const create = { issue: openIssueStore, records: openRecordStore, artifact: openArtifactStore }[kind];
@@ -107,6 +131,14 @@ function lazyProvider(runtime, kind, config) {
         'STORE_UNSUPPORTED',
         'The configured store does not support this operation.'
       );
+      if (name === 'transaction' && !transactionReservations.getStore()) {
+        const held = new Map();
+        try {
+          return await transactionReservations.run(held, () => provider.transaction(...args));
+        } finally {
+          await Promise.all([...held.values()].map((release) => release()));
+        }
+      }
       const result = await provider[name](...args);
       if (
         kind !== 'artifact' &&
@@ -174,8 +206,7 @@ export async function s3ReferenceStatus(service, { sha256, bytes }) {
 
 export async function cleanProjectAssetUploads(service) {
   const state = service.serverControl?.status();
-  if (state && (state.phase !== 'idle' || state.actions || state.operations || state.chats || state.approvals))
-    return 0;
+  if (state && state.phase !== 'idle') return 0;
   let runtime = runtimes.get(service);
   if (!runtime?.ready) {
     if (runtime?.pending || !readStoreConfig(service.root).stores.some((store) => store.kind === 's3')) return 0;
@@ -185,15 +216,26 @@ export async function cleanProjectAssetUploads(service) {
   if (!runtime?.ready || runtime.assetCleanup || runtime.pending) return 0;
   if (![...runtime.project.artifactStores.values()].some((store) => store.kind === 's3')) return 0;
   service.ownServer();
-  const task = backgroundAction('asset-cleanup', assetCleanupRole, 'Clean up S3 artifacts', basename(service.root));
+  const task = backgroundAction('asset-cleanup', assetCleanupRole, 'Artifact cleanup', basename(service.root));
   service.issueStorageTasks ||= new Set();
   service.issueStorageTasks.add(task);
-  const pending = observeActivity('stores', 'Clean up S3 artifacts', diagnosticContext(service.root), () =>
-    collectS3Uploads(runtime.project, artifactUploadRegistry(runtime))
+  const pending = observeActivity('stores', 'Artifact cleanup', diagnosticContext(service.root), () =>
+    collectS3Uploads(runtime.project, artifactUploadRegistry(runtime), {
+      session: artifactOwner(runtime).session,
+      onProgress({ removed, total, failed }) {
+        task.summary = `Removed ${removed} of ${total} queued S3 objects.`;
+        if (failed) task.summary += ` ${failed} will retry.`;
+      },
+    })
   );
   runtime.assetCleanup = pending;
   try {
-    return await pending;
+    const removed = await pending;
+    if (removed) service.assetCleanupResult = { ...task, status: 'completed' };
+    return removed;
+  } catch (error) {
+    service.assetCleanupResult = { ...task, status: 'failed', summary: error.message };
+    throw error;
   } finally {
     runtime.assetCleanup = null;
     service.issueStorageTasks.delete(task);

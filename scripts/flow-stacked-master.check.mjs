@@ -8,6 +8,7 @@ import { latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
 import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
 import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { git } from './factory-ui/common.mjs';
 import { gitFixture } from './git-fixture.mjs';
@@ -285,7 +286,12 @@ async function project(
     const result = attempt.evidence.find(({ key }) => key === 'stackedRun');
     return { issue, flow, attempt, report: JSON.parse(readFileSync(result.path, 'utf8')) };
   };
-  return { action, capture, events, flows, group, remote, runNight, readWork };
+  const dependsOn = async (issueId, targetIssueId) =>
+    issueAnnotations(service).mutate(
+      { action: 'add', type: 'dependency', annotationId: randomUUID(), issueId, targetIssueId },
+      { kind: 'user', id: 'fixture' }
+    );
+  return { action, capture, dependsOn, events, flows, group, remote, runNight, readWork };
 }
 
 const dependency = (id) => '## Blocked by\n\n' + id + '\n';
@@ -574,6 +580,123 @@ test('Work All Night verifies an attributable reversion and withholds a stack th
   checked(stalled, failed, saved.report);
 });
 
+test('Typed Night Run dependencies order Stacked Work and check the current destination before acceptance', async (t) => {
+  const f = await project(t, {
+    shared: true,
+    async work(name, checkout) {
+      if (name.startsWith('dependent')) assert.ok(existsSync(join(checkout, 'prerequisite')));
+    },
+  });
+  const prerequisite = await f.capture('prerequisite');
+  const child = await f.capture('dependent-child');
+  const downstream = await f.capture('dependent-downstream');
+  const afterRevert = await f.capture('dependent-after-revert');
+  const otherBranch = await f.capture('dependent-other-branch');
+  for (const id of [child, downstream, afterRevert, otherBranch]) await f.dependsOn(id, prerequisite);
+  const root = f.flows.service.root;
+  git(root, 'push', 'origin', 'dev:refs/heads/other');
+  await f.action('destination', {
+    issueId: otherBranch,
+    revision: f.flows.read(f.flows.selected(otherBranch)).revision,
+    branch: 'other',
+  });
+  const master = await f.group([child, prerequisite], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const { report } = f.readWork(master.id);
+  const childStart = f.events.find(({ event, name }) => event === 'work' && name === 'dependent-child');
+  const integration = report.children.find(({ id }) => id === prerequisite).integration.revision;
+  assert.equal(childStart.base, integration);
+  assert.equal(f.flows.selected(prerequisite).closed, false);
+  assert.equal(f.flows.selected(master.id).closed, false);
+  const eligible = (await f.runNight(downstream)).issues[0];
+  assert.equal(eligible.status, 'merged', eligible.summary);
+  const elsewhere = (await f.runNight(otherBranch)).issues[0];
+  assert.equal(elsewhere.status, 'paused');
+  assert.match(elsewhere.summary, /Blocked by prerequisite/);
+  assert.ok(!f.events.some(({ name }) => name === 'dependent-other-branch'));
+
+  const target = f.remote.read('dev');
+  git(root, 'fetch', 'origin', 'dev');
+  git(root, 'checkout', '--detach', target);
+  git(root, 'revert', '--no-edit', '-m', '1', integration);
+  git(root, 'push', 'origin', 'HEAD:refs/heads/dev');
+  const reverted = f.remote.read('dev');
+  assert.equal(git(root, 'merge-base', reverted, integration), integration);
+  const waiting = (await f.runNight(afterRevert)).issues[0];
+  assert.equal(waiting.status, 'paused');
+  assert.match(waiting.summary, /Blocked by prerequisite/);
+  assert.ok(!f.events.some(({ name }) => name === 'dependent-after-revert'));
+
+  git(root, 'revert', '--no-edit', reverted);
+  git(root, 'push', 'origin', 'HEAD:refs/heads/dev');
+  const restored = (await f.runNight(afterRevert)).issues[0];
+  assert.equal(restored.status, 'merged', restored.summary);
+  proof.push({
+    fixture: 'Typed dependency delivery before acceptance and after reversion',
+    childStart,
+    integration,
+    beforeAcceptance: eligible.status,
+    onOtherDestination: elsewhere.summary,
+    reverted,
+    whileReverted: waiting.summary,
+    restored: restored.status,
+  });
+});
+
+test('Typed Night Run dependencies wait after stack detachment until independent delivery', async (t) => {
+  const f = await project(t, { shared: true });
+  const regression = await f.capture('regression');
+  const sibling = await f.capture('sibling');
+  const dependent = await f.capture('after-detachment');
+  await f.dependsOn(dependent, regression);
+  const master = await f.group([regression, sibling], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const { report } = f.readWork(master.id);
+  const detached = report.children.find(({ id }) => id === regression);
+  assert.equal(detached.status, 'detached');
+  const waiting = (await f.runNight(dependent)).issues[0];
+  assert.equal(waiting.status, 'paused');
+  assert.match(waiting.summary, /Blocked by regression/);
+  assert.ok(!f.events.some(({ name }) => name === 'after-detachment'));
+
+  const delivered = (await f.runNight(regression)).issues[0];
+  assert.equal(delivered.status, 'merged', delivered.summary);
+  const eligible = (await f.runNight(dependent)).issues[0];
+  assert.equal(eligible.status, 'merged', eligible.summary);
+  proof.push({
+    fixture: 'Typed dependency after stack detachment',
+    detached: detached.reason,
+    waiting: waiting.summary,
+    separatelyDelivered: delivered.status,
+    dependent: eligible.status,
+  });
+});
+
+test('Typed Night Run dependencies identify cycles before affected Work starts', async (t) => {
+  const f = await project(t, { shared: true });
+  const first = await f.capture('cycle-first');
+  const second = await f.capture('cycle-second', dependency(first));
+  await f.dependsOn(first, second);
+  const standalone = (await f.runNight(first)).issues[0];
+  assert.equal(standalone.status, 'paused');
+  assert.match(standalone.summary, /Dependency cycle/);
+  const unrelated = await f.capture('unrelated');
+  const master = await f.group([first, second, unrelated], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const { report } = f.readWork(master.id);
+  const names = f.events.filter(({ event }) => event === 'work').map(({ name }) => name);
+  assert.deepEqual(names, ['unrelated']);
+  assert.ok(
+    report.children
+      .filter(({ status }) => status === 'detached')
+      .every(({ reason }) => reason.includes('Dependency cycle'))
+  );
+  proof.push({ fixture: 'Mixed annotation and report dependency cycle', standalone: standalone.summary, names });
+});
+
 test('Master creation defaults to the existing flow', async (t) => {
   const f = await project(t);
   const children = [await f.capture('bug', '', 'bug'), await f.capture('feature')];
@@ -658,19 +781,29 @@ test('Night Run leaves child input for separate work and retries a temporary foc
 });
 
 test('Retry reuses the saved stack and child commits after a focused runner error', async (t) => {
+  const firstCanFinish = Promise.withResolvers();
   let interrupt = true;
   const f = await project(t, {
+    async work(name) {
+      if (name === 'first') await firstCanFinish.promise;
+    },
     beforeFocused() {
       if (!interrupt) return;
       interrupt = false;
+      firstCanFinish.resolve();
       throw Error('The focused runner rejected a new scenario.');
     },
   });
-  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  const first = await f.capture('first');
+  const second = await f.capture('second');
+  const master = await f.group([first, second], 'stacked');
   await f.runNight(master.id);
   const saved = f.readWork(master.id);
   assert.match(saved.attempt.summary, /rejected a new scenario/);
   const initialPR = f.remote.prs[0];
+  assert.ok(initialPR.branch.endsWith(second));
+  const initialHead = f.remote.read(initialPR.branch);
+  f.remote.provider.config.target = saved.report.branch;
   const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
   await f.action('continue', { issueId: master.id, blockId: block.id, revision: saved.flow.revision });
   await f.flows.active.get(master.id)?.task;
@@ -680,6 +813,7 @@ test('Retry reuses the saved stack and child commits after a focused runner erro
   assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
   assert.equal(f.remote.prs.length, 2);
   assert.equal(initialPR.state, 'closed');
+  assert.notEqual(f.remote.read(initialPR.branch), initialHead, 'Retry updates the retained child PR head.');
   assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
 });
 

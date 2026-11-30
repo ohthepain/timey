@@ -632,3 +632,104 @@
 .discuss-icon-control:focus-visible + .discuss-dictation-tooltip {
   display: block;
 }
+
+.workspace[data-composer-docked] {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.settings-workspace[data-composer-docked] {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+[data-composer-docked] .sidebar {
+  grid-row: 1 / -1;
+}
+
+.chat-composer-dock {
+  grid-column: 2 / -1;
+  min-width: 0;
+  background: #222424;
+  border-top: 1px solid var(--line);
+}
+
+.chat-composer-dock .discuss-composer {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 10px clamp(12px, 2vw, 28px);
+}
+
+.chat-composer-controls,
+.chat-pin-controls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.chat-composer-controls {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.chat-composer-target {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.chat-pin-controls [aria-pressed='true'] {
+  border-color: #b4c4d9;
+  color: #e2ecfb;
+}
+
+.discuss-reopen {
+  align-self: flex-start;
+  margin-bottom: 8px;
+}
+
+.folder-workspace[data-folder-discuss-open] {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-folder-discuss-open] .folder-details {
+  display: none;
+}
+
+.folder-discuss-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.folder-discuss-panel .project-discuss {
+  flex: 1;
+}
+
+@media (max-width: 930px) {
+  .workspace[data-composer-docked] {
+    grid-template-rows: minmax(0, 1fr) auto auto;
+  }
+
+  [data-composer-docked] .flow-main {
+    grid-row: 1;
+  }
+
+  [data-composer-docked] .inspector {
+    grid-row: 2;
+    max-height: 28dvh;
+  }
+
+  [data-composer-docked] .chat-composer-dock {
+    grid-row: 3;
+  }
+
+  .chat-composer-dock .discuss-toolbar {
+    flex-wrap: wrap;
+  }
+}
+
+[data-discuss-edits-disabled] [data-discuss-draft-edit] {
+  display: none;
+}

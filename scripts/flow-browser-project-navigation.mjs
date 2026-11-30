@@ -22,6 +22,7 @@ const projectTabs = [
   { name: 'Metrics', route: 'metrics', target: 'h2' },
   { name: 'Tests', route: 'tests', target: 'h2' },
   { name: 'Discuss', route: 'discuss', target: '#discuss-new', screenshot: 'project-navigation-discuss' },
+  { name: 'Investigate', route: 'investigate', target: '#project-investigate select' },
   { name: 'Night Run', visibleLabel: '☾', route: 'night', target: 'h2' },
   {
     name: 'Automate me',
@@ -76,7 +77,6 @@ async function checkProjectControls(page, header, poll) {
   }
   for (const [trigger, dialog, close] of [
     ['#project-settings', '#project-settings-view', '[data-settings-close]'],
-    ['[data-project-home="investigate"]', '#home-investigation-dialog', '[data-home-close="investigation"]'],
     ['#new-issue', '#capture-dialog', '.icon-button[data-close-dialog="capture-dialog"]'],
     ['#project-actions', '#server-actions-dialog', '[data-actions-close]'],
   ]) {
@@ -192,23 +192,149 @@ async function checkAutomateAndHome(page, tablist, header) {
 
 export const unavailableNavigationIssue = '20261125-navigation-second';
 
+function importInvestigation(project, id, title) {
+  return importBrowserIssue(
+    project,
+    id,
+    `---\nid: ${id}\ntitle: ${title}\nstate: backlog\nrequest_type: investigation\n---\n\n## Original request\n\n${title}.\n`
+  );
+}
+
 async function navigationFixtures(project, service) {
   const first = '20261125-navigation-first';
   const second = unavailableNavigationIssue;
   const investigation = '20261125-navigation-investigation';
   await writeBrowserIssue(project, { id: first, title: 'Fix login', body: '## Original request\n\nFix login.' });
   await writeBrowserIssue(project, { id: second, title: 'Fix search', body: '## Original request\n\nFix search.' });
-  await importBrowserIssue(
-    project,
-    investigation,
-    `---\nid: ${investigation}\ntitle: Trace navigation\nstate: backlog\nrequest_type: investigation\n---\n\n## Original request\n\nInvestigate navigation.\n`
-  );
+  await importInvestigation(project, investigation, 'Trace navigation');
   const issue = service.flows.selected(first);
   const flow = service.flows.read(issue);
   const request = flow.blocks.find(({ kind }) => kind === 'request');
   const work = flow.blocks.find(({ kind }) => kind === 'work');
   assert.ok(request && work, 'The fixture must have Request and Work blocks.');
   return { first, second, investigation, request, work };
+}
+
+async function investigateLayout(page, header, workspace) {
+  const { viewport, header: headerBounds } = await checkHeaderBounds(page, header);
+  const bounds = await workspace.boundingBox();
+  const main = await workspace.locator('main').boundingBox();
+  const inspector = await workspace.getByRole('complementary', { name: 'Block inspector' }).boundingBox();
+  assert.ok(bounds, 'The investigation workspace is visible.');
+  assert.ok(main, 'The graph column is visible.');
+  assert.ok(inspector, 'The block inspector is visible.');
+  assert.ok(Math.abs(bounds.x) <= 1, 'The workspace begins at the left edge of the viewport.');
+  assert.ok(Math.abs(bounds.width - viewport.width) <= 1, 'The workspace spans the viewport.');
+  assert.ok(Math.abs(bounds.y - headerBounds.y - headerBounds.height) <= 1, 'The workspace starts below the header.');
+  assert.ok(Math.abs(bounds.y + bounds.height - viewport.height) <= 1, 'The workspace extends to the viewport bottom.');
+  assert.ok(Math.abs(main.x - bounds.x) <= 1, 'The investigation begins at the left edge of the workspace.');
+  assert.ok(Math.abs(main.x + main.width - inspector.x) <= 1, 'The inspector sits beside the graph column.');
+  assert.ok(
+    Math.abs(inspector.x + inspector.width - bounds.x - bounds.width) <= 1,
+    'The inspector extends to the right edge of the workspace.'
+  );
+  return { viewport, header: headerBounds, workspace: bounds, main, inspector };
+}
+
+async function inspectInvestigationBlock(page, workspace) {
+  await workspace.locator('#graph [data-block="generate-report"]').click();
+  await workspace.locator('#graph [data-block="generate-report"][aria-pressed="true"]').waitFor();
+  const url = page.url();
+  assert.equal(new URL(url).searchParams.get('block'), 'generate-report');
+  assert.equal(new URL(url).searchParams.get('projectTab'), 'investigate');
+  return url;
+}
+
+async function createInvestigation(page, workspace) {
+  await workspace.getByRole('button', { name: 'Start an investigation' }).click();
+  const dialog = page.getByRole('dialog').filter({ hasText: 'Investigate project' });
+  await dialog.getByLabel('Focus').selectOption('Architecture');
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().postDataJSON()?.action === 'investigation-create' &&
+        response.url().endsWith('/api/project-home-action')
+    ),
+    dialog.getByRole('button', { name: 'Create investigation' }).click(),
+  ]);
+  assert.ok(response.ok(), await response.text());
+  return (await response.json()).issueId;
+}
+
+async function checkInvestigateTabOrder(header, tablist, discuss, investigate) {
+  const tabOrder = await tablist
+    .getByRole('tab')
+    .evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('aria-label') || tab.textContent.trim()));
+  const discussPosition = tabOrder.indexOf('Discuss');
+  assert.notEqual(discussPosition, -1);
+  assert.equal(tabOrder[discussPosition + 1], 'Investigate');
+  assert.equal(await header.getByRole('button', { name: 'Investigate', exact: true }).count(), 0);
+  const discussBounds = await discuss.boundingBox();
+  const investigateBounds = await investigate.boundingBox();
+  assert.ok(discussBounds);
+  assert.ok(investigateBounds);
+  assert.equal(investigateBounds.y, discussBounds.y);
+  assert.ok(investigateBounds.x >= discussBounds.x + discussBounds.width);
+  return { tabOrder, discussBounds, investigateBounds };
+}
+
+export async function projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot }) {
+  const first = { id: '20261129-investigate-layout', title: 'Trace workspace layout' };
+  await importInvestigation(project, first.id, first.title);
+  const issueIds = [first.id];
+  const viewport = page.viewportSize();
+  assert.ok(viewport);
+  try {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto('/');
+    const header = page.locator('.factory-header');
+    const tablist = header.getByRole('tablist');
+    const discuss = tablist.getByRole('tab', { name: 'Discuss', exact: true });
+    const investigate = tablist.getByRole('tab', { name: 'Investigate', exact: true });
+    const tabs = await checkInvestigateTabOrder(header, tablist, discuss, investigate);
+    const workspace = page.getByRole('tabpanel', { name: 'Investigate', exact: true });
+    const picker = workspace.getByRole('combobox', { name: 'Investigation', exact: true });
+    await investigate.click();
+    await picker.selectOption(first.id);
+    await workspace.getByRole('heading', { name: first.title, exact: true }).waitFor();
+    const secondId = await createInvestigation(page, workspace);
+    issueIds.push(secondId);
+    const heading = workspace.getByRole('heading', { name: 'Architecture investigation', exact: true });
+    await heading.waitFor();
+    await picker.selectOption(first.id);
+    await picker.selectOption(secondId);
+    await heading.waitFor();
+    await workspace.locator('#graph [data-block="generate-report"]').waitFor();
+    await workspace.getByRole('complementary', { name: 'Factory sidebar' }).waitFor({ state: 'hidden' });
+    const layout = await investigateLayout(page, header, workspace);
+    assert.equal(await investigate.getAttribute('aria-selected'), 'true');
+    const before = { url: page.url(), selection: await picker.inputValue(), title: await heading.innerText() };
+    assert.equal(before.selection, secondId);
+    assert.equal(new URL(before.url).searchParams.get('issue'), secondId);
+    assert.equal(new URL(before.url).searchParams.get('projectTab'), 'investigate');
+    await screenshot('project-investigate');
+
+    await discuss.click();
+    await page.locator('#discuss-new').waitFor();
+    await workspace.waitFor({ state: 'hidden' });
+    assert.equal(await discuss.getAttribute('aria-selected'), 'true');
+    const discussUrl = page.url();
+    await investigate.click();
+    await heading.waitFor();
+    assert.equal(await investigate.getAttribute('aria-selected'), 'true');
+    const after = { url: page.url(), selection: await picker.inputValue(), title: await heading.innerText() };
+    assert.deepEqual(after, before, 'Returning from Discuss restores the selected investigation.');
+    await screenshot('project-investigate-restored');
+    const inspectionUrl = await inspectInvestigationBlock(page, workspace);
+    writeFileSync(
+      join(output, 'project-investigate.json'),
+      JSON.stringify({ candidate, tabs, layout, before, discussUrl, after, inspectionUrl }, null, 2) + '\n'
+    );
+  } finally {
+    await page.goto('about:blank');
+    await page.setViewportSize(viewport);
+    for (const id of issueIds) await removeBrowserIssue(project, id);
+  }
 }
 
 function expectedTitle(service, destination, title) {

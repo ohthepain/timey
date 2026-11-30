@@ -1,7 +1,16 @@
-import { requireThat } from './common.mjs';
+import { existsSync, readFileSync } from 'node:fs';
+import { digest, requireThat } from './common.mjs';
 
 export const stackedMaster = (issue) => issue.issue_group?.stacked === true;
 export const stackedFactoryProtocol = 1;
+
+export function readStackReport({ evidence = [] }) {
+  const report = evidence.find(({ key }) => key === 'stackedRun');
+  if (!report || !existsSync(report.path)) return null;
+  const bytes = readFileSync(report.path);
+  requireThat(digest(bytes) === report.sha256, 'The retained stack report changed. Reconcile it before retrying.');
+  return JSON.parse(bytes);
+}
 
 function unavailable(child, protocol) {
   if (!child.factoryRequirement) return null;

@@ -1,15 +1,12 @@
-import { stackedMaster } from './stacked-master.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { redactValue } from './activity.mjs';
 import { digest, readJson, requireThat, writeJson } from './common.mjs';
-import { issueDependencies } from './data.mjs';
+import { issueDependencyBlocker } from './flow-issue-dependencies.mjs';
 import { deliveryTarget, latestCurrentAttempt, requestBlock } from './flow-block-data.mjs';
 import { folderName } from './flow-store.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
-import { groupChildren } from './issue-group.mjs';
-import { listStoredIssues } from './issue-report-storage.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { nightMergeFinishedAt, nightTimingReport, nightTimingScope, refreshNightTiming } from './flow-night-timing.mjs';
 
@@ -107,10 +104,6 @@ function attemptNeedsAttention(row, block) {
   return true;
 }
 
-function dependencyLabel(issue) {
-  return issue.issueNumber ? `#${issue.issueNumber}` : issue.title;
-}
-
 function nextAction(block) {
   return retryableStatuses.has(latestCurrentAttempt(block)?.status) ? 'continue' : 'start';
 }
@@ -119,46 +112,24 @@ function runKey(run) {
   return run.project ? run.id : run.folder;
 }
 
-export function nightDiscussionContext(flows, id) {
-  const {
-    projectNightRuns,
-    nightTiming: { groups },
-  } = flows.overnight.workspaceView(false);
-  const run = projectNightRuns.find((entry) => entry.id === id);
-  requireThat(run, 'Choose a saved overnight run.');
-  const candidates = flows.folderSelection
-    .entries()
-    .filter(({ issue, flow }) => flows.groupEligible(issue, flow) && issue.state !== 'needs-approval')
-    .map(({ issue, flow }) => ({
-      ...publicIssue(issue),
-      folder: flow.folder,
-      storeId: issue.storeId,
-      target: deliveryTarget(flow).branch,
-      request: requestBlock(flow).data.wording.slice(0, 4000),
-    }));
-  return redactValue({
-    instructions:
-      'Give suggestions and reasons only. The person applies changes through the overnight planner. Explain concrete overlap and target or store restrictions.',
-    run,
-    candidates,
-    nightTiming: { groups },
-  });
-}
-
 export class FlowOvernight {
   constructor(flows) {
     this.flows = flows;
     this.path = join(flows.store.directory, 'folder-night-runs.json');
     this.draftPath = join(flows.store.directory, 'project-night-drafts.json');
     this.plans = new Map();
+    this.applyingPlans = new Set();
     this.running = new Map();
     this.owners = new Map();
     this.closed = false;
   }
 
+  savedReports() {
+    return existsSync(this.path) ? readJson(this.path) : {};
+  }
+
   retainedRuns() {
-    const saved = existsSync(this.path) ? readJson(this.path) : {};
-    return [...new Map(Object.values(saved).map((run) => [run.id, run])).values()];
+    return [...new Map(Object.values(this.savedReports()).map((run) => [run.id, run])).values()];
   }
 
   currentReports(runs) {
@@ -307,15 +278,21 @@ export class FlowOvernight {
   }
 
   projectAction(input) {
+    this.requireDraftAvailable(input.runId);
     const commands = {
       'project-night-save': () => this.saveDraft(input),
       'project-night-close': () => this.closeTab(input.runId, input.revision),
+      'project-night-delete': () => this.deleteReport(input.runId),
       'project-night-suggest': () => this.suggest(input),
       'project-night-start': () => this.startDraft(input.runId, input.revision),
       'project-night-stop': () => this.stopDraft(input.runId),
       'project-night-group': () => this.previewGroup(input.issueIds),
     };
     return commands[input.action]();
+  }
+
+  requireDraftAvailable(id) {
+    requireThat(!this.applyingPlans.has(id), 'Wait for the Night Run proposal to finish applying.');
   }
 
   closeTab(id, revision) {
@@ -330,6 +307,20 @@ export class FlowOvernight {
     } else if (!run.hiddenAt) {
       this.save({ ...run, hiddenAt: new Date().toISOString() });
     }
+    return { id };
+  }
+
+  deleteReport(id) {
+    const reports = Object.entries(this.savedReports());
+    const retained = reports.filter(([, run]) => !(run.project && run.id === id));
+    requireThat(retained.length < reports.length && !this.running.has(id), 'Choose a finished Night Run report.');
+    const drafts = this.drafts();
+    if (Object.hasOwn(drafts, id)) {
+      delete drafts[id];
+      writeJson(this.draftPath, drafts);
+    }
+    writeJson(this.path, Object.fromEntries(retained));
+    this.flows.service.flowChanges?.notify();
     return { id };
   }
 
@@ -350,7 +341,7 @@ export class FlowOvernight {
     );
   }
 
-  saveDraft({ runId, revision, issueIds, strategy }) {
+  saveDraft({ runId, revision, issueIds, strategy }, plannerProposalId) {
     const drafts = this.drafts();
     const previous = this.editableDraft(runId, revision) || {};
     const basis = this.draftBasis(issueIds, strategy);
@@ -362,6 +353,7 @@ export class FlowOvernight {
       issueIds,
       strategy,
       basis,
+      ...(plannerProposalId && { plannerProposalId }),
       revision: savedRevision + 1,
       updatedAt: new Date().toISOString(),
     };
@@ -422,6 +414,7 @@ export class FlowOvernight {
     const draft = this.projectRun(id);
     requireThat(draft.status === 'draft' && draft.revision === revision, 'Review and save the current draft first.');
     await this.flows.service.projectStores?.refresh({ issueIds: draft.issueIds });
+    this.requireDraftAvailable(id);
     const current = this.projectRun(id);
     requireThat(
       current.status === 'draft' && current.revision === revision && !this.running.has(id),
@@ -520,14 +513,8 @@ export class FlowOvernight {
     try {
       const [entry] = this.roster(run.folder, [row.id]);
       requireThat(identity(entry) === basis, 'This issue changed after Night Run started.');
-      const dependency = this.unmetDependency(entry.issue);
-      if (dependency)
-        return end(
-          row,
-          'paused',
-          `Blocked by ${dependencyLabel(dependency)}.`,
-          'Finish and verify the prerequisite first.'
-        );
+      const blocker = await issueDependencyBlocker(this.flows, entry.issue, entry.flow);
+      if (blocker) return end(row, 'paused', blocker, 'Review the issue dependencies before continuing.');
       this.owners.set(row.id, run);
       row.status = 'running';
       this.save(run);
@@ -548,27 +535,6 @@ export class FlowOvernight {
     if (this.closed) return;
     refreshNightTiming(this.flows, run, row);
     this.save(run);
-  }
-
-  unmetDependency(issue) {
-    if (stackedMaster(issue)) return null;
-    const root = this.flows.service.root;
-    const ids = ['open', 'closed', 'archive'].flatMap((location) =>
-      listStoredIssues(root, location).map((path) => basename(path, '.md'))
-    );
-    const children = groupChildren(issue).map(({ id }) => this.flows.selected(id));
-    const internal = new Set([issue.id, ...children.map(({ id }) => id)]);
-    const references = new Set([issue, ...children].flatMap(({ content }) => issueDependencies(content, ids)));
-    for (const dependencyId of references.difference(internal)) {
-      const dependency = this.flows.selected(dependencyId);
-      if (!this.dependencyDelivered(dependency)) return dependency;
-    }
-    return null;
-  }
-
-  dependencyDelivered(issue) {
-    if (issue.closed && ['fixed', 'fixed-by'].includes(issue.closure?.reason)) return true;
-    return Boolean(mergedDelivery(this.flows.read(issue)));
   }
 
   async runRoute(run, row) {

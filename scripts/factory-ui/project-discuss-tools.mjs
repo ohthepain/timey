@@ -1,3 +1,4 @@
+import { nightPlanToolDefinitions } from './night-run-planner.mjs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { digest, requireThat } from './common.mjs';
@@ -105,10 +106,21 @@ function prototypeTools(retainPrototypeFiles) {
   };
 }
 
+function nightPlanTools(run) {
+  if (!run) return {};
+  return Object.fromEntries(
+    Object.entries(nightPlanToolDefinitions).map(([name, descriptor]) => [
+      name,
+      { ...descriptor, run: (input) => run(name, input) },
+    ])
+  );
+}
+
 export function createProjectDiscussTools(service, options = {}) {
   const home = () => options.home?.() || service.projectHome;
   const flows = () => options.flows?.() || service.flows;
   const registry = {
+    ...nightPlanTools(options.nightPlan),
     ...(options.annotationActor && {
       issue_annotation: {
         description: annotationTool.description,

@@ -23,7 +23,7 @@ function installedFactory(root, output) {
   return checkout;
 }
 
-async function withRunner({ checkout, project, output, label }, run) {
+async function withRunner({ checkout, project, output, label, page }, run) {
   const log = join(output, 'factory-version-' + label + '.log');
   const runner = startFactory(checkout, project, 0, log);
   const closed = once(runner, 'close');
@@ -37,8 +37,12 @@ async function withRunner({ checkout, project, output, label }, run) {
     }, 'the Factory dependency proof runner');
     return await run(address);
   } finally {
-    runner.kill('SIGTERM');
-    await closed;
+    try {
+      if (address && page.url().startsWith(address + '/')) await page.goto('about:blank');
+    } finally {
+      runner.kill('SIGTERM');
+      await closed;
+    }
   }
 }
 
@@ -72,7 +76,7 @@ async function observeFactoryVersions({ page, project, root, output, issueId, ve
     await panel.screenshot({ path: join(output, 'factory-version-' + label + '.png') });
     return { pid, revision, sourceChanged, detail };
   };
-  const fixture = { checkout, project, output };
+  const fixture = { checkout, project, output, page };
   const before = await withRunner({ ...fixture, label: 'old' }, async (address) => {
     const unknown = await observe(address, 'unknown', old, 'Availability unknown');
     writeFileSync(join(checkout, 'required-change'), 'Factory fixture change\n');

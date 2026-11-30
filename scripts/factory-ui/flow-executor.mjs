@@ -302,7 +302,8 @@ function assertIdle(service, issueId) {
 
 async function sharedSourceWorkspace(service, ctx, record) {
   if (ctx.input?.stacked) return ctx.flow.workspace;
-  if ((ctx.flow.reopen || ctx.flow.discarded) && !ctx.flow.sourceCheckpoint) return ctx.flow.workspace;
+  if ((ctx.flow.reopen || ctx.flow.discarded || ctx.flow.discardedWork) && !ctx.flow.sourceCheckpoint)
+    return ctx.flow.workspace;
   const { sourceCheckpoint: checkpoint, sourceUnavailable: unavailable } = ctx.flow;
   const sourceRunner = ctx.flow.sourceUnavailableRunnerId || ctx.flow.workspaceRunnerId;
   let saved = ctx.flow.workspace || record.chatCheckout;
@@ -357,7 +358,11 @@ async function workspaceFor(service, ctx, prepare = true) {
   const restart = ctx.flow.discarded && (!ctx.flow.reopen || ctx.flow.discarded.at >= ctx.flow.reopen.at);
   const generation = restart ? ctx.flow.discarded : ctx.flow.reopen;
   const label = restart ? 'restart' : 'follow-up';
-  const suffix = generation ? '-' + label + '-' + generation.id.slice(0, 8) : '';
+  const suffix = ctx.flow.discardedWork
+    ? '-' + ctx.flow.discardedWork.id
+    : generation
+      ? '-' + label + '-' + generation.id.slice(0, 8)
+      : '';
   const workspace = saved?.checkout
     ? { checkout: saved.checkout, branch: saved.branch, base: saved.base }
     : {
@@ -1134,13 +1139,15 @@ async function runModel(service, ctx, owned, options) {
   const state = conversationState(service.root, ctx.issue.id);
   const prior = ctx.block.attempts?.findLast(({ id }) => id !== ctx.attempt.id);
   const newStack = ctx.input?.stacked && prior?.stackedWorkspace?.branch !== workspace.branch;
-  const savedBlock = newStack ? undefined : state.flowBlocks?.[ctx.block.id];
+  const saved = state.flowBlocks?.[ctx.block.id];
+  const savedBlock = newStack || saved?.discardedWorkId !== ctx.flow.discardedWork?.id ? undefined : saved;
   requireThat(
     !savedBlock?.startup || savedBlock.startup.status === 'ready',
     'Chat startup is uncertain. Reconcile the original connection before continuing.'
   );
   const basis = modelConversationBasis(ctx, tools);
   const { previous, recover, binding } = modelConversationBinding(service, ctx, state, savedBlock, basis);
+  if (ctx.flow.discardedWork) binding.discardedWorkId = ctx.flow.discardedWork.id;
   const resumeRepair = options.repair?.error.resumeRepair;
   requireThat(
     !resumeRepair || binding.threadId === resumeRepair.threadId,

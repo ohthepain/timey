@@ -28,17 +28,18 @@ async function checkRequestControls(page, block, request, screenshot, poll) {
   await block(request.id);
   const title = page.getByRole('heading', { name: 'Choose the next block model', exact: true });
   const flow = page.locator('#issue-flow-menu');
-  const index = page.locator('#view-index-open');
-  const identify = page.locator('#view-inspect');
-  const refresh = page.locator('#refresh');
-  const [titleBox, flowBox, indexBox] = await Promise.all([
+  const sidebar = page.getByRole('complementary', { name: 'Factory sidebar' });
+  const index = sidebar.getByRole('button', { name: 'View index', exact: true });
+  const identify = sidebar.getByRole('button', { name: 'Inspect UI', exact: true });
+  const refresh = page.locator('#issue-heading').getByRole('button', { name: 'Refresh', exact: true });
+  const [titleBox, flowBox, refreshBox] = await Promise.all([
     title.boundingBox(),
     flow.boundingBox(),
-    index.boundingBox(),
+    refresh.boundingBox(),
   ]);
-  assert.ok(indexBox.y >= titleBox.y + titleBox.height);
-  assert.ok(Math.abs(indexBox.y - flowBox.y) < 3);
-  assert.ok(indexBox.x > flowBox.x);
+  assert.ok(refreshBox.y >= titleBox.y + titleBox.height);
+  assert.ok(Math.abs(refreshBox.y + refreshBox.height / 2 - flowBox.y - flowBox.height / 2) < 3);
+  assert.ok(refreshBox.x > flowBox.x);
   assert.equal(await identify.isVisible(), true);
   assert.equal(await refresh.isVisible(), true);
   assert.equal(await page.getByText('Workspace', { exact: true }).filter({ visible: true }).count(), 0);
