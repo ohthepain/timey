@@ -27,8 +27,8 @@
   border: 1px solid #3a3a3a;
   border-radius: 6px;
 }
-#local-note-form > button {
-  margin-top: 5px;
+.local-note-editor-actions {
+  text-align: right;
 }
 .local-note-list {
   list-style: none;
@@ -92,13 +92,7 @@
   font-size: 11px;
   overflow-wrap: anywhere;
 }
-.local-note-modal textarea {
-  width: 100%;
-  min-height: 130px;
-  margin: 12px 0;
-}
-.local-note-modal footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+.local-note-editor-actions > button {
+  margin-top: 5px;
+  margin-inline-start: 8px;
 }

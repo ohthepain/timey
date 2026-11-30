@@ -51,11 +51,11 @@ report the specific check it could not finish. Reviewable Git and command
 permissions still use Factory's approval controls.
 
 The default page opens **Project home**, with rolling seven-day issue statistics,
-saved investigations, and investigation controls. The shared header stays above
-the workspace columns and contains **Home**, **Issues**, **Reports**, **Discuss**,
-**Automate me**, and **Admin**, in that order. **Investigate** is a separate
-header action. **Automate me** contains the session history and the control to
-start a conversation.
+saved investigations, and investigation controls. Select **Investigate** immediately
+after **Discuss** in the shared header. Start an investigation or choose a saved
+one to open its flow across the workspace. The header and tabs stay available,
+and returning to **Investigate** restores your selection. **Automate me** contains
+the session history and the control to start a conversation.
 Investigations always cover the project and use a selected branch, defaulting to
 the branch in Project settings. Optional discussion retains goals and codebase
 questions in the investigation conversation. Its ordinary route is Request,

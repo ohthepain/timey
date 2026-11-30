@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { digest, requireThat, writeJson } from './common.mjs';
 import { redactValue } from './activity.mjs';
@@ -362,6 +362,13 @@ function retainRepairFile(folder, name, bytes) {
   return { path, sha256: digest(bytes) };
 }
 
+function repairEvidenceContents(file, path) {
+  const bytes = readFileSync(path);
+  requireThat(!file.sha256 || digest(bytes) === file.sha256, 'Merge repair source evidence changed: ' + file.path);
+  if (basename(path) === 'trace.zip' && file.label === 'trace.zip') return { contents: bytes, extension: 'zip' };
+  return { contents: redactValue(bytes.toString('utf8')), extension: 'txt' };
+}
+
 export function retainMergeRepairEvidence(root, checkout, attemptId, error, round, directory) {
   const folder = join(checkout, '.issues/evidence', `merge-repair-${attemptId}-${round}`);
   mkdirSync(folder, { recursive: true });
@@ -375,13 +382,10 @@ export function retainMergeRepairEvidence(root, checkout, attemptId, error, roun
       roots.some((base) => original.startsWith(base)),
       'Merge repair evidence is outside retained issue records.'
     );
-    const bytes = readFileSync(original);
-    requireThat(!file.sha256 || digest(bytes) === file.sha256, 'Merge repair source evidence changed: ' + file.path);
-    const text = redactValue(bytes.toString('utf8'));
-    const name = `evidence-${retained.size}.txt`;
-    const path = join(folder, name);
-    writeFileSync(path, text, { mode: 0o600 });
-    const copy = retainRepairFile(directory, name, text);
+    const { contents, extension } = repairEvidenceContents(file, original);
+    const name = `evidence-${retained.size}.${extension}`;
+    const { path } = retainRepairFile(folder, name, contents);
+    const copy = retainRepairFile(directory, name, contents);
     const saved = { ...file, ...copy, originalPath: file.path };
     copies.push(saved);
     const result = { worker: { ...saved, path }, copy: saved };
