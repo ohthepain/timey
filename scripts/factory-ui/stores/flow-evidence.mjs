@@ -4,14 +4,14 @@ import { isWorkBlock } from '../flow-store.mjs';
 import { createSourceCheckpoint } from './source-checkpoints.mjs';
 import { join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { git } from '../common.mjs';
-import { collectEvidence } from './evidence.mjs';
+import { collectEvidence, evidenceArtifactRefs } from './evidence.mjs';
 import { inputDigest } from './coordination.mjs';
 
 function unique(values, identity) {
   return [...new Map(values.map((value) => [identity(value), value])).values()];
 }
 
-export async function retainFlowEvidence(stores, issueId, flow, operationId, owner) {
+export async function retainFlowEvidence(stores, issueId, flow, operationId, owner, journal) {
   const released = await stores.coordination.list('artifact-releases/' + issueId + '/');
   const retired = new Set(released.map(({ value }) => JSON.stringify([value.path, value.sha256])));
   const incoming = await collectEvidence({
@@ -21,6 +21,7 @@ export async function retainFlowEvidence(stores, issueId, flow, operationId, own
     originId: issueId,
     allowedRoots: [join(stores.root, '.issues')],
     released: retired,
+    journal,
   });
   const key = 'evidence/' + issueId;
   const previous = await stores.coordination.get(key);
@@ -42,7 +43,8 @@ export async function releaseIssueArtifact(stores, issueId, originalPath, sha256
   if (registry) {
     for (const store of stores.artifactStores.values()) {
       if (store.kind !== 's3') continue;
-      await registry.registerArtifactUpload(await store.describeUpload(matches[0].ref), { released: true });
+      for (const ref of evidenceArtifactRefs(matches[0]))
+        await registry.registerArtifactUpload(await store.describeUpload(ref), { released: true });
     }
   }
   const previous = await stores.coordination.get(marker);
@@ -114,7 +116,9 @@ export async function prepareAttemptCommit(flows, issue, owner, outcome, block) 
       flow.merged = receipt;
     });
   const journal = stores.openJournal(owner);
+  let progress;
   if (existsSync(journal.path)) {
+    progress = await stores.flushProgress(owner, { drain: true });
     const sha256 = createHash('sha256').update(readFileSync(journal.path)).digest('hex');
     outcome.evidence = [
       ...(outcome.evidence || []).filter((entry) => entry.path !== journal.path),
@@ -126,7 +130,17 @@ export async function prepareAttemptCommit(flows, issue, owner, outcome, block) 
   }
   await shareCommittedSource(flows, issue, owner, outcome, block);
   const { evidence, result, artifacts } = outcome;
-  const gaps = await retainFlowEvidence(stores, owner.issueId, { evidence, result, artifacts }, owner.attemptId, owner);
+  const gaps = await retainFlowEvidence(
+    stores,
+    owner.issueId,
+    { evidence, result, artifacts },
+    owner.attemptId,
+    owner,
+    {
+      path: journal.path,
+      progress,
+    }
+  );
   if (gaps.length) {
     outcome.evidenceGaps = gaps;
     if (block.kind !== 'merge' && outcome.status === 'completed' && outcome.result?.verification?.status === 'passed') {
