@@ -56,7 +56,7 @@ const methods = {
     'removeRecords',
     'registerArtifactUpload',
   ],
-  artifact: ['put', 'get', 'inspect', 'list', 'remove', 'open', 'probe'],
+  artifact: ['put', 'get', 'inspect', 'list', 'remove', 'open', 'probe', 'objectIdentity'],
 };
 
 const additionalMethods = {

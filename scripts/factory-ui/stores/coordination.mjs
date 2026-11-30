@@ -84,6 +84,8 @@ export function artifactLocationKey({ sha256, purpose }) {
   return 'artifact-locations/' + (purpose === 'coordination' ? 'coordination/' : '') + sha256;
 }
 
+const readArtifact = (store, ref) => store.get(ref);
+
 export function createArtifactRouter({ active, stores, records }) {
   let selected = active;
   const available = stores instanceof Map ? stores : new Map(Object.entries(stores || {}));
@@ -138,9 +140,9 @@ export function createArtifactRouter({ active, stores, records }) {
     },
     put: async (input) => (await authoritative()).put(input),
     list: async (options) => (await authoritative()).list(options),
-    async get(ref) {
+    async get(ref, read = readArtifact) {
       const found = await provider(ref);
-      return found.physical.get(found.mapped);
+      return read(found.physical, found.mapped);
     },
     async inspect(ref) {
       const found = await provider(ref);
@@ -155,12 +157,12 @@ export function createArtifactRouter({ active, stores, records }) {
 
 export function createIssueArtifactRouter({ active, stores, records }) {
   const reader = createArtifactRouter({ active, stores, records });
-  async function get(ref) {
+  async function get(ref, read = readArtifact) {
     try {
-      return await active.get({ ...ref, storeId: active.id });
+      return await read(active, { ...ref, storeId: active.id });
     } catch (error) {
       if (error.code !== 'ARTIFACT_MISSING') throw error;
-      return reader.get(ref);
+      return reader.get(ref, read);
     }
   }
   async function inspect(ref) {
