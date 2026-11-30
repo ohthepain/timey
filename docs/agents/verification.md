@@ -20,6 +20,11 @@ checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
 model is used.
 
+`node scripts/flow-browser.mjs --ci-part=1a --project-discuss --pinned-chat-composer`
+checks pinned drafts and routing across project, issue, folder, and Night Run
+chats. It waits for Night Run tabs to become enabled after the planner opens
+before switching runs by keyboard.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting

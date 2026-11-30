@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "name": "Pinned chat composer retains its conversation across Factory navigation",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--project-discuss", "--pinned-chat-composer"],
+  "timeoutMs": 180000,
+  "source": {
+    "runId": "46460207409",
+    "jobId": "141996362329",
+    "checkout": "86f6827c4d24ddbd9207afbc260040b9f713c8d0",
+    "tree": "10ef911d299f19468b723aa0e9aa051979d23881"
+  }
+}
