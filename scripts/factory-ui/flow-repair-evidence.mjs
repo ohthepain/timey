@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { digest, requireThat, writeJson } from './common.mjs';
 import { redactValue } from './activity.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
+import { coversFocusedCommands } from './flow-browser-evidence.mjs';
 
 function readEvidence(root, file) {
   if (!file) return;
@@ -22,19 +23,21 @@ const repairBrowserObservation = z.object({
   sourceClean: z.boolean().optional(),
   sourceEnvironment: z.record(z.string(), z.string()).optional(),
   fixture: z.string().min(1),
+  command: z.array(z.string()).optional(),
   scenarios: z.array(z.object({ result: z.object({ head: z.string().min(1), revision: z.string().min(1) }) })).min(1),
 });
 
 export function repairBrowserProof(file, { commit, tree }, { attemptId, round }) {
   const parsed = repairBrowserObservation.safeParse(readEvidence(null, file));
   if (!parsed.success) return;
-  const { sourceCommit, sourceTree, sourceEnvironment, fixture, sourceDiff, sourceClean } = parsed.data;
+  const { sourceCommit, sourceTree, sourceEnvironment, fixture, sourceDiff, sourceClean, command } = parsed.data;
   const proof = {
     attemptId,
     round,
     sourceCommit,
     sourceTree,
     environment: { ...sourceEnvironment, fixture },
+    command,
     file,
   };
   return repairProofForCandidate(proof, { commit, tree }, sourceClean === false || Boolean(sourceDiff));
@@ -47,19 +50,38 @@ function repairProofForCandidate(proof, { commit, tree }, dirty) {
   if (receiptMatches({ commit: proof.sourceCommit, tree: sourceTree }, commit, tree)) return { ...proof, sourceTree };
 }
 
-function cleanObservation(observation) {
-  return Boolean(observation) && observation.sourceClean !== false && !observation.sourceDiff;
+function matchingRepairBrowserProof(root, proof = {}, { commit, tree }) {
+  if (proof.qualification || !receiptMatches({ commit: proof.sourceCommit, tree: proof.sourceTree }, commit, tree))
+    return false;
+  return cleanRepairSource(readEvidence(root, proof.file) ?? {}, commit, tree);
 }
 
-function matchingRepairBrowserProof(root, proof = {}, { commit, tree }) {
-  if (proof.qualification || proof.sourceCommit !== commit || proof.sourceTree !== tree) return false;
-  return cleanObservation(readEvidence(root, proof.file));
+function cleanRepairSource(observation, commit, tree) {
+  const { sourceCommit, sourceTree = tree, sourceClean, sourceDiff } = observation;
+  return sourceCommit === commit && sourceTree === tree && sourceClean !== false && sourceDiff === '';
 }
 
 export function priorRepairBrowserProof(root, attempts, candidate) {
   return repairIndexes(attempts)
     .flatMap((index) => readEvidence(root, index)?.attempts ?? [])
     .findLast(({ browserProof }) => matchingRepairBrowserProof(root, browserProof, candidate))?.browserProof;
+}
+
+export function previousRepairRevisions(root, attempts) {
+  return attempts
+    .filter(({ invalidatedAt }) => !invalidatedAt)
+    .flatMap((attempt) => attemptRepairRevisions(root, attempt));
+}
+
+function attemptRepairRevisions(root, attempt) {
+  const history = readEvidence(root, repairIndexes([attempt]).at(-1));
+  if (!history || history.attemptId !== attempt.id) return [];
+  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair));
+}
+
+function repairRevision(attemptId, { round, failure, repairedRevision, browserProof }) {
+  if (!repairedRevision || repairedRevision.tree === failure.revision.tree) return [];
+  return [{ attemptId, round, before: failure.revision, candidate: repairedRevision, browserProof }];
 }
 
 export function pausedMergeRepair(root, attempts = [], head) {
@@ -104,6 +126,98 @@ export function receiptRepairBrowserProof(root, receipt, candidate) {
   if (matchingRepairBrowserProof(root, proof, candidate)) return proof;
 }
 
+const repairChildRows = z.array(
+  z.object({
+    id: z.string(),
+    status: z.enum(['passed', 'failed']),
+    observation: z.string().trim().min(1),
+    nextAction: z.string().trim().min(1).optional(),
+    focusedTests: z.array(z.array(z.string())).optional(),
+  })
+);
+
+export function repairChildObservations(root, proof, { head, tree }) {
+  if (!proof) return [];
+  const { sourceCommit, sourceTree, subIssueProof } = readEvidence(root, proof.file) ?? {};
+  if (receiptMatches({ commit: sourceCommit, tree: sourceTree }, head, tree)) return parseRepairChildren(subIssueProof);
+  return [];
+}
+
+function parseRepairChildren(rows) {
+  const parsed = repairChildRows.safeParse(rows);
+  if (parsed.success && new Set(parsed.data.map(({ id }) => id)).size === parsed.data.length) return parsed.data;
+  return [];
+}
+
+export function receiptFeatureProof(root, receipt, { head, tree }) {
+  const data = readEvidence(root, receipt) ?? {};
+  if (receiptMatches(data.candidate, head, tree)) return deliveryFeatureProof(root, data, data.featureProof?.repairs);
+}
+
+export function deliveryFeatureProof(root, receipt, repairs = []) {
+  if (!repairs.length) return;
+  const { workProof, browserReplays = [], candidate, repairBrowserProof } = receipt;
+  const commands = workProof.attempts.flatMap(({ focusedTests = [] }) => focusedTests);
+  return {
+    requested: workProof.requested,
+    commands,
+    repairs: repairs.map((repair) => ({
+      ...repair,
+      featureCheck: featureCheck(root, repair.candidate, commands, browserReplays, repair.browserProof),
+    })),
+    current: featureCheck(root, candidate, commands, browserReplays, repairBrowserProof),
+  };
+}
+
+function featureCheck(root, candidate, required, replays, repair) {
+  const replay = replays.findLast((entry) => replayCandidateMatches(entry, candidate.commit, candidate.tree));
+  return (
+    passingFeatureReplay(root, candidate, required, replay) ??
+    passingRepairReplay(root, candidate, required, repair) ??
+    outstandingFeatureCheck(candidate, replay)
+  );
+}
+
+function passingFeatureReplay(root, candidate, required, replay) {
+  if (!replayMatches(replay, candidate.commit, candidate.tree) || !coversFocusedCommands(replay.command, required))
+    return;
+  if (verifiedReplay(root, replay, candidate.commit, candidate.tree))
+    return {
+      candidate,
+      command: replay.command,
+      scenarios: replay.scenarios,
+      status: 'passed',
+      evidence: replay.results,
+    };
+}
+
+function passingRepairReplay(root, candidate, required, repair) {
+  if (!matchingRepairBrowserProof(root, repair, candidate)) return;
+  const { command, scenarios } = readEvidence(root, repair.file);
+  if (sameFeatureCommands(command, required) && passingScenarios(scenarios))
+    return { candidate, command, scenarios, status: 'passed', evidence: repair.file };
+}
+
+function sameFeatureCommands(command, required) {
+  return required.length && required.every((check) => JSON.stringify(command) === JSON.stringify(check));
+}
+
+function passingScenarios(scenarios) {
+  return Array.isArray(scenarios) && scenarios.length > 0 && scenarios.every(({ passed }) => passed === true);
+}
+
+function outstandingFeatureCheck(candidate, { command, scenarios, exit } = {}) {
+  return {
+    candidate,
+    command,
+    scenarios,
+    status: 'outstanding',
+    reason: exit
+      ? 'The focused replay failed.'
+      : 'No retained passing replay covers the requested feature on this tree.',
+  };
+}
+
 export function exactDeliveryReceipt(root, flow, { head, tree, pr, revision }) {
   const attempts = [...flow.blocks, ...(flow.retiredBlocks ?? [])]
     .filter(({ kind }) => kind === 'merge')
@@ -134,8 +248,11 @@ function receiptMatches(candidate, head, tree) {
 }
 
 function replayMatches(browser = {}, head, tree) {
-  const candidate = browser.candidate;
-  return candidate?.head === head && candidate.tree === tree && browser.exit === 0;
+  return replayCandidateMatches(browser, head, tree) && browser.exit === 0;
+}
+
+function replayCandidateMatches(browser, head, tree) {
+  return browser.candidate?.head === head && browser.candidate?.tree === tree;
 }
 
 function observedReplayMatches(result = {}, head, tree) {
@@ -182,7 +299,13 @@ export function mergeRepairHistory(folder, attemptId, log) {
         round,
         failedHead: revision.commit,
         startedAt: new Date().toISOString(),
-        failure: { message: error.message, revision, ciRuns: error.githubRuns ?? [], resumedFrom: error.resumeRepair },
+        failure: {
+          message: error.message,
+          revision,
+          ciRuns: error.githubRuns ?? [],
+          ciFailure: error.ciFailure,
+          resumedFrom: error.resumeRepair,
+        },
         log: existsSync(log) ? retainRepairFile(directory, 'merge.log', readFileSync(log)) : null,
         conversation: {},
       };
@@ -195,6 +318,7 @@ export function mergeRepairHistory(folder, attemptId, log) {
           record.finishedAt = new Date().toISOString();
           record.failure.evidence = outcome.failureEvidence;
           record.failure.checks = outcome.failedChecks;
+          record.failure.handoff = outcome.failureHandoff;
           record.checkoutFingerprint = outcome.checkoutFingerprint;
           record.candidate = outcome.candidate;
           record.repairedRevision = outcome.repairedRevision;
@@ -216,6 +340,9 @@ export function mergeRepairHistory(folder, attemptId, log) {
     },
     get hasRepairs() {
       return attempts.length > 0;
+    },
+    revisions() {
+      return attempts.flatMap((repair) => repairRevision(attemptId, repair));
     },
     browserProof(candidate) {
       return attempts

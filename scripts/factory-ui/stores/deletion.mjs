@@ -103,7 +103,9 @@ async function requireNoIncoming(project, issueId) {
     const label = type === membershipType ? 'Contains sub-issue' : type;
     return `${source}, ${label} ${id}${note ? ' — ' + note : ''}`;
   });
-  throw storeFailure('STORE_ISSUE_REFERENCED', 'Active issue references prevent deletion. ' + holders.join('; '));
+  throw storeFailure('STORE_ISSUE_REFERENCED', 'Active issue references prevent deletion. ' + holders.join('; '), {
+    referenceIssueIds: named.map(({ issueId }) => issueId),
+  });
 }
 
 async function retirementScopes(project, operation, files, annotationPairs, seal, indexed) {

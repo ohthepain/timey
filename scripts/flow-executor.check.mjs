@@ -1142,7 +1142,13 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   const child = { id: 'asset-storage', title: 'Asset Storage', requestedProof: 'Run the Asset Storage browser check.' };
   const focusedCommand = ['node', 'scripts/flow-browser.mjs', '--asset-storage'];
   const gitAt = (cwd, ...args) => f.git('-C', cwd, ...args);
+  let firstReadiness = true;
   const f = mergeFixture(t, {
+    onReady() {
+      if (!firstReadiness) return;
+      firstReadiness = false;
+      throw Object.assign(Error('Fixture CI failure on the first repair.'), { code: 'ci-failure' });
+    },
     browser(input) {
       assert.deepEqual(input.args, focusedCommand.slice(1));
       writeBrowserEvidenceFixture(input, {
@@ -1191,7 +1197,9 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   const verdictPath = join(f.root, '.issues', 'child-work.json');
   writeFileSync(
     verdictPath,
-    JSON.stringify([{ id: child.id, status: 'passed', observation: 'Work browser check passed.' }])
+    JSON.stringify([
+      { id: child.id, status: 'passed', observation: 'Work browser check passed.', focusedTests: [focusedCommand] },
+    ])
   );
   const subIssueProof = { path: verdictPath, sha256: digest(readFileSync(verdictPath)) };
   f.flow.blocks.push({
@@ -1211,11 +1219,13 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   writeFileSync(join(f.root, 'source.txt'), 'Target source.\n');
   f.git('commit', '-am', 'Advance target with conflicting source');
   const repairTurn = f.connection.turn.bind(f.connection);
+  const repairHeads = [];
   f.connection.turn = async (...args) => {
-    assert.match(gitAt(checkout, 'ls-files', '-u'), /source.txt/);
-    writeFileSync(join(checkout, 'source.txt'), 'Work and target source.\n');
+    if (!repairHeads.length) assert.match(gitAt(checkout, 'ls-files', '-u'), /source.txt/);
+    writeFileSync(join(checkout, 'source.txt'), `Work and target source, repair ${repairHeads.length + 1}.\n`);
     gitAt(checkout, 'add', 'source.txt');
-    gitAt(checkout, 'commit', '--no-edit');
+    gitAt(checkout, 'commit', '-m', 'Repair candidate');
+    repairHeads.push(gitAt(checkout, 'rev-parse', 'HEAD'));
     await repairTurn(...args);
     const path = '.issues/merge-target-update.json';
     writeFileSync(
@@ -1256,7 +1266,7 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   assert.equal(receipt.workProof.groupAttempts[0].file.sha256, subIssueProof.sha256);
   const { repairBrowserProof } = receipt;
   assert.equal(repairBrowserProof.attemptId, 'attempt-2');
-  assert.equal(repairBrowserProof.round, 1);
+  assert.equal(repairBrowserProof.round, 2);
   assert.equal(repairBrowserProof.sourceCommit, receipt.candidate.commit);
   assert.equal(repairBrowserProof.sourceTree, receipt.candidate.tree);
   assert.deepEqual(repairBrowserProof.environment, {
@@ -1265,6 +1275,14 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   });
   assert.equal(digest(readFileSync(repairBrowserProof.file.path)), repairBrowserProof.file.sha256);
   assert.equal(receipt.jobs[0].jobId, '91');
+  assert.deepEqual(
+    receipt.featureProof.repairs.map(({ candidate }) => candidate.commit),
+    repairHeads
+  );
+  assert.deepEqual(receipt.featureProof.commands, [focusedCommand]);
+  assert.equal(receipt.featureProof.current.status, 'passed');
+  assert.equal(receipt.featureProof.current.candidate.tree, receipt.candidate.tree);
+  assert.deepEqual(receipt.featureProof.current.scenarios, [{ name: 'Asset Storage', passed: true }]);
   const artifacts = await openArtifactStore({ id: 'proof', kind: 'files' }, { root: f.root, projectId: 'factory' });
   const manifest = await collectEvidence({ root: f.root, flow: outcome, artifacts });
   assert.deepEqual(manifest.gaps, []);
@@ -1274,9 +1292,15 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   const screenshot = receipt.browser.files.find(({ path }) => path.endsWith('.png'));
   assert.equal(digest(readFileSync(screenshot.path)), screenshot.sha256);
   await verifyDeliveredBrowserRetrospective(f, outcome, repairBrowserProof);
+  delete receipt.browser;
+  receipt.browserReplays = receipt.browserReplays.filter(({ candidate }) => candidate.head !== outcome.result.head);
+  const withoutReplay = JSON.stringify(receipt);
+  writeFileSync(outcome.result.deliveryReceipt.path, withoutReplay);
+  outcome.result.deliveryReceipt.sha256 = digest(withoutReplay);
+  await verifyDeliveredBrowserRetrospective(f, outcome, repairBrowserProof, false);
 });
 
-async function verifyDeliveredBrowserRetrospective(f, merge, proof) {
+async function verifyDeliveredBrowserRetrospective(f, merge, proof, retained = true) {
   f.service.store.directory = join(f.root, '.issues');
   f.service.codex = f.connection;
   const retro = await runRetro(
@@ -1303,18 +1327,24 @@ async function verifyDeliveredBrowserRetrospective(f, merge, proof) {
   );
   const index = JSON.parse(readFileSync(retro.evidence[0].path));
   const [delivery] = JSON.parse(readFileSync(index.sections.deliveryReceipts.path));
-  const [work, replay] = JSON.parse(readFileSync(index.sections.groupVerifications.path));
+  const [work, ...replays] = JSON.parse(readFileSync(index.sections.groupVerifications.path));
   const closure = JSON.parse(readFileSync(index.sections.groupClosure.path));
   assert.equal(work.attemptId, 'work-1');
   assert.equal(digest(readFileSync(work.proof.path)), work.proof.sha256);
-  assert.equal(replay.finalCandidate, true);
-  assert.deepEqual(replay.candidate, { head: delivery.candidate.commit, tree: delivery.candidate.tree });
-  assert.equal(replay.delivered.jobs[0].jobId, '91');
-  assert.equal(replay.delivered.comparisonTarget, delivery.comparisonTarget);
-  assert.equal(replay.children[0].id, closure.children[0].id);
-  assert.equal(digest(readFileSync(replay.log.path)), replay.log.sha256);
-  assert.match(closure.children[0].applicability, /earlier tree/);
-  assert.equal(closure.children[0].browserReplay.log.sha256, replay.log.sha256);
+  assert.equal(closure.featureProof.current.status, retained ? 'passed' : 'outstanding');
+  if (retained) {
+    const replay = replays.find(({ finalCandidate }) => finalCandidate);
+    assert.deepEqual(replay.candidate, { head: delivery.candidate.commit, tree: delivery.candidate.tree });
+    assert.equal(replay.delivered.jobs[0].jobId, '91');
+    assert.equal(replay.delivered.comparisonTarget, delivery.comparisonTarget);
+    assert.equal(replay.children[0].id, closure.children[0].id);
+    assert.equal(digest(readFileSync(replay.log.path)), replay.log.sha256);
+    assert.match(closure.children[0].applicability, /replay covers the earlier check/);
+    assert.equal(closure.children[0].browserReplay.log.sha256, replay.log.sha256);
+  } else {
+    assert.equal(closure.children[0].outstandingProof, f.issue.issue_group.children[0].requestedProof);
+    assert.equal(closure.children[0].browserReplay, undefined);
+  }
   assert.equal(delivery.repairBrowserProof.file.sha256, proof.file.sha256);
   assert.equal(digest(readFileSync(delivery.repairBrowserProof.file.path)), proof.file.sha256);
   assert.match(readFileSync(delivery.repairBrowserProof.file.path, 'utf8'), /GitHub responses are simulated/);
@@ -3561,6 +3591,112 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
   assert.ok(interval('repair').repairAttemptId.endsWith('-repair-1'));
   assert.ok(interval('repair').turnId);
   assert.equal(interval('merge-confirmation').mergedRevision, result.result.revision);
+});
+
+test('Merge Retry links the interrupted CI failure and attributes only Retry time to the handoff', async (t) => {
+  const { assertChecks } = await import('./factory-ui/strategy-readiness.mjs');
+  const availableAt = new Date(Date.now() - 21 * 60_000).toISOString();
+  const runs = ['77', '78'];
+  const checks = runs.map((runId, index) => ({
+    __typename: 'CheckRun',
+    name: 'Verify ' + runId,
+    status: 'COMPLETED',
+    conclusion: 'FAILURE',
+    completedAt: availableAt,
+    detailsUrl: `https://github.com/test/fixture/actions/runs/${runId}/job/${88 + index}`,
+  }));
+  const downloaded = [];
+  let outage = true;
+  let repaired = false;
+  let revision;
+  const f = mergeFixture(t, {
+    onReady() {
+      if (repaired) return;
+      try {
+        assertChecks(checks);
+      } catch (error) {
+        throw Object.assign(error, { observedChecks: checks });
+      }
+    },
+    async github(args) {
+      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      if (args[0] === 'api') {
+        const runId = args[1].split('/').at(-1);
+        if (runId === '78' && outage) throw Object.assign(Error('TLS handshake timeout'), { transient: true });
+        return JSON.stringify({ head_sha: revision, run_attempt: 1 });
+      }
+      if (args[1] === 'download') throw Error('No verification artifact was uploaded.');
+      assert.equal(args[1], 'view');
+      assert.equal(args[args.indexOf('--attempt') + 1], '1');
+      downloaded.push(args[2]);
+      return 'Failed output for CI run ' + args[2];
+    },
+  });
+  await f.run('understand');
+  const { checkout } = f.flow.workspace;
+  const git = (...args) => f.git('-C', checkout, ...args);
+  revision = git('rev-parse', 'HEAD');
+  const comparisonTarget = f.git('rev-parse', 'dev');
+  const first = await f.run('merge');
+  assert.equal(first.status, 'blocked');
+  assert.match(first.summary, /TLS handshake timeout/);
+  const checkpoint = first.result.ciCheckpoint;
+  assert.equal(checkpoint.head, revision);
+  assert.equal(checkpoint.target, comparisonTarget);
+  assert.deepEqual(
+    checkpoint.jobs.map(({ runId, jobId }) => [runId, jobId]),
+    [
+      ['77', '88'],
+      ['78', '89'],
+    ]
+  );
+  const retained = checkpoint.retained[0].evidence[0];
+  assert.equal(digest(readFileSync(retained.path)), retained.sha256);
+  assert.deepEqual(downloaded, ['77']);
+  const turn = f.connection.turn.bind(f.connection);
+  f.connection.turn = async (...args) => {
+    const input = JSON.parse(args[2]);
+    assert.equal(input.failedRevision, revision);
+    assert.deepEqual(
+      input.ciRuns.map(({ runId, checks: [check] }) => [runId, check.jobId]),
+      [
+        ['77', '88'],
+        ['78', '89'],
+      ]
+    );
+    assert.deepEqual(
+      input.evidence.map(({ path }) => readFileSync(path, 'utf8')),
+      ['Failed output for CI run 77', 'Failed output for CI run 78']
+    );
+    writeFileSync(join(checkout, 'source.txt'), 'Repair the reproduced CI failure.\n');
+    git('commit', '-am', 'Repair the reproduced CI failure');
+    repaired = true;
+    return turn(...args);
+  };
+  outage = false;
+  const retry = await f.run('merge', { attempts: [{ id: 'attempt-2', ...first }] });
+  assert.equal(retry.result.revision, 'actual-merge');
+  assert.deepEqual(downloaded, runs);
+
+  const timing = JSON.parse(readFileSync(retry.evidence.find(({ key }) => key === 'mergeTiming').path));
+  const handoffs = timing.intervals.filter(({ phase }) => phase === 'failure-evidence-available');
+  assert.equal(handoffs.length, 2);
+  for (const handoff of handoffs) {
+    assert.equal(handoff.revision, revision);
+    assert.equal(handoff.target, comparisonTarget);
+    assert.equal(handoff.availableAt, availableAt);
+    assert.deepEqual(handoff.firstObservedAttemptIds, ['attempt-2']);
+    assert.equal(handoff.handoffAttemptId, timing.attemptId);
+    assert.equal(handoff.startedAt, timing.startedAt);
+    assert.ok(handoff.elapsedMs < Date.parse(handoff.handoffAt) - Date.parse(availableAt));
+  }
+  const index = JSON.parse(readFileSync(retry.evidence.find(({ label }) => label === 'Merge repair index').path));
+  assert.deepEqual(index.attempts[0].failure.handoff, handoffs);
+  assert.equal(handoffs[0].collectedAt, checkpoint.retained[0].collectedAt);
+  t.diagnostic(
+    'Retry reused retained run 77 job 88 output, collected run 78 job 89 output, and recorded both handoffs.'
+  );
+  t.diagnostic(`Original check completed at ${availableAt}. Retry timing began at ${timing.startedAt}.`);
 });
 
 test('Merge stops when repairs cycle back to the same failing source tree', async (t) => {

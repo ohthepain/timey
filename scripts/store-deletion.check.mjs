@@ -1,8 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import {
   S3Client,
   DeleteObjectsCommand,
@@ -21,6 +20,7 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { deleteArchivedIssueReport } from './factory-ui/issue-report-storage.mjs';
 import { registerProjectStores } from './factory-ui/stores/report-access.mjs';
+import { deleteProjectIssues } from './factory-ui/project-issue-deletion.mjs';
 import { createArtifactRouter } from './factory-ui/stores/coordination.mjs';
 import { retireDeletionCleanupReceipt } from './factory-ui/stores/deletion-receipts.mjs';
 import { runMetadataOperation } from './factory-ui/stores/metadata-operation.mjs';
@@ -348,6 +348,43 @@ test('Sequential membership serializes owners and releases a deleted master’s 
   assert.deepEqual(await incoming('first'), []);
   assert.equal((await f.del('first')).deleted, true);
   assert.deepEqual(await incoming('second'), [['left', 'contains-sub-issue']]);
+});
+
+test('Delete selected removes an archived master and its selected sub-issues in one batch', async (t) => {
+  const f = await fixture(t);
+  t.after(registerProjectStores(f.root, f.project));
+  for (const id of ['child', 'master']) await f.add(id);
+  const { expected, writes } = await planMembershipChanges(f.project, [
+    {
+      masterId: 'master',
+      orderChildren: () => ['child'],
+      storeId: 'files',
+      artifactStoreId: 'artifacts',
+    },
+  ]);
+  await f.project.coordination.commit('attach-child', expected, writes);
+  await f.project.refresh();
+
+  const service = { root: f.root, ownServer() {}, lifecycleTasks: new Map(), store: { runs: [] } };
+  const childOnly = [{ id: 'child', location: 'archive' }];
+  const preview = await deleteProjectIssues(service, null, { action: 'preview', selected: childOnly });
+  const blocked = await deleteProjectIssues(service, null, {
+    action: 'delete',
+    selected: childOnly,
+    basis: preview.basis,
+  });
+  assert.equal(blocked.results[0].status, 'kept');
+  assert.match(blocked.results[0].reason, /master, Contains sub-issue/);
+  assert.ok(existsSync(join(f.root, '.issues/archive/child.md')));
+
+  const selected = ['child', 'master'].map((id) => ({ id, location: 'archive' }));
+  const { basis } = await deleteProjectIssues(service, null, { action: 'preview', selected });
+  const { results } = await deleteProjectIssues(service, null, { action: 'delete', selected, basis });
+  assert.deepEqual(
+    results,
+    selected.map(({ id }) => ({ id, status: 'deleted' }))
+  );
+  for (const { id } of selected) assert.equal(existsSync(join(f.root, '.issues/archive', id + '.md')), false);
 });
 
 test('Sequential membership creates the full fifty-child group in one confirmed operation', async (t) => {

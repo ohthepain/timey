@@ -172,15 +172,19 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         visitors ? scanRetained(client, visitors) : readRetained(client)
       );
     },
-    retainedIssuePayloads(issueId, visitors) {
+    retainedIssuePayloads(issueId, visitBatch) {
       return transaction('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', async (client) => {
         let after = ['', ''];
         for (;;) {
           const page = await referencesForIssue(client, scope, issueId, after);
           if (!page.length) return;
-          for (const source of page) {
-            if (source.key) await visitors.visitRecord(record(source));
-            if (source.receipt) await visitors.visitReceipt({ id: source.source_id, receipt: source.receipt });
+          for (let offset = 0; offset < page.length; offset += 4) {
+            await visitBatch(
+              page.slice(offset, offset + 4).map((source) => ({
+                record: record(source.key ? source : null),
+                receipt: source.receipt && { id: source.source_id, receipt: source.receipt },
+              }))
+            );
           }
           after = [page.at(-1).kind, page.at(-1).source_id];
         }

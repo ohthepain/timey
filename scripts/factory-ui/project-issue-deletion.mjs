@@ -46,6 +46,43 @@ async function deleteIssue(service, workflow, row) {
   return 'deleted';
 }
 
+function requeueUnblockedIssues(pending, deferred, deleted) {
+  for (const [row, holders] of deferred) {
+    if (!holders.every((id) => deleted.has(id))) continue;
+    pending.push(row);
+    deferred.delete(row);
+  }
+}
+
+async function deleteReviewedIssues(service, workflow, rows, onProgress) {
+  const results = new Map();
+  const deleted = new Set();
+  const deferred = new Map();
+  const pending = [...rows];
+  for (const row of pending) {
+    results.delete(row.id);
+    onProgress({ currentId: row.id, processed: results.size, deleted: deleted.size, total: rows.length });
+    try {
+      const status = await deleteIssue(service, workflow, row);
+      results.set(row.id, { id: row.id, status });
+      if (status === 'deleted') {
+        deleted.add(row.id);
+        requeueUnblockedIssues(pending, deferred, deleted);
+      }
+    } catch (error) {
+      results.set(row.id, { id: row.id, status: 'kept', reason: error.message });
+      if (error.pending) break;
+      if (error.code === 'STORE_ISSUE_REFERENCED' && error.referenceIssueIds?.length)
+        deferred.set(row, error.referenceIssueIds);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return rows.map(
+    ({ id }) =>
+      results.get(id) ?? { id, status: 'kept', reason: 'Another deletion is pending. Finish it before retrying.' }
+  );
+}
+
 export async function deleteProjectIssues(service, workflow, { action, selected, basis }, onProgress = () => {}) {
   service.ownServer();
   requireThat(['preview', 'delete'].includes(action), 'Choose whether to review or confirm deletion.');
@@ -75,24 +112,8 @@ export async function deleteProjectIssues(service, workflow, { action, selected,
     'A selected-issue deletion is already running.'
   );
   service.issueStorageTasks.add(task);
-  const results = [];
-  let deleted = 0;
   try {
-    for (const row of rows) {
-      onProgress({ currentId: row.id, processed: results.length, deleted, total: rows.length });
-      try {
-        const status = await deleteIssue(service, workflow, row);
-        results.push({ id: row.id, status });
-        if (status === 'deleted') deleted++;
-      } catch (error) {
-        results.push({ id: row.id, status: 'kept', reason: error.message });
-        if (error.pending) break;
-      }
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    for (const { id } of rows.slice(results.length))
-      results.push({ id, status: 'kept', reason: 'Another deletion is pending. Finish it before retrying.' });
-    return { results };
+    return { results: await deleteReviewedIssues(service, workflow, rows, onProgress) };
   } finally {
     service.issueStorageTasks.delete(task);
   }
