@@ -308,6 +308,7 @@ async function continuePausedRepair(service, ctx, workspace, provider, pr, { tar
   error.resumeRepair = failure.resumedFrom;
   error.failedRevision = failure.revision.commit;
   error.githubRuns = failure.ciRuns;
+  state.failedJobs = (failure.ciRuns ?? []).flatMap(({ checks }) => checks);
   error.ciFailure = failure.ciFailure;
   error.retainedChecks = failure.checks;
   await repairCandidate(service, ctx, workspace, error, options, state);
@@ -498,6 +499,7 @@ async function requireObservedChecks(ctx, provider, error, pr, state) {
     const startedAt = new Date().toISOString();
     try {
       await state.ci.retain(provider, error, state.candidate, pr.number);
+      state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
     } finally {
       state.timing.record('failure-evidence-collection', {
         revision: state.candidate.head,
@@ -590,7 +592,7 @@ function retainDeliveryReceipt(service, ctx, state, provider, workspace, result)
     workProof,
     repairBrowserProof: repairProof,
     browserReplays: [...state.browser.values()].filter(Boolean),
-    compatibility: state.compatibility.get(candidate.commit),
+    compatibility: state.compatibility.get(candidate.commit + ':' + result.target),
     ...(browser && { browser, browserProofReason: 'Focused scenarios rerun on this candidate commit and tree.' }),
   };
   const repairs = [...previousRepairRevisions(service.root, ctx.block.attempts), ...state.repairHistory.revisions()];
@@ -645,12 +647,14 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
 }
 
 async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
-  const { head } = state.candidate;
-  if (state.compatibility.has(head)) return;
-  const directory = join(state.folder, 'compatibility-' + head);
-  const evidence = await runMergeCompatibility(ctx, workspace, directory, state.originalHead, state.candidate, execute);
+  const { head, target } = state.candidate;
+  const key = head + ':' + target;
+  if (state.compatibility.has(key)) return;
+  const directory = join(state.folder, 'compatibility-' + head + '-' + target);
+  const comparison = { ...state.candidate, jobs: state.failedJobs };
+  const evidence = await runMergeCompatibility(ctx, workspace, directory, state.originalHead, comparison, execute);
   state.compatibility.set(
-    head,
+    key,
     evidence.find(({ key }) => key === 'compatibility')
   );
   state.evidence.push(...evidence);
