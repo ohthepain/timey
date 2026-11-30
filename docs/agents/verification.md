@@ -59,6 +59,11 @@ checks linked-thread ordering, unavailable history and complete oversized retro
 evidence. The initial message stays below 16,000 characters; the referenced files
 retain beginning, middle and end, matching digests and survive session closure.
 These fixtures start no live model or production retro.
+`node scripts/flow-browser.mjs --ci-part=2 --retro-report` retries a failed
+Retro, checks that Cleanup removes the fixture checkout, and opens each retained
+follow-up from the closed issue report. The opted-in closure test in
+`scripts/flow.check.mjs` finishes Retro while a view is loading and checks that
+the older view keeps recovery controls unavailable until a fresh view arrives.
 `node scripts/discussion-evidence-provider.mjs` separately checks the configured
 live provider against a disposable Git repository and a linked input above the
 provider text limit. It verifies actual native file/history reads and retrieval
