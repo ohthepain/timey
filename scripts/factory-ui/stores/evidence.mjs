@@ -155,12 +155,17 @@ export async function collectEvidence({
   return manifest;
 }
 
+function verifiedBytes(bytes, file) {
+  return bytes.length === file.bytes && digest(bytes) === file.sha256;
+}
+
 async function retain(directory, file, artifacts) {
   if (!validDigest(file.sha256)) throw evidenceError('The evidence manifest digest is invalid.');
-  const bytes = Buffer.from(await artifacts.get(file.ref));
-  if (digest(bytes) !== file.sha256 || bytes.length !== file.bytes)
-    throw evidenceError('Retained evidence bytes differ from the manifest.');
   const path = join(directory, file.sha256);
+  const cached = await controlledBytes(path, [directory]).catch(() => null);
+  if (cached && verifiedBytes(cached, file)) return { ...file, localPath: path };
+  const bytes = Buffer.from(await artifacts.get(file.ref));
+  if (!verifiedBytes(bytes, file)) throw evidenceError('Retained evidence bytes differ from the manifest.');
   const temporary = path + '.' + randomUUID();
   try {
     const handle = await open(temporary, 'wx', 0o600);
@@ -177,12 +182,24 @@ async function retain(directory, file, artifacts) {
   return { ...file, localPath: path };
 }
 
-export async function hydrateEvidence({ manifest, artifacts, directory }) {
+export function assertEvidenceManifest(manifest) {
   if (manifest?.version !== 1 || !Array.isArray(manifest.files) || !Array.isArray(manifest.gaps))
     throw evidenceError('The evidence manifest is invalid.');
+}
+
+async function evidenceDirectory(directory) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   if (lstatSync(directory).isSymbolicLink()) throw evidenceError('Evidence materialization requires a real directory.');
-  const target = await realpath(directory);
+  return realpath(directory);
+}
+
+export async function materializeEvidenceFile({ file, artifacts, directory }) {
+  return retain(await evidenceDirectory(directory), file, artifacts);
+}
+
+export async function hydrateEvidence({ manifest, artifacts, directory }) {
+  assertEvidenceManifest(manifest);
+  const target = await evidenceDirectory(directory);
   const files = [];
   const gaps = [...manifest.gaps];
   for (let index = 0; index < manifest.files.length; index += 4) {

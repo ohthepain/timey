@@ -12,6 +12,8 @@ import { readSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { evidencePath } from './factory-ui/stores/evidence.mjs';
 import { setImmediate } from 'node:timers/promises';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { newFlow } from './factory-ui/flow-store.mjs';
+import { digest } from './factory-ui/common.mjs';
 
 function fixture(t, flow = null) {
   const f = gitFixture(t, 'store-runtime-');
@@ -28,7 +30,13 @@ function fixture(t, flow = null) {
   );
   if (flow)
     writeFileSync(join(f.root, '.issues/flows/20261122-runtime/flow.json'), JSON.stringify(flow, null, 2) + '\n');
-  const service = { root: f.root, ownServer() {}, flows: { active: new Map() } };
+  const service = {
+    root: f.root,
+    ownServer() {},
+    flows: { active: new Map() },
+    lifecycleTasks: new Map(),
+    store: { runs: [] },
+  };
   t.after(() => closeProjectStores(service));
   return { ...f, report, service };
 }
@@ -224,7 +232,7 @@ void test('confirmed storage clears a startup warning through serialized polling
   assert.match(displayed.sharedQueueWarning, /Shared storage is unavailable/);
 });
 
-void test('selected issue display does not wait for evidence hydration or refresh the entire store again', async (t) => {
+void test('selected issue display does not wait for the evidence manifest or refresh the entire store again', async (t) => {
   const f = fixture(t);
   const stores = await ensureProjectStores(f.service, { fresh: true });
   const flows = createIssueFlows(f.service, { executor: { close() {} }, observer: { observe: async () => ({}) } });
@@ -249,16 +257,104 @@ void test('selected issue display does not wait for evidence hydration or refres
   await entered.promise;
   assert.equal(view.storeStatus.available, true);
   await flows.storageView('20261122-runtime');
-  assert.equal(reads, 1, 'Selected issue polls share the evidence hydration.');
+  assert.equal(reads, 1, 'Selected issue polls share the evidence manifest load.');
   let filesReady = false;
   const files = flows.files('20261122-runtime').then(() => {
     filesReady = true;
   });
   await setImmediate();
-  assert.equal(filesReady, false, 'Explicit file reads wait for the shared evidence hydration.');
+  assert.equal(filesReady, false, 'File listings wait for the shared evidence manifest.');
   release.resolve();
   await files;
   assert.equal(reads, 1);
+});
+
+void test('retained evidence opens fetch only the requested body and verify it on cold and warm caches', async (t) => {
+  const f = fixture(t);
+  const id = '20261122-runtime';
+  const directory = join(f.root, '.issues/evidence/retained');
+  mkdirSync(directory, { recursive: true });
+  const evidence = [
+    { name: 'proof.txt', body: 'Proof from an earlier runner.\n' },
+    { name: 'command.log', body: 'fatal: command failed on the earlier runner\n', key: 'log' },
+    { name: 'unopened.txt', body: 'Unrelated evidence.\n' },
+  ].map(({ name, body, key }) => {
+    const path = join(directory, name);
+    writeFileSync(path, body);
+    return { path, body, sha256: digest(body), key };
+  });
+  const [proof, log, unopened] = evidence;
+  const flow = newFlow({ id, title: 'Retained evidence', content: f.report, request_type: 'feature' }, {});
+  flow.blocks
+    .find(({ kind }) => kind === 'work')
+    .attempts.push({
+      id: 'earlier-attempt',
+      status: 'blocked',
+      evidence: evidence.map(({ path, sha256, key }) => ({ path, sha256, key })),
+    });
+  writeFileSync(join(f.root, '.issues/flows', id, 'flow.json'), JSON.stringify(flow));
+  const stores = await ensureProjectStores(f.service, { fresh: true });
+  rmSync(directory, { recursive: true });
+  const reads = [];
+  const failures = new Map();
+  async function countBodyReads(stores) {
+    const physical = (await stores.issueArtifacts(id)).physical;
+    const get = physical.get.bind(physical);
+    t.mock.method(physical, 'get', async (ref) => {
+      reads.push(ref.sha256);
+      if (failures.has(ref.sha256)) return failures.get(ref.sha256)();
+      return get(ref);
+    });
+  }
+  await countBodyReads(stores);
+  const flows = createIssueFlows(f.service, { executor: { close() {} }, observer: { observe: async () => ({}) } });
+  t.after(() => flows.close());
+  assert.equal((await flows.view(id, { requestOnly: true })).issue.id, id);
+  assert.deepEqual(reads, [], 'Opening an issue with a cold cache reads no evidence bodies.');
+
+  const listing = await flows.files(id);
+  assert.ok(listing.files.includes('source.txt'));
+  assert.deepEqual(
+    listing.evidence.map(({ path, sha256 }) => [path, sha256]).sort(),
+    evidence.map(({ path, sha256 }) => [path, sha256]).sort()
+  );
+  assert.deepEqual(reads, [], 'Listing retained files reads no evidence bodies.');
+
+  const { artifacts } = await flows.view(id, { requestOnly: true });
+  assert.deepEqual(artifacts.map(({ originalPath }) => originalPath).sort(), evidence.map(({ path }) => path).sort());
+  const proofId = artifacts.find(({ originalPath }) => originalPath === proof.path).id;
+  const logId = artifacts.find(({ originalPath }) => originalPath === log.path).id;
+  assert.deepEqual(reads, [], 'Rendering cold artifact links and the command log link reads no evidence bodies.');
+
+  failures.set(proof.sha256, () => Buffer.alloc(Buffer.byteLength(proof.body), 'x'));
+  await assert.rejects(flows.file(id, proof.path), /unavailable|corrupt/);
+  assert.deepEqual(reads.splice(0), [proof.sha256], 'A same-length corrupt response cannot pass the digest check.');
+  failures.delete(proof.sha256);
+  assert.equal((await flows.file(id, proof.path, proofId)).content, proof.body);
+  assert.deepEqual(reads.splice(0), [proof.sha256]);
+
+  assert.equal(readFileSync(await flows.commandLog(id, logId), 'utf8'), log.body);
+  assert.deepEqual(reads.splice(0), [log.sha256]);
+
+  failures.set(unopened.sha256, () => {
+    throw Object.assign(Error('Fixture evidence is missing.'), { code: 'ARTIFACT_MISSING' });
+  });
+  await assert.rejects(flows.file(id, unopened.path), /unavailable|corrupt|missing/);
+  assert.deepEqual([...new Set(reads.splice(0))], [unopened.sha256], 'A missing body never fetches another file.');
+
+  await closeProjectStores(f.service);
+  await countBodyReads(await ensureProjectStores(f.service, { fresh: true }));
+  assert.equal((await flows.file(id, proof.path)).content, proof.body);
+  const cachedLog = await flows.commandLog(id, logId);
+  assert.equal(readFileSync(cachedLog, 'utf8'), log.body);
+  f.service.storeStatus = { unavailable: true };
+  assert.equal((await flows.file(id, cachedLog)).content, log.body, 'Earlier cache paths can be opened offline.');
+  f.service.storeStatus = { available: true };
+  assert.deepEqual(reads, [], 'A restarted runner reuses verified files and logs from the warm cache.');
+
+  writeFileSync(cachedLog, Buffer.alloc(Buffer.byteLength(log.body), 'x'));
+  assert.equal(readFileSync(await flows.commandLog(id, logId), 'utf8'), log.body);
+  assert.deepEqual(reads.splice(0), [log.sha256], 'A changed cache entry is repaired using only its retained body.');
 });
 
 void test('runtime imports merged reports and large history exactly, preserving issue numbers and source checkout', async (t) => {

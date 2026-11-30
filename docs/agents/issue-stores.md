@@ -117,7 +117,10 @@ no sooner than 30 seconds after the previous refresh finishes. After a server
 restart, cached issues remain read-only until storage is confirmed. A failed
 refresh shows a warning and preserves cached browsing. Shared edits and execution
 still wait for fresh authoritative checks. Opening an issue refreshes its retained
-evidence in the background; opening a retained file waits for that file's evidence.
+evidence manifest in the background. Issue views and evidence listings use
+manifest metadata. Opening a file or command log verifies the requested bytes
+against the saved digest and reuses a valid local copy. Execution paths that
+verify multiple pieces of evidence can still hydrate them in bulk.
 
 Rebuilding an idle flow saves its changed structure and confirmed operation in
 one Coordination transaction. The transaction checks the catalog, original flow,

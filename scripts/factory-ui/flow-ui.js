@@ -4403,7 +4403,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       const result = await json(
         flowFile
           ? `/api/flow-file?issue=${encodeURIComponent(file.issueId)}&path=${encodeURIComponent(path)}`
-          : `/api/shown-file?path=${encodeURIComponent(path)}`
+          : `/api/shown-file?path=${encodeURIComponent(path)}${artifactId ? `&issue=${encodeURIComponent(file.issueId)}&artifact=${encodeURIComponent(artifactId)}` : ''}`
       );
       if (result.error) throw new Error(result.error);
       if (inspectedFile !== file) return;
