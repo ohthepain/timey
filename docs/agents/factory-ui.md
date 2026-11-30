@@ -142,9 +142,11 @@ wheel on the sub-issue it is working on.
 The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
 from the sidebar or add them with the picker. Order the issues and save the
 draft. The **×** confirms removal of a draft or hides a finished run while
-retaining its history. Running tabs stay visible until the run ends. Use **Same blast radius** to review possible
-master groups or **Different blast radii** to review the overlap among
-independent work items. A master uses the first selected issue's folder and
+retaining its history. To remove a finished report and its timing history,
+select its tab, choose **Delete** in **Plan**, and confirm. The issues and their
+current state are kept. Running tabs stay visible until the run ends. Use
+**Same blast radius** to review possible master groups or **Different blast radii**
+to review the overlap among independent work items. A master uses the first selected issue's folder and
 target. Its children keep their own folders. The issues must be eligible and
 share compatible stores and a target. Creating the master also saves the draft
 with the master in the reviewed order. Select **Stacked Master** for a bug or
