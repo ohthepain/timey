@@ -89,9 +89,9 @@
     list.innerHTML = current.notes
       .map(
         (note, index) => `<li class="local-note${note.done ? ' is-done' : ''}" data-note-id="${note.id}">
-      <div class="local-note-row"><input type="checkbox" data-note-complete="${note.id}" aria-label="Complete note: ${escape(note.text)}"${note.done ? ' checked' : ''}><button type="button" class="local-note-title" data-note-edit="${note.id}">${escape([...sentences.segment(note.text)][0].segment.trim())}</button></div>
+      <div class="local-note-row"><input type="checkbox" data-note-complete="${note.id}" aria-label="Complete note: ${escape(note.text)}"${note.done ? ' checked' : ''}><button type="button" class="local-note-title" data-note-edit="${note.id}">${escape([...sentences.segment(note.text)][0].segment.trim())}</button>
+      <button type="button" class="icon-button chat-icon-button" data-note-action="discuss" data-note="${note.id}" aria-label="Discuss note" title="Discuss note"><img src="/assets/chat-icons/icon_chat_notepad.png" alt="" width="24" height="24" /></button></div>
       <details data-note="${note.id}"${expanded.has(note.id) ? ' open' : ''}><summary>Actions</summary><div class="local-note-actions">
-      <button type="button" class="small-button" data-note-action="discuss" data-note="${note.id}">Discuss</button>
       <button type="button" class="small-button" data-note-action="issue" data-note="${note.id}">Turn into issue</button>
       <button type="button" class="small-button" data-note-action="up" data-note="${note.id}" aria-label="Move note up"${index === 0 ? ' disabled' : ''}>↑</button>
       <button type="button" class="small-button" data-note-action="down" data-note="${note.id}" aria-label="Move note down"${index === current.notes.length - 1 ? ' disabled' : ''}>↓</button>

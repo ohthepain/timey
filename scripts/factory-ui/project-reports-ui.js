@@ -154,7 +154,6 @@
               `<option value="${escape(entry.id)}"${runId === report.source.attemptId ? ' selected' : ''}>Run ${entry.number} · ${escape(new Date(entry.date).toLocaleString())}</option>`
           )
           .join(''),
-        discussLabel: saved.discuss ? 'Hide discussion' : 'Discuss',
         publishedAt: escape(new Date(report.publishedAt).toLocaleString()),
         runNumber: run.number,
         title: escape(report.title),
@@ -253,7 +252,10 @@
       workspace.dataset.discuss = String(shown);
       root.querySelector('.report-divider').hidden = !shown;
       root.querySelector('.report-discussion-panel').hidden = !shown;
-      root.querySelector('[data-report-discuss]').textContent = shown ? 'Hide discussion' : 'Discuss';
+      const toggle = root.querySelector('[data-report-discuss]');
+      toggle.title = shown ? 'Hide discussion' : 'Discuss';
+      toggle.setAttribute('aria-label', toggle.title);
+      toggle.setAttribute('aria-pressed', String(shown));
     }
     function updateChat(shown) {
       if (chat) chat.setVisible(shown && visible);

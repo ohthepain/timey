@@ -290,13 +290,16 @@
         <div class="project-inquiry-tabs">
           <button
             id="project-tab-discuss"
+            class="chat-icon-button"
             type="button"
             role="tab"
             aria-selected="false"
             aria-controls="project-discuss"
             data-project-tab="discuss"
+            aria-label="Discuss"
+            title="Project chat"
           >
-            Discuss
+            <img src="/assets/chat-icons/icon_chat_star.png" alt="" width="24" height="24" />
           </button>
           <button
             id="project-tab-investigate"
@@ -510,24 +513,15 @@
             </div>
             <div class="issue-playback">
               <button
-                class="icon-button"
+                class="icon-button chat-icon-button"
                 id="issue-discuss-toggle"
                 type="button"
                 aria-label="Open Issue Discuss"
+                title="Open Issue Discuss"
                 aria-pressed="false"
                 aria-controls="issue-discuss-panel"
               >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  aria-hidden="true"
-                >
-                  <path d="M21 11a8 8 0 0 1-8 8H5l1-4a8 8 0 0 1 7-12 8 8 0 0 1 8 8Z" />
-                </svg>
+                <img src="/assets/chat-icons/icon_chat_banana.png" alt="" width="24" height="24" />
               </button>
               <button
                 class="icon-button issue-annotations-toggle"
@@ -807,13 +801,15 @@
             <div class="folder-landing-actions">
               <button
                 id="folder-discuss-toggle"
-                class="small-button"
+                class="icon-button chat-icon-button"
                 type="button"
+                aria-label="Open folder chat"
+                title="Open folder chat"
                 aria-controls="folder-discuss-panel"
                 aria-pressed="false"
                 hidden
               >
-                Discuss
+                <img src="/assets/chat-icons/chat_folder.png" alt="" width="24" height="24" />
               </button>
               <button
                 type="button"
@@ -874,7 +870,15 @@
               >
                 Create master issue
               </button>
-              <button class="small-button" type="button" data-folder-command="plan-night">Plan Night Run</button>
+              <button
+                class="icon-button chat-icon-button"
+                type="button"
+                data-folder-command="plan-night"
+                aria-label="Plan Night Run"
+                title="Plan Night Run"
+              >
+                <img src="/assets/chat-icons/icon_chat_ghost.png" alt="" width="24" height="24" />
+              </button>
             </div>
             <p id="folder-group-reason" class="muted" role="status" hidden></p>
             <form id="folder-search-form" class="folder-controls" role="search">
@@ -1066,7 +1070,7 @@
                 <div class="night-run-controls">
                   <button type="button" class="small-button" id="night-new" aria-label="New draft">+</button>
                   <button
-                    class="icon-button"
+                    class="icon-button chat-icon-button"
                     id="night-planner-toggle"
                     type="button"
                     aria-label="Night Run planning chat"
@@ -1074,17 +1078,7 @@
                     aria-expanded="false"
                     aria-controls="night-discuss"
                   >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.7"
-                      aria-hidden="true"
-                    >
-                      <path d="M21 11a8 8 0 0 1-8 8H5l1-4a8 8 0 0 1 7-12 8 8 0 0 1 8 8Z" />
-                    </svg>
+                    <img src="/assets/chat-icons/icon_chat_ghost.png" alt="" width="24" height="24" />
                   </button>
                 </div>
               </div>
@@ -1997,7 +1991,16 @@
           >Run<select data-report-run aria-label="Investigation run">
             {{runs}}
           </select></label
-        ><button type="button" class="small-button" data-report-discuss>{{discussLabel}}</button>
+        ><button
+          type="button"
+          class="icon-button chat-icon-button"
+          data-report-discuss
+          aria-label="Discuss"
+          title="Discuss"
+          aria-pressed="false"
+        >
+          <img src="/assets/chat-icons/icon_chat_banana.png" alt="" width="24" height="24" />
+        </button>
         <button type="button" class="small-button" data-report-delete>Delete report</button>
       </header>
       <p data-report-error role="alert"></p>

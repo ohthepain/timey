@@ -40,3 +40,22 @@
 [data-reorder-preview] {
   cursor: grabbing;
 }
+
+.chat-icon-button,
+.chat-icon-button:hover,
+button.chat-icon-button:focus-visible,
+.chat-icon-button[aria-selected='true'] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.chat-icon-button img {
+  display: block;
+}
+.chat-icon-button:focus-visible,
+.chat-icon-button[aria-selected='true'],
+.chat-icon-button[aria-pressed='true'],
+.chat-icon-button[aria-expanded='true'] {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}

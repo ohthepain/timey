@@ -52,7 +52,7 @@ permissions still use Factory's approval controls.
 
 The default page opens **Project home**, with rolling seven-day issue statistics,
 saved investigations, and investigation controls. Select **Investigate** immediately
-after **Discuss** in the shared header. Start an investigation or choose a saved
+after the star-shaped Project Chat button in the shared header. Start an investigation or choose a saved
 one to open its flow across the workspace. The header and tabs stay available,
 and returning to **Investigate** restores your selection. **Automate me** contains
 the session history and the control to start a conversation.
@@ -156,10 +156,10 @@ with the master in the reviewed order. Select **Stacked Master** for a bug or
 feature group to run child Work in parallel where dependencies allow and deliver
 through a single final PR.
 See [Stacked Master delivery](issue-delivery.md#stacked-master-delivery).
-Open the chat bubble beside **+** to plan the current draft. **Plan folder** in
+Select the ghost icon beside **+** to plan the current draft. **Plan folder** in
 the **Plan** tab opens that same conversation with the selected folder. In a
-folder, **Plan Night Run** sits beside **Create master issue** and adds that
-folder to the current draft's planning scope. If a draft save is in progress,
+folder, the ghost icon beside **Create master issue** opens **Plan Night Run**
+and adds that folder to the current draft's planning scope. If a draft save is in progress,
 Factory opens the planner after it finishes. The draft remains editable above
 the conversation. Ask the planner to review or add folders and revise the
 proposal. It explains the proposed Master modes, standalone issues, dependencies
@@ -548,6 +548,11 @@ verification, and the initial capability limits.
 Descriptions follow the current [OpenAI model-selection guidance](https://developers.openai.com/api/docs/guides/model-selection).
 
 ## Persistent issue conversation
+
+The chat buttons have transparent backgrounds. The notepad on each note row opens
+its chat directly from the sidebar. The banana opens Issue Discuss or the
+discussion for an investigation report. A configured folder chat opens from the
+folder icon in its heading.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and
 responses from capture through closure. The separate **Issue Discuss** panel

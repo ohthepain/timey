@@ -96,3 +96,7 @@
   margin-top: 5px;
   margin-inline-start: 8px;
 }
+
+.local-note-row .chat-icon-button {
+  margin-inline-start: auto;
+}

@@ -986,8 +986,23 @@ const resourceReaders = new Map([
   ],
 ]);
 
+const chatIcons = new Set([
+  'chat_folder.png',
+  'chat_king.png',
+  'icon_chat_banana.png',
+  'icon_chat_ghost.png',
+  'icon_chat_notepad.png',
+  'icon_chat_star.png',
+]);
+
 function readResource(service, request, response, owner) {
-  const resource = resourceReaders.get(request.url.split('?')[0]);
+  const path = request.url.split('?')[0];
+  const icon = basename(path);
+  if (path === '/assets/chat-icons/' + icon && chatIcons.has(icon)) {
+    response.setHeader('Content-Type', 'image/png');
+    return response.end(readFileSync(join(uiDirectory(service), 'assets', 'chat-icons', icon)));
+  }
+  const resource = resourceReaders.get(path);
   if (resource) return resource(service, request, response);
   if (request.url.startsWith('/api/project-discuss-attachment?')) {
     const url = new URL(request.url, 'http://localhost');
