@@ -130,7 +130,7 @@
     let chat;
     let conversation;
     let visible = false;
-    let pending = false;
+    let pending = null;
     let dirty = false;
     const picked = new Set();
 
@@ -326,19 +326,21 @@
       $('night-status').textContent = runStatus();
     }
 
-    async function perform(task) {
+    function perform(task) {
       if (pending) return;
-      pending = true;
-      error();
-      render();
-      try {
-        await task();
-      } catch (failure) {
-        error(failure.message);
-      } finally {
-        pending = false;
-        render();
-      }
+      pending = Promise.resolve().then(async () => {
+        try {
+          error();
+          render();
+          await task();
+        } catch (failure) {
+          error(failure.message);
+        } finally {
+          pending = null;
+          render();
+        }
+      });
+      return pending;
     }
 
     function edit(ids) {
@@ -469,7 +471,9 @@
       return [hasEditableDraft(), status === 'idle', nightPlan?.folders.length, messages?.length === 0].every(Boolean);
     }
 
-    function planFolder(folder) {
+    async function planFolder(folder) {
+      await pending;
+      if (!visible) return;
       return perform(async () => {
         showFolderForm(false);
         await showPlanner(folder);

@@ -265,7 +265,7 @@ async function checkFinishedRunTab(page, flows) {
   return { id, status: retained.status, retainedIssues: retained.issues.length };
 }
 
-async function openFolderPlanner(page) {
+async function openFolderPlanner(page, finishSaving) {
   await page.locator('#issue-list button[data-folder="' + folders[0] + '"]').click();
   const toolbar = page.getByRole('button', { name: 'Plan Night Run', exact: true });
   await toolbar.waitFor();
@@ -273,6 +273,7 @@ async function openFolderPlanner(page) {
   assert.equal(await page.getByRole('heading', { name: 'Issues in this folder', exact: true }).count(), 0);
   await page.getByRole('list', { name: 'Issues in this folder', exact: true }).waitFor();
   await toolbar.click();
+  finishSaving();
   await page.getByText('Repair editor saves and Fix welcome text can run independently.', { exact: true }).waitFor();
   assert.equal(await page.locator('#night-planner-folders').textContent(), 'Folders · ' + folders[0]);
 }
@@ -438,9 +439,26 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
     ]);
     const same = await suggest(page, 'same-blast-radius', 'Shared editor save behavior.');
     const different = await suggest(page, 'different-blast-radii', 'Check independent execution scope.');
-    await page.getByRole('button', { name: 'Save draft' }).click();
     const runId = await page.locator('[data-night-tab][aria-selected="true"]').getAttribute('data-night-tab');
-    await openFolderPlanner(page);
+    const saving = Promise.withResolvers();
+    const finishSaving = Promise.withResolvers();
+    await page.route(
+      '**/api/flow-action',
+      async (route) => {
+        assert.equal(route.request().postDataJSON().action, 'project-night-save');
+        saving.resolve();
+        await finishSaving.promise;
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    try {
+      await page.getByRole('button', { name: 'Save draft' }).click();
+      await saving.promise;
+      await openFolderPlanner(page, finishSaving.resolve);
+    } finally {
+      finishSaving.resolve();
+    }
     const { split, userBox } = await refineFromBubble(page);
     assert.deepEqual(
       turns.map(({ runId }) => runId),

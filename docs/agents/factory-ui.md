@@ -157,7 +157,8 @@ See [Stacked Master delivery](issue-delivery.md#stacked-master-delivery).
 Open the chat bubble beside **+** to plan the current draft. **Plan folder** in
 the **Plan** tab opens that same conversation with the selected folder. In a
 folder, **Plan Night Run** sits beside **Create master issue** and adds that
-folder to the current draft's planning scope. The draft remains editable above
+folder to the current draft's planning scope. If a draft save is in progress,
+Factory opens the planner after it finishes. The draft remains editable above
 the conversation. Ask the planner to review or add folders and revise the
 proposal. It explains the proposed Master modes, standalone issues, dependencies
 and deferrals.
