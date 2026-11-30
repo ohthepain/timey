@@ -326,8 +326,11 @@ full recordings in the repair checkout and declare a compact evidence file when
 an archive exceeds the limit. Factory can test reversions of a contribution and its
 dependents. Each trial has its own checkout so a conflicting reversion leaves
 the next trial available. A passing reversion is required before Factory
-removes their changes and detaches the reports. Final delivery needs a passing
-suite at the recorded stack head and target. A check that Factory cannot repair
-pauses delivery for reconciliation. When an assembled stack
+removes their changes and detaches the reports. Merge uses its automatic repair
+loop for target conflicts and failed checks. When the candidate or destination
+changes, Factory checks that the branch contains the verified stack and reruns
+the full suite against the new destination before pushing. The updated PR must
+still satisfy GitHub protection. A check that Factory cannot repair pauses
+delivery for reconciliation. When an assembled stack
 cannot pass, Factory opens a draft PR for inspection and retains the failed suite
 evidence.

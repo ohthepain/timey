@@ -3,6 +3,8 @@ import { digest, requireThat } from './common.mjs';
 
 export const stackedMaster = (issue) => issue.issue_group?.stacked === true;
 export const stackedFactoryProtocol = 1;
+const stackVerificationRequired =
+  'Run Stacked Master Work to verify the current stack, target and attached sub-issues before delivery.';
 
 export function readStackReport({ evidence = [] }) {
   const report = evidence.find(({ key }) => key === 'stackedRun');
@@ -157,16 +159,24 @@ export async function runStackedMaster(children, io, protocol) {
 
 export function requireStackedProof(issue, flow, head, target) {
   if (!stackedMaster(issue)) return;
+  requireThat(matchesStack(stackProofForChildren(issue, flow), head, target), stackVerificationRequired);
+}
+
+export function stackedMergeBase(issue, flow) {
+  if (!stackedMaster(issue)) return;
+  const proof = stackProofForChildren(issue, flow);
+  requireThat(proof, stackVerificationRequired);
+  return proof;
+}
+
+function stackProofForChildren(issue, flow) {
   const proof = stackProof(flow);
   const attached = issue.issue_group.children.filter(({ detachedAt }) => !detachedAt).map(({ id }) => id);
-  requireThat(
-    matchesStack(proof, head, target) && sameChildren(proof, attached),
-    'Run Stacked Master Work to verify the current stack, target and attached sub-issues before delivery.'
-  );
+  return proof && sameChildren(proof, attached) ? proof : undefined;
 }
 
 function stackProof(flow) {
-  const attempts = flow.blocks.flatMap((block) => block.attempts);
+  const attempts = flow.blocks.filter(({ kind }) => kind === 'work').flatMap(({ attempts }) => attempts);
   return attempts.findLast(
     (attempt) => attempt.status === 'completed' && !attempt.invalidatedAt && attempt.result?.stackedVerification
   )?.result.stackedVerification;

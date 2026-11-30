@@ -1,4 +1,4 @@
-import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
+import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
 import { runMetadataOperation } from './stores/metadata-operation.mjs';
@@ -3084,6 +3084,13 @@ class IssueFlows {
       );
     }
   }
+  requireStackedDelivery(issue, flow, kind) {
+    if (kind === 'merge') stackedMergeBase(issue, flow);
+    if (kind !== 'publish' || !stackedMaster(issue)) return;
+    const checkout = flow.workspace?.checkout;
+    requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
+  }
+
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     requireThat(!flow.discarding && !this.discards.has(issue.id), 'Finish discarding this run before starting work.');
     if (!input.closureId) {
@@ -3097,10 +3104,7 @@ class IssueFlows {
       'One block already owns this issue conversation. Stop it before starting another.'
     );
     const selectedKind = flow.blocks.find((item) => item.id === input.blockId)?.kind;
-    if (stackedMaster(issue) && ['publish', 'merge'].includes(selectedKind)) {
-      const checkout = flow.workspace?.checkout;
-      requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
-    }
+    this.requireStackedDelivery(issue, flow, selectedKind);
     if (['retro', 'cleanup'].includes(selectedKind)) {
       requireThat(
         input.closureId && input.closureId === flow.closing?.id,

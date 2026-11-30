@@ -25,12 +25,17 @@ function integratedChild(report, id) {
   return report?.children.find((child) => child.id === id && child.status === 'integrated');
 }
 
-function stackedContribution(attempts, id, head) {
+function stackedContribution(attempts, id, receipt) {
+  const head = receipt.stackedVerification?.sourceHead ?? receipt.head;
   const attempt = attempts.findLast(
     ({ result }) => result?.stackedVerification && result.stackedVerification.head === head
   );
-  const proof = attempt?.result.stackedVerification;
-  if (!proof?.children.includes(id)) return null;
+  if (!attempt?.result.stackedVerification.children.includes(id)) return null;
+  return verifiedIntegration(attempt, id);
+}
+
+function verifiedIntegration(attempt, id) {
+  const proof = attempt.result.stackedVerification;
   return proof.contributions?.[id] ?? retainedIntegration(attempt, id);
 }
 
@@ -54,7 +59,7 @@ function mergedMasterContribution(flow, id, stacked) {
   const receipt = mergedDelivery(flow);
   if (!receipt?.revision) return null;
   const attempts = completedWork(flow);
-  return stacked ? stackedContribution(attempts, id, receipt.head) : sequentialContribution(attempts, id);
+  return stacked ? stackedContribution(attempts, id, receipt) : sequentialContribution(attempts, id);
 }
 
 function masterContribution(flows, issue) {

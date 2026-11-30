@@ -604,6 +604,10 @@ aggregate result while the other required checks still run and report separately
 Stacked Work runs the Flow browser scenarios in the same three shards as GitHub
 Actions. Each shard gets its own browser project, deadline, log and evidence
 directory. A failure in any shard fails the assembled verification.
+`node --test scripts/flow-stacked-master.check.mjs` covers Night Run repairing
+a failed GitHub check and resolving a target conflict during Stacked Master
+Merge. Both cases check that the full suite passes on the updated candidate
+before it is pushed and the run continues.
 
 The Flow **Verify** block can check saved, uncommitted source changes. Its
 verification and step audit must report the same snapshot tree. The source

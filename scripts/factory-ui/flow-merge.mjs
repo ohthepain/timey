@@ -1,4 +1,6 @@
-import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
+import { stackedMergeBase } from './stacked-master.mjs';
+import { runStackVerification } from './flow-verification.mjs';
+import { groupProofRows } from './flow-group-proof.mjs';
 import { browserFailure, runCandidateBrowser } from './flow-browser-evidence.mjs';
 import { runMergeCompatibility } from './flow-compatibility.mjs';
 import { mergeGitHubProvider, inspectMergeOutcome } from './flow-merge-github.mjs';
@@ -620,7 +622,6 @@ async function updateMergeCandidate(ctx, workspace, invoke, state) {
   requireMergeBranch(workspace);
   const target = await fetchTarget(ctx, workspace, invoke, state, headOf(workspace));
   state.comparisonTarget = target;
-  requireStackedProof(ctx.issue, ctx.flow, headOf(workspace), target);
   await synchronize(workspace, target, invoke);
   const head = headOf(workspace);
   requireCleanCandidate(workspace, head);
@@ -660,6 +661,35 @@ async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
   state.evidence.push(...evidence);
 }
 
+async function checkMergeStack(ctx, workspace, options, state) {
+  const proof = state.stackVerification ?? state.stackBase;
+  const { head, target } = state.candidate;
+  if (!needsStackVerification(proof, head, target)) return;
+  const folder = join(state.folder, 'stack-suite-' + head + '-' + target);
+  const verify = options.verifyStack ?? runStackVerification;
+  const evidence = await verifyMergeStack(verify, ctx, { ...workspace, base: target }, folder, options.execute);
+  requireCleanCandidate(workspace, head);
+  state.evidence.push(...evidence);
+  state.stackVerification = { head, target, children: proof.children, sourceHead: state.stackBase.head };
+}
+
+function needsStackVerification(proof, head, target) {
+  return proof && (proof.head !== head || proof.target !== target);
+}
+
+async function verifyMergeStack(verify, ctx, workspace, folder, execute) {
+  try {
+    return (await verify(ctx, workspace, folder, execute)) ?? [];
+  } catch (error) {
+    if (!error.verificationFailure) throw error;
+    throw Object.assign(error, {
+      code: 'ci-failure',
+      blockerKey: 'merge-stack-suite',
+      message: 'The assembled stack suite failed before pushing the Merge candidate. ' + error.message,
+    });
+  }
+}
+
 async function advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state) {
   const { head, target } = state.candidate;
   requireThat(
@@ -667,6 +697,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
     'The PR branch changed independently. Reconcile it before merging.'
   );
   await checkMergeCandidate(ctx, workspace, options, state, head, target);
+  await checkMergeStack(ctx, workspace, options, state);
   await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
   await prepareBrowserEvidence(service, ctx, workspace, head, options, state);
   requireCleanCandidate(workspace, head);
@@ -716,6 +747,7 @@ async function reviewMerge(service, ctx, workspace, provider, pr, invoke, option
   if (pr.merged_at) return observeMergedPR(state, provider, workspace, pr, originalHead);
   await requireOpenMergePR(workspace, provider, pr);
   state.pullRequest = repairPullRequest(provider, pr);
+  await updateMergeCandidate(ctx, workspace, invoke, state);
   const outcome = await advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state);
   if (outcome) return finishMerge(state, provider, workspace, outcome);
 }
@@ -727,7 +759,6 @@ async function requireOpenMergePR(workspace, provider, pr) {
 
 async function handleMergeBlocker(service, ctx, workspace, error, options, state) {
   if (error.code === 'STRATEGY_PENDING') await waitForMergeChecks(ctx, state, error, state.candidate.head, options);
-  else if (stackedMaster(ctx.issue)) throw error;
   else await repairCandidate(service, ctx, workspace, error, options, state);
 }
 
@@ -768,8 +799,45 @@ function mergeEvidence(state, log) {
 
 function completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log) {
   retainLiveRequirements(outcome.result, state);
+  retainMergeStackProof(service, ctx, state, workspace, outcome.result);
   outcome.result.deliveryReceipt = retainDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result);
   return { ...outcome, evidence: mergeEvidence(state, log), workspace: { ...workspace, pr: pr.number } };
+}
+
+function retainMergeStackProof(service, ctx, state, workspace, result) {
+  const proof = state.stackVerification;
+  if (needsStackVerification(proof, result.head, result.target) || !proof) return;
+  const tree = commitIdentity(workspace, proof.head).tree;
+  Object.assign(result, { tree, base: proof.target, stackedVerification: proof });
+  const sourceTree = commitIdentity(workspace, proof.sourceHead).tree;
+  const rows = groupProofRows(ctx.flow, sourceTree, ctx.block, service.root);
+  if (!proof.children.every((id) => rows.get(id)?.status === 'passed')) return;
+  recordMergeSubIssueProof(state, proof.children, rows);
+}
+
+function recordMergeSubIssueProof(state, children, rows) {
+  const path = join(state.folder, 'stacked-merge-sub-issue-proof.json');
+  writeJson(
+    path,
+    children.map((id) => ({
+      id,
+      status: 'passed',
+      observation: rows.get(id).observation + ' The full stack suite passed again on the Merge candidate.',
+    }))
+  );
+  state.evidence.push({
+    key: 'subIssueProof',
+    label: 'Stacked Merge sub-issue proof',
+    path,
+    sha256: digest(readFileSync(path)),
+  });
+}
+
+function requireStackMergeLineage(ctx, workspace, head) {
+  const proof = stackedMergeBase(ctx.issue, ctx.flow);
+  if (!proof) return;
+  requireThat(includesCommit(workspace, head, proof.head), 'The issue branch no longer contains the verified stack.');
+  return proof;
 }
 
 export async function mergeFlowPR(service, ctx, workspace, folder, options) {
@@ -810,6 +878,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
   try {
     const lookup = mergePRLookup(provider, workspace, ctx.flow.destination);
     state.originalHead = headOf(workspace);
+    state.stackBase = requireStackMergeLineage(ctx, workspace, state.originalHead);
     assertFlowRemote(workspace, deliveryTarget(ctx.flow).remote, provider.config.repository, 'fetch');
     service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
     await resumePausedRepair(service, ctx, workspace, provider, lookup, invoke, options, state);
@@ -837,7 +906,6 @@ async function runMerge(service, ctx, workspace, provider, lookup, invoke, optio
 }
 
 async function mergeStep(service, ctx, workspace, provider, lookup, invoke, options, state) {
-  await updateMergeCandidate(ctx, workspace, invoke, state);
   state.pr = await lookup(state.pr?.number);
   return reviewMerge(service, ctx, workspace, provider, state.pr, invoke, options, state, state.originalHead);
 }
