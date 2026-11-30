@@ -45,9 +45,15 @@
     ]);
     for (const [tab, chat] of chats) chat.setVisible(visible && projectTab === tab);
   }
-  window.createProjectHomeUI = ({ request, post, navigateHome, navigateIssue, changed, nightIndex }) => {
-    const discuss = window.createProjectDiscussUI({ request, post, titleChanged: syncDiscussionTitle });
-    const night = window.createProjectNightUI({ request, post, changed, index: nightIndex });
+  window.createProjectHomeUI = ({ request, post, navigateHome, navigateIssue, changed, nightIndex, composerDock }) => {
+    const discuss = window.createProjectDiscussUI({
+      request,
+      post,
+      titleChanged: syncDiscussionTitle,
+      dock: composerDock,
+      workspaceChat: { kind: 'project' },
+    });
+    const night = window.createProjectNightUI({ request, post, changed, index: nightIndex, composerDock });
     const reports = window.createProjectReportsUI({ request, post });
     window.createProjectAdminUI({ request, post });
     const tabs = [...document.querySelectorAll('[role="tab"][data-project-tab]')];
@@ -509,7 +515,8 @@
     }, 2000);
     return {
       isVisible: () => state.visible,
-      discussionTitle: discuss.noteTitle,
+      openDiscussion: discuss.openConversation,
+      openNightDiscussion: night.openDiscussion,
       discussionTitle: () => discuss.noteTitle() || $('home-title').textContent,
       title: () => (projectTab === 'home' ? 'Project Home' : labels.get(projectTab)),
       selectTab: selectProjectTab,

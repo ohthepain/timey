@@ -116,7 +116,7 @@
     </details>`;
   }
 
-  window.createProjectNightUI = ({ request, post, changed, index }) => {
+  window.createProjectNightUI = ({ request, post, changed, index, composerDock }) => {
     const order = $('night-order');
     const masterForm = $('night-master');
     const selected = $('night-runs');
@@ -415,22 +415,28 @@
     };
 
     function mountPlanner(id, conversationId) {
+      const context = selected.querySelector('[aria-selected="true"]')?.textContent.trim();
+      const workspaceChat = { kind: 'night', ownerId: id, context };
       return window.createProjectDiscussUI({
+        ...window.workspaceDiscussion(workspaceChat, request, post),
         rootId: 'night-conversation',
         idPrefix: 'night-',
-        fixedConversation: true,
-        draftKey: () => id,
-        request: (path) =>
-          path.startsWith('/api/project-discuss?') || path === '/api/project-discuss'
-            ? request('/api/night-discuss?run=' + encodeURIComponent(id))
-            : request(path),
-        post: (_path, input) => post('night-discuss-action', { ...input, runId: id, conversationId }),
+        dock: composerDock,
+        workspaceChat,
+        exactConversation: conversationId,
         conversationChanged(current) {
           if (id !== runId) return;
           conversation = current;
           renderPlanner(index().newActionsPaused);
         },
       });
+    }
+
+    function openDiscussion(id, conversationId) {
+      if (id !== runId) open(id);
+      if (!visible) return;
+      chat ??= mountPlanner(id, conversationId);
+      return setPlannerVisibility(true);
     }
 
     async function ensurePlannerDraft(folder) {
@@ -654,6 +660,7 @@
     return {
       canAdd,
       addIssue,
+      openDiscussion,
       planFolder,
       setVisible(value) {
         if (!value && visible) void setPlannerVisibility(false);

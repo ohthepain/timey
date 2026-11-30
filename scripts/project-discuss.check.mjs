@@ -78,6 +78,20 @@ test('project conversations are idle on read, create is idempotent, and historie
   );
 });
 
+test('closed conversation rejects a stale send even when another conversation is open', async (t) => {
+  const { discuss, calls } = fixture(t);
+  const { selected: pinned } = await discuss.action({ action: 'create' });
+  const { selected: other } = await discuss.action({ action: 'create' });
+  const closed = await discuss.action({ action: 'close', conversationId: pinned.id });
+  assert.equal(closed.selected.id, other.id);
+  await assert.rejects(
+    () => discuss.action({ action: 'send', conversationId: pinned.id, text: 'Keep this in the pinned chat.' }),
+    /conversation is closed/
+  );
+  assert.equal(discuss.view(other.id).selected.messages.length, 0);
+  assert.equal(calls.length, 0);
+});
+
 void test('dnextnote is available only in live note discussions and deletes before opening the next note', async (t) => {
   const { root, discuss, calls, provider } = fixture(t);
   const connection = { ready: async () => {}, call: async () => ({ data: [] }) };

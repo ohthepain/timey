@@ -870,9 +870,16 @@ UUIDs preserve capture idempotency across retries and server replacement. See
 horizontal conversation tabs, message alignment and hover actions, settings,
 attachments, dictation, and suggested prompts. Dictation recognizes the final
 [spoken send command](../../GLOSSARY.md#language) and submits through the existing
-composer form after removing it. The composer overlays the bottom
-of the scrollable history with enough trailing space to keep the final message
-visible. Opening a Discuss conversation shows the latest message. While following,
+composer form after removing it. `chat-composer-dock.js` places Project Discuss,
+Issue Discuss, configured issue folder chats, and Night Run planning composers
+below the workspace's middle and right columns. The dock saves a pin in tab
+session storage using the chat's surface, owner and conversation ID. The pinned
+composer reads and sends to that exact conversation while workspace navigation
+selects the transcript. The pinned composer is also available in Factory
+Settings. To transfer the pin, open the other conversation and
+choose **Pin this chat**. **Back to chat** reopens the pinned transcript. A
+missing conversation disables sending until it becomes available or is unpinned.
+Opening a Discuss conversation shows the latest message. While following,
 the transcript stays at the bottom as messages stream or images load. Scrolling up
 leaves the reader in place through polling and stream updates. Scrolling back to
 the bottom resumes following. Project, Issue, Report, and Night Discuss share this

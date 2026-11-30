@@ -56,9 +56,18 @@
       .join('');
   }
   window.timeyChatMarkdown = markdown;
+  const localDrafts = new Map();
+
+  function conversationFromUrl() {
+    return new URL(location.href).searchParams.get('conversation');
+  }
+
+  function initialSelection(id, fixed) {
+    return id || (fixed ? null : conversationFromUrl());
+  }
 
   window.createProjectDiscussUI = (options) => {
-    const { request, post, rootId, idPrefix, fixedConversation, draftKey } = {
+    const { request, post, rootId, idPrefix, fixedConversation, draftKey, exactConversation, workspaceChat, dock } = {
       rootId: 'project-discuss',
       idPrefix: '',
       fixedConversation: false,
@@ -66,14 +75,28 @@
       ...options,
     };
     const root = document.getElementById(rootId);
-    const byId = (id) => root.querySelector('[id="' + idPrefix + id + '"]');
     root.innerHTML = document
       .getElementById('shared-discuss-template')
       .innerHTML.replaceAll('id="discuss-', 'id="' + idPrefix + 'discuss-');
+    const elements = new Map([...root.querySelectorAll('[id]')].map((node) => [node.id, node]));
+    const byId = (id) => elements.get(idPrefix + id);
     root.querySelector('.discuss-conversations').hidden = fixedConversation;
     const draft = byId('discuss-draft');
     const form = byId('discuss-form');
     const log = byId('discuss-messages');
+    const reopen = byId('discuss-reopen');
+    const initialConversation = exactConversation || options.initialConversation;
+
+    function configureWorkspaceForm() {
+      if (workspaceChat) form.prepend(byId('discuss-error'), byId('discuss-status'));
+      if (!dock) return;
+      reopen.addEventListener('click', () => {
+        dock.changed(composer);
+        draft.focus();
+      });
+      form.hidden = true;
+    }
+
     const view = window.timeyView;
     const chatScroll = followChatScroll(log, view);
     let openingScroll = false;
@@ -88,7 +111,6 @@
     let draftSave = Promise.resolve();
     let settingsSave = Promise.resolve();
     let actionSave = Promise.resolve();
-    let settingsVersion = 0;
     let desiredSettings = null;
     let pendingActions = 0;
     let pendingResponses = 0;
@@ -96,13 +118,13 @@
     let draftRevision = 0;
     let visible = false,
       data = null,
-      selectedId = fixedConversation ? null : new URL(location.href).searchParams.get('conversation'),
-      loading = false,
+      selectedId = initialSelection(initialConversation, fixedConversation),
+      loading = null,
       pending = false,
       editId = null,
       attachments = [],
       timer;
-    const localDrafts = new Map();
+    let available = !initialConversation;
     const session = () => data?.selected;
     const noteTitle = () => (session()?.noteContext ? session().title : '');
 
@@ -136,7 +158,7 @@
       return 'timey-discuss-draft:' + location.host + ':' + draftKey() + ':' + id;
     }
     function readLocal(id) {
-      if (localDrafts.has(id)) return localDrafts.get(id);
+      if (localDrafts.has(localKey(id))) return localDrafts.get(localKey(id));
       try {
         return JSON.parse(localStorage.getItem(localKey(id)));
       } catch {
@@ -144,20 +166,26 @@
       }
     }
     function remember() {
-      if (!selectedId) return;
+      if (!selectedId || form.hidden) return;
       view.remember(log);
       view.remember(draft);
       const value = { text: draft.value, attachments, skills: skillComposer.skills() };
-      localDrafts.set(selectedId, value);
+      localDrafts.set(localKey(selectedId), value);
       try {
         localStorage.setItem(localKey(selectedId), JSON.stringify(value));
       } catch {
         /* A full browser store must not lose the in-memory draft. */
       }
     }
+    function canSaveForm() {
+      return available && !editId && !creating && !form.hidden;
+    }
+    function hasDraft(id, basis) {
+      return !form.hidden && id === selectedId && basis === JSON.stringify({ text: draft.value, attachments });
+    }
     async function saveDraft() {
       const id = selectedId;
-      if (!id || editId || creating) return;
+      if (!id || !canSaveForm()) return;
       const snapshot = { text: draft.value, attachments: [...attachments] };
       const snapshotSettings = { skills: skillComposer.skills() };
       const basis = JSON.stringify(snapshot);
@@ -170,7 +198,7 @@
           return post('project-discuss-action', { action: 'draft', conversationId: id, draft: snapshot });
         })();
         const result = await draftSave;
-        if (id === selectedId && basis === JSON.stringify({ text: draft.value, attachments })) {
+        if (hasDraft(id, basis)) {
           attachments = result.selected?.draft?.attachments || attachments;
           remember();
           renderAttachments();
@@ -190,7 +218,13 @@
       if (id !== selectedId) openingScroll = true;
       selectedId = id;
     }
+    function acceptConversation(id) {
+      if (exactConversation && id !== exactConversation) throw Error('This pinned conversation is unavailable.');
+      available = true;
+    }
+
     function apply(value, restore = false) {
+      acceptConversation(value.selected?.id);
       const oldId = selectedId;
       const hadNoteSkill = canDeleteAndAdvance();
       data = value;
@@ -200,19 +234,33 @@
         desiredSettings = { ...value.selected.settings, ...desiredSettings };
       if (restore || oldId !== selectedId) {
         if (oldId !== selectedId) desiredSettings = null;
-        const saved = readLocal(selectedId) || value.selected?.draft || {};
-        draft.value = saved.text || '';
-        attachments = saved.attachments || [];
-        skillComposer.restore(saved.skills || value.selected?.settings?.skills || []);
+        restoreConversationDraft(value.selected);
         editId = null;
       }
       renderSession();
+    }
+    function restoreConversationDraft(current) {
+      const {
+        text,
+        attachments: files,
+        skills,
+      } = {
+        text: '',
+        attachments: [],
+        skills: current?.settings?.skills ?? [],
+        ...current?.draft,
+        ...readLocal(selectedId),
+      };
+      draft.value = text;
+      attachments = [...files];
+      skillComposer.restore(skills);
     }
     function renderSession() {
       render();
       openHistory();
       options.titleChanged?.(noteTitle());
       options.conversationChanged?.(session());
+      notifyComposer();
     }
     function openHistory() {
       if (!openingScroll || !visible || !session()) return;
@@ -231,28 +279,42 @@
         openNoteDiscussion(next.id);
       } else apply(result, restore);
     }
+    function canRefresh(restore) {
+      return visible && !pending && (restore || !loading);
+    }
+    function isCurrentRead(token, requested) {
+      return visible && token === loading && requested === selectedId;
+    }
+    async function readConversation(token, requested, restore) {
+      const query = requested ? '?conversation=' + encodeURIComponent(requested) : '';
+      const result = await request('/api/project-discuss' + query);
+      if (!isCurrentRead(token, requested)) return;
+      applyRefresh(result, restore || !available);
+      error('');
+    }
     async function refresh(restore = false) {
-      if (loading || pending || !visible) return;
-      loading = true;
+      if (!canRefresh(restore)) return;
+      const token = (loading = {});
       const requested = selectedId;
       try {
-        const query = selectedId ? '?conversation=' + encodeURIComponent(selectedId) : '';
-        const result = await request('/api/project-discuss' + query);
-        if (selectedId !== requested) return;
-        applyRefresh(result, restore);
-        error('');
+        await readConversation(token, requested, restore);
       } catch (failure) {
-        error(failure.message);
+        if (isCurrentRead(token, requested)) readFailed(failure);
       } finally {
-        loading = false;
+        if (loading === token) loading = null;
       }
+    }
+    function readFailed(failure) {
+      if (exactConversation) available = false;
+      error(failure.message);
+      updateControls();
+      notifyComposer();
     }
     async function saveSettings() {
       desiredSettings = settings();
       const snapshot = { ...desiredSettings, skills: [...desiredSettings.skills] };
-      const version = ++settingsVersion;
       const id = selectedId;
-      if (!id || editId || creating) return;
+      if (!id || !canSaveForm()) return;
       const previous = settingsSave;
       settingsSave = (async () => {
         await previous.catch(() => {});
@@ -270,7 +332,10 @@
         error(failure.message);
       }
     }
-    async function action(name, fields = {}) {
+    function action(name, fields = {}) {
+      return available ? enqueueAction(name, fields) : Promise.resolve(null);
+    }
+    async function enqueueAction(name, fields) {
       const requested = selectedId;
       const previous = actionSave;
       pendingActions++;
@@ -344,7 +409,7 @@
     }
     function messageEditAction(message, user) {
       if (user)
-        return `<button class="discuss-icon-button" type="button" data-discuss-edit="${escape(message.id)}" aria-label="Edit message" title="Edit message"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.7 3 3-.7L13 5.6 10.4 3z"/><path d="m9.7 3.7 2.6 2.6"/></svg></button>`;
+        return `<button class="discuss-icon-button" type="button" data-discuss-draft-edit data-discuss-edit="${escape(message.id)}" aria-label="Edit message" title="Edit message"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.7 3 3-.7L13 5.6 10.4 3z"/><path d="m9.7 3.7 2.6 2.6"/></svg></button>`;
       return message.localNoteId ? '' : retryButton(message);
     }
     function messageAttachments(message) {
@@ -406,51 +471,61 @@
       const current = session();
       const scope = 'discuss:' + selectedId;
       view.track(draft, scope + ':draft');
-      const selectedSettings = editId ? settings() : desiredSettings || current?.settings;
-      renderConversationTabs();
-      choices(
-        'discuss-model',
-        (data?.models || []).map((entry) => ({ value: entry.id, label: entry.name || entry.id })),
-        selectedSettings?.model || data?.defaults?.model
-      );
-      choices(
-        'discuss-effort',
-        (data?.efforts || []).map((entry) => ({
-          value: typeof entry === 'string' ? entry : entry.id,
-          label: capitalize(typeof entry === 'string' ? entry : entry.name),
-        })),
-        selectedSettings?.effort || data?.defaults?.effort
-      );
-      clarificationSelect.update(data?.clarificationSkills || [], selectedSettings?.clarificationSkill || 'none');
-      byId('discuss-effort').closest('label').hidden =
-        data?.models?.find(({ id }) => id === byId('discuss-model').value)?.supportsEffort === false;
-      const html =
-        (current?.messages || [])
-          .map(
-            (message) =>
-              messageHtml(message) +
-              (message.localNoteId
-                ? `<div class="discuss-note-offer">${message.localNoteDeleted ? 'Original note deleted.' : `<button type="button" class="small-button" data-discuss-delete-note="${escape(message.localNoteId)}">Delete original note</button>`}</div>`
-                : '')
-          )
-          .join('') || emptyConversation();
-      view.render(log, html + liveResponseMarkup(), scope);
-      view.render(
-        byId('discuss-queue'),
-        (current?.queue || [])
-          .filter((entry) => !['completed', 'removed', 'failed', 'interrupted'].includes(entry.status))
-          .map(
-            (entry) =>
-              `<div class="discuss-queued"><span>${escape(entry.text)}</span><small>${escape(entry.settings?.model || '')} · ${escape(entry.settings?.effort || '')}</small><button type="button" class="small-button" data-discuss-queue-edit="${escape(entry.id)}">Edit queued</button><button type="button" class="small-button" data-discuss-queue-remove="${escape(entry.id)}">Remove</button><button type="button" class="small-button" data-discuss-steer="${escape(entry.id)}"${!running(current?.status) ? ' disabled' : ''}>Steer</button></div>`
-          )
-          .join(''),
-        'discuss-queue:' + selectedId
-      );
-      renderApprovals(current?.approvals || []);
+      if (!fixedConversation) renderConversationTabs();
+      if (data) renderSettings();
+      renderHistory(current, scope);
       renderAttachments();
       renderSuggestion();
       renderRecommendations();
       updateControls();
+    }
+    function selectedSettings() {
+      if (editId) return settings();
+      return desiredSettings || session()?.settings;
+    }
+    function renderSettings() {
+      const { models, efforts, defaults, clarificationSkills } = data;
+      const values = { ...defaults, ...selectedSettings() };
+      choices('discuss-model', models.map(modelChoice), values.model);
+      choices('discuss-effort', efforts.map(effortChoice), values.effort);
+      clarificationSelect.update(clarificationSkills, values.clarificationSkill || 'none');
+      renderEffortVisibility(models);
+    }
+    function modelChoice({ id, name }) {
+      return { value: id, label: name || id };
+    }
+    function effortChoice(entry) {
+      if (typeof entry === 'string') return { value: entry, label: capitalize(entry) };
+      return { value: entry.id, label: capitalize(entry.name) };
+    }
+    function renderEffortVisibility(models) {
+      byId('discuss-effort').closest('label').hidden =
+        models.find(({ id }) => id === byId('discuss-model').value)?.supportsEffort === false;
+    }
+    function renderHistory(current, scope) {
+      const { messages = [], queue = [], approvals = [] } = current || {};
+      const html = messages.map(historyEntry).join('') || emptyConversation();
+      view.render(log, html + liveResponseMarkup(), scope);
+      renderQueue(queue, current?.status);
+      renderApprovals(approvals);
+    }
+    function historyEntry(message) {
+      if (!message.localNoteId) return messageHtml(message);
+      const note = message.localNoteDeleted
+        ? 'Original note deleted.'
+        : `<button type="button" class="small-button" data-discuss-delete-note="${escape(message.localNoteId)}">Delete original note</button>`;
+      return messageHtml(message) + `<div class="discuss-note-offer">${note}</div>`;
+    }
+    function renderQueue(queue, status) {
+      const html = queue
+        .filter((entry) => !['completed', 'removed', 'failed', 'interrupted'].includes(entry.status))
+        .map((entry) => queuedEntry(entry, running(status)))
+        .join('');
+      view.render(byId('discuss-queue'), html, 'discuss-queue:' + selectedId);
+    }
+    function queuedEntry(entry, active) {
+      const { model = '', effort = '' } = entry.settings || {};
+      return `<div class="discuss-queued"><span>${escape(entry.text)}</span><small>${escape(model)} · ${escape(effort)}</small><button type="button" class="small-button" data-discuss-draft-edit data-discuss-queue-edit="${escape(entry.id)}">Edit queued</button><button type="button" class="small-button" data-discuss-queue-remove="${escape(entry.id)}">Remove</button><button type="button" class="small-button" data-discuss-steer="${escape(entry.id)}"${active ? '' : ' disabled'}>Steer</button></div>`;
     }
     function renderAttachments() {
       view.render(
@@ -522,16 +597,17 @@
       const current = session() || {};
       const active = running(current.status);
       syncResponseLine(active);
-      draft.disabled = creating;
-      byId('discuss-files').disabled = creating;
+      const editingDisabled = !available || creating;
+      const busy = pending || creating;
+      draft.disabled = editingDisabled;
+      byId('discuss-files').disabled = editingDisabled;
       for (const id of ['discuss-model', 'discuss-effort', 'discuss-clarification']) byId(id).disabled = creating;
-      byId('discuss-new').disabled = pending || creating;
-      for (const tab of byId('discuss-conversation-tabs').querySelectorAll('button'))
-        tab.disabled = pending || creating;
+      byId('discuss-new').disabled = busy;
+      for (const tab of byId('discuss-conversation-tabs').querySelectorAll('button')) tab.disabled = busy;
       byId('discuss-resume').hidden = !['paused', 'interrupted', 'stopped'].includes(current.status);
       byId('discuss-resume').disabled = pending;
       const send = byId('discuss-send');
-      send.disabled = pending || creating;
+      send.disabled = !available || busy;
       send.dataset.discussAction = active ? 'stop' : 'send';
       send.title = active ? 'Stop response' : 'Send message';
       send.setAttribute('aria-label', send.title);
@@ -584,8 +660,7 @@
     }
     async function create() {
       if (creating) return null;
-      remember();
-      clearTimeout(timer);
+      flush();
       creating = true;
       updateControls();
       const value = await action('create', {
@@ -600,6 +675,7 @@
         remember();
         updateUrl();
         render();
+        dock?.changed(composer);
       }
       creating = false;
       updateControls();
@@ -615,28 +691,39 @@
     }
     async function submit(event) {
       event?.preventDefault();
-      if (!draft.value.trim() && !attachments.length) return;
+      if (!available || (!draft.value.trim() && !attachments.length)) return;
       clearTimeout(timer);
-      const sentSettings = settings();
-      const submitted = { text: draft.value, attachments: [...attachments], editId, revision: draftRevision };
-      const deleteAndAdvance = submitted.text.trim() === '/dnextnote' || sentSettings.skills.includes('dnextnote');
-      await Promise.all([draftSave.catch(() => {}), settingsSave.catch(() => {})]);
-      if (!selectedId) {
-        const value = { text: draft.value, attachments: [...attachments], settings: settings() };
-        if (!(await create())) return;
-        draft.value = value.text;
-        attachments = value.attachments;
-        skillComposer.restore(value.settings.skills);
-      }
-      const clientId = submitted.editId || crypto.randomUUID();
-      if (deleteAndAdvance) view.write('discuss-note-navigation:' + selectedId, clientId);
-      const result = await action(submitted.editId ? 'edit-queued' : 'send', {
-        ...(submitted.editId ? { messageId: clientId } : { clientId }),
-        text: submitted.text,
-        settings: sentSettings,
-        attachments: submitted.attachments,
-      });
-      if (result) finishSubmission(submitted);
+      const conversationId = selectedId;
+      const submitted = {
+        text: draft.value,
+        attachments: [...attachments],
+        editId,
+        revision: draftRevision,
+        settings: settings(),
+      };
+      await Promise.allSettled([draftSave, settingsSave]);
+      if (selectedId !== conversationId || !(await ensureConversation(submitted))) return;
+      const sentId = selectedId;
+      const result = await sendDraft(submitted);
+      if (result && sentId === selectedId) finishSubmission(submitted);
+    }
+    async function ensureConversation(submitted) {
+      if (selectedId) return true;
+      if (!(await create())) return false;
+      draft.value = submitted.text;
+      attachments = submitted.attachments;
+      skillComposer.restore(submitted.settings.skills);
+      return true;
+    }
+    function sendDraft({ text, attachments, editId, settings }) {
+      const clientId = editId || crypto.randomUUID();
+      rememberNoteCommand(text, settings.skills, clientId);
+      const fields = { text, settings, attachments };
+      return editId ? action('edit-queued', { ...fields, messageId: editId }) : action('send', { ...fields, clientId });
+    }
+    function rememberNoteCommand(text, skills, clientId) {
+      if (text.trim() === '/dnextnote' || skills.includes('dnextnote'))
+        view.write('discuss-note-navigation:' + selectedId, clientId);
     }
     function finishSubmission(submitted) {
       if (draftRevision === submitted.revision && draft.value === submitted.text) {
@@ -685,14 +772,25 @@
       }
       const tab = event.target.closest('[data-discuss-conversation]');
       if (!tab || tab.dataset.discussConversation === selectedId || pending) return;
-      remember();
-      await saveDraft();
-      selectConversation(tab.dataset.discussConversation || null);
-      desiredSettings = null;
-      editId = null;
-      updateUrl();
-      await refresh(true);
+      await openConversation(tab.dataset.discussConversation);
     });
+    const tabMovement = { ArrowLeft: -1, ArrowRight: 1 };
+    byId('discuss-conversation-tabs').addEventListener('keydown', (event) => {
+      const tab = event.target;
+      if (!tab.matches('[role="tab"]')) return;
+      if (['Enter', ' '].includes(event.key)) {
+        event.preventDefault();
+        tab.click();
+      } else if (Object.hasOwn(tabMovement, event.key)) {
+        event.preventDefault();
+        moveTabFocus(tab, tabMovement[event.key]);
+      }
+    });
+    function moveTabFocus(tab, step) {
+      const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')];
+      tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length].focus();
+    }
+
     for (const id of ['discuss-model', 'discuss-effort'])
       byId(id).addEventListener('change', () => void saveSettings());
     async function setupSkills() {
@@ -734,6 +832,34 @@
       remember();
       render();
     });
+    function editFromTranscript(message, queued = false) {
+      if (!message) return;
+      if (!dock) return editMessage(message, queued);
+      dock.edit(composer, message, queued);
+    }
+
+    function editMessage(message, queued) {
+      fillFromMessage(message);
+      editId = queued ? message.id : null;
+      if (queued) restoreQueuedSettings(message.settings);
+      else changedDraft();
+      renderAttachments();
+      draft.focus();
+    }
+
+    function fillFromMessage({ text = '', attachments: files = [], settings: values = {} }) {
+      draft.value = text;
+      attachments = [...files];
+      skillComposer.restore(values.skills || []);
+    }
+
+    function restoreQueuedSettings({ model, effort, clarificationSkill } = {}) {
+      if (model) byId('discuss-model').value = model;
+      if (effort) byId('discuss-effort').value = effort;
+      if (clarificationSkill) byId('discuss-clarification').value = clarificationSkill;
+      updateControls();
+    }
+
     root.addEventListener('click', async (event) => {
       const button = event.target.closest('button');
       if (!button) return;
@@ -758,18 +884,8 @@
           button.title = 'Copy message';
         }, 1200);
       }
-      if (button.dataset.discussEdit) {
-        const message = messages.find((entry) => entry.id === button.dataset.discussEdit);
-        if (message) {
-          editId = null;
-          draft.value = message.text || '';
-          attachments = [...(message.attachments || [])];
-          skillComposer.restore(message.settings?.skills || []);
-          changedDraft();
-          renderAttachments();
-          draft.focus();
-        }
-      }
+      if (button.dataset.discussEdit)
+        editFromTranscript(messages.find((entry) => entry.id === button.dataset.discussEdit));
       if (button.dataset.discussRetry) {
         const native = /^(anthropic|google):/.test(session()?.threadId || '');
         if (
@@ -788,30 +904,19 @@
       if (button.dataset.discussQueueRemove)
         void action('remove-queued', { messageId: button.dataset.discussQueueRemove });
       if (button.dataset.discussSteer) void action('steer', { messageId: button.dataset.discussSteer });
-      if (button.dataset.discussQueueEdit) {
-        const message = session()?.queue.find((entry) => entry.id === button.dataset.discussQueueEdit);
-        if (message) {
-          editId = message.id;
-          draft.value = message.text || '';
-          attachments = [...(message.attachments || [])];
-          skillComposer.restore(message.settings?.skills || []);
-          for (const [key, id] of [
-            ['model', 'discuss-model'],
-            ['effort', 'discuss-effort'],
-            ['clarificationSkill', 'discuss-clarification'],
-          ])
-            if (message.settings?.[key]) byId(id).value = message.settings[key];
-          renderAttachments();
-          updateControls();
-          draft.focus();
-        }
-      }
-      if (button.dataset.discussRemoveFile) {
-        attachments = attachments.filter((file) => (file.id || file.name) !== button.dataset.discussRemoveFile);
-        renderAttachments();
-        changedDraft();
-      }
+      if (button.dataset.discussQueueEdit)
+        editFromTranscript(
+          session()?.queue.find((entry) => entry.id === button.dataset.discussQueueEdit),
+          true
+        );
       if (button.dataset.discussApproval) void answerApproval(button.dataset);
+    });
+    form.addEventListener('click', (event) => {
+      const id = event.target.closest('[data-discuss-remove-file]')?.dataset.discussRemoveFile;
+      if (!id) return;
+      attachments = attachments.filter((file) => (file.id || file.name) !== id);
+      renderAttachments();
+      changedDraft();
     });
     root.addEventListener('submit', (event) => {
       const answer = event.target.closest('[data-discuss-answer]');
@@ -825,19 +930,24 @@
       );
       void action('answer', { requestId: answer.dataset.discussAnswer, response: { answers } });
     });
+    async function readAttachment(file) {
+      if (file.size > 10 * 1024 * 1024) throw Error('Choose files smaller than 10 MB.');
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(Error('The selected file could not be read.'));
+        reader.readAsDataURL(file);
+      });
+      return { name: file.name, mime: file.type || 'application/octet-stream', data };
+    }
+
     byId('discuss-files').addEventListener('change', async (event) => {
+      const conversationId = selectedId;
       try {
-        for (const file of event.target.files) {
-          if (file.size > 10 * 1024 * 1024) throw Error('Choose files smaller than 10 MB.');
-          const data = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(',')[1]);
-            reader.onerror = () => reject(Error('The selected file could not be read.'));
-            reader.readAsDataURL(file);
-          });
-          attachments.push({ name: file.name, mime: file.type || 'application/octet-stream', data });
-        }
+        const files = await Promise.all([...event.target.files].map(readAttachment));
         event.target.value = '';
+        if (selectedId !== conversationId) return;
+        attachments.push(...files);
         renderAttachments();
         changedDraft();
       } catch (failure) {
@@ -859,22 +969,112 @@
     async function showChat() {
       root.hidden = false;
       openingScroll = true;
-      if (!fixedConversation) selectedId = new URL(location.href).searchParams.get('conversation');
-      await refresh(true);
-      void discoverSkills().catch((failure) => error(failure.message));
-    }
-    return {
-      async setVisible(value) {
-        const was = visible;
-        visible = value;
-        if (value && !was) await showChat();
-        if (!value && was) {
-          openingScroll = false;
-          remember();
-          void saveDraft();
+      if (!fixedConversation) {
+        const id = conversationFromUrl();
+        if (id !== selectedId) {
+          selectConversation(id);
+          available = false;
         }
-        root.hidden = !value;
+      }
+      await refresh(true);
+      void discoverSkills().catch((failure) => {
+        if (available) error(failure.message);
+      });
+    }
+
+    function flush() {
+      clearTimeout(timer);
+      if (!form.hidden && available) void saveDraft();
+      return Promise.allSettled([draftSave, settingsSave]);
+    }
+
+    async function openConversation(id) {
+      flush();
+      selectConversation(id);
+      available = false;
+      updateControls();
+      desiredSettings = null;
+      editId = null;
+      updateUrl();
+      dock?.changed(composer);
+      await refresh(true);
+    }
+
+    function setVisible(value) {
+      const was = visible;
+      visible = value;
+      root.hidden = !value;
+      if (value === was) return;
+      if (!value) {
+        openingScroll = false;
+        flush();
+      }
+      updateControls();
+      dock?.update(composer, value);
+      if (value) return showChat();
+    }
+
+    function notifyComposer() {
+      dock?.render();
+      options.composerChanged?.();
+    }
+
+    function destroy() {
+      visible = false;
+      chatScroll.destroy();
+      clearInterval(polling);
+      clearTimeout(timer);
+      dictation.stop();
+      if (workspaceChat) form.remove();
+    }
+
+    function composerConversation() {
+      const current = session();
+      if (!available || !current || current.id !== selectedId) return workspaceChat;
+      return { ...workspaceChat, conversationId: current.id, title: current.title };
+    }
+
+    const composer = {
+      conversation: composerConversation,
+      flush,
+      editMessage,
+      allowEdits(value) {
+        root.toggleAttribute('data-discuss-edits-disabled', !value);
       },
+      start() {
+        visible = true;
+        updateControls();
+        void refresh(true);
+      },
+      show(region, controls) {
+        form.hidden = false;
+        region.append(form);
+        byId('discuss-send').before(controls);
+        if (session()) {
+          restoreConversationDraft(session());
+          renderAttachments();
+          renderSuggestion();
+        }
+      },
+      hide() {
+        form.hidden = true;
+        dictation.stop();
+      },
+      reopen(value) {
+        reopen.hidden = !value;
+      },
+      focusReopen() {
+        reopen.focus();
+      },
+      destroy,
+    };
+
+    configureWorkspaceForm();
+
+    return {
+      setVisible,
+      openConversation,
+      composer,
       refresh,
       sendPrompt(prompt) {
         return sendRecommendation({ prompt });
@@ -887,13 +1087,7 @@
         draft.value = text || '';
         changedDraft();
       },
-      destroy() {
-        visible = false;
-        chatScroll.destroy();
-        clearInterval(polling);
-        clearTimeout(timer);
-        dictation.stop();
-      },
+      destroy,
     };
   };
 

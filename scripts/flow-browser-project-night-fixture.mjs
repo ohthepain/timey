@@ -303,7 +303,8 @@ async function refineFromBubble(page) {
     const upper = document.getElementById('night-plan').getBoundingClientRect();
     const lower = document.getElementById('night-discuss').getBoundingClientRect();
     const workspace = document.getElementById('project-home').getBoundingClientRect();
-    const composer = document.getElementById('night-discuss-form').getBoundingClientRect();
+    const composer = document.getElementById('chat-composer-dock').getBoundingClientRect();
+    const dockHost = document.getElementById('app').getBoundingClientRect();
     const historyHeight = document.getElementById('night-discuss-messages').clientHeight;
     return {
       workspaceTop: workspace.top,
@@ -314,21 +315,24 @@ async function refineFromBubble(page) {
       chatTop: lower.top,
       chatBottom: lower.bottom,
       chatHeight: lower.height,
+      composerTop: composer.top,
       composerBottom: composer.bottom,
+      dockHostBottom: dockHost.bottom,
       historyHeight,
     };
   });
   assert.ok(split.planTop >= split.workspaceTop);
   assert.ok(split.planBottom <= split.chatTop);
   assert.ok(split.planHeight > 0 && Math.abs(split.planHeight - split.chatHeight) < 1);
-  assert.ok(split.chatBottom <= split.workspaceBottom && split.composerBottom <= split.chatBottom);
+  assert.ok(split.chatBottom <= split.workspaceBottom && split.chatBottom <= split.composerTop);
+  assert.ok(Math.abs(split.composerBottom - split.dockHostBottom) < 1);
   assert.ok(split.historyHeight >= 64);
   const check = plan.getByRole('checkbox', { name: 'Select for master' }).first();
   await check.check();
   assert.equal(await check.isChecked(), true);
   const prompt = 'Include Night reliability and compare a shared Master for both editor save issues.';
-  await planning.locator('#night-discuss-draft').fill(prompt);
-  await planning.locator('#night-discuss-send').click();
+  await page.locator('#chat-composer-dock #night-discuss-draft').fill(prompt);
+  await page.locator('#chat-composer-dock #night-discuss-send').click();
   await planning.getByText('Recommend a Sequential Master.', { exact: false }).waitFor();
   assert.equal(await page.locator('#night-planner-folders').textContent(), 'Folders · ' + folders.join(', '));
   return { split, userBox: await assertUserMessageBox(page.locator('#night-discuss-messages'), prompt) };

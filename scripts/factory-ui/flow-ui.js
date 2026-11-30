@@ -127,7 +127,13 @@ import { reorderedBlocks } from './flow-order.mjs';
       void load(true);
     },
   });
+  const composerDock = window.createChatComposerDock({
+    request: json,
+    post,
+    openConversation: openComposerConversation,
+  });
   const projectSettingsUI = window.createProjectSettingsUI({
+    visibilityChanged: composerDock.moveTo,
     request: json,
     changed: () => {
       state.storeSelection = null;
@@ -477,6 +483,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   });
 
   const projectHome = window.createProjectHomeUI({
+    composerDock,
     request: json,
     post,
     navigateHome: (projectTab) => navigateWorkspace({ projectTab }),
@@ -512,16 +519,12 @@ import { reorderedBlocks } from './flow-order.mjs';
       const result = await post('issue-discuss-action', { issueId: id, action: 'create' });
       if (discussIssue !== id || issueDiscuss) return;
       issueDiscuss = window.createProjectDiscussUI({
+        ...window.workspaceDiscussion({ kind: 'issue', ownerId: id }, json, post),
         rootId: 'issue-discuss',
         idPrefix: 'issue-',
-        fixedConversation: true,
-        draftKey: () => id,
-        request: (path) =>
-          path === '/api/project-discuss' || path.startsWith('/api/project-discuss?')
-            ? json('/api/issue-discuss?issue=' + encodeURIComponent(id))
-            : json(path),
-        post: (_path, input) =>
-          post('issue-discuss-action', { ...input, issueId: id, conversationId: result.selected.id }),
+        dock: composerDock,
+        workspaceChat: { kind: 'issue', ownerId: id, context: state.view.issue.title },
+        initialConversation: result.selected.id,
       });
       await issueDiscuss.setVisible(true);
     } catch (failure) {
@@ -529,6 +532,87 @@ import { reorderedBlocks } from './flow-order.mjs';
       error.hidden = false;
       error.textContent = failure.message;
     }
+  }
+
+  let folderDiscussOpen = false;
+  let folderDiscuss;
+  let mountedFolder;
+
+  function configuredFolder() {
+    return state.index.folderSettings?.find(({ name }) => name === state.folder);
+  }
+
+  function setFolderDiscuss(open) {
+    folderDiscussOpen = open;
+    renderFolderDiscuss();
+  }
+
+  async function mountFolderDiscuss(owner, token) {
+    const workspaceChat = { kind: 'folder', ownerId: owner.id };
+    const options = window.workspaceDiscussion(workspaceChat, json, post);
+    try {
+      const result = await options.post('', { action: 'create' });
+      if (mountedFolder !== token) return;
+      folderDiscuss = window.createProjectDiscussUI({
+        ...options,
+        rootId: 'folder-discuss',
+        idPrefix: 'folder-',
+        workspaceChat,
+        dock: composerDock,
+        initialConversation: result.selected.id,
+      });
+      await folderDiscuss.setVisible(true);
+    } catch (failure) {
+      if (mountedFolder !== token) return;
+      const error = $('folder-discuss-error');
+      error.textContent = failure.message;
+      error.hidden = false;
+    }
+  }
+
+  function renderFolderDiscuss() {
+    const owner = configuredFolder();
+    const open = Boolean(folderDiscussOpen && owner);
+    const toggle = $('folder-discuss-toggle');
+    toggle.hidden = !owner;
+    toggle.setAttribute('aria-pressed', String(open));
+    toggle.textContent = open ? 'Show folder' : 'Discuss';
+    $('folder-discuss-panel').hidden = !open;
+    $('folder-workspace').toggleAttribute('data-folder-discuss-open', open);
+    if (mountedFolder?.id === (open ? owner.id : undefined)) return;
+    void folderDiscuss?.setVisible(false);
+    folderDiscuss?.destroy();
+    folderDiscuss = null;
+    const host = $('folder-discuss');
+    host.replaceWith(host.cloneNode(false));
+    $('folder-discuss-error').hidden = true;
+    mountedFolder = open ? { id: owner.id } : null;
+    if (open) void mountFolderDiscuss(owner, mountedFolder);
+  }
+
+  $('folder-discuss-toggle').addEventListener('click', () => setFolderDiscuss(!folderDiscussOpen));
+
+  function openComposerConversation(entry) {
+    projectSettingsUI.returnToWorkspace(() => selectComposerConversation(entry));
+  }
+
+  function selectComposerConversation({ kind, ownerId, conversationId }) {
+    if (kind === 'project') {
+      navigateWorkspace({ projectTab: 'discuss', conversation: conversationId });
+      return projectHome.openDiscussion(conversationId);
+    }
+    if (kind === 'issue') {
+      if (state.issueId !== ownerId) selectIssue(ownerId);
+      return setIssueDiscuss(true);
+    }
+    if (kind === 'folder') {
+      const owner = state.index.folderSettings?.find(({ id }) => id === ownerId);
+      if (!owner) return toast('This folder is unavailable.');
+      if (state.folder !== owner.name) selectFolder(owner.name);
+      return setFolderDiscuss(true);
+    }
+    navigateWorkspace({ projectTab: 'night' });
+    return projectHome.openNightDiscussion(ownerId, conversationId);
   }
 
   function renderIssueDiscuss() {
@@ -948,7 +1032,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     return state.search || state.badgeFilter ? state.collapsedSearchFolders : state.collapsedFolders;
   }
 
-  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab }, options) {
+  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
       issue,
@@ -961,6 +1045,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
+    if (conversation) url.searchParams.set('conversation', conversation);
     if (url.href === location.href) return;
     history.pushState(null, '', url);
     restoreWorkspace(options);
@@ -982,6 +1067,8 @@ import { reorderedBlocks } from './flow-order.mjs';
       render();
       return;
     }
+    discussOpen = false;
+    folderDiscussOpen = false;
     state.folder = folder;
     state.fileFolder = fileFolder;
     folderSelection = emptyFolderSelection();
@@ -1550,6 +1637,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('graph-region').hidden = selected;
     $('flow-view-title').textContent = 'Issue flow';
     $('issue-folder-content').hidden = !state.folder || missingFolder();
+    renderFolderDiscuss();
     if (!selected) return;
     $('folder-workspace-title').textContent = folderConfig?.folder?.label || state.fileFolder?.name || state.folder;
     if (missingFolder()) return;
@@ -5491,6 +5579,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
     renderErrors();
   });
+  if (window === window.top) composerDock.restore();
   void load();
   syncChanges();
 })();

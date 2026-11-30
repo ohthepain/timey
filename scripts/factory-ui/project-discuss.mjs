@@ -343,6 +343,11 @@ export class ProjectDiscuss {
     requireThat(discussionOwnerMatches(session, ownership), 'Choose a conversation belonging to this workspace.');
     return session;
   }
+  readOpenOwned(id, ownership) {
+    const session = this.readOwned(id, ownership);
+    requireThat(!session.closedAt, 'This project conversation is closed.');
+    return session;
+  }
   view(id, ownership) {
     const sessions = this.records().filter(
       (session) => discussionOwnerMatches(session, ownership) && !session.noteContext
@@ -421,7 +426,7 @@ export class ProjectDiscuss {
       id: randomUUID(),
       requestId,
       ...(ownership ? { ownership } : {}),
-      title: conversationTitle(ownership),
+      title: context.title || conversationTitle(ownership),
       createdAt: stamp(),
       updatedAt: stamp(),
       status: 'idle',
@@ -536,7 +541,7 @@ export class ProjectDiscuss {
     }
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
-    let session = this.readOwned(id, ownership);
+    let session = this.readOpenOwned(id, ownership);
     if (operation === 'delete-note') {
       requireThat(
         session.messages.some((message) => message.localNoteId === input.noteId),
@@ -666,7 +671,6 @@ export class ProjectDiscuss {
     return resultView(id);
   }
   closeConversation(session) {
-    requireThat(!session.closedAt, 'This project conversation is already closed.');
     this.active.get(session.id)?.issueDeletionRequests.forEach((resolve) => resolve(false));
     this.change(session.id, (saved) => {
       saved.closedAt = stamp();
