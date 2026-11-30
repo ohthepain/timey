@@ -184,6 +184,7 @@ import { deleteIssueWorktree, issueHasActiveWork, worktreeCleanupService } from 
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
+import { issueDependencyBlocker } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -3057,6 +3058,10 @@ class IssueFlows {
       !block.skill || definition.skills?.includes(block.skill),
       'Choose a skill allowed by this block’s Markdown.'
     );
+    if (isWorkBlock(block) && !stacked) {
+      const blocked = await issueDependencyBlocker(this, issue, flow);
+      requireThat(!blocked, blocked);
+    }
     const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
     if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
     if (builtInStackWork)

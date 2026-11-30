@@ -5,6 +5,12 @@ active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
 `folder-issue-progress.json` and screenshots of both states.
 
+`node scripts/flow-browser.mjs --project-night` opens planning from the Night Run
+draft and a folder toolbar. It uses a fixture provider across two folders,
+checks split-view controls, then interrupts Apply after the Master and
+dependency are saved. Retry keeps both IDs and saves an idle draft. No live
+model is used.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting

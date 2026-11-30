@@ -910,7 +910,7 @@ try {
   );
   await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
   await check(flowBrowserScenarioNames['--project-night'], () =>
-    projectNightBrowserChecks({ page, project, service, poll, screenshot, output })
+    projectNightBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--discuss-ui-design'], () =>
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
@@ -1612,12 +1612,6 @@ try {
     await page.getByText('2 selected', { exact: true }).waitFor();
     assert.equal(await members.getByRole('checkbox', { checked: true }).count(), 2);
 
-    await clickAction(page.locator('[data-folder-command="plan-night"]'));
-    await page
-      .getByRole('region', { name: 'Overnight plan' })
-      .getByText('Follow each issue’s configured merge policy', { exact: true })
-      .waitFor();
-    await page.locator('[data-folder-command="cancel-night"]').click();
     const groupButton = page.locator('[data-folder-command="group"]');
     assert.equal(await groupButton.innerText(), 'Create master issue');
     assert.equal(await page.locator('[data-folder-command="bulk"] + [data-folder-command="group"]').count(), 1);

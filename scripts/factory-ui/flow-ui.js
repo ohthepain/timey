@@ -101,7 +101,6 @@ import { reorderedBlocks } from './flow-order.mjs';
       selection: null,
       scan: null,
       group: null,
-      overnight: null,
       view: 'open',
       query: '',
       matches: null,
@@ -1328,20 +1327,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     return Object.hasOwn(runs, state.folder) ? runs[state.folder] : null;
   }
 
-  function overnightActive(run) {
-    return ['running', 'stopping'].includes(run?.status);
-  }
-
   function renderFolderRun() {
-    const preview = $('folder-night-preview');
-    const plan = folderSelection.overnight;
-    preview.hidden = !plan;
-    updateFolderMarkup(
-      preview,
-      plan
-        ? `<h2>Night Run plan</h2><p>${escape(plan.finishLine)}</p><ul>${plan.issues.map((issue) => `<li>${issueLink(issue)}</li>`).join('')}</ul><div class="folder-controls"><button class="primary-button" type="button" data-folder-command="start-night"${state.newActionsPaused ? ' disabled' : ''}>Start overnight run</button><button class="small-button" type="button" data-folder-command="cancel-night">Cancel</button></div>`
-        : ''
-    );
     const report = $('folder-night-report');
     const run = folderRun();
     report.hidden = !run;
@@ -1372,9 +1358,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     const mayGroup =
       folderSelection.view === 'open' &&
       selected.every((issue) => (issue.groupEligible ?? issue.folderEligible) && !issue.masterId);
-    const mayRun =
-      folderSelection.view === 'open' &&
-      selected.every((issue) => !issue.masterId && !issue.activeBlock && issue.state !== 'needs-approval');
     const mixed = new Set(selected.map(({ type }) => type === 'investigation')).size > 1;
     const groupReason = $('folder-group-reason');
     groupReason.hidden = folderSelection.view !== 'open' || !mixed;
@@ -1382,7 +1365,6 @@ import { reorderedBlocks } from './flow-order.mjs';
       ? ''
       : 'A master cannot mix investigative and non-investigative sub-issues.';
     enable('group', count >= 2 && mayGroup && !mixed);
-    enable('plan-night', count > 0 && mayRun && !overnightActive(folderRun()) && !state.newActionsPaused);
     const visible = folderMembers();
     const selectedVisible = visible.filter((issue) => folderSelection.issueIds.has(issue.id)).length;
     const all = visible.length > 0 && selectedVisible === visible.length;
@@ -1910,7 +1892,6 @@ import { reorderedBlocks } from './flow-order.mjs';
   function updateFolderSelection(ids) {
     folderSelection.issueIds = new Set(ids);
     folderSelection.group = null;
-    folderSelection.overnight = null;
     folderSelection.bulk = null;
     renderFolderWorkspace();
   }
@@ -1996,22 +1977,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     await folderMoveComplete(result);
   }
 
-  async function previewFolderNight() {
-    folderSelection.overnight = await folderAction('folder-night-plan', {
-      folder: state.folder,
-      issueIds: [...folderSelection.issueIds],
-    });
-    renderFolderWorkspace();
-  }
-
-  async function startFolderNight() {
-    if (!folderSelection.overnight) return;
-    const result = await folderAction('folder-night-start', { planId: folderSelection.overnight.id });
-    if (!result) return;
-    closeFolderPreview('overnight');
-    await load(true);
-  }
-
   async function stopFolderNight() {
     if (await folderAction('folder-night-stop', { folder: state.folder })) await load(true);
   }
@@ -2024,10 +1989,8 @@ import { reorderedBlocks } from './flow-order.mjs';
   const folderCommands = {
     recommend: recommendFolderIssues,
     group: previewFolderGroup,
-    'plan-night': previewFolderNight,
-    'start-night': startFolderNight,
+    'plan-night': () => projectHome.planNightFolder(state.folder),
     'stop-night': stopFolderNight,
-    'cancel-night': () => closeFolderPreview('overnight'),
     'cancel-group': () => closeFolderPreview('group'),
     'cancel-scan': () => closeFolderPreview('scan'),
     bulk: previewFolderBulk,

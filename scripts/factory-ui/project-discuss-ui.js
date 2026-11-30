@@ -212,6 +212,7 @@
       render();
       openHistory();
       options.titleChanged?.(noteTitle());
+      options.conversationChanged?.(session());
     }
     function openHistory() {
       if (!openingScroll || !visible || !session()) return;
@@ -875,6 +876,9 @@
         root.hidden = !value;
       },
       refresh,
+      sendPrompt(prompt) {
+        return sendRecommendation({ prompt });
+      },
       noteTitle,
       draft() {
         return draft.value;
