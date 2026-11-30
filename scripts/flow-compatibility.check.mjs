@@ -12,6 +12,7 @@ const cases = ['deployment replaces the listener', 'deployment records recovery'
 const record = {
   ...JSON.parse(readFileSync(new URL('../' + manifest, import.meta.url), 'utf8')),
   name: 'Grouped fixture display name',
+  expectedTests: cases,
   command: ['node', '--test', '--test-name-pattern=^(?:' + cases.join('|') + ')$', 'scripts/factory-deploy.check.mjs'],
 };
 
@@ -76,6 +77,7 @@ test('repair manifests and dependencies select checks from both sides of a combi
         const report = JSON.parse(readFileSync(evidence.at(-1).path, 'utf8'));
         assert.equal(report.candidate.head, fixture.git('rev-parse', 'HEAD'));
         assert.equal(report.target, target);
+        assert.ok(Number.isInteger(report.checks[0].runtimeMs));
         assert.deepEqual(
           report.checks.map(({ name, passed }) => [name, passed]),
           [[editsManifest ? updatedRecord.name : record.name, true]]
@@ -115,4 +117,62 @@ test('grouped repair verifies the individual Node cases reported by the saved co
       }
     });
   }
+});
+
+test('preflight selects the snapshot, retained shard cases and grouped Node checks', (t) => {
+  const fixture = gitFixture(t, 'timey-ci-preflight-');
+  const base = commit(fixture, 'README.md', 'base\n');
+  commit(
+    fixture,
+    'scripts/browser-scenario-policy.mjs',
+    readFileSync(new URL('./browser-scenario-policy.mjs', import.meta.url))
+  );
+  commit(fixture, 'scripts/flow-browser.mjs', '');
+  commit(fixture, 'scripts/flow-executor.check.mjs', '');
+  const head = commit(fixture, 'scripts/verify.check.mjs', 'changed verifier tests\n');
+  const checks = compatibilityChecks(fixture.root, head, {
+    head,
+    target: base,
+    jobs: [{ name: 'Flow browser (1b/2)' }],
+  });
+  assert.deepEqual(checks[0].command, ['node', 'scripts/verify.mjs', '--ci-suite', 'early', '--base', base]);
+  assert.ok(
+    checks.some(({ expectedCases }) =>
+      expectedCases?.includes('Merge retains the original merge error when outcome inspection also fails')
+    )
+  );
+  assert.deepEqual(
+    checks.filter(({ command }) => command.includes('--ci-part=1b')).map(({ command }) => command.slice(3)),
+    [
+      ['--interface-state', '--sidebar-labels'],
+      ['--workspace-open', '--project-settings-initialize', '--action-list-toggle'],
+    ]
+  );
+});
+
+test('the latest CI job selects an unchanged retained repair case', (t) => {
+  const fixture = gitFixture(t, 'timey-latest-ci-repair-');
+  const source = { ...record.source, runId: '12', jobId: '34' };
+  const base = commit(fixture, directory + '/retained-case.json', JSON.stringify({ ...record, source }));
+  const head = commit(fixture, 'README.md', 'unrelated\n');
+  const selected = (jobId) =>
+    compatibilityChecks(fixture.root, head, {
+      head,
+      target: base,
+      jobs: [{ runId: '12', jobId }],
+    }).map(({ command }) => command);
+  assert.deepEqual(selected('34'), [record.command]);
+  assert.deepEqual(selected('56'), []);
+});
+
+test('a successful Early checks snapshot needs no named Node test in its output', async (t) => {
+  const fixture = gitFixture(t, 'timey-ci-snapshot-');
+  const target = commit(fixture, 'README.md', 'base\n');
+  const head = commit(fixture, '.github/workflows/test.yml', 'changed workflow\n');
+  const evidence = await preflight(fixture, head, target, async ({ args, log }) => {
+    assert.deepEqual(args, ['scripts/verify.mjs', '--ci-suite', 'early', '--base', target]);
+    writeFileSync(log, 'PASS typecheck\n');
+  });
+  const report = JSON.parse(readFileSync(evidence.at(-1).path));
+  assert.equal(report.checks[0].passed, true);
 });

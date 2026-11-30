@@ -478,11 +478,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     changed: () => load(true),
   });
 
+  let selectedInvestigation = initialDestination.projectTab === 'investigate' ? initialDestination.issue : null;
   const projectHome = window.createProjectHomeUI({
     request: json,
     post,
-    navigateHome: (projectTab) => navigateWorkspace({ projectTab }),
+    navigateHome: (projectTab) =>
+      navigateWorkspace({ projectTab, issue: projectTab === 'investigate' ? selectedInvestigation : null }),
     navigateIssue: selectIssue,
+    navigateInvestigation: (issue) => navigateWorkspace({ projectTab: 'investigate', issue }),
     nightIndex: () => ({
       ...state.index,
       newActionsPaused: state.newActionsPaused,
@@ -959,6 +962,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function restoreWorkspace({ reveal = false } = {}) {
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
+    if (projectTab === 'investigate') selectedInvestigation = issue;
     projectHome.selectTab(projectTab);
     if (issue && issue === state.issueId && state.view) {
       if (block !== state.requestedBlock) {
@@ -1006,7 +1010,11 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function selectBlock(id, { armDeletion = false } = {}) {
     if (state.requestedBlock === id) restoreWorkspace({ reveal: true });
-    else navigateWorkspace({ issue: state.issueId, block: id }, { reveal: true });
+    else
+      navigateWorkspace(
+        { issue: state.issueId, block: id, projectTab: projectHome.isInvestigating() ? 'investigate' : null },
+        { reveal: true }
+      );
     if (armDeletion) state.deleteBlockId = state.blockId;
   }
 
@@ -3654,6 +3662,36 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (actions.parentElement !== row) row.append(actions);
   }
 
+  function renderInvestigateWorkspace(issue) {
+    const investigating = projectHome.isInvestigating();
+    const app = $('app');
+    if (investigating) {
+      app.dataset.investigateView = issue ? 'selected' : 'empty';
+      app.setAttribute('role', 'tabpanel');
+      app.setAttribute('aria-labelledby', 'project-tab-investigate');
+      $('flow-view-title').textContent = 'Investigate';
+    } else {
+      delete app.dataset.investigateView;
+      app.removeAttribute('role');
+      app.removeAttribute('aria-labelledby');
+    }
+    projectHome.setInvestigationSelection(state.issueId, issue?.title);
+  }
+
+  function renderProjectWorkspace() {
+    const showHome = !projectHome.isInvestigating() && !state.issueId && !state.folder && !state.fileFolder;
+    projectHome.setVisible(showHome);
+    renderWorkspaceTitle();
+    renderFooterVisibility(showHome);
+    $('app').dataset.homeView = showHome ? 'open' : 'closed';
+    if (showHome) {
+      $('graph-scroll').hidden = true;
+      $('graph-region').hidden = true;
+      document.querySelector('.inspector').hidden = true;
+      $('flow-view-title').textContent = 'Project home';
+    }
+  }
+
   function render() {
     renderSidebar();
     renderFolderWorkspace();
@@ -3703,17 +3741,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderIssueGrouping();
     renderGraph();
     renderIssueTimestamps(issue);
-    const showHome = !state.issueId && !state.folder && !state.fileFolder;
-    projectHome.setVisible(showHome);
-    renderWorkspaceTitle();
-    renderFooterVisibility(showHome);
-    $('app').dataset.homeView = showHome ? 'open' : 'closed';
-    if (showHome) {
-      $('graph-scroll').hidden = true;
-      $('graph-region').hidden = true;
-      document.querySelector('.inspector').hidden = true;
-      $('flow-view-title').textContent = 'Project home';
-    }
+    renderInvestigateWorkspace(issue);
+    renderProjectWorkspace();
     renderIssueDiscuss();
     checkOpenPublication();
     renderInspector();
@@ -4984,7 +5013,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     } = await post('issue-storage-move', { action: 'archive', issueId, issueIds: [issueId] });
     if (result.status === 'archived' || result.status === 'published') {
       state.index.issues = state.index.issues.filter((issue) => issue.id !== issueId);
-      if (state.issueId === issueId) selectIssue(null);
+      if (state.issueId === issueId)
+        navigateWorkspace({ projectTab: projectHome.isInvestigating() ? 'investigate' : null });
       toast('Issue archived.');
     } else if (result.status === 'review') {
       toast('Archive is awaiting review on the shared queue.');
@@ -5257,6 +5287,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       void projectHome.refresh(true);
       return;
     }
+    if (projectHome.isInvestigating()) void projectHome.refresh(true);
     void load(true, true);
     if (state.folder || state.fileFolder)
       void folderSettingsUI.refresh().catch((failure) => showError(failure.message));

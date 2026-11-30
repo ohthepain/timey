@@ -1,0 +1,94 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ciSuites } from '../verify-ci-suites.mjs';
+import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
+import { git } from './common.mjs';
+
+const records = '.github/pr-repair-tests/';
+const sharedBrowser =
+  /^scripts\/(?:flow-browser(?:-fixture|-routes|-scenario-fixture)?\.mjs|browser-scenario-policy\.mjs|factory-ui\/(?:flow(?:-ui)?\.(?:html|css|js)|(?:index\.html|http\.mjs|service\.mjs)))$/;
+const verifier =
+  /^(?:\.github\/(?:actions\/verify-suite\/|workflows\/test\.yml$)|scripts\/(?:verify[.-]|pr-repair-tests[.-])|(?:pnpm-lock\.yaml|package\.json|\.nvmrc)$)/;
+const recovery =
+  /^scripts\/(?:flow-executor\.check\.mjs|factory-ui\/(?:flow-(?:executor|merge|update-branch|repair-evidence)|delivery-connection)[.-])/;
+
+const relatedCases = [
+  ['ci-verification-snapshot', 'early', verifier],
+  ['ci-merge-recovery-and-verification', null, /^(?:scripts\/verify\.check\.mjs|\.githooks\/)/],
+  ['retro-merge-retry', null, recovery],
+  [
+    'flow-master-hierarchy',
+    'flow-browser-1',
+    /(?:master-issues|stacked-master|issue-hierarchy|issue-group|flow-grouping|project-issues|inbox-(?:drag|rows))/,
+  ],
+  ['ci-investigation-toolbar', 'flow-browser-1', /(?:investigation|flow-browser-project-home)/],
+  [
+    'flow-investigation-after-annotations',
+    'flow-browser-1',
+    /(?:investigation|issue-annotations|flow-browser-project-home)/,
+  ],
+  ['flow-inbox-discuss-pause', 'flow-browser-1', /(?:discuss|flow-browser-inbox|flow-save-state)/],
+  ['flow-interface-state', 'flow-browser-1b', /(?:interface-state|sidebar-labels|sidebar-.*[.]js|local-notes)/],
+  [
+    'flow-action-list-toggle',
+    'flow-browser-1b',
+    /(?:action-list|actions-menu|activity-ui|factory-header|project-header|project-settings)/,
+  ],
+];
+
+function relatedCaseNames(paths, failedSuites) {
+  const browserChanged = paths.some((path) => sharedBrowser.test(path));
+  return relatedCases
+    .filter(([_, suite, matches]) => failedSuites.has(suite) || paths.some((path) => matches.test(path)))
+    .map(([name]) => name)
+    .concat(
+      browserChanged ? relatedCases.filter(([, suite]) => suite?.startsWith('flow-browser')).map(([name]) => name) : []
+    );
+}
+
+function jobKey({ runId, jobId } = {}) {
+  return jobId ? `${runId}/${jobId}` : null;
+}
+
+function candidateRecords(checkout, head, paths, selected, jobs) {
+  const changed = new Set(paths.filter((path) => path.startsWith(records)));
+  const jobKeys = new Set(jobs.map(jobKey).filter(Boolean));
+  const manifests = git(checkout, 'ls-tree', '-r', '--name-only', '-z', head, '--', records)
+    .split('\0')
+    .filter(Boolean);
+  return manifests
+    .filter((path) => jobKeys.size || changed.has(path) || selected.has(path))
+    .map((path) => ({ path, record: JSON.parse(git(checkout, 'show', `${head}:${path}`)) }))
+    .filter(({ path, record }) => changed.has(path) || selected.has(path) || jobKeys.has(jobKey(record.source)));
+}
+
+function recordRunsInCheckout(checkout, policy, { command }) {
+  const scripts = command.filter((arg) => arg.startsWith('scripts/'));
+  if (!scripts.every((path) => existsSync(join(checkout, path)))) return false;
+  if (command[1] !== 'scripts/flow-browser.mjs') return true;
+  return command.slice(2).every((flag) => policy.isCiPart(flag) || policy.isSelector(flag));
+}
+
+function installedRecords(checkout, head, selected, checks) {
+  const present = new Set(checks.map(({ path }) => path));
+  const policy = candidateBrowserTestPolicy(checkout, head);
+  return [...selected]
+    .filter((path) => !present.has(path))
+    .map((path) => ({ path, record: JSON.parse(readFileSync(new URL('../../' + path, import.meta.url), 'utf8')) }))
+    .filter(({ record }) => recordRunsInCheckout(checkout, policy, record));
+}
+
+export function affectedCIRecords(checkout, { head, target }, paths, jobs) {
+  const jobNames = new Set(jobs.map(({ name }) => name));
+  const failedSuites = new Set(Object.keys(ciSuites).filter((suite) => jobNames.has(ciSuites[suite].name)));
+  const selected = new Set(relatedCaseNames(paths, failedSuites).map((name) => records + name + '.json'));
+  const checks = candidateRecords(checkout, head, paths, selected, jobs);
+  const snapshot = paths.some((path) => verifier.test(path)) || failedSuites.has('early');
+  return {
+    snapshot: snapshot && {
+      name: ciSuites.early.name + ' snapshot',
+      command: ['node', 'scripts/verify.mjs', '--ci-suite', 'early', '--base', target],
+    },
+    checks: [...checks, ...installedRecords(checkout, head, selected, checks)],
+  };
+}

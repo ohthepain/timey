@@ -156,9 +156,12 @@ export class FlowOvernight {
     this.closed = false;
   }
 
+  savedReports() {
+    return existsSync(this.path) ? readJson(this.path) : {};
+  }
+
   retainedRuns() {
-    const saved = existsSync(this.path) ? readJson(this.path) : {};
-    return [...new Map(Object.values(saved).map((run) => [run.id, run])).values()];
+    return [...new Map(Object.values(this.savedReports()).map((run) => [run.id, run])).values()];
   }
 
   currentReports(runs) {
@@ -310,6 +313,7 @@ export class FlowOvernight {
     const commands = {
       'project-night-save': () => this.saveDraft(input),
       'project-night-close': () => this.closeTab(input.runId, input.revision),
+      'project-night-delete': () => this.deleteReport(input.runId),
       'project-night-suggest': () => this.suggest(input),
       'project-night-start': () => this.startDraft(input.runId, input.revision),
       'project-night-stop': () => this.stopDraft(input.runId),
@@ -330,6 +334,20 @@ export class FlowOvernight {
     } else if (!run.hiddenAt) {
       this.save({ ...run, hiddenAt: new Date().toISOString() });
     }
+    return { id };
+  }
+
+  deleteReport(id) {
+    const reports = Object.entries(this.savedReports());
+    const retained = reports.filter(([, run]) => !(run.project && run.id === id));
+    requireThat(retained.length < reports.length && !this.running.has(id), 'Choose a finished Night Run report.');
+    const drafts = this.drafts();
+    if (Object.hasOwn(drafts, id)) {
+      delete drafts[id];
+      writeJson(this.draftPath, drafts);
+    }
+    writeJson(this.path, Object.fromEntries(retained));
+    this.flows.service.flowChanges?.notify();
     return { id };
   }
 

@@ -433,8 +433,8 @@ action response refreshes the issue and re-enables its controls without
 reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
-the order and destinations of the Home, Issues, Reports, Discuss, Automate me, and
-Admin tabs, and the relocated Factory controls. It saves desktop and narrow
+the order and destinations of the project tabs, and the shared Factory controls.
+It saves desktop and narrow
 screenshots alongside the measured layout and navigation in `project-header-proof.json`.
 The focused server-control test checks that Pause and Restart stay disabled until
 the initial server status initializes the header controls.
@@ -449,6 +449,12 @@ Run `--ci-part=1b --interface-state --sidebar-labels` to check the original CI o
 flows open and refresh with Destination aligned to the bottom at both tested heights.
 `--ci-part=2 --capture-folder-issue --save-request-route --stop-work` checks that
 the running block stays centered when the workspace header changes height after reload.
+
+`node scripts/flow-browser.mjs --project-investigate` checks that Investigate
+follows Discuss in the header. It measures the investigation workspace below the
+header, switches to Discuss and back, and opens a block in the restored
+investigation. It saves the observations in `project-investigate.json`
+and captures screenshots before and after switching tabs.
 
 `node scripts/factory-project-account-browser.mjs` starts a disposable Timey
 instance and Factory server. It opens every project tab at 390px while Login is
@@ -653,15 +659,19 @@ When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the
 installed Factory server and is also available to the CI runner.
-Merge runs focused compatibility checks on the combined candidate before pushing it.
-For the Factory startup and Retro closure checks, Merge reads the saved commands
-from the candidate's `.github/pr-repair-tests/` records. A change to a record or
-its listed dependencies on either side of the merge selects the check when the
-candidate has the record. Grouped Node checks require a passing result for each
-named case. Merge retains the candidate, target, and check results and still
-requires GitHub CI for the pushed commit. Deployment and restart fixtures that
-copy the server source include the manifest directory so they exercise the same
-imports as an installed checkout.
+Before pushing a refreshed candidate, Merge runs a focused CI preflight against
+its fetched destination. Merge selects checks from changes on both sides, the
+last failed CI jobs observed during repair, and retained PR repair records.
+Verification changes exercise the Early checks snapshot. Browser checks use the
+saved scenario selections and CI shard, which runs them in the shard's original
+order. A named Node command must report a pass for every expected case.
+
+The preflight report records the candidate commit and tree, comparison target,
+command, elapsed time, and result. A focused browser failure retains the
+assertion, browser trace, and fixture server log with the result. Merge stops
+before pushing a failing candidate and runs the preflight again after repair.
+Protected GitHub CI is required for delivery of the pushed commit.
+
 A named Flow browser check can include one `--ci-part` flag to use the same
 fixture setup as that GitHub job.
 `node scripts/flow-browser.mjs --ci-part=2 --edit-destination --issue-playback --issue-header-close`
@@ -1367,8 +1377,12 @@ changes and explicit Pause, collection order, foreign-project exclusion, unchang
 report bytes and folder assignments. It saves `issue-status-folders-proof.json` and
 `issue-status-folders.png` in the reported evidence directory. It starts no model.
 
-`node scripts/flow-browser.mjs --local-notes` checks that collapsed and expanded
-Notes each retain their state after refresh and saves `local-notes-disclosure.json`.
+`node scripts/flow-browser.mjs --local-notes` checks that the inline editor
+starts hidden, opens and focuses from **＋ Note** and Alt+N, and keeps its draft
+during issue navigation. It verifies create, edit, cancel and stale edit
+protection in `local-notes-inline-editor-proof.json`. The check also verifies
+that collapsed and expanded Notes retain their state after refresh and saves
+`local-notes-disclosure.json`.
 `node scripts/flow-browser.mjs --project-issues` checks the Archive selected dialog
 with a successful batch and a batch with an active issue operation that blocks one archive.
 It saves the title and count changes, final results, and screenshot paths in

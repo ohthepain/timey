@@ -51,11 +51,11 @@ report the specific check it could not finish. Reviewable Git and command
 permissions still use Factory's approval controls.
 
 The default page opens **Project home**, with rolling seven-day issue statistics,
-saved investigations, and investigation controls. The shared header stays above
-the workspace columns and contains **Home**, **Issues**, **Reports**, **Discuss**,
-**Automate me**, and **Admin**, in that order. **Investigate** is a separate
-header action. **Automate me** contains the session history and the control to
-start a conversation.
+saved investigations, and investigation controls. Select **Investigate** immediately
+after **Discuss** in the shared header. Start an investigation or choose a saved
+one to open its flow across the workspace. The header and tabs stay available,
+and returning to **Investigate** restores your selection. **Automate me** contains
+the session history and the control to start a conversation.
 Investigations always cover the project and use a selected branch, defaulting to
 the branch in Project settings. Optional discussion retains goals and codebase
 questions in the investigation conversation. Its ordinary route is Request,
@@ -142,9 +142,11 @@ wheel on the sub-issue it is working on.
 The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
 from the sidebar or add them with the picker. Order the issues and save the
 draft. The **×** confirms removal of a draft or hides a finished run while
-retaining its history. Running tabs stay visible until the run ends. Use **Same blast radius** to review possible
-master groups or **Different blast radii** to review the overlap among
-independent work items. A master uses the first selected issue's folder and
+retaining its history. To remove a finished report and its timing history,
+select its tab, choose **Delete** in **Plan**, and confirm. The issues and their
+current state are kept. Running tabs stay visible until the run ends. Use
+**Same blast radius** to review possible master groups or **Different blast radii**
+to review the overlap among independent work items. A master uses the first selected issue's folder and
 target. Its children keep their own folders. The issues must be eligible and
 share compatible stores and a target. Creating the master also saves the draft
 with the master in the reviewed order. Select **Stacked Master** for a bug or

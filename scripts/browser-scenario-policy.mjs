@@ -46,6 +46,7 @@ export const flowBrowserScenarioNames = {
   '--project-navigation': 'The shared Factory header keeps every project tab and relocated control usable',
   '--server-heap': 'The Factory header refreshes live server heap usage and shows an unavailable reading',
   '--project-discuss': 'Project Discuss retains independent conversations, settings and explicit controls',
+  '--project-investigate': 'Investigate fills the workspace and restores the selected investigation after Discuss',
   '--discuss-ui-design': 'Project Discuss preserves prototype revisions and captures a requested issue idle',
   '--project-discuss-disposition': 'Discuss closes issues and confirms proposal deletion',
   '--asset-storage': 'Asset Storage lists project S3 artifacts and retained references in Settings',
