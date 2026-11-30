@@ -20,6 +20,9 @@ code under its saved merge policy; this is separate from queue evaluation.
 
 The [authentication foundation setup](AUTH_SETUP.md) documents Better Auth,
 separate auth/domain ownership, migrations and the disposable PostgreSQL/HTTP proof.
+Hosted deployment of that app is documented in [deployment](docs/deployment.md).
+It uses the shared AWS network, database, and load balancer, and owns only Timey's
+service, image, hostname rule, and auth/domain database roles.
 
 ## Edit the Factory UI from Markdown
 

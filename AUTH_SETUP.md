@@ -43,7 +43,8 @@ Use the approved local SMTP-capture fallback for local/CI verification. The fixt
 starts its own loopback capture server and never forwards messages. A deployment
 can supply authenticated SMTP (including separately configured SES SMTP), but sender
 verification, credentials and live delivery are separate deployment work. This
-slice provisions no AWS resources and sends no external email. Missing/invalid
+slice provisions no AWS resources and sends no external email. The hosted
+settings for these variables are in [deployment](docs/deployment.md). Missing/invalid
 SMTP configuration fails server initialization rather than silently dropping resets.
 
 Deployers provision schema owners and credentials separately. On an already

@@ -35,6 +35,12 @@ coverage/
 /playwright/.cache/
 .vitest/
 
+# Terraform local state config and plans. Examples stay tracked.
+terraform/backend.hcl
+terraform/**/.terraform/
+terraform/*.tfplan
+terraform/environments/**/terraform.tfvars
+
 # Issue reports and their display numbers are synced from the queue branch.
 /.issues/**
 !/.issues/triage-labels.md

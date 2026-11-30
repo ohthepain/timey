@@ -1,0 +1,197 @@
+# The Boss and Boss Chat
+
+Proposed design for the project-wide Factory coordinator. The Boss coordinates
+Night Runs and standalone issues that share a target branch, CI capacity, or a
+delivery deadline. Each Night Run continues to own its roster and delivery plan.
+Each issue or master issue continues to own its work, repairs, and evidence.
+
+## What people see
+
+Each project has one **Project Discussion** chat and one read-only **Boss Chat**.
+Add a collapsible **Chats** section to the left column. Pin **Project Discussion**
+and **The Boss** at the top. Below them, show recent Night Run, issue, and note
+conversations in order of last message. Open the existing conversation from each
+entry and preserve its current route, history, and draft.
+Use compact, borderless rows with small icons and the same spacing, hover, and
+selection treatment as the neighboring Notes and Issues sections.
+
+Project Discussion is where people give the Boss direction. For example, “Have as
+much ready as possible by 08:30 Stockholm time.” Project Discussion shows how it
+interpreted the request, the affected scope, and whether Factory saved it as an
+instruction. Questions and planning stay in the conversation until an authorized
+action saves a change.
+The Boss replies to people in Project Discussion and exchanges messages with
+the affected Night Runs and issues. Show operation outcomes as status attached to
+the Boss's confirmation, backed by the recorded operation.
+
+Boss Chat is a read-only transcript with no composer. Opening it reads retained
+messages. Show the Boss’s outgoing instructions, replies from runs and issues,
+and recorded outcomes. Link each exchange to the recipient conversation and the
+corresponding issue, run, or operation. The affected run or issue sees the same
+exchange. When the Boss sends a directive to an issue owned by a Night Run, show
+it to the owning run too.
+
+| Chat opener        | Image                   |
+| ------------------ | ----------------------- |
+| The Boss           | `chat_king.png`         |
+| Project Discussion | `icon_chat_star.png`    |
+| Issue Chat         | `icon_chat_banana.png`  |
+| Night Run Chat     | `icon_chat_ghost.png`   |
+| Note Chat          | `icon_chat_notepad.png` |
+
+Chat icons can have a sleeping variant. Initially, the sleeping state uses the
+same icon as the active state.
+
+Use shaded speech bubbles with a tail pointing toward the speaker icon and
+alternate sides for the two ends of the conversation. In transcripts, use the actual sender’s
+prompt or skill identity. The Boss uses its king icon wherever it speaks. An
+issue running Poteto Mode can show its potato, and a Hill Climb reply can show
+its hill. Save the sender’s display name and icon reference with the message so
+older replies retain their identity when a prompt changes. Use a human avatar
+for human messages. Configure names and icons on the prompt or skill definition,
+with the chat-type icon as the fallback. Keep the Boss’s voice concise and
+direct, with the decision, reason, and next checkpoint when relevant.
+
+## Commands the Boss can issue
+
+An approved morning handoff instruction authorizes the Boss to hold deliveries
+and ask runs to wrap up at a safe checkpoint within the approved scope and time
+window. It also authorizes the Boss to schedule the full test suite when the
+instruction calls for it. Existing human merge approvals, branch assignment
+permissions, and Asset Storage deletion approvals still apply.
+
+An approved standing policy can choose branches for eligible work and schedule
+S3 cleanup for assets already eligible for automatic deletion. A target change
+for an active or published PR goes through the existing branch-change controls.
+When cleanup runs, Asset Storage rechecks object identity, references, retention,
+and authorization. Forced deletion still requires explicit admin approval.
+
+| Command                | Effect                                                                                                                                                                                                     |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hold or grant delivery | Queue an issue or master issue for final delivery to its saved target.                                                                                                                                     |
+| Request a status       | Ask a run or issue what is ready, what is blocked, and what it can finish by a checkpoint.                                                                                                                 |
+| Wrap up                | Stop starting new work in the affected scope, reach a safe checkpoint, and report deliverable candidates and unfinished work.                                                                              |
+| Run the full suite     | Reserve a runner and test an identified commit, retaining results against that commit.                                                                                                                     |
+| Assign a branch        | Choose a starting branch or delivery target for eligible work through existing branch controls. An active or published issue uses its existing branch-change and PR reconciliation rules.                  |
+| Schedule S3 cleanup    | Schedule an eligible cleanup operation through Asset Storage. Recheck the exact object identity, current references, retention, and authorization when it runs. Keep skipped and deleted outcomes visible. |
+
+A Boss instruction is a typed Factory operation with a durable ID, issuer,
+recipient, scope, reason, and recorded status. Show its human-readable message
+in the transcript and use the operation record to drive execution. Retain
+acknowledgement, completion, rejection, or cancellation with links to evidence.
+Retries reuse the same operation ID. A downstream chat reply can supply context
+and a status report. Authorization and execution outcomes come from Factory.
+
+In shared mode, put authoritative command state, delivery ownership, and
+recovery receipts in the project’s Coordination store. Reuse exact-owner
+release and reconcile uncertain operations before replay. A runner restart
+restores the visible waiting state and checks what happened before sending
+anything again. Disconnected runners can retain local work and evidence while
+shared delivery waits for coordination to become available.
+
+## When the Boss wakes up
+
+The Boss sleeps when it has no coordination work to process. A message addressed
+to the Boss from Project Discussion or any issue can wake it, including a
+standalone issue. Meaningful coordination changes such as a free merge slot or
+a blocked PR, and scheduled checkpoints such as the morning cutoff, can also
+wake it. It goes back to sleep after handling the event and recording its
+decisions.
+
+## Delivery and the morning handoff
+
+Each repository and target branch can have its own merge queue and one final
+delivery slot. Every Factory merge to a managed target automatically joins that
+target's queue, including merges from Night Runs and standalone issues. When
+the queue is enabled, pause new merge attempts to that target, let any merge
+already underway finish, and then admit the next merge through the queue. Other
+targets can continue independently.
+
+Work and focused checks can continue in separate checkouts. A queued issue can
+publish its own PR under its existing policy. It waits for the slot before the
+final target refresh, any required
+update to the PR head, and the protected merge attempt. Apply the gate in the
+shared delivery path so issue and Night Run entry points use the same rules.
+
+Record the slot and its owner before delivery begins. Once the runner has
+refreshed the target and prepared the PR, bind merge permission to the exact
+PR head and target revision. If either advances, reconcile against
+the new revisions and obtain a fresh grant before merging. Release the slot
+when the operation completes. While the PR is waiting for focused CI or being
+actively repaired, it retains the slot so another queued PR cannot advance the
+target and force it to repeat preparation and checks. Individual PRs use focused
+checks. The full suite belongs to the target-branch handoff when requested.
+Keep the current automatic or human-first merge policy and required GitHub
+checks in force. An external merge still advances the target, so Factory must
+recheck it before proceeding.
+
+Release the slot when Factory pauses the merge for human review, approval, or a
+blocker it cannot repair. Once the PR is ready to resume, restore its original
+queue priority. The current slot holder finishes its attempt. When the resumed
+PR gets the slot again, recheck its head, the current target, and required checks.
+Refresh the candidate as needed and obtain fresh approval if either revision
+covered by the prior approval has changed.
+
+For a morning goal, use the project time zone and recent delivery timings to
+choose when to stop starting work and when to begin the final merge window.
+Ask active runs for deliverable candidates. Queue completed and verifiable
+work, preserve unfinished work at a safe checkpoint, and report anything that
+missed the window.
+
+When the instruction requests a full-suite result by the handoff deadline,
+reserve time for the suite even if fewer PRs can merge. At the cutoff, stop
+admitting new merges to the affected target and let the active attempt reach a
+safe checkpoint. Run the suite against the resulting target commit. The handoff
+reports the tested commit, suite outcome, and any change to the branch tip
+during testing. A failure links to the tested commit and delivered changes. The
+current tip counts as verified only if that exact commit has a passing result.
+Per-PR checks continue through the existing Merge flow.
+
+## Implementation and acceptance
+
+1. **Chat surfaces and identity.** Add Chats, a read-only Boss transcript, and
+   shared rendering of sender identities. Verify navigation and reload,
+   background-free buttons, saved sender icons after a prompt switch, and
+   correct mirroring into a run and an individual issue. Opening a chat starts
+   no work.
+   Verify a sleeping Boss uses the current icon and wakes on a message from
+   Project Discussion or a standalone issue.
+2. **Steering and delivery.** Add guarded Project Discussion directives, durable
+   commands, and the delivery gate. Exercise two Night Runs and a standalone
+   issue targeting one branch, plus an unrelated target that stays free.
+   Enable a queue during an active merge and verify that the next merge waits
+   for that attempt to finish and then goes through the queue.
+   Verify a PR retains its slot while focused checks run and while it repairs
+   a check failure, with other targets able to proceed independently.
+   Verify that a PR paused for human input releases the slot, returns at its
+   original priority, and rechecks against any target changes before merging.
+   Verify restart and duplicate delivery recovery, target advance, a stale
+   grant, a required review, and human-first approval in the real Merge path.
+3. **Morning handoff and verification.** Use a fixture clock and measured
+   durations to show a run wrapping up, preserving unfinished work, and
+   delivering completed work before the goal. Verify that new merges wait once
+   the full-suite window begins and the result is tied to the tested commit.
+   Cover a missed cutoff, a failing suite, and a target advance during testing.
+4. **Branch and storage operations.** Route assignments through existing branch
+   controls and S3 cleanup through the approved Asset Storage deletion flow.
+   First prove cleanup with disposable objects, including an object that gains
+   a reference after scheduling and must be skipped. Keep forced deletion
+   under its existing authorization.
+
+The plan proposes enabling Boss coordination explicitly per project so opening
+an existing project does not change its runner behavior. Defaults for the cutoff,
+time zone, and CI capacity belong in project settings. The first delivery
+implementation can use the saved queue order as the default and record the reason
+for any Boss-directed change in order.
+
+## Existing Factory boundaries
+
+- [Project Discuss](project-discuss.md) owns interactive project direction.
+- [Factory UI](../agents/factory-ui.md#persistent-issue-conversation) retains
+  distinct issue conversations and describes the existing Night Run controls.
+- [Merge verification](flow-merge-verification.md) defines target refresh,
+  required checks, and the protected merge.
+- [Coordination and Artifact stores](../adr/0022-separate-issue-coordination-and-artifact-stores.md)
+  define ownership and recovery.
+- [Asset Storage management](asset-storage-management.md) defines retained
+  references and deletion.

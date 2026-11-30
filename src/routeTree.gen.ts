@@ -16,6 +16,7 @@ import { Route as UsersRouteRouteImport } from './routes/users.route';
 import { Route as ApiBeatsRouteImport } from './routes/api/beats';
 import { Route as ApiFactoryStatusRouteImport } from './routes/api/factory-status';
 import { Route as ApiGetBeatByNameRouteImport } from './routes/api/getBeatByName';
+import { Route as ApiHealthRouteImport } from './routes/api/health';
 import { Route as ApiModulesRouteImport } from './routes/api/modules';
 import { Route as ApiSessionRouteImport } from './routes/api/session';
 import { Route as ApiUsersRouteImport } from './routes/api/users';
@@ -63,6 +64,11 @@ const ApiFactoryStatusRoute = ApiFactoryStatusRouteImport.update({
 const ApiGetBeatByNameRoute = ApiGetBeatByNameRouteImport.update({
   id: '/api/getBeatByName',
   path: '/api/getBeatByName',
+  getParentRoute: () => rootRouteImport,
+} as any);
+const ApiHealthRoute = ApiHealthRouteImport.update({
+  id: '/api/health',
+  path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any);
 const ApiModulesRoute = ApiModulesRouteImport.update({
@@ -139,6 +145,7 @@ export interface FileRoutesByFullPath {
   '/api/beats': typeof ApiBeatsRouteWithChildren;
   '/api/factory-status': typeof ApiFactoryStatusRoute;
   '/api/getBeatByName': typeof ApiGetBeatByNameRoute;
+  '/api/health': typeof ApiHealthRoute;
   '/api/modules': typeof ApiModulesRouteWithChildren;
   '/api/session': typeof ApiSessionRoute;
   '/api/users': typeof ApiUsersRouteWithChildren;
@@ -160,6 +167,7 @@ export interface FileRoutesByTo {
   '/api/beats': typeof ApiBeatsRouteWithChildren;
   '/api/factory-status': typeof ApiFactoryStatusRoute;
   '/api/getBeatByName': typeof ApiGetBeatByNameRoute;
+  '/api/health': typeof ApiHealthRoute;
   '/api/modules': typeof ApiModulesRouteWithChildren;
   '/api/session': typeof ApiSessionRoute;
   '/api/users': typeof ApiUsersRouteWithChildren;
@@ -183,6 +191,7 @@ export interface FileRoutesById {
   '/api/beats': typeof ApiBeatsRouteWithChildren;
   '/api/factory-status': typeof ApiFactoryStatusRoute;
   '/api/getBeatByName': typeof ApiGetBeatByNameRoute;
+  '/api/health': typeof ApiHealthRoute;
   '/api/modules': typeof ApiModulesRouteWithChildren;
   '/api/session': typeof ApiSessionRoute;
   '/api/users': typeof ApiUsersRouteWithChildren;
@@ -207,6 +216,7 @@ export interface FileRouteTypes {
     | '/api/beats'
     | '/api/factory-status'
     | '/api/getBeatByName'
+    | '/api/health'
     | '/api/modules'
     | '/api/session'
     | '/api/users'
@@ -228,6 +238,7 @@ export interface FileRouteTypes {
     | '/api/beats'
     | '/api/factory-status'
     | '/api/getBeatByName'
+    | '/api/health'
     | '/api/modules'
     | '/api/session'
     | '/api/users'
@@ -250,6 +261,7 @@ export interface FileRouteTypes {
     | '/api/beats'
     | '/api/factory-status'
     | '/api/getBeatByName'
+    | '/api/health'
     | '/api/modules'
     | '/api/session'
     | '/api/users'
@@ -273,6 +285,7 @@ export interface RootRouteChildren {
   ApiBeatsRoute: typeof ApiBeatsRouteWithChildren;
   ApiFactoryStatusRoute: typeof ApiFactoryStatusRoute;
   ApiGetBeatByNameRoute: typeof ApiGetBeatByNameRoute;
+  ApiHealthRoute: typeof ApiHealthRoute;
   ApiModulesRoute: typeof ApiModulesRouteWithChildren;
   ApiSessionRoute: typeof ApiSessionRoute;
   ApiUsersRoute: typeof ApiUsersRouteWithChildren;
@@ -332,6 +345,13 @@ declare module '@tanstack/react-router' {
       path: '/api/getBeatByName';
       fullPath: '/api/getBeatByName';
       preLoaderRoute: typeof ApiGetBeatByNameRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    '/api/health': {
+      id: '/api/health';
+      path: '/api/health';
+      fullPath: '/api/health';
+      preLoaderRoute: typeof ApiHealthRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     '/api/modules': {
@@ -486,6 +506,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiBeatsRoute: ApiBeatsRouteWithChildren,
   ApiFactoryStatusRoute: ApiFactoryStatusRoute,
   ApiGetBeatByNameRoute: ApiGetBeatByNameRoute,
+  ApiHealthRoute: ApiHealthRoute,
   ApiModulesRoute: ApiModulesRouteWithChildren,
   ApiSessionRoute: ApiSessionRoute,
   ApiUsersRoute: ApiUsersRouteWithChildren,

@@ -1,0 +1,6 @@
+# Use existing state storage, with a Timey-specific key. No shared resource imports.
+bucket         = "timey-tf-state"
+key            = "timey/app/terraform.tfstate"
+region         = "eu-central-1"
+dynamodb_table = "timey-terraform-locks"
+encrypt        = true
