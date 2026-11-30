@@ -466,13 +466,9 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="1000"><rect width="600" height="1000" fill="#303232"/></svg>',
     });
   });
-  let heldHistory = false;
   const removeHistory = await fixtureRoute(page, /\/api\/project-discuss(?:\?|$)/, async (route) => {
     const response = await route.fetch();
-    if (!heldHistory) {
-      heldHistory = true;
-      await initialHistory.promise;
-    }
+    await initialHistory.promise;
     await route.fulfill({ response });
   });
   await page.goto('/?projectTab=discuss&conversation=' + history.id);
