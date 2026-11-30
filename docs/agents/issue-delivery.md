@@ -312,6 +312,8 @@ After all attached children have been integrated,
 Retry can also reuse their evidence while running the full suite on a clean,
 committed repair above the retained remote stack. Factory checks the report
 checksum, membership, remote stack and target before running verification.
+Children detached before integration stay in the saved report and are excluded
+from the membership check on Retry.
 If the delivery target advances after all children are integrated, merge the
 current target into the clean saved stack, commit any conflict resolution, and
 retry Work. Factory checks that the local stack still contains the retained

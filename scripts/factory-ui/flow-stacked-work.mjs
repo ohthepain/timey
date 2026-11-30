@@ -400,8 +400,9 @@ class StackedWork {
   }
 
   retainIntegratedStack(local, remote, previous) {
+    const retained = previous.children.filter((child) => child.status !== 'detached' || child.integration);
     requireThat(
-      sameIntegratedChildren(previous.children, this.children),
+      sameIntegratedChildren(retained, this.children),
       'The stack membership, dependencies or child proof changed.'
     );
     requireThat(git(this.stack.checkout, 'merge-base', local, remote) === remote, 'The saved stack history diverged.');

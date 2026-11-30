@@ -969,12 +969,21 @@ import { reorderedBlocks } from './flow-order.mjs';
     for (const option of $('issue-archive-menu').options)
       if (['archive', 'reveal'].includes(option.value)) option.hidden = archived;
     $('issue-archive-menu').options[0].textContent = archived ? 'Archived issue' : 'Archive';
-    const closing = state.view?.flow?.closing;
-    const awaiting = closed && closing && !closing.complete && !state.view.closureBusy;
-    $('retry-closure').hidden = !awaiting;
+    const closing = awaitingClosure();
+    $('retry-closure').hidden = !closing;
     $('retry-closure').disabled = busy;
-    $('skip-retro').hidden = !awaiting || !closing.retro || closing.filedRetro || closing.skipRetro;
+    $('skip-retro').hidden = !closing || !closureNeedsRetro(closing);
     $('skip-retro').disabled = busy;
+  }
+
+  function awaitingClosure() {
+    const closing = state.view?.flow?.closing;
+    if (state.view?.issue?.status !== 'closed' || !closing || closing.complete || state.view.closureBusy) return null;
+    return closing;
+  }
+
+  function closureNeedsRetro(closing) {
+    return closing.retro && !closing.filedRetro && !closing.skipRetro;
   }
 
   function updateDiscardAvailability(busy) {
@@ -3098,6 +3107,27 @@ import { reorderedBlocks } from './flow-order.mjs';
       .join('');
   }
 
+  function closureRetryLabel(kind, attempt) {
+    if (kind === 'retro') return attempt?.status === 'completed' ? 'Continue closure' : 'Retry Retro';
+    return attempt ? 'Retry Cleanup' : 'Run Cleanup';
+  }
+
+  function closureRecoveryControls(block, attempt) {
+    const closing = awaitingClosure();
+    if (!closing) return '';
+    const pendingRetro = closureNeedsRetro(closing);
+    if (block.kind === 'retro' && !pendingRetro) return '';
+    const disabled = state.pending || storeUnavailable() ? ' disabled' : '';
+    const retry =
+      block.kind === 'cleanup' && pendingRetro
+        ? ''
+        : `<button class="small-button" type="button" data-closure-action="retry-closure"${disabled}>${closureRetryLabel(block.kind, attempt)}</button>`;
+    const skip = pendingRetro
+      ? `<button class="small-button" type="button" data-closure-action="skip-retro"${disabled}>Continue to Cleanup</button>`
+      : '';
+    return `<div class="block-actions">${retry}${skip}</div>`;
+  }
+
   function historicalIssueLink(id) {
     const issue = state.index.issues.find((entry) => entry.id === id);
     return `<li><a href="/?issue=${encodeURIComponent(id)}">${escape(issue?.title || 'Open saved issue')}</a></li>`;
@@ -3159,7 +3189,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const progress = blockProgress(block, last, attempts, published);
     const running = isRunning(block);
     if (['retro', 'cleanup'].includes(block.kind))
-      return `${window.factoryBlockModel(state.view.blockModels?.[block.id])}<section class="detail-section">${last ? attemptCard(last, attempts.length - 1) : '<p>This block runs during Close.</p>'}${block.kind === 'cleanup' ? cleanupResults(last) : ''}${
+      return `${window.factoryBlockModel(state.view.blockModels?.[block.id])}<section class="detail-section">${last ? attemptCard(last, attempts.length - 1) : '<p>This block runs during Close.</p>'}${closureRecoveryControls(block, last)}${block.kind === 'cleanup' ? cleanupResults(last) : ''}${
         attempts.length > 1
           ? `<details><summary>Earlier attempts</summary>${attempts
               .slice(0, -1)
@@ -4716,6 +4746,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       return void action('accept-pr-base', { branch: button.dataset.acceptBase });
     }
     if (button.dataset.cleanupRetry) return void action('retry-closure', { resourceId: button.dataset.cleanupRetry });
+    if (button.dataset.closureAction) return runClosureRecovery(button.dataset.closureAction);
     if (button.dataset.createFolderIssue) return openCapture(button.dataset.createFolderIssue);
     if (button.hasAttribute('data-open-project-issues')) return projectHome.openIssuesTab();
     if (button.dataset.issue) return selectIssue(button.dataset.issue);
@@ -5232,10 +5263,12 @@ import { reorderedBlocks } from './flow-order.mjs';
   $('issue-pr-menu').addEventListener('click', (event) => {
     if (event.target.closest('a')) $('issue-pr-menu').open = false;
   });
-  $('retry-closure').addEventListener('click', () => void action('retry-closure'));
-  $('skip-retro').addEventListener('click', () => {
-    if (confirm('Continue to Cleanup without a completed retro?')) void action('skip-retro');
-  });
+  function runClosureRecovery(name) {
+    if (name === 'skip-retro' && !confirm('Continue to Cleanup without a completed retro?')) return;
+    void action(name);
+  }
+  $('retry-closure').addEventListener('click', () => runClosureRecovery('retry-closure'));
+  $('skip-retro').addEventListener('click', () => runClosureRecovery('skip-retro'));
   $('approve-issue').addEventListener('click', async () => {
     if (await action('approve-issue')) void load(true);
   });

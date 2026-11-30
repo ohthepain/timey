@@ -14,8 +14,10 @@ import {
   previewIssueCleanup,
   previewIssueCleanupResource,
   retryIssueCleanup,
+  runFlowCleanup,
   restoreDetachedWorktree,
   startIssueCleanupRetry,
+  worktreeCleanupService,
 } from './factory-ui/issue-cleanup.mjs';
 import { git } from './factory-ui/common.mjs';
 import { readQueue } from './factory-ui/data.mjs';
@@ -40,6 +42,39 @@ function markClosed(root, issueId) {
   writeFileSync(report, content);
   moveStoredIssue(root, issueId, 'open', 'closed');
 }
+
+test('closure Cleanup retry removes the registered worktree of a stack created by this issue', async (t) => {
+  const {
+    queue: { root },
+    service,
+    issue,
+  } = fixture(t);
+  const attemptId = '3bbf7795-9dc0-4bea-b478-55e6a3a597d9';
+  const name = 'stack-' + attemptId;
+  const checkout = join(realpathSync(root), '.issues', 'issue-work', name);
+  const branch = 'codex/' + name;
+  git(root, 'worktree', 'add', '-qb', branch, checkout);
+  markClosed(root, issue.id);
+  const workspace = { branch, checkout };
+  const flow = { issueId: issue.id, workspace, blocks: [{ kind: 'work', attempts: [{ id: attemptId }] }] };
+  const foreign = { ...flow, issueId: 'another-issue' };
+  const preserved = await runFlowCleanup(
+    worktreeCleanupService(service, issue.id, workspace, foreign),
+    issue.id,
+    'obsolete',
+    []
+  );
+  assert.equal(preserved.results[0].status, 'preserved');
+  assert.equal(existsSync(checkout), true);
+  const { cleanup } = await retryIssueCleanup(
+    worktreeCleanupService(service, issue.id, workspace, flow),
+    issue.id,
+    preserved
+  );
+  assert.equal(cleanup.status, 'complete', cleanup.results[0]?.reason);
+  assert.equal(existsSync(checkout), false);
+  assert.equal(git(root, 'branch', '--list', branch).trim(), branch);
+});
 
 test('archive deletion binds reviewed reports and optionally removes only their approved local branches', async (t) => {
   const { queue, service } = fixture(t);

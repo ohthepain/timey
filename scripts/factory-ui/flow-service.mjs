@@ -1279,7 +1279,7 @@ class IssueFlows {
       const { branch: target, remote } = deliveryTarget(flow);
       config = { target, remote };
     }
-    const context = worktreeCleanupService(this.service, id, { ...workspace, config });
+    const context = worktreeCleanupService(this.service, id, { ...workspace, config }, flow);
     context.flowCleanupPreview = true;
     context.flowCleanupIssue = issue;
     return context;
