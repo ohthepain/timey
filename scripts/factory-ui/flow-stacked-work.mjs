@@ -76,6 +76,10 @@ function artifact(path) {
   return { path, sha256: digest(readFileSync(path)) };
 }
 
+function stackCheckEvidence(evidence = []) {
+  return evidence.map((file) => (file.sha256 || !existsSync(file.path) ? file : { ...file, ...artifact(file.path) }));
+}
+
 function retainedStackReport(block, branch, head) {
   const matches = (report) => report?.branch === branch && report.suites[0]?.head === head;
   for (const attempt of [...block.attempts].reverse()) {
@@ -114,15 +118,24 @@ function retainedChildAttempt(flow, masterId, base, title) {
 }
 
 function failedWork(result) {
-  return { status: 'failed', summary: result?.summary || 'Work did not complete.', attempt: result?.id };
+  return { status: 'failed', summary: result?.summary || 'Work did not complete.', ...childWorkEvidence(result) };
+}
+
+function childWorkEvidence(attempt = {}) {
+  const { head, tree, base, threadId, turnId } = attempt.result ?? {};
+  return { attempt: attempt.id, head, tree, base, threadId, turnId, evidence: attempt.evidence };
 }
 
 function checkedWork(result, checkout) {
   const head = checkoutHead(checkout);
   const { head: reported, focusedTests: commands = [] } = result.result;
+  const evidence = childWorkEvidence(result);
   if (head !== reported || !commands.length || !clean(checkout))
-    return failed(Error('Work needs a clean committed candidate and at least one passing focused command.'));
-  return passed({ head, attempt: result.id, commands });
+    return {
+      ...failed(Error('Work needs a clean committed candidate and at least one passing focused command.')),
+      ...evidence,
+    };
+  return passed({ ...evidence, head, commands });
 }
 
 function mergeStackIntoChild(checkout, base) {
@@ -399,22 +412,23 @@ class StackedWork {
     const conflict = mergeStackIntoChild(checkout, base);
     if (conflict) return conflict;
     await this.publishChild(child, workspace);
-    return this.focus(child, checkout, base);
+    child.focused = await this.focus(child, checkout, base);
+    return child.focused;
   }
 
   async focus(child, checkout, base) {
     const head = checkoutHead(checkout);
     const { commands, attempt } = child.repair || child.work;
     const folder = join(this.folder, 'focused-' + attempt);
-    const evidence = { head, base, commands, log: join(folder, 'command.log') };
+    const check = { attempt, head, base, commands, log: join(folder, 'command.log') };
     try {
-      await this.verify(this.ctx, { checkout, base }, folder, this.execute, commands);
+      const evidence = await this.verify(this.ctx, { checkout, base }, folder, this.execute, commands);
+      requireUnchanged(checkout, head);
+      return passed({ ...check, tree: tree(checkout), evidence: stackCheckEvidence(evidence) });
     } catch (error) {
       if (!error.verificationFailure) throw error;
-      return { ...failed(error), ...evidence };
+      return { ...failed(error), ...check, evidence: stackCheckEvidence(error.evidence) };
     }
-    requireUnchanged(checkout, head);
-    return passed({ ...evidence, tree: tree(checkout) });
   }
 
   async integrate(child) {
@@ -422,7 +436,6 @@ class StackedWork {
     const base = this.head();
     const candidate = await this.prepareIntegration(child, workspace, base);
     if (candidate.status === 'failed') return candidate;
-    child.focused = candidate;
     this.save();
     const { branch, checkout } = this.stack;
     const flow = { ...this.ctx.flow, destination: { branch } };
@@ -473,7 +486,8 @@ class StackedWork {
     this.report.suites.push(row);
     this.save();
     try {
-      await this.verify(this.ctx, { checkout, base: this.stack.base }, folder, this.execute);
+      const evidence = await this.verify(this.ctx, { checkout, base: this.stack.base }, folder, this.execute);
+      row.evidence = stackCheckEvidence(evidence);
       requireUnchanged(checkout, head);
       return Object.assign(row, passed({ head }));
     } catch (error) {
@@ -481,6 +495,7 @@ class StackedWork {
         Object.assign(row, failed(error));
         throw error;
       }
+      row.evidence = stackCheckEvidence(error.evidence);
       return Object.assign(row, failed(error));
     } finally {
       row.finishedAt = new Date().toISOString();

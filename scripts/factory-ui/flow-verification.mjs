@@ -1,11 +1,12 @@
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dependencyPreflight, workspacePackages } from '../verify-preflight.mjs';
 import { git, requireThat } from './common.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { commandSummary } from './checks.mjs';
+import { retainBrowserEvidence } from '../verify-browser-evidence.mjs';
 
 export const workVerificationScript = fileURLToPath(new URL('../verify.mjs', import.meta.url));
 const dependencyRetryLimit = 3;
@@ -123,8 +124,8 @@ async function verificationCommand(ctx, checkout, folder, execute) {
   );
   mkdirSync(folder, { recursive: true });
   const log = join(folder, 'command.log');
-  const invoke = (command, args, label) =>
-    execute({ command, args, label, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress });
+  const invoke = (command, args, label, environment) =>
+    execute({ command, args, label, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress, environment });
   const workspaces = workspacePackages(checkout);
   ctx.signal.throwIfAborted();
   try {
@@ -177,16 +178,32 @@ async function runStackSuite(workspace, invoke) {
     [workVerificationScript, '--stack-browser-parts', '--base', workspace.base],
     'Running the assembled stack full suite.'
   );
-  return [summaryEvidence(commandSummary(workspace.checkout, output))];
+  const summary = commandSummary(workspace.checkout, output);
+  return [summaryEvidence(summary), ...summaryBrowserReferences(summary)];
+}
+
+function summaryBrowserReferences(summary) {
+  const { checks = [] } = JSON.parse(readFileSync(summary, 'utf8'));
+  return checks.flatMap(({ artifacts }) => browserReferences(artifacts));
+}
+
+function browserReferences(artifacts = []) {
+  return artifacts.map((file) => ({ ...file, label: 'Browser artifact' }));
 }
 
 async function stackCheck(ctx, workspace, log, run) {
   try {
     return await run();
   } catch (error) {
-    if (!ctx.signal.aborted && stackCheckFailure(error))
-      retainVerificationFailure(error, workspace, [{ path: log, label: 'Stack verification output' }]);
+    if (!ctx.signal.aborted && stackCheckFailure(error)) retainStackFailure(error, workspace, log);
     throw error;
+  }
+}
+
+function retainStackFailure(error, workspace, log) {
+  retainVerificationFailure(error, workspace, error.evidence ?? [{ path: log, label: 'Stack verification output' }]);
+  for (const summary of error.verificationFailure.summaries ?? []) {
+    error.evidence.push(...summaryBrowserReferences(summary));
   }
 }
 
@@ -198,6 +215,24 @@ async function runStackFocused(ctx, workspace, folder, execute, invoke, focused)
   const { evidence } = await runWorkVerification(ctx, workspace, folder, execute);
   const { checkout } = workspace;
   const policy = candidateBrowserTestPolicy(checkout, git(checkout, 'rev-parse', 'HEAD'));
-  for (const [command, ...args] of normalizeFocusedTests(focused, policy)) await invoke(command, args);
+  for (const [command, ...args] of normalizeFocusedTests(focused, policy)) {
+    if (command === 'node' && args[0] === 'scripts/flow-browser.mjs') {
+      evidence.push(...(await runStackFocusedBrowser(folder, args, invoke)));
+    } else {
+      await invoke(command, args);
+    }
+  }
   return evidence;
+}
+
+async function runStackFocusedBrowser(folder, args, invoke) {
+  const output = mkdtempSync(join(folder, 'browser-'));
+  const artifacts = () => browserReferences(retainBrowserEvidence(output, output + '-retained'));
+  try {
+    await invoke('node', args, undefined, { TIMEY_FLOW_BROWSER_OUTPUT: join(output, 'flow') });
+  } catch (error) {
+    error.evidence = [...(error.evidence ?? []), ...artifacts()];
+    throw error;
+  }
+  return artifacts();
 }

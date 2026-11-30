@@ -43,21 +43,26 @@ async function retroHistory(service, { issue, flow, signal }) {
     .filter((block) => block.kind !== 'retro')
     .flatMap((block) => block.attempts.map((attempt) => ({ block: block.label, kind: block.kind, ...attempt })))
     .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+  const stackedWork = attempts
+    .filter(({ kind }) => kind === 'work')
+    .flatMap((attempt) => readStackedWork(service.root, attempt));
+  const threadAttempts = [...attempts, ...stackedWork.flatMap(stackChildTurns)];
   const threadIds = new Set(
     [
       ...boundConversationThreads(saved),
       ...timeline.map((event) => event.source?.threadId),
-      ...attempts.map((entry) => entry.result?.threadId),
+      ...threadAttempts.map((entry) => entry.result?.threadId),
       ...attempts.flatMap((entry) => repairTurns(entry).map(({ threadId }) => threadId)),
       ...attempts.flatMap((entry) => groupVerificationTurns(entry).map(({ threadId }) => threadId)),
     ].filter(Boolean)
   );
-  const threads = await Promise.all([...threadIds].map((id) => readThread(service.codex, id, signal, attempts)));
+  const threads = await Promise.all([...threadIds].map((id) => readThread(service.codex, id, signal, threadAttempts)));
   signal.throwIfAborted();
   return {
     report: issue.content,
     timeline,
     attempts,
+    stackedWork,
     threads: threads.toSorted((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity)),
     groupClosure: closureSnapshot(service.root, issue, flow),
     coverage:
@@ -65,7 +70,7 @@ async function retroHistory(service, { issue, flow, signal }) {
   };
 }
 
-function retroEvidence(root, history) {
+function retroEvidence(root, { stackedWork, ...history }) {
   const directory = join(root, '.issues/factory-ui/flow-evidence', 'retro-' + randomUUID());
   const safe = redactValue({
     ...history,
@@ -74,6 +79,7 @@ function retroEvidence(root, history) {
     mergeTimings: exportMergeTimings(root, directory, history.attempts),
     deliveryReceipts: exportDeliveryReceipts(root, directory, history.attempts),
     groupVerifications: exportGroupVerifications(root, directory, history),
+    stackedRepairs: stackedWork.map((run, index) => exportStackedRepairs(root, directory, run, index + 1)),
   });
   const sections = Object.fromEntries(
     [
@@ -86,6 +92,7 @@ function retroEvidence(root, history) {
       'mergeTimings',
       'deliveryReceipts',
       'groupVerifications',
+      'stackedRepairs',
       'groupClosure',
     ].map((key) => [key, writeDiscussionEvidence(directory, key + '.json', JSON.stringify(safe[key], null, 2))])
   );
@@ -104,6 +111,80 @@ function readRepairEvidence(root, { path, sha256 }, parentPath) {
   const bytes = readFileSync(retainedEvidencePath(root, path, sha256, parentPath));
   requireThat(digest(bytes) === sha256, 'The retained repair evidence digest changed.');
   return bytes;
+}
+
+function readStackedWork(root, attempt) {
+  const source = stackedWorkSource(attempt);
+  return source ? [{ attempt, source, report: repairOutcome(root, source) }] : [];
+}
+
+function stackedWorkSource({ evidence = [], artifacts = {} }) {
+  return evidence.find(({ key }) => key === 'stackedRun') ?? stackedWorkProof(artifacts.files);
+}
+
+function stackedWorkProof({ proof } = {}) {
+  if (basename(proof?.path ?? '') === 'stacked-run.json') return proof;
+}
+
+function stackChildTurns({ report }) {
+  return (report.children ?? [])
+    .filter(({ repair }) => repair)
+    .flatMap(({ work, repair }) =>
+      [work, repair]
+        .filter((entry) => entry?.attempt && entry.threadId)
+        .map(({ attempt, threadId, turnId }) => ({ id: attempt, result: { threadId, turnId } }))
+    );
+}
+
+function exportStackedRepairs(root, directory, { attempt, source, report }, position) {
+  const { head, tree, base } = attempt.result ?? {};
+  const linked = { attemptId: attempt.id, source, finalCandidate: { head, tree, base } };
+  if (!Array.isArray(report.children))
+    return { ...linked, unavailable: 'The retained stacked Work record is unavailable.' };
+  const copy = stackAttachmentExporter(root, directory, source.path, attempt.evidence, position);
+  return {
+    ...linked,
+    children: report.children.filter(({ repair }) => repair).map((child) => exportStackedChild(child, copy)),
+    suites: (report.suites ?? []).map((suite) => exportStackedCheck(suite, copy)),
+  };
+}
+
+function stackAttachmentExporter(root, directory, parentPath, evidence = [], position) {
+  const savedFiles = new Map(evidence.filter(({ sha256 }) => sha256).map((file) => [file.path, file]));
+  let nextFile = 0;
+  return (reference) => {
+    const file = typeof reference === 'string' ? { path: reference } : reference;
+    const saved = file.sha256 ? file : savedFiles.get(file.path);
+    if (!saved)
+      return { ...file, exported: { unavailable: 'The stacked Work record has no digest for this reference.' } };
+    const name = `stacked-work-${position}-${++nextFile}-${basename(file.path)}`;
+    return {
+      ...file,
+      sha256: saved.sha256,
+      exported: exportRepairAttachment(root, directory, saved, name, parentPath),
+    };
+  };
+}
+
+function exportStackedCheck(check, copy) {
+  if (!check) return;
+  const { log, evidence, ...fields } = check;
+  return { ...fields, log: log && copy(log), evidence: evidence?.map(copy) };
+}
+
+function exportStackedChild({ work, repair, firstIntegration, focused, ...child }, copy) {
+  const workWithTurn = (entry) =>
+    entry && {
+      ...exportStackedCheck(entry, copy),
+      turnAssociation: entry.threadId && entry.turnId ? 'recorded' : 'unavailable',
+    };
+  return {
+    ...child,
+    work: workWithTurn(work),
+    repair: workWithTurn(repair),
+    firstIntegration: exportStackedCheck(firstIntegration, copy),
+    focused: focused && exportStackedCheck({ attempt: repair.attempt, ...focused }, copy),
+  };
 }
 
 function exportMergeTimings(root, directory, attempts) {
@@ -528,7 +609,7 @@ export async function runRetro(service, ctx, create = createDiscussionRuntime) {
         [
           ctx.definition.prompt,
           'Use the issue report, timeline, attempts, and linked Codex turns as evidence. Preserve order within each thread. Use recorded repair attempt and turn IDs to link repairs before using timestamps for other events. State missing history and unclear ordering.',
-          'The evidence index links to the report, timeline, attempts, linked Codex turns, repair command logs, merge repair revisions, Merge timing intervals and unknown gaps, CI runs and failure attachments, delivery receipts with matching repair browser proof, group verification history, and the child proof snapshot from Close. Search and read relevant ranges across the history, including earlier attempts. Inspect relevant project files and recent Git work when useful. Cite evidence paths/revisions, distinguish observations from claims, and state which evidence was unavailable or not inspected.',
+          'The evidence index links to the report, timeline, attempts, linked Codex turns, repair command logs, stacked Work repairs and revision transitions, merge repair revisions, Merge timing intervals and unknown gaps, CI runs and failure attachments, delivery receipts with matching repair browser proof, group verification history, and the child proof snapshot from Close. Search and read relevant ranges across the history, including earlier attempts. Inspect relevant project files and recent Git work when useful. Cite evidence paths/revisions, distinguish observations from claims, and state which evidence was unavailable or not inspected.',
           'Write the summary for the source issue report. Use plain language and short Markdown paragraphs or bullets to explain what happened, what problems you found, and why they mattered. The report adds the heading and any follow-up links. Classify each follow-up as investigation for an open question, bug for a defect, or feature for an improvement. An empty recommendation list is valid. Do not claim model descriptions prove actual checks, merge or acceptance.',
         ].join('\n\n')
       );
