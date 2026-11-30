@@ -5,6 +5,7 @@ import { stringify } from 'yaml';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
 import { withHealthyBrowserFixture } from './flow-browser-routes.mjs';
+import { requestBlock } from './factory-ui/flow-block-data.mjs';
 
 const master = '20261124-group-master';
 const children = ['20261124-group-first', '20261124-group-second'];
@@ -405,6 +406,7 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
     const { flow } = await service.flows.view(from);
     await page.goto('/?folder=' + encodeURIComponent(flow.folder));
   };
+  await checkStartedAttachment(page, service.flows, to, sidebar);
   await page.setViewportSize({ width: 760, height: 600 });
   await page.goto('/?issue=' + from);
   const sidebarRow = page.locator('#issue-list [data-issue="' + sidebar + '"]');
@@ -449,11 +451,34 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
         rejectedTransferKept: from,
         directTransferDestination: to,
         detachedFolder: moved.flow.folder,
+        explicitDiscardBeforeAttachment: sidebar,
       },
       null,
       2
     )
   );
+}
+
+async function checkStartedAttachment(page, flows, master, child) {
+  const flow = flows.read(flows.selected(child));
+  requestBlock(flow).attempts.push({ id: 'started-request', status: 'stopped', startedAt: new Date().toISOString() });
+  const saved = await flows.store.save(flow, flow.revision);
+  await page.goto('/?issue=' + master);
+  await page.locator('#issue-attach-choice').selectOption(child);
+  const attach = page.getByRole('button', { name: 'Attach sub-issue', exact: true });
+  for (const confirm of [false, true]) {
+    const dialog = page.waitForEvent('dialog');
+    await attach.click();
+    const warning = await dialog;
+    assert.match(warning.message(), /already started and cannot join the master/);
+    assert.match(warning.message(), /including uncommitted changes/);
+    await (confirm ? warning.accept() : warning.dismiss());
+    if (!confirm) assert.equal(flows.read(flows.selected(child)).revision, saved.revision);
+  }
+  await page.getByText('Work discarded. You can try adding the issue to the master again.').waitFor();
+  assert.equal(flows.groups.masterId(child), null);
+  assert.equal(requestBlock(flows.read(flows.selected(child))).attempts.length, 0);
+  assert.equal(new URL(page.url()).searchParams.get('issue'), master);
 }
 
 async function dragIssue(source, destination) {

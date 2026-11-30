@@ -100,6 +100,10 @@ function hasQueuedChat(chatQueue) {
   return chatQueue?.operation || chatQueue?.activeTurn || chatQueue?.entries?.length;
 }
 
+function hasCurrentAttempts(flow, blocks = flow.blocks) {
+  return blocks.some(({ attempts }) => attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id));
+}
+
 export class FlowGrouping {
   constructor(flows) {
     this.flows = flows;
@@ -135,6 +139,36 @@ export class FlowGrouping {
     );
   }
 
+  hasStarted(flow) {
+    return [
+      flow.discarding,
+      flowWorkspace(this.service, flow),
+      flow.destination?.pr,
+      hasCurrentAttempts(flow),
+      hasCurrentAttempts(flow, flow.retiredBlocks ?? []),
+    ].some(Boolean);
+  }
+
+  canResetForGrouping(issue, flow, issues) {
+    return (
+      issue.state !== 'needs-approval' &&
+      !this.masterId(issue.id, issues) &&
+      this.flows.folderSelection.idle(issue, flow) &&
+      [flow.discarding, hasCurrentAttempts(flow)].some(Boolean)
+    );
+  }
+
+  requireUnstarted(issue, flow, issues) {
+    if (!this.hasStarted(flow)) return;
+    const canReset = this.canResetForGrouping(issue, flow, issues);
+    const guidance = canReset
+      ? 'Discard its work before trying again.'
+      : 'Review the issue’s work before trying again.';
+    throw Object.assign(new Error(`${issue.title} has already started and cannot join this master. ${guidance}`), {
+      groupingReset: canReset ? { issueId: issue.id, revision: flow.revision, title: issue.title } : undefined,
+    });
+  }
+
   snapshot(folder, ids, acrossFolders = false) {
     requireThat(
       Array.isArray(ids) && ids.length >= 2 && ids.length <= 50 && new Set(ids).size === ids.length,
@@ -160,6 +194,7 @@ export class FlowGrouping {
       const issue = issues.find((entry) => entry.id === id);
       requireThat(issue, 'A selected issue no longer exists. Review the group again.');
       const flow = this.flows.read(issue);
+      this.requireUnstarted(issue, flow, issues);
       const location = { folder, acrossFolders, target };
       this.requireCandidateLocation(issue, flow, location);
       requireThat(
@@ -446,6 +481,7 @@ export class FlowGrouping {
   transferDestination(input, source, changes, child) {
     const { destinationMaster, destinationRevision } = input;
     requireThat(destinationMaster !== source.id, 'Choose a different master.');
+    this.requireUnstarted(child, this.flows.read(child));
     const { issue, flow } = this.requireMoveMaster(destinationMaster, destinationRevision);
     const issues = this.flows.issues().map((entry) => {
       if (entry.id === source.id) return proposedGroup(entry, changes);
@@ -802,6 +838,7 @@ export class FlowGrouping {
       requireThat(matches(current, this.flows.read(current)), 'The master already contains incompatible sub-issues.');
     }
     if (operation === 'folder-attach') return this.currentCandidates(flow.folder, [child.id], issues)[0];
+    this.requireUnstarted(child, childFlow, issues);
     requireThat(this.candidate(child, childFlow, issues), 'The sub-issue must be open, idle, and independent.');
   }
 

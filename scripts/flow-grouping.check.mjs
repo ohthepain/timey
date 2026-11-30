@@ -177,44 +177,77 @@ test('Investigative grouping enforces current types and preserves memberships on
   }
 });
 
-test('Grouping resets approval and stopped issues while retaining their previous work across replay', async (t) => {
-  const { root, newFlows, service } = fixture(t);
+test('Started issues require an explicit discard before they can join a master', async (t) => {
+  const { root, newFlows } = fixture(t);
   const flows = newFlows();
-  let retained;
-  const { create, issueIds } = await group(flows, ([pending, stopped]) => {
-    updateStoredIssueMetadata(root, flows.selected(pending), { state: 'needs-approval' });
-    updateStoredIssueMetadata(root, flows.selected(stopped), { state: 'in-progress' });
-    const flow = flows.read(flows.selected(stopped));
-    flow.blocks
-      .find((block) => block.kind === 'work')
-      .attempts.push({
-        id: 'old-attempt',
-        status: 'failed',
-        startedAt: '2026-11-20T10:00:00Z',
-        summary: 'Previous failure',
-        artifacts: { files: { proof: 'old-proof.txt' } },
-      });
-    flows.store.save(flow, flow.revision);
-    retained = flows.read(flows.selected(stopped));
-    service.lifecycleRuns[stopped] = { work: { checkout: join(root, 'previous-work'), branch: 'old-work' } };
-    service.store.runs.push({ id: 'old-run', issueId: stopped, kind: 'issue-work', status: 'failed' });
+  const {
+    create,
+    issueIds: [pending, stopped],
+  } = await group(flows, ([id]) => updateStoredIssueMetadata(root, flows.selected(id), { state: 'needs-approval' }));
+  const folder = flows.read(flows.selected(stopped)).folder;
+  const capture = async (description) =>
+    (await flows.action({ action: 'capture', requestId: randomUUID(), description, folder })).issue.id;
+  const otherIds = [await capture('Keep preferences.'), await capture('Show preferences.')];
+  const preview = (issueIds) => flows.action({ action: 'folder-group-preview', folder, issueIds });
+  const other = await preview(otherIds);
+  const master = await flows.action({
+    ...create,
+    previewId: other.id,
+    wording: other.wording,
+    requestId: randomUUID(),
   });
-  for (const id of issueIds)
-    assert.equal((await flows.view()).issues.find((issue) => issue.id === id).groupEligible, true);
-  const master = await flows.action(create);
-  assert.equal(master.issue.status, 'new');
-  for (const id of issueIds) {
-    assert.equal(flows.selected(id).state, 'backlog');
-    assert.equal((await flows.view(id)).issue.status, 'new');
-  }
-  assert.deepEqual(flows.read(flows.selected(issueIds[1])), retained);
-  assert.equal((await newFlows().action(create)).issue.id, master.issue.id);
-  assert.deepEqual(flows.read(flows.selected(issueIds[1])), retained);
+  const attach = (action, revision) =>
+    flows.action({
+      action,
+      issueId: master.issue.id,
+      subIssueId: stopped,
+      revision,
+    });
+  const flow = flows.read(flows.selected(stopped));
+  requestBlock(flow).attempts.push({
+    id: 'old-attempt',
+    status: 'stopped',
+    startedAt: '2026-11-20T10:00:00Z',
+    summary: 'Previous request',
+  });
+  const retained = await flows.store.save(flow, flow.revision);
+  const rejectStarted = (error) => {
+    assert.match(error.message, /has already started/);
+    assert.deepEqual(error.groupingReset, {
+      issueId: stopped,
+      revision: retained.revision,
+      title: flows.selected(stopped).title,
+    });
+    return true;
+  };
+  const row = (await flows.view()).issues.find(({ id }) => id === stopped);
+  assert.equal(row.groupEligible, false);
+  assert.equal(row.groupingStarted, true);
+  await assert.rejects(preview([pending, stopped]), rejectStarted);
+  await assert.rejects(flows.action(create), rejectStarted);
+  await assert.rejects(attach('folder-attach', master.flow.revision), rejectStarted);
+  assert.deepEqual(flows.read(flows.selected(stopped)), retained);
+  assert.equal(flows.groups.masterId(stopped), null);
   assert.deepEqual(
-    flows.selected(master.issue.id).issue_group.children.map(({ previousState }) => previousState),
-    ['needs-approval', 'in-progress']
+    (await flows.view(master.issue.id)).grouping.children.map(({ id }) => id),
+    otherIds
   );
-  await assert.rejects(flows.action({ action: 'play', issueId: issueIds[1] }), /sub-issue/);
+  assert.equal((await flows.view(master.issue.id)).flow.revision, master.flow.revision);
+
+  await flows.action({ action: 'discard-work', issueId: stopped, revision: retained.revision, confirmed: true });
+  assert.equal((await flows.view()).issues.find(({ id }) => id === stopped).groupEligible, true);
+  const attached = await attach('folder-attach', master.flow.revision);
+  assert.equal(flows.groups.masterId(stopped), master.issue.id);
+  assert.deepEqual(
+    attached.grouping.children.map(({ id }) => id),
+    [...otherIds, stopped]
+  );
+  const detached = await attach('folder-detach', attached.flow.revision);
+  const detachedFlow = flows.read(flows.selected(stopped));
+  requestBlock(detachedFlow).attempts.push(...requestBlock(retained).attempts);
+  await flows.store.save(detachedFlow, detachedFlow.revision);
+  await assert.rejects(attach('folder-reattach', detached.flow.revision), /has already started/);
+  assert.equal(flows.groups.masterId(stopped), null);
 });
 
 test('Grouping refuses active or uncertain work and rejects changes after preview without resetting issues', async (t) => {

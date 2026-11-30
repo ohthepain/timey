@@ -598,6 +598,8 @@ telemetry store. Factory can use `FACTORY_METRICS_DB_URL` or an existing
 PostgreSQL Coordination connection. Servers that serve the same project must
 use the same database. Factory records coverage separately for workflows and
 jobs whose individual test results it cannot read.
+The shared collector scans recent workflow runs at most every five minutes.
+Older runs are scanned every six hours to pick up late completions and reruns.
 
 **Tests** defaults to **All tests**, ranked by distinct PRs affected over the
 past 30 days. Choose a test to inspect recent failures. The **Triage view**

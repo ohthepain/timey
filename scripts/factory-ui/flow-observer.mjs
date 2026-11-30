@@ -32,8 +32,11 @@ export function flowTarget(root) {
 export function flowWorkspace(service, flow) {
   return flow.workspace ?? legacyWorkspace(legacyLifecycle(service, flow));
 }
+function replacedLifecycle(flow) {
+  return flow.reopen || flow.discarded || flow.discardedWork;
+}
 function legacyLifecycle(service, flow) {
-  if (flow.reopen || flow.discardedWork) return;
+  if (replacedLifecycle(flow)) return;
   return service.lifecycleRuns?.[flow.issueId];
 }
 function legacyWorkspace(record = {}) {

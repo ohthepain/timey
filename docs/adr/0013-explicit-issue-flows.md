@@ -354,6 +354,15 @@ block, then starts the next incomplete block in route order. Dotted blocks on th
 saved route are included. A dependency must be complete before its successor starts.
 
 Pause lets the active block finish. Stop interrupts it and pauses the issue.
+**Discard work** appears beside **Resume** on a paused issue. After confirmation,
+Factory stops active work and checks that it has stopped. It removes the run's
+managed local worktrees and branches, closes its draft PRs, and checks that its
+remote branches are gone. Stacked masters also discard run-owned child
+checkouts and branches. If a resource changes or cleanup is interrupted, the
+issue keeps the discard plan and can retry it. After cleanup succeeds, **Start**
+runs Request again with the saved wording and starts from a fresh checkout.
+Historical storage receipts can retain references to discarded evidence in S3.
+
 Failure, blockers, invalidating edits, and route edits pause the route. Pressing
 Resume can retry an eligible failed or stopped block once. A disconnected
 attempt requires the block's explicit Recover action. Finishing the route

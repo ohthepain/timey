@@ -143,7 +143,7 @@ function canonicalSavedCheckout(root, path) {
 function ownsIssueBranch(issue, branch) {
   return [issue.id, issue.issueNumber].some((key) => {
     const base = `codex/issue-${key}`;
-    return branch === base || new RegExp(`^${base}-repair-[a-f0-9]{8}-[0-9]+$`).test(branch);
+    return branch === base || new RegExp(`^${base}-(repair-[a-f0-9]{8}-[0-9]+|restart-[a-f0-9]{8})$`).test(branch);
   });
 }
 
@@ -178,7 +178,7 @@ function assertWorktreeDeletion(service, issue, expected) {
   );
 }
 
-function assertWorktreeIdle(service, issueId) {
+export function assertWorktreeIdle(service, issueId) {
   requireThat(!issueHasActiveWork(service, issueId), 'Issue work or chat is still active.');
   const scheduler = service.issueChats?.scheduler;
   if (!scheduler) return;
@@ -1027,7 +1027,10 @@ function workspaceIdentity(root, issueId, expectedBranch, path, canonical, exist
 
 function ownedWorkspacePath(root, issueId, canonical) {
   const managedRoot = resolve(realpathSync(root), '.issues/issue-work');
-  return canonical.startsWith(managedRoot + '/') && relative(managedRoot, canonical) === issueId;
+  const name = relative(managedRoot, canonical);
+  return (
+    name === issueId || (name.startsWith(issueId + '-') && /^restart-[a-f0-9]{8}$/.test(name.slice(issueId.length + 1)))
+  );
 }
 
 function identityMatches(exists, inside, branch, expectedBranch) {

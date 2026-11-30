@@ -1,4 +1,4 @@
-import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
+import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
 import { runMetadataOperation } from './stores/metadata-operation.mjs';
@@ -173,6 +173,7 @@ import {
 } from './flow-definitions.mjs';
 import { buildFlowStructure } from './flow-builder.mjs';
 import { createFlowObserver, flowTarget, flowWorkspace } from './flow-observer.mjs';
+import { discardResources, planDiscard, resetDiscardedFlow } from './flow-discard.mjs';
 import { createFlowExecutor, manualFlowClosureArtifact, moveFlowStartingPoint } from './flow-executor.mjs';
 import {
   flowDeliveryProvider,
@@ -185,7 +186,12 @@ import {
 } from './flow-delivery.mjs';
 import { openWorkFolder } from './open-issue-work-folder.mjs';
 import { readShownFile } from './shown-file.mjs';
-import { deleteIssueWorktree, issueHasActiveWork, worktreeCleanupService } from './issue-cleanup.mjs';
+import {
+  assertWorktreeIdle,
+  deleteIssueWorktree,
+  issueHasActiveWork,
+  worktreeCleanupService,
+} from './issue-cleanup.mjs';
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
@@ -259,6 +265,7 @@ const scopedFolderActions = new Set([
   'project-night-delete',
 ]);
 const cachedFlowActions = new Set(['agent-answer', 'cancel-confirmation', 'reveal-definition', 'open-block-extension']);
+const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 
 export async function prepareFlowActionStores(service, input) {
   const { action, issueId, subIssueId, masterId, destinationMaster } = input;
@@ -547,6 +554,7 @@ class IssueFlows {
     this.clarify = options.clarify || clarifyRequest;
     this.buildStructure = options.buildStructure || buildFlowStructure;
     this.flowBuilds = new Set();
+    this.discards = new Set();
     this.captures = new Map();
     this.closureTasks = new Map();
     this.reportHeaders = new Map();
@@ -676,6 +684,7 @@ class IssueFlows {
     });
   }
   groupEligible(issue, flow, resolveFolder = resolveFolderSettings, issues = this.issues()) {
+    if (this.groups.hasStarted(flow)) return false;
     if (!this.groups.candidate(issue, flow, issues)) return false;
     if (
       this.service.projectStores &&
@@ -756,6 +765,7 @@ class IssueFlows {
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
       groupEligible: this.groupEligible(issue, flow, resolveFolder, issues),
+      groupingStarted: !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
       activeBlock: activeBlock ? this.indexActiveBlock(activeBlock) : null,
@@ -1613,6 +1623,8 @@ class IssueFlows {
       this.groups.requireChildren(issue);
       const { entries: catalog } = this.catalog.read();
       const flow = this.read(issue, catalog);
+      if (flow.discarding || this.discards.has(issueId))
+        return this.pause(issueId, 'Finish discarding this run before continuing the issue.');
       if (mergedDelivery(flow)) return this.pause(issueId, 'This issue has merged. Close it when ready.');
       const interrupted = flow.blocks.find((block) => block.attempts.some(unresolvedAttempt));
       if (interrupted) return this.pause(issueId, `Recover ${interrupted.label} before resuming the route.`);
@@ -1703,7 +1715,8 @@ class IssueFlows {
         'open-block',
         'open-worktree',
         'agent-answer',
-      ].includes(input.action)
+      ].includes(input.action) &&
+      !(input.action === 'discard-work' && this.active.get(input.issueId)?.task)
     ) {
       await this.requireAvailableClaim(input);
     }
@@ -1762,6 +1775,10 @@ class IssueFlows {
     }
   }
   requireAvailableAction(issue, flow, action) {
+    requireThat(
+      !(flow.discarding || this.discards.has(issue.id)) || ['discard-work', 'open-block'].includes(action),
+      'Finish discarding this run before continuing the issue.'
+    );
     if (
       ![
         'open-block',
@@ -1963,7 +1980,7 @@ class IssueFlows {
     if (input.action === 'export-flow') return await this.exportFlow(issue, flow, catalog, input);
     if (input.action === 'reveal-flow') return this.revealFlow(issue, flow, catalog);
     if (input.action === 'update-worktree') return this.updateWorktree(issue, flow, catalog, input);
-    if (input.action === 'delete-worktree') return this.deleteWorktree(issue, flow, input.expected);
+    if (worktreeActions.has(input.action)) return this.dispatchWorktreeAction(issue, flow, input);
     if (input.action === 'starting-point') return this.setStartingPoint(issue, flow, input);
     if (input.action === 'destination' || input.action === 'accept-pr-base')
       return this.setDestination(issue, flow, input);
@@ -2475,6 +2492,54 @@ class IssueFlows {
     if (!expected) return deleteIssueWorktree(cleanupService, { issueId: issue.id });
     this.pauseAutoplay(issue.id, 'Worktree deletion requested.');
     await deleteIssueWorktree(cleanupService, { issueId: issue.id, expected, checkoutOnly: true });
+    return this.view(issue.id);
+  }
+  dispatchWorktreeAction(issue, flow, input) {
+    return input.action === 'discard-work'
+      ? this.discardWork(issue, flow, input)
+      : this.deleteWorktree(issue, flow, input.expected);
+  }
+  async discardWork(issue, flow, input) {
+    requireThat(input.confirmed === true, 'Confirm discarding the paused issue run.');
+    requireThat(
+      !issue.closed &&
+        !mergedDelivery(flow) &&
+        !['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode) &&
+        (flow.discarding ||
+          flow.blocks.some(({ attempts }) =>
+            attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id)
+          )),
+      'Pause a started issue before discarding its work.'
+    );
+    requireThat(!this.discards.has(issue.id), 'Discard work is already running.');
+    this.discards.add(issue.id);
+    let cleaning = false;
+    try {
+      const active = this.active.get(issue.id);
+      if (active) {
+        requireThat(active.task, 'Wait for the block to start before discarding its work.');
+        await this.stop(flow, { blockId: active.blockId });
+        await active.task;
+        flow = await this.refreshMergeState(this.selected(issue.id), this.read(this.selected(issue.id)));
+        requireThat(!mergedDelivery(flow), 'This run merged before it could stop.');
+      }
+      this.requireRouteIdle(issue, flow);
+      assertWorktreeIdle(this.service, issue.id);
+      this.flowBuilds.add(issue.id);
+      cleaning = true;
+      if (this.service.projectStores) await this.requireAvailableClaim(input);
+      if (!flow.discarding) {
+        flow.discarding = await planDiscard(this, issue, flow);
+        flow = await this.store.save(flow, flow.revision);
+      }
+      await discardResources(this, issue, flow, flow.discarding);
+      resetDiscardedFlow(this.service.root, flow);
+      await this.store.save(flow, flow.revision);
+      this.autoplay.delete(issue.id);
+    } finally {
+      if (cleaning) this.flowBuilds.delete(issue.id);
+      this.discards.delete(issue.id);
+    }
     return this.view(issue.id);
   }
   async editGraph(issue, flow, input, catalog) {
@@ -3041,7 +3106,15 @@ class IssueFlows {
       );
     }
   }
+  requireStackedDelivery(issue, flow, kind) {
+    if (kind === 'merge') stackedMergeBase(issue, flow);
+    if (kind !== 'publish' || !stackedMaster(issue)) return;
+    const checkout = flow.workspace?.checkout;
+    requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
+  }
+
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
+    requireThat(!flow.discarding && !this.discards.has(issue.id), 'Finish discarding this run before starting work.');
     if (!input.closureId) {
       this.groups.requireChildren(issue);
       await this.requireEditableIssue(issue.id);
@@ -3053,10 +3126,7 @@ class IssueFlows {
       'One block already owns this issue conversation. Stop it before starting another.'
     );
     const selectedKind = flow.blocks.find((item) => item.id === input.blockId)?.kind;
-    if (stackedMaster(issue) && ['publish', 'merge'].includes(selectedKind)) {
-      const checkout = flow.workspace?.checkout;
-      requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
-    }
+    this.requireStackedDelivery(issue, flow, selectedKind);
     if (['retro', 'cleanup'].includes(selectedKind)) {
       requireThat(
         input.closureId && input.closureId === flow.closing?.id,
@@ -3174,7 +3244,8 @@ class IssueFlows {
         'The child Work definition changed during the run.'
       );
       const previous = latestCurrentAttempt(block);
-      const action = previous && previous.status !== 'completed' ? 'continue' : 'start';
+      const retrying = failure || previous?.stackedWorkspace?.branch === workspace.branch;
+      const action = retrying && previous && previous.status !== 'completed' ? 'continue' : 'start';
       const proofChild = groupChildren(master).find(({ id }) => id === childId);
       await this.start(issue, flow, { blockId: block.id, action }, entries, null, {
         workspace,

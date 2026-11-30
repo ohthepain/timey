@@ -314,7 +314,9 @@ async function preparePublicationAttempt(service, ctx, workspace, options) {
     'Publish changed. Review the updated preview before publishing.'
   );
   if (pr && preview.status === 'confirm')
-    await connection.read('GitHub PR protection', () => assertPublicationIdle(provider, pr, workspace.branch));
+    await connection.read('GitHub PR protection', () =>
+      assertPublicationIdle(provider, pr, workspace.branch, preview.target)
+    );
   return prepared;
 }
 
@@ -473,7 +475,7 @@ async function confirmPublicationPush(workspace, { provider, pr, preview }) {
     publicationMatches(pr, latest, preview, preview.previousHead),
     'The GitHub PR changed during publication. Review Publish again.'
   );
-  if (latest) await assertPublicationIdle(provider, latest, workspace.branch);
+  if (latest) await assertPublicationIdle(provider, latest, workspace.branch, preview.target);
 }
 
 async function currentPublicationPR(ctx, workspace, { provider, pr, preview, connection }, options) {
@@ -529,7 +531,7 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
     },
     async validate() {
       requirePublicationHead(workspace, preview.head);
-      if (previous) await assertPublicationIdle(provider, previous, workspace.branch);
+      if (previous) await assertPublicationIdle(provider, previous, workspace.branch, preview.target);
       ctx.signal.throwIfAborted();
     },
     write: () =>
@@ -558,14 +560,14 @@ async function updatePRTitle(provider, number, title) {
   return published;
 }
 
-export async function assertPublicationIdle(provider, pr, branch) {
+export async function assertPublicationIdle(provider, pr, branch, target = provider.config.target) {
   const { config } = provider;
   requireThat(
     pr.state === 'open' &&
       !pr.merged_at &&
       pr.head?.ref === branch &&
       pr.head.repo?.full_name === config.repository &&
-      pr.base?.ref === config.target &&
+      pr.base?.ref === target &&
       pr.base.repo?.full_name === config.repository,
     'The existing PR is closed, merged or has a different source or target. Reconcile it before publication.'
   );

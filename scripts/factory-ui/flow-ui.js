@@ -444,6 +444,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (!response.ok) {
       throw Object.assign(new Error(result.error || result.message || `The request failed (${response.status}).`), {
         status: response.status,
+        groupingReset: result.groupingReset,
       });
     }
     return result;
@@ -473,7 +474,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function postFlowAction(input) {
     // Proposal deletion may scan retained evidence across stores before it can confirm.
-    if (input.action === 'delete-pending-issue') return post('flow-action', input);
+    if (['delete-pending-issue', 'discard-work'].includes(input.action)) return post('flow-action', input);
     return waitForFlowResponse((signal) => post('flow-action', input, signal), 30_000);
   }
 
@@ -759,7 +760,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       $('connection-status').innerHTML = '<span class="connection-dot"></span> Live · Watching for changes';
       $('connection-status').title = result.storeStatus?.checkedAt
         ? `Shared data last checked ${date(result.storeStatus.checkedAt)}`
-        : 'Remote data is checked periodically.';
+        : 'Use Refresh to check remote data.';
       if (announce) state.error = '';
       const { observedAt, remoteObservedAt, remoteAttemptedAt, ...environment } = result.environment || {};
       const { checkedAt, ...storeStatus } = result.storeStatus || {};
@@ -826,6 +827,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.sequence += 1;
     state.loading = false;
     state.pending = true;
+    let groupingReset;
     try {
       state.error = '';
       renderErrors();
@@ -838,11 +840,12 @@ import { reorderedBlocks } from './flow-order.mjs';
       };
       const result = await postFlowAction(input);
       if (result.error) throw new Error(result.error);
-      if (selected === state.issueId && result.flow) applyView(result);
+      if (selected === state.issueId && result.flow?.issueId === selected) applyView(result);
       if (name === 'update-worktree' && result.humanInput?.kind === 'branch-conflict')
         $('branch-repair-dialog').close();
       return result;
     } catch (error) {
+      groupingReset = error.groupingReset;
       const timedOut = error.name === 'TimeoutError';
       const message = timedOut
         ? 'Factory did not confirm the action in time. Check the current issue before retrying.'
@@ -857,6 +860,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     } finally {
       state.pending = false;
       setBusy(false);
+      if (groupingReset) await offerGroupingReset(groupingReset);
     }
   }
 
@@ -1012,6 +1016,16 @@ import { reorderedBlocks } from './flow-order.mjs';
       : ['start', 'resume'].includes(mode) && state.newActionsPaused
         ? 'Turn off No new actions to start or resume this issue'
         : '';
+    updateDiscardAvailability(mode, busy);
+  }
+
+  function updateDiscardAvailability(mode, busy) {
+    const { autoplay, issue, flow } = state.view ?? {};
+    const discard = $('discard-issue-work');
+    discard.hidden = mode !== 'resume' || autoplay?.mode !== 'paused' || issue?.state === 'needs-approval';
+    discard.disabled = busy || state.newActionsPaused || storeUnavailable();
+    discard.title = flow?.discarding ? 'Finish discarding work' : 'Discard work';
+    if (flow?.discarding) $('issue-playback').disabled = true;
   }
 
   function selectIssue(id) {
@@ -1255,7 +1269,8 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function canMoveSidebarIssue(id, target) {
     const issue = state.index.issues.find((row) => row.id === id);
-    if (state.pending || !issue || issue.status === 'closed' || issue.activeBlock || issue.readOnly) return false;
+    if (state.pending || !issue || issue.status === 'closed' || issue.readOnly) return false;
+    if (issue.activeBlock && (!issue.groupingStarted || (target && !target.issueMasterDrop))) return false;
     if (!target) return true;
     if (target.issueNightDrop !== undefined) return projectHome.canAddNightIssue(id);
     if (target.issueMasterDrop) {
@@ -1453,7 +1468,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     };
     const mayGroup =
       folderSelection.view === 'open' &&
-      selected.every((issue) => (issue.groupEligible ?? issue.folderEligible) && !issue.masterId);
+      selected.every((issue) => (issue.groupEligible ?? issue.folderEligible) || issue.groupingStarted) &&
+      selected.every((issue) => !issue.masterId);
     const mixed = new Set(selected.map(({ type }) => type === 'investigation')).size > 1;
     const groupReason = $('folder-group-reason');
     groupReason.hidden = folderSelection.view !== 'open' || !mixed;
@@ -1796,7 +1812,10 @@ import { reorderedBlocks } from './flow-order.mjs';
     const detached = new Set(grouping?.detachedChildren?.map(({ id }) => id));
     const candidates = grouping?.canAttach
       ? state.index.issues.filter(
-          (issue) => issue.folder === state.view.flow.folder && issue.groupEligible && !detached.has(issue.id)
+          (issue) =>
+            issue.folder === state.view.flow.folder &&
+            (issue.groupEligible || (issue.groupingStarted && !issue.masterId)) &&
+            !detached.has(issue.id)
         )
       : [];
     form.hidden = !candidates.length;
@@ -5316,6 +5335,27 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (hasDraft) return showError('Save your block settings before starting or resuming. Your drafts are still here.');
     void action('play');
   });
+  function confirmDiscardWork(title, warning = '') {
+    return window.confirm(
+      warning +
+        'Discard work for ' +
+        title +
+        '?\n\n' +
+        'Factory will stop active work, close the run’s draft PRs, and delete its worktrees and branches, including uncommitted changes. The issue will return to Start.'
+    );
+  }
+
+  async function offerGroupingReset({ issueId, revision, title }) {
+    if (!confirmDiscardWork(title, 'This issue has already started and cannot join the master.\n\n')) return;
+    const result = await action('discard-work', { issueId, revision, confirmed: true }, { global: true });
+    if (!result) return;
+    await load(true);
+    toast('Work discarded. You can try adding the issue to the master again.');
+  }
+
+  $('discard-issue-work').addEventListener('click', () => {
+    if (confirmDiscardWork(state.view.issue.title)) void action('discard-work', { confirmed: true });
+  });
   document.addEventListener('factory-actions-paused', ({ detail }) => {
     state.newActionsPaused = detail;
     setBusy(state.pending);
@@ -5649,10 +5689,8 @@ import { reorderedBlocks } from './flow-order.mjs';
   let changes;
   let changeSelection;
   let updateTimer;
-  let remoteCheck = false;
 
-  function queueUpdate(remote = false) {
-    remoteCheck ||= remote;
+  function queueUpdate() {
     if (updateTimer || document.hidden) return;
     updateTimer = setTimeout(() => {
       updateTimer = undefined;
@@ -5661,9 +5699,7 @@ import { reorderedBlocks } from './flow-order.mjs';
         queueUpdate();
         return;
       }
-      const refreshRemote = remoteCheck;
-      remoteCheck = false;
-      void load(false, false, refreshRemote);
+      void load();
       if (state.archivedIssues && $('archived-issues')?.open) void loadArchive();
     }, 100);
   }
@@ -5695,7 +5731,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   window.addEventListener('factory-workspace-changed', syncChanges);
   setInterval(updateBlockTimers, 1000);
   setInterval(() => {
-    if (!document.hidden) queueUpdate(true);
+    if (!document.hidden) queueUpdate();
   }, 60_000);
   serverControlUI.watchConnection(() => {
     $('connection-status').className = 'connection offline';

@@ -362,3 +362,61 @@ test('the Verify artifact includes actual individual successful and failed Node 
     ]
   );
 });
+
+test('CI telemetry shares its scan cadence and reserves wide discovery for older runs', async (t) => {
+  const output = mkdtempSync('/tmp/factory-ci-cadence-');
+  const pool = postgres(t, output);
+  const first = createFactoryTelemetryStore(pool, 'example/project');
+  const second = createFactoryTelemetryStore(pool, 'example/project');
+  await first.init();
+  const spans = [];
+  const remote = {
+    config: { repository: 'example/project' },
+    async gh(args) {
+      const range = new URLSearchParams(args.at(-1).split('?')[1]).get('created');
+      const [from, until] = range.split('..').map(Date.parse);
+      spans.push((until - from) / 86_400_000);
+      return '[{"workflow_runs":[]}]';
+    },
+  };
+  await Promise.all([first, second].map((store) => importGitHubTestResults(store, remote, iso(0), base)));
+  await importGitHubTestResults(second, remote, iso(0), base + 5 * 60_000);
+  await importGitHubTestResults(first, remote, iso(0), base + 6 * 3_600_000);
+  assert.deepEqual(spans, [67, 1, 67]);
+});
+
+test('CI telemetry batches matching artifacts and backs off incomplete attempts', async (t) => {
+  const output = mkdtempSync('/tmp/factory-ci-downloads-');
+  const store = createFactoryTelemetryStore(postgres(t, output), 'example/project');
+  await store.init();
+  const run = workflow(12, 1, 0, 7, 'candidate');
+  const names = ['factory-test-results-linux-attempt-1', 'factory-test-results-mac-attempt-1'];
+  const downloads = [];
+  let artifactLists = 0;
+  const remote = {
+    config: { repository: 'example/project' },
+    async gh(args) {
+      const path = args.at(-1);
+      if (args[0] === 'run') {
+        const selected = args.filter((_, index) => args[index - 1] === '--name');
+        downloads.push(selected);
+        for (const name of selected) {
+          const directory = selected.length === 1 ? path : join(path, name);
+          mkdirSync(directory, { recursive: true });
+          writeFileSync(join(directory, 'factory-test-results.json'), JSON.stringify(report(12, 1)));
+        }
+        return '';
+      }
+      if (path.includes('/artifacts?')) {
+        artifactLists++;
+        return JSON.stringify([{ artifacts: names.map((name) => ({ name })) }]);
+      }
+      if (path.includes('/jobs?')) return '[{"jobs":[{"name":"Linux"},{"name":"Missing report"}]}]';
+      return JSON.stringify([{ workflow_runs: [run] }]);
+    },
+  };
+  for (const minutes of [0, 5, 25, 30]) await importGitHubTestResults(store, remote, iso(0), Date.parse(iso(minutes)));
+  assert.deepEqual(downloads, [names, names]);
+  assert.equal(artifactLists, 2);
+  assert.equal((await store.tests(...range)).gaps.length, 1);
+});
