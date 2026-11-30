@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { git, requireThat } from './common.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
-import { readStackReport } from './stacked-master.mjs';
+import { childWorkEvidence, readStackReport } from './stacked-master.mjs';
 
 export const stackNamespace = '.issues/issue-work';
 export const stackReportPath = (root, id) => join(root, '.issues/factory-ui/flow-evidence', id, 'stacked-run.json');
@@ -145,9 +145,10 @@ function childAttempt(flows, child, masterId) {
 
 const resultHead = (attempt) => attempt?.result?.head;
 const recordedWork = (child) => child.repair ?? child.work;
+const focusedAttempt = (child) => child.focused?.attempt ?? recordedWork(child)?.attempt;
 
 function preparedChildHead(child, attempt) {
-  const focused = { attempt: recordedWork(child)?.attempt, head: child.focused?.head };
+  const focused = { attempt: focusedAttempt(child), head: child.focused?.head };
   const outcomes = [child.prepared, focused];
   return outcomes.find((record) => record?.attempt === attempt.id && record.head)?.head;
 }
@@ -161,17 +162,14 @@ function startedChildHead(child, attempt, base) {
   return preparedChildHead(child, attempt) ?? resultHead(attempt) ?? base;
 }
 
-function workspaceBase(child, attempt) {
-  const repair = attempt?.details?.find(({ key }) => key === 'stackedRepair');
-  return repair ? child.repairBase : child.base;
-}
+const isRepairAttempt = (attempt) => attempt?.details?.some(({ key }) => key === 'stackedRepair');
 
 function plannedChildWorkspace(path, exists, base) {
   if (exists && base) return { ...path, base };
 }
 
 function inspectChildWorkspace(child, path, attempt, exists) {
-  const base = workspaceBase(child, attempt);
+  const base = isRepairAttempt(attempt) ? child.repairBase : child.base;
   const workspace = attempt?.stackedWorkspace ?? plannedChildWorkspace(path, exists, base);
   return { workspace, base };
 }
@@ -199,13 +197,20 @@ function retainedChildWork(child, attempt, workspace) {
   if (attempt?.status === 'completed') return retainedChildProof(child.title, attempt);
 }
 
-function retainedChildProof(title, { id, result = {} }) {
-  const { head, focusedTests: commands = [] } = result;
+function retainedChildProof(title, attempt) {
+  const { focusedTests: commands = [] } = attempt.result ?? {};
+  const evidence = childWorkEvidence(attempt);
   requireThat(
-    head && commands.length,
+    evidence.head && commands.length,
     `${title} retained Work needs a committed revision and a passing focused command.`
   );
-  return { status: 'passed', head, attempt: id, commands };
+  return { status: 'passed', ...evidence, commands };
+}
+
+const recordedRepair = (child, attempt) => isRepairAttempt(attempt) || child.repair?.attempt === attempt?.id;
+
+function restoreRetainedRepair(child, work, attempt) {
+  if (child.status === 'queued') child.repair = recordedRepair(child, attempt) ? work : undefined;
 }
 
 function retainedChild(flows, ctx, child, basis, refs) {
@@ -219,10 +224,12 @@ function retainedChild(flows, ctx, child, basis, refs) {
   const metadata = inspectChildWorkspace(child, path, attempt, exists);
   if (![metadata.workspace, exists, refs.has(branch), child.integration].some(Boolean)) return;
   validatedChildHead(root, path, child, metadata, attempt);
+  const work = retainedChildWork(child, attempt, metadata.workspace);
+  restoreRetainedRepair(child, work, attempt);
   return {
     workspace: metadata.workspace,
     liveProofRequirements: attempt?.result?.liveProofRequirements,
-    work: retainedChildWork(child, attempt, metadata.workspace),
+    work,
   };
 }
 
@@ -298,21 +305,13 @@ function requireUncreatedCheckout(root, checkout, stack, previous) {
   );
 }
 
-function discardStaleRepair(child, work) {
-  if (child.status !== 'queued') return;
-  const { repair = {} } = child;
-  if (repair.attempt !== work?.attempt) delete child.repair;
-}
-
 function retainedChildren(flows, ctx, basis, children) {
   const pattern = 'refs/heads/codex/stack-child-' + basis.stackId + '-*';
   const refs = new Set(git(basis.root, 'for-each-ref', '--format=%(refname:short)', pattern).split('\n'));
   return new Map(
     children.flatMap((child) => {
       const record = retainedChild(flows, ctx, child, basis, refs);
-      if (!record) return [];
-      discardStaleRepair(child, record.work);
-      return [[child.id, record]];
+      return record ? [[child.id, record]] : [];
     })
   );
 }

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { digest } from './factory-ui/common.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
 import { exportRetroThread } from './factory-ui/flow-retro-thread.mjs';
 import { gitFixture } from './git-fixture.mjs';
 
-function pendingRetro(t) {
+function retroFixture(t) {
   const { root, git } = gitFixture(t, 'retro-deadline-');
   const directory = join(root, '.issues');
   mkdirSync(directory);
@@ -15,14 +16,19 @@ function pendingRetro(t) {
   const content = `---\nid: ${id}\ntitle: Review issue\nstate: backlog\ncreated: 2026-11-13T12:00:00Z\n---\n\n## Original request\n\nReview the issue.\n`;
   writeFileSync(join(directory, id + '.md'), content);
   git('commit', '--allow-empty', '-qm', 'Fixture');
+  return { service: { root, store: { runs: [], directory } }, issue: { id, content }, directory };
+}
+
+function pendingRetro(t) {
+  const { service, issue } = retroFixture(t);
   const entered = Promise.withResolvers();
   const answer = Promise.withResolvers();
   let closed = false;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const result = runRetro(
-    { root, store: { runs: [], directory } },
+    service,
     {
-      issue: { id, content },
+      issue,
       flow: { blocks: [] },
       definition: { prompt: 'Review the issue.' },
       signal: new AbortController().signal,
@@ -66,6 +72,172 @@ test('Retro closes a stalled review at five minutes and links its exported evide
   t.mock.timers.tick(1);
   await failure;
   assert.equal(retro.closed(), true);
+});
+
+test('Retro exports stacked child repairs from saved Work', async (t) => {
+  const { service, issue, directory } = retroFixture(t);
+  const folder = join(directory, 'factory-ui', 'flow-evidence', 'stack-work');
+  mkdirSync(folder, { recursive: true });
+  const retain = (name, content) => {
+    const path = join(folder, name);
+    writeFileSync(path, content);
+    return { path, sha256: digest(content) };
+  };
+  const firstLog = retain('first-focus.log', 'Interaction check failed on the original tree.\n');
+  const focusedLog = retain('repair-focus.log', 'Interaction check passed on the repaired tree.\n');
+  const repairBrowser = retain('repair-browser.json', '{"scenario":"project-discuss","status":"passed"}\n');
+  const focusedBrowser = retain('focused-browser.json', '{"scenario":"project-discuss","head":"repair-head"}\n');
+  const commands = [['node', 'scripts/flow-browser.mjs', '--project-discuss']];
+  const firstIntegration = { status: 'failed', head: 'original-head', base: 'stack-base', log: firstLog.path };
+  const finalCandidate = { head: 'final-head', tree: 'final-tree', base: 'stack-base' };
+  const stackedRun = retain(
+    'stacked-run.json',
+    JSON.stringify({
+      children: [
+        {
+          id: 'linked-child',
+          base: 'stack-base',
+          work: { attempt: 'child-work', head: 'original-head' },
+          firstIntegration,
+          repair: {
+            attempt: 'child-repair',
+            head: 'repair-head',
+            threadId: 'child-thread',
+            turnId: 'repair-turn',
+            evidence: [{ ...repairBrowser, label: 'Browser artifact' }],
+          },
+          focused: {
+            status: 'passed',
+            attempt: 'child-repair',
+            head: 'repair-head',
+            tree: 'repaired-tree',
+            base: 'stack-base',
+            commands,
+            log: focusedLog.path,
+            evidence: [{ ...focusedBrowser, label: 'Browser artifact' }],
+          },
+          integration: { status: 'passed', base: 'stack-base', head: 'repair-head', revision: 'integrated-child' },
+        },
+        {
+          id: 'historical-child',
+          base: 'integrated-child',
+          work: { attempt: 'historical-work', head: 'historical-head' },
+          repair: { attempt: 'historical-repair', head: 'historical-repair-head' },
+          focused: {
+            status: 'passed',
+            base: 'integrated-child',
+            head: 'historical-repair-head',
+            tree: 'final-tree',
+          },
+          integration: {
+            status: 'passed',
+            base: 'integrated-child',
+            head: 'historical-repair-head',
+            revision: 'final-head',
+          },
+        },
+      ],
+      suites: [{ status: 'passed', head: 'final-head' }],
+    })
+  );
+  service.codex = {
+    async ready() {},
+    async call(method, request) {
+      assert.equal(method, 'thread/read');
+      assert.deepEqual(request, { threadId: 'child-thread', includeTurns: true });
+      return { thread: { turns: [{ id: 'repair-turn', items: [] }] } };
+    },
+  };
+  const attempt = {
+    id: 'stack-work',
+    status: 'completed',
+    result: finalCandidate,
+    artifacts: { files: { proof: stackedRun } },
+    evidence: [firstLog, focusedLog],
+  };
+  const result = await runRetro(
+    service,
+    {
+      issue,
+      flow: { blocks: [{ kind: 'work', label: 'Work', attempts: [attempt] }] },
+      definition: { prompt: 'Review the stack.' },
+      signal: new AbortController().signal,
+    },
+    () => ({
+      async begin() {},
+      async ask(input) {
+        const { sections } = JSON.parse(input);
+        const readSection = (name) => JSON.parse(readFileSync(sections[name].path, 'utf8'));
+        const stacks = readSection('stackedRepairs');
+        assert.equal(stacks.length, 1);
+        const [stack] = stacks;
+        assert.deepEqual(readSection('repairs'), []);
+        const attempts = readSection('attempts');
+        assert.equal(stack.attemptId, attempts[0].id);
+        assert.deepEqual(stack.source, attempts[0].artifacts.files.proof);
+        assert.deepEqual(stack.finalCandidate, finalCandidate);
+        assert.equal(stack.suites[0].head, finalCandidate.head);
+        const [linked, historical] = stack.children;
+        assert.equal(linked.id, 'linked-child');
+        assert.equal(linked.work.attempt, 'child-work');
+        assert.equal(linked.work.head, linked.firstIntegration.head);
+        assert.equal(linked.repair.attempt, 'child-repair');
+        assert.equal(linked.repair.turnAssociation, 'recorded');
+        const threads = readSection('threads');
+        assert.equal(threads.length, 1);
+        const [thread] = threads;
+        assert.equal(linked.repair.threadId, thread.id);
+        assert.equal(linked.repair.turnId, thread.turns[0].id);
+        assert.deepEqual(thread.turns[0].attemptIds, [linked.repair.attempt]);
+        assert.equal(historical.id, 'historical-child');
+        assert.equal(historical.repair.attempt, 'historical-repair');
+        assert.equal(historical.repair.turnAssociation, 'unavailable');
+        assert.equal(historical.focused.attempt, historical.repair.attempt);
+        assert.equal(historical.integration.base, linked.integration.revision);
+        assert.equal(historical.integration.head, historical.focused.head);
+        assert.equal(historical.integration.revision, stack.finalCandidate.head);
+        assert.equal(historical.focused.tree, stack.finalCandidate.tree);
+        assert.equal(linked.focused.attempt, linked.repair.attempt);
+        assert.equal(linked.focused.head, linked.repair.head);
+        assert.equal(linked.focused.tree, 'repaired-tree');
+        assert.deepEqual(linked.focused.commands, commands);
+        assert.deepEqual(linked.integration, {
+          status: 'passed',
+          base: 'stack-base',
+          head: 'repair-head',
+          revision: 'integrated-child',
+        });
+        const readCopy = (reference) => {
+          const bytes = readFileSync(reference.exported.path, 'utf8');
+          assert.equal(digest(bytes), reference.exported.sha256);
+          return bytes;
+        };
+        const observed = {
+          firstLog: readCopy(linked.firstIntegration.log),
+          focusedLog: readCopy(linked.focused.log),
+          repairBrowser: readCopy(linked.repair.evidence[0]),
+          focusedBrowser: readCopy(linked.focused.evidence[0]),
+        };
+        assert.equal(observed.firstLog, 'Interaction check failed on the original tree.\n');
+        assert.equal(observed.focusedLog, 'Interaction check passed on the repaired tree.\n');
+        assert.deepEqual(JSON.parse(observed.repairBrowser), { scenario: 'project-discuss', status: 'passed' });
+        assert.deepEqual(JSON.parse(observed.focusedBrowser), { scenario: 'project-discuss', head: 'repair-head' });
+        assert.equal(linked.repair.evidence[0].sha256, repairBrowser.sha256);
+        assert.equal(linked.focused.evidence[0].sha256, focusedBrowser.sha256);
+        const proof = process.env.TIMEY_RETRO_PROOF;
+        if (proof) {
+          mkdirSync(dirname(proof), { recursive: true });
+          const coverage =
+            'Saved Work and Codex fixture. Fixture locators expire. Observed attachment bytes are inline.';
+          const exportProof = JSON.stringify({ coverage, attempts, stacks, threads, observed }, null, 2);
+          writeFileSync(proof, exportProof.replaceAll(service.root, '<fixture>') + '\n');
+        }
+        return JSON.stringify({ summary: 'Reviewed the stacked Work record.', recommendations: [] });
+      },
+      close() {},
+    })
+  );
+  assert.equal(result.summary, 'Reviewed the stacked Work record.');
 });
 
 test('retrospective exports retain ordered tool calls, outcomes, and public permission decisions', () => {

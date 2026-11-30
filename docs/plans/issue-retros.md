@@ -84,6 +84,12 @@ A second runner can resolve the attachments through the shared Artifact Store
 even when the original checkout and local files are gone. The export reports
 missing evidence at its recorded reference.
 
+For Stacked Master Work, the `stackedRepairs` export follows the saved stack
+record. It links each repaired child to the original Work and repair attempts,
+the focused commands and logs, the recorded integration revisions, and the
+final Work commit and tree. It includes retained browser artifact references.
+When the stack record has no Codex turn association, Retro marks it unavailable.
+
 Retro and project-owned temporary discussions use an isolated Codex process
 with the project checkout as the working directory, native file/search/Git
 inspection enabled, a read-only sandbox and no approval escalation. They can

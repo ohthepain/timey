@@ -754,6 +754,56 @@ async function retryStack(f, saved) {
   return f.readWork(saved.issue.id);
 }
 
+test('Retry preserves original Work and repair evidence after an interrupted focused check', async (t) => {
+  const workAttempts = [];
+  let focused = 0;
+  const f = await project(t, {
+    async work(name, checkout, ctx) {
+      if (name === 'sibling') return;
+      const repair = Boolean(ctx.details.stackedRepair);
+      writeFileSync(join(checkout, name), repair ? 'Repaired\n' : 'Original\n');
+      git(checkout, 'add', '--', name);
+      git(checkout, 'commit', '-qm', repair ? 'Repair' : 'Original Work');
+      const result = {
+        base: ctx.flow.workspace.base,
+        head: git(checkout, 'rev-parse', 'HEAD'),
+        tree: git(checkout, 'rev-parse', 'HEAD^{tree}'),
+        threadId: 'child-thread',
+        turnId: repair ? 'repair-turn' : 'original-turn',
+        focusedTests: [['node', 'fixture/focus.mjs', repair ? name : 'missing-file']],
+      };
+      workAttempts.push({ id: ctx.attempt.id, result });
+      return { workspace: ctx.flow.workspace, result };
+    },
+    beforeFocused() {
+      focused++;
+      if (focused === 1) f.remote.provider.config.target = f.remote.prs[0].target;
+      if (focused === 2) throw Error('The repaired child focused runner was interrupted.');
+    },
+  });
+  const childId = await f.capture('repairable');
+  const sibling = await f.capture('sibling', dependency(childId));
+  const master = await f.group([childId, sibling], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.match(saved.attempt.summary, /repaired child focused runner was interrupted/);
+  const [original, repair] = workAttempts;
+  const resumed = await retryStack(f, saved);
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(workAttempts.length, 2);
+  const child = resumed.report.children.find(({ id }) => id === childId);
+  assert.equal(child.work.attempt, original.id);
+  assert.equal(child.work.head, original.result.head);
+  assert.equal(child.firstIntegration.status, 'failed');
+  assert.equal(child.firstIntegration.head, original.result.head);
+  assert.match(readFileSync(child.firstIntegration.log, 'utf8'), /AssertionError/);
+  assert.equal(child.repair.attempt, repair.id);
+  assert.equal(child.repair.turnId, repair.result.turnId);
+  assert.equal(child.focused.attempt, repair.id);
+  assert.equal(child.focused.tree, repair.result.tree);
+  assert.equal(child.integration.head, child.focused.head);
+});
+
 test('Retry preserves mismatched checkouts and resumes the remaining integrations', async (t) => {
   let focused = 0;
   const f = await project(t, {
