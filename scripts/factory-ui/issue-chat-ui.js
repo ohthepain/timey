@@ -172,10 +172,22 @@ function chatAiAttributes(user, source, key, id) {
   const escape = window.timeyEscapeHTML;
   return ` data-ai-text data-ai-key="${escape(key || id)}" data-ai-source="${escape(source)}"`;
 }
-window.chatMessageMarkup = ({ id, user, label, meta = '', content = '', tail = '', aiSource, aiKey }) => {
+function chatSpeaker(icon, escape) {
+  if (!icon) return '';
+  return `<img data-speaker-icon src="/assets/chat-icons/${escape(icon)}" alt="" width="26" height="26" />`;
+}
+
+function chatSpeakerName(name, label, user) {
+  return name || label || (user ? 'You' : 'Assistant');
+}
+
+window.chatMessageMarkup = ({ id, user, label, name, icon, meta = '', content = '', tail = '', aiSource, aiKey }) => {
   const escape = window.timeyEscapeHTML;
   const attributes = chatAiAttributes(user, aiSource, aiKey, id);
-  return `<article class="discuss-message ${user ? 'user' : 'assistant'}" data-discuss-message="${escape(id)}"><div class="discuss-message-heading"><strong>${escape(label || (user ? 'You' : 'Assistant'))}</strong><span class="muted">${escape(meta)}</span></div><div class="discuss-message-body"${attributes}>${content}</div>${tail}</article>`;
+  const avatar = chatSpeaker(icon, escape);
+  const speaker = icon ? ' data-speaker' : '';
+  const heading = chatSpeakerName(name, label, user);
+  return `<article class="discuss-message ${user ? 'user' : 'assistant'}"${speaker} data-discuss-message="${escape(id)}">${avatar}<div class="discuss-message-heading"><strong>${escape(heading)}</strong><span class="muted">${escape(meta)}</span></div><div class="discuss-message-body"${attributes}>${content}</div>${tail}</article>`;
 };
 
 window.createSkillComposer = function createSkillComposer(form, draft, load) {

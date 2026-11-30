@@ -1,3 +1,4 @@
+import { BossDelivery, waitForBoss } from './boss-delivery.mjs';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactValue } from './activity.mjs';
@@ -243,6 +244,21 @@ async function mergeStackIntoChild(checkout, merge) {
     if (!git(checkout, 'diff', '--name-only', '--diff-filter=U')) throw error;
     return failed(Error('Resolve the child merge conflicts with the current stack before retrying.'));
   }
+}
+
+async function mergeStackWithGrant(provider, pr, candidate, target, assertCurrent, owner) {
+  if (!owner) return provider.merge(pr, candidate.head, { beforeMerge: assertCurrent });
+  const { boss, attempt } = owner;
+  const { head, tree } = candidate;
+  const identity = { pr, head, tree, target };
+  const grant = await boss.grant(attempt, identity);
+  return provider.merge(pr, head, {
+    requireFreshTarget: Boolean(grant),
+    beforeMerge: async () => {
+      await assertCurrent();
+      await boss.markWrite(attempt, identity);
+    },
+  });
 }
 
 function assertStackPR(pr, head, branch) {
@@ -599,14 +615,49 @@ class StackedWork {
 
   async integrate(child) {
     const workspace = this.childWorkspaces.get(child.id);
+    const { branch } = this.stack;
+    const flow = { ...this.ctx.flow, destination: { branch } };
+    const provider = this.flows.deliveryProvider(flow, workspace);
+    const store = this.service.projectStores?.coordination;
+    if (!store) return this.integrateAdmitted(child, workspace, provider);
+    const boss = new BossDelivery(store, provider.config.repository, branch);
+    return this.integrateWithBoss(child, workspace, provider, boss);
+  }
+
+  async integrateWithBoss(child, workspace, provider, boss) {
+    const attempt = this.stackId + ':' + child.id;
+    const { signal, onProgress } = this.ctx;
+    let recovered;
+    await boss.recover(attempt, async (identity) => {
+      const pr = await lookupFlowPR(provider, workspace.branch, identity.pr);
+      if (!pr?.merged_at) {
+        assertStackPR(pr, identity.head, this.stack.branch);
+        return 'rejected';
+      }
+      requireThat(pr.base.ref === this.stack.branch, 'The interrupted child PR target changed.');
+      const { merge } = await provider.ready(pr, workspace.branch, identity.head);
+      recovered = { merge, identity };
+      return 'merged';
+    });
+    let outcome;
+    try {
+      await waitForBoss(boss, child.id, attempt, signal, onProgress);
+      outcome = recovered
+        ? this.finishIntegration(recovered.merge, recovered.identity.target, recovered.identity)
+        : await this.integrateAdmitted(child, workspace, provider, { boss, attempt });
+      return outcome;
+    } finally {
+      await boss.finish(attempt, { paused: !outcome, uncertain: !outcome });
+    }
+  }
+
+  async integrateAdmitted(child, workspace, provider, owner) {
     const base = this.head();
     const candidate = await this.prepareIntegration(child, workspace, base);
     if (candidate.status === 'failed') return candidate;
     child.focused = candidate;
     this.save();
     const { branch, checkout } = this.stack;
-    const flow = { ...this.ctx.flow, destination: { branch } };
-    const provider = this.flows.deliveryProvider(flow, workspace);
     const assertCurrent = async () => {
       this.ctx.signal.throwIfAborted();
       const actual = await lookupFlowPR(provider, workspace.branch, child.pr.number);
@@ -623,7 +674,12 @@ class StackedWork {
       'merge',
       base
     );
-    const merged = await provider.merge(child.pr.number, candidate.head, { beforeMerge: assertCurrent });
+    const merged = await mergeStackWithGrant(provider, child.pr.number, candidate, base, assertCurrent, owner);
+    return this.finishIntegration(merged, base, candidate);
+  }
+
+  finishIntegration(merged, base, candidate) {
+    const { branch, checkout } = this.stack;
     const revision = fetchBranch(checkout, this.target.remote, branch);
     requireThat(
       revision === merged.revision &&

@@ -21,7 +21,14 @@ const projectTabs = [
   { name: 'Reports', route: 'reports', target: '.reports-heading h1' },
   { name: 'Metrics', route: 'metrics', target: 'h2' },
   { name: 'Tests', route: 'tests', target: 'h2' },
-  { name: 'Discuss', route: 'discuss', target: '#discuss-new', screenshot: 'project-navigation-discuss' },
+  {
+    name: 'Discuss',
+    visibleLabel: '',
+    iconTitle: 'Project chat',
+    route: 'discuss',
+    target: '#discuss-new',
+    screenshot: 'project-navigation-discuss',
+  },
   { name: 'Investigate', route: 'investigate', target: '#project-investigate select' },
   { name: 'Night Run', visibleLabel: '☾', route: 'night', target: 'h2' },
   {
@@ -562,8 +569,16 @@ export async function projectNavigationBrowserChecks({
     await tablist.locator('[data-project-tab]').evaluateAll((tabs) => tabs.map((tab) => tab.dataset.projectTab)),
     projectTabs.map(({ route }) => route ?? 'home')
   );
-  for (const { visibleLabel, name } of projectTabs)
-    await assertControlText(tablist.getByRole('tab', { name, exact: true }), visibleLabel ?? name);
+  for (const { visibleLabel, name, iconTitle } of projectTabs) {
+    const tab = tablist.getByRole('tab', { name, exact: true });
+    await assertControlText(tab, visibleLabel ?? name);
+    if (iconTitle) {
+      assert.equal(await tab.getAttribute('title'), iconTitle);
+      const icon = tab.locator('img');
+      await icon.waitFor({ state: 'visible' });
+      assert.ok(await icon.evaluate((element) => element.naturalWidth > 0), `${iconTitle} icon did not load.`);
+    }
+  }
   try {
     const observations = [
       ...(await checkTabsAtViewport(navigation, desktop)),

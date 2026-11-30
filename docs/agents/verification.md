@@ -20,6 +20,11 @@ checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
 model is used.
 
+`node scripts/flow-browser.mjs --ci-part=1a --project-discuss --pinned-chat-composer`
+checks pinned drafts and routing across project, issue, folder, and Night Run
+chats. It waits for Night Run tabs to become enabled after the planner opens
+before switching runs by keyboard.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting
@@ -59,6 +64,11 @@ checks linked-thread ordering, unavailable history and complete oversized retro
 evidence. The initial message stays below 16,000 characters; the referenced files
 retain beginning, middle and end, matching digests and survive session closure.
 These fixtures start no live model or production retro.
+`node scripts/flow-browser.mjs --ci-part=2 --retro-report` retries a failed
+Retro, checks that Cleanup removes the fixture checkout, and opens each retained
+follow-up from the closed issue report. The opted-in closure test in
+`scripts/flow.check.mjs` finishes Retro while a view is loading and checks that
+the older view keeps recovery controls unavailable until a fresh view arrives.
 `node scripts/discussion-evidence-provider.mjs` separately checks the configured
 live provider against a disposable Git repository and a linked input above the
 provider text limit. It verifies actual native file/history reads and retrieval
@@ -418,9 +428,10 @@ reloads, returning to Discuss, and preserving manual scrolling through a polling
 rerender. It retains those observations in `project-discuss-scroll.json`. Dictation
 uses an injected speech recognizer in this scenario. The browser check opens the
 tooltip by hover and keyboard focus, checks the browser's platform labels, and
-checks the default label on a simulated alternate platform. It uses the microphone
-button and both shortcut modes to enter text with the injected recognizer. It
-verifies that a failure after an interim result restores the draft. It also
+checks the default label on a simulated alternate platform after its composer
+loads the model options. It uses the microphone button and both shortcut modes
+to enter text with the injected recognizer and verifies that a failure after an
+interim result restores the draft. It also
 checks that a disabled shortcut disappears from the tooltip and
 that spoken send submits only for a final "go" with a nonempty prompt.
 `project-discuss-dictation.json` retains the observations and provider submissions.
@@ -460,6 +471,8 @@ reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
 the order and destinations of the project tabs, and the shared Factory controls.
+It checks that the Discuss tab has an accessible name and displays the Project
+chat icon.
 It saves desktop and narrow
 screenshots alongside the measured layout and navigation in `project-header-proof.json`.
 The focused server-control test checks that Pause and Restart stay disabled until

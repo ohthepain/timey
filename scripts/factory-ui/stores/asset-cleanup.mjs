@@ -257,29 +257,54 @@ async function readyUploads(registry, claimed, retained) {
   return ready;
 }
 
-async function sweep(project, registry, stores, { now, session, onProgress }) {
+async function automaticCandidates(project, registry, now, indexed) {
+  if (indexed) return registry.releasedArtifactUploads(sweepLimit);
+  return scanCandidates(project, registry, now - uploadQuietMs);
+}
+
+export async function eligibleAutomaticUpload(project, registry, { sha256, bytes }, now = Date.now()) {
+  if (!(await cleanupGateOpen(project))) return;
+  const indexed = Boolean((await project.coordination.get(retentionIndexPolicyKey))?.value.required);
+  const candidates = await automaticCandidates(project, registry, now, indexed);
+  const candidate = candidates.find(({ value }) => value.sha256 === sha256 && value.bytes === bytes);
+  if (!candidate) return;
+  return { key: candidate.key, revision: candidate.revision };
+}
+
+function selectedCandidates(candidates, only) {
+  if (!only) return candidates;
+  return candidates.filter(({ key, revision }) => key === only.key && revision === only.revision);
+}
+
+async function sweep(project, registry, stores, { now, session, onProgress, only, authorize }) {
   if (!(await cleanupGateOpen(project))) return 0;
   const indexed = Boolean((await project.coordination.get(retentionIndexPolicyKey))?.value.required);
-  const candidates = indexed
-    ? await registry.releasedArtifactUploads(sweepLimit)
-    : await scanCandidates(project, registry, now - uploadQuietMs);
+  const candidates = selectedCandidates(await automaticCandidates(project, registry, now, indexed), only);
   const claimed = await claimAvailableUploads(registry, stores, candidates, { runnerId: project.runnerId, session });
   if (!claimed.length) return 0;
   const retained = await recheckClaims(project, registry, claimed, indexed);
   if (!retained) return 0;
   const ready = await readyUploads(registry, claimed, retained);
+  if (authorize && !(await authorize())) {
+    await releaseUnstarted(registry, ready);
+    return 0;
+  }
   onProgress?.({ removed: 0, failed: 0, total: ready.length });
   return removeClaimedUploads(project, registry, ready, onProgress);
 }
 
 const activeSweeps = new WeakSet();
 
-export async function collectS3Uploads(project, registry, { now = Date.now(), session, onProgress } = {}) {
+export async function collectS3Uploads(
+  project,
+  registry,
+  { now = Date.now(), session, onProgress, only, authorize } = {}
+) {
   const stores = s3Stores(project);
   if (!stores.length || activeSweeps.has(registry)) return 0;
   activeSweeps.add(registry);
   try {
-    return await sweep(project, registry, stores, { now, session, onProgress });
+    return await sweep(project, registry, stores, { now, session, onProgress, only, authorize });
   } finally {
     activeSweeps.delete(registry);
   }

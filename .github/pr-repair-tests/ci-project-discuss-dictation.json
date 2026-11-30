@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Project Discuss retains independent conversations, settings and explicit controls",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--investigation-reports",
+    "--investigation-flows",
+    "--project-discuss"
+  ],
+  "timeoutMs": 180000,
+  "source": {
+    "runId": "46452711169",
+    "jobId": "141968331147",
+    "checkout": "88bf0070d1a98e66db69e76a885cc4c490ab08db",
+    "tree": "ae46f442f05dde5cdbf0d56c1020ac02d21ac9e5"
+  }
+}

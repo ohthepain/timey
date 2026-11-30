@@ -2165,13 +2165,17 @@ test('opted-in closure holds the worktree until Retro succeeds and files idle ap
     requestId: randomUUID(),
   }));
   let retroRuns = 0;
+  const releaseFailedRetro = Promise.withResolvers();
   const releaseRetro = Promise.withResolvers();
   const flows = (service.flows = createIssueFlows(service, {
     deliveryOptions: {
       runRetro: async () => {
         retroRuns++;
         assert.equal(existsSync(checkout), retroRuns <= 2);
-        if (retroRuns !== 2) throw Error('Retro fixture failed');
+        if (retroRuns !== 2) {
+          await releaseFailedRetro.promise;
+          throw Error('Retro fixture failed');
+        }
         await releaseRetro.promise;
         return { summary: 'Retro completed.', recommendations: proposals };
       },
@@ -2217,6 +2221,22 @@ test('opted-in closure holds the worktree until Retro succeeds and files idle ap
     runClosureRetro: true,
   });
   const read = () => flows.read(flows.selected(id));
+  await waitUntil(() => retroRuns === 1);
+  const observe = flows.observer.observe;
+  t.mock.method(
+    flows.observer,
+    'observe',
+    async (...args) => {
+      const retro = flows.active.get(id).task;
+      releaseFailedRetro.resolve();
+      await retro;
+      return observe(...args);
+    },
+    { times: 1 }
+  );
+  const staleView = await flows.view(id);
+  assert.ok(staleView.flow.revision < read().revision);
+  assert.equal(staleView.closureBusy, true, 'An older view must keep recovery controls unavailable.');
   await waitUntil(
     () =>
       read()
@@ -2227,7 +2247,9 @@ test('opted-in closure holds the worktree until Retro succeeds and files idle ap
   assert.equal(existsSync(checkout), true);
   assert.equal(read().blocks.find((item) => item.kind === 'cleanup').attempts.length, 0);
   await waitUntil(() => !flows.closureBusy(id));
-  const deletion = await submit(await flows.view(id), 'delete-worktree');
+  const currentView = await flows.view(id);
+  assert.equal(currentView.closureBusy, false);
+  const deletion = await submit(currentView, 'delete-worktree');
   assert.equal(deletion.path, realpathSync(checkout));
   assert.equal(
     flows.issues().some((item) => item.state === 'needs-approval'),

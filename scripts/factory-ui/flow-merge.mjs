@@ -1,3 +1,5 @@
+import { recordDeliveryMessage } from './boss-chat.mjs';
+import { BossDelivery, waitForBoss } from './boss-delivery.mjs';
 import { stackedMergeBase } from './stacked-master.mjs';
 import { runStackVerification } from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
@@ -404,13 +406,31 @@ async function mergeWhenReady(service, ctx, workspace, provider, pr, readiness, 
   authorize();
   ctx.signal.throwIfAborted();
   ctx.onProgress('Merging the GitHub PR.\n', true);
-  const delivery = await recordMergeConfirmation(state.timing, { revision: head, target }, () =>
-    requestVerifiedMerge(provider, workspace, pr, readiness, { refreshTarget, signal: ctx.signal, authorize })
-  );
+  const delivery = await mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize);
   return {
     result: { ...delivery, pr: pr.number, head, target, checks: readiness.checks },
     summary: 'GitHub confirms the protected merge.',
   };
+}
+
+async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize) {
+  const { head, target } = readiness;
+  const identity = mergeWriteIdentity(pr, head, target);
+  const attempt = ctx.attempt.id;
+  const markWrite = () => state.boss?.markWrite(attempt, identity);
+  await state.boss?.grant(attempt, identity);
+  return recordMergeConfirmation(state.timing, { revision: head, target }, () =>
+    requestVerifiedMerge(provider, workspace, pr, readiness, {
+      refreshTarget,
+      signal: ctx.signal,
+      authorize,
+      markWrite,
+    })
+  );
+}
+
+function mergeWriteIdentity(pr, head, target) {
+  return { pr: pr.number, head, target, url: pr.html_url ?? null };
 }
 
 async function recordMergeConfirmation(timing, identity, request) {
@@ -429,7 +449,13 @@ async function recordMergeConfirmation(timing, identity, request) {
   }
 }
 
-async function requestVerifiedMerge(provider, workspace, pr, { head, target }, { refreshTarget, signal, authorize }) {
+async function requestVerifiedMerge(
+  provider,
+  workspace,
+  pr,
+  { head, target },
+  { refreshTarget, signal, authorize, markWrite }
+) {
   const observePR = (source = provider) => lookupFlowPR(source, workspace.branch, pr.number, { metadataOnly: true });
   try {
     const merged = await provider.merge(pr.number, head, observePR, {
@@ -445,6 +471,7 @@ async function requestVerifiedMerge(provider, workspace, pr, { head, target }, {
           throw pending('The target advanced before merge. Preparing the PR again.');
         requireCleanCandidate(workspace, head);
         signal.throwIfAborted();
+        await markWrite();
       },
     });
     return { mergeOrigin: 'factory-confirmed', ...merged };
@@ -875,22 +902,86 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
   const evidence = () => mergeEvidence(state, log);
   const completed = (pr, outcome) => completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log);
 
-  try {
-    const lookup = mergePRLookup(provider, workspace, ctx.flow.destination);
-    state.originalHead = headOf(workspace);
-    state.stackBase = requireStackMergeLineage(ctx, workspace, state.originalHead);
-    assertFlowRemote(workspace, deliveryTarget(ctx.flow).remote, provider.config.repository, 'fetch');
-    service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
-    await resumePausedRepair(service, ctx, workspace, provider, lookup, invoke, options, state);
-    const recovered = await resumeUncertainMerge(ctx, workspace, provider, lookup, state);
-    const outcome = recovered ?? (await runMerge(service, ctx, workspace, provider, lookup, invoke, options, state));
-    return completed(state.pr, outcome);
-  } catch (error) {
-    retainMergeFailure(error, state.pr, provider.config.repository, evidence());
-    retainLiveRequirements(error, state);
-    if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr, state.ci.saved());
-    throw error;
+  const lookup = mergePRLookup(provider, workspace, ctx.flow.destination);
+  state.boss = mergeCoordinator(service, provider.config.repository, ctx.flow);
+  return withBossAdmission(state.boss, ctx, provider, workspace, lookup, executeMerge);
+
+  async function executeMerge() {
+    try {
+      state.originalHead = headOf(workspace);
+      state.stackBase = requireStackMergeLineage(ctx, workspace, state.originalHead);
+      assertFlowRemote(workspace, deliveryTarget(ctx.flow).remote, provider.config.repository, 'fetch');
+      service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+      await resumePausedRepair(service, ctx, workspace, provider, lookup, invoke, options, state);
+      const recovered = await resumeUncertainMerge(ctx, workspace, provider, lookup, state);
+      const outcome = recovered ?? (await runMerge(service, ctx, workspace, provider, lookup, invoke, options, state));
+      return completed(state.pr, outcome);
+    } catch (error) {
+      retainMergeFailure(error, state.pr, provider.config.repository, evidence());
+      retainLiveRequirements(error, state);
+      if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr, state.ci.saved());
+      throw error;
+    }
   }
+}
+
+function mergeCoordinator(service, repository, flow) {
+  const store = service.projectStores?.coordination;
+  if (store) return new BossDelivery(store, repository, deliveryTarget(flow).branch);
+}
+
+async function withBossAdmission(boss, ctx, provider, workspace, lookup, execute) {
+  if (!boss) return execute();
+  const attempt = ctx.attempt.id;
+  let result;
+  try {
+    await reconcileBossAdmission(boss, ctx, provider, workspace, lookup);
+    await waitForBoss(boss, ctx.issue.id, attempt, ctx.signal, ctx.onProgress);
+    result = await execute();
+    await reportBossMerge(boss, ctx, result);
+    return result;
+  } finally {
+    await boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt));
+  }
+}
+
+async function reportBossMerge(boss, ctx, result) {
+  const target = await boss.store.get(boss.key);
+  if (!target?.value.managed) return;
+  const { issue, block, attempt } = ctx;
+  const params = new URLSearchParams({ issue: issue.id, block: block.id });
+  await recordDeliveryMessage(boss.store, {
+    attempt: attempt.id,
+    scope: { conversation: 'project-discussion', issueId: issue.id, runId: attempt.nightRunId ?? null },
+    summary: result.summary,
+    operation: '/?' + params,
+  });
+}
+
+function deliveryRelease(result, startedAt) {
+  if (!result || result.status === 'blocked') return { paused: true, uncertain: true };
+  return { elapsedMs: Date.now() - Date.parse(startedAt) };
+}
+
+async function reconcileBossAdmission(boss, ctx, provider, workspace, lookup) {
+  const attempts = ctx.block.attempts ?? [];
+  const completed = attempts.findLastIndex(({ status }) => status === 'completed');
+  const observe = (write) => observeBossWrite(ctx, provider, workspace, lookup, write);
+  for (const attempt of attempts.slice(completed + 1).filter((entry) => canRecoverAttempt(entry, ctx.attempt.id)))
+    await boss.recover(attempt.id, observe);
+}
+
+function canRecoverAttempt(previous, current) {
+  return previous.id !== current && !['running', 'queued'].includes(previous.status);
+}
+
+async function observeBossWrite(ctx, provider, workspace, lookup, write) {
+  const pr = await lookup(write.pr);
+  requireThat(pr?.number === write.pr, 'Reconcile the exact interrupted PR before continuing.');
+  requireMergeTarget(ctx, pr);
+  if (!pr.merged_at) return 'rejected';
+  await provider.ready(pr, workspace.branch, write.head);
+  return 'merged';
 }
 
 async function runMerge(service, ctx, workspace, provider, lookup, invoke, options, state) {

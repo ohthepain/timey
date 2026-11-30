@@ -1,3 +1,4 @@
+import { answerBoss, mirroredBossMessages } from './boss-chat.mjs';
 import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
 import { readSkillExtension, personalSkillExtension, ensureSkillExtension } from './skill-list.mjs';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +29,24 @@ import {
 } from './chat-progress.mjs';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const projectDiscussionId = 'project-discussion';
+const addressedToBoss = /^@(?:the[ -])?boss(?:\b|$)/i;
+const assistantSenders = new Map([
+  ['poteto-mode', { name: 'Poteto Mode', icon: 'chat_potato.png' }],
+  ['hillclimb', { name: 'Hill Climb', icon: 'chat_hill-climb.png' }],
+  ['hill-climb', { name: 'Hill Climb', icon: 'chat_hill-climb.png' }],
+  ['grilling', { name: 'Grilling', icon: 'chat_grill.png' }],
+  ['grill-with-docs', { name: 'Grill with docs', icon: 'chat_book-on-grill.png' }],
+  ['wayfinder', { name: 'Wayfinder', icon: 'chat_magnifying-glass.png' }],
+]);
+
+const isAddressedToBoss = ({ text }) => addressedToBoss.test(text?.trim() ?? '');
+
+function assistantIdentity({ skills = [], clarificationSkill } = {}) {
+  const skill = [...skills, clarificationSkill].find((name) => assistantSenders.has(name));
+  return assistantSenders.get(skill) ?? { name: 'Assistant', icon: 'chat_project.png' };
+}
+
 const stamp = () => new Date().toISOString();
 const copy = (value) => structuredClone(value);
 export async function projectDiscussionSkills(discussions, model = discussions.choices().defaults.model, id) {
@@ -88,6 +107,33 @@ function text(value, empty = false) {
 function containsMessage(session, id) {
   return [...session.messages, ...session.queue].some((message) => message.id === id);
 }
+function dismissFailedReply(session) {
+  if (session.activeMessageId) return false;
+  const latest = session.messages.findLast(({ role }) => role === 'assistant');
+  if (latest?.status !== 'failed') return false;
+  session.paused = false;
+  return true;
+}
+
+function chatKind(session) {
+  return session.noteContext ? 'note' : session.ownership?.kind;
+}
+
+function recentChat(session) {
+  const kind = chatKind(session);
+  if (!['issue', 'night', 'note'].includes(kind)) return [];
+  const { id, title, updatedAt, ownership = {} } = session;
+  return [
+    {
+      id,
+      updatedAt,
+      kind,
+      owner: ownership.issueId ?? ownership.runId,
+      title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
+    },
+  ];
+}
+
 function discussionOwnerMatches(session, ownership) {
   return JSON.stringify(session.ownership) === JSON.stringify(ownership);
 }
@@ -101,6 +147,11 @@ function publicEvent(event) {
   )
     return null;
   return event;
+}
+
+function exposeAssistant(message) {
+  message.identity ??= assistantIdentity(message.settings);
+  message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations)[\s\S]*$/, '');
 }
 
 function exposeChatProgress(message) {
@@ -161,6 +212,13 @@ function migrateNightThread(session) {
   Object.assign(session, { threadId: null, turnId: null, startup: null });
 }
 
+export function discussChatIndex(discuss) {
+  return discuss
+    .records()
+    .flatMap(recentChat)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
 export class ProjectDiscuss {
   constructor(service, options = {}) {
     this.service = service;
@@ -176,8 +234,13 @@ export class ProjectDiscuss {
   }
   read(id) {
     const path = this.file(id);
+    if (id === projectDiscussionId && !existsSync(path)) return this.projectDiscussion();
     requireThat(existsSync(path), 'This project conversation no longer exists.');
     return JSON.parse(readFileSync(path, 'utf8'));
+  }
+  projectDiscussion() {
+    const session = this.createSession(projectDiscussionId, {}, { title: 'Project Discussion' });
+    return { ...session, id: projectDiscussionId };
   }
   save(session) {
     mkdirSync(join(this.directory, checkedId(session.id)), { recursive: true });
@@ -292,8 +355,7 @@ export class ProjectDiscuss {
     delete result.toolReceipts;
     exposeNightPlan(result.nightPlan);
     const expose = (message) => {
-      if (message.role === 'assistant')
-        message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations)[\s\S]*$/, '');
+      if (message.role === 'assistant') exposeAssistant(message);
       if (isCodexWriterConflict(message.error))
         message.error =
           'Another Codex session held the conversation lock. Retry to check whether it has been released.';
@@ -361,6 +423,14 @@ export class ProjectDiscuss {
       clarificationSkills: readClarificationSkills(this.service.root),
     };
   }
+  async coordinationView(view) {
+    if (!view.selected || this.service.reviewMode === 'preview') return view;
+    const messages = await mirroredBossMessages(this.service.projectStores?.coordination, view.selected);
+    view.selected.messages = [...view.selected.messages, ...messages].sort((a, b) =>
+      (a.createdAt || '').localeCompare(b.createdAt || '')
+    );
+    return view;
+  }
   provider(id) {
     if (!this.providers.has(id))
       this.providers.set(
@@ -375,6 +445,7 @@ export class ProjectDiscuss {
     return {
       id: checkedId(input.clientId || randomUUID()),
       role: 'user',
+      identity: { name: 'You', icon: 'chat_notes.png' },
       text: text(input.text ?? '', Boolean(input.attachments?.length)),
       settings: this.settings(input.settings, session.settings),
       attachments: this.attachments(session.id, input.attachments || []),
@@ -528,7 +599,7 @@ export class ProjectDiscuss {
   }
   async action(input, context = {}) {
     const ownership = context.ownership;
-    const resultView = (id) => this.view(id, ownership);
+    const resultView = (id) => this.coordinationView(this.view(id, ownership));
     this.admitAction(input);
     const nightResult = this.nightAction(input, context);
     if (nightResult) return nightResult;
@@ -541,7 +612,7 @@ export class ProjectDiscuss {
     }
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
-    let session = this.readOpenOwned(id, ownership);
+    const session = this.readOpenOwned(id, ownership);
     if (operation === 'delete-note') {
       requireThat(
         session.messages.some((message) => message.localNoteId === input.noteId),
@@ -555,6 +626,7 @@ export class ProjectDiscuss {
         for (const message of saved.messages) if (message.localNoteId === input.noteId) message.localNoteDeleted = true;
       });
     } else if (operation === 'close') {
+      requireThat(id !== projectDiscussionId, 'Project Discussion is pinned.');
       this.closeConversation(session);
       return resultView(input.returnTo ? checkedId(input.returnTo) : undefined);
     } else if (operation === 'settings')
@@ -568,29 +640,8 @@ export class ProjectDiscuss {
           attachments: this.attachments(id, input.draft?.attachments ?? s.draft.attachments),
         };
       });
-    else if (operation === 'send') {
-      const clientId = checkedId(input.clientId || randomUUID());
-      if (!containsMessage(session, clientId)) {
-        const message = this.envelope(session, {
-          ...this.recommendedMessage(session, input),
-          clientId,
-          reportContext: context.reportContext,
-        });
-        this.change(id, (s) => {
-          if (s.title === 'New conversation') s.title = message.text.slice(0, 80) || 'Attached files';
-          const failed =
-            !s.activeMessageId && s.messages.findLast((entry) => entry.role === 'assistant')?.status === 'failed';
-          if (failed) {
-            s.paused = false;
-            s.queue.unshift(message);
-          } else {
-            s.queue.push(message);
-          }
-          s.draft = { text: '', attachments: [] };
-        });
-      }
-      this.dispatch(id);
-    } else if (operation === 'edit-queued') {
+    else if (operation === 'send') await this.send(session, input, context);
+    else if (operation === 'edit-queued') {
       const previous = session.queue.find((m) => m.id === input.messageId);
       requireThat(previous, 'That message has already started or was removed.');
       const next = this.envelope(
@@ -669,6 +720,42 @@ export class ProjectDiscuss {
       await this.answer(session, input);
     } else throw Error('Unknown project conversation operation.');
     return resultView(id);
+  }
+  async send(session, input, context) {
+    const clientId = checkedId(input.clientId || randomUUID());
+    if (isAddressedToBoss(input) && this.bossScope(session, context)) {
+      await this.sendToBoss(session, input, clientId, context);
+      return;
+    }
+    this.enqueue(session, input, clientId, context.reportContext);
+    this.dispatch(session.id);
+  }
+  bossScope({ ownership, id }, context) {
+    const kind = ownership?.kind ?? 'project';
+    if (!['project', 'issue', 'night'].includes(kind)) return;
+    return { kind, ...ownership, conversation: id, ...context.bossScope };
+  }
+  async sendToBoss(session, input, clientId, context) {
+    requireThat(!input.attachments?.length, 'Send a text request to the Boss.');
+    const message = this.envelope(session, { ...input, clientId });
+    await answerBoss(this.service.projectStores?.coordination, this.bossScope(session, context), message);
+    this.change(session.id, (saved) => {
+      saved.draft = { text: '', attachments: [] };
+    });
+  }
+  enqueue(session, input, clientId, reportContext) {
+    if (containsMessage(session, clientId)) return;
+    const message = this.envelope(session, {
+      ...this.recommendedMessage(session, input),
+      clientId,
+      reportContext,
+    });
+    this.change(session.id, (saved) => {
+      if (saved.title === 'New conversation') saved.title = message.text.slice(0, 80) || 'Attached files';
+      if (dismissFailedReply(saved)) saved.queue.unshift(message);
+      else saved.queue.push(message);
+      saved.draft = { text: '', attachments: [] };
+    });
   }
   closeConversation(session) {
     this.active.get(session.id)?.issueDeletionRequests.forEach((resolve) => resolve(false));
@@ -784,6 +871,7 @@ export class ProjectDiscuss {
       s.messages.push({
         id: responseId,
         role: 'assistant',
+        identity: assistantIdentity(message.settings),
         replyTo: message.id,
         ...(message.reportContext ? { reportContext: copy(message.reportContext) } : {}),
         text: '',

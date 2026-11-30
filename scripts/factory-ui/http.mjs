@@ -1,3 +1,9 @@
+import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
+import { startBossRuntime } from './boss-runtime.mjs';
+import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { scheduleMorning } from './boss-handoff.mjs';
+import { BossDelivery } from './boss-delivery.mjs';
+import { bossMessages } from './boss-chat.mjs';
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { createProjectApp } from './project-app.mjs';
 import { createFlowChanges } from './flow-changes.mjs';
@@ -64,7 +70,12 @@ import { ProjectRemoteBranchCleanup } from './project-remote-branch-cleanup.mjs'
 import { ProjectLocalBranchCleanup } from './project-local-branch-cleanup.mjs';
 import { ProjectArchiveDeletion } from './project-archive-deletion.mjs';
 import { deleteProjectIssues } from './project-issue-deletion.mjs';
-import { ProjectDiscuss, readClarificationSkills, projectDiscussionSkills } from './project-discuss.mjs';
+import {
+  ProjectDiscuss,
+  readClarificationSkills,
+  projectDiscussionSkills,
+  discussChatIndex,
+} from './project-discuss.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
 import { investigationCreatedIssues } from './investigation-history.mjs';
 import { reportDiscussionView, reportDiscussionAction } from './report-discussion.mjs';
@@ -288,7 +299,19 @@ function issueDiscussAction(service, value) {
   requireThat(!['close', 'delete-note'].includes(action), 'Issue discussion remains attached to its issue.');
   return projectDiscuss(service).action(
     { ...value, ...(action === 'create' && { requestId: 'issue-' + ownership.issueId }) },
-    { ownership }
+    {
+      ownership,
+      bossScope: { runId: owningNightRun(service, ownership.issueId) },
+    }
+  );
+}
+
+function owningNightRun(service, issueId) {
+  const overnight = flows(service).overnight;
+  return (
+    overnight.attemptRunId(issueId) ??
+    overnight.projectView().find((run) => !run.hiddenAt && run.issues?.some(({ id }) => id === issueId))?.id ??
+    null
   );
 }
 
@@ -418,6 +441,10 @@ function storeReadNeeded(path, query) {
     '/api/issue-storage-report',
     '/api/issue-closure',
     '/api/project-home',
+    '/api/project-discuss',
+    '/api/issue-discuss',
+    '/api/night-discuss',
+    '/api/boss-chat',
     '/api/investigation-reports',
   ].includes(path);
 }
@@ -443,6 +470,7 @@ async function mutation(service, path, value, onStorageProgress) {
     '/api/ai-text-bro': () => simplifyAIText(service, value),
     '/api/local-notes-action': () => localNoteAction(service, value, () => projectDiscuss(service)),
     '/api/project-discuss-action': () => projectDiscuss(service).action(value),
+    '/api/boss-action': () => bossAction(service, value),
     '/api/night-discuss-action': () => nightDiscussAction(service, value),
     '/api/report-discuss-action': () => reportChatAction(service, value),
     '/api/issue-discuss-action': () => issueDiscussAction(service, value),
@@ -621,8 +649,13 @@ export function createFactoryServer(service, options = {}) {
   });
   server.instanceId = randomBytes(16).toString('hex');
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
-  server.once('listening', () => service.telemetry.start());
+  let stopBoss;
+  server.once('listening', () => {
+    service.telemetry.start();
+    stopBoss = startBossRuntime(service);
+  });
   server.once('close', () => {
+    stopBoss?.();
     void service.telemetry.close();
     service.flowChanges.close();
     service.serverControl.close();
@@ -798,16 +831,17 @@ async function read(service, request, response, owner) {
     '/api/project-remote-branch-cleanup': () => remoteBranchCleanup(service).preview(),
     '/api/project-local-branch-cleanup': () => localBranchCleanup(service).preview(url.searchParams.get('ref')),
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
-    '/api/issue-discuss': () =>
-      projectDiscuss(service).view(conversation, issueDiscussOwner(service, issue(selectedIssue))),
+    '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
+    '/api/boss-chat': () => bossView(service),
+    '/api/issue-discuss': () => discussView(service, conversation, issueDiscussOwner(service, issue(selectedIssue))),
     '/api/folder-discuss': () =>
       projectDiscuss(service).view(conversation, {
         kind: 'folder',
         folderId: folderDiscussContext(service, url.searchParams.get('folder')).id,
       }),
     '/api/night-discuss': () =>
-      projectDiscuss(service).view(conversation, nightDiscussOwner(service, url.searchParams.get('run'))),
-    '/api/project-discuss': () => projectDiscuss(service).view(conversation),
+      discussView(service, conversation, nightDiscussOwner(service, url.searchParams.get('run'))),
+    '/api/project-discuss': () => discussView(service, conversation),
     '/api/project-discuss-skills': async () => {
       const skills = await projectDiscussionSkills(
         projectDiscuss(service),
@@ -989,6 +1023,15 @@ const resourceReaders = new Map([
 const chatIcons = new Set([
   'chat_folder.png',
   'chat_king.png',
+  'chat_hill-climb.png',
+  'chat_grill.png',
+  'chat_book-on-grill.png',
+  'chat_magnifying-glass.png',
+  'chat_issue.png',
+  'chat_night-run.png',
+  'chat_notes.png',
+  'chat_potato.png',
+  'chat_project.png',
   'icon_chat_banana.png',
   'icon_chat_ghost.png',
   'icon_chat_notepad.png',
@@ -1032,6 +1075,7 @@ function readResource(service, request, response, owner) {
     '/local-notes.css': 'local-notes.css',
     '/chat-composer-dock.js': 'chat-composer-dock.js',
     '/project-discuss-ui.js': 'project-discuss-ui.js',
+    '/boss-chat-ui.js': 'boss-chat-ui.js',
     '/project-night-ui.js': 'project-night-ui.js',
     '/project-telemetry-ui.js': 'project-telemetry-ui.js',
     '/project-telemetry.css': 'project-telemetry.css',
@@ -1123,6 +1167,91 @@ function localBranchCleanup(service) {
 function archiveDeletion(service) {
   service.projectArchiveDeletion ||= new ProjectArchiveDeletion(service, localBranchCleanup(service));
   return service.projectArchiveDeletion;
+}
+
+function discussView(service, conversation, owner) {
+  const discuss = projectDiscuss(service);
+  return discuss.coordinationView(discuss.view(conversation, owner));
+}
+
+async function bossView(service) {
+  const store = service.projectStores?.coordination;
+  if (!store) return { targets: [], messages: [], status: 'sleeping' };
+  const [targets, messages] = await Promise.all([
+    store.list('boss/targets/', ({ value }) => (value.managed ? value : undefined)),
+    bossMessages(store),
+  ]);
+  const awake = messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
+  return { targets, messages, status: awake ? 'awake' : 'sleeping' };
+}
+
+function bossTargetWorking({ active, handoff }) {
+  if (active.length) return true;
+  return Boolean(handoff?.startedAt && !handoff.outcome);
+}
+
+const bossControls = {
+  enable: (boss) => boss.enable(),
+  hold: (boss, { reason }) =>
+    boss.update((target) => {
+      requireThat(
+        target.managed && typeof reason === 'string' && reason.trim(),
+        'Give a reason for holding this managed target.'
+      );
+      target.hold = { issuer: 'Project operator', recipient: 'The Boss', reason, scope: boss.scope, outcome: 'held' };
+    }),
+  release: (boss) =>
+    boss.update((target) => {
+      requireThat(
+        !target.handoff || target.handoff.outcome,
+        'Wait for the approved morning handoff before releasing this target.'
+      );
+      delete target.hold;
+      target.cutoff = false;
+    }),
+  morning: (boss, value) => scheduleMorning(boss, value),
+  policy: (boss, value) => approveBossPolicy(boss, value),
+  'schedule-asset': (boss, value, service) =>
+    scheduleBossAssetCleanup(boss, service.projectStores, { ...value, bytes: Number(value.bytes) }),
+  'assign-branch': (boss, value, service) => applyBossBranch(boss, value, service),
+};
+
+async function bossAction(service, value) {
+  requireThat(value.confirmed === true, 'Confirm the change to Boss coordination.');
+  service.ownServer();
+  const config = bossDeliveryConfig(service.root);
+  requireThat(config, 'Configure the protected delivery repository first.');
+  requireThat(
+    typeof value.branch === 'string' && value.branch.length > 0 && value.branch.length <= 240,
+    'Choose a managed target branch.'
+  );
+  await promisify(execFile)('git', ['check-ref-format', 'refs/heads/' + value.branch], { cwd: service.root });
+  requireThat(Object.hasOwn(bossControls, value.action), 'Choose a Boss coordination operation.');
+  const boss = new BossDelivery(service.projectStores.coordination, config.repository, value.branch);
+  await bossControls[value.action](boss, value, service);
+  return bossView(service);
+}
+
+function applyBossBranch(boss, value, service) {
+  return assignBossBranch(boss, value, async () => {
+    const controller = flows(service);
+    const issue = controller.selected(value.issueId);
+    const current = controller.read(issue);
+    requireThat(!issue.closed, 'Choose an open issue.');
+    if (current.destination?.branch === boss.scope.branch) return { issue: issue.id, branch: boss.scope.branch };
+    requireThat(current.revision === value.revision, 'The issue changed. Refresh it before assigning a branch.');
+    const result = await controller.action({
+      action: 'destination',
+      issueId: issue.id,
+      revision: current.revision,
+      branch: boss.scope.branch,
+    });
+    requireThat(
+      result.flow.destination?.branch === boss.scope.branch,
+      'The existing published PR controls the branch.'
+    );
+    return { issue: issue.id, branch: boss.scope.branch };
+  });
 }
 
 function projectDiscuss(service) {

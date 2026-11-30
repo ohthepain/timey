@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Retro recovery waits for a current closure view",
+  "expectedTests": ["opted-in closure holds the worktree until Retro succeeds and files idle approval issues"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^opted-in closure holds the worktree until Retro succeeds and files idle approval issues$",
+    "scripts/flow.check.mjs"
+  ],
+  "source": {
+    "attemptId": "97b929c4-6f40-47de-a786-703380dcd51b",
+    "checkout": "b568744700d1f60cfaf4b386113387c5bf1ad6c3",
+    "tree": "66eba3372287dcfd05df7da7a10749a852af11d4"
+  }
+}

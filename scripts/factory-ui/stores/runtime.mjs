@@ -219,16 +219,16 @@ export async function s3ReferenceStatus(service, { sha256, bytes }) {
   });
 }
 
-export async function cleanProjectAssetUploads(service) {
+export async function cleanProjectAssetUploads(service, { only, authorize } = {}) {
   const state = service.serverControl?.status();
-  if (state && state.phase !== 'idle') return 0;
+  if (state && state.phase !== 'idle') return only ? null : 0;
   let runtime = runtimes.get(service);
   if (!runtime?.ready) {
     if (runtime?.pending || !readStoreConfig(service.root).stores.some((store) => store.kind === 's3')) return 0;
     await ensureProjectStores(service, { allowPending: true });
     runtime = runtimes.get(service);
   }
-  if (!runtime?.ready || runtime.assetCleanup || runtime.pending) return 0;
+  if (!runtime?.ready || runtime.assetCleanup || runtime.pending) return only ? null : 0;
   if (![...runtime.project.artifactStores.values()].some((store) => store.kind === 's3')) return 0;
   service.ownServer();
   const task = backgroundAction('asset-cleanup', assetCleanupRole, 'Artifact cleanup', basename(service.root));
@@ -237,6 +237,8 @@ export async function cleanProjectAssetUploads(service) {
   const pending = observeActivity('stores', 'Artifact cleanup', diagnosticContext(service.root), () =>
     collectS3Uploads(runtime.project, artifactUploadRegistry(runtime), {
       session: artifactOwner(runtime).session,
+      only,
+      authorize,
       onProgress({ removed, total, failed }) {
         task.summary = `Removed ${removed} of ${total} queued S3 objects.`;
         if (failed) task.summary += ` ${failed} will retry.`;

@@ -502,7 +502,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }),
     changed: () => load(true),
   });
-  let discussOpen = false;
+  let discussOpen = initialDestination.issue && new URL(location.href).searchParams.get('chat') === 'issue';
   let discussExpanded = false;
   let discussIssue = null;
   let issueDiscuss = null;
@@ -1071,6 +1071,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       fileRoot: fileFolder?.root,
       filePath: fileFolder?.path,
       projectTab: projectTab === 'home' ? null : projectTab,
+      chat: null,
     })) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
@@ -1110,6 +1111,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('folder-search-form').reset();
     $('folder-issue-view').value = 'open';
     state.issueId = issue;
+    discussOpen = Boolean(issue && new URL(location.href).searchParams.get('chat') === 'issue');
     state.blockId = null;
     state.requestedBlock = block;
     state.issueUnavailable = false;
