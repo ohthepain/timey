@@ -985,9 +985,17 @@ async function retryInChat(page) {
 }
 
 async function retryInBlock(page) {
+  await page.locator('#refresh').click();
+  await page.getByText('Current view refreshed.', { exact: true }).waitFor();
   await page.locator('#issue-blocker-open').click();
   await page.locator('#tab-details').click();
-  await page.locator('#run-block[data-action="continue"]').click();
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'
+    ),
+    page.locator('#run-block[data-action="continue"]').click(),
+  ]);
+  if (!response.ok()) assert.fail('Block retry was rejected: ' + (await response.text()));
 }
 
 async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, screenshot }) {

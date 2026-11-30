@@ -679,6 +679,9 @@ an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
 timer scenario. Repair workers reproduce the named failures, include necessary
 predecessor scenarios, and return after focused proof so GitHub can check the repaired commit.
+The `--issue-blocker-retries` scenario waits for the prior attempt to release
+the issue, then refreshes the browser snapshot before the Block retry submits
+its revision. The repair record replays the preceding part 1a scenarios in order.
 When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the
