@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Project settings save and close with the store registry available",
+  "expectedTests": [
+    "a confirmed settings save can close without waiting for another settings read",
+    "unchanged settings save closes without writing configuration",
+    "hotkey refresh failure cannot turn a confirmed save into an unsaved edit",
+    "rejected settings retain their draft and still ask before closing",
+    "confirmed canonical values and revisions are reused for the next save"
+  ],
+  "command": ["node", "--test", "scripts/project-settings-save.check.mjs"],
+  "source": {
+    "runId": "46449069388",
+    "checkout": "d8f8658feef3f224e611d9faa8b2ac90f01bfc2e",
+    "tree": "6d98a220221760d57f60d6a4974bbbc346a4b9a6",
+    "jobId": "141955071820"
+  }
+}

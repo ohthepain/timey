@@ -460,6 +460,8 @@ reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
 the order and destinations of the project tabs, and the shared Factory controls.
+It checks that the Discuss tab has an accessible name and displays the Project
+chat icon.
 It saves desktop and narrow
 screenshots alongside the measured layout and navigation in `project-header-proof.json`.
 The focused server-control test checks that Pause and Restart stay disabled until
