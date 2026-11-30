@@ -76,6 +76,7 @@ const readOnlyBlocks = new Set([
   'sol',
 ]);
 const commandBlocks = new Set(['update-branch', 'publish', 'merge', 'retro', 'close', 'cleanup', 'delete-worktree']);
+const modelEvidenceLimitMiB = 25;
 
 export function createFlowExecutor(service, options = {}) {
   const active = new Map();
@@ -300,7 +301,9 @@ function assertIdle(service, issueId) {
 }
 
 async function sharedSourceWorkspace(service, ctx, record) {
-  if (ctx.flow.reopen && !ctx.flow.sourceCheckpoint) return ctx.flow.workspace;
+  if (ctx.input?.stacked) return ctx.flow.workspace;
+  if ((ctx.flow.reopen || ctx.flow.discarded || ctx.flow.discardedWork) && !ctx.flow.sourceCheckpoint)
+    return ctx.flow.workspace;
   const { sourceCheckpoint: checkpoint, sourceUnavailable: unavailable } = ctx.flow;
   const sourceRunner = ctx.flow.sourceUnavailableRunnerId || ctx.flow.workspaceRunnerId;
   let saved = ctx.flow.workspace || record.chatCheckout;
@@ -352,7 +355,14 @@ async function workspaceFor(service, ctx, prepare = true) {
   };
   const saved = await sharedSourceWorkspace(service, ctx, record);
   requireThat(prepare || saved?.checkout, 'The issue needs a saved checkout before accepting its result.');
-  const suffix = ctx.flow.reopen ? '-follow-up-' + ctx.flow.reopen.id.slice(0, 8) : '';
+  const restart = ctx.flow.discarded && (!ctx.flow.reopen || ctx.flow.discarded.at >= ctx.flow.reopen.at);
+  const generation = restart ? ctx.flow.discarded : ctx.flow.reopen;
+  const label = restart ? 'restart' : 'follow-up';
+  const suffix = ctx.flow.discardedWork
+    ? '-' + ctx.flow.discardedWork.id
+    : generation
+      ? '-' + label + '-' + generation.id.slice(0, 8)
+      : '';
   const workspace = saved?.checkout
     ? { checkout: saved.checkout, branch: saved.branch, base: saved.base }
     : {
@@ -494,6 +504,7 @@ function artifactInstructions(definition) {
   const available = definition.artifacts.filter(({ key }) => key !== 'response');
   return (
     'Factory automatically saves your final response as the Block response artifact, including on read-only blocks. You do not need to create a proof file to retain your response. Cite observed evidence and state what is unavailable. Never claim unavailable evidence was obtained. ' +
+    `Check each declared evidence file before returning. Factory can retain files up to ${modelEvidenceLimitMiB} MB each. Keep the original logs and traces in the checkout and declare a compact evidence file if an archive exceeds the limit. ` +
     'End your response with a flow-result fenced JSON object when you publish declared artifacts or report a failure. Use values and files as maps keyed by the declared artifact names. File paths must be inside the saved issue checkout. Finish available work and collect requested proof before returning. Use failure only when a concrete blocker prevents further authorized work. An uncollected check or measurement you can perform is unfinished work. Include only actual results. Declared artifacts: ' +
     JSON.stringify(available)
   );
@@ -507,7 +518,10 @@ function retainModelFile(workspace, folder, { key, label }, file) {
     'Choose evidence inside the issue checkout.'
   );
   const stat = statSync(original);
-  requireThat(stat.isFile() && stat.size <= 25 * 1024 * 1024, 'Choose a file up to 25 MB.');
+  requireThat(
+    stat.isFile() && stat.size <= modelEvidenceLimitMiB * 1024 * 1024,
+    `Choose a file up to ${modelEvidenceLimitMiB} MB.`
+  );
   const bytes = readFileSync(original);
   const path = join(folder, 'artifact-' + key + '-' + basename(original).slice(-120));
   writeFileSync(path, bytes, { mode: 0o600 });
@@ -1123,13 +1137,17 @@ async function runModel(service, ctx, owned, options) {
       : 'workspace-write';
   if (sandbox === 'workspace-write' && !workspace.temporary) guardBlock(service, ctx, 'implement', workspace.base);
   const state = conversationState(service.root, ctx.issue.id);
-  const savedBlock = state.flowBlocks?.[ctx.block.id];
+  const prior = ctx.block.attempts?.findLast(({ id }) => id !== ctx.attempt.id);
+  const newStack = ctx.input?.stacked && prior?.stackedWorkspace?.branch !== workspace.branch;
+  const saved = state.flowBlocks?.[ctx.block.id];
+  const savedBlock = newStack || saved?.discardedWorkId !== ctx.flow.discardedWork?.id ? undefined : saved;
   requireThat(
     !savedBlock?.startup || savedBlock.startup.status === 'ready',
     'Chat startup is uncertain. Reconcile the original connection before continuing.'
   );
   const basis = modelConversationBasis(ctx, tools);
   const { previous, recover, binding } = modelConversationBinding(service, ctx, state, savedBlock, basis);
+  if (ctx.flow.discardedWork) binding.discardedWorkId = ctx.flow.discardedWork.id;
   const resumeRepair = options.repair?.error.resumeRepair;
   requireThat(
     !resumeRepair || binding.threadId === resumeRepair.threadId,

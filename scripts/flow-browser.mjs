@@ -28,6 +28,7 @@ import {
   blockerWorkspaceChecks,
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
+import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
 import { mergeStateBrowserChecks } from './flow-browser-merge-state.mjs';
@@ -79,7 +80,11 @@ import { flowFolderSettingsBrowserChecks } from './flow-browser-folder-settings.
 import { flowFollowupsBrowserChecks } from './flow-browser-followups.mjs';
 import { investigationProposals } from './investigation-followups-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
-import { projectNavigationBrowserChecks, unavailableNavigationIssue } from './flow-browser-project-navigation.mjs';
+import {
+  projectInvestigateBrowserChecks,
+  projectNavigationBrowserChecks,
+  unavailableNavigationIssue,
+} from './flow-browser-project-navigation.mjs';
 import {
   projectHomeBrowserChecks,
   investigationFlowsBrowserChecks,
@@ -87,6 +92,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
 import { assetStorageBrowserChecks } from './flow-browser-asset-storage.mjs';
@@ -194,6 +200,7 @@ const assets = [
   'project-telemetry.css',
   'project-workspace.css',
   'project-discuss-ui.js',
+  'chat-composer-dock.js',
   'project-reports-ui.js',
   'project-reports.css',
   'project-discuss.css',
@@ -402,11 +409,32 @@ const server = createFactoryServer(service, {
     if (name === 'flow/overrides/blocks/work.md') workOverrideWatcherEvents.push({ at: Date.now() });
   },
 });
+const traceFailures = process.env.TIMEY_FLOW_BROWSER_TRACE === '1';
+const serverLog = { requests: [] };
+if (traceFailures) {
+  server.once('listening', () => {
+    serverLog.address = server.address();
+  });
+  server.prependListener('request', (request, response) => {
+    const at = Date.now();
+    response.once('close', () => {
+      serverLog.requests.push({
+        at,
+        elapsedMs: Date.now() - at,
+        method: request.method,
+        path: request.url.split('?')[0],
+        status: response.headersSent ? response.statusCode : null,
+        completed: response.writableFinished,
+      });
+    });
+  });
+}
 const require = createRequire(import.meta.url);
 const playwrightRequire = createRequire(require.resolve('@playwright/cli/package.json'));
 const { chromium } = playwrightRequire('playwright');
 const runner = { node: process.version, playwright: playwrightRequire('playwright/package.json').version };
 let browser;
+let tracing;
 let page;
 let issueId;
 let worktreeIssueId;
@@ -463,6 +491,7 @@ async function assertCleanSidebarConsole() {
   assert.deepEqual(
     consoleErrorsAfterExpectedResponses([
       ['/api/issue-decision', 400, 'The test rejected the pending close.'],
+      ['/api/local-notes-action', 400, 'Local notes changed. Refresh before saving this edit.'],
       ['/api/server-heap', 503, 'The test made the heap reading unavailable.'],
       ['/api/flow-action', 400, 'Approve this issue before starting work.'],
       ['/api/flow-action', 400, 'A selected issue changed. Review and save the draft again before starting.'],
@@ -545,6 +574,26 @@ async function observeAction(interact) {
 function clickAction(locator) {
   return observeAction(() => locator.click());
 }
+async function checkDiscardPlayback() {
+  const discard = page.getByRole('button', { name: 'Discard work', exact: true });
+  await discard.waitFor();
+  page.once('dialog', (dialog) => void dialog.accept());
+  const discarded = await clickAction(discard);
+  assert.ok(discarded.flow.blocks.every(({ attempts }) => attempts.length === 0));
+  const start = page.locator('#issue-playback[data-playback-mode="start"]:enabled');
+  await start.waitFor();
+  assert.equal(await discard.isVisible(), false);
+  writeFileSync(
+    join(output, 'discard-work-playback.json'),
+    JSON.stringify(
+      { issueId, revision: discarded.flow.revision, playback: await start.getAttribute('data-playback-mode') },
+      null,
+      2
+    )
+  );
+  await screenshot('discard-work-playback');
+}
+
 async function selectBlock(id) {
   const locator = page.locator('.block-card[data-block="' + id + '"]');
   if ((await locator.getAttribute('aria-pressed')) === 'true') return;
@@ -684,6 +733,10 @@ try {
   browser = await chromium.launch({ headless: true, channel: 'chrome', ignoreDefaultArgs: ['--hide-scrollbars'] });
   runner.browser = browser.version();
   const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
+  if (traceFailures) {
+    await context.tracing.start({ screenshots: true, snapshots: true });
+    tracing = context.tracing;
+  }
   page = await context.newPage();
   if (process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
   page.setDefaultTimeout(15000);
@@ -750,7 +803,6 @@ try {
     const ids = await seedSidebarOverflow();
     await page.goto('/');
     await page.locator('#sidebar-file-tree details').first().waitFor();
-    await page.locator('#local-notes-toggle').click();
     await page.evaluate(() => {
       const notes = document.getElementById('local-note-list');
       const files = document.getElementById('sidebar-file-tree');
@@ -826,6 +878,9 @@ try {
   await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
   );
+  await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
+    folderDeletionBrowserChecks({ page, project, service, output, candidate })
+  );
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
       page,
@@ -863,7 +918,7 @@ try {
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
-  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output }));
+  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output, candidate }));
   await check(manualSubIssueRemovalCheck, () =>
     manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
   );
@@ -874,6 +929,11 @@ try {
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
       projectNavigationBrowserChecks({ page, poll, screenshot, output, candidate, project, service, root })
+    )
+  );
+  await check(flowBrowserScenarioNames['--project-investigate'], () =>
+    withQueueConfiguration({ page, project, root }, () =>
+      projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot })
     )
   );
   await check(inboxFlowCheck, () => inboxFlowBrowserChecks({ page, service, project, poll, screenshot, output }));
@@ -889,8 +949,11 @@ try {
     )
   );
   await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
+  await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
+    pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
+  );
   await check(flowBrowserScenarioNames['--project-night'], () =>
-    projectNightBrowserChecks({ page, project, service, poll, screenshot, output })
+    projectNightBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--discuss-ui-design'], () =>
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
@@ -1271,6 +1334,19 @@ try {
   await check(blockInspectionCheck, async () => {
     const id = '20261123-block-inspection-fixture';
     await writeBrowserIssue(project, { id, title: 'Read saved state on demand', body: 'Keep navigation local.' });
+    const idle = await context.newPage();
+    try {
+      await idle.clock.install();
+      await idle.goto('/?issue=' + id);
+      await idle.locator('#request-form [name="wording"]').waitFor();
+      const scheduledRead = idle.waitForRequest((request) => new URL(request.url()).pathname === '/api/flow');
+      await idle.clock.fastForward(60_000);
+      await idle.clock.runFor(200);
+      const url = new URL((await scheduledRead).url());
+      assert.equal(url.searchParams.has('refresh'), false, 'The one-minute tick reached GitHub.');
+    } finally {
+      await idle.close();
+    }
     const inspections = [];
     const refreshes = [];
     const observeRequest = (request) => {
@@ -1592,15 +1668,9 @@ try {
     await page.getByText('2 selected', { exact: true }).waitFor();
     assert.equal(await members.getByRole('checkbox', { checked: true }).count(), 2);
 
-    await clickAction(page.locator('[data-folder-command="plan-night"]'));
-    await page
-      .getByRole('region', { name: 'Overnight plan' })
-      .getByText('Follow each issue’s configured merge policy', { exact: true })
-      .waitFor();
-    await page.locator('[data-folder-command="cancel-night"]').click();
     const groupButton = page.locator('[data-folder-command="group"]');
     assert.equal(await groupButton.innerText(), 'Create master issue');
-    assert.equal(await page.locator('[data-folder-command="bulk"] + [data-folder-command="group"]').count(), 1);
+    assert.equal(await page.locator('[data-folder-command="bulk"] ~ [data-folder-command="group"]').count(), 1);
     await clickAction(groupButton);
     const combined = page.locator('#folder-master-wording');
     const wording = await combined.inputValue();
@@ -2298,13 +2368,16 @@ try {
     const skillOptions = page.locator('#block-form [name="skill"] option');
     assert.ok((await skillOptions.allTextContents()).includes('poteto-mode'));
     const card = page.locator('[data-block="' + id + '"]');
-    await page.locator('#view-inspect').click();
+    const inspect = page.locator('#view-inspect');
+    await inspect.click();
+    assert.equal(await inspect.getAttribute('aria-pressed'), 'true');
     await card.hover();
     await page
       .getByRole('tooltip')
       .filter({ hasText: 'Optional user extension user/flow/extensions/blocks/work.md' })
       .waitFor();
-    await page.locator('#view-inspect').click();
+    await inspect.click();
+    assert.equal(await inspect.getAttribute('aria-pressed'), 'false');
     const layout = () => card.locator(':scope > span').evaluateAll((items) => items.map((item) => item.className));
     const originalLayout = await layout();
     const draft = page.locator('#block-form [name="label"]');
@@ -2793,8 +2866,14 @@ try {
     await page.locator(`#open-issues [data-issue="${issueId}"]`).click();
     await page.locator('#issue-playback[data-playback-mode="pause"]').click();
     await poll(view, (data) => data.autoplay.mode === 'paused', 'Pause was not applied.');
+    const discard = page.getByRole('button', { name: 'Discard work', exact: true });
+    await discard.waitFor();
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await discard.click();
+    assert.equal((await view()).flow.blocks.find(({ id }) => id === 'work').attempts.length, 1);
     await page.locator('#issue-playback[data-playback-mode="resume"]').click();
     await poll(view, (data) => data.autoplay.mode === 'playing', 'Resume did not continue during Work.');
+    await discard.waitFor({ state: 'hidden' });
     const noNewActions = page.locator('#flow-actions-switch [data-server-toggle]');
     await noNewActions.check();
     await poll(
@@ -2833,6 +2912,13 @@ try {
     assert.equal(await page.locator('#waiting-block').isVisible(), false);
     await page.reload();
     assert.equal((await view()).flow.blocks.find(({ id }) => id === sync.id).attempts.at(-1).status, 'completed');
+    const interrupted = service.flows.read(issue);
+    interrupted.blocks.find(({ id }) => id === 'work').attempts.at(-1).status = 'blocked';
+    await service.flows.store.save(interrupted, interrupted.revision);
+    await page.reload();
+    await checkDiscardPlayback();
+    await page.reload();
+    await page.locator('#issue-playback[data-playback-mode="start"]').waitFor();
     assert.deepEqual(logs.pageErrors, []);
   });
   await check(issueHeaderCloseCheck, async () => {
@@ -3401,6 +3487,9 @@ try {
   if (page) await screenshot('failure').catch(() => {});
   process.exitCode = 1;
 } finally {
+  await tracing?.stop(passed ? {} : { path: join(output, 'trace.zip') }).catch((error) => {
+    console.error('Unable to finish the browser trace: ' + error.message);
+  });
   if (page && process.env.NODE_V8_COVERAGE) {
     const scripts = await page.coverage.stopJSCoverage().catch(() => []);
     const result = scripts.flatMap((script) => {
@@ -3418,6 +3507,7 @@ try {
   server.closeAllConnections();
   if (server.listening) await new Promise((done) => server.close(done));
   service.close();
+  if (traceFailures && !passed) writeFileSync(join(output, 'server.log.json'), JSON.stringify(serverLog, null, 2));
   writeFileSync(join(output, 'browser.log.json'), JSON.stringify(logs, null, 2));
   writeFileSync(
     join(output, 'results.json'),
@@ -3430,7 +3520,7 @@ try {
         output,
         project,
         files: readdirSync(output, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && /\.(?:json|png)$/.test(entry.name))
+          .filter((entry) => entry.isFile() && (/\.(?:json|png)$/.test(entry.name) || entry.name === 'trace.zip'))
           .filter(({ name }) => !['browser.log.json', 'results.json'].includes(name))
           .map(({ name }) => ({
             name,

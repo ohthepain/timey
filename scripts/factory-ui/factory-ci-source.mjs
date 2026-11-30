@@ -40,7 +40,8 @@ function readableArtifact(directory) {
   return testResultJSON(path);
 }
 
-async function importArtifact(provider, run, name) {
+async function importArtifacts(provider, run, names) {
+  if (!names.length) return [];
   const directory = mkdtempSync(join(tmpdir(), 'factory-ci-results-'));
   try {
     await provider.gh([
@@ -49,12 +50,12 @@ async function importArtifact(provider, run, name) {
       String(run),
       '--repo',
       provider.config.repository,
-      '--name',
-      name,
+      ...names.flatMap((name) => ['--name', name]),
       '--dir',
       directory,
     ]);
-    return readableArtifact(directory);
+    const paths = names.length === 1 ? [directory] : names.map((name) => join(directory, name));
+    return paths.map(readableArtifact).filter(Boolean);
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -83,7 +84,9 @@ function recordedTests(report, run, repository) {
 }
 
 function matchesAttempt({ name, expired }, attempt) {
-  return !expired && name.startsWith('factory-test-results-') && name.endsWith('-attempt-' + attempt);
+  return (
+    !expired && !/[/\\]/.test(name) && name.startsWith('factory-test-results-') && name.endsWith('-attempt-' + attempt)
+  );
 }
 
 function missingJobs(jobs, reports) {
@@ -99,15 +102,12 @@ async function sources(provider, prefix, run) {
     pages(provider, endpoint + '/artifacts?per_page=100', 'artifacts'),
     pages(provider, endpoint + '/attempts/' + run.run_attempt + '/jobs?per_page=100', 'jobs'),
   ]);
-  const reports = [];
-  for (const { name } of artifacts.filter((artifact) => matchesAttempt(artifact, run.run_attempt))) {
-    const report = await importArtifact(provider, run.id, name);
-    if (report) reports.push(report);
-  }
+  const names = artifacts.filter((artifact) => matchesAttempt(artifact, run.run_attempt)).map(({ name }) => name);
+  const reports = await importArtifacts(provider, run.id, names);
   return { jobs, reports };
 }
 
-async function collectAttempt(store, provider, prefix, run, since) {
+async function collectAttempt(store, provider, prefix, run, since, checkedAt) {
   if (run.status !== 'completed' || Date.parse(run.updated_at) < Date.parse(since)) return;
   const { jobs, reports } = await sources(provider, prefix, run);
   const gaps = missingJobs(jobs, reports);
@@ -116,6 +116,7 @@ async function collectAttempt(store, provider, prefix, run, since) {
     run: run.id,
     attempt: run.run_attempt,
     at: run.updated_at,
+    checkedAt,
     workflow: run.name,
     conclusion: run.conclusion,
     url: run.html_url,
@@ -130,12 +131,12 @@ async function loadAttempt(provider, prefix, latest, attempt) {
   return JSON.parse(await provider.gh(['api', prefix + '/runs/' + latest.id + '/attempts/' + attempt]));
 }
 
-async function collectRun(store, provider, prefix, latest, since) {
+async function collectRun(store, provider, prefix, latest, since, { checkedAt, retryAfter }) {
   for (let attempt = latest.run_attempt; attempt > 0; attempt -= 1) {
-    if (await store.attemptKnown(latest.id, attempt)) continue;
+    if (await store.attemptKnown(latest.id, attempt, retryAfter)) continue;
     const run = await loadAttempt(provider, prefix, latest, attempt);
     if (Date.parse(run.updated_at) < Date.parse(since)) break;
-    await collectAttempt(store, provider, prefix, { ...latest, ...run }, since);
+    await collectAttempt(store, provider, prefix, { ...latest, ...run }, since, checkedAt);
   }
 }
 
@@ -156,13 +157,19 @@ async function listRuns(provider, prefix, from, through) {
 }
 
 export async function importGitHubTestResults(store, provider, since, now = Date.now()) {
-  const prefix = 'repos/' + provider.config.repository + '/actions';
-  const through = Math.ceil(now / 1000);
-  // GitHub permits reruns for 30 days and execution for up to 35 more days.
-  const runs = await listRuns(provider, prefix, through - 67 * 86_400, through);
-  for (const run of runs) {
-    if (Date.parse(run.updated_at) >= Date.parse(since)) await collectRun(store, provider, prefix, run, since);
-  }
+  const { repository } = provider.config;
+  return store.scanCI(repository, now, async (history) => {
+    const prefix = 'repos/' + repository + '/actions';
+    const through = Math.ceil(now / 1000);
+    // The wider window finds reruns and long-running older workflows.
+    const runs = await listRuns(provider, prefix, through - (history ? 67 : 1) * 86_400, through);
+    const checkedAt = new Date(now).toISOString();
+    const retryAfter = new Date(now - 30 * 60_000).toISOString();
+    for (const run of runs) {
+      if (Date.parse(run.updated_at) >= Date.parse(since))
+        await collectRun(store, provider, prefix, run, since, { checkedAt, retryAfter });
+    }
+  });
 }
 
 export function githubTestProvider(root) {

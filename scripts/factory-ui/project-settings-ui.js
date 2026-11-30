@@ -35,7 +35,7 @@
     newIssue: 'New Issue',
   };
 
-  window.createProjectSettingsUI = ({ request, changed }) => {
+  window.createProjectSettingsUI = ({ request, changed, visibilityChanged = () => {} }) => {
     const view = document.getElementById('project-settings-view');
     const workspace = document.getElementById('app');
     const header = document.querySelector('.factory-header');
@@ -802,6 +802,7 @@
       sequence++;
       view.hidden = true;
       workspace.hidden = false;
+      visibilityChanged(null);
       header.inert = false;
       updateUrl(null);
       returnFocus?.focus();
@@ -821,6 +822,7 @@
       returnFocus = document.activeElement;
       view.hidden = false;
       workspace.hidden = true;
+      visibilityChanged(view);
       header.inert = true;
       view.querySelector('[data-settings-close]').focus();
       updateUrl(selected);
@@ -1070,6 +1072,13 @@
     });
     const requested = new URL(location.href).searchParams.get('settings');
     if (requested) open(requested);
-    return { open };
+    function returnToWorkspace(action) {
+      if (view.hidden) return action();
+      leave(() => {
+        closeView();
+        action();
+      });
+    }
+    return { open, returnToWorkspace };
   };
 })();

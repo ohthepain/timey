@@ -1,5 +1,6 @@
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
 import { inputDigest } from './coordination.mjs';
+import { evidenceArtifactRefs } from './evidence.mjs';
 
 export const assetIdentity = ({ sha256, bytes }) => sha256 + ':' + bytes;
 
@@ -25,9 +26,8 @@ export async function collectAssetReferences(project, uploads, { onReference, sk
     const retired = new Set();
     const surviving = new Set();
     for (const file of record.value.files) {
-      if (!file.ref) continue;
       const group = released.has(JSON.stringify([file.path, file.sha256])) ? retired : surviving;
-      group.add(assetIdentity(file.ref));
+      for (const ref of evidenceArtifactRefs(file)) group.add(assetIdentity(ref));
     }
     return record.refs.filter((ref) => !retired.has(assetIdentity(ref)) || surviving.has(assetIdentity(ref)));
   }
@@ -50,7 +50,8 @@ export async function collectAssetReferences(project, uploads, { onReference, sk
   for (const store of sources.values()) {
     await store.retainedPayloads({
       excludeArtifactInventory: true,
-      referencesOnly: releases.size === 0,
+      referencesOnly: true,
+      decodeOwner: (key) => releases.has(key),
       onRecord(record) {
         if (countsAsOwner(record)) add(['record', record.key], ownedRefs(record));
         else if (record.payloadRef) add(['record-payload', record.key], [record.payloadRef]);
@@ -72,17 +73,6 @@ export async function collectAssetReferences(project, uploads, { onReference, sk
 
 function localOwner(owner) {
   return owner[0] === 'report' || owner[0] === 'discussion-attachment';
-}
-
-export async function assetReconciliationNeeded(project, registry, uploads, eligible) {
-  const next = await collectAssetReferences(project, uploads);
-  if (!next) return false;
-  const prior = (await registry.list('asset-references/')).filter(
-    ({ value }) => !localOwner(value.owner) || value.owner[1] === project.runnerId
-  );
-  if (prior.length !== next.size || prior.some(({ key }) => !next.has(key))) return true;
-  const retained = await referencedAssetIdentities(registry);
-  return uploads.some((entry) => eligible(entry) && !retained.has(assetIdentity(entry.value)));
 }
 
 export async function reconcileAssetReferences(project, registry, uploads, token) {

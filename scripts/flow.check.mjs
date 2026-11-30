@@ -34,6 +34,7 @@ import {
 import { FlowStore, newFlow, editFlow, makeBlock } from './factory-ui/flow-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { createFlowObserver } from './factory-ui/flow-observer.mjs';
+import { discardResources, planDiscard } from './factory-ui/flow-discard.mjs';
 import { updateIssueBranch } from './factory-ui/flow-update-branch.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { humanGuard } from './factory-ui/guard.mjs';
@@ -779,6 +780,142 @@ test('issue route Resume pauses on failure and Stop, retries once, and does not 
   const lastRun = flows.active.get(id).task;
   await action('stop');
   await lastRun;
+});
+
+test('Discard work removes a paused run checkout and branch, then starts with a fresh Request', async (t) => {
+  const { id, root, service, git } = fixture(t);
+  const enteringWork = Promise.withResolvers();
+  const restarted = Promise.withResolvers();
+  const finishRestart = Promise.withResolvers();
+  const checkout = join(root, '.issues/issue-work', id);
+  const branch = 'codex/issue-' + id;
+  mkdirSync(join(root, '.issues/issue-work'), { recursive: true });
+  git('worktree', 'add', '-b', branch, checkout, 'HEAD');
+  writeFileSync(join(checkout, 'unsaved.txt'), 'discard me');
+  const flows = createIssueFlows(service, {
+    executor: executor(async ({ signal }) => {
+      enteringWork.resolve();
+      await new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(Error('Stopped')), { once: true });
+      });
+    }),
+    async clarify(_root, _definition, attempt) {
+      restarted.resolve(attempt.id);
+      await finishRestart.promise;
+      return { artifacts: { values: { type: 'bug', goal: 'Fresh request' } } };
+    },
+  });
+  t.after(() => flows.close());
+  const issue = flows.selected(id);
+  const wording = 'Keep my edited request.';
+  const flow = flows.read(issue);
+  const request = flow.blocks.find(({ kind }) => kind === 'request');
+  Object.assign(request.data, { wording, fields: { type: 'bug', goal: 'Already clarified' } });
+  flow.workspace = { checkout, branch, base: git('rev-parse', 'HEAD') };
+  await flows.store.save(flow, flow.revision);
+  const act = (action, fields = {}) =>
+    flows.action({
+      action,
+      issueId: id,
+      revision: flows.read(issue).revision,
+      ...fields,
+    });
+  await act('play');
+  await enteringWork.promise;
+  await assert.rejects(act('discard-work', { confirmed: true }), /Pause a started issue/);
+  await act('pause');
+  await assert.rejects(act('discard-work'), /Confirm discarding/);
+  assert.equal(existsSync(checkout), true);
+  await act('discard-work', { confirmed: true });
+  const reset = flows.read(issue);
+  assert.equal(existsSync(checkout), false);
+  assert.equal(git('branch', '--list', branch), '');
+  assert.equal(reset.discarding, undefined);
+  assert.equal(reset.workspace, undefined);
+  assert.ok(reset.blocks.every(({ attempts }) => attempts.length === 0));
+  assert.deepEqual(requestData(reset), { wording, fields: null });
+  await act('play');
+  await restarted.promise;
+  await act('pause');
+  finishRestart.resolve();
+  await flows.active.get(id)?.task;
+});
+
+test('Discard work closes the stack draft before deleting its checked remote branches and can resume a partial removal', async (t) => {
+  const { id, root, service, git } = fixture(t);
+  git('remote', 'add', 'origin', 'https://github.com/test/fixture.git');
+  const repository = { full_name: 'test/fixture' };
+  const head = git('rev-parse', 'HEAD');
+  const stack = 'codex/stack-master-attempt';
+  const child = 'codex/stack-child-master-attempt-child-issue';
+  const unrelated = 'codex/issue-child-issue';
+  const live = new Set([stack, child, unrelated]);
+  for (const branch of live) git('branch', branch);
+  const pr = {
+    number: 17,
+    state: 'open',
+    draft: true,
+    head: { ref: stack, sha: head, repo: repository },
+    base: { ref: 'dev', repo: repository },
+  };
+  const calls = [];
+  let interrupted = true;
+  const flows = {
+    service,
+    deliveryOptions: {
+      discardGit(_root, cmd, ...args) {
+        if (cmd === 'ls-remote')
+          return [...live]
+            .filter((branch) =>
+              args.some((arg) =>
+                arg.endsWith('*')
+                  ? ('refs/heads/' + branch).startsWith(arg.slice(0, -1))
+                  : arg === 'refs/heads/' + branch
+              )
+            )
+            .map((branch) => head + '\trefs/heads/' + branch)
+            .join('\n');
+        assert.equal(cmd, 'push');
+        const branch = args.at(-1).slice(':refs/heads/'.length);
+        assert.ok(args.includes('--force-with-lease=refs/heads/' + branch + ':' + head));
+        if (branch === stack && interrupted) {
+          interrupted = false;
+          throw Error('Interrupted after closing the draft.');
+        }
+        live.delete(branch);
+        calls.push(branch);
+        return '';
+      },
+    },
+    deliveryProvider() {
+      return {
+        config: { repository: repository.full_name },
+        async findIssueBranchPR(branch) {
+          return branch === stack ? pr : null;
+        },
+        async gh(args) {
+          assert.deepEqual(args, ['api', '--method', 'PATCH', 'repos/test/fixture/pulls/17', '-f', 'state=closed']);
+          calls.push('closed draft');
+          pr.state = 'closed';
+          return JSON.stringify(pr);
+        },
+      };
+    },
+  };
+  const issue = { id, issue_group: { stacked: true } };
+  const flow = {
+    issueId: id,
+    target: { remote: 'origin', branch: 'dev' },
+    blocks: [{ kind: 'work', attempts: [{ id: 'master-attempt' }] }],
+  };
+  const plan = await planDiscard(flows, issue, flow);
+  await assert.rejects(discardResources(flows, issue, flow, plan), /Interrupted after closing the draft/);
+  assert.deepEqual(calls, [child, 'closed draft']);
+  await discardResources(flows, issue, flow, plan);
+  assert.deepEqual(calls, [child, 'closed draft', stack]);
+  assert.deepEqual([...live], [unrelated]);
+  assert.equal(git('branch', '--list', stack, child), '');
+  assert.equal(git('rev-parse', unrelated), head);
 });
 
 test('saving Your words acknowledges the admitted Request without waiting for clarification', async (t) => {

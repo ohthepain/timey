@@ -33,6 +33,7 @@
     <script src="/issue-chat-ui.js" defer></script>
     <script src="../../node_modules/markdown-it/dist/markdown-it.min.js" defer></script>
     <script src="/skill-select.js" defer></script>
+    <script src="/chat-composer-dock.js" defer></script>
     <script src="/project-discuss-ui.js" defer></script>
     <script src="/project-reports-ui.js" defer></script>
     <script src="/server-control-ui.js" defer></script>
@@ -78,6 +79,9 @@
       #app[data-issue-discuss-expanded] {
         grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
       }
+      #app[data-issue-discuss-expanded][data-investigate-view] {
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      }
       #app[data-issue-discuss-expanded] .inspector {
         display: none;
       }
@@ -94,6 +98,19 @@
       }
       .issue-playback {
         justify-content: flex-start;
+        text-align: left;
+      }
+      .issue-header-icon:hover {
+        background: transparent;
+      }
+      .sidebar-view-tools {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .issue-sub-issues > li > a {
+        flex: 1;
+        min-width: 0;
         text-align: left;
       }
       .sub-issue-remove {
@@ -192,7 +209,6 @@
             <circle cx="11" cy="12.5" r="3.5" />
           </svg>
         </button>
-        <button type="button" class="small-button" data-project-home="investigate">Investigate</button>
       </div>
       <div class="factory-header-tools">
         <div class="project-actions-row">
@@ -271,16 +287,28 @@
         >
           Tests
         </button>
-        <button
-          id="project-tab-discuss"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-discuss"
-          data-project-tab="discuss"
-        >
-          Discuss
-        </button>
+        <div class="project-inquiry-tabs">
+          <button
+            id="project-tab-discuss"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="project-discuss"
+            data-project-tab="discuss"
+          >
+            Discuss
+          </button>
+          <button
+            id="project-tab-investigate"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="app"
+            data-project-tab="investigate"
+          >
+            Investigate
+          </button>
+        </div>
         <button
           id="project-tab-night"
           type="button"
@@ -327,8 +355,8 @@
                 id="local-notes-toggle"
                 class="icon-button folder-disclosure"
                 type="button"
-                aria-label="Expand Local notes"
-                aria-expanded="false"
+                aria-label="Collapse Local notes"
+                aria-expanded="true"
                 aria-controls="local-notes-body"
               ></button>
               <h2 class="sidebar-folder-name">Local notes</h2>
@@ -336,16 +364,20 @@
                 ＋ Note
               </button>
             </header>
-            <div id="local-notes-body" class="local-notes-body" hidden>
-              <form id="local-note-form">
+            <div id="local-notes-body" class="local-notes-body">
+              <form id="local-note-form" hidden>
                 <textarea
                   id="local-note-text"
-                  aria-label="Quick local note"
+                  aria-label="Note text"
                   placeholder="A thought to keep…"
                   maxlength="24000"
                   rows="2"
-                ></textarea
-                ><button type="submit" class="small-button">Save note</button>
+                  required
+                ></textarea>
+                <div class="local-note-editor-actions">
+                  <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
+                  ><button type="submit" class="small-button">Save note</button>
+                </div>
               </form>
               <ul id="local-note-list" class="local-note-list"></ul>
               <p id="local-note-status" role="status" aria-live="polite"></p>
@@ -368,6 +400,12 @@
           </nav>
           <footer class="sidebar-footer">
             <span class="connection" id="connection-status"><span class="connection-dot"></span> Connecting</span>
+            <div class="sidebar-view-tools">
+              <button class="small-button view-inspect-toggle" id="view-inspect" type="button" aria-pressed="false">
+                Inspect UI
+              </button>
+              <button class="small-button" id="view-index-open" type="button">View index</button>
+            </div>
           </footer>
         </div>
         <div
@@ -381,6 +419,14 @@
         ></div>
       </aside>
       <main class="flow-main">
+        <div id="project-investigate" class="project-investigate" hidden>
+          <label
+            >Investigation
+            <select id="project-investigation-picker"></select
+          ></label>
+          <button type="button" class="primary-button" data-project-home="investigate">Start an investigation</button>
+          <p id="project-investigate-error" class="home-error" role="alert"></p>
+        </div>
         <aside id="provider-status-banner" class="provider-status-banner" role="status" hidden>
           <span data-provider-status-text></span>
           <button type="button" data-provider-settings-open>Factory settings</button>
@@ -390,11 +436,15 @@
             <span>Workspace</span><span class="breadcrumb-divider">/</span><span id="flow-view-title">Issue flow</span>
           </div>
           <div class="flow-heading-actions" id="flow-heading-actions">
-            <button class="small-button view-inspect-toggle" id="view-inspect" type="button" aria-pressed="false">
-              Inspect UI
+            <button
+              class="icon-button issue-header-icon"
+              id="refresh"
+              type="button"
+              aria-label="Refresh"
+              title="Refresh saved state"
+            >
+              ↻
             </button>
-            <button class="small-button" id="view-index-open" type="button">View index</button>
-            <button class="small-button" id="refresh" title="Refresh saved state">↻ <span>Refresh</span></button>
           </div>
         </header>
         <div class="error-banner" id="error-banner" role="alert" hidden>
@@ -414,7 +464,17 @@
                     aria-description="Edit issue title"
                   ></button>
                 </h1>
-                <button class="small-button" id="edit-issue-nickname" type="button">Edit nickname</button>
+                <button
+                  class="icon-button issue-header-icon"
+                  id="edit-issue-nickname"
+                  type="button"
+                  aria-label="Edit nickname"
+                  title="Edit nickname"
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                    <path d="m3 11-.7 3 3-.7L13 5.6 10.4 3zM9.7 3.7l2.6 2.6" stroke-linejoin="round" />
+                  </svg>
+                </button>
               </div>
               <form id="rename-issue-form" class="issue-title-row" hidden>
                 <input id="rename-issue-title" aria-label="Issue title" maxlength="256" required />
@@ -492,7 +552,32 @@
                 </svg>
               </button>
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
+              <button class="small-button" id="discard-work" type="button" hidden>Discard work</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
+              <button
+                class="small-button"
+                id="discard-issue-work"
+                type="button"
+                aria-label="Discard work"
+                title="Discard work"
+                hidden
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
               <span
                 class="closed-issue-indicator"
                 id="closed-issue-indicator"
@@ -721,6 +806,16 @@
             <h1 id="folder-workspace-title"></h1>
             <div class="folder-landing-actions">
               <button
+                id="folder-discuss-toggle"
+                class="small-button"
+                type="button"
+                aria-controls="folder-discuss-panel"
+                aria-pressed="false"
+                hidden
+              >
+                Discuss
+              </button>
+              <button
                 type="button"
                 class="icon-button"
                 id="open-sidebar-folder"
@@ -740,8 +835,16 @@
               </button>
             </div>
           </div>
-          <section id="folder-settings-panel" class="folder-settings-panel" aria-label="Folder settings"></section>
-          <div id="issue-folder-content">
+          <section id="folder-discuss-panel" class="folder-discuss-panel" aria-label="Folder Discuss" hidden>
+            <p id="folder-discuss-error" class="inline-error" role="alert" hidden></p>
+            <div id="folder-discuss" class="project-discuss"></div>
+          </section>
+          <section
+            id="folder-settings-panel"
+            class="folder-settings-panel folder-details"
+            aria-label="Folder settings"
+          ></section>
+          <div id="issue-folder-content" class="folder-details">
             <div class="folder-controls">
               <label for="folder-selection-strategy">Selection strategy</label>
               <select id="folder-selection-strategy">
@@ -751,7 +854,6 @@
               <button class="small-button" type="button" data-folder-command="recommend">Recommend issues</button>
               <button class="small-button" type="button" id="copy-folder-strategy">Copy selection strategy</button>
             </div>
-            <h2>Issues in this folder</h2>
             <div class="folder-controls folder-issue-toolbar">
               <label for="folder-issue-view">Show</label>
               <select id="folder-issue-view">
@@ -760,6 +862,9 @@
               </select>
               <label class="folder-check"><input id="folder-select-all" type="checkbox" /> Select all</label>
               <button class="small-button" type="button" data-folder-command="bulk" disabled>Start all</button>
+              <button class="small-button danger-button" type="button" data-folder-command="delete" disabled>
+                Delete selected
+              </button>
               <button
                 class="small-button"
                 type="button"
@@ -769,6 +874,7 @@
               >
                 Create master issue
               </button>
+              <button class="small-button" type="button" data-folder-command="plan-night">Plan Night Run</button>
             </div>
             <p id="folder-group-reason" class="muted" role="status" hidden></p>
             <form id="folder-search-form" class="folder-controls" role="search">
@@ -791,9 +897,6 @@
             <section id="folder-bulk-results" class="folder-preview" aria-label="Bulk action results" hidden></section>
             <p class="muted" id="folder-selection-summary" aria-live="polite"></p>
             <ul id="folder-member-list" class="folder-issues" aria-label="Issues in this folder"></ul>
-            <div class="folder-controls">
-              <button class="small-button" type="button" data-folder-command="plan-night">Night Run</button>
-            </div>
             <form id="folder-group-form" class="folder-preview" hidden>
               <h2>Combined request</h2>
               <label for="folder-master-wording">Review and edit the master issue request</label>
@@ -806,7 +909,6 @@
                 <button class="small-button" type="button" data-folder-command="cancel-group">Cancel</button>
               </div>
             </form>
-            <section id="folder-night-preview" class="folder-preview" aria-label="Overnight plan" hidden></section>
             <section id="folder-night-report" class="folder-preview" aria-label="Overnight report" hidden></section>
             <form id="folder-scan-form" class="folder-preview">
               <h2>Find issues to add</h2>
@@ -957,33 +1059,69 @@
             aria-labelledby="project-tab-night"
             hidden
           >
-            <h2>Night Run</h2>
-            <div id="night-runs" class="folder-controls" role="tablist" aria-label="Night runs"></div>
-            <div role="tablist" aria-label="Overnight run">
-              <button
-                type="button"
-                class="small-button"
-                id="night-plan-tab"
-                role="tab"
-                aria-selected="true"
-                aria-controls="night-plan"
-              >
-                Plan
-              </button>
-              <button
-                type="button"
-                class="small-button"
-                id="night-discuss-tab"
-                role="tab"
-                aria-selected="false"
-                aria-controls="night-discuss"
-              >
-                Discussion
-              </button>
+            <div class="night-navigation">
+              <h2>Night Run</h2>
+              <div class="folder-controls">
+                <div id="night-runs" class="folder-controls" role="tablist" aria-label="Night runs"></div>
+                <div class="night-run-controls">
+                  <button type="button" class="small-button" id="night-new" aria-label="New draft">+</button>
+                  <button
+                    class="icon-button"
+                    id="night-planner-toggle"
+                    type="button"
+                    aria-label="Night Run planning chat"
+                    title="Night Run planning chat"
+                    aria-expanded="false"
+                    aria-controls="night-discuss"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      aria-hidden="true"
+                    >
+                      <path d="M21 11a8 8 0 0 1-8 8H5l1-4a8 8 0 0 1 7-12 8 8 0 0 1 8 8Z" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+              <div role="tablist" aria-label="Overnight run">
+                <button
+                  type="button"
+                  class="small-button"
+                  id="night-plan-tab"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="night-plan"
+                >
+                  Plan
+                </button>
+              </div>
+              <p id="night-error" class="night-error" role="alert" hidden></p>
             </div>
-            <p id="night-error" class="night-error" role="alert" hidden></p>
             <section id="night-plan" class="night-plan" role="tabpanel" aria-labelledby="night-plan-tab">
               <div id="night-edit" class="night-edit">
+                <div class="folder-controls">
+                  <button
+                    type="button"
+                    class="small-button"
+                    id="night-plan-folder"
+                    aria-expanded="false"
+                    aria-controls="night-folder-form"
+                  >
+                    Plan folder
+                  </button>
+                  <form id="night-folder-form" class="folder-controls" hidden>
+                    <label
+                      >Folder
+                      <select id="night-folder"></select
+                    ></label>
+                    <button type="submit" class="small-button">Review folder</button>
+                  </form>
+                </div>
                 <p id="night-drop" class="folder-preview" data-issue-night-drop>
                   Drop an issue here to add it to the draft.
                 </p>
@@ -1026,9 +1164,15 @@
                 <button type="button" class="small-button" id="night-save">Save draft</button>
                 <button type="button" class="primary-button" id="night-start">Start overnight run</button>
                 <button type="button" class="small-button" id="night-stop">Stop overnight run</button>
+                <button type="button" class="small-button danger-button" id="night-delete" hidden>Delete</button>
               </div>
             </section>
-            <section id="night-discuss" role="tabpanel" aria-labelledby="night-discuss-tab" hidden>
+            <section id="night-discuss" class="night-planner" aria-label="Night Run planning" hidden>
+              <div class="folder-controls">
+                <span id="night-planner-folders" aria-live="polite"></span>
+                <button type="button" class="small-button" id="night-apply-plan" hidden>Apply proposal</button>
+              </div>
+              <p id="night-apply-result" role="status" hidden></p>
               <div id="night-conversation" class="project-discuss night-conversation"></div>
             </section>
           </section>
@@ -1279,8 +1423,19 @@
           </div>
         </div>
       </aside>
+      <section id="chat-composer-dock" class="chat-composer-dock" aria-label="Chat composer" hidden>
+        <div id="chat-composer-controls" class="chat-composer-controls">
+          <span id="chat-composer-target" class="chat-composer-target"></span>
+          <button id="chat-composer-switch" type="button" class="small-button" hidden>Pin this chat</button>
+          <div class="chat-pin-controls">
+            <button id="chat-composer-back" type="button" class="small-button">Back to chat</button>
+            <button id="chat-composer-pin" type="button" class="small-button" aria-pressed="false">Pin</button>
+          </div>
+        </div>
+        <div id="pinned-chat-transcript" hidden></div>
+      </section>
     </div>
-    <section id="project-settings-view" aria-labelledby="project-settings-title" hidden>
+    <section id="project-settings-view" class="settings-workspace" aria-labelledby="project-settings-title" hidden>
       <nav id="settings-navigation" aria-label="Settings categories"></nav>
       <header class="settings-heading">
         <h2 id="project-settings-title">Factory settings</h2>
@@ -1309,17 +1464,6 @@
       <div class="modal-footer">
         <button class="primary-button" type="button" data-followups-create disabled>Create selected issues</button>
       </div>
-    </dialog>
-    <dialog id="local-note-editor" class="modal local-note-modal" aria-labelledby="local-note-editor-heading">
-      <form id="local-note-edit-form">
-        <h2 id="local-note-editor-heading">Quick note</h2>
-        <textarea id="local-note-edit-text" aria-label="Note text" maxlength="24000" required></textarea>
-        <p id="local-note-edit-error" role="alert"></p>
-        <footer>
-          <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
-          ><button type="submit" class="small-button">Save note</button>
-        </footer>
-      </form>
     </dialog>
     <dialog id="capture-dialog" class="modal capture-modal">
       <form id="capture-form">
@@ -1372,6 +1516,24 @@
       <p class="muted">Add the next step. Nothing runs until you start it.</p>
       <p id="block-palette-error" class="inline-error" role="alert" hidden></p>
       <div id="block-palette" class="block-palette"></div>
+    </dialog>
+    <dialog id="folder-delete-issues" class="modal" aria-labelledby="folder-delete-issues-heading">
+      <h2 id="folder-delete-issues-heading">Permanently delete selected issues</h2>
+      <p id="folder-delete-status" role="status"></p>
+      <section id="folder-delete-eligible" hidden>
+        <h3>Will be deleted</h3>
+        <ul></ul>
+      </section>
+      <section id="folder-delete-blocked" hidden>
+        <h3>Blocked issues</h3>
+        <ul></ul>
+      </section>
+      <form method="dialog" class="modal-footer">
+        <button class="small-button" id="folder-delete-dismiss" autofocus>Cancel</button>
+        <button class="small-button danger-button" id="folder-delete-confirm" type="button" hidden>
+          Delete permanently
+        </button>
+      </form>
     </dialog>
     <dialog id="issue-closure-dialog" class="modal" aria-labelledby="issue-closure-heading">
       <form id="issue-closure-form">
@@ -1754,7 +1916,8 @@
       </footer>
     </dialog>
     <template id="shared-discuss-template"
-      ><div class="discuss-conversations">
+      ><button id="discuss-reopen" class="small-button discuss-reopen" type="button" hidden>Show composer</button>
+      <div class="discuss-conversations">
         <button id="discuss-new" class="discuss-new-tab" type="button" aria-label="New chat" title="New chat">+</button>
         <div id="discuss-conversation-tabs" role="tablist" aria-label="Project conversations"></div>
       </div>

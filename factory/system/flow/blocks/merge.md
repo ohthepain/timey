@@ -30,9 +30,13 @@ tests protect. Record the focused commands and their actual results.
 Commit the repair through normal Git hooks so staged Fallow findings are fixed
 before it is committed. Factory checks formatting and Fallow against the fetched
 destination before pushing the current candidate. Fix any local findings before
-waiting for GitHub. Leave the broad suites to GitHub. Merge as soon as
-the current candidate satisfies required checks and approvals. Keep unrelated
-cleanup out of the repair.
+waiting for GitHub. Keep unrelated cleanup out of the repair. Merge as soon as
+the current candidate satisfies required checks and approvals.
+
+For a Stacked Master, preserve the child contributions listed in the saved Work
+result when repairing the assembled branch. Factory reruns the full stack suite
+when the candidate or destination changes. GitHub runs its required checks on
+the updated PR.
 
 # Merge workflow
 
@@ -84,7 +88,8 @@ Save the proof that supports the result and report any evidence you could not ob
 
 # Artifacts
 
-| Key    | Kind | Label                         | Type | Options |
-| ------ | ---- | ----------------------------- | ---- | ------- |
-| result | file | Recorded operation result     | file |         |
-| log    | file | Target fetch and merge output | file |         |
+| Key           | Kind | Label                         | Type | Options |
+| ------------- | ---- | ----------------------------- | ---- | ------- |
+| result        | file | Recorded operation result     | file |         |
+| log           | file | Target fetch and merge output | file |         |
+| subIssueProof | file | Stacked sub-issue proof       | file |         |

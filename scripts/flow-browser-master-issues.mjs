@@ -5,6 +5,7 @@ import { stringify } from 'yaml';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
 import { withHealthyBrowserFixture } from './flow-browser-routes.mjs';
+import { requestBlock } from './factory-ui/flow-block-data.mjs';
 
 const master = '20261124-group-master';
 const children = ['20261124-group-first', '20261124-group-second'];
@@ -114,6 +115,83 @@ async function checkIssuesTab(page, output) {
   return issues;
 }
 
+async function checkHeaderButton(page, heading, label) {
+  const button = heading.getByRole('button', { name: label, exact: true });
+  const background = () =>
+    button.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return [style.backgroundColor, style.backgroundImage];
+    });
+  const resting = await background();
+  assert.deepEqual(resting, ['rgba(0, 0, 0, 0)', 'none'], label);
+  await heading.locator('#rename-issue').focus();
+  let tabStops = 0;
+  do {
+    await page.keyboard.press('Tab');
+    tabStops++;
+  } while (tabStops < 12 && !(await button.evaluate((element) => element === document.activeElement)));
+  assert.ok(await button.evaluate((element) => element === document.activeElement), label + ' was not reached by Tab');
+  const focused = await background();
+  assert.deepEqual(focused, resting, label);
+  return { label, tabStops, resting, focused };
+}
+
+async function checkMasterHeader(page, heading) {
+  const removedButtons = Object.fromEntries(
+    await Promise.all(
+      ['Inspect UI', 'View index'].map(async (label) => [
+        label,
+        await heading.getByRole('button', { name: label, exact: true }).count(),
+      ])
+    )
+  );
+  assert.deepEqual(removedButtons, { 'Inspect UI': 0, 'View index': 0 });
+  const childLinks = await heading
+    .getByRole('list', { name: 'Sub-issues', exact: true })
+    .getByRole('link')
+    .evaluateAll((links) =>
+      links.map((link) => ({
+        label: link.textContent,
+        textAlign: getComputedStyle(link).textAlign,
+        left: link.getBoundingClientRect().left,
+      }))
+    );
+  assert.equal(childLinks.length, children.length);
+  assert.ok(childLinks.every(({ textAlign, left }) => textAlign === 'left' && left === childLinks[0].left));
+
+  const nickname = await checkHeaderButton(page, heading, 'Edit nickname');
+  await page.keyboard.press('Enter');
+  await heading.getByRole('textbox', { name: 'Issue nickname', exact: true }).waitFor();
+  await heading.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const refresh = await checkHeaderButton(page, heading, 'Refresh');
+  const [response] = await Promise.all([
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/flow' &&
+        url.searchParams.get('issue') === master &&
+        url.searchParams.get('refresh') === 'true'
+      );
+    }),
+    page.keyboard.press('Space'),
+  ]);
+  assert.equal(response.status(), 200);
+  const refreshMessage = page.getByText('Current view refreshed.', { exact: true });
+  await refreshMessage.waitFor();
+  return {
+    removedButtons,
+    childLinks,
+    nickname: { ...nickname, key: 'Enter', editorOpened: true },
+    refresh: {
+      ...refresh,
+      key: 'Space',
+      request: new URL(response.url()).search,
+      status: response.status(),
+      message: await refreshMessage.textContent(),
+    },
+  };
+}
+
 async function checkIssueWorkspace(page, output) {
   await page.goto('/?issue=' + master);
   const sidebar = page.locator('#open-issues [data-issue]');
@@ -125,6 +203,7 @@ async function checkIssueWorkspace(page, output) {
   assert.equal(await center.textContent(), 'Master');
   assert.equal(await center.evaluate((badge) => getComputedStyle(badge).backgroundColor), 'rgb(250, 204, 21)');
   const centerWidth = (await center.boundingBox()).width;
+  const header = await checkMasterHeader(page, heading);
   await page.locator('#open-issues').screenshot({ path: join(output, 'master-issue-left.png') });
   await heading.screenshot({ path: join(output, 'master-issue-center.png') });
 
@@ -133,7 +212,7 @@ async function checkIssueWorkspace(page, output) {
     await heading.getByRole('heading', { name: titles[id], exact: true }).waitFor();
     assert.equal(await center.isVisible(), false, id);
   }
-  return { left, centerWidth };
+  return { left, centerWidth, header };
 }
 
 async function observeIndependentIssue(page, id, title) {
@@ -262,15 +341,19 @@ async function withIssueGroup({ page, project, root }, group, check) {
   });
 }
 
-export async function masterIssueBrowserChecks({ page, project, root, output }) {
+export async function masterIssueBrowserChecks({ page, project, root, output, candidate }) {
   await withHealthyBrowserFixture(page, async () => {
     await withIssueGroup({ page, project, root }, { master, children, titles }, async () => {
-      const { left, centerWidth } = await checkIssueWorkspace(page, output);
+      const { left, centerWidth, header } = await checkIssueWorkspace(page, output);
       const issues = await checkIssuesTab(page, output);
       const compactWidth = left.find(({ id }) => id === master).badge.width;
       assert.ok(issues.find(({ id }) => id === master).badge.width > compactWidth);
       assert.ok(centerWidth > compactWidth);
       writeFileSync(join(output, 'master-issues.json'), JSON.stringify({ left, issues, centerWidth }, null, 2) + '\n');
+      writeFileSync(
+        join(output, 'master-issue-header.json'),
+        JSON.stringify({ sourceCommit: candidate.revision, sourceTree: candidate.tree, ...header }, null, 2) + '\n'
+      );
     });
   });
 }
@@ -323,6 +406,7 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
     const { flow } = await service.flows.view(from);
     await page.goto('/?folder=' + encodeURIComponent(flow.folder));
   };
+  await checkStartedAttachment(page, service.flows, to, sidebar);
   await page.setViewportSize({ width: 760, height: 600 });
   await page.goto('/?issue=' + from);
   const sidebarRow = page.locator('#issue-list [data-issue="' + sidebar + '"]');
@@ -367,11 +451,34 @@ async function exerciseMasterDrags({ page, service, values, output, poll }) {
         rejectedTransferKept: from,
         directTransferDestination: to,
         detachedFolder: moved.flow.folder,
+        explicitDiscardBeforeAttachment: sidebar,
       },
       null,
       2
     )
   );
+}
+
+async function checkStartedAttachment(page, flows, master, child) {
+  const flow = flows.read(flows.selected(child));
+  requestBlock(flow).attempts.push({ id: 'started-request', status: 'stopped', startedAt: new Date().toISOString() });
+  const saved = await flows.store.save(flow, flow.revision);
+  await page.goto('/?issue=' + master);
+  await page.locator('#issue-attach-choice').selectOption(child);
+  const attach = page.getByRole('button', { name: 'Attach sub-issue', exact: true });
+  for (const confirm of [false, true]) {
+    const dialog = page.waitForEvent('dialog');
+    await attach.click();
+    const warning = await dialog;
+    assert.match(warning.message(), /already started and cannot join the master/);
+    assert.match(warning.message(), /including uncommitted changes/);
+    await (confirm ? warning.accept() : warning.dismiss());
+    if (!confirm) assert.equal(flows.read(flows.selected(child)).revision, saved.revision);
+  }
+  await page.getByText('Work discarded. You can try adding the issue to the master again.').waitFor();
+  assert.equal(flows.groups.masterId(child), null);
+  assert.equal(requestBlock(flows.read(flows.selected(child))).attempts.length, 0);
+  assert.equal(new URL(page.url()).searchParams.get('issue'), master);
 }
 
 async function dragIssue(source, destination) {

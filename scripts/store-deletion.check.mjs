@@ -12,9 +12,11 @@ import {
 } from '@aws-sdk/client-s3';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { withProtectedReferences, withProtectedUpload } from './factory-ui/stores/asset-claims.mjs';
 import { gitFixture } from './git-fixture.mjs';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
 import { openPostgresRecords } from './factory-ui/stores/providers/postgres.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
@@ -26,6 +28,7 @@ import { retireDeletionCleanupReceipt } from './factory-ui/stores/deletion-recei
 import { runMetadataOperation } from './factory-ui/stores/metadata-operation.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
 import { collectS3Uploads, queueReleasedIssueAssets, stageReportAssets } from './factory-ui/stores/asset-cleanup.mjs';
+import { collectAssetReferences } from './factory-ui/stores/asset-references.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { backfillSequentialMemberships } from './factory-ui/stores/sequential-membership.mjs';
 import { exactMembershipOrder, planMembershipChanges } from './factory-ui/issue-memberships.mjs';
@@ -44,7 +47,15 @@ async function fixture(t, kind = 'files', s3, connectionString) {
     f.git('commit', '-qm', 'base');
     f.git('remote', 'add', 'origin', remote);
   }
-  const options = { root: f.root, projectId: connectionString ? 'delete-test-' + randomUUID() : 'delete-test' };
+  let project;
+  const options = {
+    root: f.root,
+    projectId: connectionString ? 'delete-test-' + randomUUID() : 'delete-test',
+    ...(s3?.fence && {
+      protectReferences: (refs, work) =>
+        withProtectedReferences(project, registry, { runnerId: project.runnerId, session: 'first' }, refs, work),
+    }),
+  };
   const physical = await openArtifactStore(
     s3 ? { id: 'artifacts', kind: 's3', ...s3.config } : { id: 'artifacts', kind: 'files' },
     { ...options, s3Client: s3?.client }
@@ -85,7 +96,7 @@ async function fixture(t, kind = 'files', s3, connectionString) {
     if (registry) project.assetUploadRegistry = () => registry;
     return project;
   };
-  const project = create();
+  project = create();
   const add = async (id, { state = 'complete', location = 'archive' } = {}) =>
     project.importIssue({
       id,
@@ -740,7 +751,7 @@ test('a live private record payload protects identical public evidence', async (
   assert.equal((await f.physical.get(ref)).toString(), body);
 });
 
-function mockS3() {
+function mockS3(beforeDelete) {
   const objects = new Map();
   return {
     async send(command) {
@@ -753,6 +764,13 @@ function mockS3() {
         case 'DeleteObjectCommand':
           objects.delete(Key);
           return {};
+        case 'DeleteObjectsCommand': {
+          const batch = command.input.Delete.Objects;
+          const errors = (await beforeDelete?.(batch)) || [];
+          const failed = new Set(errors.map(({ Key }) => Key));
+          for (const { Key } of batch) if (!failed.has(Key)) objects.delete(Key);
+          return { Errors: errors };
+        }
         case 'HeadObjectCommand':
           if (!objects.has(Key)) throw Object.assign(Error('Missing test object'), { name: 'NotFound' });
           return { ContentLength: objects.get(Key).length, ETag: '"fixture"' };
@@ -767,6 +785,136 @@ function mockS3() {
     },
   };
 }
+
+test('S3 retained receipt metadata limits body GETs to released owners and legacy receipts', async (t) => {
+  const client = mockS3();
+  const reads = [];
+  const unreadable = new Map();
+  const f = await fixture(t, 'files', {
+    config: { bucket: 'disposable-fixture', prefix: 'receipt-proof', region: 'us-east-1' },
+    client: {
+      async send(command) {
+        if (command instanceof GetObjectCommand) {
+          const { Key } = command.input;
+          reads.push(Key);
+          if (unreadable.get(Key) === 'missing') throw Object.assign(Error('Missing receipt'), { name: 'NoSuchKey' });
+          if (unreadable.get(Key) === 'corrupt')
+            return { Body: { transformToByteArray: async () => Buffer.from('corrupt') } };
+        }
+        return client.send(command);
+      },
+    },
+  });
+  const registry = f.project.assetUploadRegistry();
+  const raw = await openFilesRecords({ id: 'files' }, { root: f.root, projectId: f.project.projectId });
+  const compatibility = recordStore(
+    {
+      ...raw,
+      commit(request) {
+        const { inputDigest, result } = request.receipt;
+        const receipt = { inputDigest, result };
+        if (request.operationId === 'incomplete' && request.receipt.resultReferenceIndex) {
+          const { records, ...index } = request.receipt.resultReferenceIndex;
+          receipt.resultReferenceIndex = { ...index, records: records.slice(1) };
+        }
+        return raw.commit({ ...request, receipt });
+      },
+    },
+    f.physical,
+    { storeId: 'files' }
+  );
+  f.physical.registerUpload = (upload) => registry.registerArtifactUpload(upload);
+  const [shared, released, legacyEvidence, peerEvidence] = await Promise.all(
+    ['shared evidence', 'released evidence', 'legacy evidence', 'peer evidence'].map((body) => f.physical.put({ body }))
+  );
+  const file = (name, ref) => ({ path: '/fixture/' + name, sha256: ref.sha256, ref });
+  const padding = 'x'.repeat(20_000);
+  const commit = (id, writes, store = f.records) =>
+    store.commit({ operationId: id, expected: writes.map(({ key }) => ({ key, revision: null })), writes });
+  const mixed = await commit('mixed', [
+    { key: 'evidence/released', value: { files: [file('shared', shared), file('released', released)], padding } },
+    { key: 'evidence/peer', value: { files: [file('peer', shared)], padding } },
+    { key: 'private/mixed/one', value: padding.slice(0, 9_000) },
+    { key: 'private/mixed/two', value: padding.slice(0, 9_000) },
+  ]);
+  const objectKey = (ref) => f.physical.describeUpload(ref).objectKey;
+  const [affectedBody, peerBody] = await Promise.all(
+    ['evidence/released', 'evidence/peer'].map(async (key) => objectKey((await raw.get(key)).value.ref))
+  );
+  for (const id of ['packed-a', 'packed-b', 'legacy', 'incomplete']) {
+    // Each value fits inline, but together they spill the operation result.
+    const value = { ref: id === 'legacy' ? legacyEvidence : peerEvidence, padding: padding.slice(0, 9_000) };
+    const saved = await commit(
+      id,
+      [
+        { key: 'private/' + id + '/one', value },
+        { key: 'private/' + id + '/two', value },
+      ],
+      ['legacy', 'incomplete'].includes(id) ? compatibility : f.records
+    );
+    await f.records.removeRecords({
+      operationId: 'remove-' + id,
+      expected: saved.records.map(({ key, revision }) => ({ key, revision })),
+    });
+  }
+  const affected = mixed.records.find(({ key }) => key === 'evidence/released');
+  await f.records.removeRecords({
+    operationId: 'remove-affected',
+    expected: [{ key: affected.key, revision: affected.revision }],
+  });
+  const { path, sha256 } = file('released', released);
+  await commit('release-one-owner', [{ key: 'artifact-releases/released/file', value: { path, sha256 } }]);
+
+  const receiptKey = async (id) => {
+    const { result } = await raw.receipt(id);
+    assert.equal(result.encoding, 'artifact');
+    return objectKey(result.ref);
+  };
+  const [mixedKey, packedA, packedB, legacyKey, incompleteKey] = await Promise.all(
+    ['mixed', 'packed-a', 'packed-b', 'legacy', 'incomplete'].map(receiptKey)
+  );
+  reads.length = 0;
+  const edges = await collectAssetReferences(f.project);
+  const scanReads = [...reads];
+  const owners = (ref) =>
+    [...edges.values()].filter(({ object }) => object.sha256 === ref.sha256).map(({ owner }) => owner);
+  assert.deepEqual(owners(shared).sort(), [
+    ['receipt', 'mixed', 'evidence/peer'],
+    ['receipt', 'mixed', 'evidence/released'],
+    ['record', 'evidence/peer'],
+  ]);
+  assert.deepEqual(owners(released), []);
+  assert.equal(owners(legacyEvidence).length, 2);
+  assert.equal(owners(peerEvidence).length, 6);
+
+  const later = Date.now() + 31 * 60 * 1000;
+  for (const [key, fault, code] of [
+    [affectedBody, 'missing', 'ARTIFACT_MISSING'],
+    [legacyKey, 'missing', 'ARTIFACT_MISSING'],
+    [incompleteKey, 'corrupt', 'ARTIFACT_CORRUPT'],
+  ]) {
+    unreadable.set(key, fault);
+    await assert.rejects(collectS3Uploads(f.project, registry, { now: later }), { code });
+    assert.ok(await f.physical.inspect(legacyEvidence));
+    assert.ok(await f.physical.inspect(peerEvidence));
+    assert.ok(await f.physical.inspect(released));
+    unreadable.delete(key);
+  }
+  assert.equal(await collectS3Uploads(f.project, registry, { now: later }), 1);
+  assert.ok(await f.physical.inspect(shared));
+  assert.ok(await f.physical.inspect(legacyEvidence));
+  assert.equal(await f.physical.inspect(released), null);
+
+  t.diagnostic(
+    JSON.stringify({
+      retained: [...edges.values()].map(({ owner, object }) => [owner, object]).sort(),
+      bodyGets: scanReads,
+      cleanup: { missing: 'protected', corrupt: 'protected', shared: 'retained', released: 'reclaimed' },
+    })
+  );
+  assert.ok([packedA, packedB, peerBody].every((key) => !scanReads.includes(key)));
+  assert.deepEqual(scanReads.sort(), [mixedKey, affectedBody, legacyKey, incompleteKey].sort());
+});
 
 test('S3 collection handles deleted reports, abandoned uploads, and non-issue last-reference removal', async (t) => {
   const f = await fixture(t, 'files', {
@@ -841,6 +989,115 @@ test('S3 collection handles deleted reports, abandoned uploads, and non-issue la
   assert.equal((await registry.list('asset-references/')).length, 0);
   assert.equal((await registry.list('asset-deletions/')).length, 4);
   assert.equal(await f.records.get('project/migration'), null);
+});
+
+test('artifact cleanup fences a delayed S3 batch and resumes only failed keys', async (t) => {
+  const batches = [];
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let failedKey;
+  const client = mockS3(async (batch) => {
+    batches.push(batch.map(({ Key }) => Key));
+    if (batches.length !== 1) return [];
+    entered.resolve();
+    await resume.promise;
+    return [{ Key: failedKey, Code: 'InternalError' }];
+  });
+  const f = await fixture(t, 'files', {
+    config: { bucket: 'disposable-fixture', region: 'us-east-1' },
+    client,
+    fence: true,
+  });
+  const registry = f.project.assetUploadRegistry();
+  const owner = { runnerId: f.project.runnerId, session: 'first' };
+  f.physical.withUpload = (upload, work) => withProtectedUpload(registry, owner, upload, work);
+
+  const exclusive = await f.physical.put({ body: 'exclusive run evidence' });
+  const failed = await f.physical.put({ body: 'failed receipt payload' });
+  const shared = await f.physical.put({ body: 'retained by another issue' });
+  const rescued = await f.physical.put({ body: 'retained by a new reference' });
+  const keyFor = (ref) => f.physical.describeUpload(ref).objectKey;
+  failedKey = keyFor(failed);
+  await f.add('unrelated', { state: 'backlog', location: 'open' });
+  await f.evidence('unrelated', [shared]);
+  for (const ref of [shared, rescued, exclusive, failed])
+    await registry.registerArtifactUpload(f.physical.describeUpload(ref), { released: true });
+
+  const beginReference = (ref, tag) =>
+    f.records.commit({
+      operationId: 'publish-' + tag,
+      expected: [{ key: 'private/' + tag, revision: null }],
+      writes: [{ key: 'private/' + tag, value: ref }],
+    });
+  const registryCommit = registry.commit.bind(registry);
+  registry.commit = async (input) => {
+    if (input.writes.some(({ value }) => value?.deletingBy && value.objectKey === keyFor(rescued))) {
+      await beginReference(rescued, 'before-claim');
+    }
+    return registryCommit(input);
+  };
+
+  const sealWrites = [];
+  const commit = f.records.commit.bind(f.records);
+  f.records.commit = (input) => {
+    sealWrites.push(...input.writes.filter(({ key }) => key === 'project/migration'));
+    return commit(input);
+  };
+  const sweep = collectS3Uploads(f.project, registry, { session: owner.session });
+  const failedSweep = assert.rejects(sweep, /removed 1 objects.*1 will retry/);
+  try {
+    await Promise.race([entered.promise, sweep]);
+    assert.deepEqual(new Set(batches[0]), new Set([keyFor(exclusive), failedKey]));
+    assert.equal(await f.project.coordination.get('project/migration'), null);
+
+    const { owner: attemptOwner } = await f.project.beginAttempt({
+      issueId: 'unrelated',
+      blockId: 'work',
+      expectedRevision: 0,
+      operationId: 'start-unrelated',
+      attempt: { id: 'unrelated-attempt' },
+      flow: { revision: 0, blocks: [{ id: 'work', kind: 'work', attempts: [] }] },
+    });
+    f.project.recordProgress(attemptOwner, { text: 'saved while S3 deletion waits' });
+    assert.ok((await f.project.flushProgress(attemptOwner)).bytes > 0);
+    await assert.rejects(beginReference(exclusive, 'during-deletion'), { code: 'ARTIFACT_BUSY' });
+    await assert.rejects(f.physical.put({ body: 'exclusive run evidence' }), { code: 'ARTIFACT_BUSY' });
+    assert.equal((await f.physical.get(rescued)).toString(), 'retained by a new reference');
+  } finally {
+    resume.resolve();
+  }
+  await failedSweep;
+  assert.equal(await f.physical.inspect(exclusive), null);
+  assert.deepEqual(
+    (await registry.list('artifact-uploads/'))
+      .filter(({ value }) => value.deletingBy)
+      .map(({ value }) => value.objectKey),
+    [failedKey]
+  );
+  const restarted = f.create(f.root, f.project.runnerId);
+  const reopenedRegistry = await openRecordStore(
+    { id: 'asset-registry', kind: 'files' },
+    { root: f.root, projectId: restarted.projectId, inlinePayloads: true }
+  );
+  t.after(() => reopenedRegistry.close());
+  assert.equal(await collectS3Uploads(restarted, reopenedRegistry, { session: 'second' }), 1);
+  assert.deepEqual(batches[1], [failedKey]);
+  assert.equal(await f.physical.inspect(failed), null);
+  await assert.rejects(beginReference(exclusive, 'after-deletion'), { code: 'ARTIFACT_MISSING' });
+  const recreated = await f.physical.put({ body: 'exclusive run evidence' });
+  await beginReference(recreated, 'after-reupload');
+  assert.equal((await f.physical.get(recreated)).toString(), 'exclusive run evidence');
+  assert.equal((await f.physical.get(shared)).toString(), 'retained by another issue');
+  assert.deepEqual(sealWrites, []);
+  t.diagnostic(
+    JSON.stringify({
+      firstDeleteKeys: batches[0],
+      retryKeys: batches[1],
+      sealWrites,
+      unrelatedIssue: 'started and saved progress before the batch was released',
+      racingReferences: ['accepted before claim and readable', 'rejected during deletion', 'accepted after reupload'],
+    })
+  );
 });
 
 test('Archive S3 cleanup lists each version page once and deletes only selected versions in batches', async () => {

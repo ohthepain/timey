@@ -87,13 +87,6 @@
     );
   }
 
-  function keepChatScroll(log, update, preserve = true) {
-    const follow = follows(log, captureSelection(log));
-    const top = log.scrollTop;
-    update();
-    if (preserve && !dragging(log)) log.scrollTop = follow ? log.scrollHeight : top;
-  }
-
   function captureElement(element, selected) {
     return {
       ...dimensions(element),
@@ -128,6 +121,7 @@
     if (!saved) return;
     restoreDisclosure(element, saved);
     restoreDimensions(element, saved);
+    if (element.hasAttribute('data-view-manual-scroll')) return;
     element.scrollTop = saved.follow ? element.scrollHeight : saved.top;
     element.scrollLeft = saved.left;
   }
@@ -209,8 +203,8 @@
     const changedCheck = current.defaultChecked !== next.defaultChecked;
     if (typeof next.onclick === 'function') current.onclick = next.onclick;
     patchAttributes(current, next);
-    patchChildren(current, next);
     patchValue(current, next, changedValue);
+    patchChildren(current, next);
     if (changedCheck) current.checked = next.checked;
   }
 
@@ -454,7 +448,6 @@
     track,
     dragging,
     follows,
-    keepChatScroll,
     captureSelection,
     restoreSelection,
   };

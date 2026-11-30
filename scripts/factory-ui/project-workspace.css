@@ -32,6 +32,34 @@
   display: grid;
   gap: 12px;
 }
+.night-navigation {
+  display: grid;
+  gap: 8px;
+}
+.night-navigation .folder-controls {
+  margin: 0;
+}
+.night-run-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.project-home[data-planning] {
+  flex: 1;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  align-content: stretch;
+  gap: 12px;
+  padding: 16px clamp(16px, 3vw, 40px);
+  overflow: hidden;
+}
+.night-workspace[data-planning] {
+  grid-row: 2;
+  grid-template-rows: auto repeat(2, minmax(0, 1fr));
+}
+.night-workspace[data-planning] .night-plan {
+  align-content: start;
+  overflow: auto;
+}
 .night-workspace h2 {
   margin: 0;
 }
@@ -65,6 +93,30 @@
 .night-order .folder-controls {
   margin: 4px 0;
 }
+.night-planner {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  overflow: auto;
+}
+.night-planner > p {
+  margin: 4px 0;
+}
+.night-planner .folder-controls {
+  margin: 0 0 4px;
+}
 .night-conversation {
-  height: max(360px, calc(100dvh - 260px));
+  flex: 1;
+}
+.night-conversation .discuss-chat {
+  gap: 8px;
+}
+.night-conversation .discuss-approvals:empty,
+.night-conversation .discuss-queue:empty {
+  display: none;
+}
+.night-conversation .discuss-composer {
+  padding: 8px;
 }

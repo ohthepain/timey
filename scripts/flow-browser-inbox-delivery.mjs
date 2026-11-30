@@ -72,7 +72,7 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   await fixture(project, second, 'Second issue discussion');
   const { messages, hold } = installDiscussionFixture(service);
   const panel = page.getByRole('region', { name: 'Issue Discuss' });
-  const composer = panel.locator('[id$="discuss-draft"]');
+  const composer = page.locator('#issue-discuss-draft');
   await page.goto('/?issue=' + first);
   await page.locator('#issue-discuss-toggle').click();
   await panel.waitFor();
@@ -82,7 +82,7 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   assert.equal(await page.getByRole('complementary', { name: 'Block inspector' }).isVisible(), false);
   assert.equal(messages.length, 0);
   await composer.fill('Hold this response');
-  await panel.locator('[data-discuss-action="send"]').click();
+  await page.locator('#issue-discuss-send[data-discuss-action="send"]').click();
   await poll(
     () => messages.length,
     (count) => count === 1,
@@ -96,7 +96,8 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   await composer.fill('Remember the first draft');
   await page.locator('#open-issues [data-issue="' + second + '"]').click();
   await page.getByRole('heading', { name: 'Second issue discussion' }).waitFor();
-  await page.locator('#issue-discuss-expand').waitFor();
+  await composer.waitFor({ state: 'hidden' });
+  await page.locator('#issue-discuss-toggle').click();
   await composer.waitFor();
   assert.equal(await composer.inputValue(), '');
   hold.resolve();
@@ -106,6 +107,7 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
     'First response did not finish in its own conversation.'
   );
   await page.locator('#open-issues [data-issue="' + first + '"]').click();
+  await page.locator('#issue-discuss-toggle').click();
   await panel.getByText('Reply for ' + first, { exact: true }).waitFor();
   assert.equal(await composer.inputValue(), 'Remember the first draft');
   const userBox = await assertUserMessageBox(panel.locator('#issue-discuss-messages'), 'Hold this response');
@@ -983,9 +985,17 @@ async function retryInChat(page) {
 }
 
 async function retryInBlock(page) {
+  await page.locator('#refresh').click();
+  await page.getByText('Current view refreshed.', { exact: true }).waitFor();
   await page.locator('#issue-blocker-open').click();
   await page.locator('#tab-details').click();
-  await page.locator('#run-block[data-action="continue"]').click();
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'
+    ),
+    page.locator('#run-block[data-action="continue"]').click(),
+  ]);
+  if (!response.ok()) assert.fail('Block retry was rejected: ' + (await response.text()));
 }
 
 async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, screenshot }) {

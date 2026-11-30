@@ -5,6 +5,21 @@ active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
 `folder-issue-progress.json` and screenshots of both states.
 
+`node scripts/flow-browser.mjs --folder-delete-selection` checks action
+availability as selection changes, cancellation, keyboard access to blocked
+reasons, and the exact confirmation list. It checks the saved reports after
+confirmation, including a proposal that becomes busy while the dialog is open.
+It waits for the dialog to finish refreshing the folder before opening the
+result's blocked reason by keyboard.
+The disposable browser fixture saves `folder-delete-selection.json` and
+screenshots of the review and result.
+
+`node scripts/flow-browser.mjs --project-night` opens planning from the Night Run
+draft and a folder toolbar. It uses a fixture provider across two folders,
+checks split-view controls, then interrupts Apply after the Master and
+dependency are saved. Retry keeps both IDs and saves an idle draft. No live
+model is used.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting
@@ -146,7 +161,8 @@ It also opens the full logs for a known Merge error and an unfamiliar Update
 Branch error. The scenario saves commit identities, command order, and log
 details in `merge-target-update.json`. The fixture simulates GitHub responses
 and supplies a candidate check that verifies a clean worktree containing the
-target commit.
+target commit. Merge reads PR metadata before fetching the target. Readiness and
+test-merge requests follow publication of the reconciled candidate.
 
 `node scripts/flow-browser.mjs --project-issues` exercises the Flow Issues queue
 and archival of saved issues.
@@ -245,6 +261,10 @@ Clicking Refresh sends one explicit refresh, preserves the request draft, and
 leaves controls usable. It also checks that the Codex request popup opens below its trigger without
 moving New issue and closes when toggled.
 It saves `github-refresh-on-demand.png`, `codex-requests-popup.png`, and JSON evidence.
+`node scripts/flow-browser.mjs --master-issues` opens a master with two sub-issues,
+checks their title alignment and the header controls, and uses Tab, Enter, and
+Space to open the nickname editor and refresh the master. It saves
+`master-issue-header.json` with the rendered styles and action results.
 The `--storage-status` browser scenario separately checks unavailable storage,
 explicit recovery, and preserved drafts through injected responses.
 `node --test scripts/store-records.check.mjs` also traces Git process launches
@@ -372,6 +392,12 @@ checks per-block defaults, personal/project extensions and explicit skill choice
 `node scripts/flow-browser.mjs --block-skills` drives the graph skill picker,
 missing-skill setup option, and saved No skill/skill selections in a disposable project.
 
+`node scripts/flow-browser.mjs --ci-part=1b --activity-indicators --chat-progress`
+checks retained issue and project chat progress. It refreshes an unsaved issue
+conversation note, checks that the draft survives, then submits it and verifies
+the saved message. The PR repair check replays the preceding scenarios from the
+failed browser shard before running this check.
+
 `pnpm run test:factory:env` checks project `.env` credential loading, exported
 environment precedence, and idempotent setup that preserves unrelated values and
 rejects invalid PEM input before writing. It uses disposable directories and keys.
@@ -391,9 +417,11 @@ It also checks opening a long conversation after delayed history and image loadi
 reloads, returning to Discuss, and preserving manual scrolling through a polling
 rerender. It retains those observations in `project-discuss-scroll.json`. Dictation
 uses an injected speech recognizer in this scenario. The browser check opens the
-tooltip by hover and keyboard focus, uses the microphone and both shortcut modes
-to enter text, and verifies that a failure after an interim result restores the
-draft. It also checks that a disabled shortcut disappears from the tooltip and
+tooltip by hover and keyboard focus, checks the browser's platform labels, and
+checks the default label on a simulated alternate platform. It uses the microphone
+button and both shortcut modes to enter text with the injected recognizer. It
+verifies that a failure after an interim result restores the draft. It also
+checks that a disabled shortcut disappears from the tooltip and
 that spoken send submits only for a final "go" with a nonempty prompt.
 `project-discuss-dictation.json` retains the observations and provider submissions.
 Real dictation requires browser speech recognition and microphone permission.
@@ -414,20 +442,25 @@ navigation, and reload. Before exercising Back, it waits for the Home panel to
 be visible. It checks that an idle issue sends no snapshot or UI
 source requests after its initial loads and the live stream's catch-up read.
 The idle window keeps the stream open and gates delayed fixture notifications.
-Later edits exercise live notifications. The scenario drags a real selection
+The background fallback reads a local snapshot, and later edits exercise live
+notifications. The scenario drags a real selection
 across an issue refresh and checks the copied clipboard text. Different requests
 and new tabs retain independent state. The fixture uses disposable conversations
 and issues and starts no model work.
 `node --test scripts/interface-state.check.mjs` reproduces the original Discuss
 collapse and checks selection through growing and replaced activity.
 
+`node scripts/flow-browser.mjs --project-discuss` drives a long transcript with
+wheel input, streamed paragraphs, and a delayed reply image. It records the
+bottom distance and visible message position in `project-discuss-streaming-scroll.json`.
+
 `node scripts/flow-browser.mjs --stalled-flow-action` checks that a withheld Flow
 action response refreshes the issue and re-enables its controls without
 reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
-the order and destinations of the Home, Issues, Reports, Discuss, Automate me, and
-Admin tabs, and the relocated Factory controls. It saves desktop and narrow
+the order and destinations of the project tabs, and the shared Factory controls.
+It saves desktop and narrow
 screenshots alongside the measured layout and navigation in `project-header-proof.json`.
 The focused server-control test checks that Pause and Restart stay disabled until
 the initial server status initializes the header controls.
@@ -442,6 +475,12 @@ Run `--ci-part=1b --interface-state --sidebar-labels` to check the original CI o
 flows open and refresh with Destination aligned to the bottom at both tested heights.
 `--ci-part=2 --capture-folder-issue --save-request-route --stop-work` checks that
 the running block stays centered when the workspace header changes height after reload.
+
+`node scripts/flow-browser.mjs --project-investigate` checks that Investigate
+follows Discuss in the header. It measures the investigation workspace below the
+header, switches to Discuss and back, and opens a block in the restored
+investigation. It saves the observations in `project-investigate.json`
+and captures screenshots before and after switching tabs.
 
 `node scripts/factory-project-account-browser.mjs` starts a disposable Timey
 instance and Factory server. It opens every project tab at 390px while Login is
@@ -575,6 +614,10 @@ aggregate result while the other required checks still run and report separately
 Stacked Work runs the Flow browser scenarios in the same three shards as GitHub
 Actions. Each shard gets its own browser project, deadline, log and evidence
 directory. A failure in any shard fails the assembled verification.
+`node --test scripts/flow-stacked-master.check.mjs` covers Night Run repairing
+a failed GitHub check and resolving a target conflict during Stacked Master
+Merge. Both cases check that the full suite passes on the updated candidate
+before it is pushed and the run continues.
 
 The Flow **Verify** block can check saved, uncommitted source changes. Its
 verification and step audit must report the same snapshot tree. The source
@@ -642,19 +685,26 @@ an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
 timer scenario. Repair workers reproduce the named failures, include necessary
 predecessor scenarios, and return after focused proof so GitHub can check the repaired commit.
+The `--issue-blocker-retries` scenario waits for the prior attempt to release
+the issue, then refreshes the browser snapshot before the Block retry submits
+its revision. The repair record replays the preceding part 1a scenarios in order.
 When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the
 installed Factory server and is also available to the CI runner.
-Merge runs focused compatibility checks on the combined candidate before pushing it.
-For the Factory startup and Retro closure checks, Merge reads the saved commands
-from the candidate's `.github/pr-repair-tests/` records. A change to a record or
-its listed dependencies on either side of the merge selects the check when the
-candidate has the record. Grouped Node checks require a passing result for each
-named case. Merge retains the candidate, target, and check results and still
-requires GitHub CI for the pushed commit. Deployment and restart fixtures that
-copy the server source include the manifest directory so they exercise the same
-imports as an installed checkout.
+Before pushing a refreshed candidate, Merge runs a focused CI preflight against
+its fetched destination. Merge selects checks from changes on both sides, the
+last failed CI jobs observed during repair, and retained PR repair records.
+Verification changes exercise the Early checks snapshot. Browser checks use the
+saved scenario selections and CI shard, which runs them in the shard's original
+order. A named Node command must report a pass for every expected case.
+
+The preflight report records the candidate commit and tree, comparison target,
+command, elapsed time, and result. A focused browser failure retains the
+assertion, browser trace, and fixture server log with the result. Merge stops
+before pushing a failing candidate and runs the preflight again after repair.
+Protected GitHub CI is required for delivery of the pushed commit.
+
 A named Flow browser check can include one `--ci-part` flag to use the same
 fixture setup as that GitHub job.
 `node scripts/flow-browser.mjs --ci-part=2 --edit-destination --issue-playback --issue-header-close`
@@ -1360,8 +1410,12 @@ changes and explicit Pause, collection order, foreign-project exclusion, unchang
 report bytes and folder assignments. It saves `issue-status-folders-proof.json` and
 `issue-status-folders.png` in the reported evidence directory. It starts no model.
 
-`node scripts/flow-browser.mjs --local-notes` checks that collapsed and expanded
-Notes each retain their state after refresh and saves `local-notes-disclosure.json`.
+`node scripts/flow-browser.mjs --local-notes` checks that the inline editor
+starts hidden, opens and focuses from **＋ Note** and Alt+N, and keeps its draft
+during issue navigation. It verifies create, edit, cancel and stale edit
+protection in `local-notes-inline-editor-proof.json`. The check also verifies
+that collapsed and expanded Notes retain their state after refresh and saves
+`local-notes-disclosure.json`.
 `node scripts/flow-browser.mjs --project-issues` checks the Archive selected dialog
 with a successful batch and a batch with an active issue operation that blocks one archive.
 It saves the title and count changes, final results, and screenshot paths in
@@ -1403,6 +1457,11 @@ from both the master and child pages. It checks active membership, links,
 and badges after removal and saves `manual-sub-issue-removal.json`. A long
 option in the attach picker exercises whether the adjacent inspector covers
 the remove button.
+
+`node scripts/flow-browser.mjs --inbox-group-drag` checks that trying to attach
+a stopped issue shows the discard confirmation. Cancel preserves its run.
+Confirm clears its attempts and leaves it available for a later attachment.
+The scenario then attaches it by dragging it onto a master.
 
 `node scripts/flow-browser.mjs --activity-indicators --project-discuss --automate-activity` checks
 three-dot activity during streamed chat output and its removal after Stop or

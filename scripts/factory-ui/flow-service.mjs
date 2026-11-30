@@ -1,4 +1,4 @@
-import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
+import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
 import { runMetadataOperation } from './stores/metadata-operation.mjs';
@@ -26,11 +26,17 @@ import { sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
+import { discardableWork, discardStoredWork, discardWorkId, resetDiscardedWork } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
-import { ensureProjectStores, hydrateProjectEvidence } from './stores/runtime.mjs';
+import {
+  ensureProjectStores,
+  hydrateProjectEvidence,
+  openProjectEvidence,
+  projectEvidenceManifest,
+} from './stores/runtime.mjs';
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
 import { fileGeneration } from './file-read-cache.mjs';
 import {
@@ -167,6 +173,7 @@ import {
 } from './flow-definitions.mjs';
 import { buildFlowStructure } from './flow-builder.mjs';
 import { createFlowObserver, flowTarget, flowWorkspace } from './flow-observer.mjs';
+import { discardResources, planDiscard, resetDiscardedFlow } from './flow-discard.mjs';
 import { createFlowExecutor, manualFlowClosureArtifact, moveFlowStartingPoint } from './flow-executor.mjs';
 import {
   flowDeliveryProvider,
@@ -179,10 +186,16 @@ import {
 } from './flow-delivery.mjs';
 import { openWorkFolder } from './open-issue-work-folder.mjs';
 import { readShownFile } from './shown-file.mjs';
-import { deleteIssueWorktree, issueHasActiveWork, worktreeCleanupService } from './issue-cleanup.mjs';
+import {
+  assertWorktreeIdle,
+  deleteIssueWorktree,
+  issueHasActiveWork,
+  worktreeCleanupService,
+} from './issue-cleanup.mjs';
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
+import { issueDependencyBlocker } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -219,6 +232,7 @@ const folderNightActions = new Set([
   'folder-night-stop',
   'project-night-save',
   'project-night-close',
+  'project-night-delete',
   'project-night-start',
   'project-night-stop',
   'project-night-group',
@@ -248,8 +262,10 @@ const scopedFolderActions = new Set([
   'folder-night-plan',
   'folder-night-start',
   'folder-night-stop',
+  'project-night-delete',
 ]);
 const cachedFlowActions = new Set(['agent-answer', 'cancel-confirmation', 'reveal-definition', 'open-block-extension']);
+const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 
 export async function prepareFlowActionStores(service, input) {
   const { action, issueId, subIssueId, masterId, destinationMaster } = input;
@@ -268,8 +284,12 @@ export async function prepareFlowActionStores(service, input) {
   return stores;
 }
 
-function hydrateMergeLiveProof(service, issue, flow, block) {
-  if (block.kind === 'merge' && flow.liveProof?.attachments.length) return hydrateProjectEvidence(service, issue.id);
+function hydrateExecutionEvidence(service, issue, block) {
+  if (['merge', 'retro', 'close'].includes(block.kind)) return hydrateProjectEvidence(service, issue.id);
+}
+
+function isCommandLog({ path, label, key }) {
+  return key === 'log' || /\.log$/i.test(path) || /command (?:log|output)/i.test(label ?? '');
 }
 
 function retainExecutionFailure(current, error) {
@@ -534,6 +554,7 @@ class IssueFlows {
     this.clarify = options.clarify || clarifyRequest;
     this.buildStructure = options.buildStructure || buildFlowStructure;
     this.flowBuilds = new Set();
+    this.discards = new Set();
     this.captures = new Map();
     this.closureTasks = new Map();
     this.reportHeaders = new Map();
@@ -663,6 +684,7 @@ class IssueFlows {
     });
   }
   groupEligible(issue, flow, resolveFolder = resolveFolderSettings, issues = this.issues()) {
+    if (this.groups.hasStarted(flow)) return false;
     if (!this.groups.candidate(issue, flow, issues)) return false;
     if (
       this.service.projectStores &&
@@ -743,6 +765,7 @@ class IssueFlows {
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
       groupEligible: this.groupEligible(issue, flow, resolveFolder, issues),
+      groupingStarted: !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
       activeBlock: activeBlock ? this.indexActiveBlock(activeBlock) : null,
@@ -767,11 +790,13 @@ class IssueFlows {
     if (id && !evidence?.pending && (!evidence || refresh)) {
       evidence ||= {};
       this.evidenceLoads.set(id, evidence);
-      const before = JSON.stringify([evidence.status, evidence.warning]);
-      evidence.pending = hydrateProjectEvidence(this.service, id)
-        .then(([resolver]) => {
-          evidence.status = resolver ? { gaps: resolver.gaps, retainedFiles: resolver.files.length } : undefined;
+      const before = JSON.stringify([evidence.manifest, evidence.warning]);
+      evidence.pending = projectEvidenceManifest(this.service, id)
+        .then((manifest) => {
+          evidence.manifest = manifest;
+          evidence.status = manifest ? { gaps: manifest.gaps, retainedFiles: manifest.files.length } : undefined;
           evidence.warning = undefined;
+          return manifest;
         })
         .catch(() => {
           evidence.warning = 'Retained evidence could not be refreshed. The last saved evidence remains visible.';
@@ -779,7 +804,7 @@ class IssueFlows {
         .finally(() => {
           evidence.pending = null;
           evidence.checkedAt = Date.now();
-          if (before !== JSON.stringify([evidence.status, evidence.warning]))
+          if (before !== JSON.stringify([evidence.manifest, evidence.warning]))
             this.service.flowChanges?.notify('flow', id);
         });
     }
@@ -1000,6 +1025,7 @@ class IssueFlows {
       closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
       closureBusy: this.closureBusy(id),
       autoplay: this.autoplay.get(id) ?? { mode: 'paused' },
+      canDiscardWork: this.canDiscardWork(issue, savedFlow, ownership),
       destination: {
         branch: deliveryTarget(flow).branch,
         follows: !flow.destination?.branch,
@@ -1018,7 +1044,7 @@ class IssueFlows {
       startingPointEditable: !branchView.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
       environment,
       branchRepair: this.branchRepairs.view(issue, savedFlow, environment.merge),
-      artifacts: this.artifacts(flow, { fresh: false }),
+      artifacts: this.artifacts(flow, { fresh: false, manifest: this.evidenceLoads.get(id)?.manifest }),
       conversation: conversation.messages,
       conversationProgress: conversation.live,
     };
@@ -1205,12 +1231,21 @@ class IssueFlows {
     return realpathSync(checkout && existsSync(checkout) ? checkout : this.service.root);
   }
   async files(id) {
-    await (this.evidenceLoads.get(id)?.pending || hydrateProjectEvidence(this.service, id));
-    return { files: listRepoFiles(this.fileRoot(id)) };
+    const root = this.fileRoot(id);
+    const manifest = await (this.evidenceLoads.get(id)?.pending || projectEvidenceManifest(this.service, id));
+    return {
+      files: listRepoFiles(root),
+      evidence: (manifest?.files ?? []).map(({ path, sha256, bytes }) => ({ path, sha256, bytes })),
+    };
   }
-  async file(id, path) {
-    await (this.evidenceLoads.get(id)?.pending || hydrateProjectEvidence(this.service, id));
-    return readShownFile(this.fileRoot(id), path);
+  async file(id, path, artifactId) {
+    if (artifactId) {
+      const { path: retainedPath } = await this.openArtifact(this.read(this.selected(id)), artifactId);
+      return readShownFile(this.service.root, retainedPath);
+    }
+    const root = this.fileRoot(id);
+    const retained = await openProjectEvidence(this.service, id, path);
+    return retained ? readShownFile(this.service.root, retained) : readShownFile(root, path);
   }
   async manualClosureArtifact(id, revision) {
     const issue = this.selected(id);
@@ -1226,6 +1261,7 @@ class IssueFlows {
         'This flow changed. Reopen the close dialog to review the current result.'
       );
     assertCurrent();
+    await hydrateProjectEvidence(this.service, id);
     const artifact = await manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions);
     assertCurrent();
     return artifact;
@@ -1281,6 +1317,7 @@ class IssueFlows {
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
+    if (issue.issue_group) await hydrateProjectEvidence(this.service, issue.id);
     const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
     const unresolved = groupProof?.children.flatMap(({ requirements = [] }) =>
       requirements.filter(({ status }) => status === 'unresolved')
@@ -1586,6 +1623,8 @@ class IssueFlows {
       this.groups.requireChildren(issue);
       const { entries: catalog } = this.catalog.read();
       const flow = this.read(issue, catalog);
+      if (flow.discarding || this.discards.has(issueId))
+        return this.pause(issueId, 'Finish discarding this run before continuing the issue.');
       if (mergedDelivery(flow)) return this.pause(issueId, 'This issue has merged. Close it when ready.');
       const interrupted = flow.blocks.find((block) => block.attempts.some(unresolvedAttempt));
       if (interrupted) return this.pause(issueId, `Recover ${interrupted.label} before resuming the route.`);
@@ -1655,6 +1694,8 @@ class IssueFlows {
   async requireAvailableClaim(input) {
     const claim = await this.service.projectStores.coordination.get('claims/' + input.issueId);
     if (!claim) return;
+    if (input.action === 'discard-work' && claim.value.attemptId === discardWorkId(input.issueId, input.revision))
+      return;
     const owner = this.active.get(input.issueId)?.storeOwner;
     requireThat(
       ['play', 'folder-detach-blocked'].includes(input.action) && sameOwner(claim.value, owner),
@@ -1674,7 +1715,8 @@ class IssueFlows {
         'open-block',
         'open-worktree',
         'agent-answer',
-      ].includes(input.action)
+      ].includes(input.action) &&
+      !(input.action === 'discard-work' && this.active.get(input.issueId)?.task)
     ) {
       await this.requireAvailableClaim(input);
     }
@@ -1733,6 +1775,10 @@ class IssueFlows {
     }
   }
   requireAvailableAction(issue, flow, action) {
+    requireThat(
+      !(flow.discarding || this.discards.has(issue.id)) || ['discard-work', 'open-block'].includes(action),
+      'Finish discarding this run before continuing the issue.'
+    );
     if (
       ![
         'open-block',
@@ -1929,12 +1975,12 @@ class IssueFlows {
       }
       return this.refreshRequest(issue, flow, wording, catalog, { background: input.background === true });
     }
-    if (['rebuild-flow', 'select-flow'].includes(input.action))
-      return this.applyFlowDefinition(issue, flow, catalog, input);
+    if (['rebuild-flow', 'select-flow', 'discard-work'].includes(input.action))
+      return this.changeFlowRoute(issue, flow, catalog, input);
     if (input.action === 'export-flow') return await this.exportFlow(issue, flow, catalog, input);
     if (input.action === 'reveal-flow') return this.revealFlow(issue, flow, catalog);
     if (input.action === 'update-worktree') return this.updateWorktree(issue, flow, catalog, input);
-    if (input.action === 'delete-worktree') return this.deleteWorktree(issue, flow, input.expected);
+    if (worktreeActions.has(input.action)) return this.dispatchWorktreeAction(issue, flow, input);
     if (input.action === 'starting-point') return this.setStartingPoint(issue, flow, input);
     if (input.action === 'destination' || input.action === 'accept-pr-base')
       return this.setDestination(issue, flow, input);
@@ -1943,8 +1989,47 @@ class IssueFlows {
     return this.dispatchBlockAction(issue, flow, input, catalog);
   }
   requireActionRevision(input, flow) {
-    if (!['comment', 'open-block'].includes(input.action))
+    if (!['comment', 'open-block', 'decide-live-verification'].includes(input.action))
       requireThat(input.revision === flow.revision, 'This flow changed. Refresh before saving this edit.');
+  }
+  canDiscardWork(issue, flow, claim) {
+    const mode = this.autoplay.get(issue.id)?.mode;
+    return (
+      !issue.closed &&
+      issue.location !== 'archive' &&
+      issue.state !== 'needs-approval' &&
+      !issue.membership &&
+      !flow.closing &&
+      !mergedDelivery(flow) &&
+      !['playing', 'waiting'].includes(mode) &&
+      (!claim || claim.attemptId === discardWorkId(issue.id, flow.revision)) &&
+      discardableWork(flow) &&
+      !issueHasActiveWork(this.service, issue.id)
+    );
+  }
+  changeFlowRoute(issue, flow, catalog, input) {
+    return input.action === 'discard-work'
+      ? this.discardWork(issue, flow, input)
+      : this.applyFlowDefinition(issue, flow, catalog, input);
+  }
+  async discardWork(issue, flow, input) {
+    requireThat(input.confirmed === true, 'Confirm Discard work for this paused issue.');
+    requireThat(this.canDiscardWork(issue, flow), 'Choose an idle, paused issue with work to discard.');
+    this.flowBuilds.add(issue.id);
+    try {
+      const project = this.service.projectStores;
+      if (project) {
+        await discardStoredWork(project, { issueId: issue.id, expectedRevision: flow.revision });
+        await project.refresh({ issueIds: [issue.id] });
+      } else {
+        const next = resetDiscardedWork(flow, discardWorkId(issue.id, flow.revision));
+        await this.store.save(next, flow.revision);
+      }
+      this.pause(issue.id);
+    } finally {
+      this.flowBuilds.delete(issue.id);
+    }
+    return this.view(issue.id);
   }
   answerAgent(issue, flow, { blockId, attemptId, requestId, response }) {
     requireThat(this.active.has(issue.id), 'This issue has no running block on this runner.');
@@ -2407,6 +2492,54 @@ class IssueFlows {
     if (!expected) return deleteIssueWorktree(cleanupService, { issueId: issue.id });
     this.pauseAutoplay(issue.id, 'Worktree deletion requested.');
     await deleteIssueWorktree(cleanupService, { issueId: issue.id, expected, checkoutOnly: true });
+    return this.view(issue.id);
+  }
+  dispatchWorktreeAction(issue, flow, input) {
+    return input.action === 'discard-work'
+      ? this.discardWork(issue, flow, input)
+      : this.deleteWorktree(issue, flow, input.expected);
+  }
+  async discardWork(issue, flow, input) {
+    requireThat(input.confirmed === true, 'Confirm discarding the paused issue run.');
+    requireThat(
+      !issue.closed &&
+        !mergedDelivery(flow) &&
+        !['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode) &&
+        (flow.discarding ||
+          flow.blocks.some(({ attempts }) =>
+            attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id)
+          )),
+      'Pause a started issue before discarding its work.'
+    );
+    requireThat(!this.discards.has(issue.id), 'Discard work is already running.');
+    this.discards.add(issue.id);
+    let cleaning = false;
+    try {
+      const active = this.active.get(issue.id);
+      if (active) {
+        requireThat(active.task, 'Wait for the block to start before discarding its work.');
+        await this.stop(flow, { blockId: active.blockId });
+        await active.task;
+        flow = await this.refreshMergeState(this.selected(issue.id), this.read(this.selected(issue.id)));
+        requireThat(!mergedDelivery(flow), 'This run merged before it could stop.');
+      }
+      this.requireRouteIdle(issue, flow);
+      assertWorktreeIdle(this.service, issue.id);
+      this.flowBuilds.add(issue.id);
+      cleaning = true;
+      if (this.service.projectStores) await this.requireAvailableClaim(input);
+      if (!flow.discarding) {
+        flow.discarding = await planDiscard(this, issue, flow);
+        flow = await this.store.save(flow, flow.revision);
+      }
+      await discardResources(this, issue, flow, flow.discarding);
+      resetDiscardedFlow(this.service.root, flow);
+      await this.store.save(flow, flow.revision);
+      this.autoplay.delete(issue.id);
+    } finally {
+      if (cleaning) this.flowBuilds.delete(issue.id);
+      this.discards.delete(issue.id);
+    }
     return this.view(issue.id);
   }
   async editGraph(issue, flow, input, catalog) {
@@ -2973,7 +3106,15 @@ class IssueFlows {
       );
     }
   }
+  requireStackedDelivery(issue, flow, kind) {
+    if (kind === 'merge') stackedMergeBase(issue, flow);
+    if (kind !== 'publish' || !stackedMaster(issue)) return;
+    const checkout = flow.workspace?.checkout;
+    requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
+  }
+
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
+    requireThat(!flow.discarding && !this.discards.has(issue.id), 'Finish discarding this run before starting work.');
     if (!input.closureId) {
       this.groups.requireChildren(issue);
       await this.requireEditableIssue(issue.id);
@@ -2985,10 +3126,7 @@ class IssueFlows {
       'One block already owns this issue conversation. Stop it before starting another.'
     );
     const selectedKind = flow.blocks.find((item) => item.id === input.blockId)?.kind;
-    if (stackedMaster(issue) && ['publish', 'merge'].includes(selectedKind)) {
-      const checkout = flow.workspace?.checkout;
-      requireStackedProof(issue, flow, checkout && git(checkout, 'rev-parse', 'HEAD'));
-    }
+    this.requireStackedDelivery(issue, flow, selectedKind);
     if (['retro', 'cleanup'].includes(selectedKind)) {
       requireThat(
         input.closureId && input.closureId === flow.closing?.id,
@@ -3014,6 +3152,10 @@ class IssueFlows {
       !block.skill || definition.skills?.includes(block.skill),
       'Choose a skill allowed by this block’s Markdown.'
     );
+    if (isWorkBlock(block) && !stacked) {
+      const blocked = await issueDependencyBlocker(this, issue, flow);
+      requireThat(!blocked, blocked);
+    }
     const builtInStackWork = stackedMaster(issue) && block.kind === 'work';
     if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
     if (builtInStackWork)
@@ -3102,7 +3244,8 @@ class IssueFlows {
         'The child Work definition changed during the run.'
       );
       const previous = latestCurrentAttempt(block);
-      const action = previous && previous.status !== 'completed' ? 'continue' : 'start';
+      const retrying = failure || previous?.stackedWorkspace?.branch === workspace.branch;
+      const action = retrying && previous && previous.status !== 'completed' ? 'continue' : 'start';
       const proofChild = groupChildren(master).find(({ id }) => id === childId);
       await this.start(issue, flow, { blockId: block.id, action }, entries, null, {
         workspace,
@@ -3258,7 +3401,7 @@ class IssueFlows {
             detach: (request) => this.groups.detachFromRun(issue.id, attempt.id, request),
           }
       );
-      await hydrateMergeLiveProof(this.service, issue, flow, block);
+      await hydrateExecutionEvidence(this.service, issue, block);
       const result =
         block.kind === 'request'
           ? await this.clarify(
@@ -3385,7 +3528,7 @@ class IssueFlows {
         current.summary = error.message;
         current.endedAt = new Date().toISOString();
         if (error.partialText) current.output += error.partialText;
-        current.evidence = error.evidence || current.evidence;
+        current.evidence = this.failureEvidence(error.evidence || current.evidence);
         retainExecutionFailure(current, error);
         outcome = current;
       });
@@ -3846,7 +3989,14 @@ class IssueFlows {
     if (point) flow.startingPoint = point;
     return flow;
   }
-  artifacts(flow, { fresh = true } = {}) {
+  failureEvidence(evidence) {
+    return evidence?.map((file) => {
+      if (!isCommandLog(file) || file.commandError) return file;
+      const path = this.localArtifactPath(file.path, file.sha256, true);
+      return path ? { ...file, commandError: readCommandError(path) } : file;
+    });
+  }
+  localArtifactPath(originalPath, sha256, fresh) {
     const maximumBytes = 32 * 1024 * 1024;
     const root = realpathSync(this.service.root);
     const resolver = evidenceResolverGeneration(this.service.root);
@@ -3855,77 +4005,112 @@ class IssueFlows {
       if (previous) this.artifactReadBytes -= previous.bytes;
       this.artifactReads.delete(key);
     };
+    let path;
+    const key = JSON.stringify([originalPath, sha256]);
+    const cached = !fresh && this.artifactReads.get(key);
+    try {
+      const unchanged =
+        cached &&
+        cached.resolver === resolver &&
+        cached.root === root &&
+        fileGeneration(cached.path) === cached.generation &&
+        realpathSync(cached.path) === cached.actual;
+      if (unchanged) {
+        path = cached.path;
+        this.artifactReads.delete(key);
+        this.artifactReads.set(key, cached);
+      } else {
+        forget(key);
+        path = evidencePath(this.service.root, originalPath, sha256);
+        const generation = fileGeneration(path);
+        if (!generation || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return;
+        const actual = realpathSync(path);
+        const child = relative(root, actual);
+        if (!child || child === '..' || child.startsWith('..' + sep) || isAbsolute(child)) return;
+        if (sha256 && digest(readFileSync(path)) !== sha256) return;
+        if (fileGeneration(path) !== generation || realpathSync(path) !== actual) return;
+        const bytes = Buffer.byteLength(key + path + actual + generation + root) + 128;
+        if (bytes <= maximumBytes) {
+          this.artifactReads.set(key, { path, actual, generation, resolver, root, bytes });
+          this.artifactReadBytes += bytes;
+          while (this.artifactReadBytes > maximumBytes) forget(this.artifactReads.keys().next().value);
+        }
+      }
+    } catch {
+      forget(key);
+      return;
+    }
+    return path;
+  }
+  artifacts(flow, { fresh = true, manifest, artifactId } = {}) {
+    const retained = new Map();
+    for (const file of [...(manifest?.files ?? []), ...(manifest?.gaps ?? [])]) {
+      if (!retained.has(file.path)) retained.set(file.path, []);
+      retained.get(file.path).push(file);
+    }
     return [...flow.blocks, ...(flow.retiredBlocks ?? [])].flatMap((block) => {
       const listed = new Set();
       return block.attempts.toReversed().flatMap((attempt) =>
-        (attempt.evidence || []).flatMap(({ path: originalPath, label, sha256, key: evidenceKey }) => {
+        (attempt.evidence || []).flatMap(({ path: originalPath, label, sha256, key: evidenceKey, commandError }) => {
           if (!originalPath || listed.has(originalPath)) return [];
-          let path;
-          const key = JSON.stringify([originalPath, sha256]);
-          const cached = !fresh && this.artifactReads.get(key);
-          try {
-            const unchanged =
-              cached &&
-              cached.resolver === resolver &&
-              cached.root === root &&
-              fileGeneration(cached.path) === cached.generation &&
-              realpathSync(cached.path) === cached.actual;
-            if (unchanged) {
-              path = cached.path;
-              this.artifactReads.delete(key);
-              this.artifactReads.set(key, cached);
-            } else {
-              forget(key);
-              path = evidencePath(this.service.root, originalPath, sha256);
-              const generation = fileGeneration(path);
-              if (!generation || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return [];
-              const actual = realpathSync(path);
-              const child = relative(root, actual);
-              if (!child || child === '..' || child.startsWith('..' + sep) || isAbsolute(child)) return [];
-              if (sha256 && digest(readFileSync(path)) !== sha256) return [];
-              if (fileGeneration(path) !== generation || realpathSync(path) !== actual) return [];
-              const bytes = Buffer.byteLength(key + path + actual + generation + root) + 128;
-              if (bytes <= maximumBytes) {
-                this.artifactReads.set(key, { path, actual, generation, resolver, root, bytes });
-                this.artifactReadBytes += bytes;
-                while (this.artifactReadBytes > maximumBytes) forget(this.artifactReads.keys().next().value);
-              }
-            }
-          } catch {
-            forget(key);
-            return [];
+          const id = digest(JSON.stringify([block.id, attempt.id, originalPath]));
+          if (artifactId && id !== artifactId) return [];
+          const retainedPath = manifest ? resolve(manifest.root, originalPath) : originalPath;
+          const matches = (retained.get(retainedPath) ?? []).filter((file) => !sha256 || file.sha256 === sha256);
+          const files = matches.filter((file) => file.ref || file.chunks?.length);
+          if (matches.length && files.length !== 1) return [];
+          const command = attempt.status === 'blocked' && isCommandLog({ path: originalPath, label, key: evidenceKey });
+          const entry = {
+            id,
+            blockId: block.id,
+            attemptId: attempt.id,
+            originalPath,
+            label: label || block.label + ' evidence',
+          };
+          if (files.length) {
+            listed.add(originalPath);
+            return [
+              {
+                ...entry,
+                path: originalPath,
+                sha256: files[0].sha256,
+                ...conditionalField('commandError', command ? (commandError ?? {}) : undefined),
+              },
+            ];
           }
+          const path = this.localArtifactPath(originalPath, sha256, fresh);
+          if (!path) return [];
           listed.add(originalPath);
           return [
             {
-              id: digest(JSON.stringify([block.id, attempt.id, originalPath])),
-              blockId: block.id,
-              attemptId: attempt.id,
+              ...entry,
               path,
-              originalPath,
-              label: label || block.label + ' evidence',
-              ...conditionalField(
-                'commandError',
-                attempt.status === 'blocked' &&
-                  (evidenceKey === 'log' || /\.log$/i.test(originalPath) || /command (?:log|output)/i.test(label ?? ''))
-                  ? readCommandError(path)
-                  : undefined
-              ),
+              ...conditionalField('commandError', command ? (commandError ?? readCommandError(path)) : undefined),
             },
           ];
         })
       );
     });
   }
-  commandLog(issueId, artifactId) {
+  async openArtifact(flow, artifactId, { command = false, missingMessage } = {}) {
+    const manifest = await projectEvidenceManifest(this.service, flow.issueId);
+    const [artifact] = artifactId ? this.artifacts(flow, { manifest, artifactId }) : [];
+    requireThat(
+      artifact && (!command || artifact.commandError),
+      missingMessage ??
+        (command ? 'Choose a retained command log from this issue.' : 'Choose an artifact from this issue’s block.')
+    );
+    if (artifact.sha256)
+      artifact.path = await openProjectEvidence(this.service, flow.issueId, artifact.originalPath, artifact.sha256);
+    requireThat(artifact.path, 'The retained evidence file is unavailable.');
+    return artifact;
+  }
+  async commandLog(issueId, artifactId) {
     const flow = this.read(this.selected(issueId));
-    const artifact = this.artifacts(flow, { fresh: false }).find(({ id }) => id === artifactId);
-    requireThat(artifact?.commandError, 'Choose a retained command log from this issue.');
-    return artifact.path;
+    return (await this.openArtifact(flow, artifactId, { command: true })).path;
   }
   async restateArtifact(flow, input) {
-    const artifact = this.artifacts(flow).find((item) => item.id === input.artifactId);
-    requireThat(artifact, 'Choose an artifact from this issue’s block.');
+    const artifact = await this.openArtifact(flow, input.artifactId);
     const { content } = this.service.readShownFile(artifact.path);
     requireThat(content.trim(), 'Restate needs a nonempty text artifact.');
     const discussion = createDiscussionRuntime(undefined, { root: this.service.root });
@@ -3953,11 +4138,10 @@ class IssueFlows {
   }
   async deleteArtifact(flow, issue, input) {
     requireThat(!this.active.has(issue.id), 'Stop the current block before deleting its artifacts.');
-    const artifact = this.artifacts(flow).find((item) => item.id === input.artifactId);
-    requireThat(
-      artifact && input.confirmed === true,
-      'Confirm deletion of this listed artifact. Removing evidence invalidates any check that requires it.'
-    );
+    const missingMessage =
+      'Confirm deletion of this listed artifact. Removing evidence invalidates any check that requires it.';
+    requireThat(input.confirmed === true, missingMessage);
+    const artifact = await this.openArtifact(flow, input.artifactId, { missingMessage });
     const root = realpathSync(join(this.service.root, '.issues'));
     const path = realpathSync(artifact.path);
     requireThat(
@@ -3979,6 +4163,7 @@ class IssueFlows {
     );
     unlinkSync(path);
     this.pauseAutoplay(issue.id, 'Block evidence changed.');
+    this.evidenceLoads.delete(issue.id);
     return this.view(issue.id);
   }
   close() {

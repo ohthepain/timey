@@ -130,21 +130,49 @@ function boundedReferenceIndex(index) {
   return Buffer.byteLength(JSON.stringify(index)) <= 32_768;
 }
 
-function indexRecordReferences(payload, value) {
-  if (payload.encoding !== 'artifact') return payload;
-  const referenceIndex = {
+function referenceIndexFor(value) {
+  return {
     version: 1,
     ...(typeof value?.kind === 'string' && { kind: value.kind }),
-    refs: references(value).map(({ storeId, key, sha256, bytes, mediaType, purpose }) => ({
+    refs: references(value).map(({ storeId, key, sha256, bytes, mediaType, purpose, label }) => ({
       storeId,
       key,
       sha256,
       bytes,
       ...(typeof mediaType === 'string' && { mediaType }),
       ...(purpose === 'coordination' && { purpose }),
+      ...(typeof label === 'string' && { label }),
     })),
   };
+}
+
+function indexRecordReferences(payload, value) {
+  if (payload.encoding !== 'artifact') return payload;
+  const referenceIndex = referenceIndexFor(value);
   return boundedReferenceIndex(referenceIndex) ? { ...payload, referenceIndex } : payload;
+}
+
+function receiptIndexDigest(ref, records) {
+  return hash(canonical([ref, records]));
+}
+
+function indexReceiptReferences(result, records) {
+  if (result.encoding !== 'artifact') return;
+  const entries = records.map(({ key, revision, value }) => {
+    const index = value.encoding === 'artifact' ? value.referenceIndex : referenceIndexFor(value.value);
+    return index && { key, revision, kind: index.kind ?? null, payloadRef: value.ref ?? null, refs: index.refs };
+  });
+  if (entries.some((entry) => !entry)) return;
+  const index = { version: 1, records: entries, digest: receiptIndexDigest(result.ref, entries) };
+  if (boundedReferenceIndex(index)) return index;
+}
+
+function receiptReferenceMetadata(result, records) {
+  const resultReferenceIndex = indexReceiptReferences(result, records);
+  if (resultReferenceIndex) return { resultReferenceIndex };
+  const recordReferenceIndexes = records.map(({ value }) => value.referenceIndex ?? null);
+  if (recordReferenceIndexes.some(Boolean) && boundedReferenceIndex(recordReferenceIndexes))
+    return { recordReferenceIndexes };
 }
 
 async function unpack(payload, artifacts) {
@@ -165,7 +193,7 @@ function artifactReference(value) {
   );
 }
 
-function references(value) {
+export function references(value) {
   const retained = new Map();
   function visit(input) {
     if (!input || typeof input !== 'object') return;
@@ -214,15 +242,13 @@ function artifactReceipt(entry, ref, storeId) {
   });
 }
 
-async function decodedWithRefs(record, decode, onUnreadable, referencesOnly, index = record.value?.referenceIndex) {
+function indexedRefs(index) {
+  return Array.isArray(index?.refs) && index.refs.every(artifactReference);
+}
+
+async function decodedWithRefs(record, decode, onUnreadable, canProject, index = record.value?.referenceIndex) {
   const { encoding, ref } = record.value ?? {};
-  if (
-    referencesOnly &&
-    encoding === 'artifact' &&
-    index?.version === 1 &&
-    Array.isArray(index.refs) &&
-    index.refs.every(artifactReference)
-  ) {
+  if (canProject && encoding === 'artifact' && artifactReference(ref) && index?.version === 1 && indexedRefs(index)) {
     return { ...record, value: { kind: index.kind }, payloadRef: ref, refs: [ref, ...index.refs] };
   }
   const decoded = await retainedEntry(() => decode(record), onUnreadable);
@@ -234,15 +260,64 @@ async function decodedWithRefs(record, decode, onUnreadable, referencesOnly, ind
   };
 }
 
-async function retainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly) {
-  const { receipt } = entry;
-  const result = receipt.deleted ? { records: [] } : await unpackPayload(receipt.result);
+function indexedReceiptRecords({ deleted, result, resultReferenceIndex: index }) {
+  if (deleted || result?.encoding !== 'artifact' || !artifactReference(result.ref) || index?.version !== 1) return;
+  if (
+    Array.isArray(index.records) &&
+    index.records.every(
+      (record) =>
+        validKey(record?.key) &&
+        typeof record.revision === 'string' &&
+        (record.kind === null || typeof record.kind === 'string') &&
+        (record.payloadRef === null || artifactReference(record.payloadRef)) &&
+        indexedRefs(record)
+    ) &&
+    index.digest === receiptIndexDigest(result.ref, index.records)
+  ) {
+    return index.records;
+  }
+}
+
+function projectedReceiptRecord({ key, revision, kind, payloadRef, refs }) {
+  return {
+    key,
+    revision,
+    value: { kind: kind ?? undefined },
+    ...(payloadRef && { payloadRef }),
+    refs: payloadRef ? [payloadRef, ...refs] : refs,
+  };
+}
+
+function receiptRecordIndex(receipt, record, offset, projection) {
+  const indexed = projection?.[offset];
+  if (indexed?.key === record.key && indexed.revision === record.revision)
+    return { version: 1, kind: indexed.kind ?? undefined, refs: indexed.refs };
+  return receipt.recordReferenceIndexes?.[offset];
+}
+
+async function retainedReceiptRecords(receipt, decode, unpackPayload, onUnreadable, canProject) {
+  if (receipt.deleted) return { records: [] };
+  const projection = canProject && indexedReceiptRecords(receipt);
+  if (projection?.every(({ key }) => canProject(key))) return { records: projection.map(projectedReceiptRecord) };
+  const result = await unpackPayload(receipt.result);
   assertStore(Array.isArray(result.records), 'The retained operation result is invalid.');
   const records = await Promise.all(
-    result.records.map((record, index) =>
-      decodedWithRefs(record, decode, onUnreadable, referencesOnly, receipt.recordReferenceIndexes?.[index])
+    result.records.map((record, offset) =>
+      decodedWithRefs(
+        record,
+        decode,
+        onUnreadable,
+        canProject?.(record.key),
+        receiptRecordIndex(receipt, record, offset, projection)
+      )
     )
   );
+  return { result, records };
+}
+
+async function retainedReceipt(entry, decode, unpackPayload, onUnreadable, canProject) {
+  const { receipt } = entry;
+  const { result, records } = await retainedReceiptRecords(receipt, decode, unpackPayload, onUnreadable, canProject);
   return {
     id: entry.id,
     inputDigest: receipt.inputDigest,
@@ -282,9 +357,9 @@ function referenceReceiptDetails({ id, identity, payloadRef, records }) {
 
 const unchanged = (entry) => entry;
 
-async function readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly) {
+async function readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, canProject) {
   const receipt = await retainedEntry(
-    () => retainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly),
+    () => retainedReceipt(entry, decode, unpackPayload, onUnreadable, canProject),
     onUnreadable
   );
   return receipt ?? unreadableReceipt(entry);
@@ -297,13 +372,17 @@ async function visitRetained(backend, stream, visitRecord, visitReceipt) {
 }
 
 async function collectRetained(backend, decode, unpackPayload, settings) {
-  const { excludeArtifactInventory, storeId, onUnreadable, referencesOnly, onRecord, onReceipt } = settings;
+  const { excludeArtifactInventory, storeId, onUnreadable, referencesOnly, decodeOwner, onRecord, onReceipt } =
+    settings;
   const records = [];
   const receipts = [];
   const projectRecord = referencesOnly ? referenceDetails : unchanged;
   const projectReceipt = referencesOnly ? referenceReceiptDetails : unchanged;
-  const readRecord = (record) => decodedWithRefs(record, decode, onUnreadable, referencesOnly);
-  const readReceipt = (entry) => readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, referencesOnly);
+  const canProject = referencesOnly
+    ? (key) => !decodeOwner?.(key) && (!excludeArtifactInventory || !key.startsWith('artifact/'))
+    : undefined;
+  const readRecord = (record) => decodedWithRefs(record, decode, onUnreadable, canProject?.(record.key));
+  const readReceipt = (entry) => readRetainedReceipt(entry, decode, unpackPayload, onUnreadable, canProject);
   const keepRecord = async (decoded) => {
     if (excludeArtifactInventory && inventoryRecord(decoded, storeId)) return;
     if (onRecord) await onRecord(decoded);
@@ -373,7 +452,7 @@ function writtenValues(request, records) {
   };
 }
 
-export function recordStore(backend, artifacts, { allowInlineLarge = false, storeId } = {}) {
+export function recordStore(backend, artifacts, { allowInlineLarge = false, storeId, protectReferences } = {}) {
   const identity = {};
   const inlineLimit = backend.inlineLimit ?? 16_384;
   const unpackPayload = (payload) => {
@@ -482,7 +561,9 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         );
         if (released && current.value.released) return;
       }
-      const next = { ...value, touchedAt: new Date().toISOString(), released };
+      if (current?.value.deletingBy)
+        throw storeError('ARTIFACT_BUSY', 'This artifact is being reclaimed. Retry after artifact cleanup.');
+      const next = { ...current?.value, ...value, touchedAt: new Date().toISOString(), released };
       const statusKey = key.replace('artifact-uploads/', 'asset-deletions/');
       const deleted = await this.get(statusKey);
       const clear = deleted && !released;
@@ -540,6 +621,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
       excludeArtifactInventory = false,
       onUnreadable,
       referencesOnly = false,
+      decodeOwner,
       onRecord,
       onReceipt,
       issueId,
@@ -549,6 +631,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         storeId,
         onUnreadable,
         referencesOnly,
+        decodeOwner,
         onRecord,
         onReceipt,
         issueId,
@@ -606,7 +689,6 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
           }))
         );
         const records = writes.flatMap((item) => (item.record ? [item.record] : []));
-        const recordReferenceIndexes = records.map(({ value }) => value.referenceIndex ?? null);
         const receiptRecords = records.map(
           ({ key, revision, value: { referenceIndex: _referenceIndex, ...value } }) => ({
             key,
@@ -614,16 +696,16 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
             value,
           })
         );
+        const packedResult = await pack(
+          { operationId: request.operationId, records: receiptRecords },
+          artifacts,
+          allowInlineLarge,
+          inlineLimit
+        );
         const receipt = {
           inputDigest: request.inputDigest,
-          result: await pack(
-            { operationId: request.operationId, records: receiptRecords },
-            artifacts,
-            allowInlineLarge,
-            inlineLimit
-          ),
-          ...(recordReferenceIndexes.some(Boolean) &&
-            boundedReferenceIndex(recordReferenceIndexes) && { recordReferenceIndexes }),
+          result: packedResult,
+          ...receiptReferenceMetadata(packedResult, records),
         };
         const projection = backend.retainedIssuePayloads
           ? request.writes.map(({ key, value }, index) =>
@@ -641,9 +723,13 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
           const { sha256, bytes } = receipt.result.ref;
           receiptProjection.assets.push(sha256 + ':' + bytes);
         }
-        const committed = await observeActivity('stores', 'Write records', { store: storeId }, () =>
-          backend.commit({ ...request, writes, receipt, projection, receiptProjection })
-        );
+        const publish = () =>
+          observeActivity('stores', 'Write records', { store: storeId }, () =>
+            backend.commit({ ...request, writes, receipt, projection, receiptProjection })
+          );
+        const committed = protectReferences
+          ? await protectReferences(references([request.writes, writes, receipt]), publish)
+          : await publish();
         if (committed === receipt) return writtenValues(request, records);
         const result = await unpack(committed.result, artifacts);
         return {

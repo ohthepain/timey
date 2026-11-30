@@ -61,7 +61,7 @@ export function sequentialProofBlocker(attempt, retained, root) {
 
 function groupProofAttempts(flow, tree, block) {
   return upstreamBlocks(block, flow.blocks)
-    .filter(({ kind }) => supportedBlocks.has(kind))
+    .filter(({ kind }) => supportedBlocks.has(kind) || kind === 'merge')
     .flatMap(currentGroupAttempts)
     .filter((attempt) => ['completed', 'failed', 'blocked'].includes(attempt?.status))
     .filter((attempt) => !tree || attempt.result?.tree === tree)

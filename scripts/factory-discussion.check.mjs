@@ -204,6 +204,7 @@ test('temporary discussion lists enabled skills and invokes selected skills with
     'create-issues',
     'generate-report',
     'local-note',
+    'plan-night-run',
     'sample',
     'skill-installer',
     'ui-design',

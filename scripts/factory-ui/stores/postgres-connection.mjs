@@ -95,7 +95,7 @@ function safePool(options) {
           if (clientErrors.has(client)) return Promise.reject(clientErrors.get(client));
           return query(client, args);
         },
-        release: () => client.release(),
+        release: (discard) => client.release(discard),
       };
     },
     async end() {

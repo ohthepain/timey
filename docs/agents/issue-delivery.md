@@ -261,14 +261,36 @@ Select **Stacked Master** when creating a bug or feature Master. The checkbox
 starts clear. Add the Master to a Work All Night plan, or run its Work block
 directly. Work All Night uses the saved group membership.
 
-List a source prerequisite by full issue ID under `## Blocked by` in the dependent
-report. Work for independent children starts in separate checkouts. Factory
+Add a **Depends on** annotation to the dependent issue and select the issue that
+supplies the contribution. Refer to the child directly even when it belongs to a
+Master. Factory also reads full issue IDs under `## Blocked by` in existing reports.
+A dependency cycle blocks its affected work before dispatch. Work for independent children starts in separate checkouts. Factory
 starts a dependent child at a stack commit containing its prerequisite's merged
-PR. Each child Work must leave a clean commit and report the focused commands
-that checked it. Factory prepares each PR against the current stack and reruns
-those commands serially before landing it. Focused browser commands use the
+PR. A child with a saved standalone checkout cannot start in the stack.
+Factory detaches it and any children that depend on it, records the reason, and
+continues with eligible children. The standalone checkout and its saved work
+remain available from the child issue. Each child Work must leave a clean
+commit and report the focused commands that checked it. Factory prepares each PR
+against the current stack and reruns those commands serially before landing it.
+When Factory updates an existing child PR, it checks that its base still matches
+the stack branch recorded for that publication.
+Focused browser commands use the
 scenario registry from the commit being checked. The final target uses the
 configured Merge policy and GitHub protection.
+
+An outside issue with a typed dependency waits until the prerequisite's
+contribution is present on its own destination branch. A Master can deliver an
+attached child's verified contribution before human acceptance. Factory checks
+the current destination tree for that contribution, so a later revert removes
+eligibility. When a Master detaches a child, the child can satisfy the dependency
+by delivering independently or as part of a subsequent Master.
+
+In Night Run, a child whose Work has stopped and needs human input is detached
+with its dependents. Factory preserves the saved request and checkout on the
+child and continues with eligible work. Night Run retries temporary connection
+failures during focused and assembled checks on the same clean commit up to
+three times, with delays. Work whose status is uncertain still pauses the run
+for reconciliation.
 
 For Work that requires a newer running Factory, add `## Requires Factory protocol`
 with the required integer on the next line. Factory checks that requirement
@@ -281,18 +303,34 @@ links, focused check evidence, and full-suite revisions. If Work stops before
 the first integration, Retry reuses the original stack and completed child
 commits when the delivery target, local stack and remote stack still agree at
 the saved base. Factory checks each saved checkout and reruns focused checks
-before merging its child PR. After all attached children have been integrated,
+before merging its child PR.
+Retry can resume a partially integrated stack when the local and remote stack
+match and each recorded integration matches the current history and saved
+focused proof. Valid completed child Work is reused.
+
+After all attached children have been integrated,
 Retry can also reuse their evidence while running the full suite on a clean,
 committed repair above the retained remote stack. Factory checks the report
 checksum, membership, remote stack and target before running verification.
-Other changes to the stack or target require reconciliation. Factory attempts
+If the delivery target advances after all children are integrated, merge the
+current target into the clean saved stack, commit any conflict resolution, and
+retry Work. Factory checks that the local stack still contains the retained
+remote stack and the current target. It preserves the original base and runs
+the full suite against the new target. Other changes require reconciliation.
+Factory attempts
 repair before detachment and records the reason on the Master. Detached reports
 stay open and keep their dependency annotations and any retained Work. If the
 assembled suite fails, Factory attempts repair in a separate checkout and tests
-any changed candidate. It can test reversions of a contribution and its
-dependents in another checkout. A passing reversion is required before Factory
-removes their changes and detaches the reports. Final delivery needs a passing
-suite at the recorded stack head and target. A changed target or a check that
-Factory cannot repair pauses delivery for reconciliation. When an assembled stack
+any changed candidate. Each declared evidence file can be up to 25 MB. Keep
+full recordings in the repair checkout and declare a compact evidence file when
+an archive exceeds the limit. Factory can test reversions of a contribution and its
+dependents. Each trial has its own checkout so a conflicting reversion leaves
+the next trial available. A passing reversion is required before Factory
+removes their changes and detaches the reports. Merge uses its automatic repair
+loop for target conflicts and failed checks. When the candidate or destination
+changes, Factory checks that the branch contains the verified stack and reruns
+the full suite against the new destination before pushing. The updated PR must
+still satisfy GitHub protection. A check that Factory cannot repair pauses
+delivery for reconciliation. When an assembled stack
 cannot pass, Factory opens a draft PR for inspection and retains the failed suite
 evidence.

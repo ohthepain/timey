@@ -6,11 +6,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { latestCurrentAttempt } from './factory-ui/flow-block-data.mjs';
 import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
+import { groupProofRows } from './factory-ui/flow-group-proof.mjs';
+import { issueContribution } from './factory-ui/flow-issue-contribution.mjs';
 import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { git } from './factory-ui/common.mjs';
 import { gitFixture } from './git-fixture.mjs';
+import { repairableBlocker } from './factory-ui/strategy-repair.mjs';
 
 const suiteSource = `
   import assert from 'node:assert/strict';
@@ -24,7 +28,7 @@ const focusedSource = `
   assert.ok(existsSync(process.argv[2]));
 `;
 
-function transport(t, fixture, events) {
+function transport(t, fixture, events, beforeReady) {
   const { root, git: source } = fixture;
   const remote = gitFixture(t, 'stack-remote-');
   remote.git('config', 'core.bare', 'true');
@@ -63,6 +67,11 @@ function transport(t, fixture, events) {
       if (args[1].includes('/branches?'))
         return remote.git('for-each-ref', '--format=%(refname:short)%09%(objectname)', 'refs/heads');
       if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      if (args[1].includes('/git/commits/')) {
+        const sha = args[1].split('/').at(-1);
+        const [tree, ...parents] = remote.git('show', '-s', '--format=%T %P', sha).split(' ');
+        return JSON.stringify({ sha, tree: { sha: tree }, parents: parents.map((sha) => ({ sha })) });
+      }
       assert.fail('Unexpected GitHub request ' + args.join(' '));
     },
     async publish({ branch }, head, { title, draft = false }) {
@@ -89,6 +98,7 @@ function transport(t, fixture, events) {
     },
     async ready(pr) {
       assert.equal(pr.target, 'dev', 'Child PRs should not enter final review.');
+      await beforeReady?.(pr);
       return { head: pr.head.sha, target: read(pr.target), checks: [] };
     },
     async merge(number, head, { beforeMerge, requireFreshTarget }) {
@@ -145,11 +155,20 @@ function workExecutor(event, commands, work, events) {
 
 async function project(
   t,
-  { work = async () => {}, policy = 'automatic', suite = suiteSource, shared = false, beforeFocused } = {}
+  {
+    work = async () => {},
+    policy = 'automatic',
+    suite = suiteSource,
+    shared = false,
+    beforeFocused,
+    beforeReady,
+    repair,
+  } = {}
 ) {
   const f = gitFixture(t, 'stack-project-');
   f.root = f.git('rev-parse', '--show-toplevel');
   mkdirSync(join(f.root, '.issues'));
+  writeFileSync(join(f.root, '.gitignore'), '.issues/\n');
   mkdirSync(join(f.root, 'fixture'));
   writeFileSync(join(f.root, 'fixture', 'focus.mjs'), focusedSource);
   writeFileSync(join(f.root, 'fixture', 'suite.mjs'), suite);
@@ -165,7 +184,7 @@ async function project(
       '\n```\n'
   );
   const events = [];
-  const remote = transport(t, f, events);
+  const remote = transport(t, f, events, beforeReady);
   writeFileSync(
     join(f.root, '.issues', 'issue-delivery-config.json'),
     JSON.stringify({
@@ -184,12 +203,13 @@ async function project(
     ownServer() {},
     guard() {},
   };
-  const verifyStack = async (ctx, { checkout, base }, folder, run, commands) => {
+  const verifyStack = async (ctx, { checkout, base, branch }, folder, run, commands) => {
     const log = join(folder, 'command.log');
     mkdirSync(folder, { recursive: true });
     const head = git(checkout, 'rev-parse', 'HEAD');
     const kind = commands ? 'focused' : 'suite';
     const event = { event: kind, head, base, commands };
+    if (ctx.block.kind === 'merge') event.remoteHead = remote.read(branch);
     events.push(event);
     if (commands) await beforeFocused?.();
     try {
@@ -202,7 +222,13 @@ async function project(
       throw Object.assign(error, { verificationFailure: {} });
     }
   };
-  const options = { provider: remote.provider, verifyStack, verifyWork: async () => ({ evidence: [] }) };
+  const options = {
+    provider: remote.provider,
+    verifyStack,
+    verifyWork: async () => ({ evidence: [] }),
+    mergeDelay: async () => {},
+    repair,
+  };
   const commands = (name) => ['node', 'fixture/focus.mjs', name];
   const executor = createFlowExecutor(service, options);
   const childWork = workExecutor('work', commands, work, events);
@@ -285,7 +311,12 @@ async function project(
     const result = attempt.evidence.find(({ key }) => key === 'stackedRun');
     return { issue, flow, attempt, report: JSON.parse(readFileSync(result.path, 'utf8')) };
   };
-  return { action, capture, events, flows, group, remote, runNight, readWork };
+  const dependsOn = async (issueId, targetIssueId) =>
+    issueAnnotations(service).mutate(
+      { action: 'add', type: 'dependency', annotationId: randomUUID(), issueId, targetIssueId },
+      { kind: 'user', id: 'fixture' }
+    );
+  return { action, capture, dependsOn, events, flows, group, remote, runNight, readWork };
 }
 
 const dependency = (id) => '## Blocked by\n\n' + id + '\n';
@@ -448,6 +479,88 @@ test('Work All Night integrates parallel child Work serially before the protecte
   checked(f, run, report);
 });
 
+test('Night Run repairs a stacked CI failure and verifies the repaired commit before pushing it', async (t) => {
+  let failedHead;
+  let repairedHead;
+  const f = await project(t, {
+    beforeReady(pr) {
+      if (pr.head.sha === repairedHead) return;
+      failedHead = pr.head.sha;
+      throw repairableBlocker('ci-failure', 'The required browser check failed.');
+    },
+    repair(error) {
+      assert.equal(error.code, 'ci-failure');
+      const { checkout } = f.flows.read(f.flows.selected(master.id)).workspace;
+      assert.equal(git(checkout, 'rev-parse', 'HEAD'), failedHead);
+      writeFileSync(join(checkout, 'fix'), 'Repair the browser failure\n');
+      git(checkout, 'add', 'fix');
+      git(checkout, 'commit', '-qm', 'Repair the browser failure');
+      repairedHead = git(checkout, 'rev-parse', 'HEAD');
+      return { status: 'completed' };
+    },
+  });
+  const children = [await f.capture('first'), await f.capture('second')];
+  const master = await f.group(children, 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const { flow, attempt, report } = f.readWork(master.id);
+  assert.equal(attempt.result.head, failedHead);
+  const merge = latestCurrentAttempt(flow.blocks.find(({ kind }) => kind === 'merge'));
+  assert.deepEqual(merge.result.stackedVerification, {
+    head: repairedHead,
+    target: attempt.result.base,
+    children,
+    sourceHead: failedHead,
+  });
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+  assert.deepEqual(
+    f.events.filter(({ event, status }) => event === 'suite' && status === 'passed').map(({ head }) => head),
+    [failedHead, repairedHead]
+  );
+  assert.equal(f.events.filter(({ event }) => event === 'merge').at(-1).head, repairedHead);
+  assert.equal(f.events.findLast(({ event }) => event === 'suite').remoteHead, failedHead);
+  const proof = groupProofRows(flow, merge.result.tree, {}, f.flows.service.root);
+  for (const id of children) {
+    assert.equal(proof.get(id)?.status, 'passed');
+    const { base, revision } = report.children.find((child) => child.id === id).integration;
+    assert.deepEqual(issueContribution(f.flows, f.flows.selected(id)), { base, revision });
+  }
+});
+
+test('Night Run repairs a target conflict and verifies the stack on the new target', async (t) => {
+  let target;
+  const f = await project(t, {
+    beforeReady() {
+      if (target) return;
+      const root = f.flows.service.root;
+      writeFileSync(join(root, 'first'), 'An independent destination change\n');
+      git(root, 'add', 'first');
+      git(root, 'commit', '-qm', 'Advance target with a conflict');
+      target = git(root, 'rev-parse', 'HEAD');
+      git(root, 'push', 'origin', 'HEAD:refs/heads/dev');
+    },
+    repair(error) {
+      assert.equal(error.code, 'target-conflict');
+      const { checkout } = f.flows.read(f.flows.selected(master.id)).workspace;
+      assert.equal(git(checkout, 'rev-parse', 'MERGE_HEAD'), target);
+      writeFileSync(join(checkout, 'first'), 'first\nAn independent destination change\n');
+      git(checkout, 'add', 'first');
+      git(checkout, 'commit', '-qm', 'Resolve the destination conflict');
+      return { status: 'completed' };
+    },
+  });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const suite = f.events.findLast(({ event }) => event === 'suite');
+  const merged = f.events.findLast(({ event }) => event === 'merge');
+  assert.equal(suite.base, target);
+  assert.equal(suite.head, merged.head);
+  assert.notEqual(suite.remoteHead, merged.head);
+  assert.equal(merged.base, target);
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+});
+
 test('Work All Night detaches both failed and runtime-incompatible prerequisite chains and holds final review only', async (t) => {
   const f = await project(t, {
     policy: 'human-first',
@@ -574,6 +687,123 @@ test('Work All Night verifies an attributable reversion and withholds a stack th
   checked(stalled, failed, saved.report);
 });
 
+test('Typed Night Run dependencies order Stacked Work and check the current destination before acceptance', async (t) => {
+  const f = await project(t, {
+    shared: true,
+    async work(name, checkout) {
+      if (name.startsWith('dependent')) assert.ok(existsSync(join(checkout, 'prerequisite')));
+    },
+  });
+  const prerequisite = await f.capture('prerequisite');
+  const child = await f.capture('dependent-child');
+  const downstream = await f.capture('dependent-downstream');
+  const afterRevert = await f.capture('dependent-after-revert');
+  const otherBranch = await f.capture('dependent-other-branch');
+  for (const id of [child, downstream, afterRevert, otherBranch]) await f.dependsOn(id, prerequisite);
+  const root = f.flows.service.root;
+  git(root, 'push', 'origin', 'dev:refs/heads/other');
+  await f.action('destination', {
+    issueId: otherBranch,
+    revision: f.flows.read(f.flows.selected(otherBranch)).revision,
+    branch: 'other',
+  });
+  const master = await f.group([child, prerequisite], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const { report } = f.readWork(master.id);
+  const childStart = f.events.find(({ event, name }) => event === 'work' && name === 'dependent-child');
+  const integration = report.children.find(({ id }) => id === prerequisite).integration.revision;
+  assert.equal(childStart.base, integration);
+  assert.equal(f.flows.selected(prerequisite).closed, false);
+  assert.equal(f.flows.selected(master.id).closed, false);
+  const eligible = (await f.runNight(downstream)).issues[0];
+  assert.equal(eligible.status, 'merged', eligible.summary);
+  const elsewhere = (await f.runNight(otherBranch)).issues[0];
+  assert.equal(elsewhere.status, 'paused');
+  assert.match(elsewhere.summary, /Blocked by prerequisite/);
+  assert.ok(!f.events.some(({ name }) => name === 'dependent-other-branch'));
+
+  const target = f.remote.read('dev');
+  git(root, 'fetch', 'origin', 'dev');
+  git(root, 'checkout', '--detach', target);
+  git(root, 'revert', '--no-edit', '-m', '1', integration);
+  git(root, 'push', 'origin', 'HEAD:refs/heads/dev');
+  const reverted = f.remote.read('dev');
+  assert.equal(git(root, 'merge-base', reverted, integration), integration);
+  const waiting = (await f.runNight(afterRevert)).issues[0];
+  assert.equal(waiting.status, 'paused');
+  assert.match(waiting.summary, /Blocked by prerequisite/);
+  assert.ok(!f.events.some(({ name }) => name === 'dependent-after-revert'));
+
+  git(root, 'revert', '--no-edit', reverted);
+  git(root, 'push', 'origin', 'HEAD:refs/heads/dev');
+  const restored = (await f.runNight(afterRevert)).issues[0];
+  assert.equal(restored.status, 'merged', restored.summary);
+  proof.push({
+    fixture: 'Typed dependency delivery before acceptance and after reversion',
+    childStart,
+    integration,
+    beforeAcceptance: eligible.status,
+    onOtherDestination: elsewhere.summary,
+    reverted,
+    whileReverted: waiting.summary,
+    restored: restored.status,
+  });
+});
+
+test('Typed Night Run dependencies wait after stack detachment until independent delivery', async (t) => {
+  const f = await project(t, { shared: true });
+  const regression = await f.capture('regression');
+  const sibling = await f.capture('sibling');
+  const dependent = await f.capture('after-detachment');
+  await f.dependsOn(dependent, regression);
+  const master = await f.group([regression, sibling], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const { report } = f.readWork(master.id);
+  const detached = report.children.find(({ id }) => id === regression);
+  assert.equal(detached.status, 'detached');
+  const waiting = (await f.runNight(dependent)).issues[0];
+  assert.equal(waiting.status, 'paused');
+  assert.match(waiting.summary, /Blocked by regression/);
+  assert.ok(!f.events.some(({ name }) => name === 'after-detachment'));
+
+  const delivered = (await f.runNight(regression)).issues[0];
+  assert.equal(delivered.status, 'merged', delivered.summary);
+  const eligible = (await f.runNight(dependent)).issues[0];
+  assert.equal(eligible.status, 'merged', eligible.summary);
+  proof.push({
+    fixture: 'Typed dependency after stack detachment',
+    detached: detached.reason,
+    waiting: waiting.summary,
+    separatelyDelivered: delivered.status,
+    dependent: eligible.status,
+  });
+});
+
+test('Typed Night Run dependencies identify cycles before affected Work starts', async (t) => {
+  const f = await project(t, { shared: true });
+  const first = await f.capture('cycle-first');
+  const second = await f.capture('cycle-second', dependency(first));
+  await f.dependsOn(first, second);
+  const standalone = (await f.runNight(first)).issues[0];
+  assert.equal(standalone.status, 'paused');
+  assert.match(standalone.summary, /Dependency cycle/);
+  const unrelated = await f.capture('unrelated');
+  const master = await f.group([first, second, unrelated], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
+  const { report } = f.readWork(master.id);
+  const names = f.events.filter(({ event }) => event === 'work').map(({ name }) => name);
+  assert.deepEqual(names, ['unrelated']);
+  assert.ok(
+    report.children
+      .filter(({ status }) => status === 'detached')
+      .every(({ reason }) => reason.includes('Dependency cycle'))
+  );
+  proof.push({ fixture: 'Mixed annotation and report dependency cycle', standalone: standalone.summary, names });
+});
+
 test('Master creation defaults to the existing flow', async (t) => {
   const f = await project(t);
   const children = [await f.capture('bug', '', 'bug'), await f.capture('feature')];
@@ -585,20 +815,102 @@ test('Master creation defaults to the existing flow', async (t) => {
   );
 });
 
+test('Stacked Work detaches a child with its own checkout and preserves its committed work', async (t) => {
+  const f = await project(t, { policy: 'human-first' });
+  const child = await f.capture('already-started');
+  const dependent = await f.capture('dependent', dependency(child));
+  const sibling = await f.capture('independent');
+  const master = await f.group([child, dependent, sibling], 'stacked');
+  const issue = f.flows.selected(child);
+  const flow = f.flows.read(issue);
+  const root = f.flows.service.root;
+  const checkout = join(root, '.issues', 'issue-work', child);
+  const base = git(root, 'rev-parse', 'HEAD');
+  const branch = 'codex/issue-' + child;
+  mkdirSync(join(root, '.issues', 'issue-work'), { recursive: true });
+  git(root, 'worktree', 'add', '-b', branch, checkout, base);
+  writeFileSync(join(checkout, 'saved.txt'), 'Independent work\n');
+  git(checkout, 'add', 'saved.txt');
+  git(checkout, 'commit', '-qm', 'Keep standalone work');
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  flow.workspace = { checkout, branch, base };
+  const saved = await f.flows.store.save(flow, flow.revision);
+
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'ready', run.issues[0].summary);
+  const outcome = f.readWork(master.id);
+  assert.deepEqual(
+    outcome.report.children.map(({ status }) => status),
+    ['detached', 'detached', 'integrated']
+  );
+  assert.match(outcome.report.children[0].reason, /standalone checkout/);
+  assert.match(outcome.report.children[1].reason, /Depends on already-started/);
+  assert.deepEqual(
+    f.events.filter(({ event }) => event === 'work').map(({ name }) => name),
+    ['independent']
+  );
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), head);
+  assert.deepEqual(f.flows.read(f.flows.selected(child)).workspace, saved.workspace);
+  assert.equal(f.flows.selected(child).closed, false);
+});
+
+test('Night Run leaves child input for separate work and retries a temporary focused check', async (t) => {
+  let checks = 0;
+  const f = await project(t, {
+    policy: 'human-first',
+    beforeFocused() {
+      if (++checks === 1) throw Object.assign(Error('Fixture connection timed out.'), { code: 'ETIMEDOUT' });
+    },
+    async work(name) {
+      if (name === 'needs-input')
+        return { status: 'blocked', summary: 'A child decision is needed.', input: { message: 'Choose an option.' } };
+    },
+  });
+  const blocked = await f.capture('needs-input');
+  const dependent = await f.capture('dependent', dependency(blocked));
+  const sibling = await f.capture('sibling');
+  const master = await f.group([blocked, dependent, sibling], 'stacked');
+  const run = await f.runNight(master.id);
+  assert.equal(run.issues[0].status, 'ready', run.issues[0].summary);
+  const outcome = f.readWork(master.id);
+  assert.deepEqual(
+    outcome.report.children.map(({ status }) => status),
+    ['detached', 'detached', 'integrated']
+  );
+  assert.match(outcome.report.children[0].reason, /needs human input/);
+  const child = f.flows.read(f.flows.selected(blocked));
+  const attempt = child.blocks.find(({ kind }) => kind === 'work').attempts.at(-1);
+  assert.equal(attempt.input.message, 'Choose an option.');
+  assert.ok(existsSync(attempt.stackedWorkspace.checkout));
+  assert.equal(checks, 2);
+  assert.equal(f.events.filter(({ event, name }) => event === 'work' && name === 'sibling').length, 1);
+  assert.equal(f.remote.prs.length, 2);
+});
+
 test('Retry reuses the saved stack and child commits after a focused runner error', async (t) => {
+  const firstCanFinish = Promise.withResolvers();
   let interrupt = true;
   const f = await project(t, {
+    async work(name) {
+      if (name === 'first') await firstCanFinish.promise;
+    },
     beforeFocused() {
       if (!interrupt) return;
       interrupt = false;
+      firstCanFinish.resolve();
       throw Error('The focused runner rejected a new scenario.');
     },
   });
-  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  const first = await f.capture('first');
+  const second = await f.capture('second');
+  const master = await f.group([first, second], 'stacked');
   await f.runNight(master.id);
   const saved = f.readWork(master.id);
   assert.match(saved.attempt.summary, /rejected a new scenario/);
   const initialPR = f.remote.prs[0];
+  assert.ok(initialPR.branch.endsWith(second));
+  const initialHead = f.remote.read(initialPR.branch);
+  f.remote.provider.config.target = saved.report.branch;
   const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
   await f.action('continue', { issueId: master.id, blockId: block.id, revision: saved.flow.revision });
   await f.flows.active.get(master.id)?.task;
@@ -608,6 +920,37 @@ test('Retry reuses the saved stack and child commits after a focused runner erro
   assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
   assert.equal(f.remote.prs.length, 2);
   assert.equal(initialPR.state, 'closed');
+  assert.notEqual(f.remote.read(initialPR.branch), initialHead, 'Retry updates the retained child PR head.');
+  assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
+});
+
+test('Retry resumes a partially integrated stack without repeating completed child work', async (t) => {
+  let checks = 0;
+  const f = await project(t, {
+    beforeFocused() {
+      if (++checks === 2) throw Error('The second child check was interrupted.');
+    },
+  });
+  const hooks = join(f.flows.service.root, '.git', 'hooks');
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, 'pre-merge-commit'), '#!/bin/sh\nnode -e "process.stdout.write(\'x\'.repeat(1100000))"\n', {
+    mode: 0o700,
+  });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.match(saved.attempt.summary, /second child check was interrupted/);
+  assert.equal(saved.report.children.filter(({ status }) => status === 'integrated').length, 1);
+  const initialIntegration = f.events.find(({ event }) => event === 'merge');
+  const resumedRun = await f.runNight(master.id);
+  assert.equal(resumedRun.issues[0].status, 'merged', resumedRun.issues[0].summary);
+  const resumed = f.readWork(master.id);
+  assert.equal(resumed.report.branch, saved.report.branch);
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+  assert.equal(
+    f.events.filter(({ event, number }) => event === 'merge' && number === initialIntegration.number).length,
+    1
+  );
   assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
 });
 
@@ -635,6 +978,75 @@ test('Retry verifies a committed repair above the retained integrated children',
   assert.deepEqual(resumed.report.children, saved.report.children);
   assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
   assert.equal(f.events.filter(({ event }) => event === 'merge').length, 2);
+});
+
+test('A conflicting stack reversion leaves the next removal trial available', async (t) => {
+  const f = await project(t, { suite: "throw Error('Unrepairable stack');" });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  const { checkout } = saved.flow.workspace;
+  writeFileSync(join(checkout, 'first'), 'Changed after integration\n');
+  git(checkout, 'add', 'first');
+  git(checkout, 'commit', '-qm', 'Modify the integrated first contribution');
+  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
+  await f.action('continue', {
+    issueId: master.id,
+    blockId: block.id,
+    revision: saved.flow.revision,
+  });
+  await f.flows.active.get(master.id)?.task;
+  const resumed = f.readWork(master.id);
+  assert.match(resumed.attempt.summary, /withheld final delivery/);
+  assert.match(resumed.report.removals[0].summary, /could not revert/);
+  assert.equal(resumed.report.removals[1].phase, 'detachment-recheck');
+});
+
+test('Retry verifies retained integrations after the current delivery target is merged locally', async (t) => {
+  const f = await project(t, {
+    suite:
+      "import assert from 'node:assert/strict'; import { existsSync } from 'node:fs'; assert.ok(existsSync('next-target'));",
+  });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.equal(saved.attempt.status, 'blocked');
+  const { checkout, base } = saved.flow.workspace;
+  const root = f.flows.service.root;
+  writeFileSync(join(root, 'next-target'), 'New target change\n');
+  git(root, 'add', 'next-target');
+  git(root, 'commit', '-qm', 'Advance the delivery target');
+  const target = git(root, 'rev-parse', 'HEAD');
+  git(root, 'push', 'origin', 'HEAD:refs/heads/dev');
+
+  const retry = async () => {
+    const { flow } = f.readWork(master.id);
+    const block = flow.blocks.find(({ kind }) => kind === 'work');
+    await f.action('continue', { issueId: master.id, blockId: block.id, revision: flow.revision });
+    await f.flows.active.get(master.id)?.task;
+    return f.readWork(master.id);
+  };
+  const unreconciled = await retry();
+  assert.equal(unreconciled.attempt.status, 'blocked');
+  assert.match(unreconciled.attempt.summary, /delivery target has advanced/i);
+
+  git(checkout, 'merge', '--no-edit', target);
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  const resumed = await retry();
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.flow.workspace.base, base);
+  assert.equal(resumed.attempt.result.stackedVerification.target, target);
+  assert.equal(resumed.attempt.result.stackedVerification.head, head);
+  assert.deepEqual(resumed.report.children, saved.report.children);
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+  assert.equal(f.events.filter(({ event }) => event === 'merge').length, 2);
+  assert.deepEqual(f.events.filter(({ event }) => event === 'suite').at(-1), {
+    event: 'suite',
+    head,
+    base: target,
+    commands: undefined,
+    status: 'passed',
+  });
 });
 
 test.after(() => {

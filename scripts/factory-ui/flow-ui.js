@@ -101,7 +101,6 @@ import { reorderedBlocks } from './flow-order.mjs';
       selection: null,
       scan: null,
       group: null,
-      overnight: null,
       view: 'open',
       query: '',
       matches: null,
@@ -110,6 +109,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     };
   }
   let folderSelection = emptyFolderSelection();
+  let folderDeletionReview;
   let inspectedFile = null;
   let inspectorRender;
   let folderConfig = null;
@@ -128,7 +128,13 @@ import { reorderedBlocks } from './flow-order.mjs';
       void load(true);
     },
   });
+  const composerDock = window.createChatComposerDock({
+    request: json,
+    post,
+    openConversation: openComposerConversation,
+  });
   const projectSettingsUI = window.createProjectSettingsUI({
+    visibilityChanged: composerDock.moveTo,
     request: json,
     changed: () => {
       state.storeSelection = null;
@@ -438,6 +444,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (!response.ok) {
       throw Object.assign(new Error(result.error || result.message || `The request failed (${response.status}).`), {
         status: response.status,
+        groupingReset: result.groupingReset,
       });
     }
     return result;
@@ -467,7 +474,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function postFlowAction(input) {
     // Proposal deletion may scan retained evidence across stores before it can confirm.
-    if (input.action === 'delete-pending-issue') return post('flow-action', input);
+    if (['delete-pending-issue', 'discard-work'].includes(input.action)) return post('flow-action', input);
     return waitForFlowResponse((signal) => post('flow-action', input, signal), 30_000);
   }
 
@@ -477,11 +484,15 @@ import { reorderedBlocks } from './flow-order.mjs';
     changed: () => load(true),
   });
 
+  let selectedInvestigation = initialDestination.projectTab === 'investigate' ? initialDestination.issue : null;
   const projectHome = window.createProjectHomeUI({
+    composerDock,
     request: json,
     post,
-    navigateHome: (projectTab) => navigateWorkspace({ projectTab }),
+    navigateHome: (projectTab) =>
+      navigateWorkspace({ projectTab, issue: projectTab === 'investigate' ? selectedInvestigation : null }),
     navigateIssue: selectIssue,
+    navigateInvestigation: (issue) => navigateWorkspace({ projectTab: 'investigate', issue }),
     nightIndex: () => ({
       ...state.index,
       newActionsPaused: state.newActionsPaused,
@@ -513,16 +524,12 @@ import { reorderedBlocks } from './flow-order.mjs';
       const result = await post('issue-discuss-action', { issueId: id, action: 'create' });
       if (discussIssue !== id || issueDiscuss) return;
       issueDiscuss = window.createProjectDiscussUI({
+        ...window.workspaceDiscussion({ kind: 'issue', ownerId: id }, json, post),
         rootId: 'issue-discuss',
         idPrefix: 'issue-',
-        fixedConversation: true,
-        draftKey: () => id,
-        request: (path) =>
-          path === '/api/project-discuss' || path.startsWith('/api/project-discuss?')
-            ? json('/api/issue-discuss?issue=' + encodeURIComponent(id))
-            : json(path),
-        post: (_path, input) =>
-          post('issue-discuss-action', { ...input, issueId: id, conversationId: result.selected.id }),
+        dock: composerDock,
+        workspaceChat: { kind: 'issue', ownerId: id, context: state.view.issue.title },
+        initialConversation: result.selected.id,
       });
       await issueDiscuss.setVisible(true);
     } catch (failure) {
@@ -530,6 +537,87 @@ import { reorderedBlocks } from './flow-order.mjs';
       error.hidden = false;
       error.textContent = failure.message;
     }
+  }
+
+  let folderDiscussOpen = false;
+  let folderDiscuss;
+  let mountedFolder;
+
+  function configuredFolder() {
+    return state.index.folderSettings?.find(({ name }) => name === state.folder);
+  }
+
+  function setFolderDiscuss(open) {
+    folderDiscussOpen = open;
+    renderFolderDiscuss();
+  }
+
+  async function mountFolderDiscuss(owner, token) {
+    const workspaceChat = { kind: 'folder', ownerId: owner.id };
+    const options = window.workspaceDiscussion(workspaceChat, json, post);
+    try {
+      const result = await options.post('', { action: 'create' });
+      if (mountedFolder !== token) return;
+      folderDiscuss = window.createProjectDiscussUI({
+        ...options,
+        rootId: 'folder-discuss',
+        idPrefix: 'folder-',
+        workspaceChat,
+        dock: composerDock,
+        initialConversation: result.selected.id,
+      });
+      await folderDiscuss.setVisible(true);
+    } catch (failure) {
+      if (mountedFolder !== token) return;
+      const error = $('folder-discuss-error');
+      error.textContent = failure.message;
+      error.hidden = false;
+    }
+  }
+
+  function renderFolderDiscuss() {
+    const owner = configuredFolder();
+    const open = Boolean(folderDiscussOpen && owner);
+    const toggle = $('folder-discuss-toggle');
+    toggle.hidden = !owner;
+    toggle.setAttribute('aria-pressed', String(open));
+    toggle.textContent = open ? 'Show folder' : 'Discuss';
+    $('folder-discuss-panel').hidden = !open;
+    $('folder-workspace').toggleAttribute('data-folder-discuss-open', open);
+    if (mountedFolder?.id === (open ? owner.id : undefined)) return;
+    void folderDiscuss?.setVisible(false);
+    folderDiscuss?.destroy();
+    folderDiscuss = null;
+    const host = $('folder-discuss');
+    host.replaceWith(host.cloneNode(false));
+    $('folder-discuss-error').hidden = true;
+    mountedFolder = open ? { id: owner.id } : null;
+    if (open) void mountFolderDiscuss(owner, mountedFolder);
+  }
+
+  $('folder-discuss-toggle').addEventListener('click', () => setFolderDiscuss(!folderDiscussOpen));
+
+  function openComposerConversation(entry) {
+    projectSettingsUI.returnToWorkspace(() => selectComposerConversation(entry));
+  }
+
+  function selectComposerConversation({ kind, ownerId, conversationId }) {
+    if (kind === 'project') {
+      navigateWorkspace({ projectTab: 'discuss', conversation: conversationId });
+      return projectHome.openDiscussion(conversationId);
+    }
+    if (kind === 'issue') {
+      if (state.issueId !== ownerId) selectIssue(ownerId);
+      return setIssueDiscuss(true);
+    }
+    if (kind === 'folder') {
+      const owner = state.index.folderSettings?.find(({ id }) => id === ownerId);
+      if (!owner) return toast('This folder is unavailable.');
+      if (state.folder !== owner.name) selectFolder(owner.name);
+      return setFolderDiscuss(true);
+    }
+    navigateWorkspace({ projectTab: 'night' });
+    return projectHome.openNightDiscussion(ownerId, conversationId);
   }
 
   function renderIssueDiscuss() {
@@ -672,7 +760,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       $('connection-status').innerHTML = '<span class="connection-dot"></span> Live · Watching for changes';
       $('connection-status').title = result.storeStatus?.checkedAt
         ? `Shared data last checked ${date(result.storeStatus.checkedAt)}`
-        : 'Remote data is checked periodically.';
+        : 'Use Refresh to check remote data.';
       if (announce) state.error = '';
       const { observedAt, remoteObservedAt, remoteAttemptedAt, ...environment } = result.environment || {};
       const { checkedAt, ...storeStatus } = result.storeStatus || {};
@@ -739,6 +827,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.sequence += 1;
     state.loading = false;
     state.pending = true;
+    let groupingReset;
     try {
       state.error = '';
       renderErrors();
@@ -751,11 +840,12 @@ import { reorderedBlocks } from './flow-order.mjs';
       };
       const result = await postFlowAction(input);
       if (result.error) throw new Error(result.error);
-      if (selected === state.issueId && result.flow) applyView(result);
+      if (selected === state.issueId && result.flow?.issueId === selected) applyView(result);
       if (name === 'update-worktree' && result.humanInput?.kind === 'branch-conflict')
         $('branch-repair-dialog').close();
       return result;
     } catch (error) {
+      groupingReset = error.groupingReset;
       const timedOut = error.name === 'TimeoutError';
       const message = timedOut
         ? 'Factory did not confirm the action in time. Check the current issue before retrying.'
@@ -770,6 +860,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     } finally {
       state.pending = false;
       setBusy(false);
+      if (groupingReset) await offerGroupingReset(groupingReset);
     }
   }
 
@@ -886,7 +977,18 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('skip-retro').disabled = busy;
   }
 
+  function updateDiscardAvailability(busy) {
+    const discard = $('discard-work');
+    discard.hidden = !state.view?.canDiscardWork;
+    discard.disabled = busy || storeUnavailable() || state.newActionsPaused;
+  }
+
+  function playbackNeedsApproval(issue) {
+    return issue?.state === 'needs-approval' || issue?.ownership?.attemptId?.startsWith('discard-work:');
+  }
+
   function updatePlaybackAvailability(busy) {
+    updateDiscardAvailability(busy);
     const button = $('issue-playback');
     const playback = state.view?.autoplay;
     const mode = playbackAction(state.view?.flow?.blocks || []);
@@ -894,7 +996,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const routeAction = ['start', 'resume', 'pause'].includes(mode);
     const closed = issue?.location === 'closed' || issue?.status === 'closed';
     const showArchive = mode === 'archive';
-    const pending = state.view?.issue?.state === 'needs-approval';
+    const pending = playbackNeedsApproval(issue);
     button.hidden = mode === 'hidden';
     const issueState = playbackIssueState();
     const indicator = $('closed-issue-indicator');
@@ -914,6 +1016,16 @@ import { reorderedBlocks } from './flow-order.mjs';
       : ['start', 'resume'].includes(mode) && state.newActionsPaused
         ? 'Turn off No new actions to start or resume this issue'
         : '';
+    updateDiscardAvailability(mode, busy);
+  }
+
+  function updateDiscardAvailability(mode, busy) {
+    const { autoplay, issue, flow } = state.view ?? {};
+    const discard = $('discard-issue-work');
+    discard.hidden = mode !== 'resume' || autoplay?.mode !== 'paused' || issue?.state === 'needs-approval';
+    discard.disabled = busy || state.newActionsPaused || storeUnavailable();
+    discard.title = flow?.discarding ? 'Finish discarding work' : 'Discard work';
+    if (flow?.discarding) $('issue-playback').disabled = true;
   }
 
   function selectIssue(id) {
@@ -938,7 +1050,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     return state.search || state.badgeFilter ? state.collapsedSearchFolders : state.collapsedFolders;
   }
 
-  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab }, options) {
+  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
       issue,
@@ -951,6 +1063,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
+    if (conversation) url.searchParams.set('conversation', conversation);
     if (url.href === location.href) return;
     history.pushState(null, '', url);
     restoreWorkspace(options);
@@ -958,6 +1071,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function restoreWorkspace({ reveal = false } = {}) {
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
+    if (projectTab === 'investigate') selectedInvestigation = issue;
     projectHome.selectTab(projectTab);
     if (issue && issue === state.issueId && state.view) {
       if (block !== state.requestedBlock) {
@@ -972,6 +1086,8 @@ import { reorderedBlocks } from './flow-order.mjs';
       render();
       return;
     }
+    discussOpen = false;
+    folderDiscussOpen = false;
     state.folder = folder;
     state.fileFolder = fileFolder;
     folderSelection = emptyFolderSelection();
@@ -1005,7 +1121,11 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function selectBlock(id, { armDeletion = false } = {}) {
     if (state.requestedBlock === id) restoreWorkspace({ reveal: true });
-    else navigateWorkspace({ issue: state.issueId, block: id }, { reveal: true });
+    else
+      navigateWorkspace(
+        { issue: state.issueId, block: id, projectTab: projectHome.isInvestigating() ? 'investigate' : null },
+        { reveal: true }
+      );
     if (armDeletion) state.deleteBlockId = state.blockId;
   }
 
@@ -1149,7 +1269,8 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function canMoveSidebarIssue(id, target) {
     const issue = state.index.issues.find((row) => row.id === id);
-    if (state.pending || !issue || issue.status === 'closed' || issue.activeBlock || issue.readOnly) return false;
+    if (state.pending || !issue || issue.status === 'closed' || issue.readOnly) return false;
+    if (issue.activeBlock && (!issue.groupingStarted || (target && !target.issueMasterDrop))) return false;
     if (!target) return true;
     if (target.issueNightDrop !== undefined) return projectHome.canAddNightIssue(id);
     if (target.issueMasterDrop) {
@@ -1317,20 +1438,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     return Object.hasOwn(runs, state.folder) ? runs[state.folder] : null;
   }
 
-  function overnightActive(run) {
-    return ['running', 'stopping'].includes(run?.status);
-  }
-
   function renderFolderRun() {
-    const preview = $('folder-night-preview');
-    const plan = folderSelection.overnight;
-    preview.hidden = !plan;
-    updateFolderMarkup(
-      preview,
-      plan
-        ? `<h2>Night Run plan</h2><p>${escape(plan.finishLine)}</p><ul>${plan.issues.map((issue) => `<li>${issueLink(issue)}</li>`).join('')}</ul><div class="folder-controls"><button class="primary-button" type="button" data-folder-command="start-night"${state.newActionsPaused ? ' disabled' : ''}>Start overnight run</button><button class="small-button" type="button" data-folder-command="cancel-night">Cancel</button></div>`
-        : ''
-    );
     const report = $('folder-night-report');
     const run = folderRun();
     report.hidden = !run;
@@ -1360,10 +1468,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     };
     const mayGroup =
       folderSelection.view === 'open' &&
-      selected.every((issue) => (issue.groupEligible ?? issue.folderEligible) && !issue.masterId);
-    const mayRun =
-      folderSelection.view === 'open' &&
-      selected.every((issue) => !issue.masterId && !issue.activeBlock && issue.state !== 'needs-approval');
+      selected.every((issue) => (issue.groupEligible ?? issue.folderEligible) || issue.groupingStarted) &&
+      selected.every((issue) => !issue.masterId);
     const mixed = new Set(selected.map(({ type }) => type === 'investigation')).size > 1;
     const groupReason = $('folder-group-reason');
     groupReason.hidden = folderSelection.view !== 'open' || !mixed;
@@ -1371,7 +1477,6 @@ import { reorderedBlocks } from './flow-order.mjs';
       ? ''
       : 'A master cannot mix investigative and non-investigative sub-issues.';
     enable('group', count >= 2 && mayGroup && !mixed);
-    enable('plan-night', count > 0 && mayRun && !overnightActive(folderRun()) && !state.newActionsPaused);
     const visible = folderMembers();
     const selectedVisible = visible.filter((issue) => folderSelection.issueIds.has(issue.id)).length;
     const all = visible.length > 0 && selectedVisible === visible.length;
@@ -1383,6 +1488,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const verb = folderSelection.view === 'closed' ? 'Archive' : 'Start';
     bulk.textContent = all || !selectedVisible ? `${verb} all` : `${verb} selected (${selectedVisible})`;
     bulk.disabled = !selectedVisible || state.pending || (folderSelection.view === 'open' && state.newActionsPaused);
+    enable('delete', selected.some(folderIssueInView) && !state.pending && !state.newActionsPaused);
     document.querySelector('[data-folder-command="recommend"]').disabled = folderSelection.view !== 'open';
     $('folder-scan-form').hidden = folderSelection.view !== 'open';
     $('folder-scan-review').querySelector('button[type="submit"]').disabled = !document.querySelector(
@@ -1390,17 +1496,103 @@ import { reorderedBlocks } from './flow-order.mjs';
     );
   }
 
+  function folderIssueInView(issue) {
+    return issue.folder === state.folder && (issue.status === 'closed') === (folderSelection.view === 'closed');
+  }
+
   function folderMembers() {
-    const closed = folderSelection.view === 'closed';
     const query = folderSelection.query.toLowerCase();
     return state.index.issues.filter(
       (issue) =>
-        issue.folder === state.folder &&
-        (issue.status === 'closed') === closed &&
+        folderIssueInView(issue) &&
         (folderSelection.matches
           ? folderSelection.matches.has(issue.id)
           : `${issue.title} ${issue.issueNumber || ''}`.toLowerCase().includes(query))
     );
+  }
+
+  function renderFolderDeletionBlocked(blocked, labels) {
+    const section = $('folder-delete-blocked');
+    section.hidden = !blocked.length;
+    section.querySelector('ul').innerHTML = blocked
+      .map(
+        ({ id, reason }) =>
+          `<li><details><summary>${escape(labels.get(id) || id)}</summary><p>${escape(reason)}</p></details></li>`
+      )
+      .join('');
+  }
+
+  async function reviewFolderDeletion() {
+    const selection = folderSelection;
+    const issues = state.index.issues.filter((issue) => selection.issueIds.has(issue.id) && folderIssueInView(issue));
+    const selected = issues.map(({ id }) => ({ id, location: 'open' }));
+    if (!selected.length) return;
+    const dialog = $('folder-delete-issues');
+    const status = $('folder-delete-status');
+    const eligible = $('folder-delete-eligible');
+    const confirm = $('folder-delete-confirm');
+    const dismiss = $('folder-delete-dismiss');
+    const review = (folderDeletionReview = Symbol());
+    const entries = new Map(issues.map((issue) => [issue.id, issue]));
+    const labels = new Map(issues.map((issue) => [issue.id, issueLabel(issue)]));
+    status.textContent = 'Checking the selected issues…';
+    eligible.hidden = true;
+    confirm.hidden = true;
+    confirm.onclick = null;
+    dismiss.textContent = 'Cancel';
+    renderFolderDeletionBlocked([], labels);
+    dialog.showModal();
+    try {
+      const preview = await post('project-issue-deletion', { action: 'preview', partial: true, selected });
+      if (!dialog.open || review !== folderDeletionReview) return;
+      for (const { id, title } of preview.issues) labels.set(id, issueLabel({ ...entries.get(id), title }));
+      status.textContent = preview.issues.length
+        ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.'
+        : 'None of the selected issues can be deleted.';
+      eligible.querySelector('ul').innerHTML = preview.issues
+        .map(({ id }) => `<li>${escape(labels.get(id))}</li>`)
+        .join('');
+      eligible.hidden = confirm.hidden = !preview.issues.length;
+      renderFolderDeletionBlocked(preview.blocked, labels);
+      confirm.onclick = () => {
+        if (selection !== folderSelection) {
+          status.textContent = 'The folder view changed. Review the current selection before deleting.';
+          confirm.hidden = true;
+          return;
+        }
+        confirm.onclick = null;
+        const confirmed = preview.issues.map(({ id, basis }) => ({ id, location: 'open', basis }));
+        void applyFolderDeletion(selection, confirmed, preview.blocked, labels);
+      };
+    } catch (error) {
+      if (dialog.open && review === folderDeletionReview) status.textContent = error.message;
+    }
+  }
+
+  async function applyFolderDeletion(selection, selected, blocked, labels) {
+    const status = $('folder-delete-status');
+    const dismiss = $('folder-delete-dismiss');
+    $('folder-delete-confirm').hidden = true;
+    $('folder-delete-eligible').hidden = true;
+    dismiss.disabled = true;
+    status.textContent = 'Checking storage and deleting selected issues…';
+    try {
+      const { results } = await post('project-issue-deletion', { action: 'delete', partial: true, selected });
+      const deleted = results.filter(({ status }) => status === 'deleted');
+      for (const { id } of deleted) selection.issueIds.delete(id);
+      status.textContent = `Deleted ${deleted.length} ${deleted.length === 1 ? 'issue' : 'issues'}.`;
+      const kept = results
+        .filter(({ status }) => status !== 'deleted')
+        .map(({ id, reason }) => ({ id, reason: reason || 'Deletion is awaiting review.' }));
+      renderFolderDeletionBlocked([...blocked, ...kept], labels);
+      await load(true);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      dismiss.disabled = false;
+      dismiss.textContent = 'Dismiss';
+      dismiss.focus();
+    }
   }
 
   function renderFolderBulk() {
@@ -1557,6 +1749,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('graph-region').hidden = selected;
     $('flow-view-title').textContent = 'Issue flow';
     $('issue-folder-content').hidden = !state.folder || missingFolder();
+    renderFolderDiscuss();
     if (!selected) return;
     $('folder-workspace-title').textContent = folderConfig?.folder?.label || state.fileFolder?.name || state.folder;
     if (missingFolder()) return;
@@ -1619,7 +1812,10 @@ import { reorderedBlocks } from './flow-order.mjs';
     const detached = new Set(grouping?.detachedChildren?.map(({ id }) => id));
     const candidates = grouping?.canAttach
       ? state.index.issues.filter(
-          (issue) => issue.folder === state.view.flow.folder && issue.groupEligible && !detached.has(issue.id)
+          (issue) =>
+            issue.folder === state.view.flow.folder &&
+            (issue.groupEligible || (issue.groupingStarted && !issue.masterId)) &&
+            !detached.has(issue.id)
         )
       : [];
     form.hidden = !candidates.length;
@@ -1899,7 +2095,6 @@ import { reorderedBlocks } from './flow-order.mjs';
   function updateFolderSelection(ids) {
     folderSelection.issueIds = new Set(ids);
     folderSelection.group = null;
-    folderSelection.overnight = null;
     folderSelection.bulk = null;
     renderFolderWorkspace();
   }
@@ -1985,22 +2180,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     await folderMoveComplete(result);
   }
 
-  async function previewFolderNight() {
-    folderSelection.overnight = await folderAction('folder-night-plan', {
-      folder: state.folder,
-      issueIds: [...folderSelection.issueIds],
-    });
-    renderFolderWorkspace();
-  }
-
-  async function startFolderNight() {
-    if (!folderSelection.overnight) return;
-    const result = await folderAction('folder-night-start', { planId: folderSelection.overnight.id });
-    if (!result) return;
-    closeFolderPreview('overnight');
-    await load(true);
-  }
-
   async function stopFolderNight() {
     if (await folderAction('folder-night-stop', { folder: state.folder })) await load(true);
   }
@@ -2013,13 +2192,12 @@ import { reorderedBlocks } from './flow-order.mjs';
   const folderCommands = {
     recommend: recommendFolderIssues,
     group: previewFolderGroup,
-    'plan-night': previewFolderNight,
-    'start-night': startFolderNight,
+    'plan-night': () => projectHome.planNightFolder(state.folder),
     'stop-night': stopFolderNight,
-    'cancel-night': () => closeFolderPreview('overnight'),
     'cancel-group': () => closeFolderPreview('group'),
     'cancel-scan': () => closeFolderPreview('scan'),
     bulk: previewFolderBulk,
+    delete: reviewFolderDeletion,
     'run-bulk': runFolderBulk,
     'cancel-bulk': () => closeFolderPreview('bulk'),
   };
@@ -3565,6 +3743,36 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (actions.parentElement !== row) row.append(actions);
   }
 
+  function renderInvestigateWorkspace(issue) {
+    const investigating = projectHome.isInvestigating();
+    const app = $('app');
+    if (investigating) {
+      app.dataset.investigateView = issue ? 'selected' : 'empty';
+      app.setAttribute('role', 'tabpanel');
+      app.setAttribute('aria-labelledby', 'project-tab-investigate');
+      $('flow-view-title').textContent = 'Investigate';
+    } else {
+      delete app.dataset.investigateView;
+      app.removeAttribute('role');
+      app.removeAttribute('aria-labelledby');
+    }
+    projectHome.setInvestigationSelection(state.issueId, issue?.title);
+  }
+
+  function renderProjectWorkspace() {
+    const showHome = !projectHome.isInvestigating() && !state.issueId && !state.folder && !state.fileFolder;
+    projectHome.setVisible(showHome);
+    renderWorkspaceTitle();
+    renderFooterVisibility(showHome);
+    $('app').dataset.homeView = showHome ? 'open' : 'closed';
+    if (showHome) {
+      $('graph-scroll').hidden = true;
+      $('graph-region').hidden = true;
+      document.querySelector('.inspector').hidden = true;
+      $('flow-view-title').textContent = 'Project home';
+    }
+  }
+
   function render() {
     renderSidebar();
     renderFolderWorkspace();
@@ -3614,17 +3822,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderIssueGrouping();
     renderGraph();
     renderIssueTimestamps(issue);
-    const showHome = !state.issueId && !state.folder && !state.fileFolder;
-    projectHome.setVisible(showHome);
-    renderWorkspaceTitle();
-    renderFooterVisibility(showHome);
-    $('app').dataset.homeView = showHome ? 'open' : 'closed';
-    if (showHome) {
-      $('graph-scroll').hidden = true;
-      $('graph-region').hidden = true;
-      document.querySelector('.inspector').hidden = true;
-      $('flow-view-title').textContent = 'Project home';
-    }
+    renderInvestigateWorkspace(issue);
+    renderProjectWorkspace();
     renderIssueDiscuss();
     checkOpenPublication();
     renderInspector();
@@ -4223,7 +4422,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       const result = await json(
         flowFile
           ? `/api/flow-file?issue=${encodeURIComponent(file.issueId)}&path=${encodeURIComponent(path)}`
-          : `/api/shown-file?path=${encodeURIComponent(path)}`
+          : `/api/shown-file?path=${encodeURIComponent(path)}${artifactId ? `&issue=${encodeURIComponent(file.issueId)}&artifact=${encodeURIComponent(artifactId)}` : ''}`
       );
       if (result.error) throw new Error(result.error);
       if (inspectedFile !== file) return;
@@ -4698,6 +4897,9 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('folder-search-status').hidden = true;
     renderFolderWorkspace();
   });
+  $('folder-delete-issues').addEventListener('cancel', (event) => {
+    if ($('folder-delete-dismiss').disabled) event.preventDefault();
+  });
   $('folder-select-all').addEventListener('change', (event) => {
     const ids = new Set(folderSelection.issueIds);
     for (const issue of folderMembers()) {
@@ -4892,7 +5094,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     } = await post('issue-storage-move', { action: 'archive', issueId, issueIds: [issueId] });
     if (result.status === 'archived' || result.status === 'published') {
       state.index.issues = state.index.issues.filter((issue) => issue.id !== issueId);
-      if (state.issueId === issueId) selectIssue(null);
+      if (state.issueId === issueId)
+        navigateWorkspace({ projectTab: projectHome.isInvestigating() ? 'investigate' : null });
       toast('Issue archived.');
     } else if (result.status === 'review') {
       toast('Archive is awaiting review on the shared queue.');
@@ -5114,6 +5317,10 @@ import { reorderedBlocks } from './flow-order.mjs';
     else showError(message);
     if (needsRefresh) void load(true);
   }
+  $('discard-work').addEventListener('click', () => {
+    if (window.confirm('Discard this paused run and release its retained evidence?'))
+      void action('discard-work', { confirmed: true });
+  });
   $('issue-playback').addEventListener('click', () => {
     const mode = playbackAction(state.view?.flow?.blocks || []);
     if (mode === 'pause') return void action('pause');
@@ -5127,6 +5334,27 @@ import { reorderedBlocks } from './flow-order.mjs';
     );
     if (hasDraft) return showError('Save your block settings before starting or resuming. Your drafts are still here.');
     void action('play');
+  });
+  function confirmDiscardWork(title, warning = '') {
+    return window.confirm(
+      warning +
+        'Discard work for ' +
+        title +
+        '?\n\n' +
+        'Factory will stop active work, close the run’s draft PRs, and delete its worktrees and branches, including uncommitted changes. The issue will return to Start.'
+    );
+  }
+
+  async function offerGroupingReset({ issueId, revision, title }) {
+    if (!confirmDiscardWork(title, 'This issue has already started and cannot join the master.\n\n')) return;
+    const result = await action('discard-work', { issueId, revision, confirmed: true }, { global: true });
+    if (!result) return;
+    await load(true);
+    toast('Work discarded. You can try adding the issue to the master again.');
+  }
+
+  $('discard-issue-work').addEventListener('click', () => {
+    if (confirmDiscardWork(state.view.issue.title)) void action('discard-work', { confirmed: true });
   });
   document.addEventListener('factory-actions-paused', ({ detail }) => {
     state.newActionsPaused = detail;
@@ -5165,6 +5393,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       void projectHome.refresh(true);
       return;
     }
+    if (projectHome.isInvestigating()) void projectHome.refresh(true);
     void load(true, true);
     if (state.folder || state.fileFolder)
       void folderSettingsUI.refresh().catch((failure) => showError(failure.message));
@@ -5460,10 +5689,8 @@ import { reorderedBlocks } from './flow-order.mjs';
   let changes;
   let changeSelection;
   let updateTimer;
-  let remoteCheck = false;
 
-  function queueUpdate(remote = false) {
-    remoteCheck ||= remote;
+  function queueUpdate() {
     if (updateTimer || document.hidden) return;
     updateTimer = setTimeout(() => {
       updateTimer = undefined;
@@ -5472,9 +5699,7 @@ import { reorderedBlocks } from './flow-order.mjs';
         queueUpdate();
         return;
       }
-      const refreshRemote = remoteCheck;
-      remoteCheck = false;
-      void load(false, false, refreshRemote);
+      void load();
       if (state.archivedIssues && $('archived-issues')?.open) void loadArchive();
     }, 100);
   }
@@ -5506,13 +5731,14 @@ import { reorderedBlocks } from './flow-order.mjs';
   window.addEventListener('factory-workspace-changed', syncChanges);
   setInterval(updateBlockTimers, 1000);
   setInterval(() => {
-    if (!document.hidden) queueUpdate(true);
+    if (!document.hidden) queueUpdate();
   }, 60_000);
   serverControlUI.watchConnection(() => {
     $('connection-status').className = 'connection offline';
     $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
     renderErrors();
   });
+  if (window === window.top) composerDock.restore();
   void load();
   syncChanges();
 })();
