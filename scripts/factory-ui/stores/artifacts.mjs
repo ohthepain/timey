@@ -78,16 +78,25 @@ class ArtifactStore {
     this.config = config;
     this.root = options.root;
   }
-  async put({ body, mediaType = 'application/octet-stream', purpose }) {
+  async put({ body, mediaType = 'application/octet-stream', purpose, verify = false }) {
     const bytes = await bodyBytes(body);
     requireArtifact(typeof mediaType === 'string' && mediaType.length < 256, 'Choose a valid artifact media type.');
     const ref = reference(this, digest(bytes), bytes.length, mediaType, purpose);
     try {
-      await this.write(ref, bytes);
-      return ref;
+      if (verify) await this.writeVerified(ref, bytes);
+      else await this.write(ref, bytes);
     } catch (error) {
       throw storageFailure(error, 'upload');
     }
+    return ref;
+  }
+  async writeVerified(ref, bytes) {
+    await this.write(ref, bytes);
+    verified(ref, await this.get(ref));
+  }
+  objectIdentity(ref) {
+    validateRef(this, ref);
+    return JSON.stringify([this.kind, this.id, ref.key]);
   }
   async get(ref) {
     validateRef(this, ref);
@@ -133,6 +142,10 @@ class FileArtifacts extends ArtifactStore {
   }
   path(ref) {
     return join(this.directory, this.projectId, ref.sha256);
+  }
+  objectIdentity(ref) {
+    validateRef(this, ref);
+    return JSON.stringify([this.kind, this.path(ref)]);
   }
   async write(ref, bytes) {
     const file = this.path(ref);
@@ -219,6 +232,10 @@ class S3Artifacts extends ArtifactStore {
   objectKey({ key, purpose }) {
     const prefix = purpose === 'coordination' ? 'factory/coordination-artifacts' : this.prefix;
     return `${prefix}/${key}`;
+  }
+  objectIdentity(ref) {
+    validateRef(this, ref);
+    return JSON.stringify([this.kind, this.bucket, this.objectKey(ref)]);
   }
   describeUpload({ sha256, bytes, purpose }) {
     const key = this.projectId + '/sha256/' + sha256;
@@ -358,14 +375,17 @@ class S3Artifacts extends ArtifactStore {
     }
     return outcomes;
   }
-  async write(ref, bytes) {
+  async writeVerified(ref, bytes) {
+    return this.write(ref, bytes, true);
+  }
+  async write(ref, bytes, verify = false) {
     const upload = this.describeUpload(ref);
-    const write = () => this.writeObject(ref, bytes, upload.objectKey);
+    const write = () => this.writeObject(ref, bytes, upload.objectKey, verify);
     if (this.withUpload) return this.withUpload(upload, write);
     await this.registerUpload?.(upload);
     return write();
   }
-  async writeObject(ref, bytes, objectKey) {
+  async writeObject(ref, bytes, objectKey, verify) {
     try {
       await this.client.send(
         new PutObjectCommand({
@@ -381,8 +401,9 @@ class S3Artifacts extends ArtifactStore {
       );
     } catch (error) {
       if (![409, 412].includes(error.$metadata?.httpStatusCode)) throw error;
-      verified(ref, await this.read(ref));
+      return verified(ref, await this.read(ref));
     }
+    if (verify) verified(ref, await this.read(ref));
   }
   async read(ref) {
     try {

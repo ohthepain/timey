@@ -9,6 +9,8 @@ its removal in the open folder when activity ends. The check saves
 availability as selection changes, cancellation, keyboard access to blocked
 reasons, and the exact confirmation list. It checks the saved reports after
 confirmation, including a proposal that becomes busy while the dialog is open.
+It waits for the dialog to finish refreshing the folder before opening the
+result's blocked reason by keyboard.
 The disposable browser fixture saves `folder-delete-selection.json` and
 screenshots of the review and result.
 
@@ -159,7 +161,8 @@ It also opens the full logs for a known Merge error and an unfamiliar Update
 Branch error. The scenario saves commit identities, command order, and log
 details in `merge-target-update.json`. The fixture simulates GitHub responses
 and supplies a candidate check that verifies a clean worktree containing the
-target commit.
+target commit. Merge reads PR metadata before fetching the target. Readiness and
+test-merge requests follow publication of the reconciled candidate.
 
 `node scripts/flow-browser.mjs --project-issues` exercises the Flow Issues queue
 and archival of saved issues.
@@ -389,6 +392,12 @@ checks per-block defaults, personal/project extensions and explicit skill choice
 `node scripts/flow-browser.mjs --block-skills` drives the graph skill picker,
 missing-skill setup option, and saved No skill/skill selections in a disposable project.
 
+`node scripts/flow-browser.mjs --ci-part=1b --activity-indicators --chat-progress`
+checks retained issue and project chat progress. It refreshes an unsaved issue
+conversation note, checks that the draft survives, then submits it and verifies
+the saved message. The PR repair check replays the preceding scenarios from the
+failed browser shard before running this check.
+
 `pnpm run test:factory:env` checks project `.env` credential loading, exported
 environment precedence, and idempotent setup that preserves unrelated values and
 rejects invalid PEM input before writing. It uses disposable directories and keys.
@@ -433,7 +442,8 @@ navigation, and reload. Before exercising Back, it waits for the Home panel to
 be visible. It checks that an idle issue sends no snapshot or UI
 source requests after its initial loads and the live stream's catch-up read.
 The idle window keeps the stream open and gates delayed fixture notifications.
-Later edits exercise live notifications. The scenario drags a real selection
+The background fallback reads a local snapshot, and later edits exercise live
+notifications. The scenario drags a real selection
 across an issue refresh and checks the copied clipboard text. Different requests
 and new tabs retain independent state. The fixture uses disposable conversations
 and issues and starts no model work.
@@ -675,6 +685,9 @@ an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
 timer scenario. Repair workers reproduce the named failures, include necessary
 predecessor scenarios, and return after focused proof so GitHub can check the repaired commit.
+The `--issue-blocker-retries` scenario waits for the prior attempt to release
+the issue, then refreshes the browser snapshot before the Block retry submits
+its revision. The repair record replays the preceding part 1a scenarios in order.
 When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the

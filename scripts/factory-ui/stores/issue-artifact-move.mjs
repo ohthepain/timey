@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { assertStoreState } from './coordination.mjs';
+import { assertStoreState, storeFailure } from './coordination.mjs';
 
 const referenceSchema = z
   .object({
@@ -17,19 +17,17 @@ const owns = (key, ids) =>
   );
 
 function destination(project, id) {
-  const target = project.artifactStores.get(id) || (project.artifacts.id === id && project.artifacts);
+  const active = project.artifacts.physical ?? project.artifacts;
+  const target = project.artifactStores.get(id) || (active.id === id && active);
   assertStoreState(target, 'STORE_UNCONFIGURED', 'Configure the destination Artifact store before moving issues.');
   return target;
 }
-async function verifyCopy(target, source, ref, body) {
-  assertStoreState(
-    ref.sha256 === source.sha256 && ref.bytes === source.bytes && (await target.get(ref)).equals(body),
-    'STORE_MIGRATION_VERIFY',
-    'The copied issue artifact could not be verified.'
-  );
-}
-function nestedSnapshot(ref, body) {
-  if (ref.mediaType !== 'application/json') return null;
+const jsonWhitespace = Buffer.from(' \t\r\n');
+const jsonContainers = Buffer.from('{[');
+
+function nestedSnapshot(body) {
+  const first = body.find((byte) => !jsonWhitespace.includes(byte));
+  if (first === undefined || !jsonContainers.includes(first)) return null;
   try {
     return JSON.parse(body.toString('utf8'));
   } catch {
@@ -37,27 +35,64 @@ function nestedSnapshot(ref, body) {
   }
 }
 
+async function copyAndVerify(source, mapped, target, ref) {
+  const body = await source.get(mapped);
+  const saved = await target
+    .put({ body, mediaType: ref.mediaType, purpose: ref.purpose, verify: true })
+    .catch((error) => {
+      if (error.code !== 'ARTIFACT_MISSING') throw error;
+      throw storeFailure('STORE_MIGRATION_VERIFY', 'The copied issue artifact could not be found during verification.');
+    });
+  assertStoreState(
+    saved.sha256 === ref.sha256 && saved.bytes === ref.bytes,
+    'STORE_MIGRATION_VERIFY',
+    'The copied issue artifact could not be verified.'
+  );
+  return { saved, snapshot: nestedSnapshot(body) };
+}
+
+function ownedReference(target, ref, saved) {
+  const { purpose: _savedPurpose, ...owned } = saved;
+  if (target.kind === 's3' && ref.purpose === 'coordination') owned.purpose = ref.purpose;
+  return owned;
+}
+
+async function finishVisits(visits) {
+  const results = await Promise.allSettled(visits);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+}
+
 async function artifactCollector(project, target, ids) {
   const readers = new Map(await Promise.all(ids.map(async (id) => [id, await project.issueArtifacts(id)])));
   const copies = new Map();
   const ownedCopies = new Map(ids.map((id) => [id, new Map()]));
   const visited = new Set();
+  async function verifiedCopy(source, mapped, ref) {
+    const targetRef = { ...mapped, storeId: target.id, purpose: ref.purpose };
+    const identity = JSON.stringify([
+      await source.objectIdentity(mapped),
+      await target.objectIdentity(targetRef),
+      mapped.bytes,
+    ]);
+    if (!copies.has(identity)) copies.set(identity, copyAndVerify(source, mapped, target, ref));
+    return copies.get(identity);
+  }
   async function copy(ref, issueId) {
-    const identity = JSON.stringify([ref.storeId, ref.sha256, ref.bytes, ref.purpose]);
-    const ownerKey = JSON.stringify([issueId, identity, ref.mediaType]);
+    const ownerKey = JSON.stringify([issueId, ref.storeId, ref.key, ref.sha256, ref.bytes, ref.purpose, ref.mediaType]);
     if (visited.has(ownerKey)) return;
     visited.add(ownerKey);
-    const body = await readers.get(issueId).get(ref);
-    const saved = copies.get(identity) || (await target.put({ body, mediaType: ref.mediaType, purpose: ref.purpose }));
-    await verifyCopy(target, ref, saved, body);
-    copies.set(identity, saved);
-    ownedCopies.get(issueId).set(JSON.stringify([saved.sha256, saved.purpose]), saved);
-    await visit(nestedSnapshot(ref, body), issueId);
+    const { saved, snapshot } = await readers
+      .get(issueId)
+      .get(ref, (source, mapped) => verifiedCopy(source, mapped, ref));
+    const owned = ownedReference(target, ref, saved);
+    ownedCopies.get(issueId).set(JSON.stringify([owned.sha256, owned.purpose]), owned);
+    if (ref.mediaType === 'application/json') await visit(snapshot, issueId);
   }
   async function visit(value, issueId) {
     if (value === null || typeof value !== 'object') return;
     if (referenceSchema.safeParse(value).success) return copy(value, issueId);
-    await Promise.all(Object.values(value).map((entry) => visit(entry, issueId)));
+    await finishVisits(Object.values(value).map((entry) => visit(entry, issueId)));
   }
   return {
     async retain(record) {
@@ -76,7 +111,13 @@ async function ownedRecords(project, ids) {
   );
 }
 async function verifyRetainedCopies(target, sources) {
-  for (const source of sources) for (const ref of source.artifactCopies || []) await target.get(ref);
+  const verified = new Set();
+  for (const ref of sources.flatMap(({ artifactCopies = [] }) => artifactCopies)) {
+    const identity = JSON.stringify([await target.objectIdentity(ref), ref.bytes]);
+    if (verified.has(identity)) continue;
+    await target.get(ref);
+    verified.add(identity);
+  }
 }
 
 export async function prepareIssueArtifactMove(project, operation) {

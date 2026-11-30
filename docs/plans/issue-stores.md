@@ -111,13 +111,24 @@ remain visible as evidence gaps and cannot supply passing verification.
 
 Local progress appears immediately. Other machines receive active progress and
 growing logs through periodic shared updates. Batch those updates. Completion
-must publish the complete retained output and its artifact references. Preserve
-history without appending an unbounded log to a single DynamoDB item.
+must publish the complete retained output and its artifact references. The final
+attempt journal flushes any remaining bytes and retains the ordered progress
+chunk references when their ranges and digests cover the complete journal.
+Evidence readers verify the reconstructed journal against its full digest and
+also accept whole-file references. Preserve history without appending an
+unbounded log to a single DynamoDB item.
 
 Share committed source checkpoints through the Artifact store so another runner
 can continue eligible idle work before Publish. Bind each checkpoint to its
 repository, source revision, tree, and integrity proof. Validate reconstruction
-on the receiving runner. Uploading a checkpoint does not publish the issue branch
+on the receiving runner. When the recorded base precedes the checkpoint, retain
+an incremental Git bundle plus a full recovery bundle. A runner with the base
+downloads the incremental bundle and Git verifies its prerequisite. Runners
+without the base, including empty repositories, download the full bundle. Older
+checkpoints that only contain a full bundle remain restorable. Retaining both
+bundles adds the incremental bundle to the upload cost.
+
+Uploading a checkpoint does not publish the issue branch
 or PR and does not transfer an active process. Uncommitted and ignored files stay
 local under this decision. A new runner still needs its own dependencies and
 credentials, and the existing verification rules apply to its actual candidate.

@@ -75,7 +75,7 @@ import {
   ensureProjectStores,
   testStoreConnection,
   closeProjectStores,
-  hydrateProjectEvidence,
+  openProjectEvidence,
   cleanProjectAssetUploads,
   stageReportDeletionAssets,
   s3ReferenceStatus,
@@ -408,6 +408,9 @@ function storeReadNeeded(path, query) {
   return [
     '/api/issue-store-recovery',
     '/api/flow',
+    '/api/flow-files',
+    '/api/flow-file',
+    '/api/shown-file',
     '/api/queue',
     '/api/issue',
     '/api/issue-report',
@@ -863,8 +866,9 @@ async function read(service, request, response, owner) {
     '/api/document': () => service.readPlan(url.searchParams.get('path')),
     '/api/shown-file': async () => {
       const path = url.searchParams.get('path');
-      await hydrateProjectEvidence(service, null, { path });
-      return service.readShownFile(path);
+      const artifact = url.searchParams.get('artifact');
+      if (artifact) return flows(service).file(issue(selectedIssue), path, artifact);
+      return service.readShownFile((await openProjectEvidence(service, null, path)) ?? path);
     },
     '/api/issue-storage': () => storageResponse(service, url.searchParams.get('location')),
     '/api/issue-storage-report': () =>
@@ -961,8 +965,8 @@ async function readFlowCommandLog(service, request, response) {
   const { searchParams } = new URL(request.url, 'http://localhost');
   const issueId = resolveIssueNumber(service, searchParams.get('issue'));
   requireThat(issueId, 'Choose an issue for this command log.');
-  await hydrateProjectEvidence(service, issueId);
-  const path = flows(service).commandLog(issueId, searchParams.get('artifact'));
+  await ensureProjectStores(service, { display: true, allowCached: true, issueIds: [issueId] });
+  const path = await flows(service).commandLog(issueId, searchParams.get('artifact'));
   const stream = createReadStream(path, { flags: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK });
   await once(stream, 'open');
   response.setHeader('Content-Type', 'text/plain; charset=utf-8');
