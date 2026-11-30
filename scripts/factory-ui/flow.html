@@ -786,6 +786,9 @@
               </select>
               <label class="folder-check"><input id="folder-select-all" type="checkbox" /> Select all</label>
               <button class="small-button" type="button" data-folder-command="bulk" disabled>Start all</button>
+              <button class="small-button danger-button" type="button" data-folder-command="delete" disabled>
+                Delete selected
+              </button>
               <button
                 class="small-button"
                 type="button"
@@ -1388,6 +1391,24 @@
       <p class="muted">Add the next step. Nothing runs until you start it.</p>
       <p id="block-palette-error" class="inline-error" role="alert" hidden></p>
       <div id="block-palette" class="block-palette"></div>
+    </dialog>
+    <dialog id="folder-delete-issues" class="modal" aria-labelledby="folder-delete-issues-heading">
+      <h2 id="folder-delete-issues-heading">Permanently delete selected issues</h2>
+      <p id="folder-delete-status" role="status"></p>
+      <section id="folder-delete-eligible" hidden>
+        <h3>Will be deleted</h3>
+        <ul></ul>
+      </section>
+      <section id="folder-delete-blocked" hidden>
+        <h3>Blocked issues</h3>
+        <ul></ul>
+      </section>
+      <form method="dialog" class="modal-footer">
+        <button class="small-button" id="folder-delete-dismiss" autofocus>Cancel</button>
+        <button class="small-button danger-button" id="folder-delete-confirm" type="button" hidden>
+          Delete permanently
+        </button>
+      </form>
     </dialog>
     <dialog id="issue-closure-dialog" class="modal" aria-labelledby="issue-closure-heading">
       <form id="issue-closure-form">

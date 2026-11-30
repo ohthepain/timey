@@ -5,6 +5,13 @@ active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
 `folder-issue-progress.json` and screenshots of both states.
 
+`node scripts/flow-browser.mjs --folder-delete-selection` checks action
+availability as selection changes, cancellation, keyboard access to blocked
+reasons, and the exact confirmation list. It checks the saved reports after
+confirmation, including a proposal that becomes busy while the dialog is open.
+The disposable browser fixture saves `folder-delete-selection.json` and
+screenshots of the review and result.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting

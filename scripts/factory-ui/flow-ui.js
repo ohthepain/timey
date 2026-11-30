@@ -110,6 +110,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     };
   }
   let folderSelection = emptyFolderSelection();
+  let folderDeletionReview;
   let inspectedFile = null;
   let inspectorRender;
   let folderConfig = null;
@@ -1391,6 +1392,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const verb = folderSelection.view === 'closed' ? 'Archive' : 'Start';
     bulk.textContent = all || !selectedVisible ? `${verb} all` : `${verb} selected (${selectedVisible})`;
     bulk.disabled = !selectedVisible || state.pending || (folderSelection.view === 'open' && state.newActionsPaused);
+    enable('delete', selected.some(folderIssueInView) && !state.pending && !state.newActionsPaused);
     document.querySelector('[data-folder-command="recommend"]').disabled = folderSelection.view !== 'open';
     $('folder-scan-form').hidden = folderSelection.view !== 'open';
     $('folder-scan-review').querySelector('button[type="submit"]').disabled = !document.querySelector(
@@ -1398,17 +1400,103 @@ import { reorderedBlocks } from './flow-order.mjs';
     );
   }
 
+  function folderIssueInView(issue) {
+    return issue.folder === state.folder && (issue.status === 'closed') === (folderSelection.view === 'closed');
+  }
+
   function folderMembers() {
-    const closed = folderSelection.view === 'closed';
     const query = folderSelection.query.toLowerCase();
     return state.index.issues.filter(
       (issue) =>
-        issue.folder === state.folder &&
-        (issue.status === 'closed') === closed &&
+        folderIssueInView(issue) &&
         (folderSelection.matches
           ? folderSelection.matches.has(issue.id)
           : `${issue.title} ${issue.issueNumber || ''}`.toLowerCase().includes(query))
     );
+  }
+
+  function renderFolderDeletionBlocked(blocked, labels) {
+    const section = $('folder-delete-blocked');
+    section.hidden = !blocked.length;
+    section.querySelector('ul').innerHTML = blocked
+      .map(
+        ({ id, reason }) =>
+          `<li><details><summary>${escape(labels.get(id) || id)}</summary><p>${escape(reason)}</p></details></li>`
+      )
+      .join('');
+  }
+
+  async function reviewFolderDeletion() {
+    const selection = folderSelection;
+    const issues = state.index.issues.filter((issue) => selection.issueIds.has(issue.id) && folderIssueInView(issue));
+    const selected = issues.map(({ id }) => ({ id, location: 'open' }));
+    if (!selected.length) return;
+    const dialog = $('folder-delete-issues');
+    const status = $('folder-delete-status');
+    const eligible = $('folder-delete-eligible');
+    const confirm = $('folder-delete-confirm');
+    const dismiss = $('folder-delete-dismiss');
+    const review = (folderDeletionReview = Symbol());
+    const entries = new Map(issues.map((issue) => [issue.id, issue]));
+    const labels = new Map(issues.map((issue) => [issue.id, issueLabel(issue)]));
+    status.textContent = 'Checking the selected issues…';
+    eligible.hidden = true;
+    confirm.hidden = true;
+    confirm.onclick = null;
+    dismiss.textContent = 'Cancel';
+    renderFolderDeletionBlocked([], labels);
+    dialog.showModal();
+    try {
+      const preview = await post('project-issue-deletion', { action: 'preview', partial: true, selected });
+      if (!dialog.open || review !== folderDeletionReview) return;
+      for (const { id, title } of preview.issues) labels.set(id, issueLabel({ ...entries.get(id), title }));
+      status.textContent = preview.issues.length
+        ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.'
+        : 'None of the selected issues can be deleted.';
+      eligible.querySelector('ul').innerHTML = preview.issues
+        .map(({ id }) => `<li>${escape(labels.get(id))}</li>`)
+        .join('');
+      eligible.hidden = confirm.hidden = !preview.issues.length;
+      renderFolderDeletionBlocked(preview.blocked, labels);
+      confirm.onclick = () => {
+        if (selection !== folderSelection) {
+          status.textContent = 'The folder view changed. Review the current selection before deleting.';
+          confirm.hidden = true;
+          return;
+        }
+        confirm.onclick = null;
+        const confirmed = preview.issues.map(({ id, basis }) => ({ id, location: 'open', basis }));
+        void applyFolderDeletion(selection, confirmed, preview.blocked, labels);
+      };
+    } catch (error) {
+      if (dialog.open && review === folderDeletionReview) status.textContent = error.message;
+    }
+  }
+
+  async function applyFolderDeletion(selection, selected, blocked, labels) {
+    const status = $('folder-delete-status');
+    const dismiss = $('folder-delete-dismiss');
+    $('folder-delete-confirm').hidden = true;
+    $('folder-delete-eligible').hidden = true;
+    dismiss.disabled = true;
+    status.textContent = 'Checking storage and deleting selected issues…';
+    try {
+      const { results } = await post('project-issue-deletion', { action: 'delete', partial: true, selected });
+      const deleted = results.filter(({ status }) => status === 'deleted');
+      for (const { id } of deleted) selection.issueIds.delete(id);
+      status.textContent = `Deleted ${deleted.length} ${deleted.length === 1 ? 'issue' : 'issues'}.`;
+      const kept = results
+        .filter(({ status }) => status !== 'deleted')
+        .map(({ id, reason }) => ({ id, reason: reason || 'Deletion is awaiting review.' }));
+      renderFolderDeletionBlocked([...blocked, ...kept], labels);
+      await load(true);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      dismiss.disabled = false;
+      dismiss.textContent = 'Dismiss';
+      dismiss.focus();
+    }
   }
 
   function renderFolderBulk() {
@@ -2028,6 +2116,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     'cancel-group': () => closeFolderPreview('group'),
     'cancel-scan': () => closeFolderPreview('scan'),
     bulk: previewFolderBulk,
+    delete: reviewFolderDeletion,
     'run-bulk': runFolderBulk,
     'cancel-bulk': () => closeFolderPreview('bulk'),
   };
@@ -4726,6 +4815,9 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('folder-search-form').reset();
     $('folder-search-status').hidden = true;
     renderFolderWorkspace();
+  });
+  $('folder-delete-issues').addEventListener('cancel', (event) => {
+    if ($('folder-delete-dismiss').disabled) event.preventDefault();
   });
   $('folder-select-all').addEventListener('change', (event) => {
     const ids = new Set(folderSelection.issueIds);
