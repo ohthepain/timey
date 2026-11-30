@@ -608,6 +608,8 @@ directory. A failure in any shard fails the assembled verification.
 a failed GitHub check and resolving a target conflict during Stacked Master
 Merge. Both cases check that the full suite passes on the updated candidate
 before it is pushed and the run continues.
+It also covers retrying Stacked Work after merging the current delivery target
+into a stack with a child that was detached before integration.
 
 The Flow **Verify** block can check saved, uncommitted source changes. Its
 verification and step audit must report the same snapshot tree. The source

@@ -1002,15 +1002,17 @@ test('A conflicting stack reversion leaves the next removal trial available', as
   assert.equal(resumed.report.removals[1].phase, 'detachment-recheck');
 });
 
-test('Retry verifies retained integrations after the current delivery target is merged locally', async (t) => {
+test('Retry verifies retained integrations after Fix Branch with an unintegrated child already detached', async (t) => {
   const f = await project(t, {
     suite:
       "import assert from 'node:assert/strict'; import { existsSync } from 'node:fs'; assert.ok(existsSync('next-target'));",
   });
-  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  const detached = await f.capture('newer', '## Requires Factory protocol\n\n2\n');
+  const master = await f.group([await f.capture('first'), detached, await f.capture('second')], 'stacked');
   await f.runNight(master.id);
   const saved = f.readWork(master.id);
   assert.equal(saved.attempt.status, 'blocked');
+  assert.equal(saved.report.children.find(({ id }) => id === detached)?.status, 'detached');
   const { checkout, base } = saved.flow.workspace;
   const root = f.flows.service.root;
   writeFileSync(join(root, 'next-target'), 'New target change\n');
