@@ -16,6 +16,7 @@ import { withProtectedReferences, withProtectedUpload } from './factory-ui/store
 import { gitFixture } from './git-fixture.mjs';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
 import { openPostgresRecords } from './factory-ui/stores/providers/postgres.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
@@ -27,6 +28,7 @@ import { retireDeletionCleanupReceipt } from './factory-ui/stores/deletion-recei
 import { runMetadataOperation } from './factory-ui/stores/metadata-operation.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
 import { collectS3Uploads, queueReleasedIssueAssets, stageReportAssets } from './factory-ui/stores/asset-cleanup.mjs';
+import { collectAssetReferences } from './factory-ui/stores/asset-references.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { backfillSequentialMemberships } from './factory-ui/stores/sequential-membership.mjs';
 import { exactMembershipOrder, planMembershipChanges } from './factory-ui/issue-memberships.mjs';
@@ -783,6 +785,136 @@ function mockS3(beforeDelete) {
     },
   };
 }
+
+test('S3 retained receipt metadata limits body GETs to released owners and legacy receipts', async (t) => {
+  const client = mockS3();
+  const reads = [];
+  const unreadable = new Map();
+  const f = await fixture(t, 'files', {
+    config: { bucket: 'disposable-fixture', prefix: 'receipt-proof', region: 'us-east-1' },
+    client: {
+      async send(command) {
+        if (command instanceof GetObjectCommand) {
+          const { Key } = command.input;
+          reads.push(Key);
+          if (unreadable.get(Key) === 'missing') throw Object.assign(Error('Missing receipt'), { name: 'NoSuchKey' });
+          if (unreadable.get(Key) === 'corrupt')
+            return { Body: { transformToByteArray: async () => Buffer.from('corrupt') } };
+        }
+        return client.send(command);
+      },
+    },
+  });
+  const registry = f.project.assetUploadRegistry();
+  const raw = await openFilesRecords({ id: 'files' }, { root: f.root, projectId: f.project.projectId });
+  const compatibility = recordStore(
+    {
+      ...raw,
+      commit(request) {
+        const { inputDigest, result } = request.receipt;
+        const receipt = { inputDigest, result };
+        if (request.operationId === 'incomplete' && request.receipt.resultReferenceIndex) {
+          const { records, ...index } = request.receipt.resultReferenceIndex;
+          receipt.resultReferenceIndex = { ...index, records: records.slice(1) };
+        }
+        return raw.commit({ ...request, receipt });
+      },
+    },
+    f.physical,
+    { storeId: 'files' }
+  );
+  f.physical.registerUpload = (upload) => registry.registerArtifactUpload(upload);
+  const [shared, released, legacyEvidence, peerEvidence] = await Promise.all(
+    ['shared evidence', 'released evidence', 'legacy evidence', 'peer evidence'].map((body) => f.physical.put({ body }))
+  );
+  const file = (name, ref) => ({ path: '/fixture/' + name, sha256: ref.sha256, ref });
+  const padding = 'x'.repeat(20_000);
+  const commit = (id, writes, store = f.records) =>
+    store.commit({ operationId: id, expected: writes.map(({ key }) => ({ key, revision: null })), writes });
+  const mixed = await commit('mixed', [
+    { key: 'evidence/released', value: { files: [file('shared', shared), file('released', released)], padding } },
+    { key: 'evidence/peer', value: { files: [file('peer', shared)], padding } },
+    { key: 'private/mixed/one', value: padding.slice(0, 9_000) },
+    { key: 'private/mixed/two', value: padding.slice(0, 9_000) },
+  ]);
+  const objectKey = (ref) => f.physical.describeUpload(ref).objectKey;
+  const [affectedBody, peerBody] = await Promise.all(
+    ['evidence/released', 'evidence/peer'].map(async (key) => objectKey((await raw.get(key)).value.ref))
+  );
+  for (const id of ['packed-a', 'packed-b', 'legacy', 'incomplete']) {
+    // Each value fits inline, but together they spill the operation result.
+    const value = { ref: id === 'legacy' ? legacyEvidence : peerEvidence, padding: padding.slice(0, 9_000) };
+    const saved = await commit(
+      id,
+      [
+        { key: 'private/' + id + '/one', value },
+        { key: 'private/' + id + '/two', value },
+      ],
+      ['legacy', 'incomplete'].includes(id) ? compatibility : f.records
+    );
+    await f.records.removeRecords({
+      operationId: 'remove-' + id,
+      expected: saved.records.map(({ key, revision }) => ({ key, revision })),
+    });
+  }
+  const affected = mixed.records.find(({ key }) => key === 'evidence/released');
+  await f.records.removeRecords({
+    operationId: 'remove-affected',
+    expected: [{ key: affected.key, revision: affected.revision }],
+  });
+  const { path, sha256 } = file('released', released);
+  await commit('release-one-owner', [{ key: 'artifact-releases/released/file', value: { path, sha256 } }]);
+
+  const receiptKey = async (id) => {
+    const { result } = await raw.receipt(id);
+    assert.equal(result.encoding, 'artifact');
+    return objectKey(result.ref);
+  };
+  const [mixedKey, packedA, packedB, legacyKey, incompleteKey] = await Promise.all(
+    ['mixed', 'packed-a', 'packed-b', 'legacy', 'incomplete'].map(receiptKey)
+  );
+  reads.length = 0;
+  const edges = await collectAssetReferences(f.project);
+  const scanReads = [...reads];
+  const owners = (ref) =>
+    [...edges.values()].filter(({ object }) => object.sha256 === ref.sha256).map(({ owner }) => owner);
+  assert.deepEqual(owners(shared).sort(), [
+    ['receipt', 'mixed', 'evidence/peer'],
+    ['receipt', 'mixed', 'evidence/released'],
+    ['record', 'evidence/peer'],
+  ]);
+  assert.deepEqual(owners(released), []);
+  assert.equal(owners(legacyEvidence).length, 2);
+  assert.equal(owners(peerEvidence).length, 6);
+
+  const later = Date.now() + 31 * 60 * 1000;
+  for (const [key, fault, code] of [
+    [affectedBody, 'missing', 'ARTIFACT_MISSING'],
+    [legacyKey, 'missing', 'ARTIFACT_MISSING'],
+    [incompleteKey, 'corrupt', 'ARTIFACT_CORRUPT'],
+  ]) {
+    unreadable.set(key, fault);
+    await assert.rejects(collectS3Uploads(f.project, registry, { now: later }), { code });
+    assert.ok(await f.physical.inspect(legacyEvidence));
+    assert.ok(await f.physical.inspect(peerEvidence));
+    assert.ok(await f.physical.inspect(released));
+    unreadable.delete(key);
+  }
+  assert.equal(await collectS3Uploads(f.project, registry, { now: later }), 1);
+  assert.ok(await f.physical.inspect(shared));
+  assert.ok(await f.physical.inspect(legacyEvidence));
+  assert.equal(await f.physical.inspect(released), null);
+
+  t.diagnostic(
+    JSON.stringify({
+      retained: [...edges.values()].map(({ owner, object }) => [owner, object]).sort(),
+      bodyGets: scanReads,
+      cleanup: { missing: 'protected', corrupt: 'protected', shared: 'retained', released: 'reclaimed' },
+    })
+  );
+  assert.ok([packedA, packedB, peerBody].every((key) => !scanReads.includes(key)));
+  assert.deepEqual(scanReads.sort(), [mixedKey, affectedBody, legacyKey, incompleteKey].sort());
+});
 
 test('S3 collection handles deleted reports, abandoned uploads, and non-issue last-reference removal', async (t) => {
   const f = await fixture(t, 'files', {

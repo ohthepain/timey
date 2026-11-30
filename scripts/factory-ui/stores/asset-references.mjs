@@ -50,7 +50,8 @@ export async function collectAssetReferences(project, uploads, { onReference, sk
   for (const store of sources.values()) {
     await store.retainedPayloads({
       excludeArtifactInventory: true,
-      referencesOnly: releases.size === 0,
+      referencesOnly: true,
+      decodeOwner: (key) => releases.has(key),
       onRecord(record) {
         if (countsAsOwner(record)) add(['record', record.key], ownedRefs(record));
         else if (record.payloadRef) add(['record-payload', record.key], [record.payloadRef]);

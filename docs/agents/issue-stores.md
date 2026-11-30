@@ -273,8 +273,11 @@ the index basis, rebuild it before deleting again.
 Factory records an S3 object's bucket, key, and digest in a separate
 Coordination namespace before uploading it. This entry survives a failed
 metadata write and identifies the attempted upload. Reference-only inventory
-can use a bounded projection saved with new overflow records and operation
-receipts. Older and larger records fall back to reading the original payload.
+uses bounded reference metadata saved with new overflow records and operation
+receipts. The scan opens packed receipts whose metadata is missing or incomplete,
+and decodes evidence manifests for owners with release markers. Other indexed
+owners in the same receipt can still use their reference metadata. When omitting
+Artifact inventory, the scan verifies potential self-inventory against its body.
 The upload catalog records physical locations. Current records and retained
 receipts supply recorded ownership.
 Reference reconciliation stores one record per owner and S3 object identity.
