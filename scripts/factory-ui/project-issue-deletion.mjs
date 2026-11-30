@@ -3,6 +3,7 @@ import { digest, requireThat } from './common.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
 import { deleteArchivedIssueReport } from './issue-report-storage.mjs';
+import { requireUnmergedIssue } from './merged-issue.mjs';
 import { checkedArchivedReport } from './project-archive-deletion.mjs';
 import { backgroundAction } from './server-action-inventory.mjs';
 
@@ -21,6 +22,35 @@ function reviewIssue(service, workflow, { id, location }) {
   const flow = workflow.read(issue);
   requireThat(!flowWorkspace(service, flow), 'This issue has a workspace that needs cleanup first.');
   return { id, location, title: issue.title, reportBasis: digest(issue.content), revision: flow.revision };
+}
+
+function rowBasis(row) {
+  return digest(JSON.stringify(row));
+}
+
+async function reviewSelectionIssue(service, workflow, entry) {
+  const row = reviewIssue(service, workflow, entry);
+  if (row.location === 'open') {
+    requireUnmergedIssue(service.root, row.id);
+    workflow.groups.requireScopeStable(row.id);
+    if (service.projectStores)
+      await workflow.requireAvailableClaim({ issueId: row.id, action: 'delete-pending-issue' });
+  }
+  return row;
+}
+
+async function reviewSelection(service, workflow, selected) {
+  const issues = [];
+  const blocked = [];
+  for (const entry of selected) {
+    try {
+      const row = await reviewSelectionIssue(service, workflow, entry);
+      issues.push({ id: row.id, title: row.title, basis: rowBasis(row) });
+    } catch (error) {
+      blocked.push({ id: entry.id, reason: error.message });
+    }
+  }
+  return { issues, blocked };
 }
 
 async function deleteIssue(service, workflow, row) {
@@ -46,6 +76,12 @@ async function deleteIssue(service, workflow, row) {
   return 'deleted';
 }
 
+async function deleteSelectionIssue(service, workflow, entry) {
+  const row = await reviewSelectionIssue(service, workflow, entry);
+  requireThat(entry.basis === rowBasis(row), 'This issue changed after review. Review it again before deleting.');
+  return deleteIssue(service, workflow, row);
+}
+
 function requeueUnblockedIssues(pending, deferred, deleted) {
   for (const [row, holders] of deferred) {
     if (!holders.every((id) => deleted.has(id))) continue;
@@ -54,7 +90,7 @@ function requeueUnblockedIssues(pending, deferred, deleted) {
   }
 }
 
-async function deleteReviewedIssues(service, workflow, rows, onProgress) {
+async function deleteReviewedIssues(rows, onProgress, apply) {
   const results = new Map();
   const deleted = new Set();
   const deferred = new Map();
@@ -63,7 +99,7 @@ async function deleteReviewedIssues(service, workflow, rows, onProgress) {
     results.delete(row.id);
     onProgress({ currentId: row.id, processed: results.size, deleted: deleted.size, total: rows.length });
     try {
-      const status = await deleteIssue(service, workflow, row);
+      const status = await apply(row);
       results.set(row.id, { id: row.id, status });
       if (status === 'deleted') {
         deleted.add(row.id);
@@ -83,7 +119,12 @@ async function deleteReviewedIssues(service, workflow, rows, onProgress) {
   );
 }
 
-export async function deleteProjectIssues(service, workflow, { action, selected, basis }, onProgress = () => {}) {
+export async function deleteProjectIssues(
+  service,
+  workflow,
+  { action, selected, basis, partial = false },
+  onProgress = () => {}
+) {
   service.ownServer();
   requireThat(['preview', 'delete'].includes(action), 'Choose whether to review or confirm deletion.');
   requireThat(
@@ -96,16 +137,26 @@ export async function deleteProjectIssues(service, workflow, { action, selected,
       new Set(selected.map(({ id }) => id)).size === selected.length,
     'Select between 1 and 500 distinct saved issues.'
   );
-  const rows = selected.map((row) => reviewIssue(service, workflow, row));
-  const reviewedBasis = digest(JSON.stringify(rows));
-  if (action === 'preview') return { basis: reviewedBasis, issues: rows.map(({ id, title }) => ({ id, title })) };
-  requireThat(basis === reviewedBasis, 'The selected issues changed. Review them again before deleting.');
+  let rows;
+  if (partial) {
+    if (action === 'preview') return reviewSelection(service, workflow, selected);
+    requireThat(
+      selected.every((row) => typeof row.basis === 'string' && /^[a-f0-9]{64}$/.test(row.basis)),
+      'Review each issue before confirming deletion.'
+    );
+    rows = selected;
+  } else {
+    rows = selected.map((row) => reviewIssue(service, workflow, row));
+    const reviewedBasis = digest(JSON.stringify(rows));
+    if (action === 'preview') return { basis: reviewedBasis, issues: rows.map(({ id, title }) => ({ id, title })) };
+    requireThat(basis === reviewedBasis, 'The selected issues changed. Review them again before deleting.');
+  }
   service.issueStorageTasks ||= new Set();
   const task = backgroundAction(
     'project-issue-deletion',
     'selected',
     'Delete selected issues',
-    rows.map(({ title }) => title).join(', ')
+    rows.map(({ id, title }) => title || id).join(', ')
   );
   requireThat(
     ![...service.issueStorageTasks].some(({ id }) => id === task.id),
@@ -113,7 +164,8 @@ export async function deleteProjectIssues(service, workflow, { action, selected,
   );
   service.issueStorageTasks.add(task);
   try {
-    return { results: await deleteReviewedIssues(service, workflow, rows, onProgress) };
+    const apply = partial ? deleteSelectionIssue : deleteIssue;
+    return { results: await deleteReviewedIssues(rows, onProgress, (row) => apply(service, workflow, row)) };
   } finally {
     service.issueStorageTasks.delete(task);
   }

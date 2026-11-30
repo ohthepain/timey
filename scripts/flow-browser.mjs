@@ -28,6 +28,7 @@ import {
   blockerWorkspaceChecks,
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
+import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
 import { mergeStateBrowserChecks } from './flow-browser-merge-state.mjs';
@@ -79,7 +80,11 @@ import { flowFolderSettingsBrowserChecks } from './flow-browser-folder-settings.
 import { flowFollowupsBrowserChecks } from './flow-browser-followups.mjs';
 import { investigationProposals } from './investigation-followups-fixture.mjs';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
-import { projectNavigationBrowserChecks, unavailableNavigationIssue } from './flow-browser-project-navigation.mjs';
+import {
+  projectInvestigateBrowserChecks,
+  projectNavigationBrowserChecks,
+  unavailableNavigationIssue,
+} from './flow-browser-project-navigation.mjs';
 import {
   projectHomeBrowserChecks,
   investigationFlowsBrowserChecks,
@@ -404,11 +409,32 @@ const server = createFactoryServer(service, {
     if (name === 'flow/overrides/blocks/work.md') workOverrideWatcherEvents.push({ at: Date.now() });
   },
 });
+const traceFailures = process.env.TIMEY_FLOW_BROWSER_TRACE === '1';
+const serverLog = { requests: [] };
+if (traceFailures) {
+  server.once('listening', () => {
+    serverLog.address = server.address();
+  });
+  server.prependListener('request', (request, response) => {
+    const at = Date.now();
+    response.once('close', () => {
+      serverLog.requests.push({
+        at,
+        elapsedMs: Date.now() - at,
+        method: request.method,
+        path: request.url.split('?')[0],
+        status: response.headersSent ? response.statusCode : null,
+        completed: response.writableFinished,
+      });
+    });
+  });
+}
 const require = createRequire(import.meta.url);
 const playwrightRequire = createRequire(require.resolve('@playwright/cli/package.json'));
 const { chromium } = playwrightRequire('playwright');
 const runner = { node: process.version, playwright: playwrightRequire('playwright/package.json').version };
 let browser;
+let tracing;
 let page;
 let issueId;
 let worktreeIssueId;
@@ -465,6 +491,7 @@ async function assertCleanSidebarConsole() {
   assert.deepEqual(
     consoleErrorsAfterExpectedResponses([
       ['/api/issue-decision', 400, 'The test rejected the pending close.'],
+      ['/api/local-notes-action', 400, 'Local notes changed. Refresh before saving this edit.'],
       ['/api/server-heap', 503, 'The test made the heap reading unavailable.'],
       ['/api/flow-action', 400, 'Approve this issue before starting work.'],
       ['/api/flow-action', 400, 'A selected issue changed. Review and save the draft again before starting.'],
@@ -706,6 +733,10 @@ try {
   browser = await chromium.launch({ headless: true, channel: 'chrome', ignoreDefaultArgs: ['--hide-scrollbars'] });
   runner.browser = browser.version();
   const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
+  if (traceFailures) {
+    await context.tracing.start({ screenshots: true, snapshots: true });
+    tracing = context.tracing;
+  }
   page = await context.newPage();
   if (process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
   page.setDefaultTimeout(15000);
@@ -772,7 +803,6 @@ try {
     const ids = await seedSidebarOverflow();
     await page.goto('/');
     await page.locator('#sidebar-file-tree details').first().waitFor();
-    await page.locator('#local-notes-toggle').click();
     await page.evaluate(() => {
       const notes = document.getElementById('local-note-list');
       const files = document.getElementById('sidebar-file-tree');
@@ -848,6 +878,9 @@ try {
   await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
   );
+  await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
+    folderDeletionBrowserChecks({ page, project, service, output, candidate })
+  );
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
       page,
@@ -896,6 +929,11 @@ try {
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
       projectNavigationBrowserChecks({ page, poll, screenshot, output, candidate, project, service, root })
+    )
+  );
+  await check(flowBrowserScenarioNames['--project-investigate'], () =>
+    withQueueConfiguration({ page, project, root }, () =>
+      projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot })
     )
   );
   await check(inboxFlowCheck, () => inboxFlowBrowserChecks({ page, service, project, poll, screenshot, output }));
@@ -1619,7 +1657,7 @@ try {
 
     const groupButton = page.locator('[data-folder-command="group"]');
     assert.equal(await groupButton.innerText(), 'Create master issue');
-    assert.equal(await page.locator('[data-folder-command="bulk"] + [data-folder-command="group"]').count(), 1);
+    assert.equal(await page.locator('[data-folder-command="bulk"] ~ [data-folder-command="group"]').count(), 1);
     await clickAction(groupButton);
     const combined = page.locator('#folder-master-wording');
     const wording = await combined.inputValue();
@@ -3424,6 +3462,9 @@ try {
   if (page) await screenshot('failure').catch(() => {});
   process.exitCode = 1;
 } finally {
+  await tracing?.stop(passed ? {} : { path: join(output, 'trace.zip') }).catch((error) => {
+    console.error('Unable to finish the browser trace: ' + error.message);
+  });
   if (page && process.env.NODE_V8_COVERAGE) {
     const scripts = await page.coverage.stopJSCoverage().catch(() => []);
     const result = scripts.flatMap((script) => {
@@ -3441,6 +3482,7 @@ try {
   server.closeAllConnections();
   if (server.listening) await new Promise((done) => server.close(done));
   service.close();
+  if (traceFailures && !passed) writeFileSync(join(output, 'server.log.json'), JSON.stringify(serverLog, null, 2));
   writeFileSync(join(output, 'browser.log.json'), JSON.stringify(logs, null, 2));
   writeFileSync(
     join(output, 'results.json'),
@@ -3453,7 +3495,7 @@ try {
         output,
         project,
         files: readdirSync(output, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && /\.(?:json|png)$/.test(entry.name))
+          .filter((entry) => entry.isFile() && (/\.(?:json|png)$/.test(entry.name) || entry.name === 'trace.zip'))
           .filter(({ name }) => !['browser.log.json', 'results.json'].includes(name))
           .map(({ name }) => ({
             name,

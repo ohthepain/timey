@@ -709,19 +709,29 @@ test('Master creation defaults to the existing flow', async (t) => {
 });
 
 test('Retry reuses the saved stack and child commits after a focused runner error', async (t) => {
+  const firstCanFinish = Promise.withResolvers();
   let interrupt = true;
   const f = await project(t, {
+    async work(name) {
+      if (name === 'first') await firstCanFinish.promise;
+    },
     beforeFocused() {
       if (!interrupt) return;
       interrupt = false;
+      firstCanFinish.resolve();
       throw Error('The focused runner rejected a new scenario.');
     },
   });
-  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  const first = await f.capture('first');
+  const second = await f.capture('second');
+  const master = await f.group([first, second], 'stacked');
   await f.runNight(master.id);
   const saved = f.readWork(master.id);
   assert.match(saved.attempt.summary, /rejected a new scenario/);
   const initialPR = f.remote.prs[0];
+  assert.ok(initialPR.branch.endsWith(second));
+  const initialHead = f.remote.read(initialPR.branch);
+  f.remote.provider.config.target = saved.report.branch;
   const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
   await f.action('continue', { issueId: master.id, blockId: block.id, revision: saved.flow.revision });
   await f.flows.active.get(master.id)?.task;
@@ -731,6 +741,7 @@ test('Retry reuses the saved stack and child commits after a focused runner erro
   assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
   assert.equal(f.remote.prs.length, 2);
   assert.equal(initialPR.state, 'closed');
+  assert.notEqual(f.remote.read(initialPR.branch), initialHead, 'Retry updates the retained child PR head.');
   assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
 });
 

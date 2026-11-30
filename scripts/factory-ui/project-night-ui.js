@@ -321,6 +321,8 @@
     function renderRunControls() {
       $('night-stop').hidden = snapshot?.status !== 'running';
       $('night-stop').disabled = pending;
+      $('night-delete').hidden = !snapshot || ['draft', 'running', 'stopping'].includes(snapshot.status);
+      $('night-delete').disabled = pending;
       plannerToggle.disabled = pending;
       $('night-new').disabled = pending;
       $('night-status').textContent = runStatus();
@@ -602,6 +604,16 @@
         snapshot = await flowAction('project-night-stop', { runId });
         await changed();
       });
+    $('night-delete').onclick = () => {
+      const id = runId;
+      if (!window.confirm('Delete this saved Night Run report? The issues and their current state will be kept.'))
+        return;
+      void perform(async () => {
+        await flowAction('project-night-delete', { runId: id });
+        await changed();
+        selectRemainingRun(id);
+      });
+    };
     $('night-suggest').onclick = () =>
       void perform(async () => {
         const method = strategy();

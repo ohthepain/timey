@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
+import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
@@ -142,6 +143,7 @@ async function verifyRun({ page, service, poll, rows, master }) {
     const runningTab = page.locator('[data-night-tab][aria-selected="true"]');
     const runningId = await runningTab.getAttribute('data-night-tab');
     assert.equal(await page.locator('[data-night-close="' + runningId + '"]').count(), 0);
+    assert.equal(await page.locator('#night-plan').getByRole('button', { name: 'Delete', exact: true }).count(), 0);
     const runningStatus = await rows.first().innerText();
     release.resolve();
     await poll(
@@ -241,6 +243,7 @@ async function checkDraftTabs(page) {
   const temporary = page.locator('[data-night-tab][aria-selected="true"]:not([data-night-tab="' + firstDraftId + '"])');
   await temporary.waitFor();
   const id = await temporary.getAttribute('data-night-tab');
+  assert.equal(await page.locator('#night-plan').getByRole('button', { name: 'Delete', exact: true }).count(), 0);
   const discard = page.locator('[data-night-close="' + id + '"]');
   page.once('dialog', (dialog) => void dialog.dismiss());
   await discard.click();
@@ -263,6 +266,88 @@ async function checkFinishedRunTab(page, flows) {
   await page.locator('#night-new').waitFor();
   assert.equal(await page.locator('[data-night-tab="' + id + '"]').count(), 0);
   return { id, status: retained.status, retainedIssues: retained.issues.length };
+}
+
+async function flowView(page, query = '') {
+  const response = await page.request.get('/api/flow' + query);
+  assert.ok(response.ok(), `Could not read Factory view (${response.status()}).`);
+  return response.json();
+}
+
+async function reportedIssueStates(page, links) {
+  return Promise.all(
+    links.map(async (href) => {
+      const { search } = new URL(href, page.url());
+      const { issue, flow } = await flowView(page, search);
+      return {
+        href,
+        id: issue.id,
+        title: issue.title,
+        state: issue.state,
+        status: issue.status,
+        revision: flow.revision,
+      };
+    })
+  );
+}
+
+async function checkReportDeletion({ page, flows, screenshot }) {
+  const selected = page.locator('[data-night-tab][aria-selected="true"]');
+  const deletedId = await selected.getAttribute('data-night-tab');
+  const existing = flows.overnight.projectRun(deletedId);
+  const keptId = randomUUID();
+  const { title, issueNumber } = flows.selected(awaitingApproval);
+  flows.overnight.save({
+    ...existing,
+    id: keptId,
+    issues: [{ id: awaitingApproval, title, issueNumber, status: 'paused' }],
+  });
+  await page.reload();
+  const tab = (id) => page.locator(`[data-night-tab="${id}"]`);
+  await tab(keptId).waitFor();
+  await tab(deletedId).click();
+  const links = await page
+    .locator('#night-order a[data-issue]')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href')));
+  const before = await reportedIssueStates(page, links);
+  assert.ok(before.length >= existing.issues.length);
+  const deleteButton = page.locator('#night-plan').getByRole('button', { name: 'Delete', exact: true });
+  page.once('dialog', (dialog) => void dialog.dismiss());
+  await deleteButton.click();
+  assert.equal(await selected.getAttribute('data-night-tab'), deletedId);
+  await screenshot('night-report-before-delete');
+  page.once('dialog', (dialog) => void dialog.accept());
+  await deleteButton.click();
+  await tab(deletedId).waitFor({ state: 'detached' });
+  await page.locator(`[data-night-tab="${keptId}"][aria-selected="true"]`).waitFor();
+  await page.reload();
+  await tab(keptId).click();
+  const retainedIssue = page.locator('#night-order').getByRole('link', { name: /Approval exercise/ });
+  await retainedIssue.waitFor();
+  assert.equal(await tab(deletedId).count(), 0);
+  const view = await flowView(page);
+  assert.ok(view.projectNightRuns.some(({ id }) => id === keptId));
+  assert.ok(!view.projectNightRuns.some(({ id }) => id === deletedId));
+  assert.ok(!Object.values(view.folderRuns).some(({ id }) => id === deletedId));
+  assert.ok(!view.nightTiming.history.some(({ id }) => id === deletedId));
+  await screenshot('night-report-after-delete');
+  const after = await reportedIssueStates(page, links);
+  assert.deepEqual(after, before);
+  for (const { href, title: issueTitle } of after) {
+    await page.goto(href);
+    await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
+  }
+  await page.getByRole('tab', { name: 'Night Run' }).click();
+  await tab(keptId).click();
+  return {
+    deletedId,
+    keptId,
+    keptReportIssue: title,
+    reportIdsAfterReload: view.projectNightRuns.map(({ id }) => id),
+    timingHistoryIdsAfterReload: view.nightTiming.history.map(({ id }) => id),
+    issueStatesBefore: before,
+    issueStatesAfter: after,
+  };
 }
 
 async function openFolderPlanner(page, finishSaving) {
@@ -521,6 +606,8 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
     const staleDraftGuard = await verifyStaleDraftGuard(page);
     const run = await verifyRun({ page, service, poll, rows, master });
     await screenshot('night-status');
+    const deletion = await checkReportDeletion({ page, flows, screenshot });
+    writeFileSync(join(output, 'night-report-deletion.json'), JSON.stringify({ candidate, ...deletion }, null, 2));
     const hiddenRun = await checkFinishedRunTab(page, flows);
     await verifyIssueControls({ page, service, master, screenshot, output });
     writeFileSync(

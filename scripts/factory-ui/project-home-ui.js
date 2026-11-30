@@ -45,7 +45,16 @@
     ]);
     for (const [tab, chat] of chats) chat.setVisible(visible && projectTab === tab);
   }
-  window.createProjectHomeUI = ({ request, post, navigateHome, navigateIssue, changed, nightIndex, composerDock }) => {
+  window.createProjectHomeUI = ({
+    request,
+    post,
+    navigateHome,
+    navigateIssue,
+    navigateInvestigation,
+    changed,
+    nightIndex,
+    composerDock,
+  }) => {
     const discuss = window.createProjectDiscussUI({
       request,
       post,
@@ -61,6 +70,9 @@
       tabs.map((button) => [button.dataset.projectTab, button.getAttribute('aria-label') || button.textContent.trim()])
     );
     let projectTab;
+    let investigationId;
+    let investigationTitle;
+    const isInvestigating = () => projectTab === 'investigate';
     const state = {
       visible: false,
       data: null,
@@ -80,7 +92,10 @@
 
     function updateTabSelection() {
       for (const button of tabs)
-        button.setAttribute('aria-selected', String(state.visible && button.dataset.projectTab === projectTab));
+        button.setAttribute(
+          'aria-selected',
+          String((state.visible || isInvestigating()) && button.dataset.projectTab === projectTab)
+        );
     }
 
     function selectProjectTab(tab) {
@@ -148,11 +163,12 @@
       state.loading = true;
       try {
         state.data = await request('/api/project-home' + (remote === true ? '?refresh=true' : ''));
-        $('home-error').textContent = state.data.storeStatus?.warning || '';
+        showHomeError(state.data.storeStatus?.warning || '');
         renderHome();
+        renderInvestigationPicker();
         updateSelected('automate', automateSessions());
       } catch (error) {
-        $('home-error').textContent = error.message;
+        showHomeError(error.message);
       } finally {
         state.loading = false;
       }
@@ -185,6 +201,21 @@
     function syncDiscussionTitle(title) {
       if (state.visible && projectTab === 'discuss') document.title = title || $('home-title').textContent;
     }
+    function showHomeError(message) {
+      $('home-error').textContent = message;
+      $('project-investigate-error').textContent = message;
+    }
+    function renderInvestigationPicker() {
+      const picker = $('project-investigation-picker');
+      const entries = new Map();
+      if (investigationId) entries.set(investigationId, investigationTitle);
+      for (const { id, focus } of investigationSessions()) entries.set(id, focus);
+      const options = Array.from(entries, ([id, title]) => `<option value="${escape(id)}">${escape(title)}</option>`);
+      window.timeyView.render(picker, '<option value="">Choose an investigation</option>' + options.join(''));
+      picker.value = investigationId ?? '';
+    }
+    $('project-investigation-picker').addEventListener('change', ({ target }) => navigateInvestigation(target.value));
+
     function renderHome() {
       const { project, stats } = state.data;
       $('home-title').textContent = project.name;
@@ -432,7 +463,7 @@
     function openDialog(kind, session) {
       const task = kind === 'investigation' ? openInvestigation(session) : openAutomate(session);
       void task.catch((error) => {
-        $('home-error').textContent = error.message;
+        showHomeError(error.message);
       });
     }
     function projectNavigation(button) {
@@ -472,7 +503,8 @@
       try {
         const result = await post('project-home-action', { action: 'investigation-create', ...investigationInput() });
         $('home-investigation-dialog').close();
-        navigateIssue(result.issueId);
+        if (isInvestigating()) navigateInvestigation(result.issueId);
+        else navigateIssue(result.issueId);
       } catch (error) {
         $('home-investigation-error').textContent = error.message;
       } finally {
@@ -510,16 +542,29 @@
       });
     setInterval(() => {
       if (document.hidden) return;
-      if ([state.visible, $('home-investigation-dialog').open, $('home-automate-dialog').open].some(Boolean))
+      if (
+        [state.visible, isInvestigating(), $('home-investigation-dialog').open, $('home-automate-dialog').open].some(
+          Boolean
+        )
+      )
         void refresh();
     }, 2000);
     return {
       isVisible: () => state.visible,
+      isInvestigating,
       openDiscussion: discuss.openConversation,
       openNightDiscussion: night.openDiscussion,
       discussionTitle: () => discuss.noteTitle() || $('home-title').textContent,
       title: () => (projectTab === 'home' ? 'Project Home' : labels.get(projectTab)),
       selectTab: selectProjectTab,
+      setInvestigationSelection(id, title = 'Selected investigation') {
+        investigationId = id;
+        investigationTitle = title;
+        const panel = $('project-investigate');
+        if (panel.hidden && isInvestigating()) void refresh();
+        panel.hidden = !isInvestigating();
+        if (isInvestigating()) renderInvestigationPicker();
+      },
       setVisible(value) {
         const wasVisible = state.visible;
         state.visible = value;
