@@ -120,11 +120,13 @@ export function assertFlowRemote(workspace, remote, repository, direction = 'pus
   );
 }
 
-function committedCandidate(workspace) {
+const defaultCleanCheckout = (checkout) => !git(checkout, 'status', '--porcelain', '--untracked-files=all');
+
+async function committedCandidate(workspace, isCleanCheckout = defaultCleanCheckout) {
   const head = git(workspace.checkout, 'rev-parse', 'HEAD');
   const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
   requireThat(
-    !git(workspace.checkout, 'status', '--porcelain', '--untracked-files=all'),
+    await isCleanCheckout(workspace.checkout),
     'Commit the verified working-tree snapshot before publishing. If its content is unchanged, its verification remains valid.'
   );
   return { head, tree, base: workspace.base };
@@ -164,20 +166,11 @@ function publicationCommitAvailable(workspace, revision) {
   }
 }
 
-async function publicationTargetBlocker(workspace, target, revision, repository, connection) {
+async function publicationTargetBlocker(workspace, target, revision, repository, connection, invoke) {
   if (publicationCommitAvailable(workspace, revision)) return null;
   assertFlowRemote(workspace, target.remote, repository, 'fetch');
   try {
-    await connection.read('Git fetch', () =>
-      fetchIssueTarget(workspace.checkout, target, (command, args) =>
-        execute(command, args, {
-          cwd: workspace.checkout,
-          env: cleanEnvironment(),
-          timeout: 30000,
-          maxBuffer: 1024 * 1024,
-        })
-      )
-    );
+    await connection.read('Git fetch', () => fetchIssueTarget(workspace.checkout, target, invoke));
   } catch (error) {
     if (error.deliveryRecovery) throw error;
     return `Could not fetch ${target.remote}/${target.branch} for comparison. Check Git access to the destination, then retry Publish.`;
@@ -187,9 +180,19 @@ async function publicationTargetBlocker(workspace, target, revision, repository,
     : 'The destination changed while preparing publication. Retry Publish to compare its current commit.';
 }
 
-async function noChangesPublication(workspace, target, head, pr, repository, connection) {
+function publicationDiffers(checkout, ...refs) {
+  try {
+    git(checkout, 'diff', '--quiet', ...refs);
+    return false;
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    return true;
+  }
+}
+
+async function noChangesPublication(workspace, target, head, pr, { repository, connection, invoke }) {
   if (pr) return null;
-  const blocker = await publicationTargetBlocker(workspace, target, target.revision, repository, connection);
+  const blocker = await publicationTargetBlocker(workspace, target, target.revision, repository, connection, invoke);
   if (blocker) return { status: 'blocked', message: blocker };
   let base;
   try {
@@ -203,7 +206,7 @@ async function noChangesPublication(workspace, target, head, pr, repository, con
           : 'Could not compare the issue changes with the destination. Retry Publish after checking the issue checkout.',
     };
   }
-  if (git(workspace.checkout, 'diff', '--name-only', base, head)) return null;
+  if (publicationDiffers(workspace.checkout, base, head)) return null;
   return {
     status: 'blocked',
     message:
@@ -243,7 +246,8 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
   const blocked = (message) => ({ preview: { status: 'blocked', message, pr: link } });
   const blocker = publicationBlocker(pr, identity, target);
   if (blocker) return blocked(blocker);
-  const candidate = committedCandidate(workspace);
+  const { isCleanCheckout } = options;
+  const candidate = await committedCandidate(workspace, isCleanCheckout);
   requireStackPublication(ctx, candidate, pr, options.stackedDraft);
   const branches = await connection
     .read('GitHub branch lookup', () => flowRemoteBranches(provider))
@@ -257,14 +261,13 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
     { branch: target, remote, revision: branches.get(target) },
     candidate.head,
     pr,
-    provider.config.repository,
-    connection
+    { repository: provider.config.repository, connection, invoke: publicationTargetGit(ctx, workspace, options) }
   );
   if (noChanges) return { preview: noChanges };
   if (service.sharedIssues) {
     const tracking = `refs/remotes/${remote}/${target}`;
     const base = git(workspace.checkout, 'merge-base', tracking, candidate.head);
-    if (git(workspace.checkout, 'diff', '--name-only', base, candidate.head, '--', ...queueReportPaths()))
+    if (publicationDiffers(workspace.checkout, base, candidate.head, '--', ...queueReportPaths()))
       return blocked('Shared issue report changes require a separate queue PR.');
   }
   const { fields, wording } = activeGroupRequest(ctx.issue, ctx.flow);
@@ -298,7 +301,16 @@ export async function prepareFlowPublication(service, ctx, workspace, options = 
     status: pr && !changes.push && !changes.rename ? 'current' : 'confirm',
     token: digest(JSON.stringify(changes)),
   };
-  return { preview, candidate, provider, pr, remote, identity, connection };
+  return { preview, candidate, provider, pr, remote, identity, connection, isCleanCheckout };
+}
+
+function publicationTargetGit(ctx, workspace, options) {
+  const cwd = workspace.checkout;
+  if (options.executePublicationRead)
+    return (command, args) =>
+      executeDeliveryGit(options.executePublicationRead, { command, args, cwd, signal: ctx.signal });
+  return (command, args) =>
+    execute(command, args, { cwd, env: cleanEnvironment(), timeout: 30000, maxBuffer: 1024 * 1024 });
 }
 
 async function preparePublicationAttempt(service, ctx, workspace, options) {
@@ -387,7 +399,7 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
       }),
     validateRemote,
     revalidate: async (replaying) => {
-      requirePublicationHead(workspace, candidate.head);
+      await requirePublicationHead(workspace, candidate.head, prepared.isCleanCheckout);
       validateRemote();
       if (replaying) await confirmPublicationPush(workspace, prepared);
     },
@@ -395,9 +407,9 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
   });
 }
 
-function requirePublicationHead(workspace, head) {
+async function requirePublicationHead(workspace, head, isCleanCheckout) {
   requireThat(
-    committedCandidate(workspace).head === head,
+    (await committedCandidate(workspace, isCleanCheckout)).head === head,
     'Publish changed. Review the updated preview before publishing.'
   );
 }
@@ -412,7 +424,7 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
   const evidence = [];
   const completed = [];
   try {
-    requirePublicationHead(workspace, candidate.head);
+    await requirePublicationHead(workspace, candidate.head, prepared.isCleanCheckout);
     if (preview.status === 'confirm')
       service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
     if (preview.push || !prepared.pr)
@@ -422,7 +434,7 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
       completed.push('Pushed the issue commit.');
     }
     ctx.signal.throwIfAborted();
-    requirePublicationHead(workspace, candidate.head);
+    await requirePublicationHead(workspace, candidate.head, prepared.isCleanCheckout);
     ctx.onProgress('Writing the GitHub PR.\n', true);
     const published = await updateFlowPR(ctx, workspace, prepared, options);
     retainPublicationLog(evidence, log);
@@ -531,7 +543,7 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
       return observedPublicationPR(actual, { ...prepared, previous, draft: options.stackedDraft });
     },
     async validate() {
-      requirePublicationHead(workspace, preview.head);
+      await requirePublicationHead(workspace, preview.head, prepared.isCleanCheckout);
       if (previous) await assertPublicationIdle(provider, previous, workspace.branch);
       ctx.signal.throwIfAborted();
     },

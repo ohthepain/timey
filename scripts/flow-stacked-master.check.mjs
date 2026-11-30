@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -25,7 +25,7 @@ const focusedSource = `
   assert.ok(existsSync(process.argv[2]));
 `;
 
-function transport(t, fixture, events) {
+function transport(t, fixture, events, afterMerge) {
   const { root, git: source } = fixture;
   const remote = gitFixture(t, 'stack-remote-');
   remote.git('config', 'core.bare', 'true');
@@ -112,10 +112,12 @@ function transport(t, fixture, events) {
         revision,
         requireFreshTarget,
       });
+      await afterMerge?.(pr);
       return { url: pr.html_url, revision };
     },
   };
-  return { provider, prs, read };
+  const refs = () => remote.git('for-each-ref', '--format=%(refname)', 'refs/heads');
+  return { provider, prs, read, refs };
 }
 
 function workExecutor(event, commands, work, events) {
@@ -146,7 +148,7 @@ function workExecutor(event, commands, work, events) {
 
 async function project(
   t,
-  { work = async () => {}, policy = 'automatic', suite = suiteSource, shared = false, beforeFocused } = {}
+  { work = async () => {}, policy = 'automatic', suite = suiteSource, shared = false, beforeFocused, afterMerge } = {}
 ) {
   const f = gitFixture(t, 'stack-project-');
   f.root = f.git('rev-parse', '--show-toplevel');
@@ -166,7 +168,7 @@ async function project(
       '\n```\n'
   );
   const events = [];
-  const remote = transport(t, f, events);
+  const remote = transport(t, f, events, afterMerge);
   writeFileSync(
     join(f.root, '.issues', 'issue-delivery-config.json'),
     JSON.stringify({
@@ -745,6 +747,152 @@ test('Retry reuses the saved stack and child commits after a focused runner erro
   assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
 });
 
+async function retryStack(f, saved) {
+  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
+  await f.action('continue', { issueId: saved.issue.id, blockId: block.id, revision: saved.flow.revision });
+  await f.flows.active.get(saved.issue.id)?.task;
+  return f.readWork(saved.issue.id);
+}
+
+test('Retry preserves mismatched checkouts and resumes the remaining integrations', async (t) => {
+  let focused = 0;
+  const f = await project(t, {
+    beforeFocused() {
+      if (++focused === 2) throw Error('Interrupted after the first integration.');
+    },
+  });
+  const first = await f.capture('first');
+  const second = await f.capture('second', dependency(first));
+  const third = await f.capture('third', dependency(second));
+  const master = await f.group([first, second, third], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.match(saved.attempt.summary, /Interrupted after the first integration/);
+  const landed = saved.report.children.find(({ id }) => id === first);
+  assert.equal(landed.status, 'integrated');
+  const { checkout, branch } = saved.flow.workspace;
+  const head = landed.integration.revision;
+  const events = f.events.slice();
+  const refs = f.remote.refs();
+  const localRefs = () => git(checkout, 'for-each-ref', '--format=%(refname)', 'refs/heads');
+  const branches = localRefs();
+  const prs = structuredClone(f.remote.prs);
+
+  const dirtyFile = join(checkout, 'retain-me');
+  writeFileSync(dirtyFile, 'untracked work\n');
+  const dirty = await retryStack(f, saved);
+  assert.match(dirty.attempt.summary, /dirty|uncommitted/i);
+  assert.ok(dirty.attempt.summary.includes(checkout));
+  assert.ok(dirty.attempt.summary.includes('retain-me'));
+  assert.equal(readFileSync(dirtyFile, 'utf8'), 'untracked work\n');
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), head);
+  proof.push({
+    retry: 'dirty stack',
+    summary: dirty.attempt.summary,
+    preservedHead: head,
+    preservedStatus: git(checkout, 'status', '--porcelain'),
+  });
+  rmSync(dirtyFile);
+
+  const childBranch = f.remote.prs[0].branch;
+  const childCheckout = join(checkout, '..', childBranch.slice('codex/'.length));
+  const childHead = git(childCheckout, 'rev-parse', 'HEAD');
+  git(childCheckout, 'commit', '--allow-empty', '-qm', 'Unexpected child revision');
+  const unexpected = git(childCheckout, 'rev-parse', 'HEAD');
+  const divergent = await retryStack(f, dirty);
+  for (const value of [childCheckout, childHead, unexpected])
+    assert.ok(divergent.attempt.summary.includes(value), divergent.attempt.summary);
+  assert.equal(git(childCheckout, 'rev-parse', 'HEAD'), unexpected);
+  assert.equal(git(childCheckout, 'branch', '--show-current'), childBranch);
+  assert.equal(f.remote.read(branch), head);
+  assert.deepEqual(f.events, events);
+  assert.deepEqual(f.remote.refs(), refs);
+  assert.deepEqual(localRefs(), branches);
+  assert.deepEqual(f.remote.prs, prs);
+  proof.push({ retry: 'divergent integrated child', summary: divergent.attempt.summary, preservedHead: unexpected });
+  git(childCheckout, 'reset', '--keep', childHead);
+
+  const resumed = await retryStack(f, divergent);
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.report.branch, branch);
+  assert.deepEqual(
+    resumed.report.children.find(({ id }) => id === first),
+    landed
+  );
+  assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
+  assert.deepEqual(
+    f.events.filter(({ event }) => event === 'work').map(({ name }) => name),
+    ['first', 'second', 'third']
+  );
+  assert.deepEqual(
+    f.events.filter(({ event }) => event === 'merge').map(({ title }) => title),
+    ['first', 'second', 'third']
+  );
+  assert.deepEqual(
+    f.remote.prs.map(({ number }) => number),
+    [1, 2, 3]
+  );
+  const newBranch = f.remote.prs[2].branch;
+  assert.equal(f.remote.refs(), [refs, 'refs/heads/' + newBranch].join('\n').split('\n').sort().join('\n'));
+  assert.equal(localRefs(), [branches, 'refs/heads/' + newBranch].join('\n').split('\n').sort().join('\n'));
+  proof.push({
+    retry: 'partial integration',
+    before: saved.report,
+    after: resumed.report,
+    events: f.events,
+    refs: f.remote.refs(),
+    prs: f.remote.prs,
+  });
+});
+
+test('Retry reconciles a child merge completed before the local checkpoint', async (t) => {
+  const f = await project(t, {
+    afterMerge({ title }) {
+      if (title === 'second') throw Error('Interrupted after the provider merged the second child.');
+    },
+  });
+  const first = await f.capture('first');
+  const second = await f.capture('second', dependency(first));
+  const third = await f.capture('third', dependency(second));
+  const master = await f.group([first, second, third], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.match(saved.attempt.summary, /provider merged the second child/);
+  const { checkout, branch } = saved.flow.workspace;
+  const local = git(checkout, 'rev-parse', 'HEAD');
+  const remote = f.remote.read(branch);
+  assert.equal(local, saved.report.children.find(({ id }) => id === first).integration.revision);
+  assert.equal(remote, f.remote.prs[1].merge_commit_sha);
+  assert.notEqual(local, remote);
+  const events = f.events.length;
+  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
+  f.flows.changeAttempt(saved.issue, block.id, saved.attempt.id, (attempt) => {
+    attempt.status = 'uncertain';
+    attempt.evidence = [];
+  });
+  const resumed = await retryStack(f, { ...saved, flow: f.flows.read(saved.issue) });
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.report.branch, branch);
+  const attempts = resumed.flow.blocks.find(({ id }) => id === block.id).attempts;
+  const reconciled = attempts.find(({ id }) => id === saved.attempt.id);
+  assert.ok(reconciled.reconciledAt);
+  assert.equal(resumed.report.children.find(({ id }) => id === second).integration.revision, remote);
+  assert.deepEqual(
+    f.events.slice(events).map(({ event }) => event),
+    ['work', 'publish', 'focused', 'merge', 'suite']
+  );
+  assert.equal(f.remote.prs.length, 3);
+  proof.push({
+    retry: 'remote merge before checkpoint',
+    local,
+    remote,
+    reconciledAt: reconciled.reconciledAt,
+    before: saved.report,
+    after: resumed.report,
+    events: f.events,
+  });
+});
+
 test('Retry verifies a committed repair above the retained integrated children', async (t) => {
   const f = await project(t, {
     suite:
@@ -760,15 +908,157 @@ test('Retry verifies a committed repair above the retained integrated children',
   git(checkout, 'add', 'repair');
   git(checkout, 'commit', '-qm', 'Repair the assembled candidate');
   const head = git(checkout, 'rev-parse', 'HEAD');
-  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
-  await f.action('continue', { issueId: master.id, blockId: block.id, revision: saved.flow.revision });
-  await f.flows.active.get(master.id)?.task;
-  const resumed = f.readWork(master.id);
+  const refs = f.remote.refs();
+  const prs = structuredClone(f.remote.prs);
+  const events = f.events.length;
+  const resumed = await retryStack(f, saved);
   assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
   assert.equal(resumed.attempt.result.stackedVerification.head, head);
   assert.deepEqual(resumed.report.children, saved.report.children);
   assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
   assert.equal(f.events.filter(({ event }) => event === 'merge').length, 2);
+  assert.deepEqual(
+    f.events.slice(events).map(({ event }) => event),
+    ['suite']
+  );
+  assert.equal(f.remote.refs(), refs);
+  assert.deepEqual(f.remote.prs, prs);
+  proof.push({ retry: 'suite verification', before: saved.report, after: resumed.report, events: f.events, refs, prs });
+});
+
+test('Retry reruns a failed suite on the same assembled revision', async (t) => {
+  const suite = `
+    import assert from 'node:assert/strict';
+    import { execFileSync } from 'node:child_process';
+    assert.equal(execFileSync('git', ['config', 'fixture.suite-ready'], { encoding: 'utf8' }).trim(), 'true');
+  `;
+  const f = await project(t, { suite });
+  git(f.flows.service.root, 'config', 'fixture.suite-ready', 'false');
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.equal(saved.attempt.status, 'blocked');
+  assert.equal(saved.report.suites[0].status, 'failed');
+  const head = saved.report.suites[0].head;
+  const refs = f.remote.refs();
+  const prs = structuredClone(f.remote.prs);
+  const events = f.events.length;
+
+  git(f.flows.service.root, 'config', 'fixture.suite-ready', 'true');
+  const resumed = await retryStack(f, saved);
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.attempt.result.stackedVerification.head, head);
+  assert.deepEqual(resumed.report.children, saved.report.children);
+  assert.deepEqual(
+    f.events.slice(events).map(({ event, head, status }) => ({ event, head, status })),
+    [{ event: 'suite', head, status: 'passed' }]
+  );
+  assert.equal(f.remote.refs(), refs);
+  assert.deepEqual(f.remote.prs, prs);
+  proof.push({
+    retry: 'suite failure at the same revision',
+    before: saved.report,
+    after: resumed.report,
+    events: f.events,
+    refs,
+    prs,
+  });
+});
+
+const verboseGitBytes = 3 * 1024 * 1024;
+
+function verboseCheckoutHook(root, exitStatus) {
+  const hooks = join(root, '.issues', 'hooks');
+  mkdirSync(hooks);
+  git(root, 'config', 'core.hooksPath', hooks);
+  const stream = exitStatus ? 'stderr' : 'stdout';
+  const message = exitStatus ? 'fixture checkout failed after creating the branch' : 'fixture checkout completed';
+  const source = `
+    const stream = process.${stream};
+    stream.write('x'.repeat(${verboseGitBytes}) + '\\n${message}\\n', () => { process.exitCode = ${exitStatus}; });
+  `;
+  writeFileSync(
+    join(hooks, 'post-checkout'),
+    `#!/bin/sh
+case "$PWD" in
+  */stack-child-*|*/stack-repair-*|*/stack-trial-*) exit 0 ;;
+  */stack-*) exec node -e "${source}" ;;
+esac
+`,
+    { mode: 0o700 }
+  );
+  return message;
+}
+
+test('Stacked Work retains successful verbose Git output in a bounded diagnostic', async (t) => {
+  const f = await project(t);
+  const message = verboseCheckoutHook(f.flows.service.root, 0);
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const { attempt, report } = f.readWork(master.id);
+  assert.equal(attempt.status, 'completed', attempt.summary);
+  const operation = report.gitOperations.find(({ operation }) => operation === 'worktree');
+  assert.equal(operation.exitStatus, 0);
+  assert.ok(operation.stdoutBytes + operation.stderrBytes > verboseGitBytes);
+  assert.ok(operation.diagnostic.includes(message));
+  assert.ok(Buffer.byteLength(operation.diagnostic) <= 8192);
+  assert.equal(report.suites[0].status, 'passed');
+  proof.push({
+    fixture: 'Verbose successful worktree add',
+    operation,
+    attemptStatus: attempt.status,
+    suites: report.suites,
+  });
+});
+
+test('Stacked Work retains failed verbose Git output and reconciles the checkout before Retry', async (t) => {
+  const f = await project(t);
+  const message = verboseCheckoutHook(f.flows.service.root, 1);
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.equal(saved.attempt.status, 'blocked');
+  const operation = saved.report.gitOperations.find(({ operation }) => operation === 'worktree');
+  assert.equal(operation.exitStatus, 1);
+  assert.ok(operation.stderrBytes > verboseGitBytes);
+  assert.ok(operation.diagnostic.includes(message));
+  assert.ok(Buffer.byteLength(operation.diagnostic) <= 8192);
+  const { checkout, branch, base } = saved.report.initialWorkspace;
+  assert.deepEqual([git(checkout, 'branch', '--show-current'), git(checkout, 'rev-parse', 'HEAD')], [branch, base]);
+  assert.deepEqual([operation.state.checkout, operation.state.branch, operation.state.head], [checkout, branch, base]);
+  assert.throws(() => f.remote.read(branch), 'The remote stack branch was never pushed.');
+
+  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
+  const marker = join(checkout, 'uncommitted-reconciliation-marker');
+  writeFileSync(marker, 'leave this change in place\n');
+  await f.action('continue', { issueId: master.id, blockId: block.id, revision: saved.flow.revision });
+  await f.flows.active.get(master.id)?.task;
+  const dirty = f.readWork(master.id);
+  assert.equal(dirty.attempt.status, 'blocked');
+  assert.match(dirty.attempt.summary, /dirty/);
+  assert.equal(readFileSync(marker, 'utf8'), 'leave this change in place\n');
+  assert.throws(() => f.remote.read(branch), 'Retry cannot push a dirty retained checkout.');
+
+  unlinkSync(marker);
+  await f.action('continue', { issueId: master.id, blockId: block.id, revision: dirty.flow.revision });
+  await f.flows.active.get(master.id)?.task;
+  const resumed = f.readWork(master.id);
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.flow.workspace.checkout, checkout);
+  assert.equal(resumed.report.branch, branch);
+  assert.ok(
+    !resumed.report.gitOperations.some((entry) => entry.operation === 'worktree' && entry.args.includes(branch))
+  );
+  assert.ok(resumed.report.gitOperations.some(({ operation, exitStatus }) => operation === 'push' && exitStatus === 0));
+  assert.equal(resumed.report.suites[0].status, 'passed');
+  proof.push({
+    fixture: 'Verbose failed worktree add and explicit Retry',
+    operation,
+    attemptStatus: saved.attempt.status,
+    observedCheckout: { checkout, branch, head: base, remoteBranchBeforeRetry: null },
+    dirtyRetry: { status: dirty.attempt.status, summary: dirty.attempt.summary },
+    cleanRetry: { status: resumed.attempt.status, branch: resumed.report.branch, suites: resumed.report.suites },
+  });
 });
 
 test.after(() => {
