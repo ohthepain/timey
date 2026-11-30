@@ -2,6 +2,15 @@
   "version": 2,
   "name": "Issue flow dates, statuses, folder ordering and block drag",
   "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--server-heap", "--inbox-flow"],
+  "beforePublish": [
+    "scripts/flow-browser-server-heap.mjs",
+    "scripts/flow-browser-inbox.mjs",
+    "scripts/flow-browser.mjs",
+    "scripts/browser-scenario-policy.mjs",
+    "scripts/factory-ui/flow.html",
+    "scripts/factory-ui/flow.css",
+    "scripts/factory-ui/server-control-ui.js"
+  ],
   "source": {
     "runId": "46262107737",
     "jobId": "141345904765",

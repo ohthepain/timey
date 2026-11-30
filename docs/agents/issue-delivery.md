@@ -240,8 +240,12 @@ the Work head, tested commit and tree, destination commit, exact commands, and
 logs. A failure goes to Merge repair before the combined candidate starts
 GitHub CI. GitHub still checks the exact candidate before protected merge.
 
-Work runs its focused browser checks. Publish pushes the committed issue branch
-and creates or updates the PR. Merge reruns the declared scenarios on the
+Work runs its focused browser checks. Before pushing a candidate or opening its
+PR, Publish runs the ordered browser pairs whose repair records or `beforePublish` paths changed
+since the workspace base. Each pair runs in one browser invocation. Publish
+retains the candidate commit and tree, command, and observed scenario outcomes
+in `pre-publish-browser.json`. Both scenarios must pass in order before
+publication. Merge reruns the declared scenarios on the
 candidate before pushing an updated head. If Work declares either folder
 capture or folder grouping, Merge runs both. The Merge delivery receipt links
 the candidate commit and tree, command results,
