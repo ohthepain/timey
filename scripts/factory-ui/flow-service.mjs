@@ -342,8 +342,9 @@ function routeBlockComplete(issue, flow, block) {
   return completedBlock(block, flow);
 }
 
-function bindStackChildAttempt(attempt, { failure, masterId }) {
+function bindStackChildAttempt(attempt, { failure, masterId, workspace }) {
   attempt.stackedChildOf = masterId;
+  attempt.stackedWorkspace = workspace;
   if (failure) attempt.details.push({ key: 'stackedRepair', value: failure });
 }
 
