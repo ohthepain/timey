@@ -96,6 +96,29 @@ function gapReason(error) {
   return error.code === 'STORE_EVIDENCE_GAP' ? 'outside-approved-roots' : 'unreadable';
 }
 
+export function evidenceArtifactRefs(file) {
+  return file.chunks ? file.chunks.map(({ artifact }) => artifact) : [file.ref].filter(Boolean);
+}
+
+function coversJournal(body, progress) {
+  const { bytes, chunks } = progress ?? {};
+  if (bytes !== body.length || !Array.isArray(chunks) || !chunks.length) return false;
+  let offset = 0;
+  for (const { from, to, artifact } of chunks) {
+    if (from !== offset || !Number.isSafeInteger(to) || to <= from || to > bytes) return false;
+    if (artifact?.bytes !== to - from || artifact.sha256 !== digest(body.subarray(from, to))) return false;
+    offset = to;
+  }
+  return offset === bytes;
+}
+
+async function retainReference(artifacts, file, body, journal) {
+  if (journal?.path === file.path && coversJournal(body, journal.progress))
+    return { ...file, chunks: journal.progress.chunks };
+  const ref = await artifacts.put({ body, mediaType: media[extname(file.path)] || 'application/octet-stream' });
+  return { ...file, ref };
+}
+
 export async function collectEvidence({
   root,
   flow,
@@ -103,6 +126,7 @@ export async function collectEvidence({
   released = new Set(),
   originId = 'legacy',
   allowedRoots = [join(root, '.issues')],
+  journal,
 }) {
   const roots = await Promise.all(allowedRoots.map((path) => realpath(path)));
   const locatorRoots = [...roots, ...allowedRoots.map((path) => resolve(path))];
@@ -129,11 +153,8 @@ export async function collectEvidence({
     }
     const existing = manifest.files.find((file) => file.path === reference.path && file.sha256 === sha256);
     if (existing) return;
-    const ref = await artifacts.put({
-      body: bytes,
-      mediaType: media[extname(reference.path)] || 'application/octet-stream',
-    });
-    manifest.files.push({ path: reference.path, sha256, bytes: bytes.length, ref });
+    const file = { path: reference.path, sha256, bytes: bytes.length };
+    manifest.files.push(await retainReference(artifacts, file, bytes, journal));
     if (extname(reference.path) !== '.json') return;
     let nested;
     try {
@@ -155,12 +176,33 @@ export async function collectEvidence({
   return manifest;
 }
 
-async function retain(directory, file, artifacts) {
-  if (!validDigest(file.sha256)) throw evidenceError('The evidence manifest digest is invalid.');
-  const bytes = Buffer.from(await artifacts.get(file.ref));
+async function readRetainedBytes(file, artifacts) {
+  if (!file.chunks) return Buffer.from(await artifacts.get(file.ref));
+  const chunks = [];
+  for (const ref of evidenceArtifactRefs(file)) chunks.push(await artifacts.get(ref));
+  const body = Buffer.concat(chunks);
+  if (!coversJournal(body, file)) throw evidenceError('The retained journal chunks do not cover the manifest.');
+  return body;
+}
+
+function verifyRetainedBytes(bytes, file) {
   if (digest(bytes) !== file.sha256 || bytes.length !== file.bytes)
     throw evidenceError('Retained evidence bytes differ from the manifest.');
+}
+
+async function retain(directory, file, artifacts) {
+  if (!validDigest(file.sha256)) throw evidenceError('The evidence manifest digest is invalid.');
   const path = join(directory, file.sha256);
+  if (file.chunks) {
+    try {
+      verifyRetainedBytes(await controlledBytes(path, [directory]), file);
+      return { ...file, localPath: path };
+    } catch {
+      // Rebuild missing or changed cache entries from retained chunks.
+    }
+  }
+  const bytes = await readRetainedBytes(file, artifacts);
+  verifyRetainedBytes(bytes, file);
   const temporary = path + '.' + randomUUID();
   try {
     const handle = await open(temporary, 'wx', 0o600);

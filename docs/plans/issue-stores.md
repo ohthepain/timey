@@ -111,8 +111,12 @@ remain visible as evidence gaps and cannot supply passing verification.
 
 Local progress appears immediately. Other machines receive active progress and
 growing logs through periodic shared updates. Batch those updates. Completion
-must publish the complete retained output and its artifact references. Preserve
-history without appending an unbounded log to a single DynamoDB item.
+must publish the complete retained output and its artifact references. The final
+attempt journal flushes any remaining bytes and retains the ordered progress
+chunk references when their ranges and digests cover the complete journal.
+Evidence readers verify the reconstructed journal against its full digest and
+also accept whole-file references. Preserve history without appending an
+unbounded log to a single DynamoDB item.
 
 Share committed source checkpoints through the Artifact store so another runner
 can continue eligible idle work before Publish. Bind each checkpoint to its
