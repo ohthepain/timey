@@ -1364,8 +1364,12 @@ changes and explicit Pause, collection order, foreign-project exclusion, unchang
 report bytes and folder assignments. It saves `issue-status-folders-proof.json` and
 `issue-status-folders.png` in the reported evidence directory. It starts no model.
 
-`node scripts/flow-browser.mjs --local-notes` checks that collapsed and expanded
-Notes each retain their state after refresh and saves `local-notes-disclosure.json`.
+`node scripts/flow-browser.mjs --local-notes` checks that the inline editor
+starts hidden, opens and focuses from **＋ Note** and Alt+N, and keeps its draft
+during issue navigation. It verifies create, edit, cancel and stale edit
+protection in `local-notes-inline-editor-proof.json`. The check also verifies
+that collapsed and expanded Notes retain their state after refresh and saves
+`local-notes-disclosure.json`.
 `node scripts/flow-browser.mjs --project-issues` checks the Archive selected dialog
 with a successful batch and a batch with an active issue operation that blocks one archive.
 It saves the title and count changes, final results, and screenshot paths in
