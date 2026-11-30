@@ -4,6 +4,11 @@ import { digest, requireThat } from './common.mjs';
 export const stackedMaster = (issue) => issue.issue_group?.stacked === true;
 export const stackedFactoryProtocol = 1;
 
+export function childWorkEvidence(attempt = {}) {
+  const { head, tree, base, threadId, turnId } = attempt.result ?? {};
+  return { attempt: attempt.id, head, tree, base, threadId, turnId, evidence: attempt.evidence };
+}
+
 export function readStackReport({ evidence = [] }) {
   const report = evidence.find(({ key }) => key === 'stackedRun');
   if (!report || !existsSync(report.path)) return null;
@@ -55,9 +60,18 @@ async function integrateChild(child, io) {
   const first = recordedFailure(child.work) ? child.work : await io.integrate(child);
   child.firstIntegration = first;
   if (!recordedFailure(first)) return first;
-  child.repair = await io.work(child, io.head(), first);
+  child.repairBase = io.head();
+  io.save();
+  child.repair = await io.work(child, child.repairBase, first);
   if (recordedFailure(child.repair)) return child.repair;
   return io.integrate(child);
+}
+
+function integrateSettledWork(child, work, io) {
+  if (child.repair) return io.integrate(child);
+  child.work = work;
+  io.save();
+  return integrateChild(child, io);
 }
 
 function launchWork(children, io, tasks) {
@@ -66,7 +80,8 @@ function launchWork(children, io, tasks) {
     if (!child.dependencies.every((id) => landed.has(id))) continue;
     child.status = 'working';
     child.dispatchedAt = new Date().toISOString();
-    child.base = io.head();
+    child.base ??= io.head();
+    io.save();
     tasks.set(
       child,
       io.work(child, child.base).then(
@@ -75,15 +90,13 @@ function launchWork(children, io, tasks) {
       )
     );
   }
-  io.save();
 }
 
 async function settleChild(children, result, io, tasks) {
   if (result.error) throw result.error;
   const { child, work } = result;
   tasks.delete(child);
-  child.work = work;
-  const integration = await integrateChild(child, io);
+  const integration = await integrateSettledWork(child, work, io);
   if (recordedFailure(integration)) return detach(children, child, integration.summary, io);
   Object.assign(child, { status: 'integrated', integration });
   io.save();

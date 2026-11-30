@@ -240,8 +240,12 @@ the Work head, tested commit and tree, destination commit, exact commands, and
 logs. A failure goes to Merge repair before the combined candidate starts
 GitHub CI. GitHub still checks the exact candidate before protected merge.
 
-Work runs its focused browser checks. Publish pushes the committed issue branch
-and creates or updates the PR. Merge reruns the declared scenarios on the
+Work runs its focused browser checks. Before pushing a candidate or opening its
+PR, Publish runs the ordered browser pairs whose repair records or `beforePublish` paths changed
+since the workspace base. Each pair runs in one browser invocation. Publish
+retains the candidate commit and tree, command, and observed scenario outcomes
+in `pre-publish-browser.json`. Both scenarios must pass in order before
+publication. Merge reruns the declared scenarios on the
 candidate before pushing an updated head. If Work declares either folder
 capture or folder grouping, Merge runs both. The Merge delivery receipt links
 the candidate commit and tree, command results,
@@ -286,16 +290,21 @@ Factory in an isolated instance from its issue checkout. Factory does not switch
 the executing process during assembly.
 
 The Master Work attempt retains the stack branch, child outcomes and review
-links, focused check evidence, and full-suite revisions. If Work stops before
-the first integration, Retry reuses the original stack and completed child
-commits when the delivery target, local stack and remote stack still agree at
-the saved base. Factory checks each saved checkout and reruns focused checks
-before merging its child PR. After all attached children have been integrated,
-Retry can also reuse their evidence while running the full suite on a clean,
-committed repair above the retained remote stack. Factory checks the report
-checksum, membership, remote stack and target before running verification.
-Other changes to the stack or target require reconciliation. Factory attempts
-repair before detachment and records the reason on the Master. Detached reports
+links, focused check evidence, and full-suite revisions. Its stack report also
+records Git operations, exit statuses, output sizes, and bounded diagnostics.
+Failed commands capture the observed checkout and Git state for inspection.
+
+On Retry, Factory checks the target, stack branch, and every retained child
+checkout against the saved run before it creates branches or worktrees. Factory
+preserves dirty or divergent checkouts and reports the mismatch. If an initial
+checkout or push fails, Retry checks the original worktree, branch, base, and
+remote ref before reusing the checkout or publishing the base. Retry keeps
+completed integrations and continues with the remaining children, reusing
+completed child Work and existing PRs. After all attached children merge, Retry
+resumes suite verification. At that stage it can also test a clean, committed
+repair above the retained remote stack.
+
+Factory attempts repair before detachment and records the reason on the Master. Detached reports
 stay open and keep their dependency annotations and any retained Work. If the
 assembled suite fails, Factory attempts repair in a separate checkout and tests
 any changed candidate. It can test reversions of a contribution and its

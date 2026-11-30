@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
+import heapDragPair from '../.github/pr-repair-tests/flow-inbox-drag-after-heap.json' with { type: 'json' };
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { flowClosureArtifact, prepareFlowPublication, publishFlowPR } from './factory-ui/flow-delivery.mjs';
@@ -225,6 +226,88 @@ test('Publish pushes the committed candidate without replaying focused Work brow
   assert.deepEqual(
     f.calls.filter((call) => call !== 'credentials'),
     ['push', 'publish']
+  );
+});
+
+test('Publish retains ordered heap and drag outcomes before pushing the candidate', async (t) => {
+  const f = fixture(t);
+  const { checkout } = f.workspace;
+  const record = '.github/pr-repair-tests/flow-inbox-drag-after-heap.json';
+  const registry = 'scripts/browser-scenario-policy.mjs';
+  const heap = 'The Factory header refreshes live server heap usage and shows an unavailable reading';
+  const drag = heapDragPair.name;
+  const scenarios = { '--server-heap': heap, '--inbox-flow': drag };
+  mkdirSync(join(checkout, '.github/pr-repair-tests'), { recursive: true });
+  mkdirSync(join(checkout, 'scripts'), { recursive: true });
+  writeFileSync(join(checkout, record), JSON.stringify(heapDragPair));
+  writeFileSync(join(checkout, registry), 'const flowBrowserScenarioNames = ' + JSON.stringify(scenarios) + ';');
+  f.source.git('add', record, registry);
+  f.source.git('commit', '-m', 'Register the publishing check');
+  f.workspace.base = f.source.git('rev-parse', 'HEAD');
+  writeFileSync(join(checkout, 'scripts/flow-browser-server-heap.mjs'), '// Changed heap browser scenario.\n');
+  f.source.git('add', 'scripts/flow-browser-server-heap.mjs');
+  f.source.git('commit', '-m', 'Change the heap scenario');
+  const head = f.source.git('rev-parse', 'HEAD');
+  const tree = f.source.git('rev-parse', 'HEAD^{tree}');
+  f.input.revision = head;
+
+  const heapPassed = { name: heap, passed: true };
+  const dragPassed = { name: drag, passed: true };
+  const dragFailed = { name: drag, passed: false, error: 'Missing connections' };
+  let outcomes = [heapPassed, dragFailed];
+  const { execute } = f.options;
+  f.options.execute = async (input) => {
+    if (input.command === 'git') return execute(input);
+    assert.deepEqual([input.command, ...input.args], heapDragPair.command);
+    f.calls.push('browser');
+    const output = input.environment.TIMEY_FLOW_BROWSER_OUTPUT;
+    mkdirSync(output, { recursive: true });
+    writeFileSync(
+      join(output, 'results.json'),
+      JSON.stringify({ candidate: { revision: head, tree, clean: true }, results: outcomes })
+    );
+    if (outcomes.some(({ passed }) => !passed)) throw Object.assign(Error('Browser failed'), { exitCode: 1 });
+  };
+  function checkRecord(evidence, passed) {
+    const file = evidence.find(({ key }) => key === 'prePublishBrowser');
+    const content = readFileSync(file.path);
+    assert.equal(digest(content), file.sha256);
+    const report = JSON.parse(content);
+    assert.deepEqual(report.candidate, { head, tree, base: f.workspace.base });
+    assert.equal(report.checks.length, 1);
+    const [check] = report.checks;
+    assert.deepEqual(check.command, heapDragPair.command);
+    assert.deepEqual(check.expectedScenarios, [heap, drag]);
+    assert.deepEqual(check.scenarios, outcomes);
+    assert.equal(check.passed, passed);
+  }
+
+  await assert.rejects(f.publish(), (error) => {
+    assert.match(error.message, /Pre-publish browser check failed.*Missing connections/);
+    checkRecord(error.evidence, false);
+    return true;
+  });
+  outcomes = [dragPassed, heapPassed];
+  await assert.rejects(f.publish(), /did not confirm both scenarios passed in order/);
+  assert.ok(!f.calls.includes('push'));
+  assert.ok(!f.calls.includes('publish'));
+
+  outcomes = [heapPassed, dragPassed];
+  const published = await f.publish();
+  checkRecord(published.evidence, true);
+  assert.deepEqual(
+    f.calls.filter((call) => call !== 'credentials'),
+    ['browser', 'browser', 'browser', 'push', 'publish']
+  );
+
+  f.calls.length = 0;
+  const remoteBranches = f.provider.gh;
+  f.provider.gh = async (...args) => (await remoteBranches(...args)) + `\n${f.workspace.branch}\t${head}`;
+  const opened = await f.publish();
+  checkRecord(opened.evidence, true);
+  assert.deepEqual(
+    f.calls.filter((call) => call !== 'credentials'),
+    ['browser', 'publish']
   );
 });
 
