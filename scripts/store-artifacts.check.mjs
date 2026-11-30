@@ -58,6 +58,135 @@ test('S3 cleanup removes versions and delete markers only for the registered key
   assert.deepEqual(versions, [neighbor]);
 });
 
+test('S3 bulk cleanup uses bounded conditional requests and reports each failed key', async () => {
+  const deleted = [];
+  const batches = [];
+  const store = await s3ProbeFixture(async ({ constructor, input }) => {
+    if (constructor.name === 'GetBucketVersioningCommand') return {};
+    if (constructor.name === 'HeadObjectCommand') return { ContentLength: 3, ETag: '"same-bytes"' };
+    assert.equal(constructor.name, 'DeleteObjectsCommand');
+    assert.equal(input.Bucket, 'fixture-bucket');
+    const { Objects } = input.Delete;
+    batches.push(Objects);
+    const Errors = [];
+    for (const { Key, ETag } of Objects) {
+      assert.equal(ETag, '"same-bytes"');
+      if (Key === denied.objectKey) Errors.push({ Key, Code: 'AccessDenied' });
+      else deleted.push(Key);
+    }
+    return { Errors };
+  });
+  const uploads = Array.from({ length: 1002 }, (_, index) =>
+    store.describeUpload({ sha256: index.toString(16).padStart(64, '0'), bytes: 3 })
+  );
+  const [, denied] = uploads;
+  const outcomes = await store.removeRegisteredUploads(uploads);
+  assert.deepEqual(
+    batches.map((batch) => batch.length),
+    [1000, 2]
+  );
+  assert.equal(new Set(deleted).size, 1001);
+  assert.equal(outcomes.get(denied.objectKey).providerCode, 'AccessDenied');
+  assert.deepEqual(
+    [...outcomes.entries()].filter(([, error]) => error).map(([key]) => key),
+    [denied.objectKey]
+  );
+});
+
+test('S3 bulk cleanup retries the remaining versions of a failed key', async () => {
+  const versions = new Map();
+  const batches = [];
+  let denyVersion = true;
+  const store = await s3ProbeFixture(async ({ constructor, input }) => {
+    switch (constructor.name) {
+      case 'GetBucketVersioningCommand':
+        return { Status: 'Enabled' };
+      case 'HeadObjectCommand':
+        throw Object.assign(Error('Current version is gone'), { name: 'NotFound' });
+      case 'ListObjectVersionsCommand': {
+        const entries = [...versions.values()].filter(({ Key }) => Key.startsWith(input.Prefix));
+        return {
+          Versions: entries.filter(({ marker }) => !marker),
+          DeleteMarkers: entries.filter(({ marker }) => marker),
+        };
+      }
+      case 'DeleteObjectsCommand': {
+        const { Objects } = input.Delete;
+        batches.push(Objects);
+        const Errors = [];
+        for (const { Key, VersionId } of Objects) {
+          if (VersionId === 'held' && denyVersion) Errors.push({ Key, VersionId, Code: 'AccessDenied' });
+          else versions.delete(VersionId);
+        }
+        return { Errors };
+      }
+      default:
+        assert.fail('Unexpected S3 command ' + constructor.name);
+    }
+  });
+  const first = store.describeUpload({ sha256: 'a'.repeat(64), bytes: 3 });
+  const second = store.describeUpload({ sha256: 'b'.repeat(64), bytes: 3, purpose: 'coordination' });
+  for (const version of [
+    { Key: first.objectKey, VersionId: 'held' },
+    { Key: first.objectKey, VersionId: 'ok' },
+    { Key: second.objectKey, VersionId: 'marker', marker: true },
+    { Key: first.objectKey + '-not-an-artifact', VersionId: 'neighbor' },
+  ])
+    versions.set(version.VersionId, version);
+
+  const outcomes = await store.removeRegisteredUploads([first, second]);
+  assert.deepEqual(batches, [
+    [
+      { Key: first.objectKey, VersionId: 'held' },
+      { Key: first.objectKey, VersionId: 'ok' },
+      { Key: second.objectKey, VersionId: 'marker' },
+    ],
+  ]);
+  assert.equal(outcomes.get(first.objectKey).providerCode, 'AccessDenied');
+  assert.equal(outcomes.get(second.objectKey), null);
+  assert.deepEqual([...versions.keys()], ['held', 'neighbor']);
+
+  denyVersion = false;
+  assert.equal((await store.removeRegisteredUploads([first])).get(first.objectKey), null);
+  assert.deepEqual(batches.at(-1), [{ Key: first.objectKey, VersionId: 'held' }]);
+  assert.deepEqual([...versions.keys()], ['neighbor']);
+});
+
+test('S3 upload ownership spans conditional conflict readback', async () => {
+  let ownsUpload = false;
+  const commands = [];
+  const body = Buffer.from('concurrent immutable upload');
+  const store = await openArtifactStore(
+    { id: 's3', kind: 's3', bucket: 'disposable-fixture', region: 'us-east-1' },
+    {
+      root: process.cwd(),
+      projectId: 'fixture',
+      async withUpload(upload, write) {
+        assert.equal(upload.bytes, body.length);
+        ownsUpload = true;
+        try {
+          return await write();
+        } finally {
+          ownsUpload = false;
+        }
+      },
+      s3Client: {
+        async send({ constructor }) {
+          assert.ok(ownsUpload);
+          commands.push(constructor.name);
+          if (constructor.name === 'PutObjectCommand')
+            throw Object.assign(Error('Object exists'), { $metadata: { httpStatusCode: 412 } });
+          assert.equal(constructor.name, 'GetObjectCommand');
+          return { Body: { transformToByteArray: async () => body } };
+        },
+      },
+    }
+  );
+  assert.equal((await store.put({ body })).bytes, body.length);
+  assert.equal(ownsUpload, false);
+  assert.deepEqual(commands, ['PutObjectCommand', 'GetObjectCommand']);
+});
+
 async function fixture(t, kind) {
   const root = await mkdtemp(join(tmpdir(), 'factory-artifacts-'));
 

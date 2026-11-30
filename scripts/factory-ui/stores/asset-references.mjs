@@ -74,17 +74,6 @@ function localOwner(owner) {
   return owner[0] === 'report' || owner[0] === 'discussion-attachment';
 }
 
-export async function assetReconciliationNeeded(project, registry, uploads, eligible) {
-  const next = await collectAssetReferences(project, uploads);
-  if (!next) return false;
-  const prior = (await registry.list('asset-references/')).filter(
-    ({ value }) => !localOwner(value.owner) || value.owner[1] === project.runnerId
-  );
-  if (prior.length !== next.size || prior.some(({ key }) => !next.has(key))) return true;
-  const retained = await referencedAssetIdentities(registry);
-  return uploads.some((entry) => eligible(entry) && !retained.has(assetIdentity(entry.value)));
-}
-
 export async function reconcileAssetReferences(project, registry, uploads, token) {
   const edges = await collectAssetReferences(project, uploads);
   if (!edges) return false;

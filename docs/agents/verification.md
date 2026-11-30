@@ -12,6 +12,12 @@ confirmation, including a proposal that becomes busy while the dialog is open.
 The disposable browser fixture saves `folder-delete-selection.json` and
 screenshots of the review and result.
 
+`node scripts/flow-browser.mjs --project-night` opens planning from the Night Run
+draft and a folder toolbar. It uses a fixture provider across two folders,
+checks split-view controls, then interrupts Apply after the Master and
+dependency are saved. Retry keeps both IDs and saves an idle draft. No live
+model is used.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting
@@ -252,6 +258,10 @@ Clicking Refresh sends one explicit refresh, preserves the request draft, and
 leaves controls usable. It also checks that the Codex request popup opens below its trigger without
 moving New issue and closes when toggled.
 It saves `github-refresh-on-demand.png`, `codex-requests-popup.png`, and JSON evidence.
+`node scripts/flow-browser.mjs --master-issues` opens a master with two sub-issues,
+checks their title alignment and the header controls, and uses Tab, Enter, and
+Space to open the nickname editor and refresh the master. It saves
+`master-issue-header.json` with the rendered styles and action results.
 The `--storage-status` browser scenario separately checks unavailable storage,
 explicit recovery, and preserved drafts through injected responses.
 `node --test scripts/store-records.check.mjs` also traces Git process launches
@@ -429,6 +439,10 @@ and new tabs retain independent state. The fixture uses disposable conversations
 and issues and starts no model work.
 `node --test scripts/interface-state.check.mjs` reproduces the original Discuss
 collapse and checks selection through growing and replaced activity.
+
+`node scripts/flow-browser.mjs --project-discuss` drives a long transcript with
+wheel input, streamed paragraphs, and a delayed reply image. It records the
+bottom distance and visible message position in `project-discuss-streaming-scroll.json`.
 
 `node scripts/flow-browser.mjs --stalled-flow-action` checks that a withheld Flow
 action response refreshes the issue and re-enables its controls without

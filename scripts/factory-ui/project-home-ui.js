@@ -53,9 +53,16 @@
     navigateInvestigation,
     changed,
     nightIndex,
+    composerDock,
   }) => {
-    const discuss = window.createProjectDiscussUI({ request, post, titleChanged: syncDiscussionTitle });
-    const night = window.createProjectNightUI({ request, post, changed, index: nightIndex });
+    const discuss = window.createProjectDiscussUI({
+      request,
+      post,
+      titleChanged: syncDiscussionTitle,
+      dock: composerDock,
+      workspaceChat: { kind: 'project' },
+    });
+    const night = window.createProjectNightUI({ request, post, changed, index: nightIndex, composerDock });
     const reports = window.createProjectReportsUI({ request, post });
     window.createProjectAdminUI({ request, post });
     const tabs = [...document.querySelectorAll('[role="tab"][data-project-tab]')];
@@ -545,7 +552,8 @@
     return {
       isVisible: () => state.visible,
       isInvestigating,
-      discussionTitle: discuss.noteTitle,
+      openDiscussion: discuss.openConversation,
+      openNightDiscussion: night.openDiscussion,
       discussionTitle: () => discuss.noteTitle() || $('home-title').textContent,
       title: () => (projectTab === 'home' ? 'Project Home' : labels.get(projectTab)),
       selectTab: selectProjectTab,
@@ -569,6 +577,10 @@
       },
       canAddNightIssue: night.canAdd,
       addNightIssue: night.addIssue,
+      planNightFolder(folder) {
+        navigateHome('night');
+        return night.planFolder(folder);
+      },
       openIssuesTab() {
         navigateHome('issues');
       },

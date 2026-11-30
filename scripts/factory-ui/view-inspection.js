@@ -99,7 +99,7 @@
     const element = target.closest(
       '[data-ui-source], [data-ui-value], button, a, input, select, textarea, label, summary, [role], h1, h2, h3, p'
     );
-    return element?.closest('.flow-heading-actions') ? null : element;
+    return element?.closest('.flow-heading-actions, .sidebar-view-tools') ? null : element;
   }
 
   function position(popover, target, x, y) {

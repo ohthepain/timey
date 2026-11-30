@@ -334,7 +334,7 @@ export class FlowGrouping {
     preview.grouping.stacked = true;
   }
 
-  async create({ previewId, wording, requestId, mode }) {
+  readPreview(previewId) {
     requireThat(
       typeof previewId === 'string' && /^[a-f0-9-]{36}$/.test(previewId),
       'Review a current combined request first.'
@@ -342,6 +342,11 @@ export class FlowGrouping {
     const path = join(this.previews, `${previewId}.json`);
     const preview = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
     requireThat(preview && preview.expires > Date.now(), 'Review a current combined request first.');
+    return preview;
+  }
+
+  async create({ previewId, wording, requestId, mode }, retainedPreview) {
+    const preview = retainedPreview ? structuredClone(retainedPreview) : this.readPreview(previewId);
     this.applyCreationMode(preview, mode);
     const stores = registeredProjectStores(this.service.root);
     const ids = preview.grouping.children.map((child) => child.id);

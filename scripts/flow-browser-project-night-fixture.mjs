@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
-import { nightDiscussionContext } from './factory-ui/flow-overnight.mjs';
+import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
+import { groupChildren } from './factory-ui/issue-group.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { resolveFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 
@@ -66,19 +67,37 @@ function installNightDiscussion(service) {
       efforts: ['high'],
     }),
     createProvider: () => ({
-      async turn(session, message) {
-        const run = nightDiscussionContext(service.flows, session.ownership.runId);
-        turns.push({ run, prompt: message.text });
-        const match = run.candidates.find(({ id }) => id === second);
+      async turn(session, message, context) {
+        const refining = message.text.includes(folders[1]);
+        const scope = await context.nightPlanScope(refining ? { folders: [folders[1]] } : {});
+        const dependent = { issueId: second, targetIssueId: first, note: 'The check needs the editor save behavior.' };
+        const proposal = await context.nightPlanPropose({
+          groups: refining
+            ? [
+                {
+                  title: 'Editor saves Master',
+                  issueIds: [second, first],
+                  mode: 'master',
+                  reason: 'Share one save check and run the implementation first.',
+                },
+              ]
+            : [],
+          standalone: refining ? [standalone] : [first, standalone],
+          deferred: [],
+          dependencies: refining ? [dependent] : [],
+        });
+        turns.push({
+          conversationId: session.id,
+          runId: scope.run.id,
+          selectedFolders: scope.folders,
+          ids: scope.candidates.map(({ id }) => id),
+          prompt: message.text,
+          proposal,
+        });
         return {
-          text: `${match.title} from ${match.folder} pairs with Repair editor saves. Both cover persisting editor changes.`,
-          recommendations: [
-            {
-              id: 'context-0',
-              label: 'Compare saved scope',
-              prompt: 'Which editor save checks could the issues share?',
-            },
-          ],
+          text: refining
+            ? 'Recommend a Sequential Master. Verify editor saves needs the behavior from Repair editor saves, and both can share the save check. Keep Fix welcome text independent.'
+            : 'Repair editor saves and Fix welcome text can run independently.',
         };
       },
       close() {},
@@ -215,7 +234,7 @@ async function verifyStaleDraftGuard(page) {
 }
 
 async function checkDraftTabs(page) {
-  const add = page.getByRole('tab', { name: 'New draft' });
+  const add = page.getByRole('button', { name: 'New draft' });
   await add.click();
   const draft = page.locator('[data-night-tab][aria-selected="true"]');
   await draft.waitFor();
@@ -331,6 +350,137 @@ async function checkReportDeletion({ page, flows, screenshot }) {
   };
 }
 
+async function openFolderPlanner(page, finishSaving) {
+  await page.locator('#issue-list button[data-folder="' + folders[0] + '"]').click();
+  const toolbar = page.getByRole('button', { name: 'Plan Night Run', exact: true });
+  await toolbar.waitFor();
+  assert.equal(await toolbar.evaluate((node) => node.previousElementSibling.textContent.trim()), 'Create master issue');
+  assert.equal(await page.getByRole('heading', { name: 'Issues in this folder', exact: true }).count(), 0);
+  await page.getByRole('list', { name: 'Issues in this folder', exact: true }).waitFor();
+  await toolbar.click();
+  finishSaving();
+  await page.getByText('Repair editor saves and Fix welcome text can run independently.', { exact: true }).waitFor();
+  assert.equal(await page.locator('#night-planner-folders').textContent(), 'Folders · ' + folders[0]);
+}
+
+async function refineFromBubble(page) {
+  const bubble = page.getByRole('button', { name: 'Night Run planning chat' });
+  const plan = page.getByRole('tabpanel', { name: 'Plan', exact: true });
+  const planning = page.getByRole('region', { name: 'Night Run planning' });
+  const adjacent = await bubble.evaluate((control) => {
+    const plus = control.previousElementSibling;
+    const draft = plus.getBoundingClientRect();
+    const chat = control.getBoundingClientRect();
+    return plus.id === 'night-new' && chat.left >= draft.right && chat.left - draft.right < 20;
+  });
+  assert.equal(adjacent, true);
+  await bubble.click();
+  await planning.waitFor({ state: 'hidden' });
+  await bubble.click();
+  await planning.waitFor();
+  const planFolder = plan.getByRole('button', { name: 'Plan folder', exact: true });
+  await planFolder.click();
+  assert.equal(
+    (await plan.getByRole('combobox', { name: 'Folder', exact: true }).locator('option').count()) >= 2,
+    true
+  );
+  await planFolder.click();
+  const split = await page.evaluate(() => {
+    const upper = document.getElementById('night-plan').getBoundingClientRect();
+    const lower = document.getElementById('night-discuss').getBoundingClientRect();
+    const workspace = document.getElementById('project-home').getBoundingClientRect();
+    const composer = document.getElementById('chat-composer-dock').getBoundingClientRect();
+    const dockHost = document.getElementById('app').getBoundingClientRect();
+    const historyHeight = document.getElementById('night-discuss-messages').clientHeight;
+    return {
+      workspaceTop: workspace.top,
+      workspaceBottom: workspace.bottom,
+      planTop: upper.top,
+      planBottom: upper.bottom,
+      planHeight: upper.height,
+      chatTop: lower.top,
+      chatBottom: lower.bottom,
+      chatHeight: lower.height,
+      composerTop: composer.top,
+      composerBottom: composer.bottom,
+      dockHostBottom: dockHost.bottom,
+      historyHeight,
+    };
+  });
+  assert.ok(split.planTop >= split.workspaceTop);
+  assert.ok(split.planBottom <= split.chatTop);
+  assert.ok(split.planHeight > 0 && Math.abs(split.planHeight - split.chatHeight) < 1);
+  assert.ok(split.chatBottom <= split.workspaceBottom && split.chatBottom <= split.composerTop);
+  assert.ok(Math.abs(split.composerBottom - split.dockHostBottom) < 1);
+  assert.ok(split.historyHeight >= 64);
+  const check = plan.getByRole('checkbox', { name: 'Select for master' }).first();
+  await check.check();
+  assert.equal(await check.isChecked(), true);
+  const prompt = 'Include Night reliability and compare a shared Master for both editor save issues.';
+  await page.locator('#chat-composer-dock #night-discuss-draft').fill(prompt);
+  await page.locator('#chat-composer-dock #night-discuss-send').click();
+  await planning.getByText('Recommend a Sequential Master.', { exact: false }).waitFor();
+  assert.equal(await page.locator('#night-planner-folders').textContent(), 'Folders · ' + folders.join(', '));
+  return { split, userBox: await assertUserMessageBox(page.locator('#night-discuss-messages'), prompt) };
+}
+
+async function applyAndRetry({ page, service, runId }) {
+  const flows = service.flows;
+  const overnight = flows.overnight;
+  const save = overnight.saveDraft;
+  const proposalGroups = () => flows.issues().filter((issue) => groupChildren(issue).some(({ id }) => id === first));
+  const dependencies = async () =>
+    (await issueAnnotations(service).list(second)).filter(
+      ({ type, targetIssueId, cleared }) => type === 'dependency' && targetIssueId === first && !cleared
+    );
+  assert.equal(proposalGroups().length, 0);
+  assert.equal((await dependencies()).length, 0);
+  let failOnce = true;
+  overnight.saveDraft = function (input, plannerProposalId) {
+    if (plannerProposalId && failOnce) {
+      failOnce = false;
+      throw Error('Fixture interrupted the save after creating the Master and dependency.');
+    }
+    return save.call(this, input, plannerProposalId);
+  };
+  try {
+    await page.getByRole('button', { name: 'Apply proposal', exact: true }).click();
+    const result = page.locator('#night-apply-result');
+    await result.getByText('Fixture interrupted the save', { exact: false }).waitFor();
+    const partial = await result.innerText();
+    const partialMasters = proposalGroups().map(({ id }) => id);
+    const partialDependencies = (await dependencies()).map(({ id }) => id);
+    assert.equal(partialMasters.length, 1);
+    assert.equal(partialDependencies.length, 1);
+    assert.equal(overnight.projectRun(runId).status, 'draft');
+    assert.ok(!overnight.projectRun(runId).issueIds.includes(partialMasters[0]));
+    await page.getByRole('button', { name: 'Retry applying proposal', exact: true }).click();
+    await result.getByText('Saved the Night Run draft', { exact: false }).waitFor();
+    assert.deepEqual(
+      proposalGroups().map(({ id }) => id),
+      partialMasters
+    );
+    assert.deepEqual(
+      (await dependencies()).map(({ id }) => id),
+      partialDependencies
+    );
+    const draft = overnight.projectRun(runId);
+    assert.equal(draft.status, 'draft');
+    assert.deepEqual(draft.issueIds, [partialMasters[0], standalone]);
+    assert.deepEqual(
+      groupChildren(proposalGroups()[0]).map(({ id }) => id),
+      [first, second]
+    );
+    for (const id of [first, second, standalone, partialMasters[0]]) {
+      const work = flows.read(flows.selected(id)).blocks.find(({ kind }) => kind === 'work');
+      assert.equal(work.attempts.length, 0);
+    }
+    return { partial, applied: await result.innerText(), draft, dependencies: await dependencies() };
+  } finally {
+    overnight.saveDraft = save;
+  }
+}
+
 export async function projectNightBrowserChecks({ page, service, project, poll, screenshot, output, candidate }) {
   const flows = service.flows;
   await prepareIssues(project, flows);
@@ -374,20 +524,43 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
     ]);
     const same = await suggest(page, 'same-blast-radius', 'Shared editor save behavior.');
     const different = await suggest(page, 'different-blast-radii', 'Check independent execution scope.');
-    await page.getByRole('button', { name: 'Save draft' }).click();
-    await page.getByRole('tab', { name: 'Discussion' }).click();
-    const prompt = 'Which issue pairs with Repair editor saves in a master?';
-    await page.locator('#night-discuss-draft').fill(prompt);
-    await page.locator('#night-discuss-send').click();
-    await page.getByText('Both cover persisting editor changes.', { exact: false }).waitFor();
-    const userBox = await assertUserMessageBox(page.locator('#night-discuss-messages'), prompt);
-    assert.deepEqual(turns[0].run.run.issueIds, [first, second, standalone]);
-    await page.getByRole('button', { name: 'Compare saved scope' }).waitFor();
-    await screenshot('night-discussion');
-    await page.getByRole('tab', { name: 'Plan' }).click();
-    await suggest(page, 'same-blast-radius', 'Shared editor save behavior.');
-    await page.getByRole('button', { name: 'Review master' }).click();
-    await page.getByRole('button', { name: 'Create master and save draft', exact: true }).click();
+    const runId = await page.locator('[data-night-tab][aria-selected="true"]').getAttribute('data-night-tab');
+    const saving = Promise.withResolvers();
+    const finishSaving = Promise.withResolvers();
+    await page.route(
+      '**/api/flow-action',
+      async (route) => {
+        assert.equal(route.request().postDataJSON().action, 'project-night-save');
+        saving.resolve();
+        await finishSaving.promise;
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    try {
+      await page.getByRole('button', { name: 'Save draft' }).click();
+      await saving.promise;
+      await openFolderPlanner(page, finishSaving.resolve);
+    } finally {
+      finishSaving.resolve();
+    }
+    const { split, userBox } = await refineFromBubble(page);
+    assert.deepEqual(
+      turns.map(({ runId }) => runId),
+      [runId, runId]
+    );
+    assert.equal(turns[0].conversationId, turns[1].conversationId);
+    assert.deepEqual(
+      turns.map(({ selectedFolders }) => selectedFolders),
+      [[folders[0]], folders]
+    );
+    assert.deepEqual(new Set(turns[1].ids), new Set([first, second, standalone]));
+    const apply = await applyAndRetry({ page, service, runId });
+    await page.locator('#night-plan').evaluate((plan) => {
+      plan.scrollTop = 0;
+    });
+    await screenshot('night-planner');
+    await page.getByRole('button', { name: 'Night Run planning chat' }).click();
     await rows
       .first()
       .getByRole('list', { name: 'Sub-issues' })
@@ -405,11 +578,13 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
       .getByText('Verify editor saves', { exact: false })
       .waitFor();
     const master = await rows.first().getAttribute('data-night-id');
-    const locks = await rows
+    const renderedChildren = await rows
       .first()
-      .locator('[data-progress-lock]')
-      .evaluateAll((controls) => controls.map(({ title }) => title));
-    assert.deepEqual(locks, ['Progress is tracked on the master issue', 'Progress is tracked on the master issue']);
+      .getByRole('list', { name: 'Sub-issues' })
+      .getByRole('link')
+      .allTextContents();
+    assert.match(renderedChildren[0], /Repair editor saves/);
+    assert.match(renderedChildren[1], /Verify editor saves/);
     assert.equal(flows.read(flows.selected(first)).folder, folders[0]);
     assert.equal(flows.read(flows.selected(second)).folder, folders[1]);
     await rows.nth(1).getByRole('button', { name: 'Move up' }).click();
@@ -438,7 +613,20 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
     writeFileSync(
       join(output, 'project-night.json'),
       JSON.stringify(
-        { approvalGuard, staleDraftGuard, same, different, turns, run, hiddenRun, locks, userBox },
+        {
+          candidate,
+          approvalGuard,
+          staleDraftGuard,
+          same,
+          different,
+          turns,
+          apply,
+          split,
+          run,
+          hiddenRun,
+          renderedChildren,
+          userBox,
+        },
         null,
         2
       )
