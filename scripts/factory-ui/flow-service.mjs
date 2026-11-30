@@ -31,7 +31,12 @@ import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
-import { ensureProjectStores, hydrateProjectEvidence } from './stores/runtime.mjs';
+import {
+  ensureProjectStores,
+  hydrateProjectEvidence,
+  openProjectEvidence,
+  projectEvidenceManifest,
+} from './stores/runtime.mjs';
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
 import { fileGeneration } from './file-read-cache.mjs';
 import {
@@ -272,8 +277,12 @@ export async function prepareFlowActionStores(service, input) {
   return stores;
 }
 
-function hydrateMergeLiveProof(service, issue, flow, block) {
-  if (block.kind === 'merge' && flow.liveProof?.attachments.length) return hydrateProjectEvidence(service, issue.id);
+function hydrateExecutionEvidence(service, issue, block) {
+  if (['merge', 'retro', 'close'].includes(block.kind)) return hydrateProjectEvidence(service, issue.id);
+}
+
+function isCommandLog({ path, label, key }) {
+  return key === 'log' || /\.log$/i.test(path) || /command (?:log|output)/i.test(label ?? '');
 }
 
 function retainExecutionFailure(current, error) {
@@ -771,11 +780,13 @@ class IssueFlows {
     if (id && !evidence?.pending && (!evidence || refresh)) {
       evidence ||= {};
       this.evidenceLoads.set(id, evidence);
-      const before = JSON.stringify([evidence.status, evidence.warning]);
-      evidence.pending = hydrateProjectEvidence(this.service, id)
-        .then(([resolver]) => {
-          evidence.status = resolver ? { gaps: resolver.gaps, retainedFiles: resolver.files.length } : undefined;
+      const before = JSON.stringify([evidence.manifest, evidence.warning]);
+      evidence.pending = projectEvidenceManifest(this.service, id)
+        .then((manifest) => {
+          evidence.manifest = manifest;
+          evidence.status = manifest ? { gaps: manifest.gaps, retainedFiles: manifest.files.length } : undefined;
           evidence.warning = undefined;
+          return manifest;
         })
         .catch(() => {
           evidence.warning = 'Retained evidence could not be refreshed. The last saved evidence remains visible.';
@@ -783,7 +794,7 @@ class IssueFlows {
         .finally(() => {
           evidence.pending = null;
           evidence.checkedAt = Date.now();
-          if (before !== JSON.stringify([evidence.status, evidence.warning]))
+          if (before !== JSON.stringify([evidence.manifest, evidence.warning]))
             this.service.flowChanges?.notify('flow', id);
         });
     }
@@ -1023,7 +1034,7 @@ class IssueFlows {
       startingPointEditable: !branchView.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
       environment,
       branchRepair: this.branchRepairs.view(issue, savedFlow, environment.merge),
-      artifacts: this.artifacts(flow, { fresh: false }),
+      artifacts: this.artifacts(flow, { fresh: false, manifest: this.evidenceLoads.get(id)?.manifest }),
       conversation: conversation.messages,
       conversationProgress: conversation.live,
     };
@@ -1210,12 +1221,21 @@ class IssueFlows {
     return realpathSync(checkout && existsSync(checkout) ? checkout : this.service.root);
   }
   async files(id) {
-    await (this.evidenceLoads.get(id)?.pending || hydrateProjectEvidence(this.service, id));
-    return { files: listRepoFiles(this.fileRoot(id)) };
+    const root = this.fileRoot(id);
+    const manifest = await (this.evidenceLoads.get(id)?.pending || projectEvidenceManifest(this.service, id));
+    return {
+      files: listRepoFiles(root),
+      evidence: (manifest?.files ?? []).map(({ path, sha256, bytes }) => ({ path, sha256, bytes })),
+    };
   }
-  async file(id, path) {
-    await (this.evidenceLoads.get(id)?.pending || hydrateProjectEvidence(this.service, id));
-    return readShownFile(this.fileRoot(id), path);
+  async file(id, path, artifactId) {
+    if (artifactId) {
+      const { path: retainedPath } = await this.openArtifact(this.read(this.selected(id)), artifactId);
+      return readShownFile(this.service.root, retainedPath);
+    }
+    const root = this.fileRoot(id);
+    const retained = await openProjectEvidence(this.service, id, path);
+    return retained ? readShownFile(this.service.root, retained) : readShownFile(root, path);
   }
   async manualClosureArtifact(id, revision) {
     const issue = this.selected(id);
@@ -1231,6 +1251,7 @@ class IssueFlows {
         'This flow changed. Reopen the close dialog to review the current result.'
       );
     assertCurrent();
+    await hydrateProjectEvidence(this.service, id);
     const artifact = await manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions);
     assertCurrent();
     return artifact;
@@ -1286,6 +1307,7 @@ class IssueFlows {
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
+    if (issue.issue_group) await hydrateProjectEvidence(this.service, issue.id);
     const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
     const unresolved = groupProof?.children.flatMap(({ requirements = [] }) =>
       requirements.filter(({ status }) => status === 'unresolved')
@@ -3308,7 +3330,7 @@ class IssueFlows {
             detach: (request) => this.groups.detachFromRun(issue.id, attempt.id, request),
           }
       );
-      await hydrateMergeLiveProof(this.service, issue, flow, block);
+      await hydrateExecutionEvidence(this.service, issue, block);
       const result =
         block.kind === 'request'
           ? await this.clarify(
@@ -3435,7 +3457,7 @@ class IssueFlows {
         current.summary = error.message;
         current.endedAt = new Date().toISOString();
         if (error.partialText) current.output += error.partialText;
-        current.evidence = error.evidence || current.evidence;
+        current.evidence = this.failureEvidence(error.evidence || current.evidence);
         retainExecutionFailure(current, error);
         outcome = current;
       });
@@ -3896,7 +3918,14 @@ class IssueFlows {
     if (point) flow.startingPoint = point;
     return flow;
   }
-  artifacts(flow, { fresh = true } = {}) {
+  failureEvidence(evidence) {
+    return evidence?.map((file) => {
+      if (!isCommandLog(file) || file.commandError) return file;
+      const path = this.localArtifactPath(file.path, file.sha256, true);
+      return path ? { ...file, commandError: readCommandError(path) } : file;
+    });
+  }
+  localArtifactPath(originalPath, sha256, fresh) {
     const maximumBytes = 32 * 1024 * 1024;
     const root = realpathSync(this.service.root);
     const resolver = evidenceResolverGeneration(this.service.root);
@@ -3905,77 +3934,112 @@ class IssueFlows {
       if (previous) this.artifactReadBytes -= previous.bytes;
       this.artifactReads.delete(key);
     };
+    let path;
+    const key = JSON.stringify([originalPath, sha256]);
+    const cached = !fresh && this.artifactReads.get(key);
+    try {
+      const unchanged =
+        cached &&
+        cached.resolver === resolver &&
+        cached.root === root &&
+        fileGeneration(cached.path) === cached.generation &&
+        realpathSync(cached.path) === cached.actual;
+      if (unchanged) {
+        path = cached.path;
+        this.artifactReads.delete(key);
+        this.artifactReads.set(key, cached);
+      } else {
+        forget(key);
+        path = evidencePath(this.service.root, originalPath, sha256);
+        const generation = fileGeneration(path);
+        if (!generation || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return;
+        const actual = realpathSync(path);
+        const child = relative(root, actual);
+        if (!child || child === '..' || child.startsWith('..' + sep) || isAbsolute(child)) return;
+        if (sha256 && digest(readFileSync(path)) !== sha256) return;
+        if (fileGeneration(path) !== generation || realpathSync(path) !== actual) return;
+        const bytes = Buffer.byteLength(key + path + actual + generation + root) + 128;
+        if (bytes <= maximumBytes) {
+          this.artifactReads.set(key, { path, actual, generation, resolver, root, bytes });
+          this.artifactReadBytes += bytes;
+          while (this.artifactReadBytes > maximumBytes) forget(this.artifactReads.keys().next().value);
+        }
+      }
+    } catch {
+      forget(key);
+      return;
+    }
+    return path;
+  }
+  artifacts(flow, { fresh = true, manifest, artifactId } = {}) {
+    const retained = new Map();
+    for (const file of [...(manifest?.files ?? []), ...(manifest?.gaps ?? [])]) {
+      if (!retained.has(file.path)) retained.set(file.path, []);
+      retained.get(file.path).push(file);
+    }
     return [...flow.blocks, ...(flow.retiredBlocks ?? [])].flatMap((block) => {
       const listed = new Set();
       return block.attempts.toReversed().flatMap((attempt) =>
-        (attempt.evidence || []).flatMap(({ path: originalPath, label, sha256, key: evidenceKey }) => {
+        (attempt.evidence || []).flatMap(({ path: originalPath, label, sha256, key: evidenceKey, commandError }) => {
           if (!originalPath || listed.has(originalPath)) return [];
-          let path;
-          const key = JSON.stringify([originalPath, sha256]);
-          const cached = !fresh && this.artifactReads.get(key);
-          try {
-            const unchanged =
-              cached &&
-              cached.resolver === resolver &&
-              cached.root === root &&
-              fileGeneration(cached.path) === cached.generation &&
-              realpathSync(cached.path) === cached.actual;
-            if (unchanged) {
-              path = cached.path;
-              this.artifactReads.delete(key);
-              this.artifactReads.set(key, cached);
-            } else {
-              forget(key);
-              path = evidencePath(this.service.root, originalPath, sha256);
-              const generation = fileGeneration(path);
-              if (!generation || !lstatSync(path, { throwIfNoEntry: false })?.isFile()) return [];
-              const actual = realpathSync(path);
-              const child = relative(root, actual);
-              if (!child || child === '..' || child.startsWith('..' + sep) || isAbsolute(child)) return [];
-              if (sha256 && digest(readFileSync(path)) !== sha256) return [];
-              if (fileGeneration(path) !== generation || realpathSync(path) !== actual) return [];
-              const bytes = Buffer.byteLength(key + path + actual + generation + root) + 128;
-              if (bytes <= maximumBytes) {
-                this.artifactReads.set(key, { path, actual, generation, resolver, root, bytes });
-                this.artifactReadBytes += bytes;
-                while (this.artifactReadBytes > maximumBytes) forget(this.artifactReads.keys().next().value);
-              }
-            }
-          } catch {
-            forget(key);
-            return [];
+          const id = digest(JSON.stringify([block.id, attempt.id, originalPath]));
+          if (artifactId && id !== artifactId) return [];
+          const retainedPath = manifest ? resolve(manifest.root, originalPath) : originalPath;
+          const matches = (retained.get(retainedPath) ?? []).filter((file) => !sha256 || file.sha256 === sha256);
+          const files = matches.filter((file) => file.ref || file.chunks?.length);
+          if (matches.length && files.length !== 1) return [];
+          const command = attempt.status === 'blocked' && isCommandLog({ path: originalPath, label, key: evidenceKey });
+          const entry = {
+            id,
+            blockId: block.id,
+            attemptId: attempt.id,
+            originalPath,
+            label: label || block.label + ' evidence',
+          };
+          if (files.length) {
+            listed.add(originalPath);
+            return [
+              {
+                ...entry,
+                path: originalPath,
+                sha256: files[0].sha256,
+                ...conditionalField('commandError', command ? (commandError ?? {}) : undefined),
+              },
+            ];
           }
+          const path = this.localArtifactPath(originalPath, sha256, fresh);
+          if (!path) return [];
           listed.add(originalPath);
           return [
             {
-              id: digest(JSON.stringify([block.id, attempt.id, originalPath])),
-              blockId: block.id,
-              attemptId: attempt.id,
+              ...entry,
               path,
-              originalPath,
-              label: label || block.label + ' evidence',
-              ...conditionalField(
-                'commandError',
-                attempt.status === 'blocked' &&
-                  (evidenceKey === 'log' || /\.log$/i.test(originalPath) || /command (?:log|output)/i.test(label ?? ''))
-                  ? readCommandError(path)
-                  : undefined
-              ),
+              ...conditionalField('commandError', command ? (commandError ?? readCommandError(path)) : undefined),
             },
           ];
         })
       );
     });
   }
-  commandLog(issueId, artifactId) {
+  async openArtifact(flow, artifactId, { command = false, missingMessage } = {}) {
+    const manifest = await projectEvidenceManifest(this.service, flow.issueId);
+    const [artifact] = artifactId ? this.artifacts(flow, { manifest, artifactId }) : [];
+    requireThat(
+      artifact && (!command || artifact.commandError),
+      missingMessage ??
+        (command ? 'Choose a retained command log from this issue.' : 'Choose an artifact from this issue’s block.')
+    );
+    if (artifact.sha256)
+      artifact.path = await openProjectEvidence(this.service, flow.issueId, artifact.originalPath, artifact.sha256);
+    requireThat(artifact.path, 'The retained evidence file is unavailable.');
+    return artifact;
+  }
+  async commandLog(issueId, artifactId) {
     const flow = this.read(this.selected(issueId));
-    const artifact = this.artifacts(flow, { fresh: false }).find(({ id }) => id === artifactId);
-    requireThat(artifact?.commandError, 'Choose a retained command log from this issue.');
-    return artifact.path;
+    return (await this.openArtifact(flow, artifactId, { command: true })).path;
   }
   async restateArtifact(flow, input) {
-    const artifact = this.artifacts(flow).find((item) => item.id === input.artifactId);
-    requireThat(artifact, 'Choose an artifact from this issue’s block.');
+    const artifact = await this.openArtifact(flow, input.artifactId);
     const { content } = this.service.readShownFile(artifact.path);
     requireThat(content.trim(), 'Restate needs a nonempty text artifact.');
     const discussion = createDiscussionRuntime(undefined, { root: this.service.root });
@@ -4003,11 +4067,10 @@ class IssueFlows {
   }
   async deleteArtifact(flow, issue, input) {
     requireThat(!this.active.has(issue.id), 'Stop the current block before deleting its artifacts.');
-    const artifact = this.artifacts(flow).find((item) => item.id === input.artifactId);
-    requireThat(
-      artifact && input.confirmed === true,
-      'Confirm deletion of this listed artifact. Removing evidence invalidates any check that requires it.'
-    );
+    const missingMessage =
+      'Confirm deletion of this listed artifact. Removing evidence invalidates any check that requires it.';
+    requireThat(input.confirmed === true, missingMessage);
+    const artifact = await this.openArtifact(flow, input.artifactId, { missingMessage });
     const root = realpathSync(join(this.service.root, '.issues'));
     const path = realpathSync(artifact.path);
     requireThat(
@@ -4029,6 +4092,7 @@ class IssueFlows {
     );
     unlinkSync(path);
     this.pauseAutoplay(issue.id, 'Block evidence changed.');
+    this.evidenceLoads.delete(issue.id);
     return this.view(issue.id);
   }
   close() {
