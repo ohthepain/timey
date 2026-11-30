@@ -78,6 +78,9 @@
       #app[data-issue-discuss-expanded] {
         grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
       }
+      #app[data-issue-discuss-expanded][data-investigate-view] {
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      }
       #app[data-issue-discuss-expanded] .inspector {
         display: none;
       }
@@ -192,7 +195,6 @@
             <circle cx="11" cy="12.5" r="3.5" />
           </svg>
         </button>
-        <button type="button" class="small-button" data-project-home="investigate">Investigate</button>
       </div>
       <div class="factory-header-tools">
         <div class="project-actions-row">
@@ -271,16 +273,28 @@
         >
           Tests
         </button>
-        <button
-          id="project-tab-discuss"
-          type="button"
-          role="tab"
-          aria-selected="false"
-          aria-controls="project-discuss"
-          data-project-tab="discuss"
-        >
-          Discuss
-        </button>
+        <div class="project-inquiry-tabs">
+          <button
+            id="project-tab-discuss"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="project-discuss"
+            data-project-tab="discuss"
+          >
+            Discuss
+          </button>
+          <button
+            id="project-tab-investigate"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="app"
+            data-project-tab="investigate"
+          >
+            Investigate
+          </button>
+        </div>
         <button
           id="project-tab-night"
           type="button"
@@ -327,8 +341,8 @@
                 id="local-notes-toggle"
                 class="icon-button folder-disclosure"
                 type="button"
-                aria-label="Expand Local notes"
-                aria-expanded="false"
+                aria-label="Collapse Local notes"
+                aria-expanded="true"
                 aria-controls="local-notes-body"
               ></button>
               <h2 class="sidebar-folder-name">Local notes</h2>
@@ -336,16 +350,20 @@
                 ＋ Note
               </button>
             </header>
-            <div id="local-notes-body" class="local-notes-body" hidden>
-              <form id="local-note-form">
+            <div id="local-notes-body" class="local-notes-body">
+              <form id="local-note-form" hidden>
                 <textarea
                   id="local-note-text"
-                  aria-label="Quick local note"
+                  aria-label="Note text"
                   placeholder="A thought to keep…"
                   maxlength="24000"
                   rows="2"
-                ></textarea
-                ><button type="submit" class="small-button">Save note</button>
+                  required
+                ></textarea>
+                <div class="local-note-editor-actions">
+                  <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
+                  ><button type="submit" class="small-button">Save note</button>
+                </div>
               </form>
               <ul id="local-note-list" class="local-note-list"></ul>
               <p id="local-note-status" role="status" aria-live="polite"></p>
@@ -381,6 +399,14 @@
         ></div>
       </aside>
       <main class="flow-main">
+        <div id="project-investigate" class="project-investigate" hidden>
+          <label
+            >Investigation
+            <select id="project-investigation-picker"></select
+          ></label>
+          <button type="button" class="primary-button" data-project-home="investigate">Start an investigation</button>
+          <p id="project-investigate-error" class="home-error" role="alert"></p>
+        </div>
         <aside id="provider-status-banner" class="provider-status-banner" role="status" hidden>
           <span data-provider-status-text></span>
           <button type="button" data-provider-settings-open>Factory settings</button>
@@ -760,6 +786,9 @@
               </select>
               <label class="folder-check"><input id="folder-select-all" type="checkbox" /> Select all</label>
               <button class="small-button" type="button" data-folder-command="bulk" disabled>Start all</button>
+              <button class="small-button danger-button" type="button" data-folder-command="delete" disabled>
+                Delete selected
+              </button>
               <button
                 class="small-button"
                 type="button"
@@ -1026,6 +1055,7 @@
                 <button type="button" class="small-button" id="night-save">Save draft</button>
                 <button type="button" class="primary-button" id="night-start">Start overnight run</button>
                 <button type="button" class="small-button" id="night-stop">Stop overnight run</button>
+                <button type="button" class="small-button danger-button" id="night-delete" hidden>Delete</button>
               </div>
             </section>
             <section id="night-discuss" role="tabpanel" aria-labelledby="night-discuss-tab" hidden>
@@ -1310,17 +1340,6 @@
         <button class="primary-button" type="button" data-followups-create disabled>Create selected issues</button>
       </div>
     </dialog>
-    <dialog id="local-note-editor" class="modal local-note-modal" aria-labelledby="local-note-editor-heading">
-      <form id="local-note-edit-form">
-        <h2 id="local-note-editor-heading">Quick note</h2>
-        <textarea id="local-note-edit-text" aria-label="Note text" maxlength="24000" required></textarea>
-        <p id="local-note-edit-error" role="alert"></p>
-        <footer>
-          <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
-          ><button type="submit" class="small-button">Save note</button>
-        </footer>
-      </form>
-    </dialog>
     <dialog id="capture-dialog" class="modal capture-modal">
       <form id="capture-form">
         <div class="modal-heading">
@@ -1372,6 +1391,24 @@
       <p class="muted">Add the next step. Nothing runs until you start it.</p>
       <p id="block-palette-error" class="inline-error" role="alert" hidden></p>
       <div id="block-palette" class="block-palette"></div>
+    </dialog>
+    <dialog id="folder-delete-issues" class="modal" aria-labelledby="folder-delete-issues-heading">
+      <h2 id="folder-delete-issues-heading">Permanently delete selected issues</h2>
+      <p id="folder-delete-status" role="status"></p>
+      <section id="folder-delete-eligible" hidden>
+        <h3>Will be deleted</h3>
+        <ul></ul>
+      </section>
+      <section id="folder-delete-blocked" hidden>
+        <h3>Blocked issues</h3>
+        <ul></ul>
+      </section>
+      <form method="dialog" class="modal-footer">
+        <button class="small-button" id="folder-delete-dismiss" autofocus>Cancel</button>
+        <button class="small-button danger-button" id="folder-delete-confirm" type="button" hidden>
+          Delete permanently
+        </button>
+      </form>
     </dialog>
     <dialog id="issue-closure-dialog" class="modal" aria-labelledby="issue-closure-heading">
       <form id="issue-closure-form">

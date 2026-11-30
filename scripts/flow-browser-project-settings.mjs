@@ -231,7 +231,7 @@ async function checkHotkeyDrafts({ page, logs, poll, observations }) {
   await dialog.locator('[data-settings-close]').click();
   await dialog.waitFor({ state: 'hidden' });
   await page.keyboard.press('Control+Alt+K');
-  await page.locator('#local-note-editor').waitFor({ state: 'visible' });
+  await page.locator('#local-note-form').waitFor({ state: 'visible' });
   await checkDictationShortcuts(page, observations);
   await checkUnmodifiedHold(page, observations);
   await checkUnmodifiedToggle(page, observations);
@@ -255,7 +255,7 @@ async function checkHotkeyDrafts({ page, logs, poll, observations }) {
 }
 
 async function checkDictationShortcuts(page, observations) {
-  const field = page.locator('#local-note-edit-text');
+  const field = page.locator('#local-note-text');
   await field.fill('Draft ');
   await field.focus();
   await field.hover();
@@ -314,7 +314,7 @@ async function saveDictationShortcut(page, name, value) {
 
 async function checkUnmodifiedHold(page, observations) {
   await saveDictationShortcut(page, 'dictateHot', 'H');
-  const field = page.locator('#local-note-edit-text');
+  const field = page.locator('#local-note-text');
   await field.fill('Held draft');
   await field.focus();
   await page.keyboard.down('h');
@@ -339,7 +339,7 @@ async function checkUnmodifiedHold(page, observations) {
 
 async function checkUnmodifiedToggle(page, observations) {
   await saveDictationShortcut(page, 'dictateCold', 'C');
-  const field = page.locator('#local-note-edit-text');
+  const field = page.locator('#local-note-text');
   await field.fill('Toggle draft');
   await field.focus();
   await page.keyboard.down('c');

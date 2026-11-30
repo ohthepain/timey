@@ -219,6 +219,7 @@ const folderNightActions = new Set([
   'folder-night-stop',
   'project-night-save',
   'project-night-close',
+  'project-night-delete',
   'project-night-start',
   'project-night-stop',
   'project-night-group',
@@ -248,6 +249,7 @@ const scopedFolderActions = new Set([
   'folder-night-plan',
   'folder-night-start',
   'folder-night-stop',
+  'project-night-delete',
 ]);
 const cachedFlowActions = new Set(['agent-answer', 'cancel-confirmation', 'reveal-definition', 'open-block-extension']);
 

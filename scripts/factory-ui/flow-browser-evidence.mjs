@@ -43,7 +43,7 @@ function browserFiles(output) {
 
 function copyBrowserFiles(output, entries, folder) {
   return (entries ?? []).map(({ name, sha256 }) => {
-    requireThat(/^[\w.-]+\.(?:png|json)$/.test(name), 'Invalid browser evidence filename.');
+    requireThat(/^[\w.-]+\.(?:png|json)$/.test(name) || name === 'trace.zip', 'Invalid browser evidence filename.');
     const source = join(output, name);
     requireThat(lstatSync(source).isFile(), 'Browser evidence must be a regular file.');
     const path = join(folder, name);
@@ -95,7 +95,7 @@ export async function runFocusedBrowser(ctx, workspace, folder, candidate, [comm
     log,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
-    environment: { TIMEY_FLOW_BROWSER_OUTPUT: output },
+    environment: { TIMEY_FLOW_BROWSER_OUTPUT: output, TIMEY_FLOW_BROWSER_TRACE: '1' },
   }).then(
     () => 0,
     (error) => commandExit(ctx.signal, error)
