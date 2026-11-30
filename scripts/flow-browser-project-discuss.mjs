@@ -797,6 +797,7 @@ async function checkOtherPlatformDictationHint(page) {
       window.SpeechRecognition = class {};
     }, platform);
     await otherPage.goto(page.url());
+    await otherPage.locator('#discuss-model option').first().waitFor({ state: 'attached' });
     await otherPage.locator('#discuss-mic').hover();
     const tooltip = otherPage.getByRole('tooltip').filter({ hasText: mac ? 'Dictate (Alt+D)' : 'Dictate (Option+D)' });
     await tooltip.waitFor();
