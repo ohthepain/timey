@@ -1,5 +1,6 @@
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
 import { inputDigest } from './coordination.mjs';
+import { evidenceArtifactRefs } from './evidence.mjs';
 
 export const assetIdentity = ({ sha256, bytes }) => sha256 + ':' + bytes;
 
@@ -25,9 +26,8 @@ export async function collectAssetReferences(project, uploads, { onReference, sk
     const retired = new Set();
     const surviving = new Set();
     for (const file of record.value.files) {
-      if (!file.ref) continue;
       const group = released.has(JSON.stringify([file.path, file.sha256])) ? retired : surviving;
-      group.add(assetIdentity(file.ref));
+      for (const ref of evidenceArtifactRefs(file)) group.add(assetIdentity(ref));
     }
     return record.refs.filter((ref) => !retired.has(assetIdentity(ref)) || surviving.has(assetIdentity(ref)));
   }

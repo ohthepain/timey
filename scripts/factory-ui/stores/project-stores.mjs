@@ -975,7 +975,7 @@ export function createProjectStores({
         if (this.journals.has(owner.token)) return this.journals.get(owner.token);
         const path = join(this.root, '.issues/store-runtime/progress', validIdentity(owner.token, 'claim') + '.jsonl');
         mkdirSync(dirname(path), { recursive: true });
-        const journal = { owner, path, sequence: 0, offset: 0 };
+        const journal = { owner, path, sequence: 0 };
         if (existsSync(path)) journal.sequence = readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length;
         this.journals.set(owner.token, journal);
         return journal;
@@ -991,7 +991,8 @@ export function createProjectStores({
         appendFileSync(journal.path, JSON.stringify(value) + '\n', { mode: 0o600 });
         return value.sequence;
       },
-      async flushProgress(owner) {
+      async flushProgress(owner, { drain = false } = {}) {
+        if (drain) await this.progressFlushes.get(owner.token);
         if (this.progressFlushes.has(owner.token)) return this.progressFlushes.get(owner.token);
         const task = this.flushJournal(owner).finally(() => this.progressFlushes.delete(owner.token));
         this.progressFlushes.set(owner.token, task);
@@ -1025,7 +1026,6 @@ export function createProjectStores({
           ],
           [{ key, value }]
         );
-        journal.offset = body.length;
         return value;
       },
       async finishAttempt(owner, { result, operationId }) {
