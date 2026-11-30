@@ -1404,6 +1404,11 @@ and badges after removal and saves `manual-sub-issue-removal.json`. A long
 option in the attach picker exercises whether the adjacent inspector covers
 the remove button.
 
+`node scripts/flow-browser.mjs --inbox-group-drag` checks that trying to attach
+a stopped issue shows the discard confirmation. Cancel preserves its run.
+Confirm clears its attempts and leaves it available for a later attachment.
+The scenario then attaches it by dragging it onto a master.
+
 `node scripts/flow-browser.mjs --activity-indicators --project-discuss --automate-activity` checks
 three-dot activity during streamed chat output and its removal after Stop or
 failure. The issue fixture holds actual Flow execution and checks the overlay's

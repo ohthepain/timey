@@ -683,6 +683,36 @@ test('Retry reuses the saved stack and child commits after a focused runner erro
   assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
 });
 
+test('Retry resumes a partially integrated stack without repeating completed child work', async (t) => {
+  let checks = 0;
+  const f = await project(t, {
+    beforeFocused() {
+      if (++checks === 2) throw Error('The second child check was interrupted.');
+    },
+  });
+  const hooks = join(f.flows.service.root, '.git', 'hooks');
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, 'pre-merge-commit'), '#!/bin/sh\nnode -e "process.stdout.write(\'x\'.repeat(1100000))"\n', {
+    mode: 0o700,
+  });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.match(saved.attempt.summary, /second child check was interrupted/);
+  assert.equal(saved.report.children.filter(({ status }) => status === 'integrated').length, 1);
+  const initialIntegration = f.events.find(({ event }) => event === 'merge');
+  const resumedRun = await f.runNight(master.id);
+  assert.equal(resumedRun.issues[0].status, 'merged', resumedRun.issues[0].summary);
+  const resumed = f.readWork(master.id);
+  assert.equal(resumed.report.branch, saved.report.branch);
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+  assert.equal(
+    f.events.filter(({ event, number }) => event === 'merge' && number === initialIntegration.number).length,
+    1
+  );
+  assert.ok(resumed.report.children.every(({ status }) => status === 'integrated'));
+});
+
 test('Retry verifies a committed repair above the retained integrated children', async (t) => {
   const f = await project(t, {
     suite:
@@ -707,6 +737,75 @@ test('Retry verifies a committed repair above the retained integrated children',
   assert.deepEqual(resumed.report.children, saved.report.children);
   assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
   assert.equal(f.events.filter(({ event }) => event === 'merge').length, 2);
+});
+
+test('A conflicting stack reversion leaves the next removal trial available', async (t) => {
+  const f = await project(t, { suite: "throw Error('Unrepairable stack');" });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  const { checkout } = saved.flow.workspace;
+  writeFileSync(join(checkout, 'first'), 'Changed after integration\n');
+  git(checkout, 'add', 'first');
+  git(checkout, 'commit', '-qm', 'Modify the integrated first contribution');
+  const block = saved.flow.blocks.find(({ kind }) => kind === 'work');
+  await f.action('continue', {
+    issueId: master.id,
+    blockId: block.id,
+    revision: saved.flow.revision,
+  });
+  await f.flows.active.get(master.id)?.task;
+  const resumed = f.readWork(master.id);
+  assert.match(resumed.attempt.summary, /withheld final delivery/);
+  assert.match(resumed.report.removals[0].summary, /could not revert/);
+  assert.equal(resumed.report.removals[1].phase, 'detachment-recheck');
+});
+
+test('Retry verifies retained integrations after the current delivery target is merged locally', async (t) => {
+  const f = await project(t, {
+    suite:
+      "import assert from 'node:assert/strict'; import { existsSync } from 'node:fs'; assert.ok(existsSync('next-target'));",
+  });
+  const master = await f.group([await f.capture('first'), await f.capture('second')], 'stacked');
+  await f.runNight(master.id);
+  const saved = f.readWork(master.id);
+  assert.equal(saved.attempt.status, 'blocked');
+  const { checkout, base } = saved.flow.workspace;
+  const root = f.flows.service.root;
+  writeFileSync(join(root, 'next-target'), 'New target change\n');
+  git(root, 'add', 'next-target');
+  git(root, 'commit', '-qm', 'Advance the delivery target');
+  const target = git(root, 'rev-parse', 'HEAD');
+  git(root, 'push', 'origin', 'HEAD:refs/heads/dev');
+
+  const retry = async () => {
+    const { flow } = f.readWork(master.id);
+    const block = flow.blocks.find(({ kind }) => kind === 'work');
+    await f.action('continue', { issueId: master.id, blockId: block.id, revision: flow.revision });
+    await f.flows.active.get(master.id)?.task;
+    return f.readWork(master.id);
+  };
+  const unreconciled = await retry();
+  assert.equal(unreconciled.attempt.status, 'blocked');
+  assert.match(unreconciled.attempt.summary, /delivery target has advanced/i);
+
+  git(checkout, 'merge', '--no-edit', target);
+  const head = git(checkout, 'rev-parse', 'HEAD');
+  const resumed = await retry();
+  assert.equal(resumed.attempt.status, 'completed', resumed.attempt.summary);
+  assert.equal(resumed.flow.workspace.base, base);
+  assert.equal(resumed.attempt.result.stackedVerification.target, target);
+  assert.equal(resumed.attempt.result.stackedVerification.head, head);
+  assert.deepEqual(resumed.report.children, saved.report.children);
+  assert.equal(f.events.filter(({ event }) => event === 'work').length, 2);
+  assert.equal(f.events.filter(({ event }) => event === 'merge').length, 2);
+  assert.deepEqual(f.events.filter(({ event }) => event === 'suite').at(-1), {
+    event: 'suite',
+    head,
+    base: target,
+    commands: undefined,
+    status: 'passed',
+  });
 });
 
 test.after(() => {

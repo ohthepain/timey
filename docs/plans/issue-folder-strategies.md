@@ -26,9 +26,11 @@ candidate against each sub-issue’s requested proof before the shared delivery.
 
 ## Create a master issue
 
-Select open issues with no active or uncertain work. Issues waiting for approval
-and issues with previous stopped or finished attempts can join a master. Merged
-issues and issues already attached to a master remain ineligible.
+Select open issues that have yet to start. Issues waiting for approval can join a
+master. Starting an issue makes it ineligible even if its work has stopped.
+Factory warns when you try to add it, and offers **Discard work** when the run
+can be reset. Confirming returns the issue to Start so you can try adding it again.
+Merged issues and issues already attached to a master remain ineligible.
 The **Create master issue** button sits immediately to the right of **Start all**
 (or **Start selected**) and becomes available for an eligible selection of at least
 two issues. It opens the combined request for review before creation.
@@ -42,18 +44,16 @@ hides a master, its matching sub-issues remain visible as individual results.
 Each selected issue's resolved PR target must match its folder's resolved default
 target. An explicit issue override equal to that target remains eligible. A
 different target remains visible and can run independently.
-An issue can already have a clarified request. Review and edit the combined
+An issue can already have an edited request. Review and edit the combined
 request before creating the master. The preview links each original issue and
 carries forward its requested proof and any required human checks. Start the
 master as a separate action. Creating it resets the attached issues to Not started
-and saves their previous states on the master. Their reports, attempts, workspaces,
-and evidence remain available; their previous attempts do not determine the
-attached issues' displayed status. Creating or previewing a group starts no work,
+and saves their previous states on the master. Creating or previewing a group starts no work,
 and a rejected preview changes no issue status. A retry of the same creation
 finishes any remaining status updates without creating another master.
 
 `node --test scripts/flow-grouping.check.mjs scripts/flow-folder-settings.check.mjs scripts/storage-profiles-capture.check.mjs`
-checks approval and stopped issues, retained attempts, active-work rejection,
+checks approval, started-issue rejection, explicit discard, active-work rejection,
 stale previews, saved status updates, and creation retries after a failed status
 write. The store fixture uses the same grouping controls as the UI without
 starting a model or changing live issues.
@@ -82,7 +82,7 @@ When viewing a master, the same position shows its attached sub-issues. Each
 name links to the sub-issue page, and its **Remove** button detaches it while
 the master is idle. To add an eligible issue from the same folder, select it
 under **Sub-issue to attach** and click **Attach sub-issue**. Flow explains a
-type mismatch before submission. The server checks current types and membership
+type mismatch before submission. The server checks current work, types and membership
 before saving an attachment or reattaching a removed sub-issue.
 Requested proof and review actions appear in the inspector.
 You can detach an individual sub-issue while the master is idle, including after

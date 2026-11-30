@@ -671,6 +671,7 @@ class IssueFlows {
     });
   }
   groupEligible(issue, flow, resolveFolder = resolveFolderSettings, issues = this.issues()) {
+    if (this.groups.hasStarted(flow)) return false;
     if (!this.groups.candidate(issue, flow, issues)) return false;
     if (
       this.service.projectStores &&
@@ -751,6 +752,7 @@ class IssueFlows {
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
       groupEligible: this.groupEligible(issue, flow, resolveFolder, issues),
+      groupingStarted: !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
       activeBlock: activeBlock ? this.indexActiveBlock(activeBlock) : null,
@@ -1958,7 +1960,7 @@ class IssueFlows {
     return this.dispatchBlockAction(issue, flow, input, catalog);
   }
   requireActionRevision(input, flow) {
-    if (!['comment', 'open-block'].includes(input.action))
+    if (!['comment', 'open-block', 'decide-live-verification'].includes(input.action))
       requireThat(input.revision === flow.revision, 'This flow changed. Refresh before saving this edit.');
   }
   answerAgent(issue, flow, { blockId, attemptId, requestId, response }) {

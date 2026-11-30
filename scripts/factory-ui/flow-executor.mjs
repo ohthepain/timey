@@ -76,6 +76,7 @@ const readOnlyBlocks = new Set([
   'sol',
 ]);
 const commandBlocks = new Set(['update-branch', 'publish', 'merge', 'retro', 'close', 'cleanup', 'delete-worktree']);
+const modelEvidenceLimitMiB = 25;
 
 export function createFlowExecutor(service, options = {}) {
   const active = new Map();
@@ -498,6 +499,7 @@ function artifactInstructions(definition) {
   const available = definition.artifacts.filter(({ key }) => key !== 'response');
   return (
     'Factory automatically saves your final response as the Block response artifact, including on read-only blocks. You do not need to create a proof file to retain your response. Cite observed evidence and state what is unavailable. Never claim unavailable evidence was obtained. ' +
+    `Check each declared evidence file before returning. Factory can retain files up to ${modelEvidenceLimitMiB} MB each. Keep the original logs and traces in the checkout and declare a compact evidence file if an archive exceeds the limit. ` +
     'End your response with a flow-result fenced JSON object when you publish declared artifacts or report a failure. Use values and files as maps keyed by the declared artifact names. File paths must be inside the saved issue checkout. Finish available work and collect requested proof before returning. Use failure only when a concrete blocker prevents further authorized work. An uncollected check or measurement you can perform is unfinished work. Include only actual results. Declared artifacts: ' +
     JSON.stringify(available)
   );
@@ -511,7 +513,10 @@ function retainModelFile(workspace, folder, { key, label }, file) {
     'Choose evidence inside the issue checkout.'
   );
   const stat = statSync(original);
-  requireThat(stat.isFile() && stat.size <= 25 * 1024 * 1024, 'Choose a file up to 25 MB.');
+  requireThat(
+    stat.isFile() && stat.size <= modelEvidenceLimitMiB * 1024 * 1024,
+    `Choose a file up to ${modelEvidenceLimitMiB} MB.`
+  );
   const bytes = readFileSync(original);
   const path = join(folder, 'artifact-' + key + '-' + basename(original).slice(-120));
   writeFileSync(path, bytes, { mode: 0o600 });

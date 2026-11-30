@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS factory.telemetry_ci_test (
   payload jsonb NOT NULL,
   PRIMARY KEY (project, run, attempt, execution)
 );
+CREATE TABLE IF NOT EXISTS factory.telemetry_ci_scan (
+  project text NOT NULL,
+  repository text NOT NULL,
+  started_at timestamptz NOT NULL,
+  history_at timestamptz NOT NULL,
+  PRIMARY KEY (project, repository)
+);
 CREATE INDEX IF NOT EXISTS telemetry_sample_range ON factory.telemetry_sample (project, sampled_at);
 CREATE INDEX IF NOT EXISTS telemetry_event_range ON factory.telemetry_issue_event (project, happened_at);
 CREATE INDEX IF NOT EXISTS telemetry_test_range ON factory.telemetry_ci_test (project, happened_at);
@@ -92,13 +99,43 @@ export function createFactoryTelemetryStore(pool, project) {
       );
     },
 
-    async attemptKnown(run, attempt) {
+    async scanCI(repository, now, collect) {
+      const key = JSON.stringify(['factory-ci', project, repository]);
+      const client = await pool.connect();
+      let locked = false;
+      let discard = false;
+      try {
+        const { rows } = await client.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [key]);
+        locked = rows[0].locked;
+        if (!locked) return;
+        const { rows: scans } = await client.query(
+          `INSERT INTO factory.telemetry_ci_scan AS scan VALUES ($1, $2, $3, $3)
+           ON CONFLICT (project, repository) DO UPDATE SET
+             started_at = EXCLUDED.started_at,
+             history_at = CASE WHEN scan.history_at <= EXCLUDED.started_at - interval '6 hours'
+                               THEN EXCLUDED.started_at ELSE scan.history_at END
+           WHERE scan.started_at <= EXCLUDED.started_at - interval '5 minutes'
+           RETURNING history_at = started_at AS history`,
+          [project, repository, new Date(now).toISOString()]
+        );
+        if (scans.length) await collect(scans[0].history);
+      } finally {
+        if (locked)
+          await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch(() => {
+            discard = true;
+          });
+        client.release(discard);
+      }
+    },
+
+    async attemptKnown(run, attempt, retryAfter) {
       const { rows } = await pool.query(
-        `SELECT (payload->>'complete')::boolean AS complete FROM factory.telemetry_ci_attempt
+        `SELECT (payload->>'complete')::boolean OR (payload->>'checkedAt')::timestamptz > $4 AS known
+       FROM factory.telemetry_ci_attempt
        WHERE project = $1 AND run = $2 AND attempt = $3`,
-        [project, run, attempt]
+        [project, run, attempt, retryAfter]
       );
-      return rows[0]?.complete;
+      return rows[0]?.known;
     },
 
     async importAttempt({ run, attempt, at, tests, ...summary }) {

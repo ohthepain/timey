@@ -1271,6 +1271,19 @@ try {
   await check(blockInspectionCheck, async () => {
     const id = '20261123-block-inspection-fixture';
     await writeBrowserIssue(project, { id, title: 'Read saved state on demand', body: 'Keep navigation local.' });
+    const idle = await context.newPage();
+    try {
+      await idle.clock.install();
+      await idle.goto('/?issue=' + id);
+      await idle.locator('#request-form [name="wording"]').waitFor();
+      const scheduledRead = idle.waitForRequest((request) => new URL(request.url()).pathname === '/api/flow');
+      await idle.clock.fastForward(60_000);
+      await idle.clock.runFor(200);
+      const url = new URL((await scheduledRead).url());
+      assert.equal(url.searchParams.has('refresh'), false, 'The one-minute tick reached GitHub.');
+    } finally {
+      await idle.close();
+    }
     const inspections = [];
     const refreshes = [];
     const observeRequest = (request) => {

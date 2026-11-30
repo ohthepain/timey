@@ -55,8 +55,12 @@ the same evidence without changing totals.
 A job that publishes only an outcome appears as a coverage gap. The Tests
 panel also identifies dates before collection began. GitHub makes reruns
 available for 30 days after the original run and limits workflow execution to
-35 days. Factory looks back 67 days to find recently completed attempts within
-those bounds while retaining only attempts completed after rollout.
+35 days. Runners sharing the telemetry database share a collection schedule
+for each project and repository. Routine imports scan the last day, at most
+every five minutes. Once every six hours Factory scans the full 67-day window
+to find older reruns and long-running workflows. It retains only attempts
+completed after rollout. Factory downloads an attempt's artifacts together and
+rechecks incomplete attempts at most every 30 minutes.
 
 The Tests panel starts with the last 30 days sorted by distinct affected PRs.
 The layouts share the search, filters, sort and dates. Time lost measures

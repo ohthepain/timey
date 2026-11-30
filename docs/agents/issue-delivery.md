@@ -270,6 +270,8 @@ continues with eligible children. The standalone checkout and its saved work
 remain available from the child issue. Each child Work must leave a clean
 commit and report the focused commands that checked it. Factory prepares each PR
 against the current stack and reruns those commands serially before landing it.
+When Factory updates an existing child PR, it checks that its base still matches
+the stack branch recorded for that publication.
 Focused browser commands use the
 scenario registry from the commit being checked. The final target uses the
 configured Merge policy and GitHub protection.
@@ -292,18 +294,31 @@ links, focused check evidence, and full-suite revisions. If Work stops before
 the first integration, Retry reuses the original stack and completed child
 commits when the delivery target, local stack and remote stack still agree at
 the saved base. Factory checks each saved checkout and reruns focused checks
-before merging its child PR. After all attached children have been integrated,
+before merging its child PR.
+Retry can resume a partially integrated stack when the local and remote stack
+match and each recorded integration matches the current history and saved
+focused proof. Valid completed child Work is reused.
+
+After all attached children have been integrated,
 Retry can also reuse their evidence while running the full suite on a clean,
 committed repair above the retained remote stack. Factory checks the report
 checksum, membership, remote stack and target before running verification.
-Other changes to the stack or target require reconciliation. Factory attempts
+If the delivery target advances after all children are integrated, merge the
+current target into the clean saved stack, commit any conflict resolution, and
+retry Work. Factory checks that the local stack still contains the retained
+remote stack and the current target. It preserves the original base and runs
+the full suite against the new target. Other changes require reconciliation.
+Factory attempts
 repair before detachment and records the reason on the Master. Detached reports
 stay open and keep their dependency annotations and any retained Work. If the
 assembled suite fails, Factory attempts repair in a separate checkout and tests
-any changed candidate. It can test reversions of a contribution and its
-dependents in another checkout. A passing reversion is required before Factory
+any changed candidate. Each declared evidence file can be up to 25 MB. Keep
+full recordings in the repair checkout and declare a compact evidence file when
+an archive exceeds the limit. Factory can test reversions of a contribution and its
+dependents. Each trial has its own checkout so a conflicting reversion leaves
+the next trial available. A passing reversion is required before Factory
 removes their changes and detaches the reports. Final delivery needs a passing
-suite at the recorded stack head and target. A changed target or a check that
-Factory cannot repair pauses delivery for reconciliation. When an assembled stack
+suite at the recorded stack head and target. A check that Factory cannot repair
+pauses delivery for reconciliation. When an assembled stack
 cannot pass, Factory opens a draft PR for inspection and retains the failed suite
 evidence.
