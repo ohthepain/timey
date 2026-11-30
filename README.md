@@ -29,8 +29,8 @@ The card layout, title, status, and action controls come from the shared Flow UI
 
 ### Find and edit the source
 
-1. Turn on **Inspect UI**. Hover or focus a tab to see its bundled Markdown
-   file, section, and active project override. **Inherited** means the tab
+1. Turn on **Inspect UI** in the workspace sidebar footer. Hover or focus a tab
+   to see its bundled Markdown file, section, and active project override. **Inherited** means the tab
    uses the bundled default. Controls outside this slice report that the
    runtime owns them.
 2. Right-click, press and hold, or press Shift+F10 to open the source menu. For

@@ -107,10 +107,12 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
-**Inspect UI**, **View index**, and Refresh sit on the right of the issue's
-second header row. In Details, click the displayed model name to choose a model
-where selection is available. The **.md** menu and definition refresh wand appear
-on the same row.
+The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
+sits on the right of the second header row. Find **Inspect UI** and **View index**
+in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
+and resume normal interaction. In Details, click the displayed model name to
+choose a model where selection is available. The **.md** menu and definition
+refresh wand appear on the same row.
 Opening an unattempted issue aligns Starting point with the graph viewport's top.
 Starting point includes a Git branch selector. It lists local and cached remote
 branches by latest commit date, newest first. Branches sharing a commit remain
@@ -130,6 +132,7 @@ folder moves, enable **Prevent moves into folders** on its Request block.
 
 **Group into one** previews a master issue with the selected requests. Creating
 it leaves the original issues linked and assigns their work to the master.
+The master's sub-issue links are left-aligned.
 Drag an issue from the sidebar, a folder view, or a master’s sub-issue list
 onto a master to attach or transfer it. Drop a sub-issue onto a sidebar folder
 to detach it and move it there. Use **×** beside a sub-issue to detach it from
@@ -151,14 +154,27 @@ with the master in the reviewed order. Select **Stacked Master** for a bug or
 feature group to run child Work in parallel where dependencies allow and deliver
 through a single final PR.
 See [Stacked Master delivery](issue-delivery.md#stacked-master-delivery).
-Use **Discussion** on a saved draft or
-run to ask why issues might fit together. Apply edits in **Plan**.
+Open the chat bubble beside **+** to plan the current draft. **Plan folder** in
+the **Plan** tab opens that same conversation with the selected folder. In a
+folder, **Plan Night Run** sits beside **Create master issue** and adds that
+folder to the current draft's planning scope. If a draft save is in progress,
+Factory opens the planner after it finishes. The draft remains editable above
+the conversation. Ask the planner to review or add folders and revise the
+proposal. It explains the proposed Master modes, standalone issues, dependencies
+and deferrals.
+
+**Apply proposal** is the approval to create the proposed Masters and typed
+**Depends on** annotations, then save the idle draft. Apply checks the current
+draft and issue eligibility before writing. A partial result retains completed
+writes and explains where it stopped. Retry reuses the recorded operations.
+Replanning can include existing Masters and dependencies from earlier proposals.
+Starting the run uses its separate control and the saved draft's existing checks.
 
 **Start overnight run** uses the saved order and each issue's configured Merge
 policy. The ordered list displays the run result and current issue status,
 with children below their master. Automatic Merge proceeds after GitHub
-confirms readiness. Human-first Merge waits for approval in the issue. The
-folder's overnight control also runs its reviewed selection and shows its report.
+confirms readiness. Human-first Merge waits for approval in the issue.
+Night Run history retains the reports from earlier runs.
 See the [folder design](../plans/issue-folder-strategies.md) for the master issue's
 acceptance and detachment rules.
 

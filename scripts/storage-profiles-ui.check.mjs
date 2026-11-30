@@ -346,12 +346,14 @@ test('saving project profiles invalidates the selected issue storage choices bef
   const reloads = [];
   const settings = new Function(
     'window',
+    'composerDock',
     'json',
     'state',
     'load',
     source.slice(start, end + '\n  });'.length) + '\nreturn projectSettingsUI;'
   )(
     { createProjectSettingsUI: (options) => options },
+    { moveTo() {} },
     async () => {},
     state,
     (force) => reloads.push({ force, cachedIssue: state.storeSelection })

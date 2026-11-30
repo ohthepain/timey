@@ -169,10 +169,10 @@ export async function inboxDiscussBrowserChecks({ page, service, screenshot, out
   await draft.waitFor();
   const composerGap = () =>
     page
-      .locator('#project-discuss .discuss-composer')
+      .locator('#chat-composer-dock .discuss-composer:visible')
       .evaluate((composer) =>
         Math.round(
-          document.querySelector('.flow-main').getBoundingClientRect().bottom - composer.getBoundingClientRect().bottom
+          document.querySelector('#app').getBoundingClientRect().bottom - composer.getBoundingClientRect().bottom
         )
       );
   const emptyGap = await composerGap();

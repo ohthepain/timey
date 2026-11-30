@@ -247,6 +247,7 @@ verification attempt under the issue's existing execution claim. **Decline** kee
 the check blocked. Enable **Reusable** to rerun a completed investigation and
 request a different scope. Approval is
 bound to the saved investigation attempt and expires when that scope changes.
+An unrelated flow edit, such as a comment, leaves the reviewed scope valid.
 
 The Full Send late-target check uses the configured GitHub App and repository.
 Prepare a protected test target, a ready pull request to advance it, and an

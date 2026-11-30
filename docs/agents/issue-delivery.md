@@ -261,14 +261,23 @@ Select **Stacked Master** when creating a bug or feature Master. The checkbox
 starts clear. Add the Master to a Work All Night plan, or run its Work block
 directly. Work All Night uses the saved group membership.
 
-List a source prerequisite by full issue ID under `## Blocked by` in the dependent
-report. Work for independent children starts in separate checkouts. Factory
+Add a **Depends on** annotation to the dependent issue and select the issue that
+supplies the contribution. Refer to the child directly even when it belongs to a
+Master. Factory also reads full issue IDs under `## Blocked by` in existing reports.
+A dependency cycle blocks its affected work before dispatch. Work for independent children starts in separate checkouts. Factory
 starts a dependent child at a stack commit containing its prerequisite's merged
 PR. Each child Work must leave a clean commit and report the focused commands
 that checked it. Factory prepares each PR against the current stack and reruns
 those commands serially before landing it. Focused browser commands use the
 scenario registry from the commit being checked. The final target uses the
 configured Merge policy and GitHub protection.
+
+An outside issue with a typed dependency waits until the prerequisite's
+contribution is present on its own destination branch. A Master can deliver an
+attached child's verified contribution before human acceptance. Factory checks
+the current destination tree for that contribution, so a later revert removes
+eligibility. When a Master detaches a child, the child can satisfy the dependency
+by delivering independently or as part of a subsequent Master.
 
 For Work that requires a newer running Factory, add `## Requires Factory protocol`
 with the required integer on the next line. Factory checks that requirement

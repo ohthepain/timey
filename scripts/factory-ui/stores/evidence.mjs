@@ -73,6 +73,10 @@ function references(value, parent, root, found = [], field = '') {
   return found;
 }
 
+export function evidenceLocators(value, root) {
+  return references(value, null, root);
+}
+
 async function controlledBytes(path, roots) {
   const actual = await realpath(path);
   if (!roots.some((root) => within(root, actual)))

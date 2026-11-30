@@ -35,7 +35,7 @@ function discussFixture(t) {
       { id: 'message-a', role: 'assistant', text: 'An error you can copy.', events: [{ text: 'Tool output' }] },
     ],
   };
-  const data = { selected, conversations: [{ id: selected.id }], models: [], efforts: [] };
+  const data = { selected, conversations: [{ id: selected.id }], models: [], efforts: [], clarificationSkills: [] };
   const ui = window.createProjectDiscussUI({
     request: async (path) => (path.includes('skills') ? [] : structuredClone(data)),
     post: async () => structuredClone(data),
@@ -45,8 +45,7 @@ function discussFixture(t) {
 
 test('Discuss activity persists through streaming and refresh, and stops for input and terminal states', async (t) => {
   const { window, selected, ui } = discussFixture(t);
-  ui.setVisible(true);
-  await new Promise((resolve) => setImmediate(resolve));
+  await ui.setVisible(true);
   const indicator = () => window.document.querySelector('#discuss-messages > [data-chat-live] [data-sparkle-text]');
   assert.equal(indicator(), null);
   selected.status = 'running';
@@ -72,8 +71,7 @@ test('Discuss activity persists through streaming and refresh, and stops for inp
 
 test('Discuss keeps expanded tool activity and highlighted text through unchanged and growing refreshes', async (t) => {
   const { window, selected, ui } = discussFixture(t);
-  ui.setVisible(true);
-  await new Promise((resolve) => setImmediate(resolve));
+  await ui.setVisible(true);
   const activity = window.document.querySelector('.discuss-tool-activity');
   activity.open = true;
   const text = window.document.querySelector('.discuss-message-body p').firstChild;
@@ -107,8 +105,7 @@ test('Discuss keeps expanded tool activity and highlighted text through unchange
 
 test('Discuss visibly reports a locked conversation while waiting and shows the reason after pausing', async (t) => {
   const { window, selected, ui } = discussFixture(t);
-  ui.setVisible(true);
-  await new Promise((resolve) => setImmediate(resolve));
+  await ui.setVisible(true);
   const status = window.document.querySelector('#discuss-status');
   const lock = 'This conversation is locked by the ChatGPT desktop app.';
   selected.status = 'running';
