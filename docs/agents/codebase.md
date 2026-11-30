@@ -999,6 +999,9 @@ supplies files/Git, Postgres, and S3 bytes. `stores/snapshots.mjs` installs
 validated local display projections and preserves report drafts; report writers
 enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`
 retains and resolves immutable evidence without rewriting hashed proof JSON.
+`stores/postgres-connection.mjs` tests access to an existing target or the
+Postgres maintenance database, then idempotently creates a missing dedicated
+database only through the explicit Postgres settings setup action.
 The runtime registers S3 uploads in a separate Coordination namespace before
 the S3 write. The record provider includes a bounded reference projection with
 large records and their receipts for reference-only inventory.
@@ -1268,7 +1271,13 @@ native observations, availability, monitoring and interruption watches; its
 observations live under `.issues/factory-ui/` and contain no credentials.
 
 `provider-setup.mjs` discovers native metadata without a model prompt and separates
-missing executables, startup errors and sign-in. `provider-installation.mjs` owns
+missing executables, startup errors and sign-in. Before the first check,
+`provider-runtime.mjs` reports that setup has not been checked and supplies the
+provider's native CLI and sign-in commands. Provider settings also list supported
+API-key environment variables as present or missing without exposing their values,
+checking both the Factory process environment and project `.env`. These API keys
+are optional when the native agent is signed in.
+`provider-installation.mjs` owns
 fixed vendor install/sign-in recipes and explicit native-terminal launches.
 `native-agent-command.mjs` resolves the same PATH and user install locations for
 inspection and execution. Install commands are displayed and copyable before an

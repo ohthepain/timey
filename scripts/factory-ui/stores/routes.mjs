@@ -4,7 +4,7 @@ import { safeStoreView, writeStoreConfig, readStoreConfig, requireStore } from '
 import { resolveIssueStorage } from './settings.mjs';
 import { readSnapshot } from './snapshots.mjs';
 import { reconcileSupersededFlowSave } from './recovery.mjs';
-import { createFactoryPool } from './postgres-connection.mjs';
+import { createFactoryPool, ensureFactoryDatabase, testFactoryDatabaseServer } from './postgres-connection.mjs';
 import { parse } from 'yaml';
 const pendingViews = new WeakMap();
 const moveKinds = new Set(['move-issue', 'move-project-store']);
@@ -318,11 +318,31 @@ function moveSelectedIssue(service, input, stores) {
   });
 }
 
+function postgresSetupStore(service, input) {
+  const store = requireStore(readStoreConfig(service.root), input.storeId, 'coordination');
+  requireThat(store.kind === 'postgres', 'Choose a Postgres Coordination store.');
+  return store;
+}
+
+async function testPostgresServer(service, input) {
+  const store = postgresSetupStore(service, input);
+  return testFactoryDatabaseServer({ root: service.root, config: store });
+}
+
+async function createPostgresDatabase(service, input) {
+  const store = postgresSetupStore(service, input);
+  const result = await ensureFactoryDatabase({ root: service.root, config: store });
+  await service.testStoreConnection(store.id);
+  return { ...result, verified: true };
+}
+
 export async function handleStoreAction(service, input) {
   service.ownServer();
   requireThat(input && typeof input.action === 'string', 'Choose a storage action.');
   if (input.action === 'configure') return configure(service, input);
   if (input.action === 'test') return testConnection(service, input);
+  if (input.action === 'test-postgres-server') return testPostgresServer(service, input);
+  if (input.action === 'create-postgres-database') return createPostgresDatabase(service, input);
   const stores = service.projectStores;
   requireThat(stores, 'Project storage is not initialized. Refresh before moving storage.');
   requireThat(

@@ -21,19 +21,24 @@ issue list then use the same numbers if a list request arrives during import.
 
 ## Prepare Postgres
 
-1. Create a database dedicated to Factory, such as `timey_issues_db`. The database
-   can share the application's Postgres instance. It cannot be the application's
-   database, including through another schema or another user.
-2. Give the Factory database user permission to connect and create the `factory`
-   schema and its tables. Factory creates `factory.store_records`,
-   `factory.store_operations`, and `factory.artifact_objects` when their providers
-   open. No separate database is needed for each storage role.
-3. Set `FACTORY_ISSUES_DB_URL`, `FACTORY_DB_USER`, and `FACTORY_DB_PASSWORD` through
-   the project's private environment or secret setup. The URL must name the
-   dedicated database. Keep credential values out of `.issues/stores.json` and
-   source files.
+1. In **Project settings → Issue Storage**, add and save a Postgres destination.
+   Then open **Project settings → Postgres** to see whether its required
+   `FACTORY_ISSUES_DB_URL`, `FACTORY_DB_USER`, and `FACTORY_DB_PASSWORD`
+   environment variables are available. Configure missing values in the project's
+   private environment. The URL
+   names a dedicated database, such as `timey_issues_db`; it cannot be the
+   application's database, including through another schema or another user.
+2. On the Postgres settings page, use **Test server connection**, then
+   **Create database and prepare Coordination**.
+   The configured role needs `CREATEDB` when the database does not exist, and
+   permission to create the `factory` schema and its tables. The setup action
+   prepares Factory's Coordination store in the new database. Choose **Use as
+   Coordination store**, then press **Save** to run the checked migration of
+   existing Coordination data. No separate database is needed for each storage
+   role. Keep credential values out of `.issues/stores.json` and source files.
 
-Opening **Issue Storage** in Settings reads Postgres disk usage for each saved
+The Postgres settings page appears when the project has a saved Postgres
+destination. Opening **Issue Storage** in Settings reads Postgres disk usage for each saved
 Postgres destination. The total covers the whole database. The list shows
 existing Factory storage tables, including their indexes, largest first.
 Select **Refresh** on a destination to read its current sizes again.

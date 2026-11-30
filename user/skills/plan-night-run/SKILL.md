@@ -1,0 +1,15 @@
+---
+name: plan-night-run
+description: Review unstarted issues in a Factory folder and plan a Night Run. Recommend which issues to run independently or group into Masters, identify prerequisites, and create the agreed plan through Factory controls when requested.
+---
+
+# Plan a Night Run
+
+1. Resolve the folder with `issues_list`. Read the saved scope, annotations, and block status of its open issues. Include issues with no Work attempt, including those with a completed Request. Check prior attempts and group membership where the available facts permit it. Flag uncertain eligibility and let the group preview enforce its current guards. Account for every candidate as grouped, independent, or deferred, with a reason for deferrals.
+2. Identify hard prerequisites before choosing groups. Name the specific issue that supplies the required behavior or artifact, even if it is attached to a Master. For example, keep a dependency on #51 if #51 moves out of its Master. Explain the deliverable the dependent needs. Treat shared files, reusable checks, and integration conflicts as grouping considerations. Flag cycles and uncertain prerequisites before applying the affected part of the plan.
+3. Compare grouped and independent delivery. Estimate how much setup, verification, and repair work each plan can share, and where serialization or a blocked child would delay other work. Prefer a Stacked Master when eligible children can use separate checkouts and benefit from one assembled delivery. Consider Sequential when the work needs one ordered implementation. Keep independent issues separate when parallel delivery is likely to finish sooner. Check issue type, target, storage compatibility, and existing group membership. Use available Night Run observations to support the decision and explain estimates with sparse evidence. Use no fixed group size.
+4. Show proposed Masters with exact children, Master type, prerequisites and order, plus independent and deferred issues. Use Factory's group preview and creation controls when authorized to create the plan. Preserve each child's requested proof and human checks. Save clear prerequisites as typed **Depends on** annotations when the registered control supports them and creation is authorized. Check that the planned route actually enforces each required dependency, especially within a Stacked Master. Flag unsupported annotation types, Master modes, or ordering controls and keep affected groups out of the ready set. Report saved issue links and any partial results. Starting the Night Run is a separate operation.
+
+## Use delivery data
+
+When comparable run data is available, compare time from run start to delivery and total worker time for standalone, Sequential, and Stacked delivery. Compare by child count, shared verification, and dependency depth. Include unfinished runs and retain time spent waiting, retrying, repairing, and rechecking after detachment. Compare with similar standalone deliveries to estimate savings, and report the sample count. A grouped run without a comparable baseline provides observed cost only. Use these observations to revise grouping choices as the sample grows.

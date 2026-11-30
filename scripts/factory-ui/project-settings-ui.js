@@ -6,6 +6,7 @@
     ['lifecycle', 'Issue Lifecycle'],
     ['git', 'Git'],
     ['storage', 'Issue Storage'],
+    ['postgres', 'Postgres'],
     ['asset-storage', 'Asset Storage'],
     ['providers', 'AI providers', 'AI'],
     ['skills', 'Skills'],
@@ -45,12 +46,17 @@
     const unsaved = document.getElementById('settings-unsaved-dialog');
     let page = null;
     let data = null;
+    let postgresConfigured = null;
     let baseline = '';
     let savedStoreConfiguration = '';
     let busy = false;
     let pending = null;
     let sequence = 0;
     const resetPrompts = new Set();
+    const verifiedPostgresStores = new Set();
+    const preparedPostgresStores = new Set();
+    const postgresSetupMessages = new Map();
+    let pendingCoordinationStoreId = '';
     const post = (path, value) =>
       request(path, {
         method: 'POST',
@@ -81,7 +87,10 @@
       return url.pathname + url.search + url.hash;
     }
     function navigation() {
-      document.getElementById('settings-navigation').innerHTML = pages
+      const visiblePages = pages.filter(
+        ([id]) => id !== 'postgres' || page === 'postgres' || postgresConfigured !== false
+      );
+      document.getElementById('settings-navigation').innerHTML = visiblePages
         .map(
           ([id, label, group]) =>
             `${group ? `<p data-settings-group>${group}</p>` : ''}<a href="${esc(pageUrl(id))}" data-settings-page="${id}"${id === page ? ' aria-current="page"' : ''}>${label}</a>`
@@ -156,6 +165,24 @@
           : '';
       return `<fieldset data-store-check><legend>${esc(store.label)} · ${esc(store.kind)}</legend>${storeField(store, 'label', 'Name')}${fields.map(([key, label]) => storeField(store, key, label)).join('')}${store.references ? references(store) : '<p>Connection references are checked after saving.</p>'}<button type="button" class="small-button" data-store-test="${esc(store.id)}"${store.unsaved ? ' disabled' : ''}>Test store connection</button><p data-store-result="${esc(store.id)}" role="status"></p>${diskUsage}</fieldset>`;
     }
+    function renderPostgres() {
+      const stores = data.storeRegistry?.stores?.filter((store) => store.kind === 'postgres' && !store.unsaved) || [];
+      if (!stores.length)
+        return `<h3>Postgres setup</h3><p>Add and save a Postgres destination in Issue Storage to configure Postgres for this project.</p><a href="${esc(pageUrl('storage'))}" data-settings-page="storage">Open Issue Storage</a>`;
+      return `<h3>Postgres setup</h3><p>Check the environment variables for each configured destination, test access to the Postgres server, then create the dedicated database and prepare Factory tables.</p>${stores
+        .map((store) => {
+          const refs = new Map((store.references || []).map((ref) => [ref.name, ref]));
+          const variables = [store.urlEnv, store.userEnv, store.passwordEnv]
+            .filter(Boolean)
+            .map((name) => {
+              const ref = refs.get(name);
+              return `<li><span aria-hidden="true">${ref?.available ? '✅' : '❌'}</span> <code>${esc(name)}</code> · ${ref?.available ? 'Available' : 'Missing'}${source(ref?.source || 'Project environment')}</li>`;
+            })
+            .join('');
+          return `<section data-postgres-setup data-postgres-store="${esc(store.id)}"><h4>${esc(store.label)}</h4><ul data-postgres-env-checklist>${variables}</ul><button type="button" class="small-button" data-postgres-server-test="${esc(store.id)}">Test server connection</button><p data-postgres-server-result role="status"></p><button type="button" class="small-button" data-postgres-create="${esc(store.id)}"${verifiedPostgresStores.has(store.id) ? '' : ' disabled'}>Create database and prepare Coordination</button><p data-postgres-create-result role="status">${esc(postgresSetupMessages.get(store.id) || '')}</p>${preparedPostgresStores.has(store.id) ? `<button type="button" class="small-button" data-postgres-use-coordination="${esc(store.id)}">Use as Coordination store</button>` : ''}</section>`;
+        })
+        .join('')}`;
+    }
     function storeOptions(role, selected) {
       const registry = data.storeRegistry;
       return registry.stores
@@ -182,7 +209,7 @@
       const registry = data.storeRegistry;
       if (!registry) return '<p>Store configuration is unavailable.</p>';
       const kinds = registry.mode === 'local' ? ['files'] : ['git', 'postgres', 'dynamodb', 's3'];
-      return `<h3>Project storage</h3><p>Profiles select Issue and Artifact destinations for new issues. Existing issues keep their saved destinations. Changing project Coordination storage performs a checked migration.</p>${pendingDeletions(registry)}<section data-storage-recovery><button type="button" class="small-button" data-store-discover>Find unfinished storage moves</button><p data-store-discovery-status role="status"></p><div data-pending-storage-moves></div></section><form data-settings-form data-store-settings><p>Project storage mode · ${registry.mode === 'local' ? 'Local' : 'Remote'}</p><p>Changing modes requires preparing a compatible project configuration before startup.</p>${roleChoice('coordination', 'Coordination store', registry.coordination)}${roleChoice('artifact', 'Coordination artifact store', registry.artifacts)}<h3>Issue storage profiles</h3><label class="field">Project profile default<select name="profileDefault" required><option value="">Choose a profile</option>${registry.profiles
+      return `<h3>Project storage</h3><p>Profiles select Issue and Artifact destinations for new issues. Existing issues keep their saved destinations. Changing project Coordination storage performs a checked migration.</p>${pendingDeletions(registry)}<section data-storage-recovery><button type="button" class="small-button" data-store-discover>Find unfinished storage moves</button><p data-store-discovery-status role="status"></p><div data-pending-storage-moves></div></section><form data-settings-form data-store-settings><p>Project storage mode · ${registry.mode === 'local' ? 'Local' : 'Remote'}</p><p>Changing modes requires preparing a compatible project configuration before startup.</p>${roleChoice('coordination', 'Coordination store', pendingCoordinationStoreId || registry.coordination)}${roleChoice('artifact', 'Coordination artifact store', registry.artifacts)}<h3>Issue storage profiles</h3><label class="field">Project profile default<select name="profileDefault" required><option value="">Choose a profile</option>${registry.profiles
         .filter((profile) => !profile.retired)
         .map(
           (profile) =>
@@ -324,6 +351,7 @@
           throw Error('Project storage move is pending reconciliation. Refresh its status before continuing.');
         issueStoreUI.finishMigration(confirmed, input);
       }
+      pendingCoordinationStoreId = '';
       return data;
     }
     function storeToTest(button) {
@@ -346,6 +374,49 @@
         output.textContent = result.message || 'Connection verified.';
       } catch (failure) {
         output.textContent = failure.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+    async function testPostgresServer(button) {
+      const section = button.closest('[data-postgres-setup]');
+      const storeId = button.dataset.postgresServerTest;
+      const status = section.querySelector('[data-postgres-server-result]');
+      const create = section.querySelector('[data-postgres-create]');
+      button.disabled = true;
+      create.disabled = true;
+      status.textContent = 'Testing Postgres server connection…';
+      try {
+        const result = await post('/api/issue-store-action', { action: 'test-postgres-server', storeId });
+        verifiedPostgresStores.add(storeId);
+        create.disabled = false;
+        status.textContent = result.exists
+          ? `Server connection verified; database ${result.database} already exists.`
+          : `Server connection verified; database ${result.database} can be created.`;
+      } catch (failure) {
+        verifiedPostgresStores.delete(storeId);
+        status.textContent = failure.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+    async function createPostgresDatabase(button) {
+      const section = button.closest('[data-postgres-setup]');
+      const storeId = button.dataset.postgresCreate;
+      const status = section.querySelector('[data-postgres-create-result]');
+      button.disabled = true;
+      status.textContent = 'Creating or checking the database, then preparing Coordination tables…';
+      try {
+        const result = await post('/api/issue-store-action', { action: 'create-postgres-database', storeId });
+        preparedPostgresStores.add(storeId);
+        postgresSetupMessages.set(
+          storeId,
+          `${result.created ? 'Database created' : 'Database already existed'}: ${result.database}. Choose Use as Coordination store to review and save the checked migration.`
+        );
+        render();
+      } catch (failure) {
+        postgresSetupMessages.set(storeId, failure.message);
+        status.textContent = failure.message;
       } finally {
         button.disabled = false;
       }
@@ -552,6 +623,7 @@
     });
     const renderers = {
       providers: () => window.factoryProviderSettings.render(data, esc, saveButton),
+      postgres: renderPostgres,
       issues: renderIssues,
       app: renderApp,
       lifecycle: renderLifecycle,
@@ -609,9 +681,17 @@
     }
     async function readSettings(value, path, ticket) {
       const result = await request(path);
-      if (value === 'storage' && ticket === sequence) {
-        result.storeRegistry = await request('/api/issue-stores');
-        if (ticket === sequence) savedStoreConfiguration = JSON.stringify(storeConfiguration(result.storeRegistry));
+      if (ticket === sequence) {
+        const registry = ['storage', 'postgres'].includes(value)
+          ? await request('/api/issue-stores')
+          : await request('/api/issue-stores').catch(() => null);
+        if (registry && ticket === sequence) {
+          postgresConfigured = registry.stores.some((store) => store.kind === 'postgres' && !store.unsaved);
+          if (['storage', 'postgres'].includes(value)) {
+            result.storeRegistry = registry;
+            savedStoreConfiguration = JSON.stringify(storeConfiguration(registry));
+          }
+        }
       }
       return result;
     }
@@ -628,6 +708,7 @@
       navigation();
       if (value === 'asset-storage') return loadAssetStorage(ticket);
       const endpoints = {
+        postgres: '/api/issue-stores',
         providers: '/api/ai-providers',
         app: '/api/project-app',
         issues: '/api/folder-settings?project=true',
@@ -825,6 +906,15 @@
       ['[data-store-add]', addStore],
       ['[data-profile-add]', addProfile],
       ['[data-store-test], [data-store-test-role]', testStore],
+      ['[data-postgres-server-test]', testPostgresServer],
+      ['[data-postgres-create]', createPostgresDatabase],
+      [
+        '[data-postgres-use-coordination]',
+        (button) => {
+          pendingCoordinationStoreId = button.dataset.postgresUseCoordination;
+          select('storage');
+        },
+      ],
       ['[data-store-usage-refresh]', refreshDiskUsage],
       ['[data-store-discover]', discoverStorageMoves],
       ['[data-store-resume-move]', (button) => leave(() => void resumeStorageMove(button))],

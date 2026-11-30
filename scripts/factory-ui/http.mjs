@@ -357,7 +357,7 @@ const independentActions = new Set([
 ]);
 
 const localActions = new Map([
-  ['/api/issue-store-action', ['configure', 'test']],
+  ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
 ]);
 

@@ -11,9 +11,28 @@ import {
 } from './provider-config.mjs';
 import { writeJson } from './common.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
+import { installationRecipe } from './provider-installation.mjs';
+import { readProjectEnv } from './project-env.mjs';
 
 const runtimes = new Map();
 const observationPath = (root) => join(root, '.issues/factory-ui/provider-observations.json');
+const providerEnvironmentVariables = {
+  codex: ['OPENAI_API_KEY'],
+  anthropic: ['ANTHROPIC_API_KEY'],
+  google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+};
+function providerEnvironment(root, id) {
+  const projectEnv = readProjectEnv(root);
+  return providerEnvironmentVariables[id].map((name) => {
+    const processValue = process.env[name]?.trim();
+    const projectValue = projectEnv[name]?.trim();
+    return {
+      name,
+      source: processValue ? 'Factory environment' : projectValue ? '.env' : null,
+      present: Boolean(processValue || projectValue),
+    };
+  });
+}
 function runtime(root) {
   const key = realpathSync(root);
   if (!runtimes.has(key)) {
@@ -127,8 +146,9 @@ export function providerSettings(root, { initialize = true } = {}) {
         name,
         ...policy,
         ready: Boolean(catalog?.ready),
-        message: catalog?.message || 'Not set up',
-        setup: catalog?.setup || null,
+        message: catalog?.message || 'Setup has not been checked on this computer yet.',
+        setup: catalog?.setup || { ...installationRecipe(id), step: 'check' },
+        environmentVariables: providerEnvironment(root, id),
         checkedAt: catalog?.checkedAt || null,
         models: models.map((model) => ({
           ...model,

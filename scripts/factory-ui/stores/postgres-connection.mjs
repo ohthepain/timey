@@ -108,6 +108,35 @@ export function createFactoryPool(config = {}, { root }) {
   return safePool(connection(config, root).options);
 }
 
+export async function testFactoryDatabaseServer({ root, config = {} }) {
+  const { options, database } = connection(config, root);
+  const target = safePool(options);
+  try {
+    await target.query('SELECT 1');
+    return { database, exists: true };
+  } catch (error) {
+    if (error.code !== '3D000') throw error;
+  } finally {
+    await target.end();
+  }
+  const maintenance = safePool({ ...options, database: 'postgres' });
+  try {
+    await maintenance.query('SELECT 1');
+    return { database, exists: false };
+  } finally {
+    await maintenance.end();
+  }
+}
+
+function databaseCreateFailure(error) {
+  if (error.code === '42501')
+    throw storeError(
+      'STORE_PERMISSION_DENIED',
+      'Postgres connected, but this role cannot create databases. Grant CREATEDB or ask an administrator to create the dedicated Factory database.'
+    );
+  if (error.code !== '42P04') throw error;
+}
+
 export async function ensureFactoryDatabase({ root, config = {} }) {
   const { options, database } = connection(config, root);
   const target = safePool(options);
@@ -127,7 +156,7 @@ export async function ensureFactoryDatabase({ root, config = {} }) {
     try {
       await maintenance.query(`CREATE DATABASE ${quoted}`);
     } catch (error) {
-      if (error.code !== '42P04') throw error;
+      databaseCreateFailure(error);
     }
     return { created: true, database };
   } finally {

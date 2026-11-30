@@ -200,6 +200,31 @@
   margin: 14px 0;
   line-height: 1.5;
 }
+[data-provider-environment] {
+  margin: 16px 0;
+}
+[data-provider-environment] p {
+  margin: 6px 0;
+}
+[data-provider-environment] ul {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+[data-provider-environment] li {
+  align-items: baseline;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1rem minmax(10rem, max-content) 1fr;
+}
+[data-provider-environment] [data-present='true'] {
+  color: var(--success, #16803c);
+}
+[data-provider-environment] [data-present='false'] {
+  color: var(--danger, #c62828);
+}
 .settings-body {
   overflow-anchor: none;
 }
@@ -218,4 +243,21 @@
 }
 .provider-enable input {
   width: auto;
+}
+
+[data-postgres-setup] {
+  border: 1px solid #454850;
+  border-radius: 10px;
+  padding: 16px;
+  margin: 20px 0;
+}
+[data-postgres-env-checklist] {
+  list-style: none;
+  padding: 0;
+}
+[data-postgres-env-checklist] li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
 }
