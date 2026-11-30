@@ -341,8 +341,8 @@
                 id="local-notes-toggle"
                 class="icon-button folder-disclosure"
                 type="button"
-                aria-label="Expand Local notes"
-                aria-expanded="false"
+                aria-label="Collapse Local notes"
+                aria-expanded="true"
                 aria-controls="local-notes-body"
               ></button>
               <h2 class="sidebar-folder-name">Local notes</h2>
@@ -350,16 +350,20 @@
                 ＋ Note
               </button>
             </header>
-            <div id="local-notes-body" class="local-notes-body" hidden>
-              <form id="local-note-form">
+            <div id="local-notes-body" class="local-notes-body">
+              <form id="local-note-form" hidden>
                 <textarea
                   id="local-note-text"
-                  aria-label="Quick local note"
+                  aria-label="Note text"
                   placeholder="A thought to keep…"
                   maxlength="24000"
                   rows="2"
-                ></textarea
-                ><button type="submit" class="small-button">Save note</button>
+                  required
+                ></textarea>
+                <div class="local-note-editor-actions">
+                  <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
+                  ><button type="submit" class="small-button">Save note</button>
+                </div>
               </form>
               <ul id="local-note-list" class="local-note-list"></ul>
               <p id="local-note-status" role="status" aria-live="polite"></p>
@@ -1331,17 +1335,6 @@
       <div class="modal-footer">
         <button class="primary-button" type="button" data-followups-create disabled>Create selected issues</button>
       </div>
-    </dialog>
-    <dialog id="local-note-editor" class="modal local-note-modal" aria-labelledby="local-note-editor-heading">
-      <form id="local-note-edit-form">
-        <h2 id="local-note-editor-heading">Quick note</h2>
-        <textarea id="local-note-edit-text" aria-label="Note text" maxlength="24000" required></textarea>
-        <p id="local-note-edit-error" role="alert"></p>
-        <footer>
-          <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
-          ><button type="submit" class="small-button">Save note</button>
-        </footer>
-      </form>
     </dialog>
     <dialog id="capture-dialog" class="modal capture-modal">
       <form id="capture-form">
