@@ -28,6 +28,7 @@ import {
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { evidencePath } from './stores/evidence.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
+import { requirePublicationBrowserChecks } from './flow-publication-browser.mjs';
 import {
   deliveryConnection,
   executeDeliveryGit,
@@ -426,6 +427,8 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
     await requirePublicationHead(workspace, candidate.head, prepared.isCleanCheckout);
     if (preview.status === 'confirm')
       service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+    if (preview.push || !prepared.pr)
+      evidence.push(...(await requirePublicationBrowserChecks(ctx, workspace, folder, candidate, options.execute)));
     if (preview.push) {
       await pushPublication(ctx, workspace, options, prepared, log);
       completed.push('Pushed the issue commit.');
