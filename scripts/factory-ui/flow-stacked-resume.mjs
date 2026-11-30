@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { git, requireThat } from './common.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
@@ -11,9 +11,14 @@ export const stackReportPath = (root, id) => join(root, '.issues/factory-ui/flow
 const head = (checkout) => git(checkout, 'rev-parse', 'HEAD');
 const commonDir = (checkout) => realpathSync(git(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
 
-export function stackRemoteRevision(checkout, remote, branch) {
-  return git(checkout, 'ls-remote', '--refs', remote, 'refs/heads/' + branch).split('\t')[0];
-}
+const pendingGitOperations = [
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'rebase-merge',
+  'rebase-apply',
+  'sequencer',
+];
 
 function requireRevision(label, expected, actual) {
   requireThat(actual === expected, `${label} revision mismatch. Expected ${expected}, found ${actual || '(missing)'}.`);
@@ -37,6 +42,10 @@ function validateCheckout(root, work, checkout, branch) {
   );
   const changes = git(checkout, 'status', '--porcelain', '--untracked-files=all');
   requireThat(!changes, `Retained checkout ${checkout} is dirty on ${branch}: ${changes.replaceAll('\n', ', ')}.`);
+  const operation = pendingGitOperations.find((name) =>
+    existsSync(resolve(checkout, git(checkout, 'rev-parse', '--git-path', name)))
+  );
+  requireThat(!operation, `Retained checkout ${checkout} on ${branch} has a pending Git operation (${operation}).`);
   return head(checkout);
 }
 
@@ -46,10 +55,20 @@ function journal(root, attempt) {
   if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+export function retainedInitialWorkspace(root, ctx) {
+  const attempts = ctx.block.attempts.filter(({ id }) => id !== ctx.attempt.id);
+  for (const attempt of attempts.toReversed()) {
+    const report = journal(root, attempt);
+    if (report?.initialWorkspace) return report.initialWorkspace;
+  }
+}
+
+const checkpointBranch = (report) => report?.branch ?? report?.initialWorkspace?.branch;
+
 function stackCheckpoint(root, attempts, branch) {
   for (const attempt of attempts.toReversed()) {
     const report = journal(root, attempt);
-    if (report?.branch === branch) return report;
+    if (checkpointBranch(report) === branch) return report;
   }
 }
 
@@ -216,7 +235,7 @@ function matchesMerge(pr, candidate, branch, revision) {
   return [pr.merge_commit_sha === revision, pr.base.ref === branch, pr.head.sha === candidate.head].every(Boolean);
 }
 
-async function reconcileRemoteMerge(flows, ctx, basis, remoteHead) {
+async function reconcileRemoteMerge(flows, ctx, basis, remoteHead, io) {
   const { stack, expected, children, retained } = basis;
   const child = children.find((row) => recoveryChild(row, expected));
   if (!child) return;
@@ -226,8 +245,8 @@ async function reconcileRemoteMerge(flows, ctx, basis, remoteHead) {
   const pr = await lookupFlowPR(provider, record.workspace.branch, child.pr.number);
   if (!matchesMerge(pr, child.focused, stack.branch, remoteHead)) return;
   const { checkout } = stack;
-  git(checkout, 'fetch', '--no-tags', ctx.flow.target.remote, 'refs/heads/' + stack.branch);
-  requireRevision(`Remote stack ${stack.branch}`, remoteHead, git(checkout, 'rev-parse', 'FETCH_HEAD'));
+  const fetched = await io.fetchBranch(checkout, io.target.remote, stack.branch);
+  requireRevision(`Remote stack ${stack.branch}`, remoteHead, fetched);
   requireIntegratedRevision(checkout, remoteHead, child.focused);
   child.status = 'integrated';
   child.integration = { status: 'passed', revision: remoteHead, base: expected, head: child.focused.head };
@@ -245,25 +264,38 @@ function originOf(ctx, stack, attempts) {
 
 function verifyPrevious({ stack, previous }, target) {
   if (!previous) return;
-  requireRevision(`Retained stack ${stack.branch} base`, stack.base, previous.base);
+  requireRevision(`Retained stack ${stack.branch} base`, stack.base, previous.base ?? previous.initialWorkspace?.base);
   requireThat(
     previous.target === target.branch,
     `Retained stack delivery target mismatch. Expected ${previous.target}, found ${target.branch}.`
   );
 }
 
-function stackBasis(flows, ctx, base, target) {
+function stackBasis(flows, ctx, base, target, stack) {
   const root = realpathSync(flows.service.root);
-  const stack = ctx.flow.workspace;
   const attempts = ctx.block.attempts.filter(({ id }) => id !== ctx.attempt.id);
   const stackId = originOf(ctx, stack, attempts);
   const checkout = join(root, stackNamespace, 'stack-' + stackId);
-  const local = validateCheckout(root, stack, checkout, 'codex/stack-' + stackId);
-  requireRevision(`Delivery target ${target.branch}`, stack.base, base);
   const previous = stackCheckpoint(root, attempts, stack.branch);
-  const basis = { root, stackId, stack, previous, local };
+  const create = !ctx.flow.workspace && !existsSync(checkout);
+  if (create) requireUncreatedCheckout(root, checkout, stack, previous);
+  const local = create ? base : validateCheckout(root, stack, checkout, 'codex/stack-' + stackId);
+  requireRevision(`Delivery target ${target.branch}`, stack.base, base);
+  const basis = { root, stackId, stack, previous, local, create };
   verifyPrevious(basis, target);
   return basis;
+}
+
+function requireUncreatedCheckout(root, checkout, stack, previous) {
+  requireThat(
+    stack.checkout === checkout && unpublished(previous),
+    `Retained checkout missing at ${checkout}. Expected branch ${stack.branch}.`
+  );
+  const branches = git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads/' + stack.branch).split('\n');
+  requireThat(
+    !branches.includes('refs/heads/' + stack.branch),
+    `Retained branch ${stack.branch} exists without its checkout at ${checkout}.`
+  );
 }
 
 function discardStaleRepair(child, work) {
@@ -285,23 +317,38 @@ function retainedChildren(flows, ctx, basis, children) {
   );
 }
 
-async function remoteState(flows, ctx, target, basis) {
+async function remoteState(flows, ctx, basis, io) {
   const { stack, previous, expected } = basis;
-  const remote = stackRemoteRevision(stack.checkout, target.remote, stack.branch);
+  const remote = await checkedRemoteRevision(basis, io);
   if (remote === expected) return { expected };
-  if (unpublished(previous, remote)) {
+  if (!remote && unpublished(previous)) {
     requireRevision(`Unpublished stack ${stack.branch}`, stack.base, expected);
     return { expected, bootstrap: true };
   }
-  return mergeState(flows, ctx, basis, remote);
+  return mergeState(flows, ctx, basis, remote, io);
 }
 
-function unpublished(previous, remote) {
-  return !remote && previous?.remoteReady === false;
+async function checkedRemoteRevision({ root, stack, create }, io) {
+  const remote = await io.remoteRevision(create ? root : stack.checkout, io.target.remote, stack.branch);
+  if (create) requireRevision(`Uncreated remote stack ${stack.branch}`, '', remote);
+  return remote;
 }
 
-async function mergeState(flows, ctx, basis, remote) {
-  const recovered = remote ? await reconcileRemoteMerge(flows, ctx, basis, remote) : undefined;
+function unpublished(previous) {
+  if (!previous) return false;
+  const ready = previous.remoteReady ?? Boolean(previous.branch);
+  return !ready && !recordedBasePush(previous);
+}
+
+function recordedBasePush(report) {
+  const lease = `--force-with-lease=refs/heads/${checkpointBranch(report)}:`;
+  return report.gitOperations?.some(
+    ({ operation, args, exitStatus }) => operation === 'push' && args.includes(lease) && exitStatus === 0
+  );
+}
+
+async function mergeState(flows, ctx, basis, remote, io) {
+  const recovered = remote ? await reconcileRemoteMerge(flows, ctx, basis, remote, io) : undefined;
   requireRevision(`Remote stack ${basis.stack.branch}`, recovered ?? basis.expected, remote);
   return { expected: recovered, fastForward: basis.local === basis.expected ? recovered : undefined };
 }
@@ -328,18 +375,19 @@ function verifyLocalRevision({ stack, local }, remote, repairBase) {
   requireRevision(`Retained stack checkout ${stack.checkout} on ${stack.branch}`, remote.expected, local);
 }
 
-export async function reconcileStack(flows, ctx, current, base, target) {
-  const basis = stackBasis(flows, ctx, base, target);
+export async function reconcileStack(flows, ctx, current, base, workspace, io) {
+  const basis = stackBasis(flows, ctx, base, io.target, workspace);
   const { stack, stackId, previous } = basis;
   const children = previous ? resumeRows(previous, current) : current;
   const expected = assembledHead(stack.checkout, base, children);
   const retained = retainedChildren(flows, ctx, basis, children);
   const checkpoint = { ...basis, children, expected, retained };
-  const remote = await remoteState(flows, ctx, target, checkpoint);
+  const remote = await remoteState(flows, ctx, checkpoint, io);
   const repairBase = suiteBase(checkpoint);
   verifyLocalRevision(basis, remote, repairBase);
   return {
     stack,
+    create: basis.create,
     children,
     retained,
     stackId,

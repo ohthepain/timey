@@ -286,14 +286,20 @@ Factory in an isolated instance from its issue checkout. Factory does not switch
 the executing process during assembly.
 
 The Master Work attempt retains the stack branch, child outcomes and review
-links, focused check evidence, and full-suite revisions. On Retry, Factory
-checks the target, stack branch, and every retained child checkout against the
-saved run before it creates new branches or worktrees. Factory preserves dirty
-or divergent checkouts and reports the mismatch. When some children have
-already merged, Retry keeps their integration results and continues with the
-remaining children, reusing completed child Work and existing PRs. After all
-attached children merge, Retry resumes suite verification. At that stage it
-can also test a clean, committed repair above the retained remote stack.
+links, focused check evidence, and full-suite revisions. Its stack report also
+records Git operations, exit statuses, output sizes, and bounded diagnostics.
+Failed commands capture the observed checkout and Git state for inspection.
+
+On Retry, Factory checks the target, stack branch, and every retained child
+checkout against the saved run before it creates branches or worktrees. Factory
+preserves dirty or divergent checkouts and reports the mismatch. If an initial
+checkout or push fails, Retry checks the original worktree, branch, base, and
+remote ref before reusing the checkout or publishing the base. Retry keeps
+completed integrations and continues with the remaining children, reusing
+completed child Work and existing PRs. After all attached children merge, Retry
+resumes suite verification. At that stage it can also test a clean, committed
+repair above the retained remote stack.
+
 Factory attempts repair before detachment and records the reason on the Master. Detached reports
 stay open and keep their dependency annotations and any retained Work. If the
 assembled suite fails, Factory attempts repair in a separate checkout and tests
