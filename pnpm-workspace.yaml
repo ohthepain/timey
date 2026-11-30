@@ -1,6 +1,11 @@
 packages:
   - src/server/auth-runtime
 
+# Nitro's generated SSR imports need the workspace's locked TanStack packages.
+publicHoistPattern:
+  - '@tanstack/history'
+  - '@tanstack/router-core'
+
 # Script runs must not reinstall. A commit hook and the exported verifier share the
 # checkout's node_modules and compare the lockfile byte for byte.
 verifyDepsBeforeRun: false
