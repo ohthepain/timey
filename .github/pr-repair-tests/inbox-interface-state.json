@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "Refresh preserves expanded activity, editor size, drafts and copied selection",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1b",
+    "--ai-providers",
+    "--project-settings",
+    "--asset-storage",
+    "--stores",
+    "--ai-text",
+    "--interface-state"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "82af8b4f-6646-4bc4-b467-8a15379add47",
+    "checkout": "b111bb3a9490723477884994f7ec6a26b7693a28",
+    "tree": "cd2a88e8e373630b358394512f8f1d78b3444849"
+  }
+}
