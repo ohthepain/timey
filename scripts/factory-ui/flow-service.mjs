@@ -949,6 +949,7 @@ class IssueFlows {
     }
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
+    const closureWasBusy = this.closureBusy(id);
     const observedFlow = this.read(issue, catalog, assignableFolders, resolveFolder);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const environment = await this.observer.observe(observedFlow, { refresh });
@@ -1023,7 +1024,7 @@ class IssueFlows {
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
       closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
-      closureBusy: this.closureBusy(id),
+      closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay: this.autoplay.get(id) ?? { mode: 'paused' },
       canDiscardWork: this.canDiscardWork(issue, savedFlow, ownership),
       destination: {

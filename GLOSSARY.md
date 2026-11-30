@@ -296,6 +296,15 @@ The project's shared authority for execution ownership, flows, attempt history,
 and pending operations. Each project selects one Coordination store across its
 Issue stores.
 
+**Boss delivery slot**:
+Authority for one Factory Merge attempt to update, verify, repair, and deliver a
+candidate to a managed repository and target branch.
+
+**Morning handoff**:
+An approved target checkpoint at a specified time in the project's time zone.
+It records unfinished work and, when requested, the suite result for the observed
+target commit.
+
 **Artifact store**:
 The home for retained file contents, including logs, evidence,
 attachments, and committed source checkpoints. Shared records identify artifacts

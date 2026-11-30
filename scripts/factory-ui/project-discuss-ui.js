@@ -435,6 +435,7 @@
       return window.chatMessageMarkup({
         id: message.id,
         user,
+        ...message.identity,
         meta: messageMetadata(message),
         content: markdown(messageText(message)),
         aiSource: messageText(message),

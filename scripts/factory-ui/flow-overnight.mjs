@@ -1,3 +1,4 @@
+import { requireBossCheckpoint } from './boss-checkpoint.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -562,6 +563,7 @@ export class FlowOvernight {
 
   async advanceRoute(run, row) {
     const { issue, flow, entries } = this.readRoute(row.id);
+    await requireBossCheckpoint(this.flows.service, flow);
     const block = await this.flows.nextAutoplayBlock(issue, flow, entries);
     if (!this.canAdvance(run) || blockNeedsAttention(row, block)) return;
     this.requireRunAllowed(row.id);

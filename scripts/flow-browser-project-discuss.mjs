@@ -1,3 +1,4 @@
+import { bossChatBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { fixtureRoute } from './flow-browser-routes.mjs';
 import assert from 'node:assert/strict';
 import { readRequiredSkillSets } from './factory-ui/required-skills.mjs';
@@ -484,7 +485,10 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   await poll(() => imageRequested, Boolean, 'Delayed history image was not requested.');
   imageLoaded.resolve();
   await poll(
-    () => page.locator('#discuss-messages img').evaluate((image) => image.complete && image.naturalHeight > 0),
+    () =>
+      page
+        .locator('#discuss-messages .discuss-message-body img')
+        .evaluate((image) => image.complete && image.naturalHeight > 0),
     (loaded) => loaded,
     'Delayed history image did not finish rendering.'
   );
@@ -535,7 +539,10 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   await poll(scrollMetrics, (metrics) => metrics.bottomDistance > 500, 'Could not scroll during image loading.');
   lateImage.resolve();
   await poll(
-    () => page.locator('#discuss-messages img').evaluate((image) => image.complete && image.naturalHeight > 0),
+    () =>
+      page
+        .locator('#discuss-messages .discuss-message-body img')
+        .evaluate((image) => image.complete && image.naturalHeight > 0),
     Boolean,
     'Late image did not finish rendering.'
   );
@@ -549,6 +556,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
 
   await conversationTabOverflowChecks({ page, service, project, screenshot, attachedConversation });
   await checkContextualPrompts({ page, project, screenshot });
+  await bossChatBrowserChecks({ page, service, poll, output, screenshot, calls });
 }
 
 async function checkStreamingScroll({ page, poll, output, streamedTurn }) {
@@ -789,6 +797,7 @@ async function checkOtherPlatformDictationHint(page) {
       window.SpeechRecognition = class {};
     }, platform);
     await otherPage.goto(page.url());
+    await otherPage.locator('#discuss-model option').first().waitFor({ state: 'attached' });
     await otherPage.locator('#discuss-mic').hover();
     const tooltip = otherPage.getByRole('tooltip').filter({ hasText: mac ? 'Dictate (Alt+D)' : 'Dictate (Option+D)' });
     await tooltip.waitFor();

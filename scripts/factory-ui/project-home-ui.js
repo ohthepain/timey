@@ -38,10 +38,11 @@
     block.dataset.aiSource = content;
     window.FactoryTextControls.refresh();
   }
-  function updateChatVisibility(visible, projectTab, discuss, reports) {
+  function updateChatVisibility(visible, projectTab, discuss, reports, boss) {
     const chats = new Map([
       ['discuss', discuss],
       ['reports', reports],
+      ['boss', boss],
     ]);
     for (const [tab, chat] of chats) chat.setVisible(visible && projectTab === tab);
   }
@@ -62,6 +63,7 @@
       dock: composerDock,
       workspaceChat: { kind: 'project' },
     });
+    const boss = window.createBossChatUI({ request, post });
     const night = window.createProjectNightUI({ request, post, changed, index: nightIndex, composerDock });
     const reports = window.createProjectReportsUI({ request, post });
     window.createProjectAdminUI({ request, post });
@@ -69,6 +71,7 @@
     const labels = new Map(
       tabs.map((button) => [button.dataset.projectTab, button.getAttribute('aria-label') || button.textContent.trim()])
     );
+    labels.set('boss', 'The Boss');
     let projectTab;
     let investigationId;
     let investigationTitle;
@@ -112,7 +115,7 @@
       $('project-tests').hidden = tab !== 'tests';
       $('project-automate').hidden = tab !== 'automate';
       night.setVisible(state.visible && tab === 'night');
-      updateChatVisibility(state.visible, projectTab, discuss, reports);
+      updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
       updateTabSelection();
       loadIssuesFrame();
     }
@@ -570,7 +573,7 @@
         state.visible = value;
         $('project-home').hidden = !value;
         updateTabSelection();
-        updateChatVisibility(state.visible, projectTab, discuss, reports);
+        updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
         loadIssuesFrame();
         night.setVisible(value && projectTab === 'night');
         if (value && !wasVisible) void refresh();

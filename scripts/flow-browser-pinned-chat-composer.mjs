@@ -310,15 +310,15 @@ function folderSurface(page, folderId) {
 }
 
 function nightSurface(page, run, otherRun) {
-  const tab = (id) => page.locator('[data-night-tab="' + id + '"]');
+  const enabledTab = (id) => page.locator('[data-night-tab="' + id + '"]:enabled');
   return {
     name: 'night',
     async open() {
       await page.locator('#project-tab-night').press('Enter');
-      await tab(run.id).press('Enter');
+      await enabledTab(run.id).press('Enter');
       await page.locator('#night-planner-toggle').press('Enter');
     },
-    leave: () => tab(otherRun.id).press('Enter'),
+    leave: () => enabledTab(otherRun.id).press('Enter'),
     destination: page.locator('[data-night-tab="' + otherRun.id + '"][aria-selected="true"]'),
     transcript: page.locator('#night-discuss [role="log"]'),
     owner: (entry) => entry.runId === run.id,

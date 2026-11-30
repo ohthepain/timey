@@ -22,7 +22,10 @@ async function settings(t, request, { hotkeys = {}, page = 'hotkeys' } = {}) {
   window.FactoryHotkeys = { refresh: async () => {}, apply: () => {}, ...hotkeys };
   for (const file of ['issue-store-ui.js', 'project-settings-ui.js'])
     window.eval(readFileSync(new URL('./factory-ui/' + file, import.meta.url), 'utf8'));
-  const ui = window.createProjectSettingsUI({ request });
+  const ui = window.createProjectSettingsUI({
+    request: (path, options) =>
+      page === 'hotkeys' && path === '/api/issue-stores' ? Promise.resolve(storageSettings()) : request(path, options),
+  });
   ui.open(page);
   await tick();
   const document = window.document;
