@@ -117,7 +117,14 @@ history without appending an unbounded log to a single DynamoDB item.
 Share committed source checkpoints through the Artifact store so another runner
 can continue eligible idle work before Publish. Bind each checkpoint to its
 repository, source revision, tree, and integrity proof. Validate reconstruction
-on the receiving runner. Uploading a checkpoint does not publish the issue branch
+on the receiving runner. When the recorded base precedes the checkpoint, retain
+an incremental Git bundle plus a full recovery bundle. A runner with the base
+downloads the incremental bundle and Git verifies its prerequisite. Runners
+without the base, including empty repositories, download the full bundle. Older
+checkpoints that only contain a full bundle remain restorable. Retaining both
+bundles adds the incremental bundle to the upload cost.
+
+Uploading a checkpoint does not publish the issue branch
 or PR and does not transfer an active process. Uncommitted and ignored files stay
 local under this decision. A new runner still needs its own dependencies and
 credentials, and the existing verification rules apply to its actual candidate.
