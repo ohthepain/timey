@@ -262,7 +262,23 @@ export async function liveVerificationBrowserChecks(harness) {
     assert.equal(issueView.issue.issueNumber, 299);
     const [oldReview] = issueView.liveVerificationReviews;
     const declinedReview = await review(harness, scope, candidate);
+    await page.route(
+      '**/api/flow-action',
+      async (route) => {
+        assert.equal(route.request().postDataJSON().decision, 'decline');
+        await flows.action({
+          action: 'comment',
+          issueId,
+          blockId: saved().blocks[0].id,
+          text: 'An unrelated request note.',
+        });
+        assert.ok(saved().revision > route.request().postDataJSON().revision);
+        await route.continue();
+      },
+      { times: 1 }
+    );
     await clickAction(page.locator('#permission-review-decline'));
+    assert.equal(saved().blocks[0].comments.at(-1).text, 'An unrelated request note.');
     await page.locator('#issue-permission-scope').getByText('Permission was declined.', { exact: false }).waitFor();
     await rejectApproval(page, saved(), block, first.id, oldReview.scope.token);
     assert.equal(writes.length, 0);

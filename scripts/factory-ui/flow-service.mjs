@@ -1948,7 +1948,7 @@ class IssueFlows {
     return this.dispatchBlockAction(issue, flow, input, catalog);
   }
   requireActionRevision(input, flow) {
-    if (!['comment', 'open-block'].includes(input.action))
+    if (!['comment', 'open-block', 'decide-live-verification'].includes(input.action))
       requireThat(input.revision === flow.revision, 'This flow changed. Refresh before saving this edit.');
   }
   canDiscardWork(issue, flow, claim) {
