@@ -278,12 +278,13 @@ void test('retained evidence opens fetch only the requested body and verify it o
     { name: 'proof.txt', body: 'Proof from an earlier runner.\n' },
     { name: 'command.log', body: 'fatal: command failed on the earlier runner\n', key: 'log' },
     { name: 'unopened.txt', body: 'Unrelated evidence.\n' },
+    { name: 'chunked.log', body: 'First command entry.\nSecond command entry.\n', key: 'log' },
   ].map(({ name, body, key }) => {
     const path = join(directory, name);
     writeFileSync(path, body);
     return { path, body, sha256: digest(body), key };
   });
-  const [proof, log, unopened] = evidence;
+  const [proof, log, unopened, journal] = evidence;
   const flow = newFlow({ id, title: 'Retained evidence', content: f.report, request_type: 'feature' }, {});
   flow.blocks
     .find(({ kind }) => kind === 'work')
@@ -294,6 +295,21 @@ void test('retained evidence opens fetch only the requested body and verify it o
     });
   writeFileSync(join(f.root, '.issues/flows', id, 'flow.json'), JSON.stringify(flow));
   const stores = await ensureProjectStores(f.service, { fresh: true });
+  const record = await stores.records.get('evidence/' + id);
+  const first = await stores.artifacts.put({ body: 'First command entry.\n' });
+  const second = await stores.artifacts.put({ body: 'Second command entry.\n' });
+  const chunks = [
+    { from: 0, to: first.bytes, artifact: first },
+    { from: first.bytes, to: first.bytes + second.bytes, artifact: second },
+  ];
+  const files = record.value.files.map(({ ref, ...file }) =>
+    file.path === journal.path ? { ...file, chunks } : { ...file, ref }
+  );
+  await stores.coordination.commit(
+    'save-chunked-log',
+    [{ key: record.key, revision: record.revision }],
+    [{ key: record.key, value: { ...record.value, files } }]
+  );
   rmSync(directory, { recursive: true });
   const reads = [];
   const failures = new Map();
@@ -309,7 +325,7 @@ void test('retained evidence opens fetch only the requested body and verify it o
   await countBodyReads(stores);
   const flows = createIssueFlows(f.service, { executor: { close() {} }, observer: { observe: async () => ({}) } });
   t.after(() => flows.close());
-  assert.equal((await flows.view(id, { requestOnly: true })).issue.id, id);
+  assert.equal((await flows.view(id)).issue.id, id);
   assert.deepEqual(reads, [], 'Opening an issue with a cold cache reads no evidence bodies.');
 
   const listing = await flows.files(id);
@@ -324,6 +340,7 @@ void test('retained evidence opens fetch only the requested body and verify it o
   assert.deepEqual(artifacts.map(({ originalPath }) => originalPath).sort(), evidence.map(({ path }) => path).sort());
   const proofId = artifacts.find(({ originalPath }) => originalPath === proof.path).id;
   const logId = artifacts.find(({ originalPath }) => originalPath === log.path).id;
+  const journalId = artifacts.find(({ originalPath }) => originalPath === journal.path).id;
   assert.deepEqual(reads, [], 'Rendering cold artifact links and the command log link reads no evidence bodies.');
 
   failures.set(proof.sha256, () => Buffer.alloc(Buffer.byteLength(proof.body), 'x'));
@@ -335,6 +352,8 @@ void test('retained evidence opens fetch only the requested body and verify it o
 
   assert.equal(readFileSync(await flows.commandLog(id, logId), 'utf8'), log.body);
   assert.deepEqual(reads.splice(0), [log.sha256]);
+  assert.equal(readFileSync(await flows.commandLog(id, journalId), 'utf8'), journal.body);
+  assert.deepEqual(reads.splice(0), [first.sha256, second.sha256], 'Opening a chunked log fetches only its chunks.');
 
   failures.set(unopened.sha256, () => {
     throw Object.assign(Error('Fixture evidence is missing.'), { code: 'ARTIFACT_MISSING' });
@@ -347,6 +366,7 @@ void test('retained evidence opens fetch only the requested body and verify it o
   assert.equal((await flows.file(id, proof.path)).content, proof.body);
   const cachedLog = await flows.commandLog(id, logId);
   assert.equal(readFileSync(cachedLog, 'utf8'), log.body);
+  assert.equal(readFileSync(await flows.commandLog(id, journalId), 'utf8'), journal.body);
   f.service.storeStatus = { unavailable: true };
   assert.equal((await flows.file(id, cachedLog)).content, log.body, 'Earlier cache paths can be opened offline.');
   f.service.storeStatus = { available: true };

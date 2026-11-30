@@ -3986,7 +3986,7 @@ class IssueFlows {
           if (artifactId && id !== artifactId) return [];
           const retainedPath = manifest ? resolve(manifest.root, originalPath) : originalPath;
           const matches = (retained.get(retainedPath) ?? []).filter((file) => !sha256 || file.sha256 === sha256);
-          const files = matches.filter((file) => file.ref);
+          const files = matches.filter((file) => file.ref || file.chunks?.length);
           if (matches.length && files.length !== 1) return [];
           const command = attempt.status === 'blocked' && isCommandLog({ path: originalPath, label, key: evidenceKey });
           const entry = {
