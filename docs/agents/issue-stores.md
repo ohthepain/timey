@@ -135,6 +135,8 @@ and recovery of older pending operations retain their existing ownership protoco
    Factory copies and verifies issue records and owned artifacts
    before switching both saved destinations. IDs, display numbers, and original
    report bytes remain stable. A failed copy preserves the source destinations.
+   Within a move attempt, shared references to the same source and destination
+   objects reuse one verified copy. Each issue retains its own copy ownership.
    A merged issue stays read-only throughout storage migration.
    When only the Issue store changes, artifacts stay in their existing store;
    the move does not scan or copy retained project artifacts.
