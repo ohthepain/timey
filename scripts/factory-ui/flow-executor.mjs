@@ -1417,7 +1417,7 @@ async function runCommand(service, ctx, options) {
         workspace.config = { target, remote };
       }
     }
-    const cleanupService = workspace ? worktreeCleanupService(service, ctx.issue.id, workspace) : service;
+    const cleanupService = workspace ? worktreeCleanupService(service, ctx.issue.id, workspace, ctx.flow) : service;
     const previous = issueCleanupRecord(service.root, ctx.issue.id);
     const result =
       !ctx.input.freshCleanup && previous?.status === 'incomplete' && previous.closure?.at === ctx.issue.closure?.at

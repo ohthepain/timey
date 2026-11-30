@@ -829,6 +829,8 @@ Changed reports or reason lists invalidate an open decision. In Flow, manual
 Close records the decision, runs Retro if selected, then starts Cleanup.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to
 Cleanup**. Cleanup can also be retried from its block.
+Cleanup can remove a clean Stacked Master worktree when its registered path
+and branch match the original Work attempt recorded on the issue.
 The Retro checkbox starts with the saved Request setting for Fixed and starts
 unchecked for other reasons.
 Turn on auto-close in Request to record Fixed after Factory confirms its own

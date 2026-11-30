@@ -13,7 +13,7 @@ import { assertFlowRemote } from './flow-delivery.mjs';
 
 const activeRunStates = new Set(['preparing', 'running', 'checking']);
 
-export function worktreeCleanupService(service, issueId, workspace) {
+export function worktreeCleanupService(service, issueId, workspace, flow) {
   const cleanupService = Object.create(service);
   cleanupService.lifecycleRuns = Object.fromEntries(
     Object.entries(service.lifecycleRuns).map(([id, saved]) => [
@@ -22,7 +22,23 @@ export function worktreeCleanupService(service, issueId, workspace) {
     ])
   );
   cleanupService.lifecycleRuns[issueId] = { ...cleanupService.lifecycleRuns[issueId], issueId, work: workspace };
+  cleanupService.stackCleanupWorkspace = stackCleanupWorkspace(service.root, issueId, workspace, flow);
   return cleanupService;
+}
+
+function stackCleanupWorkspace(root, issueId, workspace, flow) {
+  const branch = workspace.branch;
+  const stack = /^codex\/(stack-[a-f0-9-]{36})$/.exec(branch);
+  if (!stack || !hasStackWorkAttempt(flow, issueId, stack[1].slice('stack-'.length))) return;
+  return { issueId, branch, path: resolve(realpathSync(root), '.issues/issue-work', stack[1]) };
+}
+
+function hasStackWorkAttempt(flow, issueId, attemptId) {
+  return flow?.issueId === issueId && flow.blocks.some(isWorkAttempt(attemptId));
+}
+
+function isWorkAttempt(attemptId) {
+  return ({ kind, attempts }) => kind === 'work' && attempts.some(({ id }) => id === attemptId);
 }
 
 export async function runFlowCleanup(service, issueId, resolution, branchChoices) {
@@ -613,10 +629,17 @@ async function retrySavedCleanup(service, issueId, saved, resourceIdValue = null
 async function checkRetryResource(service, issueId, id, saved, expectedById) {
   try {
     const current = (await previewIssueCleanupResource(service, issueId, id, saved.resolution)).resource;
-    return classifyRetryResource(id, current, expectedById.get(id));
+    return classifyRetryResource(id, current, stackRetryExpectation(service, expectedById.get(id), current));
   } catch {
     return { id, current: null, result: retryPreservedResult(id) };
   }
+}
+
+function stackRetryExpectation(service, expected, current) {
+  if (!expected || current.kind !== 'workspace') return expected;
+  if (!matchesStackWorkspace(service.stackCleanupWorkspace, current.issueId, current.branch, current.canonicalPath))
+    return expected;
+  return { ...expected, state: current.state, eligible: current.eligible };
 }
 
 function classifyRetryResource(id, current, expected) {
@@ -999,7 +1022,7 @@ function workspaceFacts(service, issueId, work) {
   const path = resolve(work.checkout);
   const exists = existsSync(path);
   const canonical = exists ? realpathSync(path) : path;
-  const identity = workspaceIdentity(service.root, issueId, work.branch, path, canonical, exists);
+  const identity = workspaceIdentity(service, issueId, work.branch, path, canonical, exists);
   const dirty = exists && Boolean(git(path, 'status', '--porcelain', '--untracked-files=all'));
   const shared = sharedWorkspace(service, issueId, path);
   const active = issueHasActiveWork(service, issueId);
@@ -1019,10 +1042,21 @@ function workspaceFacts(service, issueId, work) {
   };
 }
 
-function workspaceIdentity(root, issueId, expectedBranch, path, canonical, exists) {
-  const inside = ownedWorkspacePath(root, issueId, canonical);
+function workspaceIdentity(service, issueId, expectedBranch, path, canonical, exists) {
+  const inside =
+    ownedWorkspacePath(service.root, issueId, canonical) ||
+    ownedStackWorkspace(service, issueId, expectedBranch, canonical);
   const branch = exists ? git(path, 'branch', '--show-current') : expectedBranch;
   return { inside, branch, valid: identityMatches(exists, inside, branch, expectedBranch) };
+}
+
+function ownedStackWorkspace(service, issueId, branch, path) {
+  if (!matchesStackWorkspace(service.stackCleanupWorkspace, issueId, branch, path)) return false;
+  return branchWorktreePath(service.root, branch) === path;
+}
+
+function matchesStackWorkspace(stack, issueId, branch, path) {
+  return stack?.issueId === issueId && stack.branch === branch && stack.path === path;
 }
 
 function ownedWorkspacePath(root, issueId, canonical) {
