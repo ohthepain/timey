@@ -1638,7 +1638,7 @@ try {
     await page.locator('[data-folder-command="cancel-night"]').click();
     const groupButton = page.locator('[data-folder-command="group"]');
     assert.equal(await groupButton.innerText(), 'Create master issue');
-    assert.equal(await page.locator('[data-folder-command="bulk"] + [data-folder-command="group"]').count(), 1);
+    assert.equal(await page.locator('[data-folder-command="bulk"] ~ [data-folder-command="group"]').count(), 1);
     await clickAction(groupButton);
     const combined = page.locator('#folder-master-wording');
     const wording = await combined.inputValue();
