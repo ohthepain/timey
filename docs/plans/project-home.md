@@ -17,13 +17,14 @@ implementation evidence remain below.
 - Investigations concern a chosen aspect of the codebase or the codebase as a
   whole, including opportunities to improve working processes. Investigation is
   distinct from Retro, which reviews what happened on an issue.
-- The investigation operation is available from the Factory header and always
+- The **Investigate** tab in the Factory header opens the investigation workspace
+  and retains the selected investigation when switching tabs. An investigation always
   applies to the entire project. There is no folder scope selector. A chosen
   investigation focus or prompt can still direct attention to a particular aspect.
 - The user can select a branch. It defaults to the project's default branch as
   specified in project settings, rather than a separate delivery-branch default.
   Before Run, the person can review and edit the final investigation brief.
-- The menu creates an idle Investigation issue and opens its issue page. The
+- The creation dialog creates an idle Investigation issue and opens its flow. The
   creation dialog runs no discussion or investigation. Discussion, Run, Stop,
   Retry, results, and history belong to the issue page.
 - A person can choose a focus, add optional instructions to the investigation
