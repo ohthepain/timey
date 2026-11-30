@@ -1,8 +1,9 @@
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
-import { artifactLocationKey, inputDigest, sealCoordination } from './coordination.mjs';
+import { randomUUID } from 'node:crypto';
+import { artifactLocationKey, inputDigest } from './coordination.mjs';
+import { claimUploadDeletion, settleUploadDeletion } from './asset-claims.mjs';
 import {
   assetIdentity,
-  assetReconciliationNeeded,
   collectAssetReferences,
   reconcileAssetReferences,
   referencedAssetIdentities,
@@ -33,138 +34,98 @@ function s3Stores(project) {
   return [...project.artifactStores.values()].filter((store) => store.kind === 's3');
 }
 
-async function shouldCollect(project, registry, { id, existing, cutoff }) {
-  if (existing && existing.value.id !== id) return false;
-  if (existing) return true;
-  const uploads = await registry.list('artifact-uploads/');
-  return (
-    uploads.length > 0 && assetReconciliationNeeded(project, registry, uploads, (entry) => eligible(entry, cutoff))
-  );
-}
-
-async function removeUpload(stores, coordination, { key, revision, value }) {
-  const aliases = await Promise.all(
-    [undefined, 'coordination'].map((purpose) => coordination.get(artifactLocationKey({ ...value, purpose })))
-  );
-  for (const store of stores) {
-    if (!(await store.removeRegisteredUpload(value))) continue;
-    for (const alias of aliases) {
-      if (alias?.value.ref.storeId !== store.id) continue;
+async function clearLocations(project, uploads) {
+  const { coordination } = project;
+  for (const {
+    entry: { value },
+  } of uploads) {
+    for (const purpose of [undefined, 'coordination']) {
+      const key = artifactLocationKey({ ...value, purpose });
+      const alias = await coordination.get(key);
+      const store = alias && project.artifactStores.get(alias.value.ref.storeId);
+      if (store?.kind !== 's3') continue;
       const location = await store.describeUpload(alias.value.ref);
-      if (location.objectKey === value.objectKey) return { key, revision, value, alias };
-    }
-    return { key, revision, value };
-  }
-  return null;
-}
-
-async function sweepUploads(stores, coordination, ready) {
-  const removed = [];
-  let failure;
-  for (let index = 0; index < ready.length && removed.length < sweepLimit; index += sweepBatch) {
-    const outcomes = await Promise.allSettled(
-      ready.slice(index, index + sweepBatch).map((entry) => removeUpload(stores, coordination, entry))
-    );
-    for (const outcome of outcomes) {
-      if (outcome.status === 'rejected') failure ||= outcome;
-      else if (outcome.value) removed.push(outcome.value);
-    }
-    if (failure) break;
-  }
-  return { removed, failure };
-}
-
-async function clearLocations(coordination, id, seal, removed) {
-  for (const { alias } of removed) {
-    if (!alias) continue;
-    await coordination.commit(
-      id + '/clear-location/' + seal.token + '/' + alias.key.slice('artifact-locations/'.length),
-      [{ key: alias.key, revision: alias.revision }],
-      [{ key: alias.key, value: null }],
-      seal.token
-    );
-  }
-}
-
-async function dropUploadRecords(registry, id, seal, removed) {
-  for (let offset = 0; offset < removed.length; offset += sweepBatch) {
-    const batch = removed.slice(offset, offset + sweepBatch);
-    const expected = [];
-    const writes = [];
-    for (const { key, revision, value } of batch) {
-      const statusKey = key.replace('artifact-uploads/', 'asset-deletions/');
-      const current = await registry.get(statusKey);
-      expected.push({ key, revision }, { key: statusKey, revision: current?.revision ?? null });
-      writes.push(
-        {
-          key: statusKey,
-          value: {
-            object: { sha256: value.sha256, bytes: value.bytes },
-            location: { bucket: value.bucket, key: value.objectKey },
-            status: 'deleted',
-          },
-        },
-        { key, value: null }
+      if (location.bucket !== value.bucket || location.objectKey !== value.objectKey) continue;
+      await coordination.commit(
+        'asset-cleanup/clear-location/' + alias.revision,
+        [{ key, revision: alias.revision }],
+        [{ key, value: null }]
       );
     }
-    await registry.commit({
-      operationId: id + '/collect/' + seal.token + '/' + inputDigest(expected),
-      expected,
-      writes,
-    });
   }
 }
 
-async function finalizeSweep(project, registry, stores, id, seal, ready) {
-  const { removed, failure } = await sweepUploads(stores, project.coordination, ready);
-  await clearLocations(project.coordination, id, seal, removed);
-  await dropUploadRecords(registry, id, seal, removed);
-  if (failure) throw failure.reason;
-  return removed.length;
-}
-
-async function releaseCleanupSeal(coordination, gateKey, id, seal) {
-  const gate = await coordination.get(gateKey);
-  if (gate?.value.token !== seal.token) return;
-  await coordination.commit(
-    id + '/release/' + seal.token,
-    [{ key: gateKey, revision: gate.revision }],
-    [{ key: gateKey, value: null }],
-    seal.token
-  );
-}
-
-async function collectSealedUploads(project, registry, stores, { id, cutoff, seal }) {
-  const uploads = await registry.list('artifact-uploads/');
-  if (!(await reconcileAssetReferences(project, registry, uploads, seal.token))) return 0;
-  const retained = await referencedAssetIdentities(registry);
-  const ready = (await registry.list('artifact-uploads/')).filter((entry) => {
-    const identity = assetIdentity(entry.value);
-    return eligible(entry, cutoff) && !retained.has(identity);
-  });
-  return finalizeSweep(project, registry, stores, id, seal, ready);
-}
-
-async function collectIndexedUploads(project, registry, stores, { id, seal }) {
-  const released = await registry.releasedArtifactUploads(sweepLimit);
-  if (!released.length) return 0;
+async function retainedUploads(project, registry, uploads, indexed) {
   const retained = new Set();
-  const scanned = await collectAssetReferences(project, released, {
-    skipStoreId: project.records.id,
+  const scanned = await collectAssetReferences(project, uploads, {
+    skipStoreId: indexed ? project.records.id : undefined,
     onReference(_owner, sha256) {
       retained.add(sha256);
     },
   });
-  if (!scanned) return 0;
-  const ready = [];
-  for (const entry of released) {
-    if (retained.has(entry.value.sha256)) continue;
-    const savedLocal = await registry.list('asset-references/' + assetIdentity(entry.value) + '/', ({ value }) =>
-      ['report', 'discussion-attachment'].includes(value.owner[0]) ? true : undefined
-    );
-    if (!savedLocal.length) ready.push(entry);
+  if (!scanned) throw Error('Artifact cleanup could not verify retained reports or attachments.');
+  if (indexed) {
+    const counts = await project.records.assetCounts(uploads.map(({ value }) => assetIdentity(value)));
+    for (const { value } of uploads) {
+      if (counts.get(assetIdentity(value)) > 0) retained.add(value.sha256);
+    }
   }
-  return finalizeSweep(project, registry, stores, id, seal, ready);
+  for (const { value } of uploads) {
+    const savedLocal = await registry.list('asset-references/' + assetIdentity(value) + '/', ({ value }) =>
+      ['report', 'discussion-attachment'].includes(value.owner[0]) && value.owner[1] !== project.runnerId
+        ? true
+        : undefined
+    );
+    if (savedLocal.length) retained.add(value.sha256);
+  }
+  return retained;
+}
+
+async function claimAvailableUploads(registry, stores, candidates, owner) {
+  const selected = [];
+  for (const entry of candidates) {
+    if (selected.length >= sweepLimit) break;
+    for (const store of stores) {
+      if (!(await store.matchesRegisteredUpload(entry.value))) continue;
+      const claimed = await claimUploadDeletion(registry, entry, owner);
+      if (claimed) selected.push({ entry: claimed, store, retry: Boolean(entry.value.deletingBy) });
+      break;
+    }
+  }
+  return selected;
+}
+
+async function removeClaimedUploads(project, registry, claimed, onProgress) {
+  let removed = 0;
+  const errors = [];
+  for (const group of Map.groupBy(claimed, ({ entry }) => entry.value.bucket).values()) {
+    const uploads = group.map(({ entry }) => entry.value);
+    const outcomes = await group[0].store
+      .removeRegisteredUploads(uploads)
+      .catch((error) => new Map(uploads.map(({ objectKey }) => [objectKey, error])));
+    for (const item of group) {
+      const error = outcomes.get(item.entry.value.objectKey);
+      if (error !== null) {
+        errors.push(error || Error('S3 did not return an outcome for a queued artifact.'));
+        continue;
+      }
+      try {
+        await clearLocations(project, [item]);
+        await settleUploadDeletion(registry, item.entry, true);
+        removed++;
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    onProgress?.({ removed, failed: errors.length, total: claimed.length });
+  }
+  if (errors.length) {
+    throw new AggregateError(
+      errors,
+      `Artifact cleanup removed ${removed} objects. ${errors.length} will retry. ${errors[0].message}`
+    );
+  }
+  return removed;
 }
 
 function retiredOwners(scopes) {
@@ -237,25 +198,89 @@ export async function queueIndexedIssueAssets(project, candidates) {
   return queued;
 }
 
-export async function collectS3Uploads(project, registry, { now = Date.now() } = {}) {
-  const stores = s3Stores(project);
-  if (!stores.length) return 0;
+async function releaseUnstarted(registry, claimed) {
+  for (const { entry, retry } of claimed) {
+    if (!retry) await settleUploadDeletion(registry, entry, false);
+  }
+}
+
+async function cleanupGateOpen(project) {
   const { coordination } = project;
-  const id = assetCleanupRole + ':' + project.runnerId;
-  const gateKey = 'project/migration';
-  const cutoff = now - uploadQuietMs;
-  const existing = await coordination.get(gateKey);
-  const indexed = (await coordination.get(retentionIndexPolicyKey))?.value.required;
-  if (indexed) {
-    if (existing && existing.value.id !== id) return 0;
-    if (!existing && !(await registry.releasedArtifactUploads(1)).length) return 0;
-  } else if (!(await shouldCollect(project, registry, { id, existing, cutoff }))) return 0;
-  const seal = await sealCoordination(coordination, { id, role: assetCleanupRole, operationId: id });
+  const gate = await coordination.get('project/migration');
+  if (!gate) return true;
+  if (gate.value.id !== assetCleanupRole + ':' + project.runnerId || gate.value.role !== assetCleanupRole) return false;
+  // Recover the interrupted seal left by the previous collector for this runner.
+  await coordination.commit(
+    gate.value.id + '/release/' + gate.value.token,
+    [{ key: gate.key, revision: gate.revision }],
+    [{ key: gate.key, value: null }],
+    gate.value.token
+  );
+  return true;
+}
+
+async function scanCandidates(project, registry, cutoff) {
+  const uploads = await registry.list('artifact-uploads/');
+  if (!uploads.length) return [];
+  if (!(await reconcileAssetReferences(project, registry, uploads, randomUUID())))
+    throw Error('Artifact cleanup could not verify retained reports or attachments.');
+  const retained = await referencedAssetIdentities(registry);
+  return (await registry.list('artifact-uploads/')).filter(
+    (entry) => eligible(entry, cutoff) && !retained.has(assetIdentity(entry.value))
+  );
+}
+
+async function recheckClaims(project, registry, claimed, indexed) {
   try {
-    return indexed
-      ? await collectIndexedUploads(project, registry, stores, { id, seal })
-      : await collectSealedUploads(project, registry, stores, { id, cutoff, seal });
+    if (!(await project.coordination.get('project/migration')))
+      return await retainedUploads(
+        project,
+        registry,
+        claimed.map(({ entry }) => entry),
+        indexed
+      );
+  } catch (error) {
+    await releaseUnstarted(registry, claimed);
+    throw error;
+  }
+  await releaseUnstarted(registry, claimed);
+  return null;
+}
+
+async function readyUploads(registry, claimed, retained) {
+  const ready = [];
+  for (const item of claimed) {
+    if (!retained.has(item.entry.value.sha256)) ready.push(item);
+    else if (!item.retry) await settleUploadDeletion(registry, item.entry, false);
+    else throw Error('Artifact cleanup found a retained reference to an interrupted deletion.');
+  }
+  return ready;
+}
+
+async function sweep(project, registry, stores, { now, session, onProgress }) {
+  if (!(await cleanupGateOpen(project))) return 0;
+  const indexed = Boolean((await project.coordination.get(retentionIndexPolicyKey))?.value.required);
+  const candidates = indexed
+    ? await registry.releasedArtifactUploads(sweepLimit)
+    : await scanCandidates(project, registry, now - uploadQuietMs);
+  const claimed = await claimAvailableUploads(registry, stores, candidates, { runnerId: project.runnerId, session });
+  if (!claimed.length) return 0;
+  const retained = await recheckClaims(project, registry, claimed, indexed);
+  if (!retained) return 0;
+  const ready = await readyUploads(registry, claimed, retained);
+  onProgress?.({ removed: 0, failed: 0, total: ready.length });
+  return removeClaimedUploads(project, registry, ready, onProgress);
+}
+
+const activeSweeps = new WeakSet();
+
+export async function collectS3Uploads(project, registry, { now = Date.now(), session, onProgress } = {}) {
+  const stores = s3Stores(project);
+  if (!stores.length || activeSweeps.has(registry)) return 0;
+  activeSweeps.add(registry);
+  try {
+    return await sweep(project, registry, stores, { now, session, onProgress });
   } finally {
-    await releaseCleanupSeal(coordination, gateKey, id, seal);
+    activeSweeps.delete(registry);
   }
 }
