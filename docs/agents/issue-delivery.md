@@ -286,7 +286,12 @@ Factory in an isolated instance from its issue checkout. Factory does not switch
 the executing process during assembly.
 
 The Master Work attempt retains the stack branch, child outcomes and review
-links, focused check evidence, and full-suite revisions. If Work stops before
+links, focused check evidence, and full-suite revisions. Its stack report also
+records Git operations, exit statuses, output sizes and bounded diagnostics.
+Failed commands capture the observed checkout and Git state for inspection.
+If an initial checkout or push fails, Retry checks the original worktree,
+branch, base and remote ref before reusing the checkout or publishing the base.
+If Work stops before
 the first integration, Retry reuses the original stack and completed child
 commits when the delivery target, local stack and remote stack still agree at
 the saved base. Factory checks each saved checkout and reruns focused checks
