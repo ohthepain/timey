@@ -5,6 +5,7 @@
     project: 'chat_project.png',
     boss: 'chat_king.png',
     issue: 'chat_issue.png',
+    fixer: 'chat_gangster.png',
     note: 'icon_chat_notepad.png',
   };
 
@@ -14,6 +15,7 @@
       project: { projectTab: 'discuss', conversation: 'project-discussion' },
       boss: { projectTab: 'boss' },
       issue: { issue: owner, chat: 'issue' },
+      fixer: { issue: owner, chat: 'issue', conversation: id },
       note: { projectTab: 'discuss', conversation: id },
     };
     url.search = new URLSearchParams(routes[kind]);

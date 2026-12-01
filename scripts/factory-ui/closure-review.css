@@ -1,0 +1,72 @@
+.project-review {
+  max-width: 760px;
+  min-width: 0;
+  display: grid;
+  gap: 20px;
+}
+.closure-review-feedback:empty {
+  display: none;
+}
+.closure-review-days {
+  display: grid;
+  gap: 28px;
+}
+[data-closure-day] {
+  display: grid;
+  gap: 12px;
+}
+[data-closure-day] > h2 {
+  font-size: 17px;
+  font-weight: 550;
+}
+[data-closure-entry] {
+  display: grid;
+  gap: 16px;
+  padding: clamp(14px, 2.5vw, 22px);
+  border: 1px solid #373737;
+  border-radius: 12px;
+  background: #1c1d1d;
+  overflow-wrap: anywhere;
+}
+[data-closure-entry] h3 {
+  margin-bottom: 5px;
+  font-size: 17px;
+  font-weight: 550;
+}
+[data-closure-report] h4 {
+  margin: 0 0 5px;
+  font-weight: 550;
+}
+[data-closure-report] ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-inline-start: 1.4em;
+}
+[data-closure-heading],
+[data-closure-actions] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+[data-closure-status] {
+  color: var(--yellow);
+}
+[data-closure-status][data-reviewed='true'] {
+  color: var(--green);
+}
+[data-closure-disclosure] summary {
+  width: fit-content;
+  cursor: pointer;
+}
+[data-closure-reopen] {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 8px;
+}
+[data-closure-reopen] .field {
+  width: min(100%, 32rem);
+}

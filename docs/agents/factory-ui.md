@@ -791,7 +791,9 @@ The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.
 The count opens the **Action list** once Factory has loaded the server status.
 Every action and temporary chat counted in the header has a row, including
-archive deletion and other operations without an issue link. Unlinked rows show
+artifact cleanup, archive deletion, and other operations without an issue link.
+When artifact cleanup starts or finishes, Factory refreshes the header and the
+open Action list. Unlinked rows show
 the action name, target and status and include
 an Action output link when one is available. The list also keeps recent stopped
 work that can be resumed or skipped. Completed and incomplete cleanup results
@@ -1038,3 +1040,23 @@ linking to the master and the removal adds no badge. Work and verification use
 the remaining children. The original Request and earlier attempts remain in
 history. An empty master pauses. Reattach a previously detached child from the
 master to resume work.
+
+## Daily closure review
+
+Open the project's **Review** tab to see filed issue closures grouped by UTC
+date. Newer days and newer closures appear first. Each closure has its own
+report and **Mark reviewed** control, even when the same issue closes twice.
+
+The report uses saved passing observations, verified checklist criteria and
+passing browser scenarios from the accepted result. A report with no recorded
+behavior evidence says so. Factory starts recording at its first new closure
+and skips Boss batch issues.
+
+Choose **Open original issue** to open the saved issue. On the current eligible
+closure, choose **Reopen** and enter a comment to save with the decision. Factory
+keeps closure reports and review status under `.issues/closure-review/` on the
+serving project. Archiving or deleting the issue preserves these records.
+
+Run `node scripts/closure-review-tutorial.mjs` to try the workflow in a guided,
+disposable Factory project. The guide opens in Chrome and uses fixture issues,
+including one you can permanently delete.

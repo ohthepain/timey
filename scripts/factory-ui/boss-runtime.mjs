@@ -168,7 +168,7 @@ async function prepareBatchIssues(controller, config, boss, pending) {
   }
 }
 
-export function startBossRuntime(service, openFlows, url) {
+export function startBossRuntime(service, openFlows, url, manualFixer = false) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
   const pending = new Set();
@@ -185,6 +185,7 @@ export function startBossRuntime(service, openFlows, url) {
   const run = () => {
     if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal));
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
+    if (!manualFixer) void service.fixer?.tick()?.catch(reportBossError);
   };
   const timer = setInterval(run, 15_000);
   timer.unref();

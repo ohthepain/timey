@@ -180,17 +180,29 @@ The shared coordinator UI is optional queue discussion, not an execution depende
 AI can discuss requested priority changes or combining issues; discussion alone
 changes neither records nor authority. There is no automatic grouping operation.
 
-Failed or interrupted operations preserve evidence and stop for manual attention.
-Do not start AI recovery reviews, automatic continuation or completion repair tasks,
-or revive failures because conditions changed. Existing explicit retry operations
-remain available and retain their own safeguards. This overrides earlier automatic
-recovery behavior; it does not weaken required checks or authorize merge or acceptance.
+Failed or interrupted operations preserve evidence. Outside the recovery policies
+below, they stop for manual attention. Existing explicit retry operations retain
+their safeguards. Required checks, merge approval, and acceptance still apply.
 
-Boss repair is the exception for a demonstrated Factory defect blocking Work or
+Boss repair handles a demonstrated Factory defect blocking Work or
 Merge on a bug issue. The finish-no-matter-what policy authorizes its linked
 repair issue, focused checks, protected PR merge, and graceful restart. Factory
 resumes only the exact saved block after the originating runner verifies the
-replacement. Other failures keep their existing handling.
+replacement.
+
+For an already-started Flow, Boss assigns a Fixer for other operational
+blockers. The assignment and its recovery record survive a Factory
+restart in `.issues/fixers/`, including when the store cannot accept a report.
+The Fixer checks the current Flow, claim, and operation receipts before
+resuming. It leaves ambiguous claims for reconciliation and honors existing
+approval gates, Pause, and Stop. Work handles test failures, and Merge handles
+merge conflicts and approvals.
+
+Open the issue's Fixer chat from the Chats sidebar to see the recovery record.
+The Fixer can use the normal Flow for a linked Factory fix and ask Boss for
+a restart. Boss combines requests into one server drain. The Fixers recheck
+their assigned runs when Factory starts again. Their finish notices and Boss's
+`Thanks.` are chat messages. The issue's own readiness report controls delivery.
 
 ## Issue strategies
 
