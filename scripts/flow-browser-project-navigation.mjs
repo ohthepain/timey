@@ -18,6 +18,7 @@ const projectTabs = [
     target: 'iframe[title="Project issues"]',
     screenshot: 'project-navigation-issues',
   },
+  { name: 'Review', route: 'review', target: 'h1' },
   { name: 'Reports', route: 'reports', target: '.reports-heading h1' },
   { name: 'Metrics', route: 'metrics', target: 'h2' },
   { name: 'Tests', route: 'tests', target: 'h2' },

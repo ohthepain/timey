@@ -1,0 +1,319 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { redactValue } from './activity.mjs';
+import { digest } from './common.mjs';
+import { latestCurrentAttempt } from './flow-block-data.mjs';
+import { retireRecoveredPending } from './flow-store.mjs';
+import { executionStarted } from './issue-execution-settings.mjs';
+import { mergedDelivery } from './merged-issue.mjs';
+import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
+import { storeUnavailable } from './stores/availability.mjs';
+import { sameOwner } from './stores/coordination.mjs';
+import { ensureProjectStores } from './stores/runtime.mjs';
+import { readSnapshot } from './stores/snapshots.mjs';
+
+const explicitOperationalCodes = new Set(['STORE_UNAVAILABLE', 'CONNECTIVITY_FAILURE', 'FLOW_STALLED', 'FACTORY_BUG']);
+const operationalFailures = [
+  { code: 'CONNECTIVITY_FAILURE', matches: (error) => error.deliveryRecovery || infrastructureFailure(error) },
+  { code: 'FACTORY_BUG', matches: (error) => error instanceof ReferenceError || error instanceof TypeError },
+];
+
+function flowOwnerFailure(error) {
+  return error.humanInput || error.terminalStatus === 'failed' || permissionFailure(error);
+}
+
+export function operationalFlowFailure(error) {
+  if (flowOwnerFailure(error)) return;
+  if (explicitOperationalCodes.has(error.code)) return error.code;
+  return operationalFailures.find(({ matches }) => matches(error))?.code;
+}
+
+export function operationalFlowResult({ operationalBlocker, result }) {
+  if (explicitOperationalCodes.has(operationalBlocker)) return operationalBlocker;
+  if (result?.deliveryRecovery) return 'CONNECTIVITY_FAILURE';
+}
+
+function flowAttempt({ blocks = [], retiredBlocks = [] } = {}, attemptId) {
+  return (
+    [...blocks, ...retiredBlocks]
+      .flatMap((block) => block.attempts.map((attempt) => ({ block, attempt })))
+      .find(({ attempt }) => attempt.id === attemptId) ?? {}
+  );
+}
+
+function previouslyStarted(service, flow) {
+  return !mergedDelivery(flow) && executionStarted(service, flow);
+}
+
+function eligibleIssue(service, issue, flow, attempt) {
+  if (!issue) return false;
+  return [!issue.closed, issue.state !== 'needs-approval', attempt || previouslyStarted(service, flow)].every(Boolean);
+}
+
+function lastExecution(flow) {
+  return flow.blocks
+    .filter(({ kind }) => kind !== 'request')
+    .map(latestCurrentAttempt)
+    .filter(Boolean)
+    .toSorted((a, b) => a.startedAt.localeCompare(b.startedAt))
+    .at(-1);
+}
+
+function acceptsBlocker(playback = {}, attempt = {}, code) {
+  const canRecord = !playback.userPaused || code === 'STORE_UNAVAILABLE';
+  return [canRecord, attempt.status !== 'stopped', !attempt.stopRequested, !attempt.invalidatedAt].every(Boolean);
+}
+
+function attemptRun({ fixerRunId, id } = {}) {
+  return fixerRunId ?? id;
+}
+
+function currentRun(flow, { runId } = {}, attempt) {
+  return runId ?? attemptRun(attempt ?? lastExecution(flow));
+}
+
+function runForBlocker(flows, flow, attempt, code) {
+  const playback = flows.autoplay.get(flow.issueId);
+  if (!acceptsBlocker(playback, attempt, code)) return;
+  return currentRun(flow, playback, attempt);
+}
+
+function blockAnchor({ id: blockId, kind: blockKind } = {}, { id: attemptId } = {}) {
+  return { blockId, blockKind, attemptId };
+}
+
+export function reportFlowBlocker(flows, issue, flow, block, attempt, error, code = operationalFlowFailure(error)) {
+  const { service } = flows;
+  if (![service.fixer, code, eligibleIssue(service, issue, flow, attempt)].every(Boolean)) return;
+  const runId = runForBlocker(flows, flow, attempt, code);
+  if (!runId) return;
+  service.fixer.report({
+    runId,
+    issueId: issue.id,
+    issueTitle: issue.title,
+    issueNumber: issue.issueNumber,
+    ...blockAnchor(block, attempt),
+    code,
+    message: redactValue(error.message),
+  });
+  return true;
+}
+
+function cachedStore(service) {
+  return service.projectStores ?? ensureProjectStores(service, { display: true, allowCached: true });
+}
+
+function detachedClaims(snapshot) {
+  const { claims = [], issues = [], commands = [] } = snapshot ?? {};
+  return {
+    claims: claims.filter(({ attemptId }) => attemptId),
+    saved: new Map(issues.map(({ id, flow }) => [id, flow])),
+    commands,
+  };
+}
+
+export async function reportDetachedFlowBlockers(flows) {
+  const { service } = flows;
+  if (!service.fixer) return;
+  const { claims, saved, commands } = detachedClaims(readSnapshot(service.root));
+  if (!claims.length) return;
+  const stores = await cachedStore(service);
+  if (stores) reportRunnerClaims(flows, stores.runnerId, claims, saved, commands);
+}
+
+function reportRunnerClaims(flows, runnerId, claims, saved, commands) {
+  for (const claim of claims) {
+    if (claim.runnerId === runnerId) reportDetachedAttempt(flows, claim, saved.get(claim.issueId), commands);
+  }
+}
+
+function requestedStop(commands, token) {
+  return commands.some((command) => command.ownerToken === token && command.status === 'requested');
+}
+
+function reportDetachedAttempt(flows, claim, flow, commands) {
+  if (flows.active.has(claim.issueId)) return;
+  const { block, attempt } = flowAttempt(flow, claim.attemptId);
+  if (![attempt, !attempt?.inputRequestedAt, !requestedStop(commands, claim.token)].every(Boolean)) return;
+  reportFlowBlocker(
+    flows,
+    flows.issues(claim.issueId)[0],
+    flow,
+    block,
+    attempt,
+    Error('The saved attempt is still claimed by this Factory installation after its local execution ended.'),
+    'FLOW_STALLED'
+  );
+}
+
+function state(status, reason, basis = {}) {
+  return { status, reason, ...basis, fingerprint: digest(JSON.stringify([status, basis])) };
+}
+
+function held(flows, assignment) {
+  return flows.autoplay.get(assignment.issueId)?.userPaused || flows.service.fixer?.isHeld(assignment.id);
+}
+
+function operatorPaused(basis) {
+  return { state: state('paused', 'The operator paused or stopped this run.', basis) };
+}
+
+function finishId(attemptId) {
+  return 'finish-' + attemptId;
+}
+
+async function finishReceipt(stores, attemptId) {
+  if (!stores || !attemptId) return;
+  return (await stores.coordination.get('operations/' + finishId(attemptId)))?.value;
+}
+
+function completedExecution(attempt) {
+  return attempt?.endedAt && ['completed', 'blocked', 'failed', 'stopped'].includes(attempt.status);
+}
+
+function requiresStorageRefresh({ projectStores, storeStatus = {}, root }) {
+  return storeStatus.unavailable || (!projectStores && existsSync(join(root, '.issues/stores.json')));
+}
+
+function recoveryStore(service, issueId) {
+  if (!requiresStorageRefresh(service)) return service.projectStores;
+  return ensureProjectStores(service, { fresh: true, issueIds: [issueId] });
+}
+
+async function issueClaim(stores, issueId) {
+  if (stores) return (await stores.coordination.get('claims/' + issueId))?.value;
+}
+
+async function recoveryFlow(flows, stores, issue) {
+  if (!stores) return flows.read(issue);
+  return (await stores.readIssue(issue.id)).flow ?? flows.read(issue);
+}
+
+function confirmationBasis(flow, attemptId, receipt = {}) {
+  return {
+    revision: flow.revision,
+    attemptId,
+    ...(receipt.status === 'confirmed' && { confirmation: receipt.id }),
+  };
+}
+
+async function recoveryContext(flows, { issueId, blocker }) {
+  const stores = await recoveryStore(flows.service, issueId);
+  const claim = await issueClaim(stores, issueId);
+  const attemptId = claim?.attemptId ?? blocker.attemptId;
+  const receipt = await finishReceipt(stores, attemptId);
+  const issue = flows.selected(issueId);
+  const flow = await recoveryFlow(flows, stores, issue);
+  return { issue, flow, stores, claim, receipt, basis: confirmationBasis(flow, attemptId, receipt) };
+}
+
+function runGuard(flows, assignment) {
+  if (held(flows, assignment)) return operatorPaused();
+  if (flows.active.has(assignment.issueId))
+    return { state: state('running', 'The owning Factory attempt is still active.') };
+}
+
+async function observeRecovery(flows, assignment) {
+  const guarded = runGuard(flows, assignment);
+  if (guarded) return guarded;
+  const observed = await recoveryContext(flows, assignment);
+  if (held(flows, assignment)) return operatorPaused(observed.basis);
+  if (observed.claim) return observeClaimedAttempt(flows.store, assignment.blocker, observed);
+  const { issue, flow, basis } = observed;
+  return { ...observed, state: flows.fixerRouteState(issue, flow, assignment.blocker, basis, state) };
+}
+
+function matchesClaim(claim, { runnerId }, { attemptId }) {
+  return claim.runnerId === runnerId && (!attemptId || claim.attemptId === attemptId);
+}
+
+function localClaimedFlow(store, claim) {
+  const pending = store.pendingFlow(claim.issueId);
+  if (sameOwner(pending?.owner, claim)) return pending.flow;
+}
+
+function recordedOutcome(receipt, claim, attempt) {
+  return sameOwner(receipt?.input.owner, claim) ? receipt.input.result : attempt;
+}
+
+function exactTerminalAttempt(store, { flow, claim, receipt }) {
+  const localFlow = localClaimedFlow(store, claim);
+  const { block, attempt } = flowAttempt(localFlow ?? flow, claim.attemptId);
+  const result = recordedOutcome(receipt, claim, attempt);
+  if (block && completedExecution(result)) return { block, result, localFlow };
+}
+
+async function observeClaimedAttempt(store, blocker, observed) {
+  const { stores, claim, basis } = observed;
+  if (!matchesClaim(claim, stores, blocker))
+    return { state: state('owned', 'A different attempt or runner owns this issue.', basis) };
+  if ((await stores.commands(claim)).length) return operatorPaused(basis);
+  return observeDetachedResult(store, observed);
+}
+
+function observeDetachedResult(store, observed) {
+  const { claim, basis } = observed;
+  const terminal = exactTerminalAttempt(store, observed);
+  if (!terminal) {
+    return {
+      state: state(
+        'owned',
+        'The original attempt has no confirmed terminal result. Reconcile its provider or command before retrying.',
+        basis
+      ),
+    };
+  }
+  if (terminal.result.status === 'stopped') return operatorPaused(basis);
+  return {
+    ...observed,
+    ...terminal,
+    state: state('retryable', 'The exact local attempt result is available for confirmation.', {
+      ...basis,
+      operation: finishId(claim.attemptId),
+    }),
+  };
+}
+
+export async function inspectFlowRecovery(flows, assignment) {
+  try {
+    return (await observeRecovery(flows, assignment)).state;
+  } catch (error) {
+    const status = storeUnavailable(error) ? 'waiting' : 'blocked';
+    return state(status, redactValue(error.message));
+  }
+}
+
+function canResume(flows, assignment, previous, current) {
+  return current.status === 'retryable' && current.fingerprint === previous.fingerprint && !held(flows, assignment);
+}
+
+async function resumeApprovedRoute(flows, assignment, { flow, issue, receipt, stores }) {
+  if (receipt?.status === 'confirmed')
+    retireRecoveredPending(flows.store, receipt.input.owner, { operationId: receipt.id });
+  await stores?.refresh({ issueIds: [issue.id] });
+  return flows.fixerPlay(assignment, flow);
+}
+
+async function confirmDetachedAttempt(flows, assignment, { issue, claim, stores, block, receipt, result, localFlow }) {
+  const operationId = finishId(claim.attemptId);
+  flows.service.ownServer();
+  flows.service.serverControl.allow('/api/flow-action', { action: 'play', issueId: issue.id });
+  // Pending finish receipts carry the exact input hash. Earlier local stages may
+  // have been saved before the receipt existed, so confirm those by their owner.
+  if (receipt || !localFlow) {
+    await stores.finishAttempt(claim, { operationId, result });
+    retireRecoveredPending(flows.store, claim, { operationId });
+    await stores.refresh({ issueIds: [issue.id] });
+  } else {
+    await flows.fixerConfirm(issue, block, claim, result, assignment);
+  }
+  return { status: 'confirmed', operationId, attemptId: claim.attemptId };
+}
+
+export async function resumeFlowRecovery(flows, assignment, previous) {
+  const observed = await observeRecovery(flows, assignment);
+  const current = observed.state;
+  if (!canResume(flows, assignment, previous, current)) return { status: current.status, reason: current.reason };
+  if (observed.claim) return confirmDetachedAttempt(flows, assignment, observed);
+  return resumeApprovedRoute(flows, assignment, observed);
+}

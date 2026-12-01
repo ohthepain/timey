@@ -1,5 +1,12 @@
 # Verification
 
+`node scripts/flow-browser.mjs --closure-review` exercises the daily Review
+tab in a disposable Factory project. It closes issues on two UTC dates,
+reopens with a comment, checks independent review status, and verifies that the
+reports survive permanent deletion. It saves `closure-review.json` and
+screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
+interactive walkthrough in a separate disposable project.
+
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
@@ -184,6 +191,11 @@ test-merge requests follow publication of the reconciled candidate.
 
 `node scripts/flow-browser.mjs --project-issues` exercises the Flow Issues queue
 and archival of saved issues.
+
+`node scripts/flow-browser.mjs --artifact-cleanup-actions` holds a Flow block and
+artifact cleanup open in a disposable project. It checks the header and Action
+list during the overlap and after a mocked S3 deletion, then saves
+`actions-menu-artifact-cleanup.json` with the observed values.
 
 `node scripts/flow-browser.mjs --request-save` holds Request clarification after
 saving Your words on an existing issue. Rename, Close, Stop, and the editor remain
