@@ -208,8 +208,21 @@
       if (entry) {
         entry.scrollIntoView({ block: 'nearest' });
         renderMessages.scrolled = true;
+        return true;
       }
     }
+  }
+
+  function followChat(panel) {
+    let opened = false;
+    return () => {
+      const follow = !panel.hidden && (!opened || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 24);
+      if (!panel.hidden) opened = true;
+      return (messages) => {
+        const linked = renderMessages(messages);
+        if ([follow, !linked, messages.length].every(Boolean)) panel.scrollTop = panel.scrollHeight;
+      };
+    };
   }
 
   async function controlInput(request, form, action) {
@@ -278,17 +291,19 @@
   window.createBossChatUI = ({ request, post }) => {
     showChats(request);
     const panel = byId('project-boss');
+    const prepareChatRender = followChat(panel);
     const error = byId('boss-read-error');
     let renderedTargets;
     const render = ({ status, targets, messages }) => {
       error.hidden = true;
       byId('boss-status').textContent = status === 'awake' ? 'Awake' : 'Sleeping';
+      const renderChat = prepareChatRender();
       const signature = JSON.stringify(targets);
       if (signature !== renderedTargets) {
         renderTargets(targets, remove);
         renderedTargets = signature;
       }
-      renderMessages(messages);
+      renderChat(messages);
     };
     const showError = (failure) => {
       error.hidden = false;

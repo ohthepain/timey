@@ -227,7 +227,24 @@ import { reorderedBlocks } from './flow-order.mjs';
     return attempt?.supersededByPR ? null : attempt || null;
   }
 
+  function observedDeliveryReceipt({ kind } = {}) {
+    if (!['publish', 'merge'].includes(kind)) return;
+    const { issue, flow } = state.view;
+    if (issue.ownership || issue.localOwner) return;
+    return flow.merged;
+  }
+
+  function recoveredDelivery(block) {
+    if (latest(block)?.status === 'completed') return;
+    return observedDeliveryReceipt(block);
+  }
+
+  function displayedAttempt(block) {
+    return recoveredDelivery(block) ? null : latest(block);
+  }
+
   function status(block) {
+    if (recoveredDelivery(block)) return 'completed';
     const attempt = latest(block);
     if (attempt?.invalidatedAt && !runningStatuses.has(attempt.status) && attempt.status !== 'uncertain')
       return 'invalidated';
@@ -2581,6 +2598,8 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function blockDescription(block, style) {
+    const receipt = recoveredDelivery(block);
+    if (receipt) return recoveredDeliveryDescription(block, receipt);
     const attempt = latest(block);
     if (blockHumanInput(block)) return blockHumanInput(block).message;
     if (isRunning(block) && attempt && !block.readOnly && !attempt.inputRequestedAt)
@@ -2588,8 +2607,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     return attempt?.summary || block.prompt || blockContent(block)?.description || style.description;
   }
 
+  function recoveredDeliveryDescription(block, receipt) {
+    return block.kind === 'publish'
+      ? 'GitHub confirms PR #' + receipt.pr + ' was published.'
+      : 'GitHub confirms PR #' + receipt.pr + ' merged into ' + receipt.branch + '.';
+  }
+
   function cardContents(block, style) {
-    const attempt = latest(block);
+    const attempt = displayedAttempt(block);
     const currentStatus = status(block);
     const hasEvidence = attempt?.evidence?.length || 0;
     const description = blockDescription(block, style);
@@ -3255,12 +3280,15 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
   function blockProgress(block, last, attempts, published) {
     if (last) return attemptCard(last, attempts.length - 1, block.kind === 'merge');
+    const receipt = recoveredDelivery(block);
+    if (receipt)
+      return `<p>${escape(recoveredDeliveryDescription(block, receipt))} ${prLink({ url: receipt.url, number: receipt.pr })}</p>`;
     if (block.historicallyCompleted) return historicalOutputProgress(block);
     return `<p class="inline-empty">${published ? `PR #${escape(published)} has been published. Run Merge to check it.` : 'This block has not run yet. Review its inputs before starting.'}</p>`;
   }
 
   function mergeProofSummary(block, attempt) {
-    if (block.kind !== 'merge') return '';
+    if (block.kind !== 'merge' || recoveredDelivery(block)) return '';
     const count = (state.view.artifacts || []).filter(
       (artifact) => artifact.blockId === block.id && artifact.attemptId === attempt?.id
     ).length;
@@ -3280,7 +3308,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const changes = draft();
     const values = { ...block, ...changes };
     const attempts = block.attempts || [];
-    const last = latest(block);
+    const last = displayedAttempt(block);
     const previousAttempts = last ? attempts.slice(0, -1) : attempts;
     const published = attempts.at(-1)?.supersededByPR;
     const permissions = (state.view.agentApprovals || []).filter((request) => request.blockId === block.id);

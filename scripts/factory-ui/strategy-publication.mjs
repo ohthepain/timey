@@ -1,24 +1,31 @@
 import { requireThat } from './common.mjs';
+import { predatesIssueCapture } from './merged-issue.mjs';
 
 // Every retry discovers an existing PR before writing. A lost create response
 // must never result in another PR, a personal-login fallback or a reopened PR.
-async function findPR(provider, branch, target) {
+async function findPR(provider, branch, target, number) {
   const query = new URLSearchParams({
     state: 'all',
     head: provider.config.repository.split('/')[0] + ':' + branch,
   });
   if (target) query.set('base', target);
-  const existing = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/pulls?${query}`]));
+  const candidates = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/pulls?${query}`]));
+  const existing = matchingPRs(candidates, provider.config.issueId, number);
   requireThat(existing.length <= 1, 'Multiple PRs match this issue branch; reconcile them before publication.');
   return existing[0] || null;
+}
+
+function matchingPRs(candidates, issueId, number) {
+  if (Number.isSafeInteger(number)) return candidates.filter((pr) => pr.number === number);
+  return candidates.filter((pr) => !predatesIssueCapture(issueId, pr.created_at ?? pr.merged_at));
 }
 
 export function findStrategyPR(provider, branch, target = provider.config.target) {
   return findPR(provider, branch, target);
 }
 
-export function findIssueBranchPR(provider, branch) {
-  return findPR(provider, branch);
+export function findIssueBranchPR(provider, branch, number) {
+  return findPR(provider, branch, undefined, number);
 }
 
 export async function publishStrategyPR(provider, work, head, publication) {

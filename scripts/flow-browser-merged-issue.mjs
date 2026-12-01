@@ -41,6 +41,7 @@ export async function mergedIssueBrowserChecks({ page, project, service, screens
   observedPR = { ...pr, mergedAt: '2026-11-21T00:02:00Z', revision: 'confirmed-merge' };
   await page.clock.fastForward(60_000);
   await page.getByText('Merged. This issue is read-only. Close it when ready.', { exact: true }).waitFor();
+  await checkRecoveredDelivery(page, pr.url);
   const saved = await poll(
     () => {
       const saved = flows.read(flows.selected(id));
@@ -86,6 +87,7 @@ export async function mergedIssueBrowserChecks({ page, project, service, screens
   assert.equal(readFileSync(otherReport, 'utf8'), otherText);
   await page.reload();
   await page.getByText('Merged. This issue is read-only. Close it when ready.', { exact: true }).waitFor();
+  await checkRecoveredDelivery(page, pr.url);
   assert.equal(readFileSync(flows.store.path(id), 'utf8'), before);
   assert.match(readFileSync(report, 'utf8'), /state: backlog/);
   await screenshot('merged-issue-readonly');
@@ -129,4 +131,19 @@ export async function mergedIssueBrowserChecks({ page, project, service, screens
       2
     )
   );
+}
+
+async function checkRecoveredDelivery(page, url) {
+  for (const [kind, description] of [
+    ['publish', 'GitHub confirms PR #91 was published.'],
+    ['merge', 'GitHub confirms PR #91 merged into dev.'],
+  ]) {
+    const card = page.locator('[data-node="' + kind + '"]');
+    await card.locator('.block-status').getByText('completed', { exact: true }).waitFor();
+    await card.click();
+    const details = page.locator('#inspector-body');
+    await details.getByText(description, { exact: false }).waitFor();
+    assert.equal(await details.getByRole('link', { name: /PR #91/ }).getAttribute('href'), url);
+    assert.equal(await page.locator('#run-block').isVisible(), false);
+  }
 }

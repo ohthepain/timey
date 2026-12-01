@@ -4,6 +4,19 @@ import { requireThat } from './common.mjs';
 
 export const mergedIssueMessage = 'This issue has merged and is read-only. Close it when ready.';
 
+export function predatesIssueCapture(issueId, timestamp) {
+  const capture = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})-[a-f0-9]{16}$/.exec(issueId);
+  if (!capture) return false;
+  const [, year, month, day, hour, minute, second, ms] = capture;
+  return Date.parse(timestamp) < Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}.${ms}Z`);
+}
+
+export function staleObservedMerge(flow) {
+  const receipt = flow.merged;
+  if (!receipt || receipt.pr === flow.destination?.pr) return false;
+  return predatesIssueCapture(flow.issueId, receipt.mergedAt);
+}
+
 export function observedMergeReceipt(pr) {
   if (!pr?.mergedAt) return null;
   const { number, url, head, branch, mergedAt, revision } = pr;
@@ -16,13 +29,17 @@ function confirmedMerge(attempt) {
   return Boolean(result?.revision) && Number.isSafeInteger(result.pr);
 }
 
-export function mergedDelivery(flow) {
-  if (flow.merged) return flow.merged;
+function confirmedFlowMerge(flow) {
   const attempts = [...flow.blocks, ...(flow.retiredBlocks || [])]
     .filter((block) => block.kind === 'merge')
     .flatMap((block) => block.attempts);
   const confirmed = attempts.findLast((attempt) => attempt.reopenId === flow.reopen?.id && confirmedMerge(attempt));
   return confirmed ? confirmed.result : null;
+}
+
+export function mergedDelivery(flow) {
+  const observed = staleObservedMerge(flow) ? null : flow.merged;
+  return observed ?? confirmedFlowMerge(flow);
 }
 
 function savedMergedDelivery(root, issueId) {
