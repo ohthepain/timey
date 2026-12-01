@@ -5,6 +5,11 @@ import { systemFlowDirectory } from './ui-source.mjs';
 const transient = /(?:^|\/)(?:node_modules|\.git)(?:\/|$)|\.(?:tmp|lock)$/;
 const gitState = /^(?:HEAD|index|packed-refs|config|MERGE_HEAD|refs)(?:\/|$)/;
 const projectFlowMarkdown = /^flow\/.*\.md$/;
+const changeEvents = {
+  flow: ['flow'],
+  sources: ['sources', 'flow'],
+  actions: ['actions'],
+};
 
 function projectFlowSources(user) {
   const sources = new Map();
@@ -39,6 +44,15 @@ function commonGitDirectory(git) {
   }
 }
 
+function sendChanges(response, events) {
+  for (const event of events) {
+    if (response.write(`event: ${event}\ndata: changed\n\n`)) continue;
+    response.destroy();
+    break;
+  }
+  events.clear();
+}
+
 export function createFlowChanges(root, onSourceFileChange) {
   const streams = new Map();
   const watchers = new Map();
@@ -68,10 +82,11 @@ export function createFlowChanges(root, onSourceFileChange) {
   }
 
   function notify(topic = 'flow', issue) {
+    const events = changeEvents[topic];
     for (const [response, selection] of streams) {
       if (issue && selection.issue && selection.issue !== issue) continue;
       pending.add(response);
-      selection.sources ||= topic === 'sources';
+      events.forEach((event) => selection.events.add(event));
     }
     if (!pending.size || batch) return;
     batch = setTimeout(flush, 150).unref();
@@ -82,10 +97,7 @@ export function createFlowChanges(root, onSourceFileChange) {
     refreshWatchers();
     for (const response of pending) {
       const selection = streams.get(response);
-      if (!selection) continue;
-      if (selection.sources) response.write('event: sources\ndata: changed\n\n');
-      selection.sources = false;
-      if (!response.write('event: flow\ndata: changed\n\n')) response.destroy();
+      if (selection) sendChanges(response, selection.events);
     }
     pending.clear();
   }
@@ -190,7 +202,7 @@ export function createFlowChanges(root, onSourceFileChange) {
   function subscribe(response, issue) {
     clearTimeout(watcherRelease);
     watcherRelease = undefined;
-    streams.set(response, { issue });
+    streams.set(response, { issue, events: new Set() });
     if (streams.size === 1) checkProjectSources();
     response.once('close', () => {
       streams.delete(response);

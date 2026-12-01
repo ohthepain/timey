@@ -1,3 +1,4 @@
+import { bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { batchProvider, mergeBatchRepair, prepareBatchPR, publishBatchRepair } from './boss-batch-github.mjs';
 import { recordDeliveryMessage } from './boss-chat.mjs';
 import { assignmentFor, BossDelivery, deliverBatch, waitForBoss } from './boss-delivery.mjs';
@@ -700,6 +701,37 @@ async function prepareBrowserEvidence(service, ctx, workspace, head, options, st
   );
 }
 
+async function prepareBossEvidence(ctx, workspace, execute, state) {
+  const { head } = state.candidate;
+  if (!state.bossContributions || state.bossReplays.has(head)) return;
+  const candidate = { head, tree: treeOf(workspace) };
+  const records = await replayBossContributions(
+    ctx,
+    workspace,
+    state.folder,
+    candidate,
+    state.bossContributions,
+    execute
+  );
+  state.bossReplays.set(head, records);
+  state.evidence.push(...records.flatMap(bossReplayEvidence));
+}
+
+function bossReplayEvidence({ browser, check }) {
+  if (check) return [check.log].filter(Boolean);
+  return [browser.log, browser.results, ...browser.files].filter(Boolean);
+}
+
+function receiptReplays(state, commit) {
+  const records = state.bossReplays.get(commit) ?? [];
+  const bossBrowser = records.map(({ browser }) => browser).filter(Boolean);
+  return {
+    browserReplays: [...state.browser.values(), ...bossBrowser].filter(Boolean),
+    bossContributions: state.bossContributions,
+    bossChecks: state.bossContributions && records.map(({ check }) => check).filter(Boolean),
+  };
+}
+
 function failedBrowserCandidate(head, result) {
   const { scenario, assertion } = browserFailure(result);
   const diagnostic = [scenario, assertion].filter(Boolean).join('. ');
@@ -727,7 +759,7 @@ function retainDeliveryReceipt(service, ctx, state, provider, workspace, result)
     jobs: githubCheckRuns(provider.config.repository, checks),
     workProof,
     repairBrowserProof: repairProof,
-    browserReplays: [...state.browser.values()].filter(Boolean),
+    ...receiptReplays(state, candidate.commit),
     compatibility: state.compatibility.get(candidate.commit + ':' + result.target),
     fullSuite: result.batchDelivery,
     ...(browser && { browser, browserProofReason: 'Focused scenarios rerun on this candidate commit and tree.' }),
@@ -928,6 +960,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   await stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state);
   await checkCombinedCandidate(ctx, workspace, options, state);
   await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
+  await prepareBossEvidence(ctx, workspace, options.execute, state);
   await prepareBrowserEvidence(service, ctx, workspace, head, options, state);
   requireCleanCandidate(workspace, head);
   await stageMergeCandidate(ctx, workspace, provider, pr, invoke, state);
@@ -1148,6 +1181,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     boss,
     batch,
     batchFinal: finalBatch,
+    bossReplays: new Map(),
     batchRepair: batchProvider(source, workspace.branch),
     prepareOnly: ctx.input?.prepareMerge === true,
     comparisonTarget: null,
@@ -1168,6 +1202,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
 
   const lookup = mergePRLookup(provider, workspace, ctx.flow.destination);
   try {
+    state.bossContributions = await finalBatchContributions(service, finalBatch);
     state.originalHead = headOf(workspace);
     state.stackBase = requireStackMergeLineage(ctx, workspace, state.originalHead);
     assertFlowRemote(workspace, deliveryTarget(ctx.flow).remote, provider.config.repository, 'fetch');
@@ -1184,6 +1219,10 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
   }
 }
 
+function finalBatchContributions(service, batch) {
+  if (batch) return bossContributionSnapshot(service, batch);
+}
+
 function mergeOrRecover(service, ctx, workspace, provider, lookup, invoke, options, state, recovered) {
   return recovered ?? runMerge(service, ctx, workspace, provider, lookup, invoke, options, state);
 }
@@ -1191,7 +1230,10 @@ function mergeOrRecover(service, ctx, workspace, provider, lookup, invoke, optio
 async function completeBatchMerge(state, ctx, workspace, provider, completed, outcome) {
   const { batch } = state;
   if (!outcome.result.revision) return completed(state.pr, outcome);
-  if (state.batchFinal) await recordFinalBatch(state, ctx, workspace, provider, outcome.result);
+  if (state.batchFinal) {
+    await recordFinalBatch(state, ctx, workspace, provider, outcome.result);
+    outcome.result.bossContributions = state.bossContributions;
+  }
   if (batch) {
     outcome.result.batch = { issue: batch.issue, branch: batch.branch };
     outcome.result.repaired = state.repairHistory.hasRepairs;
@@ -1217,6 +1259,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
     const request = {
       issueId: ctx.issue.id,
       issueNumber: ctx.issue.issueNumber,
+      issueTitle: ctx.issue.title,
       blockId: ctx.block.id,
       attempt,
       nightRunId: ctx.attempt.nightRunId,

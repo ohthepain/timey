@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "The Factory App button configures, recognizes and starts the project server",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--project-app"],
+  "source": {
+    "attemptId": "76adbe19-418e-48ed-b260-ddd90bcd3899",
+    "checkout": "10f70bd70db166c41457cd45cd425bdc66375be9",
+    "tree": "0f5f7fb1baf42f7e6d12a27d2913c63386b5e34a"
+  }
+}

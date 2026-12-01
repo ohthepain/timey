@@ -1,3 +1,5 @@
+import { bossClosureProof } from './boss-batch-proof.mjs';
+import { closureBrowserBehaviors } from './closure-review.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
@@ -727,6 +729,14 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
     pr: delivered.number,
     revision: delivered.mergeCommit,
   });
+  const bossProof = ctx.flow.bossBatch
+    ? bossClosureProof(
+        ctx.evidenceRoot,
+        deliveryReceipt,
+        candidate,
+        mergedDelivery(ctx.flow)?.bossContributions ?? ctx.flow.bossContributions
+      )
+    : undefined;
   const browser = receiptBrowserReplay(ctx.evidenceRoot, deliveryReceipt, candidate);
   const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate);
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, {
@@ -743,17 +753,26 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
     deliveryReceipt,
     browser,
     featureProof,
+    bossProof,
     repairBrowserProof,
   });
   return {
     revision: candidate.head,
     checkout: workspace.checkout,
+    reviewBehaviors: closureBrowserBehaviors(
+      browser ?? (featureProof?.current?.status === 'passed' ? featureProof.current : null)
+    ),
     evidence: [
       ...(workProof.requirements ?? [])
         .filter(({ status }) => status === 'satisfied')
         .flatMap(({ evidence }) => evidence),
       ...workProof.attempts.flatMap(({ file }) => (file ? [file] : [])),
       ...(deliveryReceipt ? [deliveryReceipt] : []),
+      ...new Map(
+        bossProof?.children.flatMap(({ requirements }) =>
+          requirements.flatMap(({ evidence = [] }) => evidence.map((file) => [file.sha256, file]))
+        )
+      ).values(),
       ...[browser?.log, browser?.results, ...(browser?.files ?? [])].filter(
         (file) => file && retainedClosureProof(ctx.evidenceRoot, file)
       ),

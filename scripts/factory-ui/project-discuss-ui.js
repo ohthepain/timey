@@ -88,6 +88,11 @@
     const initialConversation = exactConversation || options.initialConversation;
 
     function configureWorkspaceForm() {
+      if (options.readOnly) {
+        form.hidden = true;
+        form.before(byId('discuss-error'));
+        return;
+      }
       if (workspaceChat) form.prepend(byId('discuss-error'), byId('discuss-status'));
       if (!dock) return;
       reopen.addEventListener('click', () => {
@@ -627,6 +632,10 @@
       status.classList.toggle('visually-hidden', !threadLock);
       status.textContent = threadLock || (active ? 'Response running' : '');
     }
+    const issueApprovals = new Map([
+      ['factory/issueDeletion', deletionApproval],
+      ['factory/issueClosure', closureApproval],
+    ]);
     function renderApprovals(approvals) {
       const holder = byId('discuss-approvals');
       const key = JSON.stringify([selectedId, approvals]);
@@ -638,7 +647,8 @@
           .map((approval) => {
             const { params = approval, requestId: id = approval.id } = approval;
             const { questions = [] } = params;
-            if (approval.method === 'factory/issueDeletion') return deletionApproval(id, params);
+            const issueApproval = issueApprovals.get(approval.method);
+            if (issueApproval) return issueApproval(id, params);
             if (questions.length)
               return `<form class="discuss-approval" data-view-key="${escape(id)}" data-discuss-answer="${escape(id)}"><h3>Your input is needed</h3>${questions.map((question) => `<label>${escape(question.question || question.header)}<input data-discuss-question="${escape(question.id)}" required></label>`).join('')}<button class="primary-button" type="submit">Answer</button></form>`;
             const options = approval.options || [
@@ -654,6 +664,29 @@
     function deletionApproval(id, { title, issueNumber }) {
       const number = issueNumber ? '#' + escape(issueNumber) + ' ' : '';
       return `<section class="discuss-approval" data-view-key="${escape(id)}"><h3>Delete proposal</h3><p>${number}${escape(title)}</p><button type="button" class="small-button" data-discuss-approval="${escape(id)}" data-decision="cancel">Cancel</button><button type="button" class="small-button" data-discuss-approval="${escape(id)}" data-decision="confirm" data-proposal-title="${escape(title)}" data-proposal-number="${escape(issueNumber)}">Delete permanently</button></section>`;
+    }
+    function closureApproval(id, { issueId, issueNumber, title, resolution, reason, outstanding }) {
+      const number = issueNumber ? '#' + escape(issueNumber) + ' ' : '';
+      const label = outstanding.length ? 'Close with outstanding child proof' : 'Close issue';
+      return `<section class="discuss-approval" data-view-key="${escape(id)}">
+        <h3>Confirm issue closure</h3>
+        <p>${number}${escape(title)} · <code>${escape(issueId)}</code></p>
+        <p>Reason · ${escape(resolution)}</p>
+        ${reason ? `<pre>${escape(reason)}</pre>` : ''}
+        ${closureApprovalProof(outstanding)}
+        <button type="button" class="small-button" data-discuss-approval="${escape(id)}" data-decision="cancel">Cancel</button>
+        <button type="button" class="small-button" data-discuss-approval="${escape(id)}" data-decision="confirm">${label}</button>
+      </section>`;
+    }
+    function closureApprovalProof(outstanding) {
+      if (!outstanding.length) return '<p>All required child proof is present.</p>';
+      const children = outstanding.map(({ id, title, requirements }) => {
+        const checks = requirements
+          .map(({ check, reason }) => `<li>${escape(check)}${reason ? ` · ${escape(reason)}` : ''}</li>`)
+          .join('');
+        return `<li>${escape(title || id)}<ul>${checks}</ul></li>`;
+      });
+      return `<p>Outstanding child proof</p><ul>${children.join('')}</ul>`;
     }
     function answerApproval({ discussApproval: requestId, decision, proposalTitle, proposalNumber }) {
       if (proposalTitle && !window.confirmProposalDeletion(proposalTitle, proposalNumber)) decision = 'cancel';
@@ -978,6 +1011,7 @@
         }
       }
       await refresh(true);
+      if (options.readOnly) return;
       void discoverSkills().catch((failure) => {
         if (available) error(failure.message);
       });

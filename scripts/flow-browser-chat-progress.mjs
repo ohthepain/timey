@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { appendMessage } from './factory-ui/conversation-store.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
@@ -135,7 +136,7 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
       emit: flow.onEvent,
       waitForApproval: async () => {
         needsInput = true;
-        await page.locator('#refresh').click();
+        service.flowChanges.notify('flow', issue.id);
         await page.locator('#issue-input-continue').waitFor();
       },
       finish: async () => {
@@ -147,12 +148,13 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     const userNote = 'Retain the completed progress with this note.';
     const noteField = page.locator('#comment-form [name="comment"]');
     await noteField.fill(userNote);
-    await page.locator('#refresh').click();
-    await page.getByText('Current view refreshed.', { exact: true }).waitFor();
+    const newMessage = 'A saved response arrived while the comment was being drafted.';
+    appendMessage(project, issue.id, { id: randomUUID(), kind: 'response', role: 'assistant', body: newMessage });
+    await page.locator('#inspector-body').getByText(newMessage, { exact: true }).waitFor();
     assert.equal(
       await noteField.inputValue(),
       userNote,
-      'Refreshing the issue conversation must preserve the comment draft.'
+      'Live updates to the issue conversation must preserve the comment draft.'
     );
     await clickAction(page.locator('#comment-form button[type="submit"]'));
     results.blockUserBox = await assertUserMessageBox(page.locator('#inspector-body'), userNote);
@@ -176,9 +178,14 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     }),
   };
   try {
-    await page.goto('/?projectTab=discuss');
-    await page.locator('#discuss-new').click();
-    await page.locator('#discuss-draft').fill('Follow the activity');
+    const response = await page.request.post('/api/project-discuss-action', {
+      data: { action: 'create', requestId: randomUUID() },
+      headers: { Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' },
+    });
+    const { selected, error } = await response.json();
+    assert.ok(response.ok(), error);
+    await page.goto('/?projectTab=discuss&conversation=' + selected.id);
+    await page.locator('#discuss-draft:not(:disabled)').fill('Follow the activity');
     await page.locator('#discuss-send').click();
     await poll(() => discuss, Boolean, 'Project Discuss response started');
     results.discuss = await exerciseChat({

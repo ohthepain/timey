@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  closureReviewFixtures,
+  reviewFixtureEvidence,
+  seedClosureReview,
+  withEarlierClosureDate,
+} from './flow-browser-closure-review-fixture.mjs';
+import { removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
+
+const noEvidence = 'No verified behaviors were recorded for this closure.';
+const comment = 'Please check whether the shortcut also resumes playback.';
+const { repeat, earlier, historical, boss } = closureReviewFixtures;
+const fixtureIds = Object.values(closureReviewFixtures).map(({ id }) => id);
+const closurePanel = (page) => page.locator('#project-review');
+const entries = (page, { id }) => closurePanel(page).locator(`[data-closure-entry][data-issue-id="${id}"]`);
+const status = (entry) => entry.locator('[data-closure-status]');
+const report = (entry) => entry.locator('[data-closure-report]');
+const original = (entry) => entry.getByRole('link', { name: 'Open original issue' });
+
+async function openReview(page) {
+  await page.getByRole('tab', { name: 'Review', exact: true }).click();
+  await closurePanel(page).getByRole('heading', { name: 'Daily closure review' }).waitFor();
+}
+
+async function submitClose(dialog) {
+  const [response] = await Promise.all([
+    dialog.page().waitForResponse((response) => response.url().endsWith('/api/issue-decision')),
+    dialog.getByRole('button', { name: 'Close issue', exact: true }).click(),
+  ]);
+  assert.ok(response.ok(), await response.text());
+  await dialog.waitFor({ state: 'hidden' });
+}
+
+async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingProof }, previousDay = false) {
+  await page.goto('/?issue=' + id);
+  await page.locator('#issue-title').filter({ hasText: title }).waitFor();
+  await page.locator('#close-with-reason').click();
+  const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+  await dialog.getByLabel('Reason', { exact: true }).selectOption('duplicate');
+  if (closeWithOutstandingProof) await dialog.getByLabel('Close with outstanding child proof').check();
+  if (previousDay) await withEarlierClosureDate(() => submitClose(dialog));
+  else await submitClose(dialog);
+  assert.equal(flows.selected(id).closed, true);
+  return poll(() => !flows.closureBusy(id), Boolean, title + ' did not finish closure.');
+}
+
+async function readOriginal(page, entry, issue) {
+  await original(entry).click();
+  await page.waitForURL((url) => url.searchParams.get('issue') === issue.id);
+  await page.locator('#issue-title').filter({ hasText: issue.title }).waitFor();
+}
+
+async function firstReview(page) {
+  const entry = entries(page, repeat);
+  await entry.waitFor();
+  assert.equal(await entry.count(), 1);
+  assert.equal(await report(entry).count(), 1);
+  const text = await report(entry).innerText();
+  assert.ok(text.includes(reviewFixtureEvidence.passed), text);
+  for (const kind of ['failed', 'judgment']) assert.ok(!text.includes(reviewFixtureEvidence[kind]), text);
+  assert.equal(await status(entry).innerText(), 'Unreviewed');
+  await entry.getByRole('button', { name: 'Mark reviewed' }).click();
+  await entry.getByText('Reviewed', { exact: true }).waitFor();
+  await page.reload();
+  await entry.getByText('Reviewed', { exact: true }).waitFor();
+  await readOriginal(page, entry, repeat);
+  await page.locator('#closed-issue-indicator').waitFor();
+  await openReview(page);
+  return text;
+}
+
+async function reopenAndConfirmComment(page) {
+  const entry = entries(page, repeat);
+  await entry.getByText('Reopen', { exact: true }).click();
+  await entry.getByLabel('Comment').fill(comment);
+  await entry.getByRole('button', { name: 'Reopen issue' }).click();
+  await closurePanel(page).getByText('Issue reopened.', { exact: true }).waitFor();
+  await entry.getByText('Reopen', { exact: true }).waitFor({ state: 'detached' });
+  const response = await page.request.get('/api/issue-report?issue=' + repeat.id);
+  assert.equal(response.status(), 200);
+  assert.ok((await response.json()).content.includes(comment));
+}
+
+async function archiveAndDelete(page, issue) {
+  await page.getByRole('tab', { name: 'Issues', exact: true }).click();
+  const frame = page.frameLocator('#project-issues iframe');
+  const row = frame.locator(`[data-select-issue="${issue.id}"]`);
+  await frame.getByRole('button', { name: 'Closed', exact: true }).click();
+  await row.check();
+  await frame.getByRole('button', { name: 'Archive selected', exact: true }).click();
+  await frame.getByText('Issue archived.', { exact: true }).waitFor();
+  await row.waitFor({ state: 'detached' });
+  await frame.getByRole('button', { name: 'Archived', exact: true }).click();
+  await row.check();
+  await frame.getByRole('button', { name: 'Delete selected', exact: true }).click();
+  const deletion = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
+  await deletion.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  const dismiss = deletion.getByRole('button', { name: 'Dismiss', exact: true });
+  await dismiss.waitFor({ timeout: 60_000 });
+  assert.equal(
+    await deletion.getByRole('status').innerText(),
+    'Deleted 1 issue.',
+    await deletion.locator('#delete-issues-details').innerText()
+  );
+  await dismiss.click();
+  await row.waitFor({ state: 'detached' });
+}
+
+async function reviewObservations(page) {
+  return closurePanel(page)
+    .locator('[data-closure-day]')
+    .evaluateAll((days, fixtureIds) => {
+      return days
+        .map((day) => ({
+          date: day.dataset.closureDay,
+          entries: [...day.querySelectorAll('[data-closure-entry]')]
+            .filter((entry) => fixtureIds.includes(entry.dataset.issueId))
+            .map((entry) => ({
+              id: entry.dataset.closureEntry,
+              issue: entry.dataset.issueId,
+              status: entry.querySelector('[data-closure-status]').textContent.trim(),
+              report: entry.querySelector('[data-closure-report]').innerText,
+              originalLink: entry.querySelector('[data-closure-original]')?.getAttribute('href') ?? null,
+              reopenAvailable: Boolean(entry.querySelector('[data-closure-reopen]')),
+            })),
+        }))
+        .filter(({ entries }) => entries.length > 0);
+    }, fixtureIds);
+}
+
+async function exerciseReview({ page, service, output, candidate, poll, screenshot }) {
+  const { flows } = service;
+  await page.goto('/');
+  await openReview(page);
+  const initial = await page.request.get('/api/closure-review');
+  assert.equal(initial.status(), 200);
+  assert.ok(
+    (await initial.json()).days.every(({ entries }) => entries.every(({ issueId }) => !fixtureIds.includes(issueId)))
+  );
+
+  await closeIssue(page, poll, flows, earlier, true);
+  await closeIssue(page, poll, flows, repeat);
+  await openReview(page);
+  const firstReport = await firstReview(page);
+  await reopenAndConfirmComment(page);
+  await closeIssue(page, poll, flows, repeat);
+  await closeIssue(page, poll, flows, boss);
+  await openReview(page);
+  await entries(page, repeat).nth(1).waitFor();
+  assert.equal(await entries(page, historical).count(), 0);
+  assert.equal(await entries(page, boss).count(), 0);
+  const grouped = await reviewObservations(page);
+  assert.equal(grouped.length, 2);
+  assert.ok(grouped[0].date > grouped[1].date);
+  assert.deepEqual(
+    grouped.map(({ entries }) => entries.map(({ issue }) => issue)),
+    [[repeat.id, repeat.id], [earlier.id]]
+  );
+  const [second, first] = grouped[0].entries;
+  assert.notEqual(first.id, second.id);
+  assert.equal(first.status, 'Reviewed');
+  assert.equal(second.status, 'Unreviewed');
+  assert.equal(first.report, firstReport);
+  assert.ok(second.report.includes(noEvidence));
+  await screenshot('closure-review');
+
+  await archiveAndDelete(page, repeat);
+  await openReview(page);
+  const retainedEntries = entries(page, repeat);
+  await retainedEntries.nth(1).waitFor();
+  await original(retainedEntries).first().waitFor({ state: 'detached' });
+  const retained = (await reviewObservations(page))[0].entries;
+  assert.deepEqual(
+    retained,
+    [second, first].map((entry) => ({ ...entry, originalLink: null, reopenAvailable: false }))
+  );
+  await screenshot('closure-review-after-deletion');
+  writeFileSync(
+    join(output, 'closure-review.json'),
+    JSON.stringify(
+      {
+        candidate,
+        fixture:
+          'Factory in a disposable local project, with saved verification observations and one closure date set to yesterday.',
+        historicalExcluded: historical.id,
+        bossExcluded: boss.id,
+        reopenedWithComment: comment,
+        grouped,
+        retainedAfterArchiveAndDeletion: retained,
+      },
+      null,
+      2
+    ) + '\n'
+  );
+  return grouped.flatMap(({ entries }) => entries.map(({ id }) => id));
+}
+
+async function clearReviewFixture(project, closureIds) {
+  for (const { id } of [historical, earlier, boss]) await removeBrowserIssue(project, id);
+  for (const id of closureIds) rmSync(join(project, '.issues/closure-review', id + '.json'));
+}
+
+export async function closureReviewBrowserChecks(options) {
+  const { service, project, page } = options;
+  await withBrowserScenarioFixture(options, async () => {
+    await seedClosureReview(options);
+    service.flows.executor = {
+      async run() {
+        return { summary: 'Finished fixture cleanup.' };
+      },
+      close() {},
+    };
+    const closureIds = await exerciseReview(options);
+    await page.goto('about:blank', { waitUntil: 'commit' });
+    await clearReviewFixture(project, closureIds);
+  });
+}

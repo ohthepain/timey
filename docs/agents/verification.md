@@ -1,5 +1,12 @@
 # Verification
 
+`node scripts/flow-browser.mjs --closure-review` exercises the daily Review
+tab in a disposable Factory project. It closes issues on two UTC dates,
+reopens with a comment, checks independent review status, and verifies that the
+reports survive permanent deletion. It saves `closure-review.json` and
+screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
+interactive walkthrough in a separate disposable project.
+
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
@@ -24,6 +31,9 @@ model is used.
 checks pinned drafts and routing across project, issue, folder, and Night Run
 chats. It waits for Night Run tabs to become enabled after the planner opens
 before switching runs by keyboard.
+The Project Discuss check also opens Boss Chat and confirms that a merge
+request and the Boss's reply stay in the transcript after removing the issue
+from the queue refreshes the chat.
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
@@ -108,6 +118,11 @@ second non-browser job runs its Factory shard and the app tests and build
 in separate jobs. The aggregate `test` check requires all jobs and combines
 evidence for the same candidate.
 
+`node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
+replays the Settings sequence. The Asset Storage check holds the first page from
+each S3 fixture store, reopens the panel, and requests a refresh while the scan is
+held. It verifies both requests share one scan through the end of pagination.
+
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It opens the matching Factory at a dynamically assigned port, shuts that server
 down, and checks that a different project's Factory cannot make the link return.
@@ -176,6 +191,11 @@ test-merge requests follow publication of the reconciled candidate.
 
 `node scripts/flow-browser.mjs --project-issues` exercises the Flow Issues queue
 and archival of saved issues.
+
+`node scripts/flow-browser.mjs --artifact-cleanup-actions` holds a Flow block and
+artifact cleanup open in a disposable project. It checks the header and Action
+list during the overlap and after a mocked S3 deletion, then saves
+`actions-menu-artifact-cleanup.json` with the observed values.
 
 `node scripts/flow-browser.mjs --request-save` holds Request clarification after
 saving Your words on an existing issue. Rename, Close, Stop, and the editor remain
@@ -485,6 +505,8 @@ reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
 the order and destinations of the project tabs, and the shared Factory controls.
+It measures desktop tab centering, Admin placement, the Git hash and settings
+gear, and the two monitors on the second row.
 It checks that the Discuss tab has an accessible name and displays the Project
 chat icon.
 It saves desktop and narrow
@@ -1421,6 +1443,10 @@ must match the candidate commit before evidence is used. The repair worker gets
 those local files, then Factory verifies, pushes, and waits for fresh checks.
 `flow-executor.check.mjs` drives this sequence through CI-only failure, changed
 candidates, multiple blockers, repeated failures, and cycles.
+
+`node scripts/flow-browser.mjs --ci-part=1a --project-app` checks app detection,
+reuse, managed startup, hot reload, and shutdown. The shutdown probe uses a fresh
+HTTP connection to check whether the app still responds while it is stopping.
 
 `node scripts/flow-browser.mjs --project-issues` selects disposable closed issues
 in the real Issues iframe, verifies that the editor and resize handle are absent,
