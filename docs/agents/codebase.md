@@ -37,6 +37,10 @@ share the store. See the [local notes design](../plans/local-notes.md).
 Boss coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
 existing target refresh, focused checks, repair, and protected GitHub merge.
+For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
+receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
+PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
+existing Publish, Merge, and closure route.
 `boss-handoff.mjs` records the morning goal and result. `boss-runtime.mjs` runs
 the scheduled suite on an isolated checkout of the observed commit.
 `boss-chat.mjs` stores addressed status requests and projects their outcomes into
@@ -865,6 +869,9 @@ attachment snapshots and explicit Stop/Resume/Retry/Steer. It never enters the i
 scheduler. `project-discuss-provider.mjs` connects those conversations to native
 Codex turns in the current project folder, handles permissions and conditional
 clarification, and registers the guarded tools in `project-discuss-tools.mjs`.
+Folder Chat uses the same conversation store. Its owner is the selected
+directory's path relative to the project, resolved by the same lookup as folder
+settings. The provider receives that path as workspace context.
 These tools call the existing Home and issue controls and return direct results.
 The `issue_edit` tool changes only original request wording and issue type; a
 wording change reruns Request clarification, while a type change applies that

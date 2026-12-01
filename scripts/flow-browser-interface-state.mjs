@@ -88,15 +88,16 @@ async function checkIssueInterfaceState({ page, service, project, screenshot, ca
   const wording = page.locator('[data-field="wording"]');
   await assertIdleIssue(page, service.flowChanges, id, wording);
   const editor = await wording.elementHandle();
-  async function refreshSnapshot() {
-    const snapshot = page.waitForResponse((response) => {
+  async function refreshSnapshot(title) {
+    const snapshot = page.waitForResponse(async (response) => {
       const url = new URL(response.url());
-      return url.pathname === '/api/flow' && url.searchParams.get('issue') === id;
+      if (url.pathname !== '/api/flow' || url.searchParams.get('issue') !== id) return false;
+      assert.equal(response.ok(), true);
+      return !title || (await response.json()).issue.title === title;
     });
     await page.clock.fastForward(60_000);
     await page.clock.runFor(100);
     const response = await snapshot;
-    assert.equal(response.ok(), true);
     assert.equal(
       new URL(response.url()).searchParams.has('refresh'),
       false,
@@ -142,7 +143,8 @@ async function checkIssueInterfaceState({ page, service, project, screenshot, ca
   assert.ok(duringDrag.length > 5, 'The browser must create a real mouse selection.');
   async function changeIssueTitle(title) {
     await renameStoredIssue(project, service.flows.selected(id), title);
-    assert.equal((await refreshSnapshot()).issue.title, title);
+    assert.equal((await refreshSnapshot(title)).issue.title, title);
+    await page.locator('#rename-issue').getByText(title, { exact: true }).waitFor();
   }
   await changeIssueTitle('Preserve selection while dragging');
   await page.mouse.move(bounds.x + 220, bounds.y + bounds.height / 2, { steps: 4 });

@@ -653,6 +653,96 @@ import { reorderedBlocks } from './flow-order.mjs';
     discussExpanded = !discussExpanded;
     renderIssueDiscuss();
   });
+
+  const folderChatToggle = $('folder-chat-toggle');
+  const folderChatDivider = $('folder-chat-divider');
+  let folderChat = null;
+
+  function closeFolderChat() {
+    folderChat.ui?.setVisible(false);
+    folderChat.ui?.destroy();
+    const host = $('folder-chat');
+    host.replaceWith(host.cloneNode(false));
+    folderChat = null;
+  }
+
+  function renderFolderChat(available) {
+    if (folderChat && (!available || folderChat.query !== new URLSearchParams(folderLocation()).toString()))
+      closeFolderChat();
+    const open = Boolean(folderChat);
+    folderChatToggle.hidden = !available;
+    folderChatToggle.setAttribute('aria-expanded', String(open));
+    $('folder-workspace').toggleAttribute('data-chat-open', open);
+    folderChatDivider.hidden = !open;
+    $('folder-chat-panel').hidden = !open;
+  }
+
+  async function mountFolderChat(chat, location) {
+    const error = $('folder-chat-error');
+    error.hidden = true;
+    try {
+      const { selected } = await post('folder-discuss-action', { ...location, action: 'create' });
+      if (folderChat !== chat) return;
+      chat.ui = window.createProjectDiscussUI({
+        rootId: 'folder-chat',
+        idPrefix: 'folder-chat-',
+        fixedConversation: true,
+        request: (path) =>
+          path === '/api/project-discuss' || path.startsWith('/api/project-discuss?')
+            ? json('/api/folder-discuss?' + chat.query)
+            : json(path),
+        post: (_path, input) => post('folder-discuss-action', { ...input, ...location, conversationId: selected.id }),
+      });
+      const draft = $('folder-chat-discuss-draft');
+      draft.setAttribute('aria-label', 'Message about ' + $('folder-workspace-title').textContent);
+      draft.placeholder = 'Ask about this folder, or type / to choose a skill…';
+      await chat.ui.setVisible(true);
+    } catch (failure) {
+      if (folderChat !== chat) return;
+      error.textContent = failure.message;
+      error.hidden = false;
+    }
+  }
+
+  function setFolderSplit(value) {
+    const percent = Math.round(Math.max(20, Math.min(80, value)));
+    $('folder-split').style.setProperty('--folder-contents-share', String(percent / 100));
+    folderChatDivider.setAttribute('aria-valuenow', String(percent));
+  }
+
+  folderChatToggle.addEventListener('click', () => {
+    if (folderChat) {
+      closeFolderChat();
+      renderFolderChat(true);
+      return;
+    }
+    const location = folderLocation();
+    folderChat = { query: new URLSearchParams(location).toString(), ui: null };
+    setFolderSplit(50);
+    renderFolderChat(true);
+    void mountFolderChat(folderChat, location);
+  });
+
+  folderChatDivider.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    folderChatDivider.focus({ preventScroll: true });
+    folderChatDivider.setPointerCapture(event.pointerId);
+  });
+  folderChatDivider.addEventListener('pointermove', (event) => {
+    if (!folderChatDivider.hasPointerCapture(event.pointerId)) return;
+    const { top, height } = $('folder-split').getBoundingClientRect();
+    const dividerHeight = folderChatDivider.offsetHeight;
+    setFolderSplit(((event.clientY - top - dividerHeight / 2) / (height - dividerHeight)) * 100);
+  });
+  folderChatDivider.addEventListener('keydown', (event) => {
+    const value = Number(folderChatDivider.getAttribute('aria-valuenow'));
+    const sizes = { ArrowUp: value - 5, ArrowDown: value + 5, Home: 20, End: 80 };
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    setFolderSplit(sizes[event.key]);
+  });
+
   const investigationUI = window.createInvestigationIssueUI({ request: json, post, changed: () => load(true) });
   const investigationControls = window.createInvestigationFlowControls({
     request: json,
@@ -717,6 +807,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     if (result.error) state.error = result.error;
     render();
+    confirmObservedClose(result);
   }
 
   async function readFlowSnapshot(issue, refresh, signal) {
@@ -1756,17 +1847,19 @@ import { reorderedBlocks } from './flow-order.mjs';
   function renderFolderWorkspace() {
     const workspace = $('folder-workspace');
     const selected = Boolean(state.folder || state.fileFolder);
+    const missing = missingFolder();
     workspace.hidden = !selected;
     workspace.closest('.workspace').classList.toggle('folder-open', selected);
     workspace.closest('.workspace').querySelector('.inspector').hidden = selected;
     $('graph-scroll').hidden = selected;
     $('graph-region').hidden = selected;
     $('flow-view-title').textContent = 'Issue flow';
-    $('issue-folder-content').hidden = !state.folder || missingFolder();
+    $('issue-folder-content').hidden = !state.folder || missing;
     renderFolderDiscuss();
+    renderFolderChat(selected && !missing);
     if (!selected) return;
     $('folder-workspace-title').textContent = folderConfig?.folder?.label || state.fileFolder?.name || state.folder;
-    if (missingFolder()) return;
+    if (missing) return;
     folderSettingsUI.setLocation(folderLocation());
     $('issue-folder-content').hidden = !state.folder || folderConfig?.kind === 'plain';
     if (!state.folder || folderConfig?.kind === 'plain') return;
@@ -3836,13 +3929,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderIssueAnnotations(issue);
     renderBlockingError();
     renderMergedIssueNotice(issue);
+    renderBossBatch(issue?.bossBatch);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
     const blocks = state.view?.flow?.blocks || [];
     const running = blocks.find((block) => isRunning(block));
     const completed = blocks.filter((block) => ['completed', 'succeeded', 'success'].includes(status(block))).length;
-    const issueStatus = state.view?.humanInput ? 'Needs your input' : words(issue?.status || 'new');
+    const issueStatus = issueHeadingStatus(issue);
     $('issue-subtitle').textContent = issue
       ? `${issueStatus}${closureLabel(issue)} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
       : '';
@@ -3867,10 +3961,30 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderInvestigationPage();
   }
 
+  function issueHeadingStatus(issue) {
+    if (state.view?.humanInput) return 'Needs your input';
+    return issue?.bossBatch?.status || words(issue?.status || 'new');
+  }
+
+  function renderBossBatch(batch) {
+    const link = $('issue-boss-batch');
+    link.hidden = !batch?.status;
+    if (!batch?.status) return;
+    link.textContent = batch.status + ' · Boss batch';
+    link.href = batch.issueReady
+      ? '/?issue=' + encodeURIComponent(batch.issue)
+      : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
+  }
+
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
     $('merged-issue-notice').hidden = !awaitingClose;
-    $('merged-issue-notice').textContent = awaitingClose ? 'Merged. This issue is read-only. Close it when ready.' : '';
+    const integrated = issue?.bossBatch?.status === 'Integrated';
+    $('merged-issue-notice').textContent = awaitingClose
+      ? integrated
+        ? 'Integrated into the Boss batch. Delivery is pending.'
+        : 'Merged. This issue is read-only. Close it when ready.'
+      : '';
   }
 
   function renderInvestigationPage() {
@@ -5300,6 +5414,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     void load(true);
   });
+  let pendingCloseConfirmation;
   $('issue-closure-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (closureButton.disabled) return;
@@ -5318,6 +5433,7 @@ import { reorderedBlocks } from './flow-order.mjs';
           closureModal.close();
         return;
       }
+      pendingCloseConfirmation = null;
       const result = await post('issue-decision', decision, AbortSignal.timeout(30000));
       if (state.view?.issue.id === decision.issueId) {
         const issue = state.view.issue;
@@ -5337,23 +5453,33 @@ import { reorderedBlocks } from './flow-order.mjs';
       void load(true);
     } catch (error) {
       needsRefresh = error.name === 'TimeoutError';
-      showCloseFailure(error, needsRefresh);
+      if (needsRefresh) followCloseConfirmation(decision);
+      else if (closureModal.open) closureError.textContent = error.message;
+      else showError(error.message);
     } finally {
       closureButton.textContent = 'Close issue';
       closureButton.disabled = needsRefresh;
       closureCancel.disabled = false;
       closureCancel.textContent = 'Cancel';
       closureFields.inert = false;
-      closureStatus.textContent = '';
+      if (!needsRefresh) closureStatus.textContent = '';
     }
   });
-  function showCloseFailure(error, needsRefresh) {
-    const message = needsRefresh
-      ? 'Factory did not confirm the close. Refresh the issue to check its saved status before retrying.'
-      : error.message;
-    if (closureModal.open) closureError.textContent = message;
-    else showError(message);
-    if (needsRefresh) void load(true);
+  function followCloseConfirmation(decision) {
+    pendingCloseConfirmation = decision.issueId;
+    if (confirmObservedClose(state.view)) return;
+    if (closureModal.open) closureStatus.textContent = 'Checking whether Factory saved the closure…';
+    void load(true, false, true);
+  }
+
+  function confirmObservedClose(view) {
+    if (!pendingCloseConfirmation || view?.issue?.id !== pendingCloseConfirmation) return false;
+    if (view.issue.status !== 'closed' || view.storeStatus?.unavailable) return false;
+    pendingCloseConfirmation = null;
+    closureStatus.textContent = '';
+    closureModal.close();
+    toast('Issue closed.');
+    return true;
   }
   $('discard-work').addEventListener('click', () => {
     if (window.confirm('Discard this paused run and release its retained evidence?'))

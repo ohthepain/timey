@@ -1,7 +1,7 @@
 import { FileReadCache } from './file-read-cache.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { sameOwner } from './stores/coordination.mjs';
-import { blockDefinitionId, missingMergePR, requestBlock, withoutBlock } from './flow-block-data.mjs';
+import { blockDefinitionId, missingMergePR, publicationTimes, requestBlock, withoutBlock } from './flow-block-data.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
 import {
   blockDependencies,
@@ -134,13 +134,7 @@ function reconcileMergeAttempts(flow) {
   const pr = flow.destination?.pr;
   const branch = flow.workspace?.branch;
   if (!pr || !branch) return;
-  const publishedAt = flow.blocks
-    .filter(({ kind }) => kind === 'publish')
-    .flatMap(({ attempts }) => attempts)
-    .filter(({ status, result, endedAt }) => status === 'completed' && result?.pr === pr && endedAt)
-    .map(({ endedAt }) => endedAt)
-    .sort()
-    .at(-1);
+  const publishedAt = publicationTimes(flow.blocks, pr).at(-1);
   if (!publishedAt) return;
   const summary = missingMergePR(branch);
   for (const attempt of flow.blocks.filter(({ kind }) => kind === 'merge').flatMap(({ attempts }) => attempts)) {

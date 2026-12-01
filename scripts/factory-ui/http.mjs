@@ -1,8 +1,10 @@
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
-import { BossDelivery } from './boss-delivery.mjs';
+import { BossDelivery, canRemoveBossEntry } from './boss-delivery.mjs';
+import { validIdentity } from './stores/coordination.mjs';
 import { bossMessages } from './boss-chat.mjs';
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { createProjectApp } from './project-app.mjs';
@@ -43,20 +45,20 @@ import { runtimeInfo } from './runtime.mjs';
 import { queueResponse } from './queue-response.mjs';
 import { readQueue } from './data.mjs';
 import { issueClosurePreview } from './issue-decision.mjs';
-import { constants, createReadStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { constants, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
-import { join, basename } from 'node:path';
+import { join, basename, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { requireThat } from './common.mjs';
+import { digest, requireThat } from './common.mjs';
 import { uiDirectory } from './ui-source.mjs';
 import { ViewSources } from './view-sources.mjs';
 import { prepareNativeChat, nativeChatStatus } from '../factory-native-chat.mjs';
 import { recoverMergedStrategyDelivery } from './strategy-delivery-recovery.mjs';
 import { createIssueFlows, prepareFlowActionStores } from './flow-service.mjs';
 import { SidebarFiles } from './sidebar-files.mjs';
-import { folderSettingsView, changeFolderSettings } from './folder-settings-routes.mjs';
+import { folderSettingsView, changeFolderSettings, folderSettingsDirectory } from './folder-settings-routes.mjs';
 import { folderStrategies, changeFolderStrategy } from './folder-strategies.mjs';
 import { defaultIssueFolder, readIssueFolderSettings, requireIssueFolder } from './issue-folder-settings.mjs';
 import { projectAssetStorage, projectAssetStorageStatus } from './project-asset-storage.mjs';
@@ -220,7 +222,7 @@ const pauseSafeActions = {
   '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/project-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued', 'delete-note'],
   '/api/issue-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
-  '/api/folder-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
+  '/api/folder-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/night-discuss-action': ['stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/report-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/flow-action': [
@@ -322,13 +324,33 @@ function folderDiscussContext(service, folderId) {
   return requireIssueFolder(service.root, folder.name, folders);
 }
 
+function folderDiscussOwner(service, { folder, root, path }) {
+  const directory = folderSettingsDirectory(service.root, { folder, root, path });
+  requireThat(lstatSync(directory, { throwIfNoEntry: false })?.isDirectory(), 'This folder no longer exists.');
+  return { kind: 'folder', path: relative(realpathSync(service.root), realpathSync(directory)) || '.' };
+}
+
+function folderDiscussion(service, value) {
+  const folderId = value.folderId || value.folder;
+  const configured = readIssueFolderSettings(service.root).find(({ id }) => id === folderId);
+  if (value.folderId || configured) {
+    const folder = folderDiscussContext(service, value.folderId || configured.id);
+    return {
+      ownership: { kind: 'folder', folderId: folder.id },
+      title: folder.label,
+      requestId: 'folder-' + folder.id,
+    };
+  }
+  const ownership = folderDiscussOwner(service, value);
+  return { ownership, requestId: 'folder-' + digest(ownership.path) };
+}
+
 function folderDiscussAction(service, value) {
-  const { action, folderId } = value;
-  const folder = folderDiscussContext(service, folderId);
-  requireThat(!['close', 'delete-note'].includes(action), 'Folder discussion remains attached to its folder.');
+  const discussion = folderDiscussion(service, value);
+  requireThat(!['close', 'delete-note'].includes(value.action), 'Folder discussion remains attached to its folder.');
   return projectDiscuss(service).action(
-    { ...value, ...(action === 'create' && { requestId: 'folder-' + folder.id }) },
-    { ownership: { kind: 'folder', folderId: folder.id }, title: folder.label }
+    { ...value, ...(value.action === 'create' && { requestId: discussion.requestId }) },
+    { ownership: discussion.ownership, ...(discussion.title && { title: discussion.title }) }
   );
 }
 
@@ -652,7 +674,7 @@ export function createFactoryServer(service, options = {}) {
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
-    stopBoss = startBossRuntime(service);
+    stopBoss = startBossRuntime(service, () => flows(service));
   });
   server.once('close', () => {
     stopBoss?.();
@@ -833,12 +855,15 @@ async function read(service, request, response, owner) {
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
     '/api/boss-chat': () => bossView(service),
+    '/api/boss-branches': () => bossBranches(service),
     '/api/issue-discuss': () => discussView(service, conversation, issueDiscussOwner(service, issue(selectedIssue))),
-    '/api/folder-discuss': () =>
-      projectDiscuss(service).view(conversation, {
-        kind: 'folder',
-        folderId: folderDiscussContext(service, url.searchParams.get('folder')).id,
-      }),
+    '/api/folder-discuss': () => {
+      const discussion = folderDiscussion(service, Object.fromEntries(url.searchParams));
+      return projectDiscuss(service).view(
+        discussion.ownership.folderId ? conversation : undefined,
+        discussion.ownership
+      );
+    },
     '/api/night-discuss': () =>
       discussView(service, conversation, nightDiscussOwner(service, url.searchParams.get('run'))),
     '/api/project-discuss': () => discussView(service, conversation),
@@ -1182,16 +1207,49 @@ async function bossView(service) {
     bossMessages(store),
   ]);
   const awake = messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
-  return { targets, messages, status: awake ? 'awake' : 'sleeping' };
+  return {
+    targets: targets.map((target) => bossTargetView(service.root, target)),
+    messages,
+    status: awake ? 'awake' : 'sleeping',
+  };
 }
 
-function bossTargetWorking({ active, handoff }) {
-  if (active.length) return true;
+function closedBossIssue(root, issueId) {
+  return ['closed', 'archive'].some((location) => existsSync(storedIssuePath(root, issueId, location)));
+}
+
+function bossTargetView(root, target) {
+  const queue = target.queue.map((entry) => ({
+    ...entry,
+    removable: canRemoveBossEntry(target, entry, entry.state === 'active' && closedBossIssue(root, entry.issue)),
+  }));
+  return { ...target, queue };
+}
+
+async function bossBranches(service) {
+  const config = bossDeliveryConfig(service.root);
+  if (!config) return { branches: [] };
+  const remoteRef = `refs/remotes/${config.remote}/`;
+  const branches = (await flowBranches(service.root))
+    .filter(({ ref }) => ref.startsWith(remoteRef))
+    .map(({ ref }) => ref.slice(remoteRef.length))
+    .filter((name) => name !== service.sharedIssues?.branch)
+    .sort();
+  return { branches };
+}
+
+function bossTargetWorking({ active, handoff, batches }) {
+  if (
+    active.length ||
+    batches?.some((batch) => batch.sealedAt && Object.keys(batch.included).length && !batch.delivery)
+  )
+    return true;
   return Boolean(handoff?.startedAt && !handoff.outcome);
 }
 
 const bossControls = {
   enable: (boss) => boss.enable(),
+  'remove-issue': (boss, value, service) => removeBossIssue(boss, value, service),
   hold: (boss, { reason }) =>
     boss.update((target) => {
       requireThat(
@@ -1215,6 +1273,19 @@ const bossControls = {
     scheduleBossAssetCleanup(boss, service.projectStores, { ...value, bytes: Number(value.bytes) }),
   'assign-branch': (boss, value, service) => applyBossBranch(boss, value, service),
 };
+
+async function removeBossIssue(boss, { queueIssueId, attempt }, service) {
+  validIdentity(queueIssueId, 'issue ID');
+  validIdentity(attempt, 'attempt ID');
+  await boss.remove(queueIssueId, attempt, await canReleaseClosedBossIssue(service, queueIssueId));
+}
+
+async function canReleaseClosedBossIssue(service, issueId) {
+  if (!closedBossIssue(service.root, issueId)) return false;
+  const stores = service.projectStores;
+  const [issue, claim] = await Promise.all([stores.readIssue(issueId), stores.coordination.get('claims/' + issueId)]);
+  return ['closed', 'archive'].includes(issue.location) && !claim;
+}
 
 async function bossAction(service, value) {
   requireThat(value.confirmed === true, 'Confirm the change to Boss coordination.');

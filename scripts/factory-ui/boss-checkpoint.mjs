@@ -1,3 +1,4 @@
+import { usesBossBatches } from './boss-batches.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -12,10 +13,13 @@ export function bossDeliveryConfig(root) {
   return /^[\w.-]+\/[\w.-]+$/.test(config.repository) ? config : null;
 }
 
-export async function requireBossCheckpoint(service, flow) {
+export async function requireBossCheckpoint(service, flow, block) {
   const boss = projectDelivery(service, flow);
   if (!boss) return;
-  const paused = await boss.update((target) => pauseAtCutoff(target, flow.issueId, boss.store.now()));
+  const paused = await boss.update((target) => {
+    if (block?.kind === 'merge' && usesBossBatches(target)) return false;
+    return pauseAtCutoff(target, flow.issueId, boss.store.now());
+  });
   if (paused) throw Error('Morning cutoff saved this issue at its current checkpoint.');
 }
 

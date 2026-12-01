@@ -269,9 +269,10 @@ function readinessResult(pr, head, target, checks) {
   return result;
 }
 
-function assertMergeReadiness(live, checks, head, waitForChecks) {
+function assertMergeReadiness(live, checks, head, waitForChecks, expected) {
   try {
     assertMergeState(live, checks, waitForChecks);
+    assertBatchCheck(expected, checks);
   } catch (error) {
     error.observedChecks = checks;
     if (error.code === 'STRATEGY_PENDING' && waitForChecks)
@@ -293,8 +294,30 @@ export async function inspectReadiness(provider, pr, branch, head, canBypassHand
   assertState(pr);
   const { live, checks } = await observeReadiness(provider, pr.number, head);
   if (canBypassHandoffReview) await assertHandoffReadiness(pr, live, checks, canBypassHandoffReview);
-  else if (!pr.merged_at) assertMergeReadiness(live, checks, head, waitForChecks);
+  else if (!pr.merged_at) assertMergeReadiness(live, checks, head, waitForChecks, provider.config.batchCheck);
   return readinessResult(pr, head, live.baseRefOid, checks);
+}
+
+function assertBatchCheck(expected, checks) {
+  if (!expected) return;
+  const check = checks.find((entry) => matchesBatchCheck(entry, expected));
+  if (!check) throw pendingReadiness('Waiting for required ' + expected.name + ' on the batch PR.');
+  if (wrongBatchConclusion(check))
+    throw repairableBlocker('ci-failure', expected.name + ' did not finish with a successful result.');
+  assertPassingChecks([check]);
+}
+
+function matchesBatchCheck(entry, expected) {
+  return (
+    entry.isRequired &&
+    entry.name === expected.name &&
+    entry.checkSuite &&
+    checkSuiteSource(entry.checkSuite) === expected.workflow + ':github-actions'
+  );
+}
+
+function wrongBatchConclusion(check) {
+  return !pendingCheck(check) && check.conclusion !== 'SUCCESS';
 }
 
 export async function inspectRequiredPRChecks(provider, number, head) {

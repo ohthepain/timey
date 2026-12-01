@@ -572,6 +572,7 @@
               <div class="issue-flow-meta" id="issue-flow-meta">
                 <span class="master-badge" id="issue-master-badge" data-issue-badge="master-issue" hidden>Master</span>
                 <span class="issue-heading-badges" id="issue-heading-badges"></span>
+                <a id="issue-boss-batch" hidden></a>
                 <button id="issue-night-run" class="small-button" type="button" hidden>Night Run</button>
                 <span id="issue-type-label"></span>
                 <span id="issue-subtitle"></span>
@@ -888,6 +889,15 @@
               </button>
               <button
                 type="button"
+                class="small-button"
+                id="folder-chat-toggle"
+                aria-controls="folder-chat-panel"
+                aria-expanded="false"
+              >
+                Chat
+              </button>
+              <button
+                type="button"
                 class="icon-button"
                 id="open-sidebar-folder"
                 aria-label="Open folder in Finder"
@@ -910,102 +920,130 @@
             <p id="folder-discuss-error" class="inline-error" role="alert" hidden></p>
             <div id="folder-discuss" class="project-discuss"></div>
           </section>
-          <section
-            id="folder-settings-panel"
-            class="folder-settings-panel folder-details"
-            aria-label="Folder settings"
-          ></section>
-          <div id="issue-folder-content" class="folder-details">
-            <div class="folder-controls">
-              <label for="folder-selection-strategy">Selection strategy</label>
-              <select id="folder-selection-strategy">
-                <option value="same-blast-radius">Same blast radius</option>
-                <option value="different-blast-radii">Different blast radii</option>
-              </select>
-              <button class="small-button" type="button" data-folder-command="recommend">Recommend issues</button>
-              <button class="small-button" type="button" id="copy-folder-strategy">Copy selection strategy</button>
+          <div id="folder-split" class="folder-split">
+            <div id="folder-contents" class="folder-contents">
+              <section
+                id="folder-settings-panel"
+                class="folder-settings-panel folder-details"
+                aria-label="Folder settings"
+              ></section>
+              <div id="issue-folder-content" class="folder-details">
+                <div class="folder-controls">
+                  <label for="folder-selection-strategy">Selection strategy</label>
+                  <select id="folder-selection-strategy">
+                    <option value="same-blast-radius">Same blast radius</option>
+                    <option value="different-blast-radii">Different blast radii</option>
+                  </select>
+                  <button class="small-button" type="button" data-folder-command="recommend">Recommend issues</button>
+                  <button class="small-button" type="button" id="copy-folder-strategy">Copy selection strategy</button>
+                </div>
+                <div class="folder-controls folder-issue-toolbar">
+                  <label for="folder-issue-view">Show</label>
+                  <select id="folder-issue-view">
+                    <option value="open">Open issues</option>
+                    <option value="closed">Closed issues</option>
+                  </select>
+                  <label class="folder-check"><input id="folder-select-all" type="checkbox" /> Select all</label>
+                  <button class="small-button" type="button" data-folder-command="bulk" disabled>Start all</button>
+                  <button class="small-button danger-button" type="button" data-folder-command="delete" disabled>
+                    Delete selected
+                  </button>
+                  <button
+                    class="small-button"
+                    type="button"
+                    data-folder-command="group"
+                    aria-describedby="folder-group-reason"
+                    disabled
+                  >
+                    Create master issue
+                  </button>
+                  <button
+                    class="icon-button chat-icon-button"
+                    type="button"
+                    data-folder-command="plan-night"
+                    aria-label="Plan Night Run"
+                    title="Plan Night Run"
+                  >
+                    <img src="/assets/chat-icons/icon_chat_ghost.png" alt="" width="24" height="24" />
+                  </button>
+                </div>
+                <p id="folder-group-reason" class="muted" role="status" hidden></p>
+                <form id="folder-search-form" class="folder-controls" role="search">
+                  <input
+                    id="folder-search-query"
+                    type="search"
+                    aria-label="Search issues in this folder"
+                    placeholder="Search this folder…"
+                  />
+                  <button class="small-button" type="submit">Search</button>
+                  <button class="small-button" type="button" id="folder-ai-search">AI Search</button>
+                </form>
+                <p id="folder-search-status" class="muted" role="status" hidden></p>
+                <section
+                  id="folder-bulk-preview"
+                  class="folder-preview"
+                  aria-label="Review selected issues"
+                  hidden
+                ></section>
+                <section
+                  id="folder-bulk-results"
+                  class="folder-preview"
+                  aria-label="Bulk action results"
+                  hidden
+                ></section>
+                <p class="muted" id="folder-selection-summary" aria-live="polite"></p>
+                <ul id="folder-member-list" class="folder-issues" aria-label="Issues in this folder"></ul>
+                <form id="folder-group-form" class="folder-preview" hidden>
+                  <h2>Combined request</h2>
+                  <label for="folder-master-wording">Review and edit the master issue request</label>
+                  <label id="folder-stacked-option" class="check-row">
+                    <input type="checkbox" id="folder-stacked-master" /> Stacked Master
+                  </label>
+                  <textarea id="folder-master-wording" rows="8" maxlength="24000" required></textarea>
+                  <div class="folder-controls">
+                    <button class="primary-button" type="submit">Create master issue</button>
+                    <button class="small-button" type="button" data-folder-command="cancel-group">Cancel</button>
+                  </div>
+                </form>
+                <section id="folder-night-report" class="folder-preview" aria-label="Overnight report" hidden></section>
+                <form id="folder-scan-form" class="folder-preview">
+                  <h2>Find issues to add</h2>
+                  <div class="folder-controls">
+                    <label for="folder-scan-source">Search</label>
+                    <select id="folder-scan-source" name="source"></select>
+                    <label class="folder-check"
+                      ><input type="checkbox" name="autoApprove" /> Auto-approve this scan</label
+                    >
+                    <button class="small-button" type="submit">Find issues</button>
+                  </div>
+                </form>
+                <form id="folder-scan-review" class="folder-preview" hidden>
+                  <h2>Review suggested moves</h2>
+                  <ul id="folder-scan-list" class="folder-issues" aria-label="Suggested moves"></ul>
+                  <div class="folder-controls">
+                    <button class="primary-button" type="submit">Move selected issues</button>
+                    <button class="small-button" type="button" data-folder-command="cancel-scan">Cancel</button>
+                  </div>
+                </form>
+              </div>
             </div>
-            <div class="folder-controls folder-issue-toolbar">
-              <label for="folder-issue-view">Show</label>
-              <select id="folder-issue-view">
-                <option value="open">Open issues</option>
-                <option value="closed">Closed issues</option>
-              </select>
-              <label class="folder-check"><input id="folder-select-all" type="checkbox" /> Select all</label>
-              <button class="small-button" type="button" data-folder-command="bulk" disabled>Start all</button>
-              <button class="small-button danger-button" type="button" data-folder-command="delete" disabled>
-                Delete selected
-              </button>
-              <button
-                class="small-button"
-                type="button"
-                data-folder-command="group"
-                aria-describedby="folder-group-reason"
-                disabled
-              >
-                Create master issue
-              </button>
-              <button
-                class="icon-button chat-icon-button"
-                type="button"
-                data-folder-command="plan-night"
-                aria-label="Plan Night Run"
-                title="Plan Night Run"
-              >
-                <img src="/assets/chat-icons/icon_chat_ghost.png" alt="" width="24" height="24" />
-              </button>
-            </div>
-            <p id="folder-group-reason" class="muted" role="status" hidden></p>
-            <form id="folder-search-form" class="folder-controls" role="search">
-              <input
-                id="folder-search-query"
-                type="search"
-                aria-label="Search issues in this folder"
-                placeholder="Search this folder…"
-              />
-              <button class="small-button" type="submit">Search</button>
-              <button class="small-button" type="button" id="folder-ai-search">AI Search</button>
-            </form>
-            <p id="folder-search-status" class="muted" role="status" hidden></p>
-            <section
-              id="folder-bulk-preview"
-              class="folder-preview"
-              aria-label="Review selected issues"
+            <div
+              id="folder-chat-divider"
+              class="folder-chat-divider"
+              role="separator"
+              tabindex="0"
+              aria-label="Resize folder contents and chat"
+              aria-orientation="horizontal"
+              aria-controls="folder-contents"
+              aria-valuemin="20"
+              aria-valuemax="80"
+              aria-valuenow="50"
               hidden
-            ></section>
-            <section id="folder-bulk-results" class="folder-preview" aria-label="Bulk action results" hidden></section>
-            <p class="muted" id="folder-selection-summary" aria-live="polite"></p>
-            <ul id="folder-member-list" class="folder-issues" aria-label="Issues in this folder"></ul>
-            <form id="folder-group-form" class="folder-preview" hidden>
-              <h2>Combined request</h2>
-              <label for="folder-master-wording">Review and edit the master issue request</label>
-              <label id="folder-stacked-option" class="check-row">
-                <input type="checkbox" id="folder-stacked-master" /> Stacked Master
-              </label>
-              <textarea id="folder-master-wording" rows="8" maxlength="24000" required></textarea>
-              <div class="folder-controls">
-                <button class="primary-button" type="submit">Create master issue</button>
-                <button class="small-button" type="button" data-folder-command="cancel-group">Cancel</button>
-              </div>
-            </form>
-            <section id="folder-night-report" class="folder-preview" aria-label="Overnight report" hidden></section>
-            <form id="folder-scan-form" class="folder-preview">
-              <h2>Find issues to add</h2>
-              <div class="folder-controls">
-                <label for="folder-scan-source">Search</label>
-                <select id="folder-scan-source" name="source"></select>
-                <label class="folder-check"><input type="checkbox" name="autoApprove" /> Auto-approve this scan</label>
-                <button class="small-button" type="submit">Find issues</button>
-              </div>
-            </form>
-            <form id="folder-scan-review" class="folder-preview" hidden>
-              <h2>Review suggested moves</h2>
-              <ul id="folder-scan-list" class="folder-issues" aria-label="Suggested moves"></ul>
-              <div class="folder-controls">
-                <button class="primary-button" type="submit">Move selected issues</button>
-                <button class="small-button" type="button" data-folder-command="cancel-scan">Cancel</button>
-              </div>
-            </form>
+            ></div>
+            <section id="folder-chat-panel" class="folder-chat-panel" aria-label="Folder chat" hidden>
+              <p id="folder-chat-error" class="inline-error" role="alert" hidden></p>
+              <div id="folder-chat" class="project-discuss folder-discuss"></div>
+            </section>
           </div>
         </section>
         <section id="investigation-page" class="project-home investigation-page" hidden aria-label="Investigation">
@@ -1305,17 +1343,28 @@
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
               <form id="boss-enable">
-                <label>Managed target <input name="branch" required autocomplete="off" /></label>
-                <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
-                <label>Reason <input name="reason" maxlength="500" /></label>
-                <button name="action" value="hold" type="submit" class="small-button">Hold target</button>
-                <button name="action" value="release" type="submit" class="small-button">Release target</button>
-                <label>Morning handoff <input name="local" type="datetime-local" /></label>
-                <label
-                  >Project time zone <input name="timeZone" placeholder="Europe/Stockholm" maxlength="100"
-                /></label>
-                <label><input name="fullSuite" type="checkbox" /> Reserve time for the full suite</label>
-                <button name="action" value="morning" type="submit" class="small-button">Approve morning goal</button>
+                <div class="boss-settings-row">
+                  <label
+                    >Managed target
+                    <select name="branch" required>
+                      <option value="" disabled selected>Choose a branch</option>
+                    </select></label
+                  >
+                  <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
+                </div>
+                <div class="boss-settings-row">
+                  <label>Reason <input name="reason" maxlength="500" /></label>
+                  <button name="action" value="hold" type="submit" class="small-button">Hold target</button>
+                  <button name="action" value="release" type="submit" class="small-button">Release target</button>
+                </div>
+                <div class="boss-settings-row">
+                  <label>Morning handoff <input name="local" type="datetime-local" /></label>
+                  <label
+                    >Project time zone <input name="timeZone" placeholder="Europe/Stockholm" maxlength="100"
+                  /></label>
+                  <label><input name="fullSuite" type="checkbox" /> Reserve time for the full suite</label>
+                  <button name="action" value="morning" type="submit" class="small-button">Approve morning goal</button>
+                </div>
                 <fieldset>
                   <legend>Standing policy</legend>
                   <label><input name="branchAssignments" type="checkbox" /> Allow eligible branch assignments</label>

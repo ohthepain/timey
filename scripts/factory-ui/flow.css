@@ -2716,3 +2716,54 @@ details[open] ~ [data-folder-settings-save] {
 .issue-report-content h3 {
   margin-top: 16px;
 }
+
+.folder-workspace[data-chat-open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.folder-workspace[data-chat-open] .folder-split {
+  --folder-divider-height: 12px;
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows:
+    minmax(0, calc((100% - var(--folder-divider-height)) * var(--folder-contents-share, 0.5)))
+    var(--folder-divider-height) minmax(0, 1fr);
+}
+.folder-workspace[data-chat-open] .folder-contents,
+.folder-chat-panel {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.folder-chat-divider {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat;
+  cursor: row-resize;
+  touch-action: none;
+}
+.folder-chat-divider::after {
+  content: '';
+  width: 36px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--muted);
+}
+.folder-chat-divider:hover::after,
+.folder-chat-divider:active::after,
+.folder-chat-divider:focus-visible::after {
+  background: var(--blue);
+}
+.folder-chat-panel {
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+}
+.folder-discuss {
+  flex: 1;
+}
+.folder-discuss .discuss-messages {
+  min-height: 3rem;
+}

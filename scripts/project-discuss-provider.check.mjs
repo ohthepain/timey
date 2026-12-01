@@ -420,6 +420,14 @@ test('Issue Discuss sends the Issue chat prompt with the current request and flo
   assert.match(prompt, /"status":"blocked","summary":"Waiting for review"/);
 });
 
+test('Folder Chat supplies the selected folder path to the provider', async (t) => {
+  const f = fixture(t);
+  f.session.ownership = { kind: 'folder', path: 'user/Release' };
+  await f.provider.turn(f.session, f.message, f.context);
+  const { prompt } = f.calls.find(({ method }) => method === 'provider/turn').params;
+  assert.match(prompt, /Current workspace context[^\n]+\n\{"folder":"user\/Release"\}/);
+});
+
 test('current chat capabilities filter actionable recommendations', async (t) => {
   const options = [
     { label: 'Trace the scroll reset', prompt: 'Trace the reset after the latest stream.' },

@@ -73,6 +73,7 @@ export const flowBrowserScenarioNames = {
   '--block-deletion': 'Click-selected blocks support safe, confirmed Delete and Backspace removal',
   '--folder-settings': 'Folder settings inherit, repair, search and act on selected open or closed issues',
   '--folder-layout': 'Folder defaults reopen collapsed and sub-issues stay indented without dividers',
+  '--folder-chat': 'Folder Chat opens the selected discussion and resizes beside usable folder contents',
   '--issue-results': 'Issue results appear below the banner without replacing playback status',
   '--human-input': 'Required PR review is visible and continues only after an explicit action',
   '--inbox-chat-reading': 'Inbox issue and block chat opening and live scrolling',

@@ -5,7 +5,6 @@
     project: 'chat_project.png',
     boss: 'chat_king.png',
     issue: 'chat_issue.png',
-    night: 'chat_night-run.png',
     note: 'icon_chat_notepad.png',
   };
 
@@ -15,7 +14,6 @@
       project: { projectTab: 'discuss', conversation: 'project-discussion' },
       boss: { projectTab: 'boss' },
       issue: { issue: owner, chat: 'issue' },
-      night: { projectTab: 'night', run: owner, nightChat: id },
       note: { projectTab: 'discuss', conversation: id },
     };
     url.search = new URLSearchParams(routes[kind]);
@@ -35,18 +33,36 @@
       { kind: 'project', title: 'Project Discussion' },
       { kind: 'boss', title: 'The Boss' },
     ];
+    const initialLimit = 8;
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.textContent = 'Show more';
+    let chats = [];
+    let expanded = false;
+    const render = () => {
+      const entries = [...pinned, ...chats];
+      const visible = expanded ? entries : entries.slice(0, initialLimit);
+      nav.replaceChildren(...visible.map(chatLink));
+      if (!expanded && entries.length > initialLimit) nav.append(more);
+    };
+    more.addEventListener('click', () => {
+      expanded = true;
+      render();
+      nav.children[initialLimit]?.focus();
+    });
     let signature;
-    const render = (chats) => {
-      const next = JSON.stringify(chats);
+    const update = (entries) => {
+      const next = JSON.stringify(entries);
       if (next === signature) return;
       signature = next;
-      nav.replaceChildren(...[...pinned, ...chats].map(chatLink));
+      chats = entries;
+      render();
     };
-    render([]);
+    render();
     const refresh = () => {
       if (!document.hidden)
         request('/api/chat-index')
-          .then(render)
+          .then(update)
           .catch(() => {});
     };
     const section = byId('sidebar-chats');
@@ -62,27 +78,88 @@
     setInterval(refresh, 5000);
   }
 
-  function renderTargets(targets) {
-    const container = byId('boss-targets');
-    const rows = targets.map(({ repository, branch, active, queue, handoff, cutoff, hold }) => {
-      const p = document.createElement('p');
-      p.textContent =
-        repository + ' / ' + branch + ' · ' + (active.length ? 'Delivery in progress' : 'Delivery slot open');
-      const list = document.createElement('ul');
-      for (const entry of queue) {
-        const item = document.createElement('li');
-        const link = document.createElement('a');
-        link.href = '/?issue=' + encodeURIComponent(entry.issue);
-        link.textContent = entry.issue;
-        item.append(link, ' · ' + entry.state);
-        list.append(item);
-      }
-      const section = document.createElement('section');
-      section.append(p, list);
-      appendTargetDetails(section, { handoff, cutoff, hold });
-      return section;
-    });
-    container.replaceChildren(...rows);
+  function removeButton(branch, entry, remove) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'icon-button';
+    button.textContent = '×';
+    button.setAttribute('aria-label', 'Remove issue ' + entry.issue + ' from Boss queue');
+    button.title = 'Remove from Boss queue';
+    button.onclick = () => {
+      button.disabled = true;
+      void remove({ branch, queueIssueId: entry.issue, attempt: entry.attempt }).finally(
+        () => (button.disabled = false)
+      );
+    };
+    return button;
+  }
+
+  function renderTargets(targets, remove) {
+    byId('boss-targets').replaceChildren(...targets.map((target) => renderTarget(target, remove)));
+  }
+
+  function renderTarget(target, remove) {
+    const section = document.createElement('section');
+    section.append(targetHeading(target), queueList(target, remove));
+    appendBatches(section, target.batches);
+    appendTargetDetails(section, target);
+    return section;
+  }
+
+  function targetHeading({ repository, branch, active }) {
+    const heading = document.createElement('p');
+    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active);
+    return heading;
+  }
+
+  function deliveryLabel(active) {
+    return active.length ? 'Delivery in progress' : 'Delivery slot open';
+  }
+
+  function queueList({ branch, queue }, remove) {
+    const list = document.createElement('ul');
+    for (const entry of queue) list.append(queueItem(branch, entry, remove));
+    return list;
+  }
+
+  function queueItem(branch, entry, remove) {
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '/?issue=' + encodeURIComponent(entry.issue);
+    link.textContent = entry.issue;
+    item.append(link, ' · ' + entry.state);
+    if (entry.removable) item.append(removeButton(branch, entry, remove));
+    return item;
+  }
+
+  function appendBatches(section, batches = []) {
+    if (batches.length) section.append(renderBatches(batches));
+  }
+
+  function renderBatches(batches) {
+    const list = document.createElement('ul');
+    list.append(...[...batches].reverse().map(batchRow));
+    const operation = new URL(location.href).searchParams.get('operation');
+    const selected = [...list.children].find(({ id }) => id === operation);
+    if (selected) requestAnimationFrame(() => selected.scrollIntoView({ block: 'nearest' }));
+    return list;
+  }
+
+  function batchRow(batch) {
+    const row = document.createElement('li');
+    row.id = 'boss-batch-' + batch.issue;
+    const title = 'Batch ' + batch.id.slice(0, 8);
+    const status = batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
+    row.append(batchTitle(batch, title), ' · ' + status);
+    return row;
+  }
+
+  function batchTitle(batch, title) {
+    if (!batch.issueReady) return title;
+    const link = document.createElement('a');
+    link.href = '/?issue=' + encodeURIComponent(batch.issue);
+    link.textContent = title;
+    return link;
   }
 
   function appendTargetDetails(section, { handoff, cutoff, hold }) {
@@ -170,26 +247,64 @@
     });
   }
 
+  function loadManagedTargets(request) {
+    const select = byId('boss-enable').elements.branch;
+    const placeholder = select.options[0];
+    let visible = false;
+    let loading;
+    return (next) => {
+      if (visible === next) return;
+      visible = next;
+      if (!visible || loading) return;
+      placeholder.textContent = 'Loading branches…';
+      loading = request('/api/boss-branches')
+        .then(({ branches }) => {
+          const selected = select.value;
+          placeholder.textContent = branches.length ? 'Choose a branch' : 'No delivery branches found';
+          select.replaceChildren(placeholder, ...branches.map((branch) => new Option(branch, branch)));
+          select.value = branches.includes(selected) ? selected : '';
+        })
+        .catch(() => {
+          placeholder.textContent = 'Could not load delivery branches';
+          select.replaceChildren(placeholder);
+          select.value = '';
+        })
+        .finally(() => {
+          loading = null;
+        });
+    };
+  }
+
   window.createBossChatUI = ({ request, post }) => {
     showChats(request);
     const panel = byId('project-boss');
     const error = byId('boss-read-error');
+    let renderedTargets;
     const render = ({ status, targets, messages }) => {
       error.hidden = true;
       byId('boss-status').textContent = status === 'awake' ? 'Awake' : 'Sleeping';
-      renderTargets(targets);
+      const signature = JSON.stringify(targets);
+      if (signature !== renderedTargets) {
+        renderTargets(targets, remove);
+        renderedTargets = signature;
+      }
       renderMessages(messages);
     };
     const showError = (failure) => {
       error.hidden = false;
       error.textContent = failure.message;
     };
+    const remove = (entry) =>
+      post('boss-action', { ...entry, action: 'remove-issue', confirmed: true })
+        .then(render)
+        .catch(showError);
     const refresh = () => request('/api/boss-chat').then(render).catch(showError);
     bindControls(request, post, render);
     setInterval(() => {
       if (!panel.hidden && !document.hidden) void refresh();
     }, 1500);
     return {
+      setAdminVisible: loadManagedTargets(request),
       setVisible(visible) {
         if (panel.hidden === !visible) return;
         panel.hidden = !visible;

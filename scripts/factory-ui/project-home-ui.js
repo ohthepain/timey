@@ -45,6 +45,7 @@
       ['boss', boss],
     ]);
     for (const [tab, chat] of chats) chat.setVisible(visible && projectTab === tab);
+    boss.setAdminVisible(visible && projectTab === 'admin');
   }
   window.createProjectHomeUI = ({
     request,

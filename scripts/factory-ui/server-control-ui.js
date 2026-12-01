@@ -122,7 +122,7 @@ const serverControlUI = (() => {
     actionsRequestedAt = Date.now();
     const current = ++actionRequest;
     if (renderedActions === null) dialog.querySelector('[data-actions-empty]').textContent = 'Loading current actions…';
-    void request('server-actions')
+    void requestActionList(request)
       .then((items) => {
         if (current === actionRequest) renderActions(Array.isArray(items) ? items : [], request);
       })
@@ -132,6 +132,20 @@ const serverControlUI = (() => {
       .finally(() => {
         actionsPending = false;
       });
+  }
+  async function requestActionList(request) {
+    try {
+      return await request('server-actions');
+    } catch (error) {
+      if (!error.message.startsWith('This page session expired')) throw error;
+      const response = await fetch('/', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!response.ok) throw error;
+      return request('server-actions');
+    }
   }
   function renderActions(items, request) {
     const dialog = actionsDialog();

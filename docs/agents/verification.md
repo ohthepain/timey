@@ -305,6 +305,13 @@ allows chat requests across issue, project, report, temporary, and coordinator
 conversations while work dispatch stays paused. Its HTTP Discuss regression
 sends and drains queued prompts through an injected provider with the switch on
 and another action running. It starts no live model work.
+The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
+before sending through Project Discuss. Its repair check runs the preceding Discuss
+and Night Run scenarios in the same browser session.
+The `--project-discuss-disposition` scenario delays the new-conversation
+request until the initial read displays an older conversation. It verifies
+that the new conversation uses its own model and can complete the first
+issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
 resume playback and that No new actions still prevents dispatching the next block.
 It also checks that the open page disables Resume once Work finishes while No new
@@ -377,8 +384,9 @@ cutover command is repeatable and refuses unpublished report bytes. The commit
 guard preserves alternate-index semantics. These tests start no production work.
 
 `node scripts/flow-browser.mjs --actions-menu` holds two FlowService executions
-with an injected executor, opens the actions menu, and checks both running rows
-and their Flow output links. It also checks that the open menu removes completed
+with an injected executor, expires the page session, and opens the actions menu.
+The menu renews its session and shows both running rows and their Flow output
+links. The check also verifies that the open menu removes completed
 work. The disposable fixture saves screenshots and `actions-menu-proof.json`
 under its reported evidence directory. It starts no live model work.
 
@@ -455,7 +463,9 @@ source requests after its initial loads and the live stream's catch-up read.
 The idle window keeps the stream open and gates delayed fixture notifications.
 The background fallback reads a local snapshot, and later edits exercise live
 notifications. The scenario drags a real selection
-across an issue refresh and checks the copied clipboard text. Different requests
+across an issue refresh and checks the copied clipboard text. After each rename
+it waits for a snapshot with the new title and for the title to render before
+checking the selection. Different requests
 and new tabs retain independent state. The fixture uses disposable conversations
 and issues and starts no model work.
 `node --test scripts/interface-state.check.mjs` reproduces the original Discuss
@@ -653,6 +663,10 @@ and abort using a disposable real conflict. Publish PR requires a clean commit.
 Merge syncs the issue branch with Destination, checks local formatting and Fallow
 against that revision, and pushes the candidate after its focused checks pass.
 GitHub checks and reviews apply to the exact PR head.
+When Merge disconnects after GitHub has landed the linked PR, opening the issue
+reconciles the saved result and releases the interrupted runner's claim.
+`node --test scripts/project-stores-flow.check.mjs` checks both an already
+saved Merge receipt and a fresh GitHub observation for the correct destination.
 When a confirmed interruption leaves a Merge repair with partial tracked edits, Retry
 checks the retained repair against the issue commit, staged and unstaged edits,
 PR head and target revision. The repair worker continues in the original

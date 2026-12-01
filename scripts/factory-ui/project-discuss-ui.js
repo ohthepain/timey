@@ -347,7 +347,7 @@
       actionSave = (async () => {
         await previous.catch(() => {});
         const result = await post('project-discuss-action', { action: name, conversationId: requested, ...fields });
-        if (selectedId === requested) apply(result);
+        if (name === 'create' || selectedId === requested) apply(result);
         return result;
       })();
       try {

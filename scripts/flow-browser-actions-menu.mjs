@@ -44,7 +44,14 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     );
     assert.equal(service.serverControl.status().actions, 2);
     await page.goto('/');
-    await page.getByRole('button', { name: '2 actions running', exact: true }).click();
+    const actions = page.getByRole('button', { name: '2 actions running', exact: true });
+    await actions.waitFor();
+    await page.context().clearCookies({ name: /^timey_factory_/ });
+    const expired = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/server-actions' && response.status() === 400
+    );
+    await actions.click();
+    assert.match((await (await expired).json()).error, /session expired/);
     const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
     await dialog.waitFor();
     await screenshot('actions-menu-open');

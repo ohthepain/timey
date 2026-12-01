@@ -87,10 +87,11 @@ function noteDiscussionTitle(text) {
   return 'Note: ' + name.trim();
 }
 
+const ownedConversationTitles = { issue: 'Issue Discuss', folder: 'Folder Chat', night: 'Night Run' };
+
 function conversationTitle(ownership) {
   if (!ownership) return 'New conversation';
-  if (ownership.kind === 'issue') return 'Issue Discuss';
-  return ownership.kind === 'night' ? 'Night Run' : 'Investigation discussion';
+  return ownedConversationTitles[ownership.kind] ?? 'Investigation discussion';
 }
 
 function checkedId(id) {
@@ -121,14 +122,14 @@ function chatKind(session) {
 
 function recentChat(session) {
   const kind = chatKind(session);
-  if (!['issue', 'night', 'note'].includes(kind)) return [];
+  if (!['issue', 'note'].includes(kind)) return [];
   const { id, title, updatedAt, ownership = {} } = session;
   return [
     {
       id,
       updatedAt,
       kind,
-      owner: ownership.issueId ?? ownership.runId,
+      owner: ownership.issueId,
       title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
     },
   ];
