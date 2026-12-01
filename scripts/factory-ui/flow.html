@@ -11,6 +11,7 @@
     <script src="/hotkeys-ui.js" defer></script>
     <script src="/ai-text-ui.js" defer></script>
     <link rel="stylesheet" href="/project-home.css" />
+    <link rel="stylesheet" href="/closure-review.css" />
     <link rel="stylesheet" href="/project-settings.css" />
     <link rel="stylesheet" href="/project-asset-storage.css" />
     <link rel="stylesheet" href="/github-calls.css" />
@@ -47,6 +48,7 @@
     <script src="/project-night-ui.js" defer></script>
     <script src="/project-telemetry-ui.js" defer></script>
     <link rel="stylesheet" href="/project-telemetry.css" />
+    <script src="/closure-review-ui.js" defer></script>
     <script src="/project-home-ui.js" defer></script>
     <script src="/investigation-issue-ui.js" defer></script>
     <script src="/investigation-flow-controls-ui.js" defer></script>
@@ -178,6 +180,16 @@
           data-project-tab="issues"
         >
           Issues
+        </button>
+        <button
+          id="project-tab-review"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="project-review"
+          data-project-tab="review"
+        >
+          Review
         </button>
         <button
           id="project-tab-reports"
@@ -1142,6 +1154,21 @@
             <iframe title="Project issues" data-src="/project-issues"></iframe>
           </section>
           <section
+            id="project-review"
+            class="project-review"
+            role="tabpanel"
+            aria-labelledby="project-tab-review"
+            hidden
+          >
+            <header class="home-intro">
+              <h1>Daily closure review</h1>
+              <p>Dates and times are shown in UTC.</p>
+            </header>
+            <p id="closure-review-status" class="closure-review-feedback muted" role="status">Loading closures…</p>
+            <p id="closure-review-error" class="home-error" role="alert"></p>
+            <div id="closure-review-days" class="closure-review-days"></div>
+          </section>
+          <section
             id="project-reports"
             class="project-reports"
             role="tabpanel"
@@ -1512,6 +1539,7 @@
               ⤢
             </button>
             <button type="button" class="small-button" id="issue-discuss-flow">Back to flow</button>
+            <h2 id="issue-fixer-title" hidden></h2>
           </div>
           <p id="issue-discuss-error" role="alert" hidden></p>
           <details id="reopen-feedback" hidden>

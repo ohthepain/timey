@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "The header counts artifact cleanup alongside a running Flow block",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=2",
+    "--issue-playback",
+    "--timers",
+    "--connection-recovery",
+    "--project-home",
+    "--merge-recovery",
+    "--actions-menu",
+    "--artifact-cleanup-actions"
+  ],
+  "source": {
+    "attemptId": "7c2e43d0-bf34-456e-b277-894f1cbe3f72",
+    "checkout": "2ae349d668b3e7e965b37ccd556d7c4424fa6868",
+    "tree": "fc0552f0cc4e8f23b8cd4c7f615164a9d4dc9deb"
+  }
+}

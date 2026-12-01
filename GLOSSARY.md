@@ -379,6 +379,10 @@ intent. Publication, merge, successful checks and strategy completion do not imp
 The recorded decision to end work on an issue, either with an accepted fix or a
 stated reason for closing without a fix. It is independent of historical lifecycle stages.
 
+**Closure review**:
+A retained report and review status for one dated closure of a filed issue.
+Reopening and closing again produces another closure review.
+
 **Fixed by**:
 The closure reason for a sub-issue whose fix the user accepted by closing its
 master issue as Fixed.

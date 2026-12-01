@@ -134,6 +134,7 @@ export function serverControl(service, restart) {
   }
   return {
     status,
+    phase: () => phase,
     actions: () => actionItems(service),
     request,
     pause,
