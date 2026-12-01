@@ -653,6 +653,10 @@ and abort using a disposable real conflict. Publish PR requires a clean commit.
 Merge syncs the issue branch with Destination, checks local formatting and Fallow
 against that revision, and pushes the candidate after its focused checks pass.
 GitHub checks and reviews apply to the exact PR head.
+When Merge disconnects after GitHub has landed the linked PR, opening the issue
+reconciles the saved result and releases the interrupted runner's claim.
+`node --test scripts/project-stores-flow.check.mjs` checks both an already
+saved Merge receipt and a fresh GitHub observation for the correct destination.
 When a confirmed interruption leaves a Merge repair with partial tracked edits, Retry
 checks the retained repair against the issue commit, staged and unstaged edits,
 PR head and target revision. The repair worker continues in the original

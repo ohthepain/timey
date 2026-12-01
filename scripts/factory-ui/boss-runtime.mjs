@@ -12,6 +12,8 @@ import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { executeCommand } from './flow-executor.mjs';
 import { cleanProjectAssetUploads, ensureProjectStores } from './stores/runtime.mjs';
 import { runBossAssetCleanups } from './boss-policy.mjs';
+import { reconcileBossQueue } from './boss-reconcile.mjs';
+import { StrategyProvider } from './strategy-provider.mjs';
 
 const exec = promisify(execFile);
 
@@ -58,22 +60,34 @@ async function tick(service, { signal, runner, dispatch }) {
   if (!config) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
   dispatch('status-requests', () => resumeBossRequests(coordination));
-  const targets = await coordination.list('boss/targets/', ({ value }) => (value.handoff ? value : undefined));
   dispatch('asset-cleanup', () =>
     runBossAssetCleanups(coordination, service.projectStores.assetUploadRegistry(), (only, authorize) =>
       cleanProjectAssetUploads(service, { only, authorize })
     )
   );
+  const targets = await coordination.list('boss/targets/', ({ value }) => checkpointTarget(value, config.repository));
   for (const target of targets) {
-    dispatch(target.repository + '/' + target.branch, () =>
-      tickTarget(service, config, coordination, target, signal, runner)
-    );
+    const boss = new BossDelivery(coordination, target.repository, target.branch);
+    dispatchTarget(service, config, boss, target, { dispatch, signal, runner });
   }
 }
 
-async function tickTarget(service, config, coordination, target, signal, runner) {
-  if (target.repository !== config.repository.toLowerCase()) return;
-  const boss = new BossDelivery(coordination, target.repository, target.branch);
+function checkpointTarget(value, repository) {
+  if (value.repository !== repository.toLowerCase()) return;
+  return value.handoff || value.queue.length ? value : undefined;
+}
+
+function dispatchTarget(service, config, boss, target, { dispatch, signal, runner }) {
+  if (target.handoff) dispatch('handoff/' + target.branch, () => tickTarget(service, config, boss, signal, runner));
+  if (target.queue.length) dispatch('queue/' + target.branch, () => reconcileTarget(service, config, boss, target));
+}
+
+function reconcileTarget(service, config, boss, target) {
+  const provider = new StrategyProvider(service.root, config);
+  return reconcileBossQueue(boss, target, service.projectStores, provider, reportBossError);
+}
+
+async function tickTarget(service, config, boss, signal, runner) {
   await runMorningHandoff(boss, {
     runner,
     observe: (scope) => remoteTip(service, config.remote, scope, signal),

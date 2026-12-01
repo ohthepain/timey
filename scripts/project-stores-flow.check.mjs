@@ -146,6 +146,102 @@ test('displaying an observed merged PR does not wait for its shared save and rem
   await assert.rejects(f.flows.requireEditableIssue(f.id), /Shared save unavailable/);
 });
 
+async function admitMergeFixture(f) {
+  const flow = f.flows.read(f.flows.selected(f.id));
+  const block = flow.blocks.find(({ kind }) => kind === 'merge');
+  flow.destination = { branch: 'dev', pr: 42, url: 'https://example.test/pr/42' };
+  const saved = await f.flows.store.save(flow, flow.revision);
+  return f.project.beginAttempt({
+    issueId: f.id,
+    blockId: block.id,
+    attempt: { id: 'attempt-merge', status: 'running' },
+    expectedRevision: saved.revision,
+    operationId: 'start-merge',
+  });
+}
+
+test('opening a disconnected Merge confirms the already saved outcome and retires the failed publication', async (t) => {
+  const f = await fixture(t);
+  const { owner, flow } = await admitMergeFixture(f);
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  const attempt = merge.attempts.at(-1);
+  const result = {
+    pr: 42,
+    url: flow.destination.url,
+    revision: 'landed',
+    head: 'head',
+    mergeOrigin: 'factory-confirmed',
+  };
+  Object.assign(attempt, { status: 'completed', summary: 'GitHub confirms the protected merge.', result });
+  f.flows.active.set(f.id, { storeOwner: owner });
+  const saved = await f.flows.store.save(flow, flow.revision);
+  const pending = saved.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1);
+  Object.assign(pending, {
+    status: 'uncertain',
+    summary: 'Result confirmation failed: This merged issue is read-only.',
+  });
+  f.flows.store.stage(saved, saved.revision);
+  f.flows.active.delete(f.id);
+  await f.project.refresh({ issueIds: [f.id] });
+  const view = await f.flows.view(f.id);
+  assert.equal(view.issue.readOnly, true);
+  assert.equal(view.issue.ownership, null);
+  const confirmed = view.flow.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1);
+  assert.equal(confirmed.status, 'completed');
+  assert.deepEqual(confirmed.result, result);
+  assert.equal(await f.project.coordination.get('claims/' + f.id), null);
+  assert.equal(f.flows.store.pendingFlow(f.id), undefined);
+  assert.equal((await f.project.coordination.get('operations/finish-' + owner.attemptId)).value.status, 'confirmed');
+});
+
+test('a disconnected Merge refreshes GitHub and completes only for the linked destination', async (t) => {
+  const f = await fixture(t);
+  await admitMergeFixture(f);
+  await f.project.refresh({ issueIds: [f.id] });
+  const pr = {
+    number: 42,
+    url: 'https://example.test/pr/42',
+    branch: 'wrong',
+    head: 'head',
+    revision: 'landed',
+    mergedAt: '2026-11-22T00:00:00Z',
+  };
+  let probes = 0;
+  f.flows.observer.observe = async (_, { refresh }) => {
+    if (!refresh) return {};
+    probes++;
+    return { pr };
+  };
+  await f.flows.view(f.id);
+  assert.ok(await f.project.coordination.get('claims/' + f.id));
+  pr.branch = 'dev';
+  const view = await f.flows.view(f.id);
+  assert.equal(probes, 2);
+  const attempt = view.flow.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1);
+  assert.equal(attempt.status, 'completed');
+  assert.equal(attempt.result.mergeOrigin, 'observed-merged');
+  assert.equal(await f.project.coordination.get('claims/' + f.id), null);
+});
+
+test('Merge confirmation finishes the owner when its outcome already made the issue read-only', async (t) => {
+  const f = await fixture(t);
+  const { owner, flow } = await admitMergeFixture(f);
+  const block = flow.blocks.find(({ kind }) => kind === 'merge');
+  const outcome = block.attempts.at(-1);
+  outcome.status = 'completed';
+  outcome.result = { pr: 42, url: flow.destination.url, revision: 'landed', head: 'head' };
+  f.flows.active.set(f.id, { storeOwner: owner });
+  const saved = await f.flows.store.save(flow, flow.revision);
+  outcome.summary = 'GitHub confirms the protected merge.';
+  Object.assign(saved.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1), outcome);
+  f.flows.store.stage(saved, saved.revision);
+  await f.flows.confirmAttemptState(f.flows.selected(f.id), owner, outcome, block);
+  assert.equal(await f.project.coordination.get('claims/' + f.id), null);
+  const confirmed = await f.project.readIssue(f.id);
+  assert.equal(confirmed.flow.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1).summary, outcome.summary);
+  f.flows.active.delete(f.id);
+});
+
 test('FlowStore uses authoritative revisions and keeps staged progress local during outages', async (t) => {
   const f = await fixture(t);
   const state = await f.project.readIssue(f.id);

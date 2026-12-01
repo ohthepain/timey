@@ -17,7 +17,7 @@ function operationLink(id) {
 
 function statusReply(record) {
   const { id, outcome, completedAt } = record;
-  if (!outcome || record.type !== 'status-request') return [];
+  if (!outcome || record.type === 'delivery-outcome') return [];
   return [
     {
       id: id + '-confirmation',
@@ -28,6 +28,36 @@ function statusReply(record) {
       status: 'completed',
     },
   ];
+}
+
+export function slotRequestId(scope, attempt) {
+  return inputDigest(['merge-slot-request', scope, attempt]);
+}
+
+export function slotRequestMessage(id, target, request, createdAt, admitted) {
+  const { issueId, issueNumber, attempt, blockId, publishedAt, nightRunId = null } = request;
+  const { repository, branch } = target;
+  const name = Number.isSafeInteger(issueNumber) ? 'Issue #' + issueNumber : 'Issue ' + issueId;
+  const operation = '/?' + new URLSearchParams({ issue: issueId, block: blockId });
+  const text = 'Please queue my merge into `' + branch + '`.\n\n[Merge operation](' + operation + ')';
+  return {
+    key: prefix + id,
+    value: {
+      id,
+      type: 'merge-slot-request',
+      issuer: name,
+      recipient: sender.name,
+      scope: { conversation: 'project-discussion', issueId, runId: nightRunId },
+      request: { issueId, attempt, repository, branch, publishedAt },
+      message: { id, role: 'user', identity: { name, icon: 'chat_issue.png' }, text, createdAt, status: 'sent' },
+      completedAt: createdAt,
+      outcome: {
+        status: admitted ? 'admitted' : 'queued',
+        summary: admitted ? 'You have the merge slot for ' + branch + '.' : 'You’re queued for ' + branch + '.',
+        operation,
+      },
+    },
+  };
 }
 
 function describeQueue({ value: target }) {
@@ -67,18 +97,16 @@ export async function answerBoss(store, scope, message) {
   await reportStatus(store, key, record);
 }
 
-export async function recordDeliveryMessage(store, { attempt, scope, summary, operation }) {
-  const id = inputDigest(['delivery', attempt]);
+function deliveryMessage({ attempt, scope, summary, operation, kind, createdAt }) {
+  const id = inputDigest([kind, attempt]);
   const key = prefix + id;
-  if (await store.get(key)) return;
-  const createdAt = store.now();
   const value = {
     id,
     type: 'delivery-outcome',
     issuer: sender.name,
     recipient: 'Project Discussion',
     scope,
-    reason: 'Managed Merge outcome',
+    reason: summary,
     message: {
       id,
       role: 'assistant',
@@ -89,6 +117,23 @@ export async function recordDeliveryMessage(store, { attempt, scope, summary, op
     },
     outcome: { status: 'reported', summary, operation },
   };
+  return { key, value };
+}
+
+export function deliveryOutcomeWrite(store, input) {
+  return deliveryMessage({ ...input, kind: 'delivery', createdAt: store.now() });
+}
+
+export function recordDeliveryMessage(store, input) {
+  return recordBossMessage(store, deliveryOutcomeWrite(store, input));
+}
+
+export function recordQueueMessage(store, input) {
+  return recordBossMessage(store, deliveryMessage({ ...input, kind: 'queued' }));
+}
+
+async function recordBossMessage(store, { key, value }) {
+  if (await store.get(key)) return;
   try {
     await store.commit(key + '/deliver', [{ key, revision: null }], [{ key, value }]);
   } catch (error) {

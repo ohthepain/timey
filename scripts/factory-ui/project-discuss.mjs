@@ -122,14 +122,14 @@ function chatKind(session) {
 
 function recentChat(session) {
   const kind = chatKind(session);
-  if (!['issue', 'night', 'note'].includes(kind)) return [];
+  if (!['issue', 'note'].includes(kind)) return [];
   const { id, title, updatedAt, ownership = {} } = session;
   return [
     {
       id,
       updatedAt,
       kind,
-      owner: ownership.issueId ?? ownership.runId,
+      owner: ownership.issueId,
       title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
     },
   ];

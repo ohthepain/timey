@@ -1,8 +1,10 @@
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
-import { BossDelivery } from './boss-delivery.mjs';
+import { BossDelivery, canRemoveBossEntry } from './boss-delivery.mjs';
+import { validIdentity } from './stores/coordination.mjs';
 import { bossMessages } from './boss-chat.mjs';
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { createProjectApp } from './project-app.mjs';
@@ -853,6 +855,7 @@ async function read(service, request, response, owner) {
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
     '/api/boss-chat': () => bossView(service),
+    '/api/boss-branches': () => bossBranches(service),
     '/api/issue-discuss': () => discussView(service, conversation, issueDiscussOwner(service, issue(selectedIssue))),
     '/api/folder-discuss': () => {
       const discussion = folderDiscussion(service, Object.fromEntries(url.searchParams));
@@ -1204,7 +1207,35 @@ async function bossView(service) {
     bossMessages(store),
   ]);
   const awake = messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
-  return { targets, messages, status: awake ? 'awake' : 'sleeping' };
+  return {
+    targets: targets.map((target) => bossTargetView(service.root, target)),
+    messages,
+    status: awake ? 'awake' : 'sleeping',
+  };
+}
+
+function closedBossIssue(root, issueId) {
+  return ['closed', 'archive'].some((location) => existsSync(storedIssuePath(root, issueId, location)));
+}
+
+function bossTargetView(root, target) {
+  const queue = target.queue.map((entry) => ({
+    ...entry,
+    removable: canRemoveBossEntry(target, entry, entry.state === 'active' && closedBossIssue(root, entry.issue)),
+  }));
+  return { ...target, queue };
+}
+
+async function bossBranches(service) {
+  const config = bossDeliveryConfig(service.root);
+  if (!config) return { branches: [] };
+  const remoteRef = `refs/remotes/${config.remote}/`;
+  const branches = (await flowBranches(service.root))
+    .filter(({ ref }) => ref.startsWith(remoteRef))
+    .map(({ ref }) => ref.slice(remoteRef.length))
+    .filter((name) => name !== service.sharedIssues?.branch)
+    .sort();
+  return { branches };
 }
 
 function bossTargetWorking({ active, handoff }) {
@@ -1214,6 +1245,7 @@ function bossTargetWorking({ active, handoff }) {
 
 const bossControls = {
   enable: (boss) => boss.enable(),
+  'remove-issue': (boss, value, service) => removeBossIssue(boss, value, service),
   hold: (boss, { reason }) =>
     boss.update((target) => {
       requireThat(
@@ -1237,6 +1269,19 @@ const bossControls = {
     scheduleBossAssetCleanup(boss, service.projectStores, { ...value, bytes: Number(value.bytes) }),
   'assign-branch': (boss, value, service) => applyBossBranch(boss, value, service),
 };
+
+async function removeBossIssue(boss, { queueIssueId, attempt }, service) {
+  validIdentity(queueIssueId, 'issue ID');
+  validIdentity(attempt, 'attempt ID');
+  await boss.remove(queueIssueId, attempt, await canReleaseClosedBossIssue(service, queueIssueId));
+}
+
+async function canReleaseClosedBossIssue(service, issueId) {
+  if (!closedBossIssue(service.root, issueId)) return false;
+  const stores = service.projectStores;
+  const [issue, claim] = await Promise.all([stores.readIssue(issueId), stores.coordination.get('claims/' + issueId)]);
+  return ['closed', 'archive'].includes(issue.location) && !claim;
+}
 
 async function bossAction(service, value) {
   requireThat(value.confirmed === true, 'Confirm the change to Boss coordination.');

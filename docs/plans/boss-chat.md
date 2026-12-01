@@ -9,9 +9,9 @@ Each issue or master issue continues to own its work, repairs, and evidence.
 
 Each project has one **Project Discussion** chat and one read-only **Boss Chat**.
 Add a collapsible **Chats** section to the left column. Pin **Project Discussion**
-and **The Boss** at the top. Below them, show recent Night Run, issue, and note
-conversations in order of last message. Open the existing conversation from each
-entry and preserve its current route, history, and draft.
+and **The Boss** at the top. Below them, show the six most recently updated issue
+and note conversations. **Show more** reveals older conversations. Each row
+opens the existing conversation with its history and draft.
 Use compact, borderless rows with small icons and the same spacing, hover, and
 selection treatment as the neighboring Notes and Issues sections.
 

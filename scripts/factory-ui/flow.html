@@ -1274,17 +1274,28 @@
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
               <form id="boss-enable">
-                <label>Managed target <input name="branch" required autocomplete="off" /></label>
-                <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
-                <label>Reason <input name="reason" maxlength="500" /></label>
-                <button name="action" value="hold" type="submit" class="small-button">Hold target</button>
-                <button name="action" value="release" type="submit" class="small-button">Release target</button>
-                <label>Morning handoff <input name="local" type="datetime-local" /></label>
-                <label
-                  >Project time zone <input name="timeZone" placeholder="Europe/Stockholm" maxlength="100"
-                /></label>
-                <label><input name="fullSuite" type="checkbox" /> Reserve time for the full suite</label>
-                <button name="action" value="morning" type="submit" class="small-button">Approve morning goal</button>
+                <div class="boss-settings-row">
+                  <label
+                    >Managed target
+                    <select name="branch" required>
+                      <option value="" disabled selected>Choose a branch</option>
+                    </select></label
+                  >
+                  <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
+                </div>
+                <div class="boss-settings-row">
+                  <label>Reason <input name="reason" maxlength="500" /></label>
+                  <button name="action" value="hold" type="submit" class="small-button">Hold target</button>
+                  <button name="action" value="release" type="submit" class="small-button">Release target</button>
+                </div>
+                <div class="boss-settings-row">
+                  <label>Morning handoff <input name="local" type="datetime-local" /></label>
+                  <label
+                    >Project time zone <input name="timeZone" placeholder="Europe/Stockholm" maxlength="100"
+                  /></label>
+                  <label><input name="fullSuite" type="checkbox" /> Reserve time for the full suite</label>
+                  <button name="action" value="morning" type="submit" class="small-button">Approve morning goal</button>
+                </div>
                 <fieldset>
                   <legend>Standing policy</legend>
                   <label><input name="branchAssignments" type="checkbox" /> Allow eligible branch assignments</label>

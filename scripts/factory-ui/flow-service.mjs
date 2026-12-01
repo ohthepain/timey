@@ -47,6 +47,7 @@ import {
   observedMergeReceipt,
 } from './merged-issue.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
+import { finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
 import { abortPendingMerge, pendingBranchDecision } from './flow-update-branch.mjs';
 import { BranchRepairs } from './branch-repair.mjs';
 import { observeDisconnectedFlow } from './flow-reconciliation.mjs';
@@ -953,9 +954,8 @@ class IssueFlows {
     const observedFlow = this.read(issue, catalog, assignableFolders, resolveFolder);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const environment = await this.observer.observe(observedFlow, { refresh });
-    const savedFlow = await this.observedDelivery(issue, observedFlow, environment, catalog, {
-      background: Boolean(this.service.projectStores),
-    });
+    const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
+    const savedFlow = delivery.flow;
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
     assignBlockSkills(flow, catalog, issueSettings);
@@ -994,7 +994,7 @@ class IssueFlows {
         location: issue.location,
         storeId: issue.storeId,
         localOwner: this.active.has(id),
-        ownership,
+        ownership: delivery.ownership,
         status: selectedRow.status,
         isMaster: selectedRow.isMaster,
         badges: selectedRow.badges,
@@ -1119,6 +1119,14 @@ class IssueFlows {
   }
   suggestTargetUpdate(flow, environment, catalog) {
     if (!mergedDelivery(flow)) suggestTargetUpdate(flow, environment, catalog);
+  }
+  async viewDelivery(issue, flow, environment, catalog, ownership) {
+    const recovered = await recoverDisconnectedMerge(this, flow, ownership, environment).catch(() => null);
+    if (recovered) return { flow: recovered, ownership: null };
+    const saved = await this.observedDelivery(issue, flow, environment, catalog, {
+      background: Boolean(this.service.projectStores),
+    });
+    return { flow: saved, ownership };
   }
   async observedDelivery(issue, flow, environment, catalog, { background = false } = {}) {
     const merged = mergedDelivery(flow) ? null : observedMergeReceipt(environment.pr);
@@ -3636,6 +3644,8 @@ class IssueFlows {
         await stores.refresh({ issueIds: [issue.id] });
         return;
       } catch (error) {
+        if (block.kind === 'merge' && error.code === 'STORE_MERGED')
+          return finishSavedMerge(this, owner, outcome, error);
         if (!storeUnavailable(error)) throw error;
         this.pause(issue.id, 'Work finished locally. Waiting for shared storage confirmation.');
         await new Promise((resolve) => {

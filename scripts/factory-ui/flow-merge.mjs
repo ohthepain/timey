@@ -936,8 +936,15 @@ async function withBossAdmission(boss, ctx, provider, workspace, lookup, execute
   let result;
   try {
     await reconcileBossAdmission(boss, ctx, provider, workspace, lookup);
-    const publishedAt = firstPublication(ctx.flow, workspace.pr);
-    await waitForBoss(boss, ctx.issue.id, attempt, ctx.signal, ctx.onProgress, publishedAt);
+    const request = {
+      issueId: ctx.issue.id,
+      issueNumber: ctx.issue.issueNumber,
+      blockId: ctx.block.id,
+      attempt,
+      nightRunId: ctx.attempt.nightRunId,
+      publishedAt: firstPublication(ctx.flow, workspace.pr),
+    };
+    await waitForBoss(boss, request, ctx.signal, ctx.onProgress);
     result = await execute();
     await reportBossMerge(boss, ctx, result);
     return result;
