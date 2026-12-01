@@ -573,6 +573,11 @@ explicit user decisions to stop work; `factory-completion.mjs` preserves the
 closure record without marking unfinished stages complete. `issue-cleanup.mjs`
 retains cleanup previews and partial results under `.issues/factory-ui/cleanup/`.
 
+`factory-ui/closure-review.mjs` stores a report and review status per closure
+under `.issues/closure-review/`. The issue's closure ID confirms the record,
+which survives removal of the issue. `closure-review-ui.js` renders the project
+Review tab and reuses the issue decision endpoint for reopening.
+
 `factory-ui/priorities.mjs` reads the project’s ordered priority definitions and
 projects default Major values without backfilling reports. `issue-priority.mjs`
 records one-level user changes through the shared report writer and queue lock.

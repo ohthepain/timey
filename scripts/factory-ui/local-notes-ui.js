@@ -24,6 +24,9 @@
   const field = document.getElementById('local-note-text');
   const cancel = document.getElementById('local-note-edit-cancel');
   const save = editor.querySelector('[type="submit"]');
+  const saveModifier = noteSaveModifier();
+  save.setAttribute('aria-keyshortcuts', saveModifier.label + '+Enter');
+  cancel.setAttribute('aria-keyshortcuts', 'Escape');
   const floatButton = document.getElementById('local-note-float');
   const dockButton = document.getElementById('local-note-dock');
   const floating = document.getElementById('floating-local-note');
@@ -40,6 +43,11 @@
   let draft = restoreDraft();
   renderEditor();
   placeEditor();
+
+  function noteSaveModifier() {
+    const mac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+    return mac ? { label: 'Meta', key: 'metaKey' } : { label: 'Control', key: 'ctrlKey' };
+  }
 
   function newDraft(text = '', originIssueId) {
     return { action: 'create', id: crypto.randomUUID(), text, initialText: '', originIssueId };
@@ -65,10 +73,6 @@
   }
   function renderEditor() {
     field.value = draft ? draft.text : '';
-    const label = draft?.action === 'edit' ? 'Save changes' : 'Save note';
-    save.querySelector('span').textContent = label;
-    save.setAttribute('aria-label', label);
-    save.title = label;
     editor.hidden = !draft;
   }
 
@@ -79,14 +83,10 @@
     dockButton.hidden = !bounds;
     if (bounds) {
       floating.append(editor, status, resizeHandle);
-      cancel.setAttribute('aria-label', 'Cancel note');
-      cancel.title = 'Cancel note';
       setWindowBounds(bounds);
     } else {
       body.insertBefore(editor, list);
       body.append(status);
-      cancel.removeAttribute('aria-label');
-      cancel.removeAttribute('title');
     }
   }
   function setWindowBounds({ x, y, width, height }) {
@@ -278,14 +278,21 @@
     draft.text = field.value;
     persistDraft();
   });
-  field.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  function isSaveShortcut(event) {
+    return event.key === 'Enter' && event[saveModifier.key];
+  }
+  editor.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancel.click();
+    } else if (isSaveShortcut(event)) {
       event.preventDefault();
       editor.requestSubmit();
     }
   });
   cancel.addEventListener('click', () => {
-    if (!canDiscardDraft()) return;
     closeEditor();
     status.textContent = '';
   });

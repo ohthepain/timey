@@ -206,6 +206,16 @@ function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, deliv
   return { candidate, featureProof, children: closureChildren(root, issue, flow, candidate, receipt, children) };
 }
 
+export function outstandingChildProof(groupProof) {
+  return (groupProof?.children ?? [])
+    .map(({ id, title, requirements = [] }) => ({
+      id,
+      title,
+      requirements: requirements.filter(({ status }) => status === 'unresolved'),
+    }))
+    .filter(({ requirements }) => requirements.length > 0);
+}
+
 function closureChildren(root, issue, flow, candidate, receipt, children) {
   const replay = receiptBrowserReplay(root, receipt, candidate);
   const repair = receiptRepairBrowserProof(root, receipt, { commit: candidate.head, tree: candidate.tree });

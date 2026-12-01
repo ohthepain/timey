@@ -5,6 +5,7 @@
     project: 'chat_project.png',
     boss: 'chat_king.png',
     issue: 'chat_issue.png',
+    fixer: 'chat_gangster.png',
     note: 'icon_chat_notepad.png',
   };
 
@@ -14,6 +15,7 @@
       project: { projectTab: 'discuss', conversation: 'project-discussion' },
       boss: { projectTab: 'boss' },
       issue: { issue: owner, chat: 'issue' },
+      fixer: { issue: owner, chat: 'issue', conversation: id },
       note: { projectTab: 'discuss', conversation: id },
     };
     url.search = new URLSearchParams(routes[kind]);
@@ -183,22 +185,17 @@
   function renderMessages(messages) {
     const escape = window.timeyEscapeHTML;
     const markup = messages
-      .map(({ id, type, message, outcome }) => {
-        const question = window.chatMessageMarkup({
-          id: message.id,
-          user: message.role === 'user',
-          label: message.identity.name,
-          icon: message.identity.icon,
-          content: window.timeyChatMarkdown(message.text),
-        });
-        if (!outcome || type === 'delivery-outcome') return question;
-        const confirmation = window.chatMessageMarkup({
-          id,
-          label: 'The Boss',
-          icon: icons.boss,
-          content: escape(outcome.summary),
-        });
-        return `<section id="${escape(id)}">${question}${confirmation}</section>`;
+      .map(({ id, entries }) => {
+        const messages = entries.map((message) =>
+          window.chatMessageMarkup({
+            id: message.id,
+            user: message.role === 'user',
+            label: message.identity.name,
+            icon: message.identity.icon,
+            content: window.timeyChatMarkdown(message.text),
+          })
+        );
+        return `<section id="${escape(id)}">${messages.join('')}</section>`;
       })
       .join('');
     window.timeyView.render(byId('boss-messages'), markup, 'boss-messages');

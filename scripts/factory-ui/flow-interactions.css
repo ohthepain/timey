@@ -59,3 +59,18 @@ button.chat-icon-button:focus-visible,
   outline: 1px solid currentColor;
   outline-offset: -1px;
 }
+
+.inbox-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+[data-home-view='open'][data-project-home-tab='discuss'] .flow-heading,
+[data-home-view='open'][data-project-home-tab='boss'] .flow-heading,
+[data-night-chat] > .flow-heading,
+[data-report-chat] > .flow-heading,
+.issue-heading[data-issue-discuss] .flow-heading-actions,
+.issue-heading[data-inspector-conversation] .flow-heading-actions {
+  display: none;
+}

@@ -9,9 +9,9 @@ Each issue or master issue continues to own its work, repairs, and evidence.
 
 Each project has one **Project Discussion** chat and one read-only **Boss Chat**.
 Add a collapsible **Chats** section to the left column. Pin **Project Discussion**
-and **The Boss** at the top. Below them, show the six most recently updated issue
-and note conversations. **Show more** reveals older conversations. Each row
-opens the existing conversation with its history and draft.
+and **The Boss** at the top. Below them, show the six most recently updated issue,
+Fixer, and note conversations. **Show more** reveals older conversations.
+Each row opens the existing conversation.
 Use compact, borderless rows with small icons and the same spacing, hover, and
 selection treatment as the neighboring Notes and Issues sections.
 
@@ -21,8 +21,11 @@ interpreted the request, the affected scope, and whether Factory saved it as an
 instruction. Questions and planning stay in the conversation until an authorized
 action saves a change.
 The Boss replies to people in Project Discussion and exchanges messages with
-the affected Night Runs and issues. Show operation outcomes as status attached to
-the Boss's confirmation, backed by the recorded operation.
+the affected Night Runs and issues. The first reply to a chat opens with
+`Hello issue #<issue number>.`, `Hello Night Run.`, or
+`Hello Project <Capitalized project name>.` Consecutive replies to the same chat
+skip the greeting. Switching back to a chat starts with a fresh greeting.
+Factory saves the greeting decision with the reply.
 
 Boss Chat is a read-only transcript with no composer. Opening it reads retained
 messages. Show the Boss’s outgoing instructions, replies from runs and issues,
@@ -30,6 +33,17 @@ and recorded outcomes. Link each exchange to the recipient conversation and the
 corresponding issue, run, or operation. The affected run or issue sees the same
 exchange. When the Boss sends a directive to an issue owned by a Night Run, show
 it to the owning run too.
+An automatic merge-slot request and a manual `@boss status` request appear with
+their replies and sender identities in both The Boss and the originating chat.
+Both chats read the saved exchange when reopened.
+
+Each Fixer assignment has a read-only conversation attached to its issue. Its
+title includes the issue number and name, and its chat icon is `chat_gangster.png`.
+The Fixer records recovery attempts
+and confirmed results there. When the issue reaches its normal finish line, Boss
+Chat shows the Fixer's completion message followed by the Boss's exact reply,
+“Thanks.” The issue's own readiness message controls delivery. The Boss also
+records a shared Factory restart in Boss Chat.
 
 | Chat opener        | Image                   |
 | ------------------ | ----------------------- |
@@ -108,10 +122,12 @@ already underway finish, and then admit the next merge through the queue. Other
 targets can continue independently.
 
 Work and focused checks can continue in separate checkouts. The Merge block
-requests its slot when it starts. Among requests waiting for the same managed
-target, the earliest confirmed PR publication goes first. A published PR with
-a manual Merge block can request its slot later and takes its publication
-priority among waiting requests. The current slot holder keeps the slot.
+requests its slot when it starts. The Boss replies with the issue number,
+title, and target branch when the request receives the slot or joins the queue.
+Among requests waiting for the same managed target, the earliest confirmed PR
+publication goes first. A published PR with a manual Merge block can request
+its slot later and takes its publication priority among waiting requests. The
+current slot holder keeps the slot.
 Deliveries without a retained publication timestamp use their request time.
 Merge waits for the slot before the final target refresh, any required update
 to the PR head, and the protected merge attempt. The shared Merge path applies
