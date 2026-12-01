@@ -1,6 +1,7 @@
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
 
 const prefix = 'boss/messages/';
+const lastRecipientKey = 'boss/chat-recipient';
 const sender = { name: 'The Boss', icon: 'chat_king.png' };
 
 const scopeKeys = { project: 'conversation', issue: 'issueId', night: 'runId' };
@@ -15,17 +16,33 @@ function operationLink(id) {
   return '/?projectTab=boss&operation=' + encodeURIComponent(id) + '#' + encodeURIComponent(id);
 }
 
-function statusReply(record) {
+function greeting({ scope }, projectName) {
+  const project = projectName.charAt(0).toUpperCase() + projectName.slice(1);
+  const names = {
+    issue: Number.isSafeInteger(scope.issueNumber) ? 'issue #' + scope.issueNumber : 'issue ' + scope.issueId,
+    night: 'Night Run',
+    project: 'Project ' + project,
+  };
+  return 'Hello ' + names[scope.kind] + '.\n\n';
+}
+
+function replySummary({ type, outcome: { summary } }) {
+  return type === 'merge-slot-request' ? summary.replace(/[\\`*_~[\]<>&]/g, '\\$&') : summary;
+}
+
+export function bossExchange(record, projectName = 'project') {
+  const { message, greet } = record;
+  const salutation = greet ? greeting(record, projectName) : '';
+  if (record.type === 'delivery-outcome') return [{ ...message, text: salutation + message.text }];
   const { id, outcome, completedAt } = record;
-  if (!outcome || record.type === 'delivery-outcome') return [];
-  const summary =
-    record.type === 'merge-slot-request' ? outcome.summary.replace(/[\\`*_~[\]<>&]/g, '\\$&') : outcome.summary;
+  if (!outcome) return [message];
   return [
+    message,
     {
       id: id + '-confirmation',
       role: 'assistant',
       identity: sender,
-      text: summary + '\n\n[Coordination outcome](' + operationLink(id) + ')',
+      text: salutation + replySummary(record) + '\n\n[Coordination outcome](' + operationLink(id) + ')',
       createdAt: completedAt,
       status: 'completed',
     },
@@ -54,7 +71,7 @@ export function slotRequestMessage(id, target, request, createdAt, admitted) {
       type: 'merge-slot-request',
       issuer: name,
       recipient: sender.name,
-      scope: { conversation: 'project-discussion', issueId, runId: nightRunId },
+      scope: { kind: 'issue', conversation: 'project-discussion', issueId, issueNumber, runId: nightRunId },
       request: { issueId, attempt, repository, branch, publishedAt },
       message: { id, role: 'user', identity: { name, icon: 'chat_issue.png' }, text, createdAt, status: 'sent' },
       completedAt: createdAt,
@@ -83,10 +100,27 @@ export async function bossMessages(store, scope) {
   return records.sort((a, b) => a.message.createdAt.localeCompare(b.message.createdAt) || a.id.localeCompare(b.id));
 }
 
-export async function mirroredBossMessages(store, session) {
+export async function mirroredBossMessages(store, session, projectName) {
   const scope = session.ownership || { kind: 'project', conversation: session.id };
   const records = await bossMessages(store, scope);
-  return records.flatMap((record) => [record.message, ...statusReply(record)]);
+  return records.flatMap((record) => bossExchange(record, projectName));
+}
+
+export async function bossReplyWrites(store, { key, value }, revision = null) {
+  const { scope } = value;
+  const recipient = inputDigest([scope.kind, scope[scopeKeys[scope.kind]]]);
+  const previous = await store.get(lastRecipientKey);
+  const greet = previous?.value.recipient !== recipient;
+  return {
+    checks: [
+      { key, revision },
+      { key: lastRecipientKey, revision: previous?.revision ?? null },
+    ],
+    effects: [
+      { key, value: { ...value, greet } },
+      { key: lastRecipientKey, value: { recipient } },
+    ],
+  };
 }
 
 export async function answerBoss(store, scope, message) {
@@ -112,7 +146,7 @@ function deliveryMessage({ attempt, scope, summary, operation, kind, createdAt }
     type: 'delivery-outcome',
     issuer: sender.name,
     recipient: 'Project Discussion',
-    scope,
+    scope: { kind: 'project', ...scope },
     reason: summary,
     message: {
       id,
@@ -139,13 +173,18 @@ export function recordQueueMessage(store, input) {
   return recordBossMessage(store, deliveryMessage({ ...input, kind: 'queued' }));
 }
 
-async function recordBossMessage(store, { key, value }) {
-  if (await store.get(key)) return;
-  try {
-    await store.commit(key + '/deliver', [{ key, revision: null }], [{ key, value }]);
-  } catch (error) {
-    if (!(await store.get(key))) throw error;
-  }
+async function saveBossReply(store, write, stage, revision) {
+  const { checks, effects } = await bossReplyWrites(store, write, revision);
+  await store.commit(write.key + stage, checks, effects).catch(async (error) => {
+    if ((await store.get(write.key))?.value.outcome) return;
+    if (error.code !== 'STORE_CONFLICT') throw error;
+    return saveBossReply(store, write, stage, revision);
+  });
+}
+
+async function recordBossMessage(store, write) {
+  if (await store.get(write.key)) return;
+  await saveBossReply(store, write, '/deliver');
 }
 
 export async function resumeBossRequests(store) {
@@ -193,9 +232,5 @@ async function reportStatus(store, key, record) {
     completedAt: store.now(),
     outcome: { status: 'reported', summary },
   };
-  try {
-    await store.commit(key + '/complete', [{ key, revision: record.revision }], [{ key, value }]);
-  } catch (error) {
-    if (!(await store.get(key))?.value.outcome) throw error;
-  }
+  await saveBossReply(store, { key, value }, '/complete', record.revision);
 }

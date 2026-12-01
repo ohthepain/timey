@@ -21,8 +21,11 @@ interpreted the request, the affected scope, and whether Factory saved it as an
 instruction. Questions and planning stay in the conversation until an authorized
 action saves a change.
 The Boss replies to people in Project Discussion and exchanges messages with
-the affected Night Runs and issues. Show operation outcomes as status attached to
-the Boss's confirmation, backed by the recorded operation.
+the affected Night Runs and issues. The first reply to a chat opens with
+`Hello issue #<issue number>.`, `Hello Night Run.`, or
+`Hello Project <Capitalized project name>.` Consecutive replies to the same chat
+skip the greeting. Switching back to a chat starts with a fresh greeting.
+Factory saves the greeting decision with the reply.
 
 Boss Chat is a read-only transcript with no composer. Opening it reads retained
 messages. Show the Boss’s outgoing instructions, replies from runs and issues,
@@ -30,6 +33,9 @@ and recorded outcomes. Link each exchange to the recipient conversation and the
 corresponding issue, run, or operation. The affected run or issue sees the same
 exchange. When the Boss sends a directive to an issue owned by a Night Run, show
 it to the owning run too.
+An automatic merge-slot request and a manual `@boss status` request appear with
+their replies and sender identities in both The Boss and the originating chat.
+Both chats read the saved exchange when reopened.
 
 | Chat opener        | Image                   |
 | ------------------ | ----------------------- |
