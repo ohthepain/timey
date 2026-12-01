@@ -125,7 +125,7 @@ import {
 import { flowHumanInput } from './flow-human-input.mjs';
 import { liveProofSummary, saveLiveProof } from './flow-live-proof.mjs';
 import { liveVerificationReviews } from './flow-live-verification.mjs';
-import { groupClosureProof } from './flow-group-closure.mjs';
+import { groupClosureProof, outstandingChildProof } from './flow-group-closure.mjs';
 import { FolderOperations } from './folder-operations.mjs';
 import {
   executionBlockSkill,
@@ -1355,12 +1355,12 @@ class IssueFlows {
     const closing = JSON.parse(readFileSync(path, 'utf8')).closing;
     return Boolean(closing && !closing.complete);
   }
-  async closeWithReason(input, artifact) {
+  async closeWithReason(input, artifact, reviewProof) {
     return this.withBlockingError({ ...input, action: 'close', blockId: 'close' }, () =>
-      this.prepareClosure(input, artifact)
+      this.prepareClosure(input, artifact, reviewProof)
     );
   }
-  async prepareClosure(input, artifact) {
+  async prepareClosure(input, artifact, reviewProof) {
     const issue = this.selected(input.issueId);
     this.groups.requireIndependent(issue.id);
     const catalog = this.catalog.read().entries;
@@ -1374,12 +1374,13 @@ class IssueFlows {
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
     if (issue.issue_group) await hydrateProjectEvidence(this.service, issue.id);
+    if (reviewProof && !reviewProof.current()) return { closureReview: {} };
     const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
-    const unresolved = groupProof?.children.flatMap(({ requirements = [] }) =>
-      requirements.filter(({ status }) => status === 'unresolved')
-    );
+    const outstanding = outstandingChildProof(groupProof);
+    const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
+    if (proofConfirmation) return { closureReview: proofConfirmation };
     requireThat(
-      !unresolved?.length || (!input.automatic && input.closeWithUnresolvedProof === true),
+      !outstanding.length || (!input.automatic && input.closeWithUnresolvedProof === true),
       'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
     );
     const branches = (input.cleanup?.selectedResources || []).filter((item) =>
@@ -1392,7 +1393,7 @@ class IssueFlows {
       ...(groupProof && {
         groupProof: {
           ...groupProof,
-          ...(unresolved?.length && {
+          ...(outstanding.length && {
             proofDecision: { resolution: input.resolution ?? 'fixed', reason: input.reason?.trim() || null },
           }),
         },

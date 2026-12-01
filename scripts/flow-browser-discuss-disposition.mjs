@@ -5,6 +5,7 @@ import { listIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { ProjectDiscuss } from './factory-ui/project-discuss.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { inheritedIssueCaptureProfile } from './factory-ui/stores/settings.mjs';
+import { checkDiscussCloseProof, discussCloseProofFixture } from './flow-browser-discuss-close-proof.mjs';
 import { fixtureRoute } from './flow-browser-routes.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
@@ -132,6 +133,7 @@ export async function discussDispositionBrowserChecks({
     const stale = await capture(service, 'Stale Discuss proposal', true);
     const ambiguous = await capture(service, 'Ambiguous Discuss proposal', true);
     const duplicate = await capture(service, ambiguous.title, true);
+    const closeProof = await discussCloseProofFixture(service);
     const originalOptions = service.projectDiscussOptions;
     const originalDiscuss = service.projectDiscuss;
     const operation = (wording, action, { id, title }, extra) => [
@@ -147,6 +149,7 @@ export async function discussDispositionBrowserChecks({
       operation('Delete Pending Discuss proposal.', 'delete', proposal),
       operation('Delete Stale Discuss proposal.', 'delete', stale),
       operation('Delete Ambiguous Discuss proposal.', 'delete', ambiguous),
+      ...closeProof.commands,
     ];
     service.projectDiscuss = null;
     service.projectDiscussOptions = {
@@ -246,6 +249,17 @@ export async function discussDispositionBrowserChecks({
       );
       assert.ok(blocks.every(({ kind, attempts }) => ['close', 'cleanup'].includes(kind) || attempts.length === 0));
       observations.executedBlocks = blocks.filter(({ attempts }) => attempts.length > 0).map(({ kind }) => kind);
+      await checkDiscussCloseProof(
+        {
+          approvals: page.locator('#discuss-approvals'),
+          submit: (prompt) => submit(page, prompt),
+          message,
+          screenshot,
+          poll,
+          scenarios: observations.scenarios,
+        },
+        closeProof
+      );
     } finally {
       writeFileSync(join(output, 'project-discuss-disposition.json'), JSON.stringify(observations, null, 2) + '\n');
       service.projectDiscuss?.close();

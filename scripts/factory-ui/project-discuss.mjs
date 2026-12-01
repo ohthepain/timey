@@ -789,7 +789,7 @@ export class ProjectDiscuss {
     });
   }
   closeConversation(session) {
-    this.active.get(session.id)?.issueDeletionRequests.forEach((resolve) => resolve(false));
+    this.active.get(session.id)?.issueDecisionRequests.forEach((resolve) => resolve(false));
     this.change(session.id, (saved) => {
       saved.closedAt = stamp();
     });
@@ -802,11 +802,11 @@ export class ProjectDiscuss {
       ),
       'This request is no longer pending.'
     );
-    const resolveDeletion = active.issueDeletionRequests.get(requestId);
-    if (resolveDeletion) {
-      requireThat(['confirm', 'cancel'].includes(response?.decision), 'Confirm or cancel permanent deletion.');
-      active.issueDeletionRequests.delete(requestId);
-      resolveDeletion(response.decision === 'confirm');
+    const resolveDecision = active.issueDecisionRequests.get(requestId);
+    if (resolveDecision) {
+      requireThat(['confirm', 'cancel'].includes(response?.decision), 'Choose Confirm or Cancel.');
+      active.issueDecisionRequests.delete(requestId);
+      resolveDecision(response.decision === 'confirm');
     } else {
       await this.provider(session.id).answer(session, requestId, response);
     }
@@ -819,29 +819,29 @@ export class ProjectDiscuss {
     if (this.closed || this.active.has(id) || session.paused || !session.queue.length || session.activeMessageId)
       return;
     const controller = new AbortController();
-    const active = { controller, issueDeletionRequests: new Map(), title: session.title, ownership: session.ownership };
+    const active = { controller, issueDecisionRequests: new Map(), title: session.title, ownership: session.ownership };
     this.active.set(id, active);
     active.task = this.run(id, controller).finally(() => {
-      for (const resolve of active.issueDeletionRequests.values()) resolve(false);
+      for (const resolve of active.issueDecisionRequests.values()) resolve(false);
       this.active.delete(id);
       if (!this.closed) this.dispatch(id);
     });
     active.task.catch(() => {});
   }
-  async confirmIssueDeletion(id, proposal, { signal, event }) {
+  async confirmIssueDecision(id, method, params, { signal, event }) {
     signal.throwIfAborted();
     requireThat(!this.read(id).closedAt, 'This project conversation is closed.');
-    const { issueDeletionRequests } = this.active.get(id);
+    const { issueDecisionRequests } = this.active.get(id);
     const requestId = randomUUID();
     const { promise, resolve } = Promise.withResolvers();
     const cancel = () => resolve(false);
-    issueDeletionRequests.set(requestId, resolve);
+    issueDecisionRequests.set(requestId, resolve);
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      event({ method: 'ui/approval', params: { method: 'factory/issueDeletion', requestId, params: proposal } });
+      event({ method: 'ui/approval', params: { method, requestId, params } });
       return await promise;
     } finally {
-      issueDeletionRequests.delete(requestId);
+      issueDecisionRequests.delete(requestId);
       signal.removeEventListener('abort', cancel);
     }
   }
@@ -886,7 +886,8 @@ export class ProjectDiscuss {
         prepareIssueCreation: (input) => this.prepareNoteIssue(message, input),
         issueCreated: (issueId) => this.noteIssueCreated(id, message, issueId),
         retainPrototypeFiles: (paths) => this.retainPrototypeFiles(session, paths),
-        confirmIssueDeletion: (proposal) => this.confirmIssueDeletion(id, proposal, context),
+        confirmIssueDeletion: (proposal) => this.confirmIssueDecision(id, 'factory/issueDeletion', proposal, context),
+        confirmIssueClosure: (preview) => this.confirmIssueDecision(id, 'factory/issueClosure', preview, context),
       });
     });
   }

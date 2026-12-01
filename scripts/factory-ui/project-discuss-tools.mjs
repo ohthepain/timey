@@ -165,7 +165,7 @@ export function createProjectDiscussTools(service, options = {}) {
     ...(options.closeIssue && {
       issue_dispose: {
         description:
-          'Use only for an explicit request to close or permanently delete a named issue. Query issues_list for its current revision, reportBasis and closureReasons. Pass the exact issue reference the person named (full ID, #number or exact title). Ask if the target or configured closure reason is ambiguous. For close, pass the configured reason ID and preserve any details. Closing a proposal offers a separate delete request. Delete waits for the person to confirm the exact proposal in Discuss. Report the actual result, including a recorded reason and link for closure, and do not start a flow or verification.',
+          'Use only for an explicit request to close or permanently delete a named issue. Query issues_list for its current revision, reportBasis and closureReasons. Pass the exact issue reference the person named (full ID, #number or exact title). Ask if the target or configured closure reason is ambiguous. For close, pass the configured reason ID and preserve any details. If required child proof is outstanding, Close waits for the person to review and confirm the exception in Discuss. Closing a proposal offers a separate delete request. Delete waits for the person to confirm the exact proposal in Discuss. Report the actual result, including a recorded reason and link for closure, and do not start a flow or verification.',
         schema: z.discriminatedUnion('action', [
           z
             .object({

@@ -602,8 +602,12 @@ The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
 In Project Discuss, name an open, approved issue and a configured reason to close
-it. You can include details to save with the reason. Discuss returns the recorded
-reason and the issue link. To remove an issue awaiting approval, ask to delete
+it. You can include details to save with the reason. If required child proof is
+outstanding, Discuss shows the issue, reason, and outstanding checks. Select
+**Close with outstanding child proof** to record the exception, or **Cancel** to
+leave the issue open. If the issue or proof changes, review and confirm the
+updated details. Discuss returns the recorded reason and the issue link. To
+remove an issue awaiting approval, ask to delete
 the proposal, then confirm permanent deletion of the named proposal. If the
 proposal changes before you confirm, resolve it again before deleting it.
 
