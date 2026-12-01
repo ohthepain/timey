@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { answerBoss, bossMessages, mirroredBossMessages } from './factory-ui/boss-chat.mjs';
+import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
@@ -82,6 +83,43 @@ test('publication orders only pending Merge requests and preserves the current s
   assert.equal(await boss.admission('later', 'later-attempt', later), true);
 });
 
+test('removing a waiting attempt prevents it from rejoining and preserves the current holder', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await boss.enable();
+  assert.equal(await boss.admission('current', 'current-attempt'), true);
+  assert.equal(await boss.admission('waiting', 'waiting-attempt'), false);
+
+  await boss.remove('waiting', 'waiting-attempt', false);
+  await assert.rejects(boss.admission('waiting', 'waiting-attempt'), { code: 'BOSS_QUEUE_REMOVED' });
+  await boss.finish('waiting-attempt');
+  assert.equal((await boss.store.get(boss.key)).value.holder, 'current-attempt');
+  assert.equal(await boss.admission('waiting', 'replacement'), false);
+  await boss.remove('waiting', 'waiting-attempt', false);
+  await boss.finish('current-attempt');
+  assert.equal(await boss.admission('waiting', 'replacement'), true);
+});
+
+test('removal releases a closed holder while protecting live attempts and uncertain writes', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await boss.enable();
+  assert.equal(await boss.admission('closed', 'stale-attempt'), true);
+  await assert.rejects(boss.remove('closed', 'stale-attempt', false), { code: 'BOSS_QUEUE_BUSY' });
+  assert.equal(await boss.admission('next', 'next-attempt'), false);
+  await boss.remove('closed', 'stale-attempt', true);
+  assert.equal(await boss.admission('next', 'next-attempt'), true);
+
+  const identity = { pr: 1, head: 'head', target: 'target' };
+  await boss.grant('next-attempt', identity);
+  await boss.markWrite('next-attempt', identity);
+  await boss.finish('next-attempt', { paused: true, uncertain: true });
+  await assert.rejects(boss.remove('next', 'next-attempt', true), { code: 'BOSS_QUEUE_BUSY' });
+  await boss.recover('next-attempt', () => 'rejected');
+  await boss.remove('next', 'next-attempt', false);
+  assert.deepEqual((await boss.store.get(boss.key)).value.queue, []);
+});
+
 test('only the exact head and target are granted and restart reconciles the precise writer', async (t) => {
   const open = await fixture(t);
   const before = new BossDelivery(await open(), 'fixture/timey', 'dev');
@@ -110,6 +148,114 @@ test('only the exact head and target are granted and restart reconciles the prec
   await restarted.recover('attempt-a', () => assert.fail('The write was already reconciled.'));
   await restarted.finish('attempt-a');
   assert.equal(await restarted.admission('issue-c', 'attempt-c'), false);
+});
+
+test('the Boss releases a closed issue from its saved merge and posts one outcome after restart', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await boss.enable();
+  assert.equal(await boss.admission('finished', 'held-slot'), true);
+  const request = { issueId: 'next', issueNumber: 115, attempt: 'next-attempt', blockId: 'merge' };
+  assert.equal(await boss.requestSlot(request), false);
+  const merged = {
+    pr: 194,
+    url: 'https://github.com/fixture/timey/pull/194',
+    branch: 'dev',
+    revision: 'merge-commit',
+  };
+  const stores = {
+    readIssue: async (id) =>
+      id === 'finished'
+        ? { number: 44, location: 'closed', flow: { merged, blocks: [] } }
+        : { number: 115, location: 'open', flow: null },
+  };
+  const provider = { inspect: () => assert.fail('The saved merge receipt is sufficient.') };
+  const { value } = await boss.store.get(boss.key);
+  const reopened = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await reconcileBossQueue(reopened, value, stores, provider, assert.fail);
+  await reconcileBossQueue(boss, value, stores, provider, assert.fail);
+  assert.equal(await boss.requestSlot(request), true);
+  const messages = await bossMessages(boss.store);
+  assert.equal(messages.filter(({ message }) => /Issue #44 merged/.test(message.text)).length, 1);
+  const [submitted] = messages.filter((row) => row.request?.attempt === request.attempt);
+  assert.equal(messages.length, 3);
+  assert.equal(submitted.message.identity.name, 'Issue #115');
+  assert.equal(submitted.outcome.status, 'queued');
+  assert.equal((await boss.store.get(boss.key)).value.queue[0].requestId, submitted.id);
+});
+
+test('a failed slot request write leaves the queue empty', async (t) => {
+  const open = await fixture(t);
+  const store = await open();
+  const boss = new BossDelivery(store, 'fixture/timey', 'dev');
+  await boss.enable();
+  const commit = store.commit;
+  store.commit = async () => {
+    throw Error('Storage unavailable');
+  };
+  const request = { issueId: 'draft', attempt: 'attempt', blockId: 'merge' };
+  await assert.rejects(boss.requestSlot(request), /Storage unavailable/);
+  store.commit = commit;
+  assert.deepEqual((await store.get(boss.key)).value.queue, []);
+  assert.deepEqual(await bossMessages(store), []);
+  assert.equal(await boss.requestSlot(request), true);
+  assert.equal((await bossMessages(store))[0].outcome.status, 'admitted');
+});
+
+test('the Boss protects a live claim and reconciles only the exact remotely merged PR', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await boss.enable();
+  assert.equal(await boss.admission('issue', 'attempt'), true);
+  const identity = { pr: 41, head: 'candidate', target: 'base' };
+  await boss.grant('attempt', identity);
+  await boss.markWrite('attempt', identity);
+  const claim = { key: 'claims/issue', value: { attemptId: 'attempt' } };
+  await boss.store.commit('hold-fixture-claim', [{ key: claim.key, revision: null }], [claim]);
+  const stores = {
+    readIssue: async () => ({
+      number: 41,
+      location: 'open',
+      flow: { destination: { branch: 'dev', pr: 41 }, workspace: { branch: 'work' }, blocks: [] },
+    }),
+  };
+  const repo = { full_name: 'fixture/timey' };
+  const pr = {
+    number: 41,
+    html_url: 'https://github.com/fixture/timey/pull/41',
+    base: { ref: 'dev', repo },
+    head: { ref: 'work', sha: 'other', repo },
+    merged_at: '2026-12-01T04:16:00Z',
+    merge_commit_sha: 'landed',
+  };
+  let probes = 0;
+  const provider = {
+    config: { repository: repo.full_name },
+    inspect: async () => {
+      probes++;
+      return pr;
+    },
+  };
+  const tick = async () =>
+    reconcileBossQueue(boss, (await boss.store.get(boss.key)).value, stores, provider, assert.fail);
+  await tick();
+  assert.equal(probes, 1);
+  assert.equal((await bossMessages(boss.store)).length, 1);
+  pr.head.sha = identity.head;
+  await tick();
+  assert.equal((await boss.store.get(boss.key)).value.holder, 'attempt');
+  assert.match((await bossMessages(boss.store)).at(-1).message.text, /Issue #41 merged/);
+  const current = await boss.store.get(claim.key);
+  await boss.store.commit(
+    'release-fixture-claim',
+    [{ key: claim.key, revision: current.revision }],
+    [{ key: claim.key, value: null }]
+  );
+  await tick();
+  const { value } = await boss.store.get(boss.key);
+  assert.equal(value.holder, null);
+  assert.deepEqual(value.writes, {});
+  assert.equal((await bossMessages(boss.store)).length, 2);
 });
 
 test('status requests persist an addressed message, mirror its response, and replay only the same input', async (t) => {
@@ -142,6 +288,35 @@ test('status requests persist an addressed message, mirror its response, and rep
   );
   assert.equal((await mirroredBossMessages(store, { id: 'project-discussion' })).length, 2);
   assert.equal((await bossMessages(store)).length, 2);
+});
+
+test('concurrent slot and status requests to one issue greet it once', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await boss.enable();
+  const issue = { kind: 'issue', issueId: 'issue-a', issueNumber: 41 };
+  await Promise.all([
+    boss.requestSlot({ ...issue, attempt: 'issue-a-merge', blockId: 'merge' }),
+    answerBoss(
+      await open(),
+      { ...issue, conversation: 'issue-chat' },
+      {
+        id: 'status-request',
+        identity: { name: 'You', icon: 'chat_notes.png' },
+        createdAt: boss.store.now(),
+        text: '@boss status',
+      }
+    ),
+  ]);
+  const transcript = await mirroredBossMessages(await open(), { ownership: issue });
+  assert.equal(transcript.length, 4);
+  const replies = transcript.filter(({ role }) => role === 'assistant');
+  assert.deepEqual(
+    replies.map(({ identity }) => identity.name),
+    ['The Boss', 'The Boss']
+  );
+  const greetings = replies.flatMap(({ text }) => text.match(/^Hello .+\./) ?? []);
+  assert.deepEqual(greetings, ['Hello issue #41.']);
 });
 
 test('morning cutoff waits for the exact active attempt and records suite failure or target movement', async (t) => {

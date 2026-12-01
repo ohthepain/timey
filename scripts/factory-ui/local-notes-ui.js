@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const root = document.getElementById('local-notes');
-  if (!root) return;
+  if (!root || document.documentElement.dataset.projectIssueRequestEmbed === 'true') return;
   const disclosure = document.getElementById('local-notes-toggle');
   const body = document.getElementById('local-notes-body');
   function setCollapsed(collapsed) {
@@ -24,18 +24,33 @@
   const field = document.getElementById('local-note-text');
   const cancel = document.getElementById('local-note-edit-cancel');
   const save = editor.querySelector('[type="submit"]');
+  const saveModifier = noteSaveModifier();
+  save.setAttribute('aria-keyshortcuts', saveModifier.label + '+Enter');
+  cancel.setAttribute('aria-keyshortcuts', 'Escape');
+  const floatButton = document.getElementById('local-note-float');
+  const dockButton = document.getElementById('local-note-dock');
+  const floating = document.getElementById('floating-local-note');
+  const moveHandle = document.getElementById('floating-local-note-title');
+  const resizeHandle = document.getElementById('floating-local-note-resize');
   const quick = document.getElementById('local-note-quick');
   const status = document.getElementById('local-note-status');
   const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+  const windowMargin = 8;
   let current = { notes: [], basis: '', issueNumbers: {} };
   let busy = false;
   const draftKey = 'timey-local-note-editor-draft:' + location.host;
   const legacyDraftKey = 'timey-local-note-draft:' + location.host;
   let draft = restoreDraft();
   renderEditor();
+  placeEditor();
 
-  function newDraft(text = '') {
-    return { action: 'create', id: crypto.randomUUID(), text };
+  function noteSaveModifier() {
+    const mac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+    return mac ? { label: 'Meta', key: 'metaKey' } : { label: 'Control', key: 'ctrlKey' };
+  }
+
+  function newDraft(text = '', originIssueId) {
+    return { action: 'create', id: crypto.randomUUID(), text, initialText: '', originIssueId };
   }
   function restoreLegacyDraft() {
     const text = sessionStorage.getItem(legacyDraftKey);
@@ -58,8 +73,69 @@
   }
   function renderEditor() {
     field.value = draft ? draft.text : '';
-    save.textContent = draft && draft.action === 'edit' ? 'Save changes' : 'Save note';
     editor.hidden = !draft;
+  }
+
+  function placeEditor() {
+    const bounds = draft?.floating;
+    floating.hidden = !bounds;
+    floatButton.hidden = Boolean(bounds);
+    dockButton.hidden = !bounds;
+    if (bounds) {
+      floating.append(editor, status, resizeHandle);
+      setWindowBounds(bounds);
+    } else {
+      body.insertBefore(editor, list);
+      body.append(status);
+    }
+  }
+  function setWindowBounds({ x, y, width, height }) {
+    const maxWidth = Math.max(0, window.innerWidth - 2 * windowMargin);
+    const maxHeight = Math.max(0, window.innerHeight - 2 * windowMargin);
+    const fittedWidth = Math.min(maxWidth, Math.max(88, width));
+    const fittedHeight = Math.min(maxHeight, Math.max(96, height));
+    const left = Math.max(windowMargin, Math.min(x, window.innerWidth - windowMargin - fittedWidth));
+    const top = Math.max(windowMargin, Math.min(y, window.innerHeight - windowMargin - fittedHeight));
+    Object.assign(floating.style, {
+      left: left + 'px',
+      top: top + 'px',
+      width: fittedWidth + 'px',
+      height: fittedHeight + 'px',
+    });
+    draft.floating = { x: left, y: top, width: fittedWidth, height: fittedHeight };
+    persistDraft();
+  }
+  function adjustWindow(handle, bounds, x, y) {
+    if (handle === resizeHandle) {
+      const width = Math.min(bounds.width + x, window.innerWidth - bounds.x - windowMargin);
+      const height = Math.min(bounds.height + y, window.innerHeight - bounds.y - windowMargin);
+      setWindowBounds({ ...bounds, width, height });
+    } else setWindowBounds({ ...bounds, x: bounds.x + x, y: bounds.y + y });
+  }
+  function handleWindowMotion(handle) {
+    let start;
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      handle.setPointerCapture(event.pointerId);
+      start = { x: event.clientX, y: event.clientY, bounds: draft.floating };
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (!start || !handle.hasPointerCapture(event.pointerId)) return;
+      adjustWindow(handle, start.bounds, event.clientX - start.x, event.clientY - start.y);
+    });
+    handle.addEventListener('lostpointercapture', () => (start = null));
+    handle.addEventListener('keydown', (event) => {
+      const step = event.shiftKey ? 1 : 12;
+      const delta = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+      }[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      adjustWindow(handle, draft.floating, ...delta);
+    });
   }
 
   async function request(path, input) {
@@ -77,9 +153,11 @@
     if (!response.ok) throw Error(result.error || 'Could not save local notes.');
     return result;
   }
-  function issueLinkLabel(issueId) {
+  function issueLink(issueId, label) {
+    if (!issueId) return '';
     const number = current.issueNumbers[issueId];
-    return number == null ? 'Open issue' : `Open issue #${number}`;
+    const text = number == null ? label : `${label} #${number}`;
+    return `<a class="local-note-issue" href="/?issue=${encodeURIComponent(issueId)}">${escape(text)}</a>`;
   }
   function render(value) {
     if (current.basis === value.basis && JSON.stringify(current.issueNumbers) === JSON.stringify(value.issueNumbers))
@@ -96,7 +174,7 @@
       <button type="button" class="small-button" data-note-action="up" data-note="${note.id}" aria-label="Move note up"${index === 0 ? ' disabled' : ''}>↑</button>
       <button type="button" class="small-button" data-note-action="down" data-note="${note.id}" aria-label="Move note down"${index === current.notes.length - 1 ? ' disabled' : ''}>↓</button>
       <button type="button" class="small-button" data-note-action="delete" data-note="${note.id}">Delete</button></div></details>
-      ${note.issueId ? `<a class="local-note-issue" href="/?issue=${encodeURIComponent(note.issueId)}">${escape(issueLinkLabel(note.issueId))}</a>` : ''}</li>`
+      ${issueLink(note.originIssueId, 'Original issue')}${issueLink(note.issueId, 'Open issue')}</li>`
       )
       .join('');
   }
@@ -125,31 +203,51 @@
       root.removeAttribute('aria-busy');
     }
   }
-  function openEditor(nextDraft) {
-    draft = nextDraft;
-    persistDraft();
-    renderEditor();
+  function expandNotes() {
     if (body.hidden) {
       setCollapsed(false);
       window.timeyView.write('local-notes-collapsed', false);
     }
+  }
+  function startingText() {
+    if (draft.action === 'create') return '';
+    return draft.initialText ?? current.notes.find((note) => note.id === draft.id)?.text;
+  }
+  function canDiscardDraft() {
+    return !draft || draft.text === startingText() || window.confirm('Discard unsaved changes to this note?');
+  }
+  function openEditor(nextDraft) {
+    if (draft !== nextDraft) {
+      if (!canDiscardDraft()) return;
+      draft = nextDraft;
+      persistDraft();
+      renderEditor();
+      placeEditor();
+    }
+    if (!draft.floating) expandNotes();
     status.textContent = '';
     field.focus();
   }
+  function currentIssueId() {
+    const params = new URLSearchParams(location.search);
+    if (params.get('projectTab') === 'investigate') return undefined;
+    return params.get('issue') || undefined;
+  }
   function openNewNote() {
     if (busy) return;
-    openEditor(draft?.action === 'create' ? draft : newDraft());
+    openEditor(draft?.action === 'create' ? draft : newDraft('', currentIssueId()));
   }
   function openSavedNote(note) {
-    const saved = { action: 'edit', id: note.id, basis: current.basis, text: note.text };
+    const saved = { action: 'edit', id: note.id, basis: current.basis, text: note.text, initialText: note.text };
     openEditor(draft?.id === note.id ? draft : saved);
   }
   function closeEditor() {
     const restoreFocus = editor.contains(document.activeElement);
-    const noteButton = list.querySelector(`[data-note-edit="${CSS.escape(draft.id)}"]`);
+    const noteButton = body.hidden ? quick : list.querySelector(`[data-note-edit="${CSS.escape(draft.id)}"]`);
     draft = null;
     persistDraft();
     renderEditor();
+    placeEditor();
     if (restoreFocus) (noteButton || quick).focus();
   }
   function openDiscuss(result) {
@@ -162,25 +260,34 @@
     event.preventDefault();
     if (busy || !field.value.trim()) return;
     field.readOnly = true;
-    save.disabled = cancel.disabled = true;
+    save.disabled = cancel.disabled = floatButton.disabled = dockButton.disabled = true;
     try {
-      await change(draft);
+      const { action, id, text, basis, originIssueId } = draft;
+      await change({ action, id, text, basis, originIssueId });
       closeEditor();
       status.textContent = 'Note saved.';
     } catch (error) {
       status.textContent = error.message;
     } finally {
       field.readOnly = false;
-      save.disabled = cancel.disabled = false;
+      save.disabled = cancel.disabled = floatButton.disabled = dockButton.disabled = false;
     }
   });
   field.addEventListener('input', () => {
     if (!draft) return;
-    draft = draft.action === 'create' ? newDraft(field.value) : { ...draft, text: field.value };
+    draft.text = field.value;
     persistDraft();
   });
-  field.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  function isSaveShortcut(event) {
+    return event.key === 'Enter' && event[saveModifier.key];
+  }
+  editor.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancel.click();
+    } else if (isSaveShortcut(event)) {
       event.preventDefault();
       editor.requestSubmit();
     }
@@ -188,6 +295,33 @@
   cancel.addEventListener('click', () => {
     closeEditor();
     status.textContent = '';
+  });
+  floatButton.addEventListener('click', () => {
+    field.style.removeProperty('height');
+    const { width, height, top } = editor.getBoundingClientRect();
+    const { right } = root.getBoundingClientRect();
+    draft.floating = { x: right + windowMargin, y: top, width, height: height * 2 };
+    placeEditor();
+    field.focus();
+  });
+  dockButton.addEventListener('click', () => {
+    delete draft.floating;
+    persistDraft();
+    placeEditor();
+    expandNotes();
+    field.focus();
+  });
+  handleWindowMotion(moveHandle);
+  handleWindowMotion(resizeHandle);
+  window.addEventListener('resize', () => {
+    if (draft?.floating) setWindowBounds(draft.floating);
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    draft = restoreDraft();
+    renderEditor();
+    placeEditor();
+    void refresh();
   });
   quick.addEventListener('click', openNewNote);
   document.addEventListener('keydown', (event) => {

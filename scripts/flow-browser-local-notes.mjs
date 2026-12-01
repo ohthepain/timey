@@ -5,9 +5,142 @@ import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { listAvailableSkills } from './factory-ui/skills.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
-import { writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
 
-export async function localNotesBrowserChecks({ page, service, project, poll, screenshot, output, candidate }) {
+export async function floatNoteBrowserChecks({ page, project, poll, screenshot, output, candidate }) {
+  const issueId = '20261130-floating-note-fixture';
+  const title = 'Original issue for floating notes';
+  const text = 'Keep this floating draft.\nThe second line stays too.';
+  const issueText = 'A note started on the original issue.';
+  const notes = new LocalNotes(project);
+  await writeBrowserIssue(project, { id: issueId, title, body: 'Exercise the original destination.' });
+  try {
+    await page.goto('/');
+    await page.locator('#home-title').waitFor();
+    const quick = page.getByRole('button', { name: '＋ Note' });
+    const field = page.getByRole('textbox', { name: 'Note text' });
+    const inline = page.locator('.local-notes form');
+    const float = page.getByRole('button', { name: 'Float note' });
+    const floating = page.getByRole('region', { name: 'Floating note' });
+    const home = page.locator('.brand');
+    const origin = page.locator(`#issue-list button[data-issue="${issueId}"]`);
+    const waitForOrigin = () =>
+      poll(
+        () => page.locator('#issue-title').innerText(),
+        (value) => value === title,
+        title
+      );
+    await quick.click();
+    const initialEditor = await inline.boundingBox();
+    assert.ok(initialEditor);
+    const controlCenters = await Promise.all(
+      ['Float note', 'Cancel', 'Save'].map(async (name) => {
+        const button = await inline.getByRole('button', { name, exact: true }).boundingBox();
+        return button.y + button.height / 2;
+      })
+    );
+    assert.ok(controlCenters.every((center) => center === controlCenters[0]));
+    const buttonBackground = await float.evaluate((button) => getComputedStyle(button).backgroundColor);
+    assert.equal(buttonBackground, 'rgba(0, 0, 0, 0)');
+    await field.fill(text);
+    await float.click();
+    const opened = await floating.boundingBox();
+    assert.ok(opened);
+    assert.ok(Math.abs(opened.width - initialEditor.width) <= 1);
+    assert.ok(Math.abs(opened.height - 2 * initialEditor.height) <= 1);
+    assert.equal(await field.inputValue(), text);
+
+    await dragNoteWindow(page, page.locator('#floating-local-note-title'), 100, 60);
+    const moved = await floating.boundingBox();
+    assert.ok(moved.x > opened.x && moved.y > opened.y);
+    assert.equal(moved.width, opened.width);
+    assert.equal(moved.height, opened.height);
+    await dragNoteWindow(page, page.locator('#floating-local-note-resize'), 80, 50);
+    const resized = await floating.boundingBox();
+    assert.ok(resized.width > moved.width && resized.height > moved.height);
+
+    await page.goto('/?projectTab=reports');
+    assert.deepEqual(await floating.boundingBox(), resized);
+    assert.equal(await field.inputValue(), text);
+    await origin.click();
+    await waitForOrigin();
+    assert.deepEqual(await floating.boundingBox(), resized);
+    assert.equal(await field.inputValue(), text);
+    await screenshot('floating-local-note');
+    await floating.getByRole('button', { name: 'Dock note' }).click();
+    assert.equal(await floating.isVisible(), false);
+    const docked = await inline.getByRole('textbox', { name: 'Note text' }).inputValue();
+    assert.equal(docked, text);
+    await float.click();
+    await floating.getByRole('button', { name: 'Save' }).click();
+    const projectRow = page
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('button', { name: 'Keep this floating draft.' }) });
+    await projectRow.waitFor();
+    assert.equal(await projectRow.getByRole('link').count(), 0);
+
+    await quick.click();
+    await field.fill(issueText);
+    await float.click();
+    await home.click();
+    await page.locator('#home-title').waitFor();
+    assert.equal(await field.inputValue(), issueText);
+    await floating.getByRole('button', { name: 'Save' }).click();
+    const issueRow = page
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('button', { name: issueText, exact: true }) });
+    await issueRow.waitFor();
+    const issueLink = issueRow.getByRole('link', { name: /^Original issue/ });
+    const savedIssueHref = await issueLink.getAttribute('href');
+    assert.equal(savedIssueHref, '/?issue=' + issueId);
+    await issueLink.click();
+    await waitForOrigin();
+    await issueRow.getByRole('button', { name: issueText }).click();
+
+    await field.fill('Discard this floating edit.');
+    await float.click();
+    await floating.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await floating.waitFor({ state: 'hidden' });
+    await issueRow.getByRole('button', { name: issueText }).click();
+    const afterDiscard = await field.inputValue();
+    assert.equal(afterDiscard, issueText);
+    await inline.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    writeFileSync(
+      join(output, 'float-note-proof.json'),
+      JSON.stringify(
+        {
+          candidate,
+          dimensions: { initialEditor, opened, moved, resized },
+          buttonBackground,
+          draftAfterNavigationAndDock: docked,
+          saves: { project: text, issue: { text: issueText, href: savedIssueHref, title } },
+          cancel: { afterDiscard },
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  } finally {
+    for (const note of notes.view().notes.filter((note) => [text, issueText].includes(note.text))) {
+      notes.action({ action: 'delete', id: note.id, basis: notes.view().basis });
+    }
+    await removeBrowserIssue(project, issueId);
+  }
+}
+
+async function dragNoteWindow(page, handle, dx, dy) {
+  const box = await handle.boundingBox();
+  assert.ok(box);
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 5 });
+  await page.mouse.up();
+}
+
+export async function localNotesBrowserChecks({ page, service, project, poll, screenshot, output, candidate, runner }) {
   if (await page.locator('#discuss-draft').isVisible())
     await page.locator('#discuss-draft').fill('Pending draft at the Notes fixture boundary');
   await page.goto('about:blank');
@@ -44,7 +177,20 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     }),
   };
   const notes = new LocalNotes(project);
-  const second = await checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate });
+  const shortcut = await page.evaluate(() =>
+    /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? 'Meta+Enter' : 'Control+Enter'
+  );
+  const second = await checkInlineEditor({
+    page,
+    notes,
+    project,
+    poll,
+    screenshot,
+    output,
+    candidate,
+    runner,
+    shortcut,
+  });
   const field = page.locator('#local-note-text');
   const quick = page.locator('#local-note-quick');
   const row = page.locator(`[data-note-id="${second.id}"]`);
@@ -80,7 +226,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   await noteRow.locator('summary').click();
   await noteRow.locator('[data-note-action="issue"]').click();
   await page.locator('#capture-dialog[open]').waitFor();
-  assert.equal(await page.locator('#capture-description').inputValue(), 'Edited second thought');
+  assert.equal(await page.locator('#capture-description').inputValue(), second.text);
   await page.locator('#capture-description').fill('An issue from the quick note');
   await page.locator('#capture-form button[type="submit"]').click();
   await page.locator('[data-discuss-delete-note]').waitFor();
@@ -97,7 +243,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   const { issueNumber } = service.flows.selected(issueId);
   assert.ok(Number.isSafeInteger(issueNumber));
   assert.ok(issueNumber > 0);
-  const sidebarLink = page.locator(`[data-note-id="${second.id}"] .local-note-issue`);
+  const sidebarLink = page.locator(`[data-note-id="${second.id}"]`).getByRole('link', { name: /^Open issue/ });
   await sidebarLink.waitFor();
   const conversationUrl = page.url();
   await page.reload();
@@ -156,7 +302,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   for (const note of sentenceNotes) {
     await quick.click();
     await field.fill(note.text);
-    await field.press('Enter');
+    await field.press(shortcut);
     await page.getByRole('button', { name: note.preview, exact: true }).waitFor();
   }
   await page.reload();
@@ -184,7 +330,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   ];
 }
 
-async function checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate }) {
+async function checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate, runner, shortcut }) {
   const issues = ['First issue for the notes draft', 'Second issue for the notes draft'];
   const issueIds = issues.map((_, index) => '20261129-inline-notes-fixture-' + index);
   for (const [index, title] of issues.entries())
@@ -194,8 +340,8 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
   const field = page.locator('#local-note-text');
   const quick = page.locator('#local-note-quick');
   const cancel = page.getByRole('button', { name: 'Cancel', exact: true }).and(page.locator('#local-note-edit-cancel'));
-  const saveChanges = page
-    .getByRole('button', { name: 'Save changes', exact: true })
+  const save = page
+    .getByRole('button', { name: 'Save', exact: true })
     .and(page.locator('#local-note-form button[type="submit"]'));
   const originalRow = page.getByRole('button', { name: original.text, exact: true });
   await originalRow.waitFor();
@@ -215,7 +361,20 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
   await verifyBlankFocus();
 
   const newText = 'Second thought. Keep the entire note.\nIt spans multiple lines.';
-  await field.fill(newText);
+  await field.fill('Second thought. Keep the entire note.');
+  await field.press('Enter');
+  assert.equal(await field.inputValue(), 'Second thought. Keep the entire note.\n');
+  await page.keyboard.insertText('It spans multiple lines.');
+  assert.equal(await field.inputValue(), newText);
+  const buttons = [];
+  for (const [name, button] of [
+    ['Save', save],
+    ['Cancel', cancel],
+  ]) {
+    const background = await button.evaluate((element) => getComputedStyle(element).backgroundColor);
+    assert.equal(background, 'rgba(0, 0, 0, 0)');
+    buttons.push({ name, background });
+  }
   const titles = [];
   for (const index of [1, 0]) {
     await page.locator('#issue-list button[data-issue="' + issueIds[index] + '"]').click();
@@ -229,7 +388,7 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     titles.push(await page.locator('#issue-title').innerText());
   }
   await screenshot('local-notes-draft-after-navigation');
-  await field.press('Enter');
+  await field.press(shortcut);
   const preview = page.getByRole('button', { name: 'Second thought.', exact: true });
   await preview.waitFor();
   const created = notes.view().notes.find(({ text }) => text === newText);
@@ -238,32 +397,25 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
 
   await preview.click();
   assert.equal(await field.inputValue(), newText);
-  await field.fill('Edited second thought');
-  await saveChanges.click();
+  const editedText = 'Edited second thought.\nKeep the line break.';
+  await field.fill(editedText);
+  await save.click();
   const edited = page.locator('[data-note-id="' + created.id + '"]').getByRole('button', {
-    name: 'Edited second thought',
+    name: 'Edited second thought.',
     exact: true,
   });
   await edited.waitFor();
   const saved = notes.get(created.id);
-  assert.equal(saved.text, 'Edited second thought');
+  assert.equal(saved.text, editedText);
   assert.equal(notes.view().notes.length, 2);
-  await edited.click();
-  await field.fill('Discard this draft');
-  await cancel.click();
-  assert.equal(await field.isVisible(), false);
-  assert.deepEqual(notes.get(created.id), saved);
-  await edited.click();
-  const textAfterCancel = await field.inputValue();
-  assert.equal(textAfterCancel, saved.text);
-  await cancel.click();
+  const cancellations = await checkCancelEdit({ edited, field, cancel, notes, saved });
 
   await originalRow.click();
   const staleDraft = 'Edited in the browser';
   await field.fill(staleDraft);
   notes.action({ action: 'edit', id: original.id, text: 'Edited elsewhere', basis: notes.view().basis });
   await page.getByRole('button', { name: 'Edited elsewhere', exact: true }).waitFor();
-  await saveChanges.click();
+  await save.click();
   const conflict = page.getByText('Local notes changed. Refresh before saving this edit.', { exact: true });
   await conflict.waitFor();
   assert.equal(await field.isVisible(), true);
@@ -280,12 +432,18 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     JSON.stringify(
       {
         candidate,
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceClean: candidate.clean,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
         initially: 'Notes list and + Note visible, editor hidden',
         openedBlankAndFocused: ['Alt+N', '+ Note'],
         draftAfterIssueNavigation: { issues: titles, text: newText },
         created,
         edited: saved,
-        textAfterCancel,
+        shortcut,
+        buttons,
+        cancellations,
         conflict: { message: conflictMessage, draft: staleDraft, saved: textAfterConflict },
       },
       null,
@@ -293,6 +451,22 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     ) + '\n'
   );
   return saved;
+}
+
+async function checkCancelEdit({ edited, field, cancel, notes, saved }) {
+  const cancellations = {};
+  await edited.click();
+  for (const method of ['Escape', 'Cancel']) {
+    await field.fill('Discard this draft with ' + method);
+    await (method === 'Escape' ? field.press('Escape') : cancel.click());
+    assert.equal(await field.isVisible(), false);
+    assert.deepEqual(notes.get(saved.id), saved);
+    await edited.click();
+    cancellations[method] = await field.inputValue();
+    assert.equal(cancellations[method], saved.text);
+  }
+  await cancel.click();
+  return cancellations;
 }
 
 async function checkNotesDisclosure({ page, screenshot, candidate, output }) {

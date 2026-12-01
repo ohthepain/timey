@@ -1,6 +1,6 @@
 import { requireThat } from './common.mjs';
 import { assertPublicationIdle } from './flow-delivery.mjs';
-import { resumeDeliveryWrite } from './delivery-connection.mjs';
+import { recoverDeliveryPush, resumeDeliveryWrite } from './delivery-connection.mjs';
 
 export function batchProvider(provider, branch, finalBatch = false) {
   const batchCheck = finalBatch
@@ -9,7 +9,122 @@ export function batchProvider(provider, branch, finalBatch = false) {
   return Object.assign(Object.create(provider), { config: { ...provider.config, target: branch, batchCheck } });
 }
 
-export async function prepareBatchPR(provider, ctx, workspace, connection, lookup, assignment, target, authorize) {
+export async function publishBatchRepair(
+  provider,
+  ctx,
+  workspace,
+  connection,
+  { head, base, remote, invoke, authorize, timing }
+) {
+  const branch = 'boss/repair/' + ctx.flow.bossBatch + '-' + head;
+  const { recorder, identity } = timing;
+  const candidate = { ...identity, branch };
+  const find = () => provider.findByBranch(branch);
+  const pr = await connection.read('Find Boss batch repair PR', find);
+  if (pr) return requireRepairPR(pr, provider.config, branch, head);
+  await connection.read('Batch branch protection', () => provider.targetFreshnessProtection());
+  await recorder.measure('push', candidate, () =>
+    recoverDeliveryPush(connection, {
+      workspace: { ...workspace, branch },
+      remote,
+      head,
+      invoke,
+      validateRemote: authorize,
+      revalidate: authorize,
+      resume: resumeDeliveryWrite(ctx, 'Git push'),
+    })
+  );
+  const operation = 'Publish Boss batch repair PR';
+  return recorder.measure(
+    'publication',
+    candidate,
+    () =>
+      connection.reconcile(operation, {
+        resume: resumeDeliveryWrite(ctx, operation),
+        observe: async () => {
+          const current = await find();
+          return current && requireRepairPR(current, provider.config, branch, head);
+        },
+        validate: authorize,
+        write: () =>
+          provider.publish({ branch }, head, {
+            title: 'Update Boss batch candidate',
+            body:
+              'Move the prepared batch candidate onto its protected integration branch.\n\nPrevious batch head: `' +
+              base +
+              '`.',
+          }),
+      }),
+    ({ number }) => ({ pr: number })
+  );
+}
+
+function requireRepairPR(pr, { target, repository }, branch, head) {
+  requireRepairHead(pr.head, repository, branch, head);
+  requireThat(
+    [pr.base.ref === target, pr.base.repo?.full_name === repository, !pr.draft].every(Boolean),
+    'The Boss batch repair PR destination changed.'
+  );
+  requireThat(pr.state === 'open' || pr.merged_at, 'The Boss batch repair PR was closed before merging.');
+  return pr;
+}
+
+function requireRepairHead(source, repository, branch, head) {
+  requireThat(
+    source.ref === branch && source.sha === head && source.repo?.full_name === repository,
+    'The Boss batch repair PR source changed.'
+  );
+}
+
+export async function mergeBatchRepair(provider, ctx, pr, connection, base, authorize, { recorder, identity }) {
+  const { number, head } = pr;
+  const observe = async () => {
+    const current = requireRepairPR(await provider.inspect(number), provider.config, head.ref, head.sha);
+    return current.merged_at ? current.merge_commit_sha : null;
+  };
+  if (pr.merged_at) return pr.merge_commit_sha;
+  const operation = 'Merge Boss batch repair PR';
+  const beforeMerge = async () => {
+    await authorize();
+    const current = requireRepairPR(await provider.inspect(number), provider.config, head.ref, head.sha);
+    requireThat(!current.merged_at, 'Refresh the already merged Boss batch repair PR.');
+    await recordRepairReadiness(provider, current, base, recorder, { ...identity, pr: number });
+  };
+  const result = await connection.reconcile(operation, {
+    resume: resumeDeliveryWrite(ctx, operation),
+    observe: async () => {
+      const revision = await observe();
+      return revision && { revision };
+    },
+    write: () => provider.merge(number, head.sha, { beforeMerge, requireFreshTarget: true }),
+  });
+  return result.revision;
+}
+
+async function recordRepairReadiness(provider, pr, base, recorder, identity) {
+  try {
+    await recorder.measure('repair-pr-readiness', identity, async () => {
+      const readiness = await provider.ready(pr, pr.head.ref, pr.head.sha, { waitForChecks: true });
+      recorder.checks(identity, readiness.checks);
+      requireThat(readiness.target === base, 'The batch integration branch moved during repair.');
+    });
+  } catch (error) {
+    recorder.checks(identity, error.observedChecks ?? error.githubChecks);
+    throw error;
+  }
+}
+
+export async function prepareBatchPR(
+  provider,
+  ctx,
+  workspace,
+  connection,
+  lookup,
+  assignment,
+  target,
+  authorize,
+  { recorder, identity }
+) {
   const { batch, previousBranches } = assignment;
   const pr = await lookup();
   requireThat(pr, 'Publish the issue PR before requesting batch integration.');
@@ -25,7 +140,9 @@ export async function prepareBatchPR(provider, ctx, workspace, connection, looku
   await connection.read('Batch branch protection', () =>
     batchProvider(provider, batch.branch).targetFreshnessProtection()
   );
-  await retargetBatchPR(provider, ctx, workspace, connection, lookup, pr, batch.branch, authorize);
+  await recorder.measure('publication', { ...identity, pr: pr.number, branch: batch.branch }, () =>
+    retargetBatchPR(provider, ctx, workspace, connection, lookup, pr, batch.branch, authorize)
+  );
   return batch;
 }
 

@@ -3047,6 +3047,31 @@ test('editing a linked PR refreshes its cached open status before a newly observ
   assert.equal(flows.read(flows.selected(f.id)).merged.revision, 'confirmed-merge');
 });
 
+test('a merge receipt older than the issue cannot lock work on a reused branch', async (t) => {
+  const f = fixture(t);
+  const repository = 'test/fixture';
+  const config = { provider: 'github', repository, remote: 'origin', target: 'dev' };
+  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  const issueId = '20261130T174849211-dbfb29f08eafc1a1';
+  const report = `---\nid: ${issueId}\ntitle: New issue\nstate: backlog\ncreated: 2026-11-30T17:48:49.211Z\n---\n\n## Original request\n\nNew work.\n`;
+  writeFileSync(join(f.root, '.issues', issueId + '.md'), report);
+  const mergedAt = '2026-11-10T21:42:12Z';
+  const repo = { full_name: repository };
+  const priorPR = { number: 67, merged_at: mergedAt, head: { ref: 'codex/reused', repo }, base: { ref: 'dev', repo } };
+  const observer = createFlowObserver(f.service, { provider: { config, findIssueBranchPR: async () => priorPR } });
+  const flows = createIssueFlows(f.service, { observer });
+  t.after(() => flows.close());
+  const issue = flows.selected(issueId);
+  const flow = flows.read(issue);
+  flow.workspace = { branch: 'codex/reused' };
+  flow.merged = { pr: 67, branch: 'dev', mergedAt, revision: 'old-merge' };
+  await flows.store.save(flow, flow.revision);
+  const view = await flows.view(issueId);
+  assert.equal(view.issue.readOnly, false);
+  assert.equal(view.flow.merged, undefined);
+  assert.equal(view.environment.pr, null);
+});
+
 test('an unavailable linked PR status refuses edits without changing the saved issue or flow', async (t) => {
   const f = mergedIssueFixture(t, { observed: true });
   f.flows.observer = { observe: async () => ({ remoteError: 'GitHub unavailable' }) };

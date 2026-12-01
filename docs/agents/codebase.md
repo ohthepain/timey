@@ -9,6 +9,9 @@ explains responsibilities and the useful starting points.
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
 keeps notes excluded from Git, and serializes writes with stale-edit protection.
+The sidebar editor moves the active draft into the floating window and retains
+its original issue through navigation. The store keeps that origin separately
+from the issue link created by a later handoff.
 `local-note-routes.mjs` joins notes to project discussion and existing issue
 creation. `ProjectDiscuss.prepareNote` records quiet context and a draft;
 `project-discuss-provider.mjs` passes that context on a later user turn.
@@ -37,7 +40,9 @@ existing target refresh, focused checks, repair, and protected GitHub merge.
 For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
-existing Publish, Merge, and closure route.
+existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
+sealed contributions and matches their requested checks to evidence for the final
+PR candidate. The delivery receipt and Close retain those checks and verdicts.
 `boss-handoff.mjs` records the morning goal and result. `boss-runtime.mjs` runs
 the scheduled suite on an isolated checkout of the observed commit.
 `boss-chat.mjs` stores addressed status requests and projects their outcomes into
@@ -567,6 +572,11 @@ lifecycle Markdown. `issue-decision.mjs` keeps accepted fixes separate from
 explicit user decisions to stop work; `factory-completion.mjs` preserves the
 closure record without marking unfinished stages complete. `issue-cleanup.mjs`
 retains cleanup previews and partial results under `.issues/factory-ui/cleanup/`.
+
+`factory-ui/closure-review.mjs` stores a report and review status per closure
+under `.issues/closure-review/`. The issue's closure ID confirms the record,
+which survives removal of the issue. `closure-review-ui.js` renders the project
+Review tab and reuses the issue decision endpoint for reopening.
 
 `factory-ui/priorities.mjs` reads the project’s ordered priority definitions and
 projects default Major values without backfilling reports. `issue-priority.mjs`

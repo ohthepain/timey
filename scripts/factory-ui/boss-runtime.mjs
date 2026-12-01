@@ -14,6 +14,8 @@ import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { executeCommand } from './flow-executor.mjs';
 import { cleanProjectAssetUploads, ensureProjectStores } from './stores/runtime.mjs';
 import { runBossAssetCleanups } from './boss-policy.mjs';
+import { reconcileBossQueue } from './boss-reconcile.mjs';
+import { StrategyProvider } from './strategy-provider.mjs';
 
 const exec = promisify(execFile);
 
@@ -60,24 +62,39 @@ async function tick(service, { signal, runner, dispatch, openFlows }) {
   if (!config) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
   dispatch('status-requests', () => resumeBossRequests(coordination));
-  const targets = await coordination.list('boss/targets/', ({ value }) =>
-    value.handoff || usesBossBatches(value) ? value : undefined
-  );
   dispatch('asset-cleanup', () =>
     runBossAssetCleanups(coordination, service.projectStores.assetUploadRegistry(), (only, authorize) =>
       cleanProjectAssetUploads(service, { only, authorize })
     )
   );
+  const targets = await coordination.list('boss/targets/', ({ value }) => checkpointTarget(value, config.repository));
   for (const target of targets) {
-    dispatch(target.repository + '/' + target.branch, () =>
-      tickTarget(service, config, coordination, target, signal, runner, openFlows)
-    );
+    const boss = new BossDelivery(coordination, target.repository, target.branch);
+    dispatchTarget(service, config, boss, target, { dispatch, signal, runner, openFlows });
   }
 }
 
-async function tickTarget(service, config, coordination, target, signal, runner, openFlows) {
-  if (target.repository !== config.repository.toLowerCase()) return;
-  const boss = new BossDelivery(coordination, target.repository, target.branch);
+function checkpointTarget(value, repository) {
+  if (value.repository !== repository.toLowerCase()) return;
+  if (trackedTarget(value)) return value;
+}
+
+function trackedTarget(value) {
+  return Boolean(value.handoff || value.queue.length || usesBossBatches(value));
+}
+
+function dispatchTarget(service, config, boss, target, { dispatch, signal, runner, openFlows }) {
+  if (target.handoff || usesBossBatches(target))
+    dispatch('handoff/' + target.branch, () => tickTarget(service, config, boss, target, signal, runner, openFlows));
+  if (target.queue.length) dispatch('queue/' + target.branch, () => reconcileTarget(service, config, boss, target));
+}
+
+function reconcileTarget(service, config, boss, target) {
+  const provider = new StrategyProvider(service.root, config);
+  return reconcileBossQueue(boss, target, service.projectStores, provider, reportBossError);
+}
+
+async function tickTarget(service, config, boss, target, signal, runner, openFlows) {
   if (await pendingCutoffBatch(target, boss, config, openFlows)) return;
   await runMorningHandoff(boss, {
     runner,
@@ -135,7 +152,7 @@ async function prepareBatchIssues(controller, config, boss, pending) {
   }
 }
 
-export function startBossRuntime(service, openFlows) {
+export function startBossRuntime(service, openFlows, manualFixer = false) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
   const pending = new Set();
@@ -149,7 +166,10 @@ export function startBossRuntime(service, openFlows) {
   };
   const { signal } = controller;
   const runner = randomUUID();
-  const run = () => dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
+  const run = () => {
+    dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
+    if (!manualFixer) void service.fixer?.tick()?.catch(reportBossError);
+  };
   const timer = setInterval(run, 15_000);
   timer.unref();
   run();

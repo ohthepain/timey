@@ -1,9 +1,13 @@
+import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
-import { BossDelivery } from './boss-delivery.mjs';
-import { bossMessages } from './boss-chat.mjs';
+import { BossDelivery, canRemoveBossEntry } from './boss-delivery.mjs';
+import { validIdentity } from './stores/coordination.mjs';
+import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart } from './boss-chat.mjs';
+import { createFixerRuntime } from './fixer-runtime.mjs';
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { createProjectApp } from './project-app.mjs';
 import { createFlowChanges } from './flow-changes.mjs';
@@ -75,6 +79,7 @@ import {
   readClarificationSkills,
   projectDiscussionSkills,
   discussChatIndex,
+  recordFixerMessage,
 } from './project-discuss.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
 import { investigationCreatedIssues } from './investigation-history.mjs';
@@ -95,6 +100,7 @@ import { issueStoresView, handleStoreAction, postgresDiskUsage } from './stores/
 import {
   deleteIssueWorktree,
   issueCleanupIdentities,
+  issueHasActiveWork,
   previewIssueCleanup,
   previewIssueCleanupResource,
   previewIssueCleanupWorkspaceSize,
@@ -128,13 +134,23 @@ function isFlowDecision(value, kind) {
   return value.flowRevision !== undefined && value.kind === kind;
 }
 
-export async function decideIssueAndCleanup(service, value) {
+export async function decideIssueAndCleanup(service, value, reviewProof) {
+  if (reviewProof && !reviewProof.current()) return { closureReview: {} };
   if (value.flowRevision !== undefined) {
     requireThat(!flowOwnsIssue(service, value.issueId), 'Wait for the running block or stop it before closing.');
     service.serverControl?.allow('/api/issue-decision', value);
   }
-  const artifact = isFixedAcceptance(value) ? await fixedAcceptanceArtifact(service, value) : null;
-  if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact);
+  let artifact = null;
+  if (isFixedAcceptance(value)) {
+    try {
+      artifact = await fixedAcceptanceArtifact(service, value);
+    } catch (error) {
+      if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+      throw error;
+    }
+    if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+  }
+  if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact, reviewProof);
   return decideWithoutFlowClosure(service, value, artifact);
 }
 
@@ -301,7 +317,10 @@ function issueDiscussAction(service, value) {
     { ...value, ...(action === 'create' && { requestId: 'issue-' + ownership.issueId }) },
     {
       ownership,
-      bossScope: { runId: owningNightRun(service, ownership.issueId) },
+      bossScope: {
+        issueNumber: flows(service).selected(ownership.issueId).issueNumber,
+        runId: owningNightRun(service, ownership.issueId),
+      },
     }
   );
 }
@@ -419,6 +438,7 @@ const independentActions = new Set([
 const localActions = new Map([
   ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
+  ['/api/closure-review', ['review', 'reopen']],
 ]);
 
 function activeFlowControl(service, path, value) {
@@ -461,6 +481,7 @@ function storeReadNeeded(path, query) {
     '/api/issue-storage-report',
     '/api/issue-closure',
     '/api/project-home',
+    '/api/closure-review',
     '/api/project-discuss',
     '/api/issue-discuss',
     '/api/night-discuss',
@@ -630,6 +651,7 @@ async function mutation(service, path, value, onStorageProgress) {
       return assignIssueFolder(service.root, queue.issues, value);
     },
     '/api/issue-decision': () => decideIssueAndCleanup(service, value),
+    '/api/closure-review': () => closureReviewAction(service, value),
   };
   if (Object.hasOwn(routes, path)) return routes[path]();
   throw Error('Unknown operation. No action was taken.');
@@ -668,13 +690,15 @@ export function createFactoryServer(service, options = {}) {
     }
   });
   server.instanceId = randomBytes(16).toString('hex');
+  if (service.reviewMode !== 'preview') attachFixer(service, server.instanceId, options.fixer);
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
-    stopBoss = startBossRuntime(service, () => flows(service));
+    stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual);
   });
   server.once('close', () => {
+    service.fixer?.close();
     stopBoss?.();
     void service.telemetry.close();
     service.flowChanges.close();
@@ -682,6 +706,18 @@ export function createFactoryServer(service, options = {}) {
     void closeProjectStores(service);
   });
   return server;
+}
+
+function attachFixer(service, generation, options) {
+  const coordination = async () => (await ensureProjectStores(service, { display: true })).coordination;
+  service.fixer = createFixerRuntime(service, {
+    generation,
+    openFlows: () => flows(service),
+    onMessage: (assignment, event) => recordFixerMessage(projectDiscuss(service), assignment, event),
+    onCompletion: async (assignment) => recordFixerCompletion(await coordination(), assignment),
+    onRestart: async (restart) => recordFixerRestart(await coordination(), restart),
+    advise: options?.advise,
+  });
 }
 
 function projectAccountOrigin(value) {
@@ -738,6 +774,7 @@ const mutationNotifications = new Map([
   ['/api/issue-storage-move', 'flow'],
   ['/api/project-issue-deletion', 'flow'],
   ['/api/issue-capture', 'flow'],
+  ['/api/closure-review', 'flow'],
 ]);
 
 async function respondToAction(service, request, response, path) {
@@ -853,6 +890,7 @@ async function read(service, request, response, owner) {
     '/api/project-archive-deletion': () => archiveDeletion(service).preview(),
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
     '/api/boss-chat': () => bossView(service),
+    '/api/boss-branches': () => bossBranches(service),
     '/api/issue-discuss': () => discussView(service, conversation, issueDiscussOwner(service, issue(selectedIssue))),
     '/api/folder-discuss': () => {
       const discussion = folderDiscussion(service, Object.fromEntries(url.searchParams));
@@ -931,6 +969,7 @@ async function read(service, request, response, owner) {
       readIssueStorageReport(service.root, issue(url.searchParams.get('issue')), url.searchParams.get('location')),
     '/api/issue-report': () => service.readSavedReport(issue(url.searchParams.get('issue'))),
     '/api/issue': () => issueResponse(service, owner, issue(selectedIssue)),
+    '/api/closure-review': () => readClosureReview(service),
     '/api/issue-closure': () =>
       issueClosureContext(service, issue(selectedIssue), url.searchParams.get('kind') === 'reopen'),
     '/api/queue': () =>
@@ -963,6 +1002,46 @@ async function revealIssueReport(service, issueId) {
   const { path } = service.readSavedReport(issueId);
   await promisify(execFile)('/usr/bin/open', ['-R', join(service.root, path)], { timeout: 5000 });
   return { opened: true };
+}
+
+function reviewReopenAvailable(service, issue) {
+  return (
+    service.reviewMode !== 'preview' &&
+    issue.closed &&
+    issue.closure?.reason !== 'fixed-by' &&
+    !issue.membership &&
+    !service.issueCleanupTasks?.has(issue.id) &&
+    !flows(service).closureBusy(issue.id) &&
+    !issueHasActiveWork(service, issue.id)
+  );
+}
+
+function readClosureReview(service) {
+  return closureReviewDays(
+    service.root,
+    (id) => flows(service).issues(id)[0],
+    (issue) => reviewReopenAvailable(service, issue)
+  );
+}
+
+async function closureReviewAction(service, { id, action, comment }) {
+  service.ownServer();
+  if (action === 'review') return markClosureReviewed(service.root, id);
+  requireThat(action === 'reopen', 'Choose Mark reviewed or Reopen.');
+  const { issueId } = closureReviewEntry(service.root, id);
+  await prepareStoreMutation(service, '/api/issue-decision', { issueId });
+  const workflow = flows(service);
+  const issue = workflow.selected(issueId);
+  requireThat(
+    issue.closure?.review_id === id && reviewReopenAvailable(service, issue),
+    'This closure is no longer eligible to reopen. Refresh the review list.'
+  );
+  return decideIssueAndCleanup(service, {
+    ...issueClosureContext(service, issueId, true),
+    kind: 'reopen',
+    flowRevision: workflow.read(issue).revision,
+    reason: comment,
+  });
 }
 
 function closureReportLocation(root, issueId, reopen) {
@@ -1044,6 +1123,7 @@ const resourceReaders = new Map([
 
 const chatIcons = new Set([
   'chat_folder.png',
+  'chat_gangster.png',
   'chat_king.png',
   'chat_hill-climb.png',
   'chat_grill.png',
@@ -1108,9 +1188,11 @@ function readResource(service, request, response, owner) {
     '/chat-progress.css': 'chat-progress.css',
     '/flow-ui.js': 'flow-ui.js',
     '/flow-order.mjs': 'flow-order.mjs',
+    '/merge-timing-ui.mjs': 'merge-timing-ui.mjs',
     '/flow-interactions.css': 'flow-interactions.css',
     '/branch-repair-ui.js': 'branch-repair-ui.js',
     '/project-home-ui.js': 'project-home-ui.js',
+    '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
     '/github-calls-ui.js': 'github-calls-ui.js',
     '/github-calls.css': 'github-calls.css',
@@ -1127,6 +1209,7 @@ function readResource(service, request, response, owner) {
     '/investigation-flow-controls-ui.js': 'investigation-flow-controls-ui.js',
     '/project-workspace.css': 'project-workspace.css',
     '/project-home.css': 'project-home.css',
+    '/closure-review.css': 'closure-review.css',
     '/issue-folder-drag-ui.js': 'issue-folder-drag-ui.js',
     '/sidebar-files-ui.js': 'sidebar-files-ui.js',
     '/block-model-ui.js': 'block-model-ui.js',
@@ -1204,7 +1287,35 @@ async function bossView(service) {
     bossMessages(store),
   ]);
   const awake = messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
-  return { targets, messages, status: awake ? 'awake' : 'sleeping' };
+  return {
+    targets: targets.map((target) => bossTargetView(service.root, target)),
+    messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
+    status: awake ? 'awake' : 'sleeping',
+  };
+}
+
+function closedBossIssue(root, issueId) {
+  return ['closed', 'archive'].some((location) => existsSync(storedIssuePath(root, issueId, location)));
+}
+
+function bossTargetView(root, target) {
+  const queue = target.queue.map((entry) => ({
+    ...entry,
+    removable: canRemoveBossEntry(target, entry, entry.state === 'active' && closedBossIssue(root, entry.issue)),
+  }));
+  return { ...target, queue };
+}
+
+async function bossBranches(service) {
+  const config = bossDeliveryConfig(service.root);
+  if (!config) return { branches: [] };
+  const remoteRef = `refs/remotes/${config.remote}/`;
+  const branches = (await flowBranches(service.root))
+    .filter(({ ref }) => ref.startsWith(remoteRef))
+    .map(({ ref }) => ref.slice(remoteRef.length))
+    .filter((name) => name !== service.sharedIssues?.branch)
+    .sort();
+  return { branches };
 }
 
 function bossTargetWorking({ active, handoff, batches }) {
@@ -1218,6 +1329,7 @@ function bossTargetWorking({ active, handoff, batches }) {
 
 const bossControls = {
   enable: (boss) => boss.enable(),
+  'remove-issue': (boss, value, service) => removeBossIssue(boss, value, service),
   hold: (boss, { reason }) =>
     boss.update((target) => {
       requireThat(
@@ -1241,6 +1353,19 @@ const bossControls = {
     scheduleBossAssetCleanup(boss, service.projectStores, { ...value, bytes: Number(value.bytes) }),
   'assign-branch': (boss, value, service) => applyBossBranch(boss, value, service),
 };
+
+async function removeBossIssue(boss, { queueIssueId, attempt }, service) {
+  validIdentity(queueIssueId, 'issue ID');
+  validIdentity(attempt, 'attempt ID');
+  await boss.remove(queueIssueId, attempt, await canReleaseClosedBossIssue(service, queueIssueId));
+}
+
+async function canReleaseClosedBossIssue(service, issueId) {
+  if (!closedBossIssue(service.root, issueId)) return false;
+  const stores = service.projectStores;
+  const [issue, claim] = await Promise.all([stores.readIssue(issueId), stores.coordination.get('claims/' + issueId)]);
+  return ['closed', 'archive'].includes(issue.location) && !claim;
+}
 
 async function bossAction(service, value) {
   requireThat(value.confirmed === true, 'Confirm the change to Boss coordination.');
@@ -1289,9 +1414,9 @@ function projectDiscuss(service) {
     },
     home: () => projectHome(service),
     flows: () => flows(service),
-    closeIssue: async (value) => {
+    closeIssue: async (value, reviewProof) => {
       await prepareStoreMutation(service, '/api/issue-decision', value);
-      return decideIssueAndCleanup(service, value);
+      return decideIssueAndCleanup(service, value, reviewProof);
     },
   });
   return service.projectDiscuss;

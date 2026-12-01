@@ -174,14 +174,51 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   } finally {
     await removeConfirmation();
   }
+  await checkLostCloseResponse({ page, dialog, close, flows, id });
   return {
     automatic: false,
-    closed: false,
+    closed: true,
     confirmationOpened: true,
     cancellationKeptOpen: true,
+    recoveredAfterTimeout: true,
     retroAlignment,
     ...beforeClose,
   };
+}
+
+async function checkLostCloseResponse({ page, dialog, close, flows, id }) {
+  const saved = Promise.withResolvers();
+  const route = '**/api/issue-decision';
+  const removeRoute = await fixtureRoute(page, route, async (request) => {
+    try {
+      const response = await request.fetch();
+      assert.equal(response.status(), 200, await response.text());
+      saved.resolve();
+    } catch (error) {
+      saved.reject(error);
+    }
+  });
+  try {
+    await page.evaluate(() => {
+      const timeout = AbortSignal.timeout;
+      AbortSignal.timeout = (ms) => {
+        if (ms !== 30000) return timeout(ms);
+        const controller = new AbortController();
+        window.expireCloseResponse = () => controller.abort(new DOMException('Timed out', 'TimeoutError'));
+        return controller.signal;
+      };
+    });
+    await close.click();
+    await dialog.locator('#confirm-issue-closure').click();
+    await saved.promise;
+    assert.equal(flows.selected(id).closed, true);
+    await page.evaluate(() => window.expireCloseResponse());
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByText('Issue closed.', { exact: true }).waitFor();
+    assert.equal(await close.count(), 0);
+  } finally {
+    await removeRoute();
+  }
 }
 
 function prepareClosureProject(service, project, root) {

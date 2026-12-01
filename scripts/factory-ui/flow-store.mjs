@@ -14,6 +14,7 @@ import { bundledFlow } from './flow-definitions.mjs';
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { staleObservedMerge } from './merged-issue.mjs';
 import { requireThat, writeJson, digest } from './common.mjs';
 
 export function requireIssueId(id) {
@@ -233,7 +234,9 @@ export class FlowStore {
       record.version === 1 && record.issueId === issue.id && Array.isArray(record.blocks),
       'The saved flow needs reconciliation. It was not reset.'
     );
-    return migrateFlow(record, target);
+    const flow = migrateFlow(record, target);
+    if (staleObservedMerge(flow)) delete flow.merged;
+    return flow;
   }
   save(flow, expectedRevision, options = {}) {
     const stores = registeredProjectStores(this.root);

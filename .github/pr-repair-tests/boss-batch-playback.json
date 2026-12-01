@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Flow playback pauses after completion, an admission refusal, and a failed block",
+  "expectedTests": [
+    "issue route Start runs Update Branch without confirmation and Pause lets the active block finish",
+    "Flow notifies watchers when No new actions pauses a route after Work",
+    "issue route Resume pauses on failure and Stop, retries once, and does not recover after restart"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(issue route Start runs Update Branch without confirmation and Pause lets the active block finish|Flow notifies watchers when No new actions pauses a route after Work|issue route Resume pauses on failure and Stop, retries once, and does not recover after restart)$",
+    "scripts/flow.check.mjs"
+  ],
+  "source": {
+    "attemptId": "7c2e43d0-bf34-456e-b277-894f1cbe3f72",
+    "checkout": "2ae349d668b3e7e965b37ccd556d7c4424fa6868",
+    "tree": "fc0552f0cc4e8f23b8cd4c7f615164a9d4dc9deb"
+  }
+}

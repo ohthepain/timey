@@ -358,6 +358,7 @@ export function mergeRepairHistory(folder, attemptId, log) {
           record.failure.evidence = outcome.failureEvidence;
           record.failure.checks = outcome.failedChecks;
           record.failure.handoff = outcome.failureHandoff;
+          record.failure.handoffEventId = outcome.handoffEventId;
           record.checkoutFingerprint = outcome.checkoutFingerprint;
           record.candidate = outcome.candidate;
           record.repairedRevision = outcome.repairedRevision;

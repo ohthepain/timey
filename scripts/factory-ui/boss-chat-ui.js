@@ -5,7 +5,7 @@
     project: 'chat_project.png',
     boss: 'chat_king.png',
     issue: 'chat_issue.png',
-    night: 'chat_night-run.png',
+    fixer: 'chat_gangster.png',
     note: 'icon_chat_notepad.png',
   };
 
@@ -15,7 +15,7 @@
       project: { projectTab: 'discuss', conversation: 'project-discussion' },
       boss: { projectTab: 'boss' },
       issue: { issue: owner, chat: 'issue' },
-      night: { projectTab: 'night', run: owner, nightChat: id },
+      fixer: { issue: owner, chat: 'issue', conversation: id },
       note: { projectTab: 'discuss', conversation: id },
     };
     url.search = new URLSearchParams(routes[kind]);
@@ -35,18 +35,36 @@
       { kind: 'project', title: 'Project Discussion' },
       { kind: 'boss', title: 'The Boss' },
     ];
+    const initialLimit = 8;
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.textContent = 'Show more';
+    let chats = [];
+    let expanded = false;
+    const render = () => {
+      const entries = [...pinned, ...chats];
+      const visible = expanded ? entries : entries.slice(0, initialLimit);
+      nav.replaceChildren(...visible.map(chatLink));
+      if (!expanded && entries.length > initialLimit) nav.append(more);
+    };
+    more.addEventListener('click', () => {
+      expanded = true;
+      render();
+      nav.children[initialLimit]?.focus();
+    });
     let signature;
-    const render = (chats) => {
-      const next = JSON.stringify(chats);
+    const update = (entries) => {
+      const next = JSON.stringify(entries);
       if (next === signature) return;
       signature = next;
-      nav.replaceChildren(...[...pinned, ...chats].map(chatLink));
+      chats = entries;
+      render();
     };
-    render([]);
+    render();
     const refresh = () => {
       if (!document.hidden)
         request('/api/chat-index')
-          .then(render)
+          .then(update)
           .catch(() => {});
     };
     const section = byId('sidebar-chats');
@@ -62,28 +80,62 @@
     setInterval(refresh, 5000);
   }
 
-  function renderTargets(targets) {
-    const container = byId('boss-targets');
-    const rows = targets.map(({ repository, branch, active, queue, handoff, cutoff, hold, batches = [] }) => {
-      const p = document.createElement('p');
-      p.textContent =
-        repository + ' / ' + branch + ' · ' + (active.length ? 'Delivery in progress' : 'Delivery slot open');
-      const list = document.createElement('ul');
-      for (const entry of queue) {
-        const item = document.createElement('li');
-        const link = document.createElement('a');
-        link.href = '/?issue=' + encodeURIComponent(entry.issue);
-        link.textContent = entry.issue;
-        item.append(link, ' · ' + entry.state);
-        list.append(item);
-      }
-      const section = document.createElement('section');
-      section.append(p, list);
-      if (batches.length) section.append(renderBatches(batches));
-      appendTargetDetails(section, { handoff, cutoff, hold });
-      return section;
-    });
-    container.replaceChildren(...rows);
+  function removeButton(branch, entry, remove) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'icon-button';
+    button.textContent = '×';
+    button.setAttribute('aria-label', 'Remove issue ' + entry.issue + ' from Boss queue');
+    button.title = 'Remove from Boss queue';
+    button.onclick = () => {
+      button.disabled = true;
+      void remove({ branch, queueIssueId: entry.issue, attempt: entry.attempt }).finally(
+        () => (button.disabled = false)
+      );
+    };
+    return button;
+  }
+
+  function renderTargets(targets, remove) {
+    byId('boss-targets').replaceChildren(...targets.map((target) => renderTarget(target, remove)));
+  }
+
+  function renderTarget(target, remove) {
+    const section = document.createElement('section');
+    section.append(targetHeading(target), queueList(target, remove));
+    appendBatches(section, target.batches);
+    appendTargetDetails(section, target);
+    return section;
+  }
+
+  function targetHeading({ repository, branch, active }) {
+    const heading = document.createElement('p');
+    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active);
+    return heading;
+  }
+
+  function deliveryLabel(active) {
+    return active.length ? 'Delivery in progress' : 'Delivery slot open';
+  }
+
+  function queueList({ branch, queue }, remove) {
+    const list = document.createElement('ul');
+    for (const entry of queue) list.append(queueItem(branch, entry, remove));
+    return list;
+  }
+
+  function queueItem(branch, entry, remove) {
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '/?issue=' + encodeURIComponent(entry.issue);
+    link.textContent = entry.issue;
+    item.append(link, ' · ' + entry.state);
+    if (entry.removable) item.append(removeButton(branch, entry, remove));
+    return item;
+  }
+
+  function appendBatches(section, batches = []) {
+    if (batches.length) section.append(renderBatches(batches));
   }
 
   function renderBatches(batches) {
@@ -133,22 +185,17 @@
   function renderMessages(messages) {
     const escape = window.timeyEscapeHTML;
     const markup = messages
-      .map(({ id, type, message, outcome }) => {
-        const question = window.chatMessageMarkup({
-          id: message.id,
-          user: message.role === 'user',
-          label: message.identity.name,
-          icon: message.identity.icon,
-          content: window.timeyChatMarkdown(message.text),
-        });
-        if (!outcome || type === 'delivery-outcome') return question;
-        const confirmation = window.chatMessageMarkup({
-          id,
-          label: 'The Boss',
-          icon: icons.boss,
-          content: escape(outcome.summary),
-        });
-        return `<section id="${escape(id)}">${question}${confirmation}</section>`;
+      .map(({ id, entries }) => {
+        const messages = entries.map((message) =>
+          window.chatMessageMarkup({
+            id: message.id,
+            user: message.role === 'user',
+            label: message.identity.name,
+            icon: message.identity.icon,
+            content: window.timeyChatMarkdown(message.text),
+          })
+        );
+        return `<section id="${escape(id)}">${messages.join('')}</section>`;
       })
       .join('');
     window.timeyView.render(byId('boss-messages'), markup, 'boss-messages');
@@ -158,8 +205,21 @@
       if (entry) {
         entry.scrollIntoView({ block: 'nearest' });
         renderMessages.scrolled = true;
+        return true;
       }
     }
+  }
+
+  function followChat(panel) {
+    let opened = false;
+    return () => {
+      const follow = !panel.hidden && (!opened || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 24);
+      if (!panel.hidden) opened = true;
+      return (messages) => {
+        const linked = renderMessages(messages);
+        if ([follow, !linked, messages.length].every(Boolean)) panel.scrollTop = panel.scrollHeight;
+      };
+    };
   }
 
   async function controlInput(request, form, action) {
@@ -197,26 +257,66 @@
     });
   }
 
+  function loadManagedTargets(request) {
+    const select = byId('boss-enable').elements.branch;
+    const placeholder = select.options[0];
+    let visible = false;
+    let loading;
+    return (next) => {
+      if (visible === next) return;
+      visible = next;
+      if (!visible || loading) return;
+      placeholder.textContent = 'Loading branches…';
+      loading = request('/api/boss-branches')
+        .then(({ branches }) => {
+          const selected = select.value;
+          placeholder.textContent = branches.length ? 'Choose a branch' : 'No delivery branches found';
+          select.replaceChildren(placeholder, ...branches.map((branch) => new Option(branch, branch)));
+          select.value = branches.includes(selected) ? selected : '';
+        })
+        .catch(() => {
+          placeholder.textContent = 'Could not load delivery branches';
+          select.replaceChildren(placeholder);
+          select.value = '';
+        })
+        .finally(() => {
+          loading = null;
+        });
+    };
+  }
+
   window.createBossChatUI = ({ request, post }) => {
     showChats(request);
     const panel = byId('project-boss');
+    const prepareChatRender = followChat(panel);
     const error = byId('boss-read-error');
+    let renderedTargets;
     const render = ({ status, targets, messages }) => {
       error.hidden = true;
       byId('boss-status').textContent = status === 'awake' ? 'Awake' : 'Sleeping';
-      renderTargets(targets);
-      renderMessages(messages);
+      const renderChat = prepareChatRender();
+      const signature = JSON.stringify(targets);
+      if (signature !== renderedTargets) {
+        renderTargets(targets, remove);
+        renderedTargets = signature;
+      }
+      renderChat(messages);
     };
     const showError = (failure) => {
       error.hidden = false;
       error.textContent = failure.message;
     };
+    const remove = (entry) =>
+      post('boss-action', { ...entry, action: 'remove-issue', confirmed: true })
+        .then(render)
+        .catch(showError);
     const refresh = () => request('/api/boss-chat').then(render).catch(showError);
     bindControls(request, post, render);
     setInterval(() => {
       if (!panel.hidden && !document.hidden) void refresh();
     }, 1500);
     return {
+      setAdminVisible: loadManagedTargets(request),
       setVisible(visible) {
         if (panel.hidden === !visible) return;
         panel.hidden = !visible;

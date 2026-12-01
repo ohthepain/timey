@@ -234,6 +234,7 @@ export async function cleanProjectAssetUploads(service, { only, authorize } = {}
   const task = backgroundAction('asset-cleanup', assetCleanupRole, 'Artifact cleanup', basename(service.root));
   service.issueStorageTasks ||= new Set();
   service.issueStorageTasks.add(task);
+  service.flowChanges?.notify('actions');
   const pending = observeActivity('stores', 'Artifact cleanup', diagnosticContext(service.root), () =>
     collectS3Uploads(runtime.project, artifactUploadRegistry(runtime), {
       session: artifactOwner(runtime).session,
@@ -256,6 +257,7 @@ export async function cleanProjectAssetUploads(service, { only, authorize } = {}
   } finally {
     runtime.assetCleanup = null;
     service.issueStorageTasks.delete(task);
+    service.flowChanges?.notify('actions');
   }
 }
 

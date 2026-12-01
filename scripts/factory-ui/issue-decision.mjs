@@ -1,3 +1,4 @@
+import { prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
 import { requireUnmergedIssue } from './merged-issue.mjs';
 import { DeliveryStore } from '../issue-delivery-store.mjs';
 import { decisionBasis, retainAcceptedResult } from './recorded-result.mjs';
@@ -97,6 +98,7 @@ export function decideIssue(
       location,
       moveTo,
       flowReopen,
+      artifact,
     });
     return afterReportWrite(decision, (decision) => {
       if (shared) {
@@ -228,7 +230,16 @@ function applyClosure(result, choice, reason, target, dismissed) {
   result.notes = `${choice.description} ${reason.trim()} Closing without completing the work. Existing checks and unfinished steps remain unchanged.`;
   result.stage_records = [{ state: target, outcome: 'completed', actor: 'human', reason: result.summary }];
 }
-function recordDecision(service, issue, run, result, evidence, target, basis, { location, moveTo, flowReopen }) {
+function recordDecision(
+  service,
+  issue,
+  run,
+  result,
+  evidence,
+  target,
+  basis,
+  { location, moveTo, flowReopen, artifact }
+) {
   const summary = result.summary,
     id = issue.id,
     state = issue.state;
@@ -241,6 +252,8 @@ function recordDecision(service, issue, run, result, evidence, target, basis, { 
       ) === basis,
       'The issue changed. Refresh before deciding.'
     );
+    retainClosureReviews(service.root, issue);
+    prepareClosureReview(service.root, issue, result.closure, artifact);
     const publishedMove = moveTo && registeredProjectStores(service.root);
     const preparation = flowReopen ? service.flows.prepareReopenedFlow({ issueId: id }) : undefined;
     const review = afterReportWrite(preparation, () =>
@@ -248,14 +261,16 @@ function recordDecision(service, issue, run, result, evidence, target, basis, { 
     );
     return afterReportWrite(
       review,
-      () =>
-        afterReportWrite(
+      () => {
+        retainClosureReviews(service.root, { id, closure: result.closure });
+        return afterReportWrite(
           moveTo && !publishedMove ? moveStoredIssue(service.root, id, location, moveTo) : undefined,
           () => {
             service.store.update(run, { issueId: id, issueState: state, status: 'completed', summary, result });
             return { state: target };
           }
-        ),
+        );
+      },
       {
         onFailure: (error) => {
           service.store.update(run, { issueId: id, issueState: state, status: 'blocked', summary: error.message });

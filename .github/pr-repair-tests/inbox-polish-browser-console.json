@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "name": "Local notes capture and handoff preserve flow",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--local-notes",
+    "--float-note",
+    "--issue-annotations",
+    "--project-discuss",
+    "--pinned-chat-composer",
+    "--investigation-reports",
+    "--issue-blocker-retries",
+    "--inbox-chat-reading",
+    "--chat-progress",
+    "--boss-conversation",
+    "--project-navigation"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "7d998c32-28dd-47d4-817c-5b4b25ea290f",
+    "checkout": "2226248418fe185bbb70be342151ffa7b5ccac85",
+    "tree": "a48bab0ba9f93802ae378a6027139a5d6db29b60"
+  }
+}

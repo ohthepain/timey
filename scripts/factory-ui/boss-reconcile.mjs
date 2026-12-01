@@ -1,0 +1,110 @@
+import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
+import { reconcileBossEntry } from './boss-delivery.mjs';
+import { lookupFlowPR } from './flow-delivery.mjs';
+import { mergedDelivery } from './merged-issue.mjs';
+
+function messageInput(entry, flow) {
+  const { blocks = [] } = flow ?? {};
+  const { id = 'merge', attempts = [] } = blocks.find(({ kind }) => kind === 'merge') ?? {};
+  const { nightRunId = null } = attempts.find(({ id }) => id === entry.attempt) ?? {};
+  const params = new URLSearchParams({ issue: entry.issue, block: id });
+  return {
+    attempt: entry.attempt,
+    scope: { conversation: 'project-discussion', issueId: entry.issue, runId: nightRunId },
+    operation: '/?' + params,
+  };
+}
+
+function matchesMerge(receipt, branch, scope, write) {
+  const { revision, url = '', pr, head } = receipt;
+  return [
+    revision,
+    branch === scope.branch,
+    url.toLowerCase() === 'https://github.com/' + scope.repository + '/pull/' + pr,
+    matchesWrite(write, pr, head),
+  ].every(Boolean);
+}
+
+function matchesWrite(write, pr, head) {
+  if (!write) return true;
+  return write.pr === pr && write.head === head;
+}
+
+async function observeMerge(provider, flow, number) {
+  const pr = await lookupFlowPR(provider, flow.workspace?.branch, number);
+  if (!pr?.merged_at) return;
+  return {
+    pr: number,
+    url: pr.html_url,
+    branch: pr.base.ref,
+    head: pr.head.sha,
+    revision: pr.merge_commit_sha,
+  };
+}
+
+async function confirmedMerge(provider, flow, scope, write) {
+  const { destination = {} } = flow;
+  const saved = mergedDelivery(flow);
+  return acceptedMerge(saved, destination.branch, scope, write) ?? confirmedRemoteMerge(provider, flow, scope, write);
+}
+
+async function confirmedRemoteMerge(provider, flow, scope, write) {
+  const { destination = {} } = flow;
+  const number = write?.pr ?? destination.pr;
+  if (!Number.isSafeInteger(number)) return;
+  const remote = await observeMerge(provider, flow, number);
+  return acceptedMerge(remote, destination.branch, scope, write);
+}
+
+function acceptedMerge(merged, branch, scope, write) {
+  if (merged && matchesMerge(merged, merged.branch ?? branch, scope, write)) return merged;
+}
+
+async function reconcileEntry(boss, entry, write, stores, provider) {
+  const issue = await stores.readIssue(entry.issue);
+  const { flow } = issue;
+  const input = messageInput(entry, flow);
+  const name = issue.number ? 'Issue #' + issue.number : 'Issue ' + entry.issue;
+  const branch = boss.scope.branch;
+  if (!entry.requestId)
+    await recordQueueMessage(boss.store, {
+      ...input,
+      createdAt: entry.queuedAt,
+      summary: name + ' joined the merge queue for `' + branch + '`.',
+    });
+  const outcome = await entryOutcome(issue, provider, boss.scope, write, name);
+  if (outcome) await recordEntryOutcome(boss, entry, write, input, outcome);
+}
+
+async function recordEntryOutcome(boss, entry, write, input, { merged, summary }) {
+  const message = { ...input, summary };
+  if (await boss.store.get('claims/' + entry.issue)) {
+    if (merged) await recordDeliveryMessage(boss.store, message);
+    return;
+  }
+  await reconcileBossEntry(boss, entry, write, deliveryOutcomeWrite(boss.store, message));
+}
+
+async function entryOutcome(issue, provider, scope, write, name) {
+  const flow = issue.flow ?? { blocks: [] };
+  const merged = await confirmedMerge(provider, flow, scope, write);
+  const summary = merged
+    ? name + ' merged into `' + scope.branch + '` in [PR #' + merged.pr + '](' + merged.url + ').'
+    : closedEntrySummary(issue, write, name);
+  if (summary) return { merged, summary };
+}
+
+function closedEntrySummary(issue, write, name) {
+  if (write || !['closed', 'archive'].includes(issue.location)) return;
+  return name + ' was closed. I released its merge queue entry.';
+}
+
+export async function reconcileBossQueue(boss, target, stores, provider, onError) {
+  for (const entry of target.queue) {
+    try {
+      await reconcileEntry(boss, entry, target.writes[entry.attempt], stores, provider);
+    } catch (error) {
+      onError(error);
+    }
+  }
+}

@@ -10,6 +10,7 @@ import { atMorningCutoff, tooLateForDelivery } from './boss-handoff.mjs';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
+import { bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
 
 const emptyTarget = (scope) => ({ ...scope, managed: false, active: [], queue: [], holder: null, writes: {} });
 const requireHolder = (target, attempt) =>
@@ -57,11 +58,13 @@ function isNext(target, entry, attempt, now) {
   ].every(Boolean);
 }
 
-function admitManaged(target, issue, attempt, now, publishedAt, batchFinal) {
+function admitManaged(target, request, now, requestId) {
+  const { issueId: issue, attempt, publishedAt, batchFinal } = request;
   const batching = usesBossBatches(target);
   if (batching) sealBatch(target, now);
   else updateCutoff(target, now);
   const entry = queueEntry(target, issue, attempt, now, publishedAt, batchFinal);
+  if (entry.attempt === attempt) entry.requestId = requestId;
   if (!isNext(target, entry, attempt, now)) return false;
   assignAdmissionBatch(target, entry, now, batching);
   entry.state = 'active';
@@ -94,6 +97,16 @@ function releaseQueueEntry(target, attempt, paused) {
   delete entry.grant;
 }
 
+export function canRemoveBossEntry(target, entry, closed) {
+  return !target.writes[entry.attempt] && (entry.state !== 'active' || closed);
+}
+
+function releaseAttempt(target, attempt, paused) {
+  target.active = target.active.filter((owner) => owner !== attempt);
+  if (target.holder === attempt) target.holder = null;
+  releaseQueueEntry(target, attempt, paused);
+}
+
 const readRevision = (read) => read?.revision ?? null;
 
 function changeTarget(read, scope, change) {
@@ -103,11 +116,16 @@ function changeTarget(read, scope, change) {
   return { target, result, changed: inputDigest(target) !== basis, revision: readRevision(read) };
 }
 
-export async function waitForBoss(boss, issue, attempt, signal, progress, publishedAt, batchFinal) {
+async function newMessage(store, message) {
+  if (!message || (await store.get(message.key))) return { checks: [], effects: [] };
+  return bossReplyWrites(store, message);
+}
+
+export async function waitForBoss(boss, request, signal, progress) {
   let announced = false;
   for (;;) {
     signal.throwIfAborted();
-    if (await boss.admission(issue, attempt, publishedAt, batchFinal)) return;
+    if (await boss.requestSlot(request)) return;
     await waitForAdmission(boss, announced, progress);
     announced = true;
     await delay(1000, undefined, { signal });
@@ -189,17 +207,22 @@ export class BossDelivery {
     this.key = 'boss/targets/' + inputDigest(this.scope);
   }
 
-  async update(change) {
+  async update(change, effect = () => undefined) {
     const read = await this.store.get(this.key);
     const { target, result, changed, revision } = changeTarget(read, this.scope, change);
     if (!changed) return result;
-    if (await this.save(revision, target)) return result;
-    return this.update(change);
+    const { checks, effects } = await newMessage(this.store, effect(target, result));
+    if (await this.save(revision, target, checks, effects)) return result;
+    return this.update(change, effect);
   }
 
-  async save(revision, target) {
+  async save(revision, target, checks = [], effects = []) {
     try {
-      await this.store.commit(randomUUID(), [{ key: this.key, revision }], [{ key: this.key, value: target }]);
+      await this.store.commit(
+        randomUUID(),
+        [{ key: this.key, revision }, ...checks],
+        [{ key: this.key, value: target }, ...effects]
+      );
       return true;
     } catch (error) {
       if (error.code !== 'STORE_CONFLICT') throw error;
@@ -215,13 +238,29 @@ export class BossDelivery {
   }
 
   admission(issue, attempt, publishedAt, batchFinal) {
+    return this.requestSlot({ issueId: issue, attempt, publishedAt, batchFinal, blockId: 'merge' });
+  }
+
+  requestSlot(request) {
+    const id = slotRequestId(this.scope, request.attempt);
+    const now = this.store.now();
+    return this.update(
+      (target) => admit(target, request, this.store.now(), id),
+      (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted)
+    );
+  }
+
+  remove(issue, attempt, closed) {
     return this.update((target) => {
-      if (target.active.includes(attempt)) return true;
-      if (!target.managed) {
-        target.active.push(attempt);
-        return true;
-      }
-      return admitManaged(target, issue, attempt, this.store.now(), publishedAt, batchFinal);
+      const entry = target.queue.find((item) => item.issue === issue && item.attempt === attempt);
+      if (!entry) return;
+      assertStoreState(
+        canRemoveBossEntry(target, entry, closed),
+        'BOSS_QUEUE_BUSY',
+        'Finish or stop the active merge and reconcile any uncertain GitHub write before removing it.'
+      );
+      if (entry.state === 'waiting') (target.removedWaiting ??= []).push(attempt);
+      releaseAttempt(target, attempt, false);
     });
   }
 
@@ -279,11 +318,10 @@ export class BossDelivery {
 
   finish(attempt, { paused = false, uncertain = false, elapsedMs, result } = {}) {
     return this.update((target) => {
+      if (target.removedWaiting) target.removedWaiting = target.removedWaiting.filter((id) => id !== attempt);
       recordBatchLanding(target, attempt, result);
       if (!uncertain) delete target.writes[attempt];
-      target.active = target.active.filter((owner) => owner !== attempt);
-      if (target.holder === attempt) target.holder = null;
-      releaseQueueEntry(target, attempt, paused);
+      releaseAttempt(target, attempt, paused);
       retainDeliveryTime(target, elapsedMs);
       if (usesBossBatches(target)) sealBatch(target, this.store.now());
     });
@@ -307,6 +345,34 @@ export class BossDelivery {
   }
 }
 
+function admit(target, request, now, id) {
+  const { attempt } = request;
+  assertStoreState(!target.removedWaiting?.includes(attempt), 'BOSS_QUEUE_REMOVED', 'Removed from the Boss queue.');
+  if (target.active.includes(attempt)) return true;
+  if (!target.managed) {
+    target.active.push(attempt);
+    return true;
+  }
+  return admitManaged(target, request, now, id);
+}
+
+function acceptedRequestMessage(target, request, id, now, admitted) {
+  if (target.queue.some((entry) => entry.requestId === id))
+    return slotRequestMessage(id, target, request, now, admitted);
+}
+
 function recoveryStatus(observed) {
   return observed?.revision ? 'merged' : observed;
+}
+
+export async function reconcileBossEntry(boss, entry, write, message) {
+  const read = await boss.store.get(boss.key);
+  if (!read) return;
+  const target = read.value;
+  const current = target.queue.find(({ attempt }) => attempt === entry.attempt);
+  if (inputDigest([current, target.writes[entry.attempt]]) !== inputDigest([entry, write])) return;
+  delete target.writes[entry.attempt];
+  releaseAttempt(target, entry.attempt, false);
+  const { checks, effects } = await newMessage(boss.store, message);
+  await boss.save(read.revision, target, [{ key: 'claims/' + entry.issue, revision: null }, ...checks], effects);
 }

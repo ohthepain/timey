@@ -828,6 +828,7 @@ export class FactoryUI {
     return { answered: true };
   }
   close() {
+    this.fixer?.close();
     this.projectApp?.close();
     this.projectDiscuss?.close();
     this.projectHome?.close();
