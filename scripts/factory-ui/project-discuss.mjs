@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requireThat, writeJson } from './common.mjs';
 import { readModelSettings } from './model-settings.mjs';
@@ -426,7 +426,11 @@ export class ProjectDiscuss {
   }
   async coordinationView(view) {
     if (!view.selected || this.service.reviewMode === 'preview') return view;
-    const messages = await mirroredBossMessages(this.service.projectStores?.coordination, view.selected);
+    const messages = await mirroredBossMessages(
+      this.service.projectStores?.coordination,
+      view.selected,
+      basename(this.service.root)
+    );
     view.selected.messages = [...view.selected.messages, ...messages].sort((a, b) =>
       (a.createdAt || '').localeCompare(b.createdAt || '')
     );
