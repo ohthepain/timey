@@ -490,6 +490,8 @@ reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
 the order and destinations of the project tabs, and the shared Factory controls.
+It measures desktop tab centering, Admin placement, the Git hash and settings
+gear, and the two monitors on the second row.
 It checks that the Discuss tab has an accessible name and displays the Project
 chat icon.
 It saves desktop and narrow
