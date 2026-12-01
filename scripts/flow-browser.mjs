@@ -29,6 +29,7 @@ import {
   blockerWorkspaceChecks,
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
+import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
@@ -196,6 +197,8 @@ const assets = [
   'hotkeys-ui.js',
   'investigation-followups-ui.js',
   'project-home-ui.js',
+  'closure-review-ui.js',
+  'closure-review.css',
   'project-night-ui.js',
   'project-telemetry-ui.js',
   'project-telemetry.css',
@@ -3502,6 +3505,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--retro-report'], () =>
     retroReportBrowserChecks({ page, project, service, output, root, poll, candidate, runner })
+  );
+  await check(flowBrowserScenarioNames['--closure-review'], () =>
+    closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, screenshot })
   );
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;

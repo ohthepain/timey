@@ -1,0 +1,131 @@
+import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { digest, readJson, requireThat, writeJson } from './common.mjs';
+
+const directory = (root) => join(root, '.issues/closure-review');
+const entryPath = (root, id, suffix = '.json') => join(directory(root), id + suffix);
+const validId = (id) => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
+
+function recordedObservations(issue) {
+  const human = (issue.human_checks ?? [])
+    .filter(({ kind, status }) => kind === 'evidence' && status === 'passed')
+    .map(({ result, evidence_refs }) => ({ text: result, evidence: evidence_refs }));
+  const automated = (issue.plan_verification?.steps ?? [])
+    .flatMap(({ criteria }) => criteria)
+    .filter(({ status, evidence, human_check_id }) => status === 'passed' && evidence?.length && !human_check_id)
+    .map(({ text, evidence }) => ({ text, evidence }));
+  return [...human, ...automated].filter(({ text }) => typeof text === 'string' && text.trim());
+}
+
+export function closureBrowserBehaviors(replay) {
+  return (replay?.scenarios ?? [])
+    .filter(({ passed, name }) => passed === true && typeof name === 'string' && name.trim())
+    .map(({ name }) => `The browser check “${name.trim()}” passed.`);
+}
+
+function earlierObservations(root, issue, closure) {
+  if (closure.reason === 'fixed') return [];
+  const previous = issue.closure_history?.at(-1)?.review_id;
+  return findReviewEntry(root, previous)?.observations;
+}
+
+function reviewObservations(root, issue, closure, artifact) {
+  const observations = recordedObservations(issue).map((item) => ({
+    key: digest(JSON.stringify(item)),
+    text: item.text.trim(),
+  }));
+  const rejected = new Set(earlierObservations(root, issue, closure));
+  const current = observations.filter(({ key }) => !rejected.has(key));
+  const { reviewBehaviors = [] } = artifact || {};
+  return {
+    observations: observations.map(({ key }) => key),
+    behaviors: [...new Set([...current.map(({ text }) => text), ...reviewBehaviors])],
+  };
+}
+
+function isBossBatch(root, issueId) {
+  const path = join(root, '.issues/flows', issueId, 'flow.json');
+  return existsSync(path) && Boolean(readJson(path).bossBatch);
+}
+
+export function prepareClosureReview(root, issue, closure, artifact) {
+  if (!closure || isBossBatch(root, issue.id)) return;
+  const id = randomUUID();
+  const entry = {
+    id,
+    issueId: issue.id,
+    title: issue.title,
+    closedAt: closure.at,
+    reviewedAt: null,
+    ...reviewObservations(root, issue, closure, artifact),
+  };
+  mkdirSync(directory(root), { recursive: true });
+  writeJson(entryPath(root, id, '.pending'), entry);
+  closure.review_id = id;
+}
+
+function confirmReview(root, issueId, id) {
+  const pending = entryPath(root, id, '.pending');
+  if (existsSync(pending) && readJson(pending).issueId === issueId) renameSync(pending, entryPath(root, id));
+}
+
+// The report's closure ID confirms the transition even if the runner stopped before the rename.
+export function retainClosureReviews(root, { id: issueId, closure_history = [], closure = {} } = {}) {
+  const closures = [...closure_history, closure].filter(Boolean);
+  const ids = new Set(closures.map(({ review_id }) => review_id).filter(validId));
+  for (const id of ids) confirmReview(root, issueId, id);
+}
+
+function findReviewEntry(root, id) {
+  if (validId(id) && existsSync(entryPath(root, id))) return readJson(entryPath(root, id));
+}
+
+export function closureReviewEntry(root, id) {
+  const entry = findReviewEntry(root, id);
+  requireThat(entry, 'Choose a saved closure review.');
+  return entry;
+}
+
+export function markClosureReviewed(root, id) {
+  const entry = closureReviewEntry(root, id);
+  if (!entry.reviewedAt) writeJson(entryPath(root, id), { ...entry, reviewedAt: new Date().toISOString() });
+  return { reviewed: true };
+}
+
+function pendingReviews(root) {
+  return readdirSync(directory(root), { withFileTypes: true })
+    .filter((file) => file.isFile() && file.name.endsWith('.pending'))
+    .map(({ name }) => readJson(join(directory(root), name)));
+}
+
+function byDate(root) {
+  return readdirSync(directory(root))
+    .filter((name) => name.endsWith('.json') && validId(name.slice(0, -5)))
+    .map((name) => closureReviewEntry(root, name.slice(0, -5)))
+    .sort((a, b) => b.closedAt.localeCompare(a.closedAt) || b.id.localeCompare(a.id));
+}
+
+function reviewView({ observations: _observations, ...entry }, issue, canReopen) {
+  return {
+    ...entry,
+    issueExists: Boolean(issue),
+    canReopen: issue?.closure?.review_id === entry.id && canReopen(issue),
+  };
+}
+
+export function closureReviewDays(root, findIssue, canReopen) {
+  if (!existsSync(directory(root))) return { days: [] };
+  const issues = new Map();
+  function original(issueId) {
+    if (!issues.has(issueId)) issues.set(issueId, findIssue(issueId));
+    return issues.get(issueId);
+  }
+  for (const { issueId } of pendingReviews(root)) retainClosureReviews(root, original(issueId));
+  const groups = Map.groupBy(byDate(root), ({ closedAt }) => closedAt.slice(0, 10));
+  const days = Array.from(groups, ([date, records]) => ({
+    date,
+    entries: records.map((entry) => reviewView(entry, original(entry.issueId), canReopen)),
+  }));
+  return { days };
+}

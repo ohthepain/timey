@@ -1,3 +1,4 @@
+import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
@@ -97,6 +98,7 @@ import { issueStoresView, handleStoreAction, postgresDiskUsage } from './stores/
 import {
   deleteIssueWorktree,
   issueCleanupIdentities,
+  issueHasActiveWork,
   previewIssueCleanup,
   previewIssueCleanupResource,
   previewIssueCleanupWorkspaceSize,
@@ -421,6 +423,7 @@ const independentActions = new Set([
 const localActions = new Map([
   ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
+  ['/api/closure-review', ['review', 'reopen']],
 ]);
 
 function activeFlowControl(service, path, value) {
@@ -463,6 +466,7 @@ function storeReadNeeded(path, query) {
     '/api/issue-storage-report',
     '/api/issue-closure',
     '/api/project-home',
+    '/api/closure-review',
     '/api/project-discuss',
     '/api/issue-discuss',
     '/api/night-discuss',
@@ -632,6 +636,7 @@ async function mutation(service, path, value, onStorageProgress) {
       return assignIssueFolder(service.root, queue.issues, value);
     },
     '/api/issue-decision': () => decideIssueAndCleanup(service, value),
+    '/api/closure-review': () => closureReviewAction(service, value),
   };
   if (Object.hasOwn(routes, path)) return routes[path]();
   throw Error('Unknown operation. No action was taken.');
@@ -740,6 +745,7 @@ const mutationNotifications = new Map([
   ['/api/issue-storage-move', 'flow'],
   ['/api/project-issue-deletion', 'flow'],
   ['/api/issue-capture', 'flow'],
+  ['/api/closure-review', 'flow'],
 ]);
 
 async function respondToAction(service, request, response, path) {
@@ -934,6 +940,7 @@ async function read(service, request, response, owner) {
       readIssueStorageReport(service.root, issue(url.searchParams.get('issue')), url.searchParams.get('location')),
     '/api/issue-report': () => service.readSavedReport(issue(url.searchParams.get('issue'))),
     '/api/issue': () => issueResponse(service, owner, issue(selectedIssue)),
+    '/api/closure-review': () => readClosureReview(service),
     '/api/issue-closure': () =>
       issueClosureContext(service, issue(selectedIssue), url.searchParams.get('kind') === 'reopen'),
     '/api/queue': () =>
@@ -966,6 +973,46 @@ async function revealIssueReport(service, issueId) {
   const { path } = service.readSavedReport(issueId);
   await promisify(execFile)('/usr/bin/open', ['-R', join(service.root, path)], { timeout: 5000 });
   return { opened: true };
+}
+
+function reviewReopenAvailable(service, issue) {
+  return (
+    service.reviewMode !== 'preview' &&
+    issue.closed &&
+    issue.closure?.reason !== 'fixed-by' &&
+    !issue.membership &&
+    !service.issueCleanupTasks?.has(issue.id) &&
+    !flows(service).closureBusy(issue.id) &&
+    !issueHasActiveWork(service, issue.id)
+  );
+}
+
+function readClosureReview(service) {
+  return closureReviewDays(
+    service.root,
+    (id) => flows(service).issues(id)[0],
+    (issue) => reviewReopenAvailable(service, issue)
+  );
+}
+
+async function closureReviewAction(service, { id, action, comment }) {
+  service.ownServer();
+  if (action === 'review') return markClosureReviewed(service.root, id);
+  requireThat(action === 'reopen', 'Choose Mark reviewed or Reopen.');
+  const { issueId } = closureReviewEntry(service.root, id);
+  await prepareStoreMutation(service, '/api/issue-decision', { issueId });
+  const workflow = flows(service);
+  const issue = workflow.selected(issueId);
+  requireThat(
+    issue.closure?.review_id === id && reviewReopenAvailable(service, issue),
+    'This closure is no longer eligible to reopen. Refresh the review list.'
+  );
+  return decideIssueAndCleanup(service, {
+    ...issueClosureContext(service, issueId, true),
+    kind: 'reopen',
+    flowRevision: workflow.read(issue).revision,
+    reason: comment,
+  });
 }
 
 function closureReportLocation(root, issueId, reopen) {
@@ -1114,6 +1161,7 @@ function readResource(service, request, response, owner) {
     '/flow-interactions.css': 'flow-interactions.css',
     '/branch-repair-ui.js': 'branch-repair-ui.js',
     '/project-home-ui.js': 'project-home-ui.js',
+    '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
     '/github-calls-ui.js': 'github-calls-ui.js',
     '/github-calls.css': 'github-calls.css',
@@ -1130,6 +1178,7 @@ function readResource(service, request, response, owner) {
     '/investigation-flow-controls-ui.js': 'investigation-flow-controls-ui.js',
     '/project-workspace.css': 'project-workspace.css',
     '/project-home.css': 'project-home.css',
+    '/closure-review.css': 'closure-review.css',
     '/issue-folder-drag-ui.js': 'issue-folder-drag-ui.js',
     '/sidebar-files-ui.js': 'sidebar-files-ui.js',
     '/block-model-ui.js': 'block-model-ui.js',

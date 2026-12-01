@@ -1,3 +1,4 @@
+import { prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
 import { stackedMaster } from './stacked-master.mjs';
 import { reorderSequentialMemberships } from './stores/sequential-membership.mjs';
 import { orderedMasterChildren, sequentialMaster } from './sequential-master.mjs';
@@ -90,6 +91,15 @@ function acceptedChildChecks(master, child, issue) {
     requireThat(accepted?.status === 'passed', `The master needs a human result for ${check.title || check.id}.`);
     return { ...check, status: 'passed', result: accepted.result, revision: accepted.revision };
   });
+}
+
+function childReviewArtifact({ outstandingProof, requirements = [], repairObservation, verdict } = {}) {
+  const live = requirements
+    .filter(({ status }) => status === 'satisfied')
+    .flatMap(({ observations }) => observations.map(({ observed }) => observed));
+  if (outstandingProof !== null || requirements.length) return { reviewBehaviors: live };
+  const supported = [repairObservation, verdict].find((result) => result?.status === 'passed' && !result.nextAction);
+  return { reviewBehaviors: supported ? [supported.observation] : [] };
 }
 
 function isActiveBlocker({ type, label, cleared }) {
@@ -1047,26 +1057,40 @@ export class FlowGrouping {
         issue.closure?.reason === 'fixed-by' && issue.closure?.fixed_by === master.id,
         `${issue.title} was closed separately. Reconcile the sub-issue report.`
       );
+      retainClosureReviews(root, issue);
       if (issue.location === 'open') return this.finishChildPublication(issue);
       return;
     }
     requireThat(!issueHasActiveWork(this.service, id), `Wait for ${issue.title} to be idle before closing the group.`);
     const shared = sharedIssues?.acquireGroupClosure(issue, subIssueClosure);
+    return this.recordChildClosure(master, child, issue, shared);
+  }
+
+  recordChildClosure(master, child, issue, shared) {
+    const { id } = issue;
+    const { root } = this.service;
     const at = master.closure.at;
     const reason = `Fixed by ${master.issueNumber ? '#' + master.issueNumber : master.id}. See the master’s accepted result for proof.`;
     const state = closedIssueState(root);
+    const closure = { reason: 'fixed-by', label: 'Fixed by', details: reason, at, actor: 'human', fixed_by: master.id };
+    const humanChecks = acceptedChildChecks(master, child, issue);
+    const proof = this.flows.read(master).closing?.groupProof?.children.find((entry) => entry.id === id);
+    prepareClosureReview(root, { ...issue, human_checks: humanChecks }, closure, childReviewArtifact(proof));
     return afterReportWrite(
       updateStoredIssueMetadata(root, issue, {
         state,
         updated: at,
-        closure: { reason: 'fixed-by', label: 'Fixed by', details: reason, at, actor: 'human', fixed_by: master.id },
-        ...(issue.human_checks && { human_checks: acceptedChildChecks(master, child, issue) }),
+        closure,
+        ...(humanChecks && { human_checks: humanChecks }),
         lifecycle_history: [
           ...(issue.lifecycle_history ?? []),
           { state, outcome: 'completed', actor: 'human', reason, at },
         ],
       }),
-      () => this.finishChildPublication(issue, shared)
+      () => {
+        retainClosureReviews(root, { id, closure });
+        return this.finishChildPublication(issue, shared);
+      }
     );
   }
 
