@@ -20,7 +20,11 @@ const waitForWriter = (signal) => delay(2000, undefined, { signal });
 
 const workspaceContexts = new Map([
   ['night', (provider) => provider.active.nightPlanScope()],
-  ['folder', (provider, owner) => provider.options.folderContext(owner.folderId)],
+  [
+    'folder',
+    (provider, owner) =>
+      typeof owner.path === 'string' ? { folder: owner.path } : provider.options.folderContext(owner.folderId),
+  ],
   ['issue', (provider, owner) => provider.issueContext(owner.issueId)],
 ]);
 

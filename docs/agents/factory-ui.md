@@ -342,6 +342,11 @@ in place. Files under `user/` are editable. Use **Install project skill** on
 `user/skills/<name>/SKILL.md` to make the skill visible to Codex. Custom flow
 definitions live in `user/flow/definitions/`.
 
+Select a folder and click **Chat** to open its discussion alongside the folder
+contents. Both panes start at equal height. Drag the divider or focus it and
+press the up or down arrow to resize. Reopen Chat in a folder to return to its
+saved conversation.
+
 On the project page, open **Admin → Prune worktrees** to review stale Git
 worktree records and their local branches. The button opens a preview. Check the
 comparison branch and the selected entries before applying the batch. A branch

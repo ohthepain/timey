@@ -16,7 +16,7 @@ import {
 
 const run = promisify(execFile);
 
-function directory(project, input) {
+export function folderSettingsDirectory(project, input) {
   if (input.project === true || input.project === 'true') return realpathSync(project);
   if (input.folder) {
     const folder = readIssueFolderSettings(project, { includeBroken: true, includeCopies: true }).find(
@@ -29,12 +29,12 @@ function directory(project, input) {
 }
 
 export function folderSettingsView(project, input) {
-  return readFolderSettings(project, directory(project, input));
+  return readFolderSettings(project, folderSettingsDirectory(project, input));
 }
 
 export async function changeFolderSettings(service, input) {
   service.ownServer();
-  const path = directory(service.root, input);
+  const path = folderSettingsDirectory(service.root, input);
   const view = readFolderSettings(service.root, path);
   if (input.action === 'open') {
     const target = input.file ? join(path, 'folder.md') : path;

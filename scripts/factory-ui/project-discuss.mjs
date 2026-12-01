@@ -87,10 +87,11 @@ function noteDiscussionTitle(text) {
   return 'Note: ' + name.trim();
 }
 
+const ownedConversationTitles = { issue: 'Issue Discuss', folder: 'Folder Chat', night: 'Night Run' };
+
 function conversationTitle(ownership) {
   if (!ownership) return 'New conversation';
-  if (ownership.kind === 'issue') return 'Issue Discuss';
-  return ownership.kind === 'night' ? 'Night Run' : 'Investigation discussion';
+  return ownedConversationTitles[ownership.kind] ?? 'Investigation discussion';
 }
 
 function checkedId(id) {
