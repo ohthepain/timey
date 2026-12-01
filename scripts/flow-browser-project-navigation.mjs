@@ -542,9 +542,12 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
     await page.locator('#issue-search').fill('filter-navigation-proof');
     await page.locator('#open-issues').getByText('No matching issues.').waitFor();
     await page.locator('#issue-search').clear();
+    const inboxFilters = page.getByRole('button', { name: 'Inbox filters', exact: true });
+    await inboxFilters.click();
     const badges = page.locator('#issue-badge-controls [data-issue-badge-filter]');
     await badges.selectOption({ index: 1 });
     await badges.selectOption('');
+    await inboxFilters.click();
     const refreshed = page.waitForResponse(
       (response) => new URL(response.url()).searchParams.get('refresh') === 'true'
     );

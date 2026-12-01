@@ -5,6 +5,15 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   const $ = (id) => document.getElementById(id);
   const view = window.timeyView;
+  const inboxFiltersKey = 'factory.inbox.filters';
+
+  function readInboxFilters() {
+    try {
+      return JSON.parse(localStorage.getItem(inboxFiltersKey)) ?? {};
+    } catch {
+      return {};
+    }
+  }
   function readFileFolder(root, path) {
     const selector = `[data-file-root="${CSS.escape(root)}"][data-file-path="${CSS.escape(path)}"]`;
     const label = document.querySelector(selector)?.textContent;
@@ -26,6 +35,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   const initialDestination = readDestination();
+  const savedInboxFilters = readInboxFilters();
   const state = {
     index: { issues: [], folders: [], catalog: [] },
     view: null,
@@ -42,8 +52,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     inspectorWidth: null,
     tab: 'details',
     search: '',
-    badgeFilter: '',
-    attentionFirst: false,
+    badgeFilter: Object.hasOwn(window.issueGroupUI.badgeLabels, savedInboxFilters.badge) ? savedInboxFilters.badge : '',
+    attentionFirst: savedInboxFilters.attentionFirst === true,
     annotationSaving: false,
     annotationSubmissions: new Map(),
     draggedIssueId: null,
@@ -657,6 +667,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const id = discussOpen && state.view?.issue?.id;
     const expanded = Boolean(id && discussExpanded);
     $('app').toggleAttribute('data-issue-discuss-expanded', expanded);
+    $('issue-heading').toggleAttribute('data-issue-discuss', Boolean(id));
     $('issue-discuss-panel').hidden = !id;
     $('reopen-feedback').hidden =
       !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixerConversationFromUrl());
@@ -1378,6 +1389,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       })
       .join('');
     const closed = issues.filter((issue) => issue.status === 'closed');
+    $('inbox-count').textContent = issues.length - closed.length;
     $('migrate-issue-folders').hidden = !(state.index.legacyFolders || []).length;
     const archive = (state.archivedIssues || []).filter(matches);
     const collection = (id, name, content) =>
@@ -3558,6 +3570,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function renderInspector() {
     const block = activeBlock();
+    $('issue-heading').toggleAttribute('data-inspector-conversation', state.tab === 'conversation');
     const style = blockStyle(block?.definition ?? block?.kind);
     $('inspector-title').style.setProperty('--block-color', style.color);
     $('inspector-symbol').textContent = block ? style.icon : '◇';
@@ -5636,12 +5649,41 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.collapsedSearchFolders.clear();
     renderSidebar();
   });
-  $('issue-badge-controls').innerHTML = window.issueGroupUI.badgeControls();
-  $('issue-badge-controls').addEventListener('change', (event) => {
+  const inboxFilters = $('issue-badge-controls');
+  const inboxFilterToggle = $('inbox-filter-toggle');
+
+  function showInboxFilters(expanded) {
+    inboxFilterToggle.setAttribute('aria-expanded', String(expanded));
+    inboxFilters.hidden = !expanded;
+  }
+
+  function saveInboxFilters() {
+    try {
+      localStorage.setItem(
+        inboxFiltersKey,
+        JSON.stringify({
+          expanded: !inboxFilters.hidden,
+          badge: state.badgeFilter,
+          attentionFirst: state.attentionFirst,
+        })
+      );
+    } catch {
+      // The Inbox remains usable when browser storage is unavailable.
+    }
+  }
+
+  inboxFilters.innerHTML = window.issueGroupUI.badgeControls(state.badgeFilter, state.attentionFirst);
+  showInboxFilters(savedInboxFilters.expanded === true);
+  inboxFilterToggle.addEventListener('click', () => {
+    showInboxFilters(inboxFilters.hidden);
+    saveInboxFilters();
+  });
+  inboxFilters.addEventListener('change', (event) => {
     if (event.target.hasAttribute('data-issue-badge-filter')) {
       state.badgeFilter = event.target.value;
       state.collapsedSearchFolders.clear();
     } else state.attentionFirst = event.target.checked;
+    saveInboxFilters();
     renderSidebar();
   });
   $('new-folder').addEventListener('click', () => {

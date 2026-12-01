@@ -3,8 +3,8 @@
 The **Local notes** section in the Flow sidebar opens expanded with the notes
 list and **＋ Note** visible. Select **＋ Note** or press Alt+N to open and focus
 the inline editor. Select a note's first-sentence preview to open its full text
-in the same editor. Use **Save note** to create a note or **Save changes** to
-update it. Enter saves the note, and Shift+Enter adds a line.
+in the same editor. Enter adds a line. Select the **Save** checkmark or press
+Cmd+Enter on Mac or Ctrl+Enter elsewhere to save the note.
 
 Choose **Float note** next to **Save** and **Cancel** to move the editor into a
 floating window. The window opens at the width and twice the height of the
@@ -13,8 +13,9 @@ title bar to move the window and drag its resize handle to change its size.
 The draft stays open as you navigate within the project. Choose **Dock note**
 to return the editor to the sidebar on the current page.
 
-The editor keeps one active draft. Canceling or opening a different note asks
-before discarding unsaved changes. Decline to keep writing. Use the section's
+The editor keeps one active draft. Press Escape or select the **Cancel** × to
+discard it immediately. Opening a different note asks before discarding unsaved
+changes. Decline to keep writing. Use the section's
 caret to hide or show the sidebar list and docked editor while keeping the draft.
 The quick-note button remains available while the section is collapsed.
 Notes also support completion, deletion, and manual ordering.
@@ -71,6 +72,6 @@ Git exclusion, stale edits and quiet discussion preparation with disposable data
 `scripts/flow-browser-local-notes.mjs` drives capture, first-sentence previews,
 reload, editing, completion, ordering, discussion and issue creation in the browser fixture.
 Run `node scripts/flow-browser.mjs --float-note` to check the floating window's
-dimensions, movement, resizing, docking, save destination, and discard prompt.
+dimensions, movement, resizing, docking, save destination, and cancellation.
 Provider fixtures establish transport behavior without contacting a live model.
 Human review remains useful for capture speed and layout taste.

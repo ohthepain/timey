@@ -988,10 +988,10 @@ async function retryInChat(page) {
 }
 
 async function retryInBlock(page) {
+  await page.locator('#tab-details').click();
   await page.locator('#refresh').click();
   await page.getByText('Current view refreshed.', { exact: true }).waitFor();
   await page.locator('#issue-blocker-open').click();
-  await page.locator('#tab-details').click();
   const [response] = await Promise.all([
     page.waitForResponse(
       (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'
