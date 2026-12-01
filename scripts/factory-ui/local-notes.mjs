@@ -19,6 +19,10 @@ const noteText = z
   .min(1)
   .max(24000)
   .refine((value) => value.trim().length > 0, 'Enter a note.');
+const issueId = z
+  .string()
+  .regex(/^[\w-]+$/)
+  .optional();
 const note = z
   .object({
     id: z.uuid(),
@@ -26,10 +30,8 @@ const note = z
     done: z.boolean(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
-    issueId: z
-      .string()
-      .regex(/^[\w-]+$/)
-      .optional(),
+    issueId,
+    originIssueId: issueId,
   })
   .strict();
 export const localNoteActionSchema = z
@@ -40,6 +42,7 @@ export const localNoteActionSchema = z
     done: z.boolean().optional(),
     direction: z.enum(['up', 'down']).optional(),
     basis: z.string().optional(),
+    originIssueId: issueId,
   })
   .strict();
 
@@ -67,7 +70,7 @@ export class LocalNotes {
   }
   view() {
     const notes = this.read();
-    const linkedIds = notes.flatMap((entry) => (entry.issueId ? [entry.issueId] : []));
+    const linkedIds = notes.flatMap(({ issueId, originIssueId }) => [issueId, originIssueId].filter(Boolean));
     return {
       notes,
       basis: digest(JSON.stringify(notes)),
@@ -130,10 +133,11 @@ export class LocalNotes {
         const existing = notes.find((entry) => entry.id === id);
         if (existing) {
           requireThat(existing.text === text, 'This capture already contains different text.');
+          requireThat(existing.originIssueId === input.originIssueId, 'This capture belongs to a different issue.');
           return;
         }
         const now = new Date().toISOString();
-        notes.unshift({ id, text, done: false, createdAt: now, updatedAt: now });
+        notes.unshift({ id, text, done: false, createdAt: now, updatedAt: now, originIssueId: input.originIssueId });
         return;
       }
       const index = notes.findIndex((entry) => entry.id === input.id);
