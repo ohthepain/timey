@@ -1,4 +1,5 @@
 import { reorderedBlocks } from './flow-order.mjs';
+import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './merge-timing-ui.mjs';
 
 (() => {
   'use strict';
@@ -4623,11 +4624,15 @@ import { reorderedBlocks } from './flow-order.mjs';
     await load(true);
   }
 
-  async function inspectFile(path, artifactId, flowFile = false) {
+  async function inspectFile(path, artifactId, flowFile = false, eventId) {
     const file = { artifactId, issueId: state.issueId, raw: '', restatement: null, request: null };
     inspectedFile = file;
     $('file-title').textContent = path;
     $('file-content').textContent = 'Reading artifact…';
+    $('file-content').hidden = false;
+    $('file-merge-timing').hidden = true;
+    $('file-show-json-control').hidden = true;
+    $('file-show-json').checked = false;
     $('file-restate').checked = false;
     $('file-restate').disabled = true;
     $('file-restate-control').hidden = !artifactId;
@@ -4643,9 +4648,25 @@ import { reorderedBlocks } from './flow-order.mjs';
       file.raw = result.content ?? result.file?.content ?? '';
       $('file-content').textContent = file.raw || 'This artifact is empty.';
       $('file-restate').disabled = !file.raw.trim();
+      inspectMergeTiming(file, eventId);
     } catch (error) {
       if (inspectedFile === file) $('file-content').textContent = error.message;
     }
+  }
+
+  function inspectMergeTiming(file, eventId) {
+    const artifacts = state.view?.artifacts ?? [];
+    const artifact = artifacts.find(({ id }) => id === file.artifactId);
+    if (artifact?.label !== 'Merge timing') return;
+    const report = mergeTimingReport(file.raw, artifact.attemptId);
+    if (!report) return;
+    $('file-merge-timing').innerHTML = renderMergeTiming(report, artifacts, escape);
+    $('file-merge-timing').hidden = false;
+    $('file-title').textContent = artifact.label;
+    $('file-content').hidden = true;
+    $('file-restate-control').hidden = true;
+    $('file-show-json-control').hidden = false;
+    if (eventId) focusMergeTimingEvent(report, eventId, document);
   }
 
   async function restateFile() {
@@ -4943,7 +4964,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (button.dataset.closeDialog) return $(button.dataset.closeDialog).close();
     if (button.hasAttribute('data-open-palette')) return openPalette();
     if (button.dataset.addKind) return void addBlock(button.dataset.addKind);
-    if (button.dataset.openFile) return void inspectFile(button.dataset.openFile, button.dataset.artifactId);
+    if (button.dataset.openFile)
+      return void inspectFile(button.dataset.openFile, button.dataset.artifactId, false, button.dataset.timingEvent);
     if (button.dataset.openFlowFile) return void inspectFile(button.dataset.openFlowFile, null, true);
     if (button.dataset.deleteArtifact) return void deleteArtifact(button.dataset.deleteArtifact);
     if (button.hasAttribute('data-add-edit')) {
@@ -4989,6 +5011,15 @@ import { reorderedBlocks } from './flow-order.mjs';
   });
 
   $('file-restate').addEventListener('change', () => void restateFile());
+  $('file-show-json').addEventListener('change', (event) => {
+    $('file-content').hidden = !event.target.checked;
+  });
+  $('file-merge-timing').addEventListener('click', (event) => {
+    const link = event.target.closest('[data-timing-row]');
+    if (!link) return;
+    event.preventDefault();
+    $(link.dataset.timingRow)?.focus();
+  });
   $('file-dialog').addEventListener('close', () => {
     inspectedFile = null;
   });

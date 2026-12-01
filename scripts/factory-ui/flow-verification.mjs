@@ -168,6 +168,32 @@ function summaryEvidence(path) {
   return { path, key: 'report', label: 'Verification summary' };
 }
 
+export function verificationTiming(evidence = [], revision) {
+  const summary = evidence.find(({ key }) => key === 'report');
+  const report = readVerificationSummary(summary?.path);
+  if (!report || report.revision !== revision) return [];
+  const { phases = [], checks = [] } = report;
+  return [
+    ...phases
+      .filter(({ name }) => name === 'execution-preflight')
+      .map((entry) => timingEntry('execution-preflight', entry, summary)),
+    ...checks.map((entry) => timingEntry('local-suite-check', entry, summary)),
+  ];
+}
+
+function readVerificationSummary(path) {
+  if (!path) return;
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return;
+  }
+}
+
+function timingEntry(phase, { name, startedAt, finishedAt, passed }, summary) {
+  return { phase, name, startedAt, finishedAt, status: passed ? 'passed' : 'failed', evidence: [summary] };
+}
+
 export async function runStackVerification(ctx, workspace, folder, execute, focused) {
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
   return stackCheck(ctx, workspace, log, () =>

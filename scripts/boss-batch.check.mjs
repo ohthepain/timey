@@ -255,7 +255,7 @@ function mergeContext(
     issue: { id: pr.issue },
     onProgress() {},
     input: { prepareMerge },
-    definition: { mergeWorkflow: { policy: 'automatic', pollSeconds: 1, checkTimeoutSeconds: 5, repairAttempts: 0 } },
+    definition: { mergeWorkflow: { policy: 'automatic', pollSeconds: 1, checkTimeoutSeconds: 5, repairAttempts: 1 } },
   };
 }
 
@@ -277,14 +277,16 @@ function runMerge(f, world, pr, id, runs, setup) {
     provider: world.provider,
     execute: world.execute,
     mergeDelay() {},
+    repair: setup?.repair,
     async verifyWork() {
       return { evidence: [] };
     },
-    async verifyStack(_ctx, workspace, _folder, _execute, commands) {
+    async verifyStack(_ctx, workspace, folder, _execute, commands) {
       const head = git(workspace.checkout, 'rev-parse', 'HEAD');
       const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
       runs.push({ issue: ctx.issue.id, head, tree, base: workspace.base, kind: commands ? 'focused' : 'full' });
       if (commands) assert.deepEqual(commands, [testCommand]);
+      return setup?.verifySuite?.({ head, tree, folder });
     },
   });
 }
@@ -360,7 +362,17 @@ test('published Merge requests integrate in order, then final Merge retests the 
   });
   await assert.rejects(
     runMerge(restarted, world, finalPR, 'final-merge', runs, { batch, signal: interrupted.signal }),
-    { name: 'AbortError' }
+    (error) => {
+      assert.equal(error.name, 'AbortError');
+      const { intervals } = JSON.parse(readFileSync(error.evidence.find(({ key }) => key === 'mergeTiming').path));
+      const repairReady = intervals.find(({ phase }) => phase === 'repair-pr-readiness');
+      const publication = intervals.find(({ phase, pr }) => phase === 'publication' && pr === repairReady.pr);
+      assert.equal(repairReady.attemptId, 'final-merge');
+      assert.equal(publication.revision, repairReady.revision);
+      assert.equal(publication.tree, repairReady.tree);
+      assert.ok(intervals.some(({ phase, revision }) => phase === 'push' && revision === repairReady.revision));
+      return true;
+    }
   );
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Integrated');
   assert.ok((await current(restarted)).writes['final-merge'].tested);
@@ -402,6 +414,67 @@ test('published Merge requests integrate in order, then final Merge retests the 
       delivery: stored.delivery,
     })
   );
+});
+
+test('Boss Merge records a failed local browser shard, its repair handoff and CI on the repaired candidate', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const pr = pullRequest(f, world, 'browser-repair', 1, published[0]);
+  const start = git(pr.checkout, 'rev-parse', 'HEAD');
+  const originalTree = git(pr.checkout, 'rev-parse', 'HEAD^{tree}');
+  const ready = world.provider.ready;
+  world.provider.ready = async function (...args) {
+    const result = await ready.apply(this, args);
+    const startedAt = new Date(Date.now() - 10).toISOString();
+    result.checks.push({
+      detailsUrl: 'https://github.com/' + repository + '/actions/runs/50/job/1',
+      startedAt,
+      completedAt: new Date().toISOString(),
+      checkSuite: { status: 'COMPLETED', workflowRun: { runAttempt: 2 } },
+    });
+    return result;
+  };
+  const repairs = [];
+  const result = await runMerge(f, world, pr, 'browser-merge', [], {
+    verifySuite({ head, folder }) {
+      if (head !== start) return [];
+      mkdirSync(folder, { recursive: true });
+      const time = new Date().toISOString();
+      const path = join(folder, 'verification.json');
+      writeFileSync(
+        path,
+        JSON.stringify({
+          revision: head,
+          checks: [{ name: 'flow-browser-part-2', startedAt: time, finishedAt: time, passed: false }],
+        })
+      );
+      throw Object.assign(Error('Browser shard failed'), {
+        verificationFailure: {},
+        evidence: [{ key: 'report', path }],
+      });
+    },
+    repair(_error, _round, { conversation }) {
+      conversation.turnId = 'repair-turn';
+      repairs.push(addChange(pr.checkout, 'browser-shard-fix.txt'));
+      return { status: 'completed' };
+    },
+  });
+  const report = JSON.parse(readFileSync(result.evidence.find(({ key }) => key === 'mergeTiming').path));
+  const interval = (phase) => report.intervals.find((entry) => entry.phase === phase);
+  const shard = interval('local-suite-check');
+  assert.deepEqual(
+    [shard.name, shard.status, shard.revision, shard.tree],
+    ['flow-browser-part-2', 'failed', start, originalTree]
+  );
+  assert.equal(interval('local-suite').revision, start);
+  const repair = interval('repair');
+  assert.equal(repair.sourceEventId, interval('repair-handoff').id);
+  assert.equal(repair.turnId, 'repair-turn');
+  assert.equal(repair.repairedRevision, repairs[0]);
+  const ci = interval('first-ci-discovery');
+  assert.deepEqual([ci.revision, ci.runId, ci.runAttempt], [repairs[0], '50', 2]);
+  assert.equal(interval('ci-queue').elapsedMs, null);
+  assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
 });
 
 async function waitForQueue(f, issue) {
