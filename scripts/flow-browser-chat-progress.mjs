@@ -168,6 +168,7 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
   service.projectDiscuss?.close();
   service.projectDiscuss = null;
   service.projectDiscussOptions = {
+    ...service.projectDiscussOptions,
     skills: async () => [],
     createProvider: () => ({
       async turn(_session, _message, context) {

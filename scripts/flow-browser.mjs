@@ -1084,9 +1084,17 @@ try {
   await check('Activity dots stay anchored and reflect actual work', () =>
     activityBrowserChecks({ page, project, service, poll, screenshot, output })
   );
-  await check('Issue and project chats retain semantic progress', () =>
-    chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction })
-  );
+  await check('Issue and project chats retain semantic progress', async () => {
+    const firstResponse = logs.responses.length;
+    await chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction });
+    await Promise.all(pendingResponses);
+    assert.deepEqual(
+      logs.responses
+        .slice(firstResponse)
+        .filter(({ path, status }) => path === '/api/project-discuss-action' && status >= 400),
+      []
+    );
+  });
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {
