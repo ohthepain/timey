@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { cpSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { git } from './factory-ui/common.mjs';
 import { listIssueStorage } from './factory-ui/issue-storage-actions.mjs';
+import { ProjectDiscuss } from './factory-ui/project-discuss.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { inheritedIssueCaptureProfile } from './factory-ui/stores/settings.mjs';
+import { fixtureRoute } from './flow-browser-routes.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 async function capture(service, title, needsApproval) {
@@ -63,6 +64,40 @@ function submit(page, text) {
     .then(() => page.locator('#discuss-send[data-discuss-action="send"]').click());
 }
 
+function modelSettings(model) {
+  return { defaults: { model, effort: 'high' }, models: [{ id: model }], efforts: ['high'] };
+}
+
+async function openDiscussDuringInitialLoad(page, service) {
+  const retiredModel = 'previous-discuss-model';
+  const previous = new ProjectDiscuss(service, { modelSettings: () => modelSettings(retiredModel) });
+  const session = previous.createSession(crypto.randomUUID(), {}, { title: 'Earlier Discuss conversation' });
+  previous.save({ ...session, createdAt: '2020-01-01T00:00:00Z' });
+  const creating = Promise.withResolvers();
+  const removeRead = await fixtureRoute(page, '**/api/project-discuss', async (route) => {
+    const response = await route.fetch();
+    await creating.promise;
+    await route.fulfill({ response });
+  });
+  const removeCreate = await fixtureRoute(page, '**/api/project-discuss-action', async (route) => {
+    if (route.request().postDataJSON().action === 'create') {
+      creating.resolve();
+      await page.locator(`#discuss-model option[value="${retiredModel}"]:checked`).waitFor({ state: 'attached' });
+    }
+    await route.continue();
+  });
+  try {
+    await page.goto('/?projectTab=discuss');
+    await page.locator('#discuss-new').click();
+    await page.waitForURL((url) => url.searchParams.has('conversation'));
+  } finally {
+    creating.resolve();
+    await Promise.all([removeRead(), removeCreate()]);
+    previous.change(session.id, (saved) => (saved.closedAt = new Date().toISOString()));
+    previous.close();
+  }
+}
+
 async function answerDeletion(page, expectedTitle, accepted) {
   const approval = page.locator('#discuss-approvals').getByRole('button', { name: 'Delete permanently' });
   const dialog = page.waitForEvent('dialog').then(async (dialog) => {
@@ -77,7 +112,17 @@ async function answerDeletion(page, expectedTitle, accepted) {
   return warning;
 }
 
-export async function discussDispositionBrowserChecks({ page, service, project, root, output, poll, screenshot }) {
+export async function discussDispositionBrowserChecks({
+  page,
+  service,
+  project,
+  root,
+  output,
+  poll,
+  screenshot,
+  candidate,
+  runner,
+}) {
   return withBrowserScenarioFixture({ project, service }, async () => {
     initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
     const helpers = '.agents/skills/issues/scripts';
@@ -104,8 +149,18 @@ export async function discussDispositionBrowserChecks({ page, service, project, 
       operation('Delete Ambiguous Discuss proposal.', 'delete', ambiguous),
     ];
     service.projectDiscuss = null;
-    service.projectDiscussOptions = { connection: commandConnection(commands), skills: async () => [] };
-    const observations = { sourceCommit: git(root, 'rev-parse', 'HEAD'), scenarios: [] };
+    service.projectDiscussOptions = {
+      connection: commandConnection(commands),
+      modelSettings: () => modelSettings('disposition-fixture'),
+      skills: async () => [],
+    };
+    const observations = {
+      sourceCommit: candidate.revision,
+      sourceTree: candidate.tree,
+      sourceClean: candidate.clean,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+      scenarios: [],
+    };
     const approvedView = () => service.flows.selected(approved.id);
     const report = (issue) => service.flows.selected(issue.id);
     const inClosed = (issue) => listIssueStorage(service, 'closed').issues.some(({ id }) => id === issue.id);
@@ -113,10 +168,11 @@ export async function discussDispositionBrowserChecks({ page, service, project, 
       page.locator('#discuss-messages .assistant .discuss-message-body').getByText(text, { exact: false });
     const approval = page.locator('#discuss-approvals').getByRole('button', { name: 'Delete permanently' });
     try {
-      await page.goto('/?projectTab=discuss');
-      await page.locator('#discuss-new').click();
+      await openDiscussDuringInitialLoad(page, service);
+      const newConversationModel = await page.locator('#discuss-model').inputValue();
       await submit(page, commands[0][0]);
       await message('as Duplicate.').waitFor();
+      assert.equal(newConversationModel, 'disposition-fixture');
       const link = await page
         .locator('#discuss-messages')
         .getByRole('link', { name: 'the issue' })
@@ -126,7 +182,7 @@ export async function discussDispositionBrowserChecks({ page, service, project, 
       assert.ok(closed && inClosed(approved));
       assert.equal(closure.reason, 'duplicate');
       assert.equal(closure.details, 'Tracked by another fixture.');
-      observations.scenarios.push({ operation: 'close', closed, closure, link });
+      observations.scenarios.push({ operation: 'close', closed, closure, link, newConversationModel });
 
       const before = report(proposal).content;
       await submit(page, commands[1][0]);

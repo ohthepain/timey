@@ -63,7 +63,16 @@ test('publication orders only pending Merge requests and preserves the current s
   await boss.enable();
   assert.equal(await boss.admission('current', 'current-attempt', later), true);
   assert.equal(await boss.admission('later', 'later-attempt', later), false);
+  assert.equal(await boss.admission('earlier', 'earlier-attempt'), false);
+  assert.deepEqual(
+    (await boss.store.get(boss.key)).value.queue.map(({ issue }) => issue),
+    ['current', 'later', 'earlier']
+  );
   assert.equal(await boss.admission('earlier', 'earlier-attempt', earlier), false);
+  assert.deepEqual(
+    (await boss.store.get(boss.key)).value.queue.map(({ issue }) => issue),
+    ['earlier', 'current', 'later']
+  );
   assert.equal(await boss.admission('current', 'current-attempt', later), true);
   assert.equal((await boss.store.get(boss.key)).value.holder, 'current-attempt');
   await boss.finish('current-attempt');

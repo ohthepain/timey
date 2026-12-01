@@ -95,27 +95,71 @@
   }
 
   function renderTargets(targets, remove) {
-    const container = byId('boss-targets');
-    const rows = targets.map(({ repository, branch, active, queue, handoff, cutoff, hold }) => {
-      const p = document.createElement('p');
-      p.textContent =
-        repository + ' / ' + branch + ' · ' + (active.length ? 'Delivery in progress' : 'Delivery slot open');
-      const list = document.createElement('ul');
-      for (const entry of queue) {
-        const item = document.createElement('li');
-        const link = document.createElement('a');
-        link.href = '/?issue=' + encodeURIComponent(entry.issue);
-        link.textContent = entry.issue;
-        item.append(link, ' · ' + entry.state);
-        if (entry.removable) item.append(removeButton(branch, entry, remove));
-        list.append(item);
-      }
-      const section = document.createElement('section');
-      section.append(p, list);
-      appendTargetDetails(section, { handoff, cutoff, hold });
-      return section;
-    });
-    container.replaceChildren(...rows);
+    byId('boss-targets').replaceChildren(...targets.map((target) => renderTarget(target, remove)));
+  }
+
+  function renderTarget(target, remove) {
+    const section = document.createElement('section');
+    section.append(targetHeading(target), queueList(target, remove));
+    appendBatches(section, target.batches);
+    appendTargetDetails(section, target);
+    return section;
+  }
+
+  function targetHeading({ repository, branch, active }) {
+    const heading = document.createElement('p');
+    heading.textContent = repository + ' / ' + branch + ' · ' + deliveryLabel(active);
+    return heading;
+  }
+
+  function deliveryLabel(active) {
+    return active.length ? 'Delivery in progress' : 'Delivery slot open';
+  }
+
+  function queueList({ branch, queue }, remove) {
+    const list = document.createElement('ul');
+    for (const entry of queue) list.append(queueItem(branch, entry, remove));
+    return list;
+  }
+
+  function queueItem(branch, entry, remove) {
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '/?issue=' + encodeURIComponent(entry.issue);
+    link.textContent = entry.issue;
+    item.append(link, ' · ' + entry.state);
+    if (entry.removable) item.append(removeButton(branch, entry, remove));
+    return item;
+  }
+
+  function appendBatches(section, batches = []) {
+    if (batches.length) section.append(renderBatches(batches));
+  }
+
+  function renderBatches(batches) {
+    const list = document.createElement('ul');
+    list.append(...[...batches].reverse().map(batchRow));
+    const operation = new URL(location.href).searchParams.get('operation');
+    const selected = [...list.children].find(({ id }) => id === operation);
+    if (selected) requestAnimationFrame(() => selected.scrollIntoView({ block: 'nearest' }));
+    return list;
+  }
+
+  function batchRow(batch) {
+    const row = document.createElement('li');
+    row.id = 'boss-batch-' + batch.issue;
+    const title = 'Batch ' + batch.id.slice(0, 8);
+    const status = batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
+    row.append(batchTitle(batch, title), ' · ' + status);
+    return row;
+  }
+
+  function batchTitle(batch, title) {
+    if (!batch.issueReady) return title;
+    const link = document.createElement('a');
+    link.href = '/?issue=' + encodeURIComponent(batch.issue);
+    link.textContent = title;
+    return link;
   }
 
   function appendTargetDetails(section, { handoff, cutoff, hold }) {

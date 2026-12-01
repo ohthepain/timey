@@ -305,6 +305,13 @@ allows chat requests across issue, project, report, temporary, and coordinator
 conversations while work dispatch stays paused. Its HTTP Discuss regression
 sends and drains queued prompts through an injected provider with the switch on
 and another action running. It starts no live model work.
+The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
+before sending through Project Discuss. Its repair check runs the preceding Discuss
+and Night Run scenarios in the same browser session.
+The `--project-discuss-disposition` scenario delays the new-conversation
+request until the initial read displays an older conversation. It verifies
+that the new conversation uses its own model and can complete the first
+issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
 resume playback and that No new actions still prevents dispatching the next block.
 It also checks that the open page disables Resume once Work finishes while No new
@@ -455,7 +462,9 @@ source requests after its initial loads and the live stream's catch-up read.
 The idle window keeps the stream open and gates delayed fixture notifications.
 The background fallback reads a local snapshot, and later edits exercise live
 notifications. The scenario drags a real selection
-across an issue refresh and checks the copied clipboard text. Different requests
+across an issue refresh and checks the copied clipboard text. After each rename
+it waits for a snapshot with the new title and for the title to render before
+checking the selection. Different requests
 and new tabs retain independent state. The fixture uses disposable conversations
 and issues and starts no model work.
 `node --test scripts/interface-state.check.mjs` reproduces the original Discuss

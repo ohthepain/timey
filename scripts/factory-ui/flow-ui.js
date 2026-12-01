@@ -807,6 +807,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     if (result.error) state.error = result.error;
     render();
+    confirmObservedClose(result);
   }
 
   async function readFlowSnapshot(issue, refresh, signal) {
@@ -3928,13 +3929,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderIssueAnnotations(issue);
     renderBlockingError();
     renderMergedIssueNotice(issue);
+    renderBossBatch(issue?.bossBatch);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
     const blocks = state.view?.flow?.blocks || [];
     const running = blocks.find((block) => isRunning(block));
     const completed = blocks.filter((block) => ['completed', 'succeeded', 'success'].includes(status(block))).length;
-    const issueStatus = state.view?.humanInput ? 'Needs your input' : words(issue?.status || 'new');
+    const issueStatus = issueHeadingStatus(issue);
     $('issue-subtitle').textContent = issue
       ? `${issueStatus}${closureLabel(issue)} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
       : '';
@@ -3959,10 +3961,30 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderInvestigationPage();
   }
 
+  function issueHeadingStatus(issue) {
+    if (state.view?.humanInput) return 'Needs your input';
+    return issue?.bossBatch?.status || words(issue?.status || 'new');
+  }
+
+  function renderBossBatch(batch) {
+    const link = $('issue-boss-batch');
+    link.hidden = !batch?.status;
+    if (!batch?.status) return;
+    link.textContent = batch.status + ' · Boss batch';
+    link.href = batch.issueReady
+      ? '/?issue=' + encodeURIComponent(batch.issue)
+      : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
+  }
+
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
     $('merged-issue-notice').hidden = !awaitingClose;
-    $('merged-issue-notice').textContent = awaitingClose ? 'Merged. This issue is read-only. Close it when ready.' : '';
+    const integrated = issue?.bossBatch?.status === 'Integrated';
+    $('merged-issue-notice').textContent = awaitingClose
+      ? integrated
+        ? 'Integrated into the Boss batch. Delivery is pending.'
+        : 'Merged. This issue is read-only. Close it when ready.'
+      : '';
   }
 
   function renderInvestigationPage() {
@@ -5392,6 +5414,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     void load(true);
   });
+  let pendingCloseConfirmation;
   $('issue-closure-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (closureButton.disabled) return;
@@ -5410,6 +5433,7 @@ import { reorderedBlocks } from './flow-order.mjs';
           closureModal.close();
         return;
       }
+      pendingCloseConfirmation = null;
       const result = await post('issue-decision', decision, AbortSignal.timeout(30000));
       if (state.view?.issue.id === decision.issueId) {
         const issue = state.view.issue;
@@ -5429,23 +5453,33 @@ import { reorderedBlocks } from './flow-order.mjs';
       void load(true);
     } catch (error) {
       needsRefresh = error.name === 'TimeoutError';
-      showCloseFailure(error, needsRefresh);
+      if (needsRefresh) followCloseConfirmation(decision);
+      else if (closureModal.open) closureError.textContent = error.message;
+      else showError(error.message);
     } finally {
       closureButton.textContent = 'Close issue';
       closureButton.disabled = needsRefresh;
       closureCancel.disabled = false;
       closureCancel.textContent = 'Cancel';
       closureFields.inert = false;
-      closureStatus.textContent = '';
+      if (!needsRefresh) closureStatus.textContent = '';
     }
   });
-  function showCloseFailure(error, needsRefresh) {
-    const message = needsRefresh
-      ? 'Factory did not confirm the close. Refresh the issue to check its saved status before retrying.'
-      : error.message;
-    if (closureModal.open) closureError.textContent = message;
-    else showError(message);
-    if (needsRefresh) void load(true);
+  function followCloseConfirmation(decision) {
+    pendingCloseConfirmation = decision.issueId;
+    if (confirmObservedClose(state.view)) return;
+    if (closureModal.open) closureStatus.textContent = 'Checking whether Factory saved the closure…';
+    void load(true, false, true);
+  }
+
+  function confirmObservedClose(view) {
+    if (!pendingCloseConfirmation || view?.issue?.id !== pendingCloseConfirmation) return false;
+    if (view.issue.status !== 'closed' || view.storeStatus?.unavailable) return false;
+    pendingCloseConfirmation = null;
+    closureStatus.textContent = '';
+    closureModal.close();
+    toast('Issue closed.');
+    return true;
   }
   $('discard-work').addEventListener('click', () => {
     if (window.confirm('Discard this paused run and release its retained evidence?'))

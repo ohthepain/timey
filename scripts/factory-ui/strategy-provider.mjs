@@ -203,25 +203,48 @@ function classicStrictChecks({ enforce_admins: admins = {}, required_status_chec
 }
 
 async function assertTargetFreshnessProtection(provider) {
-  const target = provider.config.target;
+  const { target, batchCheck } = provider.config;
   try {
-    const rules = (await activeTargetRules(provider)).filter(strictStatusRule);
+    const rules = await strictTargetRules(provider, batchCheck);
     const rulesets = await targetRulesets(provider, rules);
     const active = rulesets.filter((rule) => rule.enforcement === 'active' && rule.current_user_can_bypass === 'never');
     if (active.length)
       return { rules: rules.filter((rule) => active.some(({ id }) => id === rule.ruleset_id)), rulesets: active };
     const classic = await classicTargetProtection(provider);
-    if (classicStrictChecks(classic)) return { classic };
+    if (protectedClassicTarget(classic, batchCheck)) return { classic };
   } catch (error) {
     error.message = `Could not confirm GitHub's up-to-date branch protection for ${target}. ${error.message}`;
     throw error;
   }
   throw Object.assign(
     Error(
-      `Full Send requires GitHub to enforce up-to-date branches for ${target} without bypass for the merge credential. Configure strict required checks on the target branch.`
+      `Full Send requires GitHub to enforce up-to-date branches for ${target} without bypass for the merge credential. Configure strict required checks on the target branch.${batchProtectionHint(batchCheck)}`
     ),
     { code: 'target-protection' }
   );
+}
+
+async function strictTargetRules(provider, expected) {
+  return (await activeTargetRules(provider))
+    .filter(strictStatusRule)
+    .filter(({ parameters }) => hasExpectedCheck(expected, parameters.required_status_checks));
+}
+
+function batchProtectionHint(expected) {
+  return expected ? ' Require ' + expected.name + '.' : '';
+}
+
+function protectedClassicTarget(classic, expected) {
+  return classicStrictChecks(classic) && classicBatchCheck(classic, expected);
+}
+
+function hasExpectedCheck(expected, checks) {
+  return !expected || checks.some(({ context }) => context === expected.name);
+}
+
+function classicBatchCheck(classic, expected) {
+  const { checks = [], contexts = [] } = classic.required_status_checks;
+  return hasExpectedCheck(expected, [...checks, ...contexts.map((context) => ({ context }))]);
 }
 
 async function externalDeliveryEvidence(provider, number, pr, requiredChecksOnly) {

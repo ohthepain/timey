@@ -34,6 +34,10 @@ share the store. See the [local notes design](../plans/local-notes.md).
 Boss coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
 existing target refresh, focused checks, repair, and protected GitHub merge.
+For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
+receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
+PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
+existing Publish, Merge, and closure route.
 `boss-handoff.mjs` records the morning goal and result. `boss-runtime.mjs` runs
 the scheduled suite on an isolated checkout of the observed commit.
 `boss-chat.mjs` stores addressed status requests and projects their outcomes into

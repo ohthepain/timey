@@ -563,8 +563,8 @@ export class FlowOvernight {
 
   async advanceRoute(run, row) {
     const { issue, flow, entries } = this.readRoute(row.id);
-    await requireBossCheckpoint(this.flows.service, flow);
     const block = await this.flows.nextAutoplayBlock(issue, flow, entries);
+    await requireBossCheckpoint(this.flows.service, flow, block);
     if (!this.canAdvance(run) || blockNeedsAttention(row, block)) return;
     this.requireRunAllowed(row.id);
     row.blockId = block.id;
