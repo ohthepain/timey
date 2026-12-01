@@ -168,7 +168,9 @@ For `number_2`, give each batch its own temporary integration branch. Keep
 the existing issue work-branch assignment and request a slot only when the
 issue's Merge block starts. Among waiting requests, keep publication priority.
 Run focused checks on each issue PR against the temporary branch. Report
-**Integrated** after the issue PR lands on that branch.
+**Integrated** after the issue PR lands on that branch. Keep the issue read-only
+and hide Close while it awaits delivery. Restore Close once the batch is
+**Delivered**.
 
 The Boss seals the batch when its queue is empty and no merge holds its slot,
 or when a configured cutoff arrives. At cutoff the active merge may finish.
@@ -179,7 +181,12 @@ Create or resume one Factory-owned issue per sealed batch in the **Boss**
 folder. It owns the temporary branch, final PR, and **Publish PR → Merge** flow.
 The final Merge updates the candidate against the current target, runs the
 full suite on the exact combined candidate, and uses the existing conflict,
-test failure, and approval handling. Record each included issue as **Delivered**
+test failure, and approval handling. When the candidate changes, a repair PR
+lands it on the protected integration branch after the required contribution
+checks pass. The final PR then runs full verification on that exact head.
+Factory prepares dependencies before synchronizing a fresh batch checkout so
+the merge commit can run the project's Git hooks.
+Record each included issue as **Delivered**
 once the final PR lands in the target. Then automatically close the batch issue
 with the existing Retro, recording what landed, rolled over, or needed repair.
 

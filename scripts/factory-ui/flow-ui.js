@@ -227,7 +227,24 @@ import { reorderedBlocks } from './flow-order.mjs';
     return attempt?.supersededByPR ? null : attempt || null;
   }
 
+  function observedDeliveryReceipt(block) {
+    if (!['publish', 'merge'].includes(block?.kind)) return;
+    const { issue, flow } = state.view;
+    if (issue.ownership || issue.localOwner) return;
+    return flow.merged;
+  }
+
+  function recoveredDelivery(block) {
+    if (latest(block)?.status === 'completed') return;
+    return observedDeliveryReceipt(block);
+  }
+
+  function displayedAttempt(block) {
+    return recoveredDelivery(block) ? null : latest(block);
+  }
+
   function status(block) {
+    if (recoveredDelivery(block)) return 'completed';
     const attempt = latest(block);
     if (attempt?.invalidatedAt && !runningStatuses.has(attempt.status) && attempt.status !== 'uncertain')
       return 'invalidated';
@@ -255,7 +272,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const closed = location === 'closed' || issue?.status === 'closed';
     const playing = ['playing', 'waiting'].includes(state.view?.autoplay?.mode);
     if (playing) return 'pause';
-    if (!issue || location === 'archive' || state.view?.grouping?.master) return 'hidden';
+    if (!issue || location === 'archive' || issue.batchDeliveryPending || state.view?.grouping?.master) return 'hidden';
     if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
     if (closed || issue.readOnly) return 'hidden';
     return blocks.some(routeWasStarted) ? 'resume' : 'start';
@@ -1048,6 +1065,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       state.view?.flow?.routeType === 'investigation' ||
       closed ||
       pending ||
+      issue.batchDeliveryPending ||
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
     $('close-with-reason').disabled = busy;
@@ -2581,6 +2599,8 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function blockDescription(block, style) {
+    const receipt = recoveredDelivery(block);
+    if (receipt) return recoveredDeliveryDescription(block, receipt);
     const attempt = latest(block);
     if (blockHumanInput(block)) return blockHumanInput(block).message;
     if (isRunning(block) && attempt && !block.readOnly && !attempt.inputRequestedAt)
@@ -2588,8 +2608,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     return attempt?.summary || block.prompt || blockContent(block)?.description || style.description;
   }
 
+  function recoveredDeliveryDescription(block, receipt) {
+    return block.kind === 'publish'
+      ? 'GitHub confirms PR #' + receipt.pr + ' was published.'
+      : 'GitHub confirms PR #' + receipt.pr + ' merged into ' + receipt.branch + '.';
+  }
+
   function cardContents(block, style) {
-    const attempt = latest(block);
+    const attempt = displayedAttempt(block);
     const currentStatus = status(block);
     const hasEvidence = attempt?.evidence?.length || 0;
     const description = blockDescription(block, style);
@@ -2703,6 +2729,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       flow.routeType === 'investigation' ||
       issue.status === 'closed' ||
       issue.state === 'needs-approval' ||
+      issue.batchDeliveryPending ||
       ['closed', 'archive'].includes(issue.location) ||
       grouping?.master ||
       closureBusy ||
@@ -3255,12 +3282,15 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
   function blockProgress(block, last, attempts, published) {
     if (last) return attemptCard(last, attempts.length - 1, block.kind === 'merge');
+    const receipt = recoveredDelivery(block);
+    if (receipt)
+      return `<p>${escape(recoveredDeliveryDescription(block, receipt))} ${prLink({ url: receipt.url, number: receipt.pr })}</p>`;
     if (block.historicallyCompleted) return historicalOutputProgress(block);
     return `<p class="inline-empty">${published ? `PR #${escape(published)} has been published. Run Merge to check it.` : 'This block has not run yet. Review its inputs before starting.'}</p>`;
   }
 
   function mergeProofSummary(block, attempt) {
-    if (block.kind !== 'merge') return '';
+    if (block.kind !== 'merge' || recoveredDelivery(block)) return '';
     const count = (state.view.artifacts || []).filter(
       (artifact) => artifact.blockId === block.id && artifact.attemptId === attempt?.id
     ).length;
@@ -3280,7 +3310,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const changes = draft();
     const values = { ...block, ...changes };
     const attempts = block.attempts || [];
-    const last = latest(block);
+    const last = displayedAttempt(block);
     const previousAttempts = last ? attempts.slice(0, -1) : attempts;
     const published = attempts.at(-1)?.supersededByPR;
     const permissions = (state.view.agentApprovals || []).filter((request) => request.blockId === block.id);
@@ -3979,10 +4009,9 @@ import { reorderedBlocks } from './flow-order.mjs';
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
     $('merged-issue-notice').hidden = !awaitingClose;
-    const integrated = issue?.bossBatch?.status === 'Integrated';
     $('merged-issue-notice').textContent = awaitingClose
-      ? integrated
-        ? 'Integrated into the Boss batch. Delivery is pending.'
+      ? issue.batchDeliveryPending
+        ? issue.readOnlyReason
         : 'Merged. This issue is read-only. Close it when ready.'
       : '';
   }
@@ -5361,6 +5390,10 @@ import { reorderedBlocks } from './flow-order.mjs';
   });
 
   function openClosure(suggestedResolution, flowRevision = state.view.flow.revision) {
+    if (state.view.issue.batchDeliveryPending) {
+      showError(state.view.issue.readOnlyReason);
+      return;
+    }
     if (closureFields.inert) {
       toast('Factory is still waiting for the earlier Close request.');
       return;

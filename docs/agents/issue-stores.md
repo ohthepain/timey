@@ -389,6 +389,9 @@ work** on the same runner if storage fails before confirmation.
 The background artifact cleanup action removes queued objects. You can start
 other issues or save progress while S3 handles the deletion. Source branches
 and worktrees remain available for the existing cleanup controls.
+Investigation report entries that never retained an evidence copy do not block
+cleanup. If a retained copy is missing or fails verification, cleanup stops
+before deleting any objects that could still be referenced.
 
 `node --test scripts/store-discard-work.check.mjs` checks the discard receipt,
 reference release, and queue confirmation with a disposable storage fixture.

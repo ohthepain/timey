@@ -57,7 +57,11 @@ export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
   );
   return (
     options.provider ||
-    new StrategyProvider(workspace.checkout, { ...config, target: deliveryTarget(ctx.flow).branch }, service.root)
+    new StrategyProvider(
+      workspace.checkout,
+      { ...config, target: deliveryTarget(ctx.flow).branch, issueId: ctx.flow.issueId },
+      service.root
+    )
   );
 }
 
@@ -65,7 +69,9 @@ export async function lookupFlowPR(provider, branch, number, { metadataOnly = fa
   if (!branch && !Number.isSafeInteger(number)) return null;
   const saved = Number.isSafeInteger(number);
   const pr =
-    saved && !(metadataOnly && branch) ? await provider.inspect(number) : await provider.findIssueBranchPR(branch);
+    saved && !(metadataOnly && branch)
+      ? await provider.inspect(number)
+      : await provider.findIssueBranchPR(branch, number);
   if (pr)
     requireThat(
       (!saved || pr.number === number) &&
