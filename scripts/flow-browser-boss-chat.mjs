@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
 
 async function send(page, prefix, text) {
@@ -205,6 +206,44 @@ async function checkQueueRemoval(page, service) {
   await remove.click();
   await queue.getByRole('link', { name: issueId }).waitFor({ state: 'detached' });
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
+}
+
+export async function bossQueueMessageBrowserChecks({
+  page,
+  service,
+  output,
+  screenshot,
+  candidate,
+  sourceEnvironment,
+}) {
+  await ensureProjectStores(service);
+  const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', 'boss-queue-proof');
+  await boss.enable();
+  const admitted = { issueId: 'boss-cache', issueNumber: 215, issueTitle: 'Refresh cache & drafts', attempt: 'cache' };
+  const queued = { issueId: 'boss-tabs', issueNumber: 216, issueTitle: 'Preserve pinned tabs', attempt: 'tabs' };
+  try {
+    assert.equal(await boss.requestSlot({ ...admitted, blockId: 'merge' }), true);
+    assert.equal(await boss.requestSlot({ ...queued, blockId: 'merge' }), false);
+    await page.goto('/?projectTab=boss');
+    const chat = page.locator('#boss-messages article.assistant[data-speaker]');
+    const replies = [];
+    for (const [status, message] of [
+      ['admitted', 'You have the merge slot for Issue #215 (Refresh cache & drafts) on boss-queue-proof.'],
+      ['queued', 'You’re queued for Issue #216 (Preserve pinned tabs) on boss-queue-proof.'],
+    ]) {
+      const reply = chat.getByText(message, { exact: true });
+      await reply.waitFor({ state: 'visible' });
+      replies.push({ status, message: await reply.textContent() });
+    }
+    await screenshot('boss-queue-messages');
+    writeFileSync(
+      join(output, 'boss-queue-messages.json'),
+      JSON.stringify({ candidate, sourceEnvironment, replies }, null, 2) + '\n'
+    );
+  } finally {
+    await boss.finish(queued.attempt);
+    await boss.finish(admitted.attempt);
+  }
 }
 
 export async function bossChatBrowserChecks({ page, service, poll, output, screenshot, calls }) {
