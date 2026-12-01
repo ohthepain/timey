@@ -70,8 +70,8 @@ export class StrategyProvider {
   async findByBranch(branch, target) {
     return findStrategyPR(this, branch, target);
   }
-  async findIssueBranchPR(branch) {
-    return findIssueBranchPR(this, branch);
+  async findIssueBranchPR(branch, number) {
+    return findIssueBranchPR(this, branch, number);
   }
   async ready(pr, branch, head, { handoff = false, waitForChecks = false } = {}) {
     const reviewBypass = handoff ? () => this.canBypassOwnReview(pr) : undefined;

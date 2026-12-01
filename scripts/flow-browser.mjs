@@ -93,6 +93,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
@@ -102,7 +103,7 @@ import { aiTextBrowserChecks } from './flow-browser-ai-text.mjs';
 import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './flow-browser-interface-state.mjs';
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
 import { inboxDetailsBrowserChecks } from './flow-browser-inbox-details.mjs';
-import { localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
+import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
 import { actionsMenuBrowserChecks } from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
@@ -953,6 +954,19 @@ try {
     )
   );
   await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
+  await check(flowBrowserScenarioNames['--boss-conversation'], () =>
+    bossConversationBrowserChecks({ page, service, poll, screenshot, output, sourceCommit: candidate.revision })
+  );
+  await check(flowBrowserScenarioNames['--boss-queue-messages'], () =>
+    bossQueueMessageBrowserChecks({
+      page,
+      service,
+      output,
+      screenshot,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
@@ -977,7 +991,7 @@ try {
       projectSettingsBrowserChecks({ page, project, service, logs, poll, screenshot, output, candidate })
     )
   );
-  await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, screenshot }));
+  await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, poll, screenshot }));
   await check(storesCheck, () => issueStoresBrowserChecks({ page, project, service, logs, poll, screenshot }));
   await check(aiTextCheck, () => aiTextBrowserChecks({ page, project, service, poll, screenshot }));
   await check(interfaceStateCheck, () => interfaceStateBrowserChecks({ page, project, service, poll, screenshot }));
@@ -1049,7 +1063,11 @@ try {
     }
   });
   await check('Local notes capture and handoff preserve flow', async () => {
-    await localNotesBrowserChecks({ page, project, service, poll, screenshot, output, candidate });
+    await localNotesBrowserChecks({ page, project, service, poll, screenshot, output, candidate, runner });
+    await assertCleanSidebarConsole();
+  });
+  await check('Floating notes retain drafts and save to their original destination', async () => {
+    await floatNoteBrowserChecks({ page, project, poll, screenshot, output, candidate });
     await assertCleanSidebarConsole();
   });
   await check('Automate me dots follow each active response', () =>

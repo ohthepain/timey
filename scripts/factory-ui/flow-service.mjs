@@ -1015,7 +1015,7 @@ class IssueFlows {
         isMaster: selectedRow.isMaster,
         badges: selectedRow.badges,
         incomingReferenceCount: selectedRow.incomingReferenceCount,
-        ...mergedIssueState(flow),
+        ...mergedIssueState(flow, bossBatch),
         bossBatch,
         closure: issue.closure,
       },
@@ -1703,7 +1703,8 @@ class IssueFlows {
       const flow = this.read(issue, catalog);
       if (flow.discarding || this.discards.has(issueId))
         return this.pause(issueId, 'Finish discarding this run before continuing the issue.');
-      if (mergedDelivery(flow)) return this.pause(issueId, 'This issue has merged. Close it when ready.');
+      const merged = mergedDelivery(flow);
+      if (merged) return this.pause(issueId, merged.batch ? undefined : 'This issue has merged. Close it when ready.');
       const interrupted = flow.blocks.find((block) => block.attempts.some(unresolvedAttempt));
       if (interrupted) return this.pause(issueId, `Recover ${interrupted.label} before resuming the route.`);
       requireThat(

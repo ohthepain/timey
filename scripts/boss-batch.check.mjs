@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
@@ -12,6 +12,7 @@ import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
+import { mergedIssueState } from './factory-ui/merged-issue.mjs';
 import { git } from './factory-ui/common.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
@@ -22,7 +23,7 @@ const target = 'number_2';
 const published = ['2026-11-30T00:01:00Z', '2026-11-30T00:02:00Z', '2026-11-30T00:03:00Z'];
 const testCommand = ['node', '--test', 'scripts/boss-batch.check.mjs'];
 
-async function fixture(t) {
+async function fixture(t, { withLockfile = false } = {}) {
   const evidence = join(process.cwd(), '.issues/evidence');
   mkdirSync(evidence, { recursive: true });
   const root = mkdtempSync(join(evidence, 'boss-batch-'));
@@ -30,8 +31,12 @@ async function fixture(t) {
   git(root, 'init', '-b', target);
   git(root, 'config', 'user.name', 'Boss batch fixture');
   git(root, 'config', 'user.email', 'boss@example.invalid');
-  writeFileSync(join(root, '.gitignore'), '.issues/\n');
+  writeFileSync(join(root, '.gitignore'), '.issues/\nnode_modules/\n');
   git(root, 'add', '.gitignore');
+  if (withLockfile) {
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    git(root, 'add', 'pnpm-lock.yaml');
+  }
   git(root, 'commit', '-m', 'Initial disposable target');
   git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
   mkdirSync(join(root, '.issues'));
@@ -83,6 +88,7 @@ function repositoryWorld(root) {
   const refs = new Map([[target, git(root, 'rev-parse', target)]]);
   const prs = new Map();
   const retargeted = [];
+  const dependencyInstalls = [];
   let onReady;
   let afterMerge;
   const provider = {
@@ -92,6 +98,15 @@ function repositoryWorld(root) {
     },
     async findIssueBranchPR(branch) {
       return structuredClone([...prs.values()].find((pr) => pr.head.ref === branch));
+    },
+    async findByBranch(branch) {
+      return this.findIssueBranchPR(branch);
+    },
+    async publish({ branch }, head) {
+      assert.equal(refs.get(branch), head);
+      const pr = createPR(prs.size + 100, branch, head);
+      pr.base.ref = this.config.target;
+      return structuredClone(pr);
     },
     async targetFreshnessProtection() {
       assert.equal(this.config.batchCheck.name, 'Batch contribution checks');
@@ -129,6 +144,7 @@ function repositoryWorld(root) {
       const tree = git(root, 'rev-parse', head + '^{tree}');
       const revision = git(root, 'commit-tree', tree, '-p', base, '-p', head, '-m', 'Disposable PR ' + number);
       refs.set(pr.base.ref, revision);
+      for (const open of prs.values()) if (open.head.ref === pr.base.ref) open.head.sha = revision;
       Object.assign(pr, { merged_at: '2026-12-01T05:00:00Z', state: 'closed', merge_commit_sha: revision });
       await afterMerge?.(pr);
       return { url: pr.html_url, revision };
@@ -144,11 +160,13 @@ function repositoryWorld(root) {
       base: { ref: target, repo },
       head: { ref: branch, sha, repo },
     });
+    return prs.get(number);
   };
   return {
     refs,
     prs,
     retargeted,
+    dependencyInstalls,
     provider,
     createPR,
     onReady(fn) {
@@ -158,6 +176,14 @@ function repositoryWorld(root) {
       afterMerge = fn;
     },
     async execute({ command, args, cwd }) {
+      if (command === 'pnpm') {
+        assert.deepEqual(args, ['install', '--frozen-lockfile']);
+        const installed = join(cwd, 'node_modules/.pnpm');
+        mkdirSync(installed, { recursive: true });
+        writeFileSync(join(installed, 'lock.yaml'), readFileSync(join(cwd, 'pnpm-lock.yaml')));
+        dependencyInstalls.push(cwd);
+        return '';
+      }
       assert.equal(command, 'git');
       if (args[0] === 'fetch') {
         const [source, tracking] = args.at(-1).slice(1).split(':');
@@ -166,14 +192,22 @@ function repositoryWorld(root) {
       if (args[0] === 'push') {
         const [sha, ref] = args.at(-1).split(':');
         const branch = ref.slice('refs/heads/'.length);
+        assert.ok(!branch.startsWith('boss/batch/'), 'Do not push directly to a protected integration branch.');
         const pr = [...prs.values()].find(({ head }) => head.ref === branch);
-        pr.head.sha = sha;
+        if (pr) pr.head.sha = sha;
         refs.set(branch, sha);
         return '';
       }
+      if (args[0] === 'merge' && args.includes('--no-edit')) assertBatchMergeDependencies(cwd);
       return git(cwd, ...args);
     },
   };
+}
+
+function assertBatchMergeDependencies(checkout) {
+  const branch = git(checkout, 'branch', '--show-current');
+  if (branch.startsWith('boss/batch/') && existsSync(join(checkout, 'pnpm-lock.yaml')))
+    assert.ok(existsSync(join(checkout, 'node_modules/.pnpm/lock.yaml')));
 }
 
 function refsResponse(refs, path, args) {
@@ -258,7 +292,7 @@ function finalPullRequest(f, world, batch) {
 }
 
 test('published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement', async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, { withLockfile: true });
   const world = repositoryWorld(f.root);
   const first = pullRequest(f, world, 'first', 1, published[0]);
   const second = pullRequest(f, world, 'second', 2, published[1]);
@@ -284,6 +318,12 @@ test('published Merge requests integrate in order, then final Merge retests the 
   const [a, b] = await Promise.all([firstMerge, secondMerge]);
   assert.equal(a.summary, 'Integrated into the Boss batch.');
   assert.equal(b.summary, a.summary);
+  const integratedFlow = { blocks: [], merged: a.result };
+  const integrated = mergedIssueState(integratedFlow, await f.boss.contribution(first.issue));
+  assert.equal(integrated.readOnly, true);
+  assert.equal(integrated.batchDeliveryPending, true);
+  assert.match(integrated.readOnlyReason, /Delivery is pending/);
+  assert.equal(mergedIssueState(integratedFlow, a.result.batch).batchDeliveryPending, true);
   assert.equal(world.prs.get(parked.number).base.ref, target);
   const [batch] = (await current(f)).batches;
   assert.equal(batch.reason, 'drain');
@@ -321,10 +361,19 @@ test('published Merge requests integrate in order, then final Merge retests the 
     previous: [{ id: 'final-merge', status: 'stopped' }],
   });
   assert.equal(final.result.pr, finalPR.number);
-  assert.equal(world.prs.size, 4);
+  const repair = [...world.prs.values()].find(({ head }) => head.ref.startsWith('boss/repair/'));
+  assert.equal(repair?.base.ref, batch.branch);
+  assert.ok(repair.merged_at);
+  assert.equal(final.result.head, repair.merge_commit_sha);
+  assert.equal(world.prs.size, 5);
+  assert.deepEqual(world.dependencyInstalls, [finalPR.checkout]);
   const stored = await resumed.boss.batch(batch.issue);
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Delivered');
   assert.equal((await restarted.boss.contribution(second.issue)).status, 'Delivered');
+  const delivered = mergedIssueState(integratedFlow, await resumed.boss.contribution(first.issue));
+  assert.equal(delivered.batchDeliveryPending, false);
+  assert.equal(delivered.readOnly, true);
+  assert.match(delivered.readOnlyReason, /Close it when ready/);
   assert.deepEqual(
     runs.map(({ kind }) => kind),
     ['focused', 'focused', 'full', 'full']

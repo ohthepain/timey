@@ -372,6 +372,7 @@
               <form id="local-note-form" hidden>
                 <textarea
                   id="local-note-text"
+                  class="local-note-text"
                   aria-label="Note text"
                   placeholder="A thought to keep…"
                   maxlength="24000"
@@ -379,8 +380,75 @@
                   required
                 ></textarea>
                 <div class="local-note-editor-actions">
-                  <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
-                  ><button type="submit" class="small-button">Save note</button>
+                  <button
+                    id="local-note-float"
+                    type="button"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Float note"
+                    title="Float note"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 3H3v10h10V8M8 8l5-5m-4 0h4v4" />
+                    </svg>
+                  </button>
+                  <button
+                    id="local-note-dock"
+                    type="button"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Dock note"
+                    title="Dock note"
+                    hidden
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 3H3v10h10V8m0-5L8 8m4 0H8V4" />
+                    </svg>
+                  </button>
+                  <button id="local-note-edit-cancel" type="button" class="small-button local-note-action">
+                    <span class="local-note-control-label">Cancel</span>
+                    <svg
+                      class="local-note-control-icon"
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="m4 4 8 8m0-8-8 8" />
+                    </svg>
+                  </button>
+                  <button type="submit" class="small-button local-note-action">
+                    <span class="local-note-control-label">Save note</span>
+                    <svg
+                      class="local-note-control-icon"
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="m3 8 3 3 7-7" />
+                    </svg>
+                  </button>
                 </div>
               </form>
               <ul id="local-note-list" class="local-note-list"></ul>
@@ -2210,5 +2278,21 @@
         </button>
       </div></template
     >
+    <section id="floating-local-note" class="floating-local-note" aria-label="Floating note" hidden>
+      <button
+        id="floating-local-note-title"
+        class="floating-local-note-title"
+        type="button"
+        aria-label="Move floating note"
+      >
+        Floating note
+      </button>
+      <button
+        id="floating-local-note-resize"
+        class="floating-local-note-resize"
+        type="button"
+        aria-label="Resize floating note"
+      ></button>
+    </section>
   </body>
 </html>

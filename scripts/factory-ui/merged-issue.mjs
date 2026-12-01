@@ -3,6 +3,20 @@ import { join } from 'node:path';
 import { requireThat } from './common.mjs';
 
 export const mergedIssueMessage = 'This issue has merged and is read-only. Close it when ready.';
+const batchDeliveryPendingMessage = 'Integrated into the Boss batch. Delivery is pending.';
+
+export function predatesIssueCapture(issueId, timestamp) {
+  const capture = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})-[a-f0-9]{16}$/.exec(issueId);
+  if (!capture) return false;
+  const [, year, month, day, hour, minute, second, ms] = capture;
+  return Date.parse(timestamp) < Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}.${ms}Z`);
+}
+
+export function staleObservedMerge(flow) {
+  const receipt = flow.merged;
+  if (!receipt || receipt.pr === flow.destination?.pr) return false;
+  return predatesIssueCapture(flow.issueId, receipt.mergedAt);
+}
 
 export function observedMergeReceipt(pr) {
   if (!pr?.mergedAt) return null;
@@ -16,13 +30,17 @@ function confirmedMerge(attempt) {
   return Boolean(result?.revision) && Number.isSafeInteger(result.pr);
 }
 
-export function mergedDelivery(flow) {
-  if (flow.merged) return flow.merged;
+function confirmedFlowMerge(flow) {
   const attempts = [...flow.blocks, ...(flow.retiredBlocks || [])]
     .filter((block) => block.kind === 'merge')
     .flatMap((block) => block.attempts);
   const confirmed = attempts.findLast((attempt) => attempt.reopenId === flow.reopen?.id && confirmedMerge(attempt));
   return confirmed ? confirmed.result : null;
+}
+
+export function mergedDelivery(flow) {
+  const observed = staleObservedMerge(flow) ? null : flow.merged;
+  return observed ?? confirmedFlowMerge(flow);
 }
 
 function savedMergedDelivery(root, issueId) {
@@ -35,9 +53,21 @@ export function requireUnmergedIssue(root, issueId) {
   requireThat(!savedMergedDelivery(root, issueId), mergedIssueMessage);
 }
 
-export function mergedIssueState(flow) {
-  const readOnly = Boolean(mergedDelivery(flow));
-  return { readOnly, readOnlyReason: readOnly ? mergedIssueMessage : null, readOnlyActions: mergedReadActions };
+export function mergedIssueState(flow, bossBatch) {
+  const merged = mergedDelivery(flow);
+  const batchDeliveryPending = awaitingBatchDelivery(merged, bossBatch);
+  const readOnly = Boolean(merged) || batchDeliveryPending;
+  return {
+    readOnly,
+    batchDeliveryPending,
+    readOnlyReason: batchDeliveryPending ? batchDeliveryPendingMessage : readOnly ? mergedIssueMessage : null,
+    readOnlyActions: mergedReadActions,
+  };
+}
+
+function awaitingBatchDelivery(merged, bossBatch = {}) {
+  if (!merged?.batch) return bossBatch.status === 'Integrated';
+  return bossBatch.issue !== merged.batch.issue || bossBatch.status !== 'Delivered';
 }
 
 const mergedReadActions = [

@@ -9,6 +9,9 @@ explains responsibilities and the useful starting points.
 Project-local quick capture lives in `scripts/factory-ui/local-notes.mjs` and
 `local-notes-ui.js`. The store resolves Git worktrees to their owning project,
 keeps notes excluded from Git, and serializes writes with stale-edit protection.
+The sidebar editor moves the active draft into the floating window and retains
+its original issue through navigation. The store keeps that origin separately
+from the issue link created by a later handoff.
 `local-note-routes.mjs` joins notes to project discussion and existing issue
 creation. `ProjectDiscuss.prepareNote` records quiet context and a draft;
 `project-discuss-provider.mjs` passes that context on a later user turn.

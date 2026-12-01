@@ -432,6 +432,21 @@ test('App publication validates author and exact pushed candidate without person
   assert.equal(f.calls.length, 0);
 });
 
+test('PR discovery on a reused issue branch filters older PRs and preserves explicit links', async () => {
+  const provider = new StrategyProvider('/tmp', {
+    repository: 'fixture/timey',
+    target: 'dev',
+    issueId: '20261130T174849211-dbfb29f08eafc1a1',
+  });
+  const old = { number: 67, merged_at: '2026-11-10T21:42:12Z' };
+  const current = { number: 120, created_at: '2026-11-30T19:00:00Z' };
+  provider.gh = async () => JSON.stringify([old, current]);
+  assert.deepEqual(await provider.findIssueBranchPR('codex/reused'), current);
+  assert.deepEqual(await provider.findIssueBranchPR('codex/reused', 67), old);
+  provider.gh = async () => JSON.stringify([old]);
+  assert.equal(await provider.findByBranch('codex/reused'), null);
+});
+
 test('external delivery requires a merged PR to the configured target, current target ancestry and passing checks', async () => {
   const provider = new StrategyProvider('/tmp', { repository: 'fixture/timey', target: 'dev' });
   const pr = {

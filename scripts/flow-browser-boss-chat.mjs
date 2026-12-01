@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
 
 async function send(page, prefix, text) {
@@ -14,16 +15,15 @@ function sidebarChat(page, title) {
   return page.locator('#sidebar-chat-list').getByRole('link', { name: title, exact: true });
 }
 
-async function prepareChats(service) {
-  await service.flows.action({ action: 'create-folder', name: 'Boss fixture' });
+async function prepareChatOwners(service, folder, runId) {
+  await service.flows.action({ action: 'create-folder', name: folder });
   const { issue } = await service.flows.action({
     action: 'capture',
     requestId: randomUUID(),
     description: 'Boss coordination browser fixture',
-    folder: 'Boss fixture',
+    folder,
     storageProfile: 'default',
   });
-  const runId = 'boss-browser-night';
   const overnight = service.flows.overnight;
   overnight.save({
     id: runId,
@@ -33,14 +33,19 @@ async function prepareChats(service) {
     issues: [{ id: issue.id, title: issue.title, status: 'completed' }],
   });
   const night = await service.projectDiscuss.action(
-    { action: 'create', requestId: 'boss-browser-night' },
+    { action: 'create', requestId: runId },
     { ownership: { kind: 'night', runId }, title: 'Boss browser Night Run' }
   );
+  return { issue, runId, night: night.selected.id };
+}
+
+async function prepareChats(service) {
+  const owners = await prepareChatOwners(service, 'Boss fixture', 'boss-browser-night');
   for (let index = 1; index <= 6; index++) {
     await service.projectDiscuss.prepareNote({ id: 'boss-browser-note-' + index, text: 'Older note ' + index });
   }
   const note = await service.projectDiscuss.prepareNote({ id: 'boss-browser-note', text: 'Boss browser note.' });
-  return { issue, runId, night: night.selected.id, note: note.selected.id };
+  return { ...owners, note: note.selected.id };
 }
 
 async function sidebarDisclosure(page, poll, screenshot) {
@@ -183,6 +188,17 @@ async function checkQueueRemoval(page, service) {
     .locator('article.assistant[data-speaker]')
     .filter({ hasText: 'You have the merge slot for recent.' });
   await reply.getByText('The Boss', { exact: true }).waitFor();
+  for (const bubble of [request, reply]) {
+    assert.equal(
+      await bubble.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const viewport = element.closest('#project-boss').getBoundingClientRect();
+        return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+      }),
+      true,
+      'The latest Boss exchange should be inside the scrollable pane.'
+    );
+  }
   const queue = page.locator('#boss-targets');
   const remove = queue.getByRole('button', { name: 'Remove issue ' + issueId + ' from Boss queue' });
   await remove.waitFor();
@@ -192,12 +208,51 @@ async function checkQueueRemoval(page, service) {
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
 }
 
+export async function bossQueueMessageBrowserChecks({
+  page,
+  service,
+  output,
+  screenshot,
+  candidate,
+  sourceEnvironment,
+}) {
+  await ensureProjectStores(service);
+  const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', 'boss-queue-proof');
+  await boss.enable();
+  const admitted = { issueId: 'boss-cache', issueNumber: 215, issueTitle: 'Refresh cache & drafts', attempt: 'cache' };
+  const queued = { issueId: 'boss-tabs', issueNumber: 216, issueTitle: 'Preserve pinned tabs', attempt: 'tabs' };
+  try {
+    assert.equal(await boss.requestSlot({ ...admitted, blockId: 'merge' }), true);
+    assert.equal(await boss.requestSlot({ ...queued, blockId: 'merge' }), false);
+    await page.goto('/?projectTab=boss');
+    const chat = page.locator('#boss-messages article.assistant[data-speaker]');
+    const replies = [];
+    for (const [status, message] of [
+      ['admitted', 'You have the merge slot for Issue #215 (Refresh cache & drafts) on boss-queue-proof.'],
+      ['queued', 'You’re queued for Issue #216 (Preserve pinned tabs) on boss-queue-proof.'],
+    ]) {
+      const reply = chat.getByText(message, { exact: true });
+      await reply.waitFor({ state: 'visible' });
+      replies.push({ status, message: await reply.textContent() });
+    }
+    await screenshot('boss-queue-messages');
+    writeFileSync(
+      join(output, 'boss-queue-messages.json'),
+      JSON.stringify({ candidate, sourceEnvironment, replies }, null, 2) + '\n'
+    );
+  } finally {
+    await boss.finish(queued.attempt);
+    await boss.finish(admitted.attempt);
+  }
+}
+
 export async function bossChatBrowserChecks({ page, service, poll, output, screenshot, calls }) {
   const fixture = await prepareChats(service);
   const before = calls.length;
   await sidebarDisclosure(page, poll, screenshot);
   await sidebarChat(page, 'The Boss').click();
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
+  assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);
   assert.equal(await page.locator('#boss-messages textarea').count(), 0);
   await sidebarChat(page, 'Note: Boss browser note.').click();
   await page.locator('#discuss-draft').waitFor();
@@ -250,5 +305,108 @@ export async function bossChatBrowserChecks({ page, service, poll, output, scree
       null,
       2
     ) + '\n'
+  );
+}
+
+function conversationRoutes({ issue, runId, night }) {
+  return {
+    issue: '/?' + new URLSearchParams({ issue: issue.id, chat: 'issue' }),
+    night: '/?' + new URLSearchParams({ projectTab: 'night', run: runId, nightChat: night }),
+    project: '/?projectTab=discuss&conversation=project-discussion',
+    boss: '/?projectTab=boss',
+  };
+}
+
+const composerPrefixes = { issue: 'issue-', night: 'night-', project: '' };
+const transcriptSelector = (chat) =>
+  chat === 'boss' ? '#boss-messages' : '#' + composerPrefixes[chat] + 'discuss-messages';
+
+async function displayedExchange(page, poll, chat, { request, sender, greeting, summary }) {
+  const transcript = page.locator(transcriptSelector(chat));
+  await transcript.waitFor();
+  const pair = await poll(
+    () =>
+      transcript.locator('article.discuss-message').evaluateAll((entries, requestText) => {
+        const messages = entries.map((entry) => ({
+          sender: entry.querySelector('.discuss-message-heading strong').textContent,
+          role: entry.classList.contains('user') ? 'user' : 'assistant',
+          paragraphs: Array.from(entry.querySelectorAll('.discuss-message-body p'), (paragraph) =>
+            paragraph.innerText.trim()
+          ),
+        }));
+        const index = messages.findIndex(({ role, paragraphs }) => role === 'user' && paragraphs[0] === requestText);
+        if (index >= 0 && messages[index + 1]?.role === 'assistant') return messages.slice(index, index + 2);
+      }, request),
+    Boolean,
+    'The request and its reply were not adjacent in ' + chat + ': ' + request
+  );
+  assert.equal(pair[0].sender, sender);
+  assert.equal(pair[1].sender, 'The Boss');
+  const reply = pair[1].paragraphs;
+  assert.equal(reply[0]?.startsWith('Hello ') ? reply[0] : '', greeting);
+  assert.ok(reply.includes(summary), JSON.stringify(reply));
+  return pair;
+}
+
+function statusExchange(chat, request, greeting = '') {
+  const summary = 'test/fixture / boss-conversation · delivery slot open · 0 waiting';
+  return { chat, request, sender: 'You', greeting, summary };
+}
+
+async function sendStatusExchanges(page, poll, routes, exchanges) {
+  for (const exchange of exchanges) {
+    await page.goto(routes[exchange.chat]);
+    await send(page, composerPrefixes[exchange.chat], exchange.request);
+    await displayedExchange(page, poll, exchange.chat, exchange);
+  }
+}
+
+async function reopenTranscripts(page, poll, routes, exchanges, screenshot) {
+  const observations = {};
+  for (const chat of Object.keys(routes)) {
+    await page.goto(routes[chat]);
+    await page.reload();
+    observations[chat] = [];
+    for (const exchange of exchanges.filter((exchange) => chat === 'boss' || exchange.chat === chat)) {
+      observations[chat].push(await displayedExchange(page, poll, chat, exchange));
+    }
+    await screenshot('boss-conversation-' + chat);
+  }
+  return observations;
+}
+
+export async function bossConversationBrowserChecks({ page, service, poll, output, screenshot, sourceCommit }) {
+  await page.goto('/?projectTab=discuss&conversation=project-discussion');
+  await page.locator('#discuss-draft').waitFor();
+  const fixture = await prepareChatOwners(service, 'Boss conversation fixture', 'boss-conversation-night');
+  const { id: issueId, issueNumber } = fixture.issue;
+  assert.ok(Number.isSafeInteger(issueNumber));
+  const routes = conversationRoutes(fixture);
+  const issueGreeting = 'Hello issue #' + issueNumber + '.';
+  const exchanges = [
+    statusExchange('issue', '@boss status', issueGreeting),
+    statusExchange('issue', '@boss status for the consecutive greeting fixture'),
+    statusExchange('night', '@boss status for the Night Run greeting fixture', 'Hello Night Run.'),
+    statusExchange('project', '@boss status for the Project Discussion greeting fixture', 'Hello Project Project.'),
+  ];
+  const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', 'boss-conversation');
+  await boss.enable();
+  await sendStatusExchanges(page, poll, routes, exchanges);
+  assert.equal(
+    await boss.requestSlot({ issueId, issueNumber, attempt: 'boss-conversation-merge', blockId: 'merge' }),
+    true
+  );
+  exchanges.push({
+    chat: 'issue',
+    request: 'Please queue my merge into boss-conversation.',
+    sender: 'Issue #' + issueNumber,
+    greeting: issueGreeting,
+    summary: 'You have the merge slot for boss-conversation.',
+  });
+  await boss.finish('boss-conversation-merge');
+  const transcripts = await reopenTranscripts(page, poll, routes, exchanges, screenshot);
+  writeFileSync(
+    join(output, 'boss-conversation-proof.json'),
+    JSON.stringify({ sourceCommit, transcripts }, null, 2) + '\n'
   );
 }
