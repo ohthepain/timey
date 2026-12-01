@@ -183,22 +183,17 @@
   function renderMessages(messages) {
     const escape = window.timeyEscapeHTML;
     const markup = messages
-      .map(({ id, type, message, outcome }) => {
-        const question = window.chatMessageMarkup({
-          id: message.id,
-          user: message.role === 'user',
-          label: message.identity.name,
-          icon: message.identity.icon,
-          content: window.timeyChatMarkdown(message.text),
-        });
-        if (!outcome || type === 'delivery-outcome') return question;
-        const confirmation = window.chatMessageMarkup({
-          id,
-          label: 'The Boss',
-          icon: icons.boss,
-          content: escape(outcome.summary),
-        });
-        return `<section id="${escape(id)}">${question}${confirmation}</section>`;
+      .map(({ id, entries }) => {
+        const messages = entries.map((message) =>
+          window.chatMessageMarkup({
+            id: message.id,
+            user: message.role === 'user',
+            label: message.identity.name,
+            icon: message.identity.icon,
+            content: window.timeyChatMarkdown(message.text),
+          })
+        );
+        return `<section id="${escape(id)}">${messages.join('')}</section>`;
       })
       .join('');
     window.timeyView.render(byId('boss-messages'), markup, 'boss-messages');

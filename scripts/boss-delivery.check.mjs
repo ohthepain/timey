@@ -290,6 +290,35 @@ test('status requests persist an addressed message, mirror its response, and rep
   assert.equal((await bossMessages(store)).length, 2);
 });
 
+test('concurrent slot and status requests to one issue greet it once', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await boss.enable();
+  const issue = { kind: 'issue', issueId: 'issue-a', issueNumber: 41 };
+  await Promise.all([
+    boss.requestSlot({ ...issue, attempt: 'issue-a-merge', blockId: 'merge' }),
+    answerBoss(
+      await open(),
+      { ...issue, conversation: 'issue-chat' },
+      {
+        id: 'status-request',
+        identity: { name: 'You', icon: 'chat_notes.png' },
+        createdAt: boss.store.now(),
+        text: '@boss status',
+      }
+    ),
+  ]);
+  const transcript = await mirroredBossMessages(await open(), { ownership: issue });
+  assert.equal(transcript.length, 4);
+  const replies = transcript.filter(({ role }) => role === 'assistant');
+  assert.deepEqual(
+    replies.map(({ identity }) => identity.name),
+    ['The Boss', 'The Boss']
+  );
+  const greetings = replies.flatMap(({ text }) => text.match(/^Hello .+\./) ?? []);
+  assert.deepEqual(greetings, ['Hello issue #41.']);
+});
+
 test('morning cutoff waits for the exact active attempt and records suite failure or target movement', async (t) => {
   const open = await fixture(t);
   const store = await open();
