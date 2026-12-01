@@ -1013,6 +1013,7 @@ class IssueFlows {
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
+    const { runId: _fixerRunId, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
     return {
       ...data,
       issue: {
@@ -1061,7 +1062,7 @@ class IssueFlows {
       sharedQueue: this.service.sharedIssues?.view(id),
       closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
       closureBusy: closureWasBusy || this.closureBusy(id),
-      autoplay: this.autoplay.get(id) ?? { mode: 'paused' },
+      autoplay,
       canDiscardWork: this.canDiscardWork(issue, savedFlow, ownership),
       destination: {
         branch: deliveryTarget(flow).branch,
