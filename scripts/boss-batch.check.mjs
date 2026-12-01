@@ -534,6 +534,7 @@ test('Factory reuses the saved batch issue and flow, links earlier batches, and 
     links,
     [batch.issue, older.issue].map((id) => '/?issue=' + id)
   );
+  const contributionLink = await verifyContributionLink(root, service, flows, batch);
   const view = await flows.view(batch.issue);
   assert.equal(view.flow.folder, 'Boss');
 
@@ -544,9 +545,40 @@ test('Factory reuses the saved batch issue and flow, links earlier batches, and 
   await waitForClosure(flows, batch.issue);
   assert.deepEqual(closureRuns, ['publish', 'merge', 'retro', 'cleanup']);
   t.diagnostic(
-    JSON.stringify({ issue: batch.issue, number: saved.number, folder: view.flow.folder, links, closureRuns })
+    JSON.stringify({
+      issue: batch.issue,
+      number: saved.number,
+      folder: view.flow.folder,
+      links,
+      contributionLink,
+      closureRuns,
+    })
   );
 });
+
+async function verifyContributionLink(root, service, flows, batch) {
+  const config = { provider: 'github', repository, target, remote: 'origin' };
+  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  const issueId = '20261025-existing';
+  const issue = flows.selected(issueId);
+  const flow = flows.read(issue);
+  await flows.store.save({ ...flow, destination: { branch: target } }, flow.revision);
+  const boss = new BossDelivery(service.projectStores.coordination, repository, target);
+  await boss.enable();
+  await boss.update((record) => {
+    record.batches = [{ ...batch, included: { [issueId]: { pr: 1 } } }];
+  });
+  const integrated = (await flows.view(issueId)).issue.bossBatch;
+  assert.equal(integrated.status, 'Integrated');
+  assert.equal(integrated.issue, batch.issue);
+  assert.equal(integrated.issueReady, true);
+  await boss.update(({ batches }) => {
+    batches[0].delivery = { pr: 20 };
+  });
+  const delivered = (await flows.view(issueId)).issue.bossBatch;
+  assert.deepEqual(delivered, { ...integrated, status: 'Delivered' });
+  return { issueId, batch: delivered.issue, states: [integrated.status, delivered.status] };
+}
 
 async function linksFromBoss(t, batches) {
   const dom = new JSDOM(readFileSync('scripts/factory-ui/flow.html', 'utf8'), {
