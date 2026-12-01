@@ -24,6 +24,9 @@ model is used.
 checks pinned drafts and routing across project, issue, folder, and Night Run
 chats. It waits for Night Run tabs to become enabled after the planner opens
 before switching runs by keyboard.
+The Project Discuss check also opens Boss Chat and confirms that a merge
+request and the Boss's reply stay in the transcript after removing the issue
+from the queue refreshes the chat.
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
@@ -490,6 +493,8 @@ reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
 the order and destinations of the project tabs, and the shared Factory controls.
+It measures desktop tab centering, Admin placement, the Git hash and settings
+gear, and the two monitors on the second row.
 It checks that the Discuss tab has an accessible name and displays the Project
 chat icon.
 It saves desktop and narrow

@@ -56,6 +56,12 @@ after the star-shaped Project Chat button in the shared header. Start an investi
 one to open its flow across the workspace. The header and tabs stay available,
 and returning to **Investigate** restores your selection. **Automate me** contains
 the session history and the control to start a conversation.
+
+On wide screens, the tabs sit at the center of the top row, with **Admin**
+immediately after **Automate me**. The Git hash and Factory settings gear sit at
+the right edge. The GitHub and Codex monitors sit together at the start of the
+second row. On narrow screens, the tabs wrap below the header controls.
+
 Investigations always cover the project and use a selected branch, defaulting to
 the branch in Project settings. Optional discussion retains goals and codebase
 questions in the investigation conversation. Its ordinary route is Request,

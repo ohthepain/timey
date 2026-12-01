@@ -205,6 +205,8 @@ async function checkQueueRemoval(page, service) {
   assert.equal(await remove.evaluate((node) => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
   await remove.click();
   await queue.getByRole('link', { name: issueId }).waitFor({ state: 'detached' });
+  assert.equal(await request.count(), 1, 'The issue request should remain in the transcript after a refresh.');
+  assert.equal(await reply.count(), 1, 'The Boss reply should remain in the transcript after a refresh.');
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
 }
 
