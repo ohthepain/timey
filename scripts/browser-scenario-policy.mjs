@@ -40,6 +40,7 @@ export const flowBrowserScenarioNames = {
   '--merge-recovery': 'Pending local merges are visible and can be aborted',
   '--drag-and-drop': 'Issue folders retain every issue and accept drags between folders',
   '--local-notes': 'Local notes capture and handoff preserve flow',
+  '--float-note': 'Floating notes retain drafts and save to their original destination',
   '--sidebar-labels': 'Issues and Local notes use matching text styles',
   '--sidebar-scroll': 'The whole sidebar scrolls over every section',
   '--project-home': 'Project home investigates selected branches and reviews Automate me skills',

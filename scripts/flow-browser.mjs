@@ -103,7 +103,7 @@ import { aiTextBrowserChecks } from './flow-browser-ai-text.mjs';
 import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './flow-browser-interface-state.mjs';
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
 import { inboxDetailsBrowserChecks } from './flow-browser-inbox-details.mjs';
-import { localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
+import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
 import { actionsMenuBrowserChecks } from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
@@ -1054,6 +1054,10 @@ try {
   });
   await check('Local notes capture and handoff preserve flow', async () => {
     await localNotesBrowserChecks({ page, project, service, poll, screenshot, output, candidate });
+    await assertCleanSidebarConsole();
+  });
+  await check('Floating notes retain drafts and save to their original destination', async () => {
+    await floatNoteBrowserChecks({ page, project, poll, screenshot, output, candidate });
     await assertCleanSidebarConsole();
   });
   await check('Automate me dots follow each active response', () =>
