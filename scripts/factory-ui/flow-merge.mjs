@@ -1103,6 +1103,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
     const request = {
       issueId: ctx.issue.id,
       issueNumber: ctx.issue.issueNumber,
+      issueTitle: ctx.issue.title,
       blockId: ctx.block.id,
       attempt,
       nightRunId: ctx.attempt.nightRunId,

@@ -18,12 +18,14 @@ function operationLink(id) {
 function statusReply(record) {
   const { id, outcome, completedAt } = record;
   if (!outcome || record.type === 'delivery-outcome') return [];
+  const summary =
+    record.type === 'merge-slot-request' ? outcome.summary.replace(/[\\`*_~[\]<>&]/g, '\\$&') : outcome.summary;
   return [
     {
       id: id + '-confirmation',
       role: 'assistant',
       identity: sender,
-      text: outcome.summary + '\n\n[Coordination outcome](' + operationLink(id) + ')',
+      text: summary + '\n\n[Coordination outcome](' + operationLink(id) + ')',
       createdAt: completedAt,
       status: 'completed',
     },
@@ -34,8 +36,13 @@ export function slotRequestId(scope, attempt) {
   return inputDigest(['merge-slot-request', scope, attempt]);
 }
 
+function slotReply(branch, name, issueTitle, admitted) {
+  const subject = issueTitle ? name + ' (' + issueTitle + ') on ' + branch : branch;
+  return (admitted ? 'You have the merge slot for ' : 'You’re queued for ') + subject + '.';
+}
+
 export function slotRequestMessage(id, target, request, createdAt, admitted) {
-  const { issueId, issueNumber, attempt, blockId, publishedAt, nightRunId = null } = request;
+  const { issueId, issueNumber, issueTitle, attempt, blockId, publishedAt, nightRunId = null } = request;
   const { repository, branch } = target;
   const name = Number.isSafeInteger(issueNumber) ? 'Issue #' + issueNumber : 'Issue ' + issueId;
   const operation = '/?' + new URLSearchParams({ issue: issueId, block: blockId });
@@ -53,7 +60,7 @@ export function slotRequestMessage(id, target, request, createdAt, admitted) {
       completedAt: createdAt,
       outcome: {
         status: admitted ? 'admitted' : 'queued',
-        summary: admitted ? 'You have the merge slot for ' + branch + '.' : 'You’re queued for ' + branch + '.',
+        summary: slotReply(branch, name, issueTitle, admitted),
         operation,
       },
     },

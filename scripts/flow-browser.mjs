@@ -1,4 +1,5 @@
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
+import { bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
 import { fixtureRoute, withHealthyBrowserFixture } from './flow-browser-routes.mjs';
 import { readyControl } from './browser-controls.mjs';
@@ -953,6 +954,9 @@ try {
     )
   );
   await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
+  await check(flowBrowserScenarioNames['--boss-queue-messages'], () =>
+    bossQueueMessageBrowserChecks({ page, service, output, screenshot, candidate })
+  );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
