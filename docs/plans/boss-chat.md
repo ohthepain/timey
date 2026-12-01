@@ -114,10 +114,12 @@ already underway finish, and then admit the next merge through the queue. Other
 targets can continue independently.
 
 Work and focused checks can continue in separate checkouts. The Merge block
-requests its slot when it starts. Among requests waiting for the same managed
-target, the earliest confirmed PR publication goes first. A published PR with
-a manual Merge block can request its slot later and takes its publication
-priority among waiting requests. The current slot holder keeps the slot.
+requests its slot when it starts. The Boss replies with the issue number,
+title, and target branch when the request receives the slot or joins the queue.
+Among requests waiting for the same managed target, the earliest confirmed PR
+publication goes first. A published PR with a manual Merge block can request
+its slot later and takes its publication priority among waiting requests. The
+current slot holder keeps the slot.
 Deliveries without a retained publication timestamp use their request time.
 Merge waits for the slot before the final target refresh, any required update
 to the PR head, and the protected merge attempt. The shared Merge path applies
