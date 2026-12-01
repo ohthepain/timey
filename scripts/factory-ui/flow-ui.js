@@ -5912,6 +5912,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       if (changes?.readyState === EventSource.CLOSED) queueUpdate();
     });
     changes.addEventListener('flow', () => queueUpdate());
+    changes.addEventListener('actions', () => void updateProjectActions());
     changes.addEventListener('sources', () => window.dispatchEvent(new Event('factory-sources-changed')));
   }
 

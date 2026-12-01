@@ -30,6 +30,7 @@ export const flowBrowserScenarioNames = {
   '--project-app': 'The Factory App button configures, recognizes and starts the project server',
   '--project-issues': 'Closed issue selections archive together and issue links open the normal view',
   '--actions-menu': 'Actions menu lists two running Flow blocks',
+  '--artifact-cleanup-actions': 'The header counts artifact cleanup alongside a running Flow block',
   '--action-list-toggle': 'The Flow action count opens and closes the shared Action list',
   '--merged-issue': 'Merged issues preserve history and expose only closure controls',
   '--manual-close': 'Manual Close remains discoverable after Merge and automatic closing needs no prompt',

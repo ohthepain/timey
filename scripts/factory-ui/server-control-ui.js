@@ -47,7 +47,7 @@ const serverControlUI = (() => {
   }
   function show(value, request) {
     const element = panel();
-    refreshOpenActions(request);
+    refreshOpenActions(value, request);
     state = value;
     const count = element.querySelector('[data-server-count]');
     if (count) count.textContent = counts(state);
@@ -112,12 +112,17 @@ const serverControlUI = (() => {
       new CustomEvent('factory-actions-paused', { detail: requestedPause ?? state.phase !== 'idle' })
     );
   }
-  function refreshOpenActions(request) {
+  function refreshOpenActions(value, request) {
     const dialog = actionsDialog();
-    if (dialog.open) loadActions(dialog, request);
+    if (!dialog.open) return;
+    if (state && counts(value) !== counts(state)) fetchActions(dialog, request);
+    else loadActions(dialog, request);
   }
   function loadActions(dialog, request) {
     if (actionsPending || Date.now() - actionsRequestedAt < 2000) return;
+    fetchActions(dialog, request);
+  }
+  function fetchActions(dialog, request) {
     actionsPending = true;
     actionsRequestedAt = Date.now();
     const current = ++actionRequest;
@@ -130,7 +135,7 @@ const serverControlUI = (() => {
         if (current === actionRequest) dialog.querySelector('[data-actions-empty]').textContent = error.message;
       })
       .finally(() => {
-        actionsPending = false;
+        if (current === actionRequest) actionsPending = false;
       });
   }
   async function requestActionList(request) {

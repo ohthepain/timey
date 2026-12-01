@@ -103,7 +103,7 @@ import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './f
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
 import { inboxDetailsBrowserChecks } from './flow-browser-inbox-details.mjs';
 import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
-import { actionsMenuBrowserChecks } from './flow-browser-actions-menu.mjs';
+import { actionsMenuBrowserChecks, artifactCleanupActionsBrowserChecks } from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
 import { retroReportBrowserChecks } from './flow-browser-retro-report.mjs';
@@ -3489,6 +3489,11 @@ try {
   await check(flowBrowserScenarioNames['--actions-menu'], () =>
     withHealthyBrowserFixture(page, () =>
       actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output })
+    )
+  );
+  await check(flowBrowserScenarioNames['--artifact-cleanup-actions'], () =>
+    withHealthyBrowserFixture(page, () =>
+      artifactCleanupActionsBrowserChecks({ page, project, service, poll, screenshot, output })
     )
   );
   await check('Merged issues preserve history and expose only closure controls', () =>
