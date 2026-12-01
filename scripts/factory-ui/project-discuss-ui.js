@@ -88,6 +88,11 @@
     const initialConversation = exactConversation || options.initialConversation;
 
     function configureWorkspaceForm() {
+      if (options.readOnly) {
+        form.hidden = true;
+        form.before(byId('discuss-error'));
+        return;
+      }
       if (workspaceChat) form.prepend(byId('discuss-error'), byId('discuss-status'));
       if (!dock) return;
       reopen.addEventListener('click', () => {
@@ -1006,6 +1011,7 @@
         }
       }
       await refresh(true);
+      if (options.readOnly) return;
       void discoverSkills().catch((failure) => {
         if (available) error(failure.message);
       });

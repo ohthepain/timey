@@ -29,6 +29,7 @@ import {
   blockerWorkspaceChecks,
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
+import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
@@ -104,7 +105,7 @@ import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './f
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
 import { inboxDetailsBrowserChecks } from './flow-browser-inbox-details.mjs';
 import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-local-notes.mjs';
-import { actionsMenuBrowserChecks } from './flow-browser-actions-menu.mjs';
+import { actionsMenuBrowserChecks, artifactCleanupActionsBrowserChecks } from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
 import { retroReportBrowserChecks } from './flow-browser-retro-report.mjs';
@@ -197,6 +198,8 @@ const assets = [
   'hotkeys-ui.js',
   'investigation-followups-ui.js',
   'project-home-ui.js',
+  'closure-review-ui.js',
+  'closure-review.css',
   'project-night-ui.js',
   'project-telemetry-ui.js',
   'project-telemetry.css',
@@ -445,10 +448,13 @@ let workId;
 let passed = false;
 let failure;
 function expectedReportConsoleError({ text, location }) {
+  const sandboxBlock =
+    "Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.";
+  const source = location?.url;
+  if (text === sandboxBlock) return ['', 'about:srcdoc'].includes(source);
   return (
-    location?.url === 'about:srcdoc' &&
-    (text.startsWith("Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed") ||
-      text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates"))
+    source === 'about:srcdoc' &&
+    text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates")
   );
 }
 
@@ -930,7 +936,9 @@ try {
   await check(investigativeGroupingCheck, () =>
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
-  await check(issueAnnotationsCheck, () => issueAnnotationBrowserChecks({ page, project, root, output, poll }));
+  await check(issueAnnotationsCheck, () =>
+    issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate })
+  );
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
       projectNavigationBrowserChecks({ page, poll, screenshot, output, candidate, project, service, root })
@@ -1076,9 +1084,17 @@ try {
   await check('Activity dots stay anchored and reflect actual work', () =>
     activityBrowserChecks({ page, project, service, poll, screenshot, output })
   );
-  await check('Issue and project chats retain semantic progress', () =>
-    chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction })
-  );
+  await check('Issue and project chats retain semantic progress', async () => {
+    const firstResponse = logs.responses.length;
+    await chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction });
+    await Promise.all(pendingResponses);
+    assert.deepEqual(
+      logs.responses
+        .slice(firstResponse)
+        .filter(({ path, status }) => path === '/api/project-discuss-action' && status >= 400),
+      []
+    );
+  });
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {
@@ -3520,6 +3536,11 @@ try {
       actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output })
     )
   );
+  await check(flowBrowserScenarioNames['--artifact-cleanup-actions'], () =>
+    withHealthyBrowserFixture(page, () =>
+      artifactCleanupActionsBrowserChecks({ page, project, service, poll, screenshot, output })
+    )
+  );
   await check('Merged issues preserve history and expose only closure controls', () =>
     mergedIssueBrowserChecks({ page, project, service, screenshot, output, poll })
   );
@@ -3531,6 +3552,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--retro-report'], () =>
     retroReportBrowserChecks({ page, project, service, output, root, poll, candidate, runner })
+  );
+  await check(flowBrowserScenarioNames['--closure-review'], () =>
+    closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, screenshot })
   );
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;

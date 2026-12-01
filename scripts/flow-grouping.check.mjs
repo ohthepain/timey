@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { gitFixture } from './git-fixture.mjs';
 import { digest, git as checkoutGit } from './factory-ui/common.mjs';
+import { closureReviewDays } from './factory-ui/closure-review.mjs';
 import { latestCurrentAttempt, requestBlock } from './factory-ui/flow-block-data.mjs';
 import { requireGroupProof } from './factory-ui/flow-group-proof.mjs';
 import { groupLiveProof } from './factory-ui/flow-live-proof.mjs';
@@ -459,6 +460,13 @@ test('Fixed closure can reconcile after a restart and preserves linked child rep
     assert.equal(subIssue.location, 'closed');
     assert.equal(existsSync(storedIssuePath(root, id, 'open')), false);
   }
+  const { days } = closureReviewDays(
+    root,
+    (id) => restarted.selected(id),
+    () => false
+  );
+  const recorded = days.flatMap(({ entries }) => entries.map(({ issueId }) => issueId));
+  assert.deepEqual(recorded.sort(), [...issueIds].sort());
 });
 
 test('Only retained passing proof for the candidate tree can satisfy every attached sub-issue', (t) => {

@@ -1,0 +1,574 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { FactoryUI } from './factory-test-service.mjs';
+import { BlockCatalog, userBlocks } from './factory-ui/block-catalog.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { newFlow } from './factory-ui/flow-store.mjs';
+import { createFactoryServer } from './factory-ui/http.mjs';
+import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+
+const evidenceDirectory = join(process.cwd(), '.issues/evidence');
+const firstIssue = { id: '20261201-float', title: 'Float note', number: 44 };
+const secondIssue = { id: '20261201-count', title: 'Count in', number: 45 };
+const workIssue = { id: '20261201-tests', title: 'Failing tests', number: 46 };
+const mergeIssue = { id: '20261201-conflict', title: 'Merge conflict', number: 47, block: 'merge' };
+const approvalIssue = {
+  id: '20261201-approve',
+  title: 'Merge approval',
+  number: 48,
+  block: 'merge',
+  approval: {
+    id: 'merge-awaiting-approval',
+    status: 'blocked',
+    startedAt: '2026-12-01T10:00:00Z',
+    endedAt: '2026-12-01T10:01:00Z',
+    summary: 'PR checks passed. Waiting for approval.',
+    result: { mergeConfirmation: { pr: 5, head: 'verified', target: 'target' } },
+  },
+};
+const pauseIssue = { id: '20261201-pause', title: 'Pause this run', number: 49 };
+const stopIssue = { id: '20261201-stop', title: 'Stop this run', number: 50 };
+
+function fixtureProject(t, issues) {
+  mkdirSync(evidenceDirectory, { recursive: true });
+  const root = mkdtempSync(join(evidenceDirectory, 'fixer-fixture-'));
+  const servers = [];
+  t.after(async () => {
+    for (const factory of servers) await factory.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const git = (...args) =>
+    execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' })
+      .toString()
+      .trim();
+  git('init', '-q', '-b', 'dev');
+  git('config', 'core.hooksPath', '/dev/null');
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'Fixture'
+  );
+  mkdirSync(join(root, '.issues'));
+  cpSync(new URL('../.issues/triage-labels.md', import.meta.url), join(root, '.issues/triage-labels.md'));
+  writeFileSync(
+    join(root, '.issues/issue-numbers.json'),
+    JSON.stringify({ version: 1, next: 51, issues: Object.fromEntries(issues.map(({ id, number }) => [id, number])) })
+  );
+  if (issues.some(({ approval }) => approval)) {
+    const source = readFileSync(new URL('../factory/system/flow/blocks/merge.md', import.meta.url), 'utf8');
+    mkdirSync(join(root, userBlocks), { recursive: true });
+    writeFileSync(
+      join(root, userBlocks, 'merge.md'),
+      source.replace('"policy": "automatic"', '"policy": "human-first"')
+    );
+  }
+  const catalog = new BlockCatalog(root).read().entries;
+  for (const { id, title, block = 'work', approval } of issues) {
+    const content = `---\nid: ${id}\ntitle: ${title}\nstate: backlog\ncreated: 2026-12-01T10:00:00Z\n---\n\n## Original request\n\n${title}.\n`;
+    const flow = newFlow(
+      { id, title, content, request_type: 'feature' },
+      { remote: 'origin', branch: 'dev', base: null },
+      catalog
+    );
+    flow.blocks = flow.blocks.filter(({ kind }) => ['request', block].includes(kind));
+    flow.blocks[0].data.fields = { type: 'feature', goal: title };
+    flow.blocks[1].after = ['request'];
+    if (approval) flow.blocks[1].attempts.push(approval);
+    flow.executionSettings = { values: { branch: 'dev' }, sources: {}, basis: 'fixture' };
+    const directory = join(root, '.issues/flows', id);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'flow.json'), JSON.stringify(flow));
+    writeFileSync(join(root, '.issues', id + '.md'), content);
+  }
+  return { root, servers };
+}
+
+async function startFactory(fixture, run, { beforeListen, ...options } = {}) {
+  const { root } = fixture;
+  const service = new FactoryUI(root);
+  service.flows = createIssueFlows(service, {
+    executor: { run, close() {} },
+    observer: { observe: async () => ({}) },
+  });
+  const stores = await ensureProjectStores(service, { fresh: true });
+  beforeListen?.(stores);
+  const server = createFactoryServer(service, {
+    telemetry: { start() {}, close() {} },
+    fixer: { manual: true },
+    ...options,
+  });
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
+    await closeProjectStores(service);
+    service.close();
+  };
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const page = await fetch(url);
+    assert.equal(page.ok, true);
+    const cookie = page.headers.get('set-cookie').split(';')[0];
+    await page.arrayBuffer();
+    const headers = { cookie, origin: url, 'content-type': 'application/json', 'x-factory-action': 'manual' };
+    const request = async (path, body) => {
+      const response = await fetch(url + '/api/' + path, {
+        method: body ? 'POST' : 'GET',
+        headers,
+        ...(body && { body: JSON.stringify(body) }),
+      });
+      const value = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(value));
+      return value;
+    };
+    const factory = { service, stores, instance: server.instanceId, request, close };
+    fixture.servers.push(factory);
+    return factory;
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function waitFor(observe, description) {
+  const deadline = Date.now() + 4_000;
+  do {
+    const value = await observe();
+    if (value) return value;
+    await delay(25);
+  } while (Date.now() < deadline);
+  assert.fail('Timed out waiting for ' + description);
+}
+
+function issueFlow(factory, issue) {
+  return factory.request('flow?issue=' + issue.id);
+}
+
+async function startBlock(factory, issue) {
+  const { flow } = await issueFlow(factory, issue);
+  const input = {
+    issueId: issue.id,
+    blockId: flow.blocks.find(({ kind }) => kind === (issue.block ?? 'work')).id,
+    revision: flow.revision,
+  };
+  const accepted = await factory.request('flow-action', { ...input, action: 'start' });
+  assert.equal(accepted.accepted, true, JSON.stringify(accepted));
+  return { ...input, attemptId: accepted.attemptId };
+}
+
+function coordinationOutage(records, connection, { confirm, onConfirmed } = {}) {
+  const commit = records.commit.bind(records);
+  const operations = [];
+  const guard = () => {
+    if (connection.offline)
+      throw Object.assign(Error('Fixture coordination connection is down.'), { code: 'STORE_UNAVAILABLE' });
+  };
+  for (const method of ['get', 'list', 'readSnapshot']) {
+    const read = records[method].bind(records);
+    records[method] = (...args) => {
+      guard();
+      return read(...args);
+    };
+  }
+  records.commit = async (input) => {
+    if (input.operationId.startsWith('finish-') && input.operationId.endsWith('/confirm'))
+      operations.push(input.operationId);
+    guard();
+    const result = await commit(input);
+    if (input.operationId === confirm) {
+      connection.offline = true;
+      onConfirmed();
+      guard();
+    }
+    return result;
+  };
+  return operations;
+}
+
+function savedAttempt(stores, issue, id) {
+  return stores
+    .readIssue(issue.id)
+    .then(({ flow }) => flow.blocks.flatMap(({ attempts }) => attempts).find((attempt) => attempt.id === id));
+}
+
+function completionExchanges(chat) {
+  return chat.messages
+    .map(({ entries }) => entries)
+    .filter(([entry]) => entry.identity?.name === 'Fixer' && entry.text.includes('is finished.'));
+}
+
+function saveProof(name, evidence) {
+  const revision = execFileSync('git', ['rev-parse', 'HEAD']).toString().trim();
+  writeFileSync(join(evidenceDirectory, name), JSON.stringify({ revision, ...evidence }, null, 2) + '\n');
+}
+
+test(
+  'Boss restores both Fixers after one restart and leaves delivery waiting for the issue',
+  { timeout: 25_000 },
+  async (t) => {
+    const issues = [firstIssue, secondIssue];
+    const fixture = fixtureProject(t, issues);
+    const gates = new Map(
+      issues.map(({ id }) => [id, { started: Promise.withResolvers(), return: Promise.withResolvers() }])
+    );
+    const executorCalls = [];
+    const connection = { offline: false };
+    const lostAcknowledgement = Promise.withResolvers();
+    let restartCalls = 0;
+    const before = await startFactory(
+      fixture,
+      async ({ issue, attempt, signal }) => {
+        executorCalls.push({ issueId: issue.id, attemptId: attempt.id });
+        const gate = gates.get(issue.id);
+        gate.started.resolve();
+        const abort = () => gate.return.reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+        try {
+          return await gate.return.promise;
+        } finally {
+          signal.removeEventListener('abort', abort);
+        }
+      },
+      {
+        restart() {
+          restartCalls++;
+        },
+      }
+    );
+    for (const gate of gates.values()) t.after(() => gate.return.resolve({ summary: 'Fixture ended.' }));
+
+    const bossBefore = new BossDelivery(before.stores.coordination, 'fixture/timey', 'dev');
+    await bossBefore.enable();
+    const runs = [];
+    for (const issue of issues) runs.push(await startBlock(before, issue));
+    await Promise.all([...gates.values()].map(({ started }) => started.promise));
+    const [first, second] = runs;
+    const writesBefore = coordinationOutage(before.stores.records, connection, {
+      confirm: 'finish-' + first.attemptId + '/confirm',
+      onConfirmed: lostAcknowledgement.resolve,
+    });
+    gates.get(firstIssue.id).return.resolve({ summary: 'The original Float note Work finished.' });
+    await lostAcknowledgement.promise;
+    gates.get(secondIssue.id).return.resolve({ summary: 'The original Count in Work finished.' });
+
+    const assignments = await waitFor(async () => {
+      const saved = await before.service.fixer.assignments();
+      return saved.length === 2 ? saved : undefined;
+    }, 'two durable assignments while coordination is unavailable');
+    assert.deepEqual(new Set(assignments.map(({ issueId }) => issueId)), new Set(issues.map(({ id }) => id)));
+    assert.equal(before.service.fixer.report(assignments[0].blocker), assignments[0].id);
+    assert.equal(before.service.fixer.assignments().length, 2);
+    assert.equal(connection.offline, true);
+    assert.deepEqual(writesBefore, ['finish-' + first.attemptId + '/confirm']);
+    const chatsBeforeRestart = (await before.request('chat-index')).filter(({ kind }) => kind === 'fixer');
+    assert.deepEqual(
+      new Set(chatsBeforeRestart.map(({ owner, title }) => [owner, title].join(' '))),
+      new Set(issues.map(({ id, number, title }) => `${id} Fixer · Issue #${number} ${title}`))
+    );
+
+    const restartIds = await Promise.all(
+      assignments.map(({ id }) => before.service.fixer.requestRestart(id, 'Use the shared replacement server.'))
+    );
+    assert.equal(new Set(restartIds).size, 1);
+    await before.service.fixer.tick();
+    await waitFor(() => restartCalls === 1, 'Boss to drain Factory and call its replacement');
+    await before.close();
+
+    let writesAfter;
+    const after = await startFactory(
+      fixture,
+      ({ issue, attempt }) => {
+        executorCalls.push({ issueId: issue.id, attemptId: attempt.id });
+        assert.fail('Fixer tried to rerun an already recorded attempt.');
+      },
+      {
+        restart() {
+          restartCalls++;
+        },
+        beforeListen(stores) {
+          writesAfter = coordinationOutage(stores.records, connection);
+        },
+      }
+    );
+    assert.notEqual(after.instance, before.instance);
+    assert.equal(connection.offline, true);
+    const resumed = await after.service.fixer.assignments();
+    assert.deepEqual(resumed.map(({ id }) => id).sort(), assignments.map(({ id }) => id).sort());
+    connection.offline = false;
+    await waitFor(async () => {
+      await after.service.fixer.tick();
+      const chat = await after.request('boss-chat');
+      return completionExchanges(chat).length === 2 ? chat : undefined;
+    }, 'Fixer completion exchanges after storage returns');
+
+    assert.equal(restartCalls, 1);
+    assert.equal(executorCalls.length, 2);
+    assert.deepEqual(writesAfter, ['finish-' + second.attemptId + '/confirm']);
+    const recovered = [];
+    for (const issue of issues) {
+      const { id } = assignments.find(({ issueId }) => issueId === issue.id);
+      const { attemptId } = runs.find(({ issueId }) => issueId === issue.id);
+      const original = await savedAttempt(after.stores, issue, attemptId);
+      assert.equal(original.status, 'completed');
+      assert.match(original.summary, new RegExp(issue.title));
+      assert.equal((await after.stores.coordination.get('operations/finish-' + attemptId)).value.status, 'confirmed');
+      const { selected } = await after.request('issue-discuss?issue=' + issue.id + '&conversation=fixer-' + id);
+      assert.equal(selected.title, `Fixer · Issue #${issue.number} ${issue.title}`);
+      const messages = selected.messages.map(({ text }) => text);
+      assert.match(messages.join('\n'), /STORE_UNAVAILABLE|coordination connection is down/i);
+      assert.match(messages.join('\n'), /confirmed|reconciled|finished/i);
+      recovered.push({
+        assignmentId: id,
+        issue: issue.id,
+        originalAttempt: original.id,
+        status: original.status,
+        title: selected.title,
+        messages,
+      });
+    }
+
+    const beforeReadiness = await after.request('boss-chat');
+    const restartMessages = beforeReadiness.messages
+      .flatMap(({ entries }) => entries)
+      .filter(({ text }) => text === 'Coordinated one Factory restart for 2 Fixer assignments.');
+    assert.equal(restartMessages.length, 1);
+    const completions = completionExchanges(beforeReadiness);
+    assert.deepEqual(
+      completions.map(([entry]) => entry.text).sort(),
+      issues.map(({ number, title }) => `“Issue #${number} ${title}” is finished.`).sort()
+    );
+    for (const [, reply] of completions) assert.equal(reply.text, 'Thanks.');
+    assert.deepEqual(beforeReadiness.targets[0].queue, []);
+    const boss = new BossDelivery(after.stores.coordination, 'fixture/timey', 'dev');
+    assert.equal(
+      await boss.requestSlot({
+        issueId: firstIssue.id,
+        issueNumber: firstIssue.number,
+        issueTitle: firstIssue.title,
+        attempt: 'issue-initiated-merge',
+        blockId: 'merge',
+      }),
+      true
+    );
+    const afterReadiness = await after.request('boss-chat');
+    const [admitted] = afterReadiness.targets[0].queue;
+    assert.equal(admitted.issue, firstIssue.id);
+    assert.equal(admitted.state, 'active');
+    saveProof('fixer-restart-proof.json', {
+      serverInstances: [before.instance, after.instance],
+      restartCalls,
+      restartIds,
+      chatsBeforeRestart,
+      storageFault: 'STORE_UNAVAILABLE after durable commit and before acknowledgement',
+      returnsDuringOutage: issues.map(({ id }) => id),
+      executorCalls,
+      confirmationDispatches: [...writesBefore, ...writesAfter],
+      recovered,
+      bossRestart: restartMessages[0].text,
+      bossCompletions: completions,
+      queueBeforeIssueReadiness: beforeReadiness.targets[0].queue,
+      queueAfterIssueReadiness: afterReadiness.targets[0].queue,
+    });
+  }
+);
+
+test(
+  'Work, Merge, approval, Pause, and Stop keep control of their existing outcomes',
+  { timeout: 25_000 },
+  async (t) => {
+    const issues = [workIssue, mergeIssue, approvalIssue, pauseIssue, stopIssue];
+    const fixture = fixtureProject(t, issues);
+    const gates = new Map([pauseIssue, stopIssue].map(({ id }) => [id, Promise.withResolvers()]));
+    const executorCalls = [];
+    const factory = await startFactory(fixture, async ({ issue, block, signal }) => {
+      executorCalls.push({ issueId: issue.id, kind: block.kind });
+      switch (issue.id) {
+        case workIssue.id:
+          throw Object.assign(Error('Focused Work test failed.'), { terminalStatus: 'failed' });
+        case mergeIssue.id:
+          throw Object.assign(Error('Merge conflict requires a resolution.'), {
+            humanInput: { message: 'Choose how to resolve the conflict.' },
+          });
+        case approvalIssue.id:
+          assert.fail('Merge started without approval.');
+          break;
+        case pauseIssue.id:
+        case stopIssue.id: {
+          const gate = gates.get(issue.id);
+          const abort = () => gate.reject(signal.reason);
+          signal.addEventListener('abort', abort, { once: true });
+          if (signal.aborted) abort();
+          try {
+            return await gate.promise;
+          } finally {
+            signal.removeEventListener('abort', abort);
+          }
+        }
+      }
+    });
+    const start = async (issue) => {
+      const input = await startBlock(factory, issue);
+      const task = factory.service.flows.active.get(issue.id)?.task;
+      return { ...input, task };
+    };
+
+    const work = await start(workIssue);
+    await work.task;
+    const failed = await savedAttempt(factory.stores, workIssue, work.attemptId);
+    assert.equal(failed.terminalStatus, 'failed');
+    assert.match(failed.summary, /Focused Work test failed/);
+    const merge = await start(mergeIssue);
+    await merge.task;
+    const conflict = await savedAttempt(factory.stores, mergeIssue, merge.attemptId);
+    assert.equal(conflict.status, 'blocked');
+    assert.equal(conflict.result.humanInput.message, 'Choose how to resolve the conflict.');
+    assert.deepEqual(await factory.service.fixer.assignments(), []);
+
+    const { flow: approval } = await issueFlow(factory, approvalIssue);
+    const approvalBlock = approval.blocks.find(({ kind }) => kind === 'merge');
+    await factory.request('flow-action', { issueId: approvalIssue.id, action: 'play' });
+    await waitFor(async () => {
+      const { autoplay } = await issueFlow(factory, approvalIssue);
+      return autoplay.mode === 'waiting' && autoplay;
+    }, 'Merge to wait for explicit approval');
+    factory.service.fixer.report({
+      issueId: approvalIssue.id,
+      issueTitle: approvalIssue.title,
+      issueNumber: approvalIssue.number,
+      runId: approvalIssue.approval.id,
+      attemptId: approvalIssue.approval.id,
+      blockId: approvalBlock.id,
+      blockKind: 'merge',
+      code: 'CONNECTIVITY_FAILURE',
+      message: 'An earlier connection dropped before Merge approval.',
+    });
+    await factory.service.fixer.tick();
+    const waiting = await issueFlow(factory, approvalIssue);
+    assert.equal(waiting.autoplay.mode, 'waiting');
+    assert.equal(waiting.autoplay.blockId, approvalBlock.id);
+
+    const controls = [];
+    for (const gate of gates.values()) t.after(() => gate.resolve({ summary: 'Fixture ended.' }));
+    for (const [action, issue] of [
+      ['pause', pauseIssue],
+      ['stop', stopIssue],
+    ]) {
+      const { task, ...input } = await start(issue);
+      factory.service.fixer.report({
+        issueId: issue.id,
+        issueTitle: issue.title,
+        issueNumber: issue.number,
+        runId: input.attemptId,
+        attemptId: input.attemptId,
+        blockId: input.blockId,
+        blockKind: 'work',
+        code: 'FACTORY_BUG',
+        message: 'The current run reported an operational problem.',
+      });
+      try {
+        await factory.request('flow-action', { ...input, action });
+      } finally {
+        if (action === 'pause') gates.get(issue.id).resolve({ summary: 'The existing Work turn finished.' });
+      }
+      await task;
+      await factory.service.fixer.tick();
+      const { autoplay } = await issueFlow(factory, issue);
+      assert.equal(autoplay.mode, 'paused');
+      const attempt = await savedAttempt(factory.stores, issue, input.attemptId);
+      assert.equal(attempt.status, action === 'pause' ? 'completed' : 'stopped');
+      controls.push({ action, state: autoplay, attempt: attempt.status });
+    }
+    assert.deepEqual(executorCalls, [
+      { issueId: workIssue.id, kind: 'work' },
+      { issueId: mergeIssue.id, kind: 'merge' },
+      { issueId: pauseIssue.id, kind: 'work' },
+      { issueId: stopIssue.id, kind: 'work' },
+    ]);
+    assert.deepEqual(completionExchanges(await factory.request('boss-chat')), []);
+    await factory.close();
+    const replacement = await startFactory(fixture, () => assert.fail('Fixer tried to restart guarded work.'));
+    await replacement.service.fixer.tick();
+    const retained = replacement.service.fixer.assignments();
+    assert.equal(retained.find(({ issueId }) => issueId === pauseIssue.id).status, 'paused');
+    assert.equal(retained.find(({ issueId }) => issueId === stopIssue.id).status, 'stopped');
+    assert.deepEqual(completionExchanges(await replacement.request('boss-chat')), []);
+    saveProof('fixer-controls-proof.json', {
+      work: { status: failed.terminalStatus, summary: failed.summary },
+      merge: { status: conflict.status, summary: conflict.summary, input: conflict.result.humanInput },
+      approval: waiting.autoplay,
+      controls,
+      retained: retained.map(({ issueId, status }) => ({ issueId, status })),
+      executorCalls,
+    });
+  }
+);
+
+test('a later Fixer gets its own worker while another diagnosis is pending', { timeout: 15_000 }, async (t) => {
+  const fixture = fixtureProject(t, [firstIssue, secondIssue]);
+  const releaseFirst = Promise.withResolvers();
+  const events = [];
+  const factory = await startFactory(
+    fixture,
+    async () => ({ status: 'uncertain', summary: 'The provider connection ended before reporting its result.' }),
+    {
+      fixer: {
+        manual: true,
+        async advise(_root, assignment) {
+          const { issueId } = assignment;
+          events.push({ event: 'diagnosis started', issueId });
+          if (issueId === firstIssue.id) await releaseFirst.promise;
+          events.push({ event: 'diagnosis returned', issueId });
+          return {
+            action: 'wait',
+            findings: 'The original provider result needs reconciliation.',
+            next: 'the original provider result',
+          };
+        },
+      },
+    }
+  );
+  const settle = async (issue) => {
+    await startBlock(factory, issue);
+    await factory.service.flows.active.get(issue.id)?.task;
+  };
+  await settle(firstIssue);
+  const firstTick = factory.service.fixer.tick();
+  let secondTick;
+  try {
+    await waitFor(() => events.length === 1, 'the first Fixer to begin its diagnosis');
+    await settle(secondIssue);
+    secondTick = factory.service.fixer.tick();
+    await waitFor(
+      () => events.some(({ issueId }) => issueId === secondIssue.id),
+      'the second Fixer to begin before the first diagnosis returns'
+    );
+    assert.deepEqual(events.slice(0, 3), [
+      { event: 'diagnosis started', issueId: firstIssue.id },
+      { event: 'diagnosis started', issueId: secondIssue.id },
+      { event: 'diagnosis returned', issueId: secondIssue.id },
+    ]);
+  } finally {
+    releaseFirst.resolve();
+    await Promise.all([firstTick, secondTick]);
+  }
+  assert.equal(events.at(-1).issueId, firstIssue.id);
+  const assignments = factory.service.fixer.assignments();
+  assert.equal(assignments.length, 2);
+  assert.notEqual(assignments[0].id, assignments[1].id);
+  saveProof('fixer-concurrency-proof.json', { events });
+});
