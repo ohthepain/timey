@@ -108,6 +108,11 @@ second non-browser job runs its Factory shard and the app tests and build
 in separate jobs. The aggregate `test` check requires all jobs and combines
 evidence for the same candidate.
 
+`node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
+replays the Settings sequence. The Asset Storage check holds the first page from
+each S3 fixture store, reopens the panel, and requests a refresh while the scan is
+held. It verifies both requests share one scan through the end of pagination.
+
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It opens the matching Factory at a dynamically assigned port, shuts that server
 down, and checks that a different project's Factory cannot make the link return.
