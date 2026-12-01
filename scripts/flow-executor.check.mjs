@@ -3725,6 +3725,9 @@ test('Merge Retry links the interrupted CI failure and attributes only Retry tim
   const index = JSON.parse(readFileSync(retry.evidence.find(({ label }) => label === 'Merge repair index').path));
   assert.deepEqual(index.attempts[0].failure.handoff, handoffs);
   assert.equal(handoffs[0].collectedAt, checkpoint.retained[0].collectedAt);
+  assert.equal(handoffs[0].collectedAttemptId, 'attempt-2');
+  assert.equal(handoffs[0].evidence[0].sha256, retained.sha256);
+  assert.equal(handoffs[1].collectedAttemptId, timing.attemptId);
   t.diagnostic(
     'Retry reused retained run 77 job 88 output, collected run 78 job 89 output, and recorded both handoffs.'
   );

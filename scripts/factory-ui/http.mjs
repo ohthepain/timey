@@ -1111,6 +1111,7 @@ function readResource(service, request, response, owner) {
     '/chat-progress.css': 'chat-progress.css',
     '/flow-ui.js': 'flow-ui.js',
     '/flow-order.mjs': 'flow-order.mjs',
+    '/merge-timing-ui.mjs': 'merge-timing-ui.mjs',
     '/flow-interactions.css': 'flow-interactions.css',
     '/branch-repair-ui.js': 'branch-repair-ui.js',
     '/project-home-ui.js': 'project-home-ui.js',

@@ -2767,3 +2767,22 @@ details[open] ~ [data-folder-settings-save] {
 .folder-discuss .discuss-messages {
   min-height: 3rem;
 }
+.merge-timing-table {
+  overflow: auto;
+  margin-bottom: 1rem;
+}
+.merge-timing-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+.merge-timing-table td,
+.merge-timing-table th {
+  border-bottom: 1px solid #484848;
+  padding: 8px;
+  vertical-align: top;
+}
+.merge-timing-table code {
+  overflow-wrap: anywhere;
+}

@@ -667,6 +667,13 @@ and abort using a disposable real conflict. Publish PR requires a clean commit.
 Merge syncs the issue branch with Destination, checks local formatting and Fallow
 against that revision, and pushes the candidate after its focused checks pass.
 GitHub checks and reviews apply to the exact PR head.
+In a Merge attempt, open **Artifacts** and inspect **Merge timing** to see
+candidate verification, repair handoffs, publication and push results, GitHub
+readiness, and confirmation. Each observation carries its attempt and, when
+known, the candidate commit and tree, related repair turn, or CI run and attempt.
+The observed total counts overlapping intervals once. Incomplete intervals
+and time outside observed phases appear as unknown. CI queue time requires
+a recorded queue start and the first job start for that run attempt.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
 reconciles the saved result and releases the interrupted runner's claim.
 `node --test scripts/project-stores-flow.check.mjs` checks both an already
