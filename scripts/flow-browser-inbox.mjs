@@ -129,7 +129,7 @@ async function checkIssueSymbols({ page, service, issue, first, closed, archived
   await page.locator('.issue-playback .status-icon.archived').waitFor();
 }
 
-export async function inboxDiscussBrowserChecks({ page, service, screenshot, output }) {
+export async function inboxDiscussBrowserChecks({ page, service, screenshot, output, candidate, runner }) {
   service.projectDiscuss?.close();
   service.projectDiscuss = null;
   const calls = [];
@@ -165,6 +165,7 @@ export async function inboxDiscussBrowserChecks({ page, service, screenshot, out
   };
   await page.goto('/?projectTab=discuss');
   await page.locator('#discuss-new').click();
+  await page.waitForURL((url) => url.searchParams.has('conversation'));
   const draft = page.locator('#discuss-draft:not(:disabled)');
   await draft.waitFor();
   const composerGap = () =>
@@ -180,9 +181,14 @@ export async function inboxDiscussBrowserChecks({ page, service, screenshot, out
   const run = service.store.add({ id: 'inbox-running-work' }, 'issue-work');
   service.store.update(run, { status: 'running' });
   try {
-    await page.locator('[data-server-toggle]').check();
+    const [pause] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === '/api/server-pause'),
+      page.locator('[data-server-toggle]').check(),
+    ]);
+    assert.ok(pause.ok(), 'Factory must accept the pause before the prompt is sent.');
+    assert.equal((await pause.json()).phase, 'paused');
     await draft.fill(prompt);
-    await page.locator('#discuss-send').click();
+    await page.locator('#discuss-send[data-discuss-action="send"]').click();
     const messages = page.locator('#discuss-messages');
     await messages.getByText(prompt, { exact: true }).waitFor();
     await messages.getByText(reply, { exact: true }).waitFor();
@@ -209,6 +215,10 @@ export async function inboxDiscussBrowserChecks({ page, service, screenshot, out
       join(output, 'project-discuss-inbox.json'),
       JSON.stringify(
         {
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
           runningActions: actions,
           phase,
           acceptedPrompt: prompt,
@@ -250,7 +260,7 @@ async function checkStreamingScroll({ page, draft, messages, streaming }) {
   assert.equal(new Set(stableAtBottom).size, 1, 'Scrolling to the bottom must settle without jitter.');
   const send = async (prompt) => {
     await draft.fill(prompt);
-    await page.locator('#discuss-send').click();
+    await page.locator('#discuss-send[data-discuss-action="send"]').click();
     await messages.getByText('Live end for ' + prompt, { exact: true }).waitFor();
   };
   const atBottom = 'Stream at the bottom';

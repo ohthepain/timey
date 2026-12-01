@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Project chat stays at the bottom and accepts prompts while work is paused",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--project-discuss",
+    "--pinned-chat-composer",
+    "--project-night",
+    "--discuss-ui-design",
+    "--project-discuss-disposition",
+    "--inbox-discuss"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "46585356265",
+    "jobId": "142430230410",
+    "checkout": "14587aa2f7e6f4cf58b21eaa7e458f7b25cd7eed",
+    "tree": "bac44a2d2be11cfafa1602967d32e37bc26aa0b7"
+  }
+}

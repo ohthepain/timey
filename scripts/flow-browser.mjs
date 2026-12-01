@@ -965,7 +965,9 @@ try {
   await check(flowBrowserScenarioNames['--project-discuss-disposition'], () =>
     discussDispositionBrowserChecks({ page, service, project, root, output, poll, screenshot })
   );
-  await check(inboxDiscussCheck, () => inboxDiscussBrowserChecks({ page, service, screenshot, output }));
+  await check(inboxDiscussCheck, () =>
+    inboxDiscussBrowserChecks({ page, service, screenshot, output, candidate, runner })
+  );
   part = '--ci-part=1b';
   await check('Factory provider settings save enablement and quota warnings', () =>
     providerSettingsBrowserChecks({ page, project, screenshot, output, candidate })
