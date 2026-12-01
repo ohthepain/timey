@@ -1415,6 +1415,10 @@ those local files, then Factory verifies, pushes, and waits for fresh checks.
 `flow-executor.check.mjs` drives this sequence through CI-only failure, changed
 candidates, multiple blockers, repeated failures, and cycles.
 
+`node scripts/flow-browser.mjs --ci-part=1a --project-app` checks app detection,
+reuse, managed startup, hot reload, and shutdown. The shutdown probe uses a fresh
+HTTP connection to check whether the app still responds while it is stopping.
+
 `node scripts/flow-browser.mjs --project-issues` selects disposable closed issues
 in the real Issues iframe, verifies that the editor and resize handle are absent,
 archives only the checked reports, and opens an issue in the normal Flow view.

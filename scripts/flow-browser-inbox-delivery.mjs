@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
 import { once } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
@@ -352,10 +352,13 @@ async function verifyTimeyApp({ page, project, output, root, service, poll }) {
 async function appStops(poll, url) {
   await poll(
     () =>
-      fetch(url, { signal: AbortSignal.timeout(500) }).then(
-        () => false,
-        () => true
-      ),
+      new Promise((resolve) => {
+        const request = get(url, { agent: false, signal: AbortSignal.timeout(500) }, (response) => {
+          resolve(false);
+          response.destroy();
+        });
+        request.once('error', () => resolve(true));
+      }),
     Boolean,
     'The Factory-owned application kept listening after it was stopped.'
   );
