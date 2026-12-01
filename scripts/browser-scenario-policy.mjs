@@ -29,6 +29,7 @@ export const flowBrowserScenarioNames = {
   '--project-night': 'Night Run saves and runs a reviewed cross-folder plan',
   '--project-app': 'The Factory App button configures, recognizes and starts the project server',
   '--project-issues': 'Closed issue selections archive together and issue links open the normal view',
+  '--closure-review': 'Daily closure review retains independent reports through reopen and deletion',
   '--actions-menu': 'Actions menu lists two running Flow blocks',
   '--action-list-toggle': 'The Flow action count opens and closes the shared Action list',
   '--merged-issue': 'Merged issues preserve history and expose only closure controls',
