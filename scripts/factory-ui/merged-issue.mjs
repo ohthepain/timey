@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { requireThat } from './common.mjs';
 
 export const mergedIssueMessage = 'This issue has merged and is read-only. Close it when ready.';
+const batchDeliveryPendingMessage = 'Integrated into the Boss batch. Delivery is pending.';
 
 export function predatesIssueCapture(issueId, timestamp) {
   const capture = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})-[a-f0-9]{16}$/.exec(issueId);
@@ -52,9 +53,21 @@ export function requireUnmergedIssue(root, issueId) {
   requireThat(!savedMergedDelivery(root, issueId), mergedIssueMessage);
 }
 
-export function mergedIssueState(flow) {
-  const readOnly = Boolean(mergedDelivery(flow));
-  return { readOnly, readOnlyReason: readOnly ? mergedIssueMessage : null, readOnlyActions: mergedReadActions };
+export function mergedIssueState(flow, bossBatch) {
+  const merged = mergedDelivery(flow);
+  const batchDeliveryPending = awaitingBatchDelivery(merged, bossBatch);
+  const readOnly = Boolean(merged) || batchDeliveryPending;
+  return {
+    readOnly,
+    batchDeliveryPending,
+    readOnlyReason: batchDeliveryPending ? batchDeliveryPendingMessage : readOnly ? mergedIssueMessage : null,
+    readOnlyActions: mergedReadActions,
+  };
+}
+
+function awaitingBatchDelivery(merged, bossBatch = {}) {
+  if (!merged?.batch) return bossBatch.status === 'Integrated';
+  return bossBatch.issue !== merged.batch.issue || bossBatch.status !== 'Delivered';
 }
 
 const mergedReadActions = [

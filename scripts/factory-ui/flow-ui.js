@@ -227,8 +227,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     return attempt?.supersededByPR ? null : attempt || null;
   }
 
-  function observedDeliveryReceipt({ kind } = {}) {
-    if (!['publish', 'merge'].includes(kind)) return;
+  function observedDeliveryReceipt(block) {
+    if (!['publish', 'merge'].includes(block?.kind)) return;
     const { issue, flow } = state.view;
     if (issue.ownership || issue.localOwner) return;
     return flow.merged;
@@ -272,7 +272,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const closed = location === 'closed' || issue?.status === 'closed';
     const playing = ['playing', 'waiting'].includes(state.view?.autoplay?.mode);
     if (playing) return 'pause';
-    if (!issue || location === 'archive' || state.view?.grouping?.master) return 'hidden';
+    if (!issue || location === 'archive' || issue.batchDeliveryPending || state.view?.grouping?.master) return 'hidden';
     if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
     if (closed || issue.readOnly) return 'hidden';
     return blocks.some(routeWasStarted) ? 'resume' : 'start';
@@ -1065,6 +1065,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       state.view?.flow?.routeType === 'investigation' ||
       closed ||
       pending ||
+      issue.batchDeliveryPending ||
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
     $('close-with-reason').disabled = busy;
@@ -2728,6 +2729,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       flow.routeType === 'investigation' ||
       issue.status === 'closed' ||
       issue.state === 'needs-approval' ||
+      issue.batchDeliveryPending ||
       ['closed', 'archive'].includes(issue.location) ||
       grouping?.master ||
       closureBusy ||
@@ -4007,10 +4009,9 @@ import { reorderedBlocks } from './flow-order.mjs';
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
     $('merged-issue-notice').hidden = !awaitingClose;
-    const integrated = issue?.bossBatch?.status === 'Integrated';
     $('merged-issue-notice').textContent = awaitingClose
-      ? integrated
-        ? 'Integrated into the Boss batch. Delivery is pending.'
+      ? issue.batchDeliveryPending
+        ? issue.readOnlyReason
         : 'Merged. This issue is read-only. Close it when ready.'
       : '';
   }
@@ -5389,6 +5390,10 @@ import { reorderedBlocks } from './flow-order.mjs';
   });
 
   function openClosure(suggestedResolution, flowRevision = state.view.flow.revision) {
+    if (state.view.issue.batchDeliveryPending) {
+      showError(state.view.issue.readOnlyReason);
+      return;
+    }
     if (closureFields.inert) {
       toast('Factory is still waiting for the earlier Close request.');
       return;

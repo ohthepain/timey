@@ -209,6 +209,7 @@ export async function bossChatBrowserChecks({ page, service, poll, output, scree
   await sidebarDisclosure(page, poll, screenshot);
   await sidebarChat(page, 'The Boss').click();
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
+  assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);
   assert.equal(await page.locator('#boss-messages textarea').count(), 0);
   await sidebarChat(page, 'Note: Boss browser note.').click();
   await page.locator('#discuss-draft').waitFor();

@@ -34,6 +34,7 @@ async function publishedReport(report, directory) {
     document.sha256 === report.contentSha256 ? document : Promise.reject(Error('Published report bytes have changed.')),
   ]);
   for (const [index, item] of report.evidence.entries()) {
+    if (item.status === 'unavailable' && !item.path && !item.sha256) continue;
     matches.push(...(await Promise.allSettled([publicationEvidence(directory, item, index)])));
   }
   return matches;
