@@ -186,6 +186,12 @@ or revive failures because conditions changed. Existing explicit retry operation
 remain available and retain their own safeguards. This overrides earlier automatic
 recovery behavior; it does not weaken required checks or authorize merge or acceptance.
 
+Boss repair is the exception for a demonstrated Factory defect blocking Work or
+Merge on a bug issue. The finish-no-matter-what policy authorizes its linked
+repair issue, focused checks, protected PR merge, and graceful restart. Factory
+resumes only the exact saved block after the originating runner verifies the
+replacement. Other failures keep their existing handling.
+
 ## Issue strategies
 
 The explicit [strategy path](../adr/0009-issue-strategies.md) replaces role-by-role

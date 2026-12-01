@@ -677,7 +677,8 @@ export function createFactoryServer(service, options = {}) {
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
-    stopBoss = startBossRuntime(service, () => flows(service));
+    const url = options.restart ? 'http://127.0.0.1:' + server.address().port : undefined;
+    stopBoss = startBossRuntime(service, () => flows(service), url);
   });
   server.once('close', () => {
     stopBoss?.();

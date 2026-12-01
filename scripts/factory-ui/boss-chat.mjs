@@ -138,7 +138,7 @@ export async function answerBoss(store, scope, message) {
   await reportStatus(store, key, record);
 }
 
-function deliveryMessage({ attempt, scope, summary, operation, kind, createdAt }) {
+function deliveryMessage({ attempt, scope, summary, operation, kind, createdAt, linkLabel = 'Merge operation' }) {
   const id = inputDigest([kind, attempt]);
   const key = prefix + id;
   const value = {
@@ -154,7 +154,7 @@ function deliveryMessage({ attempt, scope, summary, operation, kind, createdAt }
       identity: sender,
       createdAt,
       status: 'completed',
-      text: summary + '\n\n[Merge operation](' + operation + ')',
+      text: summary + '\n\n[' + linkLabel + '](' + operation + ')',
     },
     outcome: { status: 'reported', summary, operation },
   };
@@ -167,6 +167,10 @@ export function deliveryOutcomeWrite(store, input) {
 
 export function recordDeliveryMessage(store, input) {
   return recordBossMessage(store, deliveryOutcomeWrite(store, input));
+}
+
+export function recordRecoveryMessage(store, input) {
+  return recordBossMessage(store, deliveryMessage({ ...input, kind: 'factory-recovery', createdAt: store.now() }));
 }
 
 export function recordQueueMessage(store, input) {

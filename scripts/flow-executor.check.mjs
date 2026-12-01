@@ -432,6 +432,27 @@ test('Work and Retry authorize implementation from the saved Asset Storage desig
   }
 });
 
+test('Work retains a model-reported Factory defect for Boss recovery on a bug issue', async (t) => {
+  const defect = 'Factory rejects the valid version 1 flow in the saved Work record.';
+  const failure = 'Requested proof could not be collected. ' + defect;
+  const output = '```flow-result\n' + JSON.stringify({ failure, factoryBug: defect }) + '\n```';
+  const f = fixture(t, {
+    respond: () => output,
+    verifyWork: () => assert.fail('There is no Work candidate to verify.'),
+  });
+  f.flow.type = 'bug';
+
+  const result = await f.run('work');
+
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.summary, failure);
+  assert.equal(result.factoryBug, defect);
+  assert.equal(readFileSync(result.evidence[0].path, 'utf8'), output);
+  const turns = f.calls.filter(({ method }) => method === 'turn');
+  assert.equal(turns.length, 1);
+  assert.match(JSON.parse(turns[0].prompt).factoryBugHandoff, /demonstrated Factory defect/);
+});
+
 test('a new checkout uses the selected starting commit and retains it when the source branch moves', async (t) => {
   const f = fixture(t);
   const destination = f.git('rev-parse', 'dev');

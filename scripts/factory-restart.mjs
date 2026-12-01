@@ -38,6 +38,108 @@ function alive(pid) {
     throw error;
   }
 }
+
+function requireRestartTarget(options, previous, target, project) {
+  requireThat(
+    [previous.mode === 'live', previous.project === project].every(Boolean),
+    'Select the live factory for this project.'
+  );
+  requireThat(
+    [Number.isInteger(previous.pid), previous.pid > 1, previous.pid !== process.pid].every(Boolean),
+    'The server did not provide a safe process identity.'
+  );
+  if (options.expectedPrevious) {
+    requireThat(
+      [previous.pid === options.expectedPrevious.pid, previous.revision === options.expectedPrevious.revision].every(
+        Boolean
+      ),
+      'The original Factory runtime changed before draining.'
+    );
+    requireThat(
+      [target.revision === options.expectedRevision, !target.sourceChanged].every(Boolean),
+      'The prepared repair checkout changed before draining.'
+    );
+  }
+}
+
+function restartSourceUnchanged(options, target) {
+  return !options.expectedPrevious || !target.sourceChanged;
+}
+
+function requireUnchangedCandidate(options, target) {
+  const fresh = candidate(options);
+  requireThat(
+    [fresh.revision === target.revision, fresh.tree === target.tree, restartSourceUnchanged(options, fresh)].every(
+      Boolean
+    ),
+    'The selected candidate changed during draining.'
+  );
+}
+
+function drainInProgress(state) {
+  const { phase, error } = state ?? {};
+  return phase === 'restarting' || [phase === 'draining', !error].every(Boolean);
+}
+
+function activeWork(state) {
+  return [state.actions, state.chats, state.approvals, state.locks?.length, state.operations, state.uncertain].some(
+    Boolean
+  );
+}
+
+async function prepareWhenDrained(session, previous, timeoutMs) {
+  const current = await readRuntime(previous.url, () => {}, false, { cookie: session.cookie, timeoutMs });
+  requireThat(
+    [current.pid === previous.pid, current.project === previous.project].every(Boolean),
+    'The running server changed; no process was stopped.'
+  );
+  const state = current.server;
+  requireThat(!drainInProgress(state), 'Another server restart is already in progress; no process was stopped.');
+  if (!state) return false;
+  return tryPrepareDeployment(session, state);
+}
+
+async function tryPrepareDeployment(session, state) {
+  if (activeWork(state)) return false;
+  try {
+    await session.action('prepare');
+    return true;
+  } catch (error) {
+    if (/^Wait for |^Pause lifecycle Progress/.test(error.message)) return false;
+    throw error;
+  }
+}
+
+async function waitForReplacement(receipt, path, child, { timeout, requestTimeout }) {
+  const { previous, target } = receipt;
+  let spawnError;
+  child.on('error', (error) => {
+    spawnError = error;
+  });
+  receipt.pid = child.pid;
+  writeJson(path, receipt);
+  await until(
+    async () => {
+      requireThat(!spawnError && child.exitCode === null, 'The replacement server exited. See ' + receipt.log);
+      const observed = await observeRuntime(
+        previous.url,
+        {
+          checkout: target.checkout,
+          project: previous.project,
+          revision: target.revision,
+          pid: child.pid,
+          mode: 'live',
+          sourceChanged: target.sourceChanged,
+        },
+        { timeoutMs: requestTimeout, issueListPath: '/api/flow' }
+      );
+      receipt.readiness = observed;
+      return observed.outcome === 'ready';
+    },
+    'the replacement HTML, queue, PID and revision to be ready',
+    timeout
+  );
+}
 export async function restartFactory(options = {}) {
   const target = candidate(options),
     project = realpathSync(options.project || process.cwd());
@@ -45,16 +147,12 @@ export async function restartFactory(options = {}) {
     requestTimeout = options.requestTimeout ?? 120000,
     progress = options.progress || console.log;
   const session = await deploymentSession(options.url || 'http://127.0.0.1:52995', { timeoutMs: requestTimeout });
-  const previous = session.runtime;
-  requireThat(previous.mode === 'live' && previous.project === project, 'Select the live factory for this project.');
-  requireThat(
-    Number.isInteger(previous.pid) && previous.pid > 1 && previous.pid !== process.pid,
-    'The server did not provide a safe process identity.'
-  );
+  const { sessionCookie: _sessionCookie, ...previous } = session.runtime;
+  requireRestartTarget(options, previous, target, project);
   mkdirSync(join(project, '.issues/evidence'), { recursive: true });
   const lock = join(project, '.issues/factory-deploy.lock');
   mkdirSync(lock);
-  const path = join(project, '.issues/evidence', 'restart-' + randomUUID() + '.json');
+  const path = options.receipt || join(project, '.issues/evidence', 'restart-' + randomUUID() + '.json');
   const receipt = { operation: 'restart-factory', previous, target, status: 'preparing', log: path + '.log' };
   let prepared = false,
     stopped = false,
@@ -66,40 +164,14 @@ export async function restartFactory(options = {}) {
     progress('Pausing new actions; waiting for current work and approvals to finish…');
     if (previous.server?.phase === 'idle') await session.request('/api/server-pause');
     await until(
-      async () => {
-        const current = await readRuntime(previous.url, () => {}, false, {
-          cookie: session.cookie,
-          timeoutMs: requestTimeout,
-        });
-        requireThat(
-          current.pid === previous.pid && current.project === project,
-          'The running server changed; no process was stopped.'
-        );
-        const state = current.server;
-        requireThat(
-          state?.phase !== 'restarting' && !(state?.phase === 'draining' && !state.error),
-          'Another server restart is already in progress; no process was stopped.'
-        );
-        if (!state || state.actions || state.chats || state.approvals || state.locks?.length) return false;
-        try {
-          await session.action('prepare');
-          prepared = true;
-          return true;
-        } catch (error) {
-          if (/^Wait for |^Pause lifecycle Progress/.test(error.message)) return false;
-          throw error;
-        }
-      },
+      () => prepareWhenDrained(session, previous, requestTimeout),
       'the server to drain (work stays saved and paused; no process was stopped)',
       timeout
     );
+    prepared = true;
     const owner = JSON.parse(readFileSync(join(project, '.issues/factory-ui-server.lock/owner.json'), 'utf8'));
     requireThat(owner.pid === previous.pid, 'The server ownership changed; no process was stopped.');
-    const fresh = candidate(options);
-    requireThat(
-      fresh.revision === target.revision && fresh.tree === target.tree,
-      'The selected candidate changed during draining.'
-    );
+    requireUnchangedCandidate(options, target);
     progress('Stopping PID ' + previous.pid + '…');
     process.kill(previous.pid, 'SIGTERM');
     stopRequested = true;
@@ -111,33 +183,8 @@ export async function restartFactory(options = {}) {
     stopped = true;
     progress('Starting ' + target.revision.slice(0, 8) + ' from ' + target.checkout + '…');
     child = startFactory(target.checkout, project, Number(new URL(previous.url).port), receipt.log);
-    let spawnError;
-    child.on('error', (error) => {
-      spawnError = error;
-    });
-    await until(
-      async () => {
-        requireThat(!spawnError && child.exitCode === null, 'The replacement server exited. See ' + receipt.log);
-        const observed = await observeRuntime(
-          previous.url,
-          {
-            checkout: target.checkout,
-            project,
-            revision: target.revision,
-            pid: child.pid,
-            mode: 'live',
-            sourceChanged: target.sourceChanged,
-          },
-          { timeoutMs: requestTimeout, issueListPath: '/api/flow' }
-        );
-        receipt.readiness = observed;
-        return observed.outcome === 'ready';
-      },
-      'the replacement HTML, queue, PID and revision to be ready',
-      timeout
-    );
+    await waitForReplacement(receipt, path, child, { timeout, requestTimeout });
     receipt.status = 'ready';
-    receipt.pid = child.pid;
     progress(`Ready: ${previous.url} · PID ${child.pid} · ${target.revision.slice(0, 8)}`);
     return { ...receipt, receipt: path };
   } catch (error) {

@@ -1,6 +1,7 @@
 import { batchProvider, mergeBatchRepair, prepareBatchPR, publishBatchRepair } from './boss-batch-github.mjs';
 import { recordDeliveryMessage } from './boss-chat.mjs';
 import { assignmentFor, BossDelivery, deliverBatch, waitForBoss } from './boss-delivery.mjs';
+import { authorizeBossRepairMerge } from './boss-repair-issue.mjs';
 import { stackedMergeBase } from './stacked-master.mjs';
 import { ensureWorkDependencies, runStackVerification } from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
@@ -401,11 +402,12 @@ async function mergeWhenReady(service, ctx, workspace, provider, pr, readiness, 
       result: { pr: pr.number, head, target, checks: readiness.checks, mergeConfirmation: confirmation },
     };
   }
-  const authorize = () => {
+  const authorize = async () => {
+    await authorizeBossRepairMerge(service, ctx, provider);
     state.repairHistory.validateAttachments();
     service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id], worker_revision: head }, 'merge', target);
   };
-  authorize();
+  await authorize();
   ctx.signal.throwIfAborted();
   ctx.onProgress('Merging the GitHub PR.\n', true);
   const delivery = await mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize);
@@ -474,6 +476,7 @@ async function requestVerifiedMerge(
           throw pending('The target advanced before merge. Preparing the PR again.');
         requireCleanCandidate(workspace, head);
         signal.throwIfAborted();
+        await authorize();
         await markWrite();
       },
     });
@@ -997,7 +1000,8 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
   requireThat(workspace.branch !== deliveryTarget(ctx.flow).branch, 'Merge must use the saved issue branch.');
   const connection = deliveryConnection(ctx, options.mergeDelay);
   const provider = flowDeliveryProvider(service, ctx, workspace, options);
-  const boss = mergeCoordinator(service, provider.config.repository, ctx.flow);
+  const repair = await authorizeBossRepairMerge(service, ctx, provider);
+  const boss = repair ? undefined : mergeCoordinator(service, provider.config.repository, ctx.flow);
   return withBossAdmission(
     service,
     boss,
@@ -1007,7 +1011,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
     connection,
     (deliveryCtx, effectiveProvider, batch, finalBatch) =>
       executeMergeFlow(service, deliveryCtx, workspace, folder, options, effectiveProvider, {
-        workflow,
+        workflow: repair ? { ...workflow, policy: 'automatic' } : workflow,
         connection,
         boss,
         batch,

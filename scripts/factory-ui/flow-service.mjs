@@ -2,6 +2,7 @@ import { batchBranchPrefix } from './boss-batches.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { prepareBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
+import { factoryRestartRequest, recordFactoryBlocker } from './flow-factory-blocker.mjs';
 import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
@@ -323,6 +324,7 @@ function conditionalField(key, value) {
 
 const unresolvedAttempt = (attempt) =>
   !attempt.reconciledAt && ['running', 'stopping', 'uncertain'].includes(attempt.status);
+const bossRestart = Symbol('boss-restart');
 function assignBlockSkills(flow, catalog, settings) {
   for (const block of flow.blocks) {
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
@@ -1474,6 +1476,45 @@ class IssueFlows {
     request.data.editId = randomUUID();
     await this.saveEdit(flow, new Set([request.id]));
     return this.view(issue.id);
+  }
+  pendingBossRestarts() {
+    const runnerId = this.service.projectStores?.runnerId;
+    const target = flowTarget(this.service.root);
+    return this.issues().flatMap((issue) => {
+      if (issue.closed || this.active.has(issue.id) || !existsSync(this.store.path(issue.id))) return [];
+      const flow = this.store.read(issue, target);
+      return flow.blocks.flatMap(
+        (block) => factoryRestartRequest(issue, flow, block, latestCurrentAttempt(block), runnerId) ?? []
+      );
+    });
+  }
+  async resumeBossRestart(request) {
+    const { issueId, blockId, id } = request;
+    const issue = this.selected(issueId);
+    const catalog = this.catalog.read().entries;
+    const flow = this.read(issue, catalog);
+    const block = flow.blocks.find((entry) => entry.id === blockId);
+    requireThat(block, 'The blocked Work or Merge block was removed.');
+    const resumed = block.attempts.find((attempt) => attempt.bossRestartId === id);
+    if (resumed) {
+      requireThat(
+        !unresolvedAttempt(resumed) || this.active.get(issueId)?.attemptId === resumed.id,
+        'The resumed attempt disconnected. Inspect its saved execution before retrying.'
+      );
+      return { accepted: true, issueId, blockId, attemptId: resumed.id };
+    }
+    const failed = latestCurrentAttempt(block);
+    const saved = factoryRestartRequest(issue, flow, block, failed, this.service.projectStores?.runnerId);
+    requireThat(saved?.id === id, 'The original Factory blocker has been replaced or invalidated.');
+    this.service.serverControl?.allow('/api/flow-action', { issueId, action: 'continue' });
+    this.service.ownServer();
+    const workIssueIds = stackedMaster(issue) || sequentialMaster(issue) ? undefined : failed.workIssueIds;
+    return this.start(
+      issue,
+      flow,
+      { action: 'continue', blockId, confirmed: true, workIssueIds, [bossRestart]: id },
+      catalog
+    );
   }
   prepareBossBatch(config, batch) {
     this.service.ownServer();
@@ -3249,6 +3290,7 @@ class IssueFlows {
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
+    if (input[bossRestart]) attempt.bossRestartId = input[bossRestart];
     if (attempt.nightRunId && (input.action === 'continue' || stacked?.failure)) attempt.nightRetry = true;
     this.markSequentialAttempt(attempt, sequential);
     if (stacked) bindStackChildAttempt(attempt, stacked);
@@ -3568,6 +3610,7 @@ class IssueFlows {
         );
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         Object.assign(current, result, { status: result.status || 'completed', endedAt: new Date().toISOString() });
+        recordFactoryBlocker(issue, saved, block, current, result, owner?.runnerId);
         outcome = current;
         if (result.workspace && !input.stacked) saved.workspace = result.workspace;
         this.recordAttemptDestination(saved, block, result.result);
@@ -3602,13 +3645,14 @@ class IssueFlows {
         }
       });
     } catch (error) {
-      this.changeAttempt(issue, blockId, attemptId, (current) => {
+      this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         current.status = error.uncertain ? 'uncertain' : controller.signal.aborted ? 'stopped' : 'blocked';
         current.summary = error.message;
         current.endedAt = new Date().toISOString();
         if (error.partialText) current.output += error.partialText;
         current.evidence = this.failureEvidence(error.evidence || current.evidence);
         retainExecutionFailure(current, error);
+        recordFactoryBlocker(issue, saved, block, current, error, owner?.runnerId);
         outcome = current;
       });
     } finally {

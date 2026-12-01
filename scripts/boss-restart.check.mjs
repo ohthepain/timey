@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { bossMessages } from './factory-ui/boss-chat.mjs';
+import { processBossRestarts } from './factory-ui/boss-restart.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
+import { gitFixture } from './git-fixture.mjs';
+
+const factoryBug = 'Factory could not read the saved block because the flow decoder rejected its version.';
+const repairRevision = 'c'.repeat(40);
+const repairPR = 'https://github.com/fixture/factory/pull/42';
+
+function fixture(t, { kind, type = 'bug', classification = { factoryBug } }) {
+  const { root, git } = gitFixture(t, 'boss-restart-');
+  git('commit', '--allow-empty', '-qm', 'Factory restart fixture');
+  git('branch', 'dev');
+  const issueId = '20261201-restart';
+  const issues = join(root, '.issues');
+  const path = join(issues, 'decoder-evidence.txt');
+  const evidence = [{ key: 'proof', label: 'Decoder diagnostic', path }];
+  mkdirSync(issues);
+  writeFileSync(path, factoryBug + '\n');
+  writeFileSync(
+    join(issues, issueId + '.md'),
+    `---
+id: ${issueId}
+title: Fix the blocked issue
+state: backlog
+request_type: ${type}
+created: 2026-12-01T12:00:00Z
+---
+
+## Original request
+
+Fix the broken save button.
+`
+  );
+  const service = {
+    root,
+    lifecycleRuns: {},
+    lifecycleTasks: new Map(),
+    store: { runs: [], connected: new Set() },
+    issueChats: { active: new Map() },
+    ownServer() {},
+  };
+  const calls = [];
+  function openFlows() {
+    const flows = createIssueFlows(service, {
+      executor: {
+        async run({ block, attempt, continuing }) {
+          calls.push({ kind: block.kind, id: attempt.id, continuing });
+          if (continuing) return { summary: 'Continued the saved block.' };
+          if (kind === 'merge') throw Object.assign(Error(factoryBug), { ...classification, evidence });
+          return { status: 'blocked', summary: factoryBug, ...classification, evidence };
+        },
+        close() {},
+      },
+    });
+    t.after(() => flows.close());
+    return flows;
+  }
+  async function openCoordination() {
+    const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'restart-fixture' });
+    return createCoordination(recordStore(records, null));
+  }
+  function attempts(flows) {
+    return flows.read(flows.selected(issueId)).blocks.find(({ id }) => id === kind).attempts;
+  }
+  async function block(flows) {
+    const issue = flows.selected(issueId);
+    const { entries } = flows.catalog.read();
+    const saved = await flows.start(issue, flows.read(issue), { action: 'start', blockId: kind }, entries);
+    await flows.active.get(issueId)?.task;
+    assert.equal(attempts(flows)[0].status, 'blocked');
+    assert.equal(attempts(flows)[0].id, saved.attemptId);
+    assert.deepEqual(attempts(flows)[0].evidence, evidence);
+    return saved.attemptId;
+  }
+  return { issueId, evidence, calls, block, attempts, openFlows, openCoordination };
+}
+
+function externalOperations(request) {
+  const effect = { repairIssueIds: [], scheduled: [], observation: undefined };
+  const job = { revision: repairRevision, previousPid: 10, receipt: 'fixture-restart.json' };
+  const delivery = { revision: repairRevision, pr: 42, url: repairPR, remote: 'origin', branch: 'dev' };
+  return {
+    effect,
+    operations: {
+      runnerId: request.runnerId,
+      canAdvance: () => true,
+      async advanceRepair(saved, report) {
+        assert.deepEqual(saved, request);
+        effect.repairIssueIds.push(saved.repairIssueId);
+        await report('repair', 'Created the linked repair issue.');
+        await report('work', 'Focused decoder check passed.');
+        await report('publish', 'Published Boss fix flow decoder.', repairPR);
+        return delivery;
+      },
+      async prepareRestart(saved, merged) {
+        assert.equal(saved.id, request.id);
+        assert.deepEqual(merged, delivery);
+        return job;
+      },
+      async scheduleRestart(input) {
+        assert.deepEqual(input, job);
+        effect.scheduled.push(input);
+        effect.observation = { status: 'draining' };
+      },
+      async observeRestart(input) {
+        assert.deepEqual(input, job);
+        return effect.observation;
+      },
+    },
+  };
+}
+
+async function poll(store, flows, operations) {
+  for (let tick = 0; tick < 8; tick++) await processBossRestarts(store, flows, operations);
+}
+
+async function chatText(store) {
+  return (await bossMessages(store)).map(({ message }) => message.text);
+}
+
+for (const kind of ['work', 'merge']) {
+  test(`Boss restarts for ${kind} and continues its saved block once after verified replacement`, async (t) => {
+    const f = fixture(t, { kind });
+    const flows = f.openFlows();
+    const attemptId = await f.block(flows);
+    const [request] = await flows.pendingBossRestarts();
+    assert.equal(request.kind, kind);
+    assert.equal(request.attemptId, attemptId);
+    assert.match(request.summary, /flow decoder/);
+    assert.ok(request.repairIssueId && request.repairIssueId !== f.issueId);
+
+    const { effect, operations } = externalOperations(request);
+    const oldStore = await f.openCoordination();
+    await poll(oldStore, flows, operations);
+    assert.deepEqual(effect.repairIssueIds, [request.repairIssueId]);
+    assert.equal(effect.scheduled.length, 1);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.attempts(flows)[0].status, 'blocked');
+
+    const replacement = f.openFlows();
+    const store = await f.openCoordination();
+    effect.observation = { status: 'ready', readiness: { outcome: 'mismatch', observed: { revision: 'stale' } } };
+    await poll(store, replacement, operations);
+    assert.equal(f.calls.length, 1, 'An unverified replacement cannot resume the block.');
+    effect.observation = {
+      status: 'ready',
+      readiness: { outcome: 'ready', observed: { revision: repairRevision, pid: 11 } },
+    };
+    await processBossRestarts(
+      store,
+      {
+        pendingBossRestarts: () => [],
+        resumeBossRestart: () => assert.fail('A different runner attempted to resume the block.'),
+      },
+      { ...operations, runnerId: 'another-runner' }
+    );
+    const interruptedAfterAdmission = {
+      pendingBossRestarts: () => replacement.pendingBossRestarts(),
+      async resumeBossRestart(saved) {
+        await replacement.resumeBossRestart(saved);
+        throw new DOMException('Interrupted after saving the resume attempt.', 'AbortError');
+      },
+    };
+    await assert.rejects(processBossRestarts(store, interruptedAfterAdmission, operations), { name: 'AbortError' });
+    await replacement.active.get(f.issueId)?.task;
+
+    const recovered = f.openFlows();
+    const reopenedStore = await f.openCoordination();
+    await poll(reopenedStore, recovered, operations);
+    const attempts = f.attempts(recovered);
+    const priorReceipt = await recovered.resumeBossRestart(request);
+    assert.equal(priorReceipt.attemptId, attempts[1].id, 'A replay returns the original resume admission.');
+    assert.deepEqual(
+      attempts.map(({ status }) => status),
+      ['blocked', 'completed']
+    );
+    assert.deepEqual(f.calls, [
+      { kind, id: attemptId, continuing: false },
+      { kind, id: attempts[1].id, continuing: true },
+    ]);
+    assert.deepEqual(effect.repairIssueIds, [request.repairIssueId]);
+    assert.equal(effect.scheduled.length, 1);
+
+    const chat = await chatText(reopenedStore);
+    assert.equal(chat.filter((message) => message.includes('Restart required for issue ' + f.issueId)).length, 1);
+    for (const expected of [
+      request.repairIssueId,
+      'Focused decoder check passed',
+      repairPR,
+      'merge',
+      'restart',
+      'resum',
+    ])
+      assert.match(chat.join('\n'), new RegExp(expected, 'i'));
+    for (const message of chat) t.diagnostic(message.replaceAll('\n', ' '));
+  });
+}
+
+test('a failed replacement retains the original Merge blocker and startup evidence', async (t) => {
+  const f = fixture(t, { kind: 'merge' });
+  const flows = f.openFlows();
+  const attemptId = await f.block(flows);
+  const [request] = await flows.pendingBossRestarts();
+  const { effect, operations } = externalOperations(request);
+  const store = await f.openCoordination();
+  await poll(store, flows, operations);
+  assert.equal(effect.scheduled.length, 1);
+
+  const error = 'The replacement exited before readiness. See fixture-restart.json.log.';
+  effect.observation = { status: 'failed', error };
+  await poll(store, flows, operations);
+  const recoveredStore = await f.openCoordination();
+  const recovered = f.openFlows();
+  effect.observation = {
+    status: 'ready',
+    readiness: { outcome: 'ready', observed: { revision: repairRevision, pid: 11 } },
+  };
+  await poll(recoveredStore, recovered, operations);
+
+  const [{ id, status, evidence }] = f.attempts(recovered);
+  assert.equal(id, attemptId);
+  assert.equal(status, 'blocked');
+  assert.deepEqual(evidence, f.evidence);
+  assert.equal(f.calls.length, 1);
+  assert.equal(effect.scheduled.length, 1);
+  const chat = await chatText(recoveredStore);
+  assert.equal(chat.filter((message) => message.includes(error)).length, 1);
+  t.diagnostic(chat.find((message) => message.includes(error)).replaceAll('\n', ' '));
+});
+
+test('Factory defects on features and ordinary blockers on bugs do not request Boss recovery', async (t) => {
+  for (const input of [
+    { kind: 'work', type: 'feature' },
+    { kind: 'merge', classification: {} },
+  ]) {
+    const f = fixture(t, input);
+    const flows = f.openFlows();
+    await f.block(flows);
+    assert.deepEqual(await flows.pendingBossRestarts(), []);
+  }
+});
