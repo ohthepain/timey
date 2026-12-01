@@ -130,13 +130,23 @@ function isFlowDecision(value, kind) {
   return value.flowRevision !== undefined && value.kind === kind;
 }
 
-export async function decideIssueAndCleanup(service, value) {
+export async function decideIssueAndCleanup(service, value, reviewProof) {
+  if (reviewProof && !reviewProof.current()) return { closureReview: {} };
   if (value.flowRevision !== undefined) {
     requireThat(!flowOwnsIssue(service, value.issueId), 'Wait for the running block or stop it before closing.');
     service.serverControl?.allow('/api/issue-decision', value);
   }
-  const artifact = isFixedAcceptance(value) ? await fixedAcceptanceArtifact(service, value) : null;
-  if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact);
+  let artifact = null;
+  if (isFixedAcceptance(value)) {
+    try {
+      artifact = await fixedAcceptanceArtifact(service, value);
+    } catch (error) {
+      if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+      throw error;
+    }
+    if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+  }
+  if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact, reviewProof);
   return decideWithoutFlowClosure(service, value, artifact);
 }
 
@@ -1337,9 +1347,9 @@ function projectDiscuss(service) {
     },
     home: () => projectHome(service),
     flows: () => flows(service),
-    closeIssue: async (value) => {
+    closeIssue: async (value, reviewProof) => {
       await prepareStoreMutation(service, '/api/issue-decision', value);
-      return decideIssueAndCleanup(service, value);
+      return decideIssueAndCleanup(service, value, reviewProof);
     },
   });
   return service.projectDiscuss;

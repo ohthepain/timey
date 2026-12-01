@@ -114,6 +114,7 @@ class ProjectDiscussProvider {
           return this.active.retainPrototypeFiles(paths);
         },
         confirmIssueDeletion: (proposal) => this.active.confirmIssueDeletion(proposal),
+        confirmIssueClosure: (preview) => this.active.confirmIssueClosure(preview),
         beforeNoteChange: (input) => this.beforeNoteChange(input),
         annotationActor: () => ({ kind: 'chat', id: this.active?.session.id }),
       });
