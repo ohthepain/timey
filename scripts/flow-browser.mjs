@@ -1049,7 +1049,7 @@ try {
     }
   });
   await check('Local notes capture and handoff preserve flow', async () => {
-    await localNotesBrowserChecks({ page, project, service, poll, screenshot, output, candidate });
+    await localNotesBrowserChecks({ page, project, service, poll, screenshot, output, candidate, runner });
     await assertCleanSidebarConsole();
   });
   await check('Floating notes retain drafts and save to their original destination', async () => {

@@ -171,7 +171,7 @@ async function dragNoteWindow(page, handle, dx, dy) {
   await page.mouse.up();
 }
 
-export async function localNotesBrowserChecks({ page, service, project, poll, screenshot, output, candidate }) {
+export async function localNotesBrowserChecks({ page, service, project, poll, screenshot, output, candidate, runner }) {
   if (await page.locator('#discuss-draft').isVisible())
     await page.locator('#discuss-draft').fill('Pending draft at the Notes fixture boundary');
   await page.goto('about:blank');
@@ -208,7 +208,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     }),
   };
   const notes = new LocalNotes(project);
-  const second = await checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate });
+  const second = await checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate, runner });
   const field = page.locator('#local-note-text');
   const quick = page.locator('#local-note-quick');
   const row = page.locator(`[data-note-id="${second.id}"]`);
@@ -348,7 +348,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   ];
 }
 
-async function checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate }) {
+async function checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate, runner }) {
   const issues = ['First issue for the notes draft', 'Second issue for the notes draft'];
   const issueIds = issues.map((_, index) => '20261129-inline-notes-fixture-' + index);
   for (const [index, title] of issues.entries())
@@ -446,6 +446,10 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     JSON.stringify(
       {
         candidate,
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceClean: candidate.clean,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
         initially: 'Notes list and + Note visible, editor hidden',
         openedBlankAndFocused: ['Alt+N', '+ Note'],
         draftAfterIssueNavigation: { issues: titles, text: newText },
