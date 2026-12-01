@@ -5,7 +5,8 @@ import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
 import { BossDelivery, canRemoveBossEntry } from './boss-delivery.mjs';
 import { validIdentity } from './stores/coordination.mjs';
-import { bossExchange, bossMessages } from './boss-chat.mjs';
+import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart } from './boss-chat.mjs';
+import { createFixerRuntime } from './fixer-runtime.mjs';
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { createProjectApp } from './project-app.mjs';
 import { createFlowChanges } from './flow-changes.mjs';
@@ -77,6 +78,7 @@ import {
   readClarificationSkills,
   projectDiscussionSkills,
   discussChatIndex,
+  recordFixerMessage,
 } from './project-discuss.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
 import { investigationCreatedIssues } from './investigation-history.mjs';
@@ -673,13 +675,15 @@ export function createFactoryServer(service, options = {}) {
     }
   });
   server.instanceId = randomBytes(16).toString('hex');
+  if (service.reviewMode !== 'preview') attachFixer(service, server.instanceId, options.fixer);
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
-    stopBoss = startBossRuntime(service, () => flows(service));
+    stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual);
   });
   server.once('close', () => {
+    service.fixer?.close();
     stopBoss?.();
     void service.telemetry.close();
     service.flowChanges.close();
@@ -687,6 +691,18 @@ export function createFactoryServer(service, options = {}) {
     void closeProjectStores(service);
   });
   return server;
+}
+
+function attachFixer(service, generation, options) {
+  const coordination = async () => (await ensureProjectStores(service, { display: true })).coordination;
+  service.fixer = createFixerRuntime(service, {
+    generation,
+    openFlows: () => flows(service),
+    onMessage: (assignment, event) => recordFixerMessage(projectDiscuss(service), assignment, event),
+    onCompletion: async (assignment) => recordFixerCompletion(await coordination(), assignment),
+    onRestart: async (restart) => recordFixerRestart(await coordination(), restart),
+    advise: options?.advise,
+  });
 }
 
 function projectAccountOrigin(value) {
