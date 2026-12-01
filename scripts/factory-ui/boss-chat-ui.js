@@ -193,7 +193,7 @@
         });
         if (!outcome || type === 'delivery-outcome') return question;
         const confirmation = window.chatMessageMarkup({
-          id,
+          id: id + '-confirmation',
           label: 'The Boss',
           icon: icons.boss,
           content: escape(outcome.summary),
