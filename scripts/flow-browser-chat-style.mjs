@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
 
+export async function assertChatHeaderHidden(page) {
+  const visibility = {
+    breadcrumb: await page.locator('.breadcrumb').isVisible(),
+    devRefresh: await page.getByRole('button', { name: 'Refresh', exact: true }).isVisible(),
+  };
+  assert.deepEqual(visibility, { breadcrumb: false, devRefresh: false });
+  return visibility;
+}
+
 export async function assertUserMessageBox(messages, text) {
   const entry = messages.locator('article').filter({ has: messages.page().getByText(text, { exact: true }) });
   await entry.waitFor();

@@ -930,7 +930,9 @@ try {
   await check(investigativeGroupingCheck, () =>
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
-  await check(issueAnnotationsCheck, () => issueAnnotationBrowserChecks({ page, project, root, output, poll }));
+  await check(issueAnnotationsCheck, () =>
+    issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate })
+  );
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
       projectNavigationBrowserChecks({ page, poll, screenshot, output, candidate, project, service, root })

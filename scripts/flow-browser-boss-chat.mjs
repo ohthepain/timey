@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { assertChatHeaderHidden } from './flow-browser-chat-style.mjs';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
 
 async function send(page, prefix, text) {
@@ -362,17 +363,19 @@ async function sendStatusExchanges(page, poll, routes, exchanges) {
 }
 
 async function reopenTranscripts(page, poll, routes, exchanges, screenshot) {
-  const observations = {};
+  const transcripts = {};
+  const headerVisibility = {};
   for (const chat of Object.keys(routes)) {
     await page.goto(routes[chat]);
     await page.reload();
-    observations[chat] = [];
+    transcripts[chat] = [];
     for (const exchange of exchanges.filter((exchange) => chat === 'boss' || exchange.chat === chat)) {
-      observations[chat].push(await displayedExchange(page, poll, chat, exchange));
+      transcripts[chat].push(await displayedExchange(page, poll, chat, exchange));
     }
+    headerVisibility[chat] = await assertChatHeaderHidden(page);
     await screenshot('boss-conversation-' + chat);
   }
-  return observations;
+  return { transcripts, headerVisibility };
 }
 
 export async function bossConversationBrowserChecks({ page, service, poll, output, screenshot, sourceCommit }) {
@@ -404,9 +407,9 @@ export async function bossConversationBrowserChecks({ page, service, poll, outpu
     summary: 'You have the merge slot for boss-conversation.',
   });
   await boss.finish('boss-conversation-merge');
-  const transcripts = await reopenTranscripts(page, poll, routes, exchanges, screenshot);
+  const retained = await reopenTranscripts(page, poll, routes, exchanges, screenshot);
   writeFileSync(
     join(output, 'boss-conversation-proof.json'),
-    JSON.stringify({ sourceCommit, transcripts }, null, 2) + '\n'
+    JSON.stringify({ sourceCommit, ...retained }, null, 2) + '\n'
   );
 }

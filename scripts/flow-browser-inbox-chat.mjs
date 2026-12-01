@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendMessage } from './factory-ui/conversation-store.mjs';
+import { assertChatHeaderHidden } from './flow-browser-chat-style.mjs';
 import { writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 function entry(project, issue, index) {
@@ -40,15 +41,13 @@ async function scrollUp(log) {
   return result;
 }
 
-async function checkChat({ log, poll, addMessage, reloadHistory, reopen, screenshot, name }) {
+async function checkChat({ log, poll, addMessage, reopen, screenshot, name }) {
   const opened = await bottom(log, poll);
   const marker = addMessage(40);
-  await reloadHistory();
   await log.getByText(marker, { exact: false }).waitFor();
   const follow = await bottom(log, poll);
   const reading = await scrollUp(log);
   const later = addMessage(41);
-  await reloadHistory();
   await log.getByText(later, { exact: false }).waitFor();
   const preserved = await position(log);
   assert.ok(Math.abs(reading.top - preserved.top) < 2, name + ' moved while reading older entries');
@@ -69,13 +68,13 @@ export async function inboxChatBrowserChecks({ page, service, project, poll, scr
   await page.goto('/?issue=' + issue);
   const tab = (name) => page.getByRole('tab', { name, exact: true });
   await tab('Conversation').click();
+  const headerVisibility = await assertChatHeaderHidden(page);
   const block = await checkChat({
     log: page.locator('#inspector-body'),
     poll,
     addMessage,
     screenshot,
     name: 'inbox-block-chat',
-    reloadHistory: () => page.locator('#refresh').click(),
     reopen: async () => {
       await tab('Details').click();
       await tab('Conversation').click();
@@ -87,5 +86,8 @@ export async function inboxChatBrowserChecks({ page, service, project, poll, scr
   await page.locator('#issue-list [data-issue="' + other + '"]').click();
   await tab('Conversation').click();
   const switched = await bottom(page.locator('#inspector-body'), poll);
-  writeFileSync(join(output, 'inbox-chat-reading.json'), JSON.stringify({ block, switched }, null, 2));
+  writeFileSync(
+    join(output, 'inbox-chat-reading.json'),
+    JSON.stringify({ headerVisibility, block, switched }, null, 2)
+  );
 }

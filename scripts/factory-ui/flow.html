@@ -419,10 +419,14 @@
                       <path d="M8 3H3v10h10V8m0-5L8 8m4 0H8V4" />
                     </svg>
                   </button>
-                  <button id="local-note-edit-cancel" type="button" class="small-button local-note-action">
-                    <span class="local-note-control-label">Cancel</span>
+                  <button
+                    id="local-note-edit-cancel"
+                    type="button"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Cancel"
+                    title="Cancel"
+                  >
                     <svg
-                      class="local-note-control-icon"
                       width="16"
                       height="16"
                       viewBox="0 0 16 16"
@@ -434,10 +438,13 @@
                       <path d="m4 4 8 8m0-8-8 8" />
                     </svg>
                   </button>
-                  <button type="submit" class="small-button local-note-action">
-                    <span class="local-note-control-label">Save note</span>
+                  <button
+                    type="submit"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Save"
+                    title="Save"
+                  >
                     <svg
-                      class="local-note-control-icon"
                       width="16"
                       height="16"
                       viewBox="0 0 16 16"
@@ -466,13 +473,38 @@
             <nav id="sidebar-chat-list" aria-label="Chats"></nav>
           </details>
           <div class="sidebar-heading">
-            <button class="sidebar-issues-link" type="button" data-open-project-issues>Issues</button
-            ><button class="icon-button" id="new-folder" aria-label="New folder" title="New folder">＋</button>
+            <button class="sidebar-issues-link" type="button" data-open-project-issues>Inbox</button>
+            <div class="inbox-heading-actions">
+              <button
+                class="icon-button chat-icon-button"
+                id="inbox-filter-toggle"
+                type="button"
+                aria-label="Inbox filters"
+                title="Inbox filters"
+                aria-expanded="false"
+                aria-controls="issue-badge-controls"
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  aria-hidden="true"
+                >
+                  <circle cx="7" cy="7" r="4" />
+                  <path d="m10 10 3 3" />
+                </svg>
+              </button>
+              <span id="inbox-count" class="folder-count"></span>
+              <button class="icon-button" id="new-folder" aria-label="New folder" title="New folder">＋</button>
+            </div>
           </div>
           <button type="button" class="small-button" id="migrate-issue-folders" hidden>
             Move existing issue folders
           </button>
-          <div id="issue-badge-controls"></div>
+          <div id="issue-badge-controls" hidden></div>
           <nav id="issue-list" class="issue-list" aria-label="Issue list">
             <p class="sidebar-empty">Loading issues…</p>
           </nav>
