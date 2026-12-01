@@ -1,22 +1,38 @@
 .factory-header {
-  grid-template-columns: minmax(35rem, max-content) minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   grid-template-areas:
-    'project tabs account revision'
-    'tools tabs account revision'
-    'status status status status';
+    'project tabs settings'
+    'tools tools tools'
+    'status status status';
+  align-items: center;
+}
+.factory-header .project-workspace-tabs {
+  justify-content: center;
+}
+.project-header-settings,
+.project-monitors {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.project-header-settings {
+  grid-area: settings;
+  justify-self: end;
 }
 :where(#factory-revision) {
-  grid-area: revision;
-  justify-self: end;
   font-family: ui-monospace, monospace;
 }
-@media (max-width: 1180px) {
+@media (max-width: 1050px) {
   .factory-header {
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      'project account revision'
-      'tools tools tools'
-      'tabs tabs tabs'
-      'status status status';
+      'project settings'
+      'tools tools'
+      'tabs tabs'
+      'status status';
+    row-gap: 4px;
+  }
+  .factory-header .factory-header-tools {
+    padding-top: 0;
   }
 }
