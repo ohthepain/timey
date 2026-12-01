@@ -9,9 +9,9 @@ Each issue or master issue continues to own its work, repairs, and evidence.
 
 Each project has one **Project Discussion** chat and one read-only **Boss Chat**.
 Add a collapsible **Chats** section to the left column. Pin **Project Discussion**
-and **The Boss** at the top. Below them, show the six most recently updated issue
-and note conversations. **Show more** reveals older conversations. Each row
-opens the existing conversation with its history and draft.
+and **The Boss** at the top. Below them, show the six most recently updated issue,
+Fixer, and note conversations. **Show more** reveals older conversations.
+Each row opens the existing conversation.
 Use compact, borderless rows with small icons and the same spacing, hover, and
 selection treatment as the neighboring Notes and Issues sections.
 
@@ -36,6 +36,14 @@ it to the owning run too.
 An automatic merge-slot request and a manual `@boss status` request appear with
 their replies and sender identities in both The Boss and the originating chat.
 Both chats read the saved exchange when reopened.
+
+Each Fixer assignment has a read-only conversation attached to its issue. Its
+title includes the issue number and name, and its chat icon is `chat_gangster.png`.
+The Fixer records recovery attempts
+and confirmed results there. When the issue reaches its normal finish line, Boss
+Chat shows the Fixer's completion message followed by the Boss's exact reply,
+“Thanks.” The issue's own readiness message controls delivery. The Boss also
+records a shared Factory restart in Boss Chat.
 
 | Chat opener        | Image                   |
 | ------------------ | ----------------------- |

@@ -534,6 +534,11 @@ import { reorderedBlocks } from './flow-order.mjs';
   let discussIssue = null;
   let issueDiscuss = null;
 
+  function fixerConversationFromUrl(url = new URL(location.href)) {
+    const conversation = url.searchParams.get('conversation');
+    return url.searchParams.get('chat') === 'issue' && conversation?.startsWith('fixer-') ? conversation : null;
+  }
+
   function destroyIssueDiscuss() {
     issueDiscuss?.setVisible(false);
     issueDiscuss?.destroy();
@@ -546,17 +551,27 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   async function mountIssueDiscuss(id) {
     const error = $('issue-discuss-error');
+    const fixer = fixerConversationFromUrl();
     error.hidden = true;
     try {
-      const result = await post('issue-discuss-action', { issueId: id, action: 'create' });
+      const conversation = fixer ?? (await post('issue-discuss-action', { issueId: id, action: 'create' })).selected.id;
       if (discussIssue !== id || issueDiscuss) return;
       issueDiscuss = window.createProjectDiscussUI({
         ...window.workspaceDiscussion({ kind: 'issue', ownerId: id }, json, post),
         rootId: 'issue-discuss',
         idPrefix: 'issue-',
-        dock: composerDock,
-        workspaceChat: { kind: 'issue', ownerId: id, context: state.view.issue.title },
-        initialConversation: result.selected.id,
+        dock: fixer ? undefined : composerDock,
+        workspaceChat: fixer ? undefined : { kind: 'issue', ownerId: id, context: state.view.issue.title },
+        initialConversation: conversation,
+        ...(fixer && {
+          exactConversation: fixer,
+          readOnly: true,
+          conversationChanged: ({ title }) => {
+            const heading = $('issue-fixer-title');
+            heading.hidden = false;
+            heading.textContent = title;
+          },
+        }),
       });
       await issueDiscuss.setVisible(true);
     } catch (failure) {
@@ -654,7 +669,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     $('app').toggleAttribute('data-issue-discuss-expanded', expanded);
     $('issue-heading').toggleAttribute('data-issue-discuss', Boolean(id));
     $('issue-discuss-panel').hidden = !id;
-    $('reopen-feedback').hidden = !state.view?.flow?.reopen || state.view?.issue?.status === 'closed';
+    $('reopen-feedback').hidden =
+      !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixerConversationFromUrl());
     const toggle = $('issue-discuss-toggle');
     toggle.setAttribute('aria-pressed', String(Boolean(id)));
     toggle.title = id ? 'Show issue flow' : 'Open Issue Discuss';
@@ -664,6 +680,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (id) $('graph-region').hidden = true;
     if (id === discussIssue) return;
     destroyIssueDiscuss();
+    $('issue-fixer-title').hidden = true;
     $('reopen-feedback').open = false;
     $('reopen-feedback-form').reset();
     discussIssue = id;
@@ -671,6 +688,12 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function setIssueDiscuss(open) {
+    const url = new URL(location.href);
+    if (!open && fixerConversationFromUrl(url)) {
+      url.searchParams.delete('chat');
+      url.searchParams.delete('conversation');
+      history.replaceState(history.state, '', url);
+    }
     discussOpen = open;
     render();
   }
@@ -5954,6 +5977,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       if (changes?.readyState === EventSource.CLOSED) queueUpdate();
     });
     changes.addEventListener('flow', () => queueUpdate());
+    changes.addEventListener('actions', () => void updateProjectActions());
     changes.addEventListener('sources', () => window.dispatchEvent(new Event('factory-sources-changed')));
   }
 
