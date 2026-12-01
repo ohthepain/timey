@@ -11,14 +11,16 @@ const requireHolder = (target, attempt) =>
     'This Merge attempt no longer owns its admission.'
   );
 
-function queueEntry(target, issue, attempt, queuedAt) {
+function queueEntry(target, issue, attempt, queuedAt, publishedAt) {
   const entry = target.queue.find((item) => item.issue === issue);
   if (entry) {
     if (entry.state === 'paused') Object.assign(entry, { attempt, state: 'waiting' });
     return entry;
   }
   const created = { issue, attempt, state: 'waiting', queuedAt };
+  if (publishedAt) created.publishedAt = publishedAt;
   target.queue.push(created);
+  target.queue.sort((a, b) => (a.publishedAt ?? a.queuedAt).localeCompare(b.publishedAt ?? b.queuedAt));
   return created;
 }
 
@@ -34,8 +36,8 @@ function isNext(target, entry, attempt, now) {
   ].every(Boolean);
 }
 
-function admitManaged(target, issue, attempt, now) {
-  const entry = queueEntry(target, issue, attempt, now);
+function admitManaged(target, issue, attempt, now, publishedAt) {
+  const entry = queueEntry(target, issue, attempt, now, publishedAt);
   if (atMorningCutoff(target, now)) target.cutoff = true;
   if (!isNext(target, entry, attempt, now)) return false;
   entry.state = 'active';
@@ -69,11 +71,11 @@ function changeTarget(read, scope, change) {
   return { target, result, changed: inputDigest(target) !== basis, revision: readRevision(read) };
 }
 
-export async function waitForBoss(boss, issue, attempt, signal, progress) {
+export async function waitForBoss(boss, issue, attempt, signal, progress, publishedAt) {
   let announced = false;
   for (;;) {
     signal.throwIfAborted();
-    if (await boss.admission(issue, attempt)) return;
+    if (await boss.admission(issue, attempt, publishedAt)) return;
     await waitForAdmission(boss, announced, progress);
     announced = true;
     await delay(1000, undefined, { signal });
@@ -118,14 +120,14 @@ export class BossDelivery {
     });
   }
 
-  admission(issue, attempt) {
+  admission(issue, attempt, publishedAt) {
     return this.update((target) => {
       if (target.active.includes(attempt)) return true;
       if (!target.managed) {
         target.active.push(attempt);
         return true;
       }
-      return admitManaged(target, issue, attempt, this.store.now());
+      return admitManaged(target, issue, attempt, this.store.now(), publishedAt);
     });
   }
 

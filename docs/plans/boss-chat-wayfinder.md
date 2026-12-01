@@ -30,6 +30,9 @@ coordinates through those boundaries.
   Chat and one Project Discussion chat.
 - [Merge ordering](boss-chat.md#delivery-and-the-morning-handoff). Each repository
   and target branch can have its own merge queue. A single Boss coordinates them.
+  Merge requests the slot, and pending requests are ordered by confirmed PR
+  publication. Earlier published PRs with a manual Merge block take their
+  publication priority once they request a slot.
 - [When the Boss takes charge](boss-chat.md#delivery-and-the-morning-handoff).
   All Factory merges to a managed target join its queue automatically. On
   activation, an in-flight merge can finish before the queue admits the next one.

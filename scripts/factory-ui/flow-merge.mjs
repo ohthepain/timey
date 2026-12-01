@@ -29,7 +29,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { deliveryTarget, missingMergePR } from './flow-block-data.mjs';
+import { deliveryTarget, missingMergePR, publicationTimes } from './flow-block-data.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
 import {
   assertPublicationIdle,
@@ -936,13 +936,19 @@ async function withBossAdmission(boss, ctx, provider, workspace, lookup, execute
   let result;
   try {
     await reconcileBossAdmission(boss, ctx, provider, workspace, lookup);
-    await waitForBoss(boss, ctx.issue.id, attempt, ctx.signal, ctx.onProgress);
+    const publishedAt = firstPublication(ctx.flow, workspace.pr);
+    await waitForBoss(boss, ctx.issue.id, attempt, ctx.signal, ctx.onProgress, publishedAt);
     result = await execute();
     await reportBossMerge(boss, ctx, result);
     return result;
   } finally {
     await boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt));
   }
+}
+
+function firstPublication(flow, workspacePR) {
+  const pr = flow.destination?.pr ?? workspacePR;
+  if (pr) return publicationTimes(flow.blocks, pr)[0];
 }
 
 async function reportBossMerge(boss, ctx, result) {

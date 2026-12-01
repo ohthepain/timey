@@ -107,11 +107,15 @@ the queue is enabled, pause new merge attempts to that target, let any merge
 already underway finish, and then admit the next merge through the queue. Other
 targets can continue independently.
 
-Work and focused checks can continue in separate checkouts. A queued issue can
-publish its own PR under its existing policy. It waits for the slot before the
-final target refresh, any required
-update to the PR head, and the protected merge attempt. Apply the gate in the
-shared delivery path so issue and Night Run entry points use the same rules.
+Work and focused checks can continue in separate checkouts. The Merge block
+requests its slot when it starts. Among requests waiting for the same managed
+target, the earliest confirmed PR publication goes first. A published PR with
+a manual Merge block can request its slot later and takes its publication
+priority among waiting requests. The current slot holder keeps the slot.
+Deliveries without a retained publication timestamp use their request time.
+Merge waits for the slot before the final target refresh, any required update
+to the PR head, and the protected merge attempt. The shared Merge path applies
+the rule to standalone issues and Night Runs.
 
 Record the slot and its owner before delivery begins. Once the runner has
 refreshed the target and prepared the PR, bind merge permission to the exact
@@ -148,6 +152,40 @@ current tip counts as verified only if that exact commit has a passing result.
 Per-PR checks continue through the existing Merge flow.
 
 ## Implementation and acceptance
+
+### Batch delivery to managed targets
+
+Implement batch support directly in Factory. Once the feature is running,
+each sealed batch gets its own generated issue to carry the delivery flow.
+
+For `number_2`, give each batch its own temporary integration branch. Keep
+the existing issue work-branch assignment and request a slot only when the
+issue's Merge block starts. Among waiting requests, keep publication priority.
+Run focused checks on each issue PR against the temporary branch. Report
+**Integrated** after the issue PR lands on that branch.
+
+The Boss seals the batch when its queue is empty and no merge holds its slot,
+or when a configured cutoff arrives. At cutoff the active merge may finish.
+Subsequent slots go to the next batch. Retarget an already-published PR that
+rolls over to the next temporary branch and rerun its focused checks there.
+
+Create or resume one Factory-owned issue per sealed batch in the **Boss**
+folder. It owns the temporary branch, final PR, and **Publish PR → Merge** flow.
+The final Merge updates the candidate against the current target, runs the
+full suite on the exact combined candidate, and uses the existing conflict,
+test failure, and approval handling. Record each included issue as **Delivered**
+once the final PR lands in the target. Then automatically close the batch issue
+with the existing Retro, recording what landed, rolled over, or needed repair.
+
+Link to the current batch issue and earlier batches from the target queue in
+**The Boss**. Link each included issue back to its batch. Recover the same batch
+issue, PR, and flow after an interruption.
+
+Reserve `boss/batch/` for temporary integration branches. Their incoming PRs
+run the Batch contribution checks workflow for formatting and Fallow. Factory
+Merge runs applicable issue-specific checks. The final PR targets `number_2`
+and runs the full Verify workflow. A batch retry that changes the candidate
+must produce fresh verification before final delivery.
 
 1. **Chat surfaces and identity.** Add Chats, a read-only Boss transcript, and
    shared rendering of sender identities. Verify navigation and reload,

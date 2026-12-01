@@ -227,3 +227,11 @@ export function definitionMap(entries) {
 export function definitionIdentity(entry) {
   return entry?.checksum ?? digest('missing definition');
 }
+export function publicationTimes(blocks, pr) {
+  return blocks
+    .filter(({ kind }) => kind === 'publish')
+    .flatMap(({ attempts }) => attempts)
+    .filter(({ status, result, endedAt }) => status === 'completed' && result?.pr === pr && endedAt)
+    .map(({ endedAt }) => endedAt)
+    .sort();
+}

@@ -1,0 +1,30 @@
+name: Verify batch contribution
+
+on:
+  pull_request:
+    branches: ['boss/batch/**']
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  batch-contribution:
+    name: Batch contribution checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check formatting and Fallow on the contribution candidate
+        env:
+          AUDIT_BASE: ${{ github.event.pull_request.base.sha }}
+          TIMEY_FALLOW_ENFORCE: '1'
+          TIMEY_FALLOW_WARNINGS: error
+        run: node scripts/verify.mjs --work-checks --base "$AUDIT_BASE"

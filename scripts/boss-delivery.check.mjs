@@ -54,6 +54,25 @@ test('activation drains a live merge and serializes two Night Runs and a standal
   assert.equal(await second.admission('standalone-issue', 'standalone'), true);
 });
 
+test('publication orders only pending Merge requests and preserves the current slot holder', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  const earlier = '2026-11-30T17:00:00.000Z';
+  const later = '2026-11-30T17:05:00.000Z';
+  await boss.enable();
+  assert.equal(await boss.admission('current', 'current-attempt', later), true);
+  assert.equal(await boss.admission('later', 'later-attempt', later), false);
+  assert.equal(await boss.admission('earlier', 'earlier-attempt', earlier), false);
+  assert.equal(await boss.admission('current', 'current-attempt', later), true);
+  assert.equal((await boss.store.get(boss.key)).value.holder, 'current-attempt');
+  await boss.finish('current-attempt');
+
+  assert.equal(await boss.admission('later', 'later-attempt', later), false);
+  assert.equal(await boss.admission('earlier', 'earlier-attempt', earlier), true);
+  await boss.finish('earlier-attempt', { paused: true });
+  assert.equal(await boss.admission('later', 'later-attempt', later), true);
+});
+
 test('only the exact head and target are granted and restart reconciles the precise writer', async (t) => {
   const open = await fixture(t);
   const before = new BossDelivery(await open(), 'fixture/timey', 'dev');
