@@ -18,6 +18,7 @@ const projectTabs = [
     target: 'iframe[title="Project issues"]',
     screenshot: 'project-navigation-issues',
   },
+  { name: 'Review', route: 'review', target: 'h1' },
   { name: 'Reports', route: 'reports', target: '.reports-heading h1' },
   { name: 'Metrics', route: 'metrics', target: 'h2' },
   { name: 'Tests', route: 'tests', target: 'h2' },
@@ -52,6 +53,47 @@ async function checkHeaderBounds(page, header) {
     'The page fits the viewport.'
   );
   return { viewport, header: bounds, workspaceTop: workspace.y };
+}
+
+async function checkHeaderPositions(page, header) {
+  const layout = await header.evaluate((element) => {
+    const bounds = (selector) => element.querySelector(selector).getBoundingClientRect().toJSON();
+    return {
+      header: element.getBoundingClientRect().toJSON(),
+      rightPadding: parseFloat(getComputedStyle(element).paddingRight),
+      tabs: [...element.querySelectorAll('[role="tab"]')].map((tab) => ({
+        name: tab.getAttribute('aria-label') || tab.textContent.trim(),
+        ...tab.getBoundingClientRect().toJSON(),
+      })),
+      revision: bounds('#factory-revision'),
+      gear: bounds('#project-settings'),
+      github: bounds('#github-calls-button'),
+      codex: bounds('#diagnostics-trigger'),
+    };
+  });
+  const { header: bounds, rightPadding, tabs, revision, gear, github, codex } = layout;
+  const centerY = ({ top, bottom }) => (top + bottom) / 2;
+  const [automate, admin] = tabs.slice(-2);
+  assert.deepEqual([automate.name, admin.name], ['Automate me', 'Admin']);
+  assert.ok(admin.left >= automate.right && admin.left - automate.right < 10, 'Admin follows Automate me.');
+  assert.ok(
+    Math.abs(tabs[0].left + admin.right - bounds.left - bounds.right) <= 2,
+    'The tabs are centered across the full header.'
+  );
+  assert.ok(
+    tabs.every((tab) => Math.abs(centerY(tab) - centerY(gear)) <= 2),
+    'Every tab is on the top row.'
+  );
+  assert.ok(Math.abs(centerY(revision) - centerY(gear)) <= 1, 'The Git hash and gear share a row.');
+  assert.ok(gear.left >= revision.right && gear.left - revision.right < 10, 'The gear follows the Git hash.');
+  assert.ok(Math.abs(gear.right + rightPadding - bounds.right) <= 1, 'The gear is at the right edge.');
+  assert.ok(
+    github.top >= Math.max(gear.bottom, ...tabs.map((tab) => tab.bottom)),
+    'The monitors are below the top row.'
+  );
+  assert.ok(Math.abs(centerY(github) - centerY(codex)) <= 1, 'The monitors share the second row.');
+  assert.ok(codex.left >= github.right && codex.left - github.right < 10, 'The monitors are adjacent.');
+  return { viewport: page.viewportSize(), ...layout };
 }
 
 async function checkTab(page, tablist, { name, route, target }) {
@@ -580,6 +622,8 @@ export async function projectNavigationBrowserChecks({
     }
   }
   try {
+    const positions = await checkHeaderPositions(page, header);
+    await header.screenshot({ path: join(output, 'project-header.png') });
     const observations = [
       ...(await checkTabsAtViewport(navigation, desktop)),
       ...(await checkTabsAtViewport(navigation, narrow, '-narrow')),
@@ -591,7 +635,7 @@ export async function projectNavigationBrowserChecks({
     controls.push(...(await checkServerControls(page, header)));
     writeFileSync(
       join(output, 'project-header-proof.json'),
-      JSON.stringify({ candidate, observations, controls }, null, 2)
+      JSON.stringify({ candidate, positions, observations, controls }, null, 2)
     );
     const native = await checkNativeHistory({ page, poll, tablist, project, service, screenshot });
     writeFileSync(join(output, 'project-native-history.json'), JSON.stringify({ candidate, ...native }, null, 2));

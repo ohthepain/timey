@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Boss greetings and issue-specific queue replies render together after the target merge",
+  "command": ["node", "scripts/flow-browser.mjs", "--boss-conversation", "--boss-queue-messages"],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "c267df1a-0b52-4485-8eb3-f06990cce665",
+    "checkout": "e4b28c1ea0a31e7df66c5cb98552a19cfcc0e172",
+    "tree": "69be5eb25f061fc1516bd88faa199c422d3cd28b"
+  }
+}

@@ -1,11 +1,11 @@
-import { answerBoss, mirroredBossMessages } from './boss-chat.mjs';
+import { answerBoss, fixerIdentity, fixerIssueName, mirroredBossMessages } from './boss-chat.mjs';
 import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
 import { readSkillExtension, personalSkillExtension, ensureSkillExtension } from './skill-list.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requireThat, writeJson } from './common.mjs';
 import { readModelSettings } from './model-settings.mjs';
@@ -117,12 +117,13 @@ function dismissFailedReply(session) {
 }
 
 function chatKind(session) {
+  if (session.fixerAssignmentId) return 'fixer';
   return session.noteContext ? 'note' : session.ownership?.kind;
 }
 
 function recentChat(session) {
   const kind = chatKind(session);
-  if (!['issue', 'note'].includes(kind)) return [];
+  if (!['issue', 'note', 'fixer'].includes(kind)) return [];
   const { id, title, updatedAt, ownership = {} } = session;
   return [
     {
@@ -218,6 +219,28 @@ export function discussChatIndex(discuss) {
     .records()
     .flatMap(recentChat)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function recordFixerMessage(discuss, assignment, message) {
+  const id = 'fixer-' + assignment.id;
+  const ownership = { kind: 'issue', issueId: assignment.issueId };
+  const session = existsSync(discuss.file(id))
+    ? discuss.readOwned(id, ownership)
+    : {
+        ...discuss.createSession(id, {}, { ownership, title: 'Fixer · ' + fixerIssueName(assignment) }),
+        id,
+        fixerAssignmentId: assignment.id,
+      };
+  if (containsMessage(session, message.id)) return;
+  session.messages.push({
+    id: message.id,
+    role: 'assistant',
+    identity: fixerIdentity,
+    text: message.text,
+    createdAt: message.createdAt ?? stamp(),
+    status: 'completed',
+  });
+  discuss.save(session);
 }
 
 export class ProjectDiscuss {
@@ -377,6 +400,7 @@ export class ProjectDiscuss {
     return result;
   }
   recommendations(session) {
+    if (session.fixerAssignmentId) return [];
     return discussionRecommendations(this.service.root, session, readClarificationSkills(this.service.root));
   }
   recommendedMessage(session, input) {
@@ -416,7 +440,8 @@ export class ProjectDiscuss {
       (session) => discussionOwnerMatches(session, ownership) && !session.noteContext
     );
     const requested = id ? this.readOwned(id, ownership) : null;
-    const selected = requested && !requested.closedAt ? requested : sessions[0];
+    const selected =
+      requested && !requested.closedAt ? requested : sessions.find((session) => !session.fixerAssignmentId);
     return {
       conversations: sessions.map(({ id, title, status, updatedAt }) => ({ id, title, status, updatedAt })),
       selected: selected ? this.publicSession(selected) : null,
@@ -426,7 +451,11 @@ export class ProjectDiscuss {
   }
   async coordinationView(view) {
     if (!view.selected || this.service.reviewMode === 'preview') return view;
-    const messages = await mirroredBossMessages(this.service.projectStores?.coordination, view.selected);
+    const messages = await mirroredBossMessages(
+      this.service.projectStores?.coordination,
+      view.selected,
+      basename(this.service.root)
+    );
     view.selected.messages = [...view.selected.messages, ...messages].sort((a, b) =>
       (a.createdAt || '').localeCompare(b.createdAt || '')
     );
@@ -614,6 +643,7 @@ export class ProjectDiscuss {
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
     const session = this.readOpenOwned(id, ownership);
+    requireThat(!session.fixerAssignmentId, 'Fixer conversations record recovery activity.');
     if (operation === 'delete-note') {
       requireThat(
         session.messages.some((message) => message.localNoteId === input.noteId),

@@ -1,4 +1,5 @@
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossMessages } from './factory-ui/boss-chat.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
@@ -1954,6 +1955,8 @@ test('Merge pushes each new candidate, then expires approval if the target moves
   f.advanceTarget();
   const first = await f.run('merge', humanFirstMerge);
   assert.equal(first.status, 'blocked');
+  const [slotRequest] = await bossMessages(boss.store);
+  assert.equal(slotRequest.outcome.summary, 'You have the merge slot for Issue #4 (Make the flow explicit) on dev.');
   assert.deepEqual(
     f.observations.map(({ operation }) => operation),
     ['push', 'push', 'ready']
