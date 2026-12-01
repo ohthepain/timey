@@ -1,3 +1,4 @@
+import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { batchBranchPrefix } from './boss-batches.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
@@ -1040,7 +1041,7 @@ class IssueFlows {
         .map((record) => this.annotationWithVersion(record)),
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
-      closurePreview: this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
+      closurePreview: await this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay: this.autoplay.get(id) ?? { mode: 'paused' },
       canDiscardWork: this.canDiscardWork(issue, savedFlow, ownership),
@@ -1323,10 +1324,22 @@ class IssueFlows {
   closureBusy(id) {
     return this.active.has(id) || this.closureTasks.has(id);
   }
-  closurePreview(issue, flow, checkout, requestOnly) {
+  async closureProofFlow(flow) {
+    if (!flow.bossBatch || flow.bossContributions || mergedDelivery(flow)?.bossContributions) return flow;
+    const { projectStores, storeStatus, root } = this.service;
+    if (storeStatus?.unavailable || !projectStores?.coordination) return flow;
+    const config = bossDeliveryConfig(root);
+    if (!config) return flow;
+    const boss = new BossDelivery(projectStores.coordination, config.repository, deliveryTarget(flow).branch);
+    const batch = await boss.batch(flow.issueId);
+    if (batch?.sealedAt && batch.id === flow.bossBatch)
+      return { ...flow, bossContributions: await bossContributionSnapshot(this.service, batch) };
+    return flow;
+  }
+  async closurePreview(issue, flow, checkout, requestOnly) {
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout);
+    const groupProof = groupClosureProof(this.service.root, issue, await this.closureProofFlow(flow), checkout);
     return groupProof ? { ...preview, groupProof } : preview;
   }
   closurePending(id) {
@@ -1353,8 +1366,10 @@ class IssueFlows {
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
-    if (issue.issue_group) await hydrateProjectEvidence(this.service, issue.id);
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
+    if (issue.issue_group || flow.bossBatch) await hydrateProjectEvidence(this.service, issue.id);
+    const proofFlow = await this.closureProofFlow(flow);
+    const groupProof = groupClosureProof(this.service.root, issue, proofFlow, checkout, artifact?.revision);
+    requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const unresolved = groupProof?.children.flatMap(({ requirements = [] }) =>
       requirements.filter(({ status }) => status === 'unresolved')
     );
@@ -1532,7 +1547,7 @@ class IssueFlows {
           state: saved.state,
           basis: decisionBasis(queue, saved),
           reason: flow.bossBatch
-            ? 'The final Boss batch PR landed with a verified combined candidate.'
+            ? 'The final Boss batch PR landed and the retained contribution checks passed on its candidate.'
             : 'Automatic closure was approved for this delivery.',
           resolution: 'fixed',
           automatic: true,

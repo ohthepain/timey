@@ -238,6 +238,13 @@ Merge. To close with a declared check unresolved, select **Close with
 outstanding child proof** in Close. The Close snapshot retains the check and
 the decision.
 
+Closing a Boss batch shows every integrated issue from the sealed batch. Each
+focused command or named check needs passing retained evidence on the final
+PR candidate commit and tree. Several results can cover different checks. Full
+suite and CI results do not replace the contribution checks. Outstanding checks
+pause automatic Close. An explicit Close can use the existing outstanding-proof
+confirmation, and the closure record keeps the checklist and the decision.
+
 ## Verify a live check from Investigate
 
 Investigate can propose a live verification from a read-only run. Open **Review

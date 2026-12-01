@@ -99,7 +99,7 @@ export function moveStoredIssue(root, id, from, to, { expectedContent } = {}) {
   }
 }
 
-function reportMetadata(content) {
+export function reportMetadata(content) {
   const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   return frontmatter ? parse(frontmatter[1]) : null;
 }

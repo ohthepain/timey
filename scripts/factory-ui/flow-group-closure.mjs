@@ -1,3 +1,4 @@
+import { bossClosureProof } from './boss-batch-proof.mjs';
 import { readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
@@ -183,9 +184,21 @@ function childReplay(replay, id) {
   return { ...binding, candidate, command, exit, log, results, comparisonTarget };
 }
 
+function batchClosureProof(root, flow, checkout, delivery) {
+  const tested = delivery.batchDelivery?.tested;
+  const candidate = tested ? { head: tested.commit, tree: tested.tree } : closureCandidate(root, delivery, checkout);
+  const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
+  return bossClosureProof(root, receipt, candidate, delivery.bossContributions ?? flow.bossContributions);
+}
+
 export function groupClosureProof(root, issue, flow, checkout, acceptedHead) {
-  const children = groupChildren(issue);
   const delivery = mergedDelivery(flow) ?? {};
+  if (flow.bossBatch) return batchClosureProof(root, flow, checkout, delivery);
+  return issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery);
+}
+
+function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery) {
+  const children = groupChildren(issue);
   const candidate = closureCandidate(root, delivery, checkout, acceptedHead);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
   const featureProof = receiptFeatureProof(root, receipt, candidate);

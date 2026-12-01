@@ -40,7 +40,9 @@ existing target refresh, focused checks, repair, and protected GitHub merge.
 For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
-existing Publish, Merge, and closure route.
+existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
+sealed contributions and matches their requested checks to evidence for the final
+PR candidate. The delivery receipt and Close retain those checks and verdicts.
 `boss-handoff.mjs` records the morning goal and result. `boss-runtime.mjs` runs
 the scheduled suite on an isolated checkout of the observed commit.
 `boss-chat.mjs` stores addressed status requests and projects their outcomes into

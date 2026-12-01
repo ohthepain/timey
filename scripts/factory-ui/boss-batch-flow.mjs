@@ -1,3 +1,4 @@
+import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -20,14 +21,14 @@ export async function publishBatchIssue(controller, config, batch) {
   const operationId = 'create-' + batch.issue;
   const operation = await stores.coordination.get('operations/' + operationId);
   if (!operation || operation.value.status !== 'confirmed') {
-    const input = operation?.value.input ?? batchIssueInput(controller, config, batch);
+    const input = operation?.value.input ?? (await batchIssueInput(controller, config, batch));
     await stores.createIssue({ ...input, operationId });
   }
   await stores.refresh({ issueIds: [batch.issue] });
   return controller.selected(batch.issue);
 }
 
-function batchIssueInput(controller, config, batch) {
+async function batchIssueInput(controller, config, batch) {
   const { root } = controller.service;
   const folder = createIssueFolderSettings(root, batchFolder);
   const title = 'Boss batch · ' + batch.id.slice(0, 8);
@@ -59,6 +60,7 @@ function batchIssueInput(controller, config, batch) {
   flow.folder = batchFolder;
   flow.destination = { branch: target.branch };
   flow.bossBatch = batch.id;
+  flow.bossContributions = await bossContributionSnapshot(controller.service, batch);
   flow.autoClose = true;
   return { id: batch.issue, report, flow, ...resolveIssueStorage(root, { folder: batchFolder }) };
 }
