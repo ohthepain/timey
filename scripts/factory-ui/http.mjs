@@ -6,7 +6,7 @@ import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
 import { BossDelivery, canRemoveBossEntry } from './boss-delivery.mjs';
 import { validIdentity } from './stores/coordination.mjs';
-import { bossMessages } from './boss-chat.mjs';
+import { bossExchange, bossMessages } from './boss-chat.mjs';
 import { createFactoryTelemetry } from './factory-telemetry.mjs';
 import { createProjectApp } from './project-app.mjs';
 import { createFlowChanges } from './flow-changes.mjs';
@@ -305,7 +305,10 @@ function issueDiscussAction(service, value) {
     { ...value, ...(action === 'create' && { requestId: 'issue-' + ownership.issueId }) },
     {
       ownership,
-      bossScope: { runId: owningNightRun(service, ownership.issueId) },
+      bossScope: {
+        issueNumber: flows(service).selected(ownership.issueId).issueNumber,
+        runId: owningNightRun(service, ownership.issueId),
+      },
     }
   );
 }
@@ -1258,7 +1261,7 @@ async function bossView(service) {
   const awake = messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
   return {
     targets: targets.map((target) => bossTargetView(service.root, target)),
-    messages,
+    messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
     status: awake ? 'awake' : 'sleeping',
   };
 }

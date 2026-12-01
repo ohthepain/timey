@@ -1539,7 +1539,7 @@ kbd {
   line-height: 1.5;
   overflow: auto;
 }
-#server-actions-dialog h2 {
+[aria-labelledby='server-actions-title'] > .modal-heading {
   margin-bottom: 12px;
 }
 #server-actions-dialog .server-action-card {
@@ -1553,13 +1553,13 @@ kbd {
   gap: 6px;
   margin-top: 8px;
 }
-#server-actions-dialog button {
+.server-action-controls button {
   background: #2c2c2c;
   border: 1px solid #484848;
   border-radius: 5px;
   padding: 5px 8px;
 }
-#server-actions-dialog button:disabled {
+.server-action-controls button:disabled {
   opacity: 0.45;
 }
 :where(#project-settings-content) {
@@ -2550,12 +2550,6 @@ html[data-project-issue-request-embed='true'] .factory-header {
 }
 .factory-header {
   display: grid;
-  grid-template-columns: minmax(35rem, max-content) minmax(0, 1fr) auto;
-  grid-template-areas:
-    'project tabs account'
-    'tools tabs account'
-    'status status status';
-  align-items: start;
   column-gap: var(--header-column-gap, 16px);
   padding: 8px var(--header-padding, 14px);
   border-bottom: 1px solid var(--line);
@@ -2571,8 +2565,7 @@ html[data-project-issue-request-embed='true'] .factory-header {
   padding-top: 6px;
 }
 .factory-project-account {
-  grid-area: account;
-  justify-self: end;
+  margin-inline-start: auto;
   position: relative;
   width: 12rem;
   height: 40px;
@@ -2601,20 +2594,6 @@ html[data-project-issue-request-embed='true'] .factory-header {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-@media (max-width: 1180px) {
-  .factory-header {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      'project account'
-      'tools tools'
-      'tabs tabs'
-      'status status';
-    row-gap: 4px;
-  }
-  .factory-header-tools {
-    padding-top: 0;
-  }
 }
 @media (max-width: 540px) {
   .factory-project-account {

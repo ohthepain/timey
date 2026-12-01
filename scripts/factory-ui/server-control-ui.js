@@ -33,8 +33,15 @@ const serverControlUI = (() => {
     dialog.id = 'server-actions-dialog';
     if (document.getElementById('project-actions')) dialog.className = 'modal';
     dialog.setAttribute('aria-labelledby', 'server-actions-title');
-    dialog.innerHTML =
-      '<h2 id="server-actions-title">Action list</h2><p data-actions-empty role="status"></p><p>Stop cancels the current action. Pause lets it finish and prevents later work on that issue. Open the issue for Flow controls.</p><div data-server-action-list></div><button type="button" data-actions-close>Close</button>';
+    dialog.innerHTML = `
+      <div class="modal-heading">
+        <h2 id="server-actions-title">Action list</h2>
+        <button class="icon-button" type="button" data-actions-close aria-label="Close action list">×</button>
+      </div>
+      <p data-actions-empty role="status"></p>
+      <p>Stop cancels the current action. Pause lets it finish and prevents later work on that issue. Open the issue for Flow controls.</p>
+      <div data-server-action-list></div>
+    `;
     document.querySelector('header').append(dialog);
     dialog.querySelector('[data-actions-close]').onclick = () => {
       if (typeof dialog.close === 'function') dialog.close();

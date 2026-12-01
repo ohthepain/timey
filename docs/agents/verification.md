@@ -31,6 +31,9 @@ model is used.
 checks pinned drafts and routing across project, issue, folder, and Night Run
 chats. It waits for Night Run tabs to become enabled after the planner opens
 before switching runs by keyboard.
+The Project Discuss check also opens Boss Chat and confirms that a merge
+request and the Boss's reply stay in the transcript after removing the issue
+from the queue refreshes the chat.
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
@@ -114,6 +117,11 @@ and `--ci-part=1b`. `--ci-part=1` still selects both for local use. The former
 second non-browser job runs its Factory shard and the app tests and build
 in separate jobs. The aggregate `test` check requires all jobs and combines
 evidence for the same candidate.
+
+`node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
+replays the Settings sequence. The Asset Storage check holds the first page from
+each S3 fixture store, reopens the panel, and requests a refresh while the scan is
+held. It verifies both requests share one scan through the end of pagination.
 
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It opens the matching Factory at a dynamically assigned port, shuts that server
@@ -492,6 +500,8 @@ reloading or resubmitting the action.
 
 `node scripts/flow-browser.mjs --project-navigation` checks the full-width header,
 the order and destinations of the project tabs, and the shared Factory controls.
+It measures desktop tab centering, Admin placement, the Git hash and settings
+gear, and the two monitors on the second row.
 It checks that the Discuss tab has an accessible name and displays the Project
 chat icon.
 It saves desktop and narrow
@@ -1421,6 +1431,10 @@ must match the candidate commit before evidence is used. The repair worker gets
 those local files, then Factory verifies, pushes, and waits for fresh checks.
 `flow-executor.check.mjs` drives this sequence through CI-only failure, changed
 candidates, multiple blockers, repeated failures, and cycles.
+
+`node scripts/flow-browser.mjs --ci-part=1a --project-app` checks app detection,
+reuse, managed startup, hot reload, and shutdown. The shutdown probe uses a fresh
+HTTP connection to check whether the app still responds while it is stopping.
 
 `node scripts/flow-browser.mjs --project-issues` selects disposable closed issues
 in the real Issues iframe, verifies that the editor and resize handle are absent,
