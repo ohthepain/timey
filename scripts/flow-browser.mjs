@@ -93,6 +93,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
@@ -953,6 +954,19 @@ try {
     )
   );
   await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
+  await check(flowBrowserScenarioNames['--boss-conversation'], () =>
+    bossConversationBrowserChecks({ page, service, poll, screenshot, output, sourceCommit: candidate.revision })
+  );
+  await check(flowBrowserScenarioNames['--boss-queue-messages'], () =>
+    bossQueueMessageBrowserChecks({
+      page,
+      service,
+      output,
+      screenshot,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
@@ -977,7 +991,7 @@ try {
       projectSettingsBrowserChecks({ page, project, service, logs, poll, screenshot, output, candidate })
     )
   );
-  await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, screenshot }));
+  await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, poll, screenshot }));
   await check(storesCheck, () => issueStoresBrowserChecks({ page, project, service, logs, poll, screenshot }));
   await check(aiTextCheck, () => aiTextBrowserChecks({ page, project, service, poll, screenshot }));
   await check(interfaceStateCheck, () => interfaceStateBrowserChecks({ page, project, service, poll, screenshot }));
@@ -1281,9 +1295,24 @@ try {
         .filter({ hasText: /^No current actions\.$/ })
         .waitFor();
       assert.equal(await count.getAttribute('aria-expanded'), 'true');
-      await dialog.locator('[data-actions-close]').click();
+      const close = dialog.getByRole('button', { name: 'Close action list', exact: true });
+      const appearance = await close.evaluate((button) => {
+        const style = getComputedStyle(button);
+        return {
+          glyph: button.textContent.trim(),
+          backgroundColor: style.backgroundColor,
+          backgroundImage: style.backgroundImage,
+        };
+      });
+      assert.deepEqual(appearance, { glyph: '×', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none' });
+      await screenshot('action-list-open');
+      await close.click();
       await dialog.waitFor({ state: 'hidden' });
       await count.and(page.locator('[aria-expanded="false"]')).waitFor();
+      writeFileSync(
+        join(output, 'action-list-close.json'),
+        JSON.stringify({ candidate, appearance, dialogClosed: true, triggerExpanded: false }, null, 2) + '\n'
+      );
     })
   );
   await check(storageStatusCheck, async () => {
