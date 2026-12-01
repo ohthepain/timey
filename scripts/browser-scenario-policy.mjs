@@ -47,6 +47,7 @@ export const flowBrowserScenarioNames = {
   '--project-navigation': 'The shared Factory header keeps every project tab and relocated control usable',
   '--server-heap': 'The Factory header refreshes live server heap usage and shows an unavailable reading',
   '--project-discuss': 'Project Discuss retains independent conversations, settings and explicit controls',
+  '--boss-conversation': 'Boss greetings and both sides of each exchange survive reopening the chats',
   '--project-investigate': 'Investigate fills the workspace and restores the selected investigation after Discuss',
   '--pinned-chat-composer': 'Pinned chat composer retains its conversation across Factory navigation',
   '--discuss-ui-design': 'Project Discuss preserves prototype revisions and captures a requested issue idle',

@@ -10,7 +10,7 @@ import { atMorningCutoff, tooLateForDelivery } from './boss-handoff.mjs';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
-import { slotRequestId, slotRequestMessage } from './boss-chat.mjs';
+import { bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
 
 const emptyTarget = (scope) => ({ ...scope, managed: false, active: [], queue: [], holder: null, writes: {} });
 const requireHolder = (target, attempt) =>
@@ -118,7 +118,7 @@ function changeTarget(read, scope, change) {
 
 async function newMessage(store, message) {
   if (!message || (await store.get(message.key))) return { checks: [], effects: [] };
-  return { checks: [{ key: message.key, revision: null }], effects: [message] };
+  return bossReplyWrites(store, message);
 }
 
 export async function waitForBoss(boss, request, signal, progress) {
@@ -373,11 +373,6 @@ export async function reconcileBossEntry(boss, entry, write, message) {
   if (inputDigest([current, target.writes[entry.attempt]]) !== inputDigest([entry, write])) return;
   delete target.writes[entry.attempt];
   releaseAttempt(target, entry.attempt, false);
-  const checks = [{ key: 'claims/' + entry.issue, revision: null }];
-  const effects = [];
-  if (!(await boss.store.get(message.key))) {
-    checks.push({ key: message.key, revision: null });
-    effects.push(message);
-  }
-  await boss.save(read.revision, target, checks, effects);
+  const { checks, effects } = await newMessage(boss.store, message);
+  await boss.save(read.revision, target, [{ key: 'claims/' + entry.issue, revision: null }, ...checks], effects);
 }
