@@ -5,7 +5,7 @@
     project: 'chat_project.png',
     boss: 'chat_king.png',
     issue: 'chat_issue.png',
-    fixer: 'chat_magnifying-glass.png',
+    fixer: 'chat_gangster.png',
     note: 'icon_chat_notepad.png',
   };
 

@@ -1113,6 +1113,7 @@ const resourceReaders = new Map([
 
 const chatIcons = new Set([
   'chat_folder.png',
+  'chat_gangster.png',
   'chat_king.png',
   'chat_hill-climb.png',
   'chat_grill.png',

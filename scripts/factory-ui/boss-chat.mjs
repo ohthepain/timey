@@ -3,7 +3,7 @@ import { assertStoreState, inputDigest } from './stores/coordination.mjs';
 const prefix = 'boss/messages/';
 const lastRecipientKey = 'boss/chat-recipient';
 const sender = { name: 'The Boss', icon: 'chat_king.png' };
-export const fixerIdentity = { name: 'Fixer', icon: 'chat_magnifying-glass.png' };
+export const fixerIdentity = { name: 'Fixer', icon: 'chat_gangster.png' };
 const announcements = new Set(['delivery-outcome', 'fixer-restart']);
 
 const scopeKeys = { project: 'conversation', issue: 'issueId', night: 'runId' };

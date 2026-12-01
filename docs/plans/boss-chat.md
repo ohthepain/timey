@@ -38,7 +38,8 @@ their replies and sender identities in both The Boss and the originating chat.
 Both chats read the saved exchange when reopened.
 
 Each Fixer assignment has a read-only conversation attached to its issue. Its
-title includes the issue number and name. The Fixer records recovery attempts
+title includes the issue number and name, and its chat icon is `chat_gangster.png`.
+The Fixer records recovery attempts
 and confirmed results there. When the issue reaches its normal finish line, Boss
 Chat shows the Fixer's completion message followed by the Boss's exact reply,
 “Thanks.” The issue's own readiness message controls delivery. The Boss also
