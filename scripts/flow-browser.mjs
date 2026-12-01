@@ -1277,9 +1277,24 @@ try {
         .filter({ hasText: /^No current actions\.$/ })
         .waitFor();
       assert.equal(await count.getAttribute('aria-expanded'), 'true');
-      await dialog.locator('[data-actions-close]').click();
+      const close = dialog.getByRole('button', { name: 'Close action list', exact: true });
+      const appearance = await close.evaluate((button) => {
+        const style = getComputedStyle(button);
+        return {
+          glyph: button.textContent.trim(),
+          backgroundColor: style.backgroundColor,
+          backgroundImage: style.backgroundImage,
+        };
+      });
+      assert.deepEqual(appearance, { glyph: '×', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none' });
+      await screenshot('action-list-open');
+      await close.click();
       await dialog.waitFor({ state: 'hidden' });
       await count.and(page.locator('[aria-expanded="false"]')).waitFor();
+      writeFileSync(
+        join(output, 'action-list-close.json'),
+        JSON.stringify({ candidate, appearance, dialogClosed: true, triggerExpanded: false }, null, 2) + '\n'
+      );
     })
   );
   await check(storageStatusCheck, async () => {
