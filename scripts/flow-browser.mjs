@@ -1018,7 +1018,19 @@ try {
         await screenshot('sidebar-labels');
         writeFileSync(
           join(output, 'sidebar-labels-styles.json'),
-          JSON.stringify({ candidate, styles, screenshot: join(output, 'sidebar-labels.png') }, null, 2) + '\n'
+          JSON.stringify(
+            {
+              candidate,
+              sourceCommit: candidate.revision,
+              sourceTree: candidate.tree,
+              sourceClean: candidate.clean,
+              sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+              styles,
+              screenshot: join(output, 'sidebar-labels.png'),
+            },
+            null,
+            2
+          ) + '\n'
         );
         assert.deepEqual(styles.issues, styles.notes, 'Issues text styling matches Local notes');
         const [queue] = await Promise.all([

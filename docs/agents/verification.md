@@ -462,7 +462,9 @@ source requests after its initial loads and the live stream's catch-up read.
 The idle window keeps the stream open and gates delayed fixture notifications.
 The background fallback reads a local snapshot, and later edits exercise live
 notifications. The scenario drags a real selection
-across an issue refresh and checks the copied clipboard text. Different requests
+across an issue refresh and checks the copied clipboard text. After each rename
+it waits for a snapshot with the new title and for the title to render before
+checking the selection. Different requests
 and new tabs retain independent state. The fixture uses disposable conversations
 and issues and starts no model work.
 `node --test scripts/interface-state.check.mjs` reproduces the original Discuss
