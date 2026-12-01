@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "Project chat stays at the bottom and accepts prompts while work is paused",
+  "name": "Discuss closes issues and confirms proposal deletion",
   "command": [
     "node",
     "scripts/flow-browser.mjs",
@@ -14,9 +14,9 @@
   ],
   "timeoutMs": 240000,
   "source": {
-    "runId": "46585356265",
-    "jobId": "142430230410",
-    "checkout": "14587aa2f7e6f4cf58b21eaa7e458f7b25cd7eed",
-    "tree": "bac44a2d2be11cfafa1602967d32e37bc26aa0b7"
+    "runId": "46590404936",
+    "jobId": "142447991782",
+    "checkout": "da6c3f09bdb1985ab7d4d9e0dd119ffe83bcffd8",
+    "tree": "fad75efbb07684e33e589b43d2f12fb6c34acafb"
   }
 }

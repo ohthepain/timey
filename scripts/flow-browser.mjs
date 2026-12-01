@@ -963,7 +963,7 @@ try {
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
   );
   await check(flowBrowserScenarioNames['--project-discuss-disposition'], () =>
-    discussDispositionBrowserChecks({ page, service, project, root, output, poll, screenshot })
+    discussDispositionBrowserChecks({ page, service, project, root, output, poll, screenshot, candidate, runner })
   );
   await check(inboxDiscussCheck, () =>
     inboxDiscussBrowserChecks({ page, service, screenshot, output, candidate, runner })

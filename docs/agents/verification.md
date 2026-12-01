@@ -308,6 +308,10 @@ and another action running. It starts no live model work.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
 before sending through Project Discuss. Its repair check runs the preceding Discuss
 and Night Run scenarios in the same browser session.
+The `--project-discuss-disposition` scenario delays the new-conversation
+request until the initial read displays an older conversation. It verifies
+that the new conversation uses its own model and can complete the first
+issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
 resume playback and that No new actions still prevents dispatching the next block.
 It also checks that the open page disables Resume once Work finishes while No new
