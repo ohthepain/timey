@@ -64,7 +64,7 @@
 
   function renderTargets(targets) {
     const container = byId('boss-targets');
-    const rows = targets.map(({ repository, branch, active, queue, handoff, cutoff, hold }) => {
+    const rows = targets.map(({ repository, branch, active, queue, handoff, cutoff, hold, batches = [] }) => {
       const p = document.createElement('p');
       p.textContent =
         repository + ' / ' + branch + ' · ' + (active.length ? 'Delivery in progress' : 'Delivery slot open');
@@ -79,10 +79,37 @@
       }
       const section = document.createElement('section');
       section.append(p, list);
+      if (batches.length) section.append(renderBatches(batches));
       appendTargetDetails(section, { handoff, cutoff, hold });
       return section;
     });
     container.replaceChildren(...rows);
+  }
+
+  function renderBatches(batches) {
+    const list = document.createElement('ul');
+    list.append(...[...batches].reverse().map(batchRow));
+    const operation = new URL(location.href).searchParams.get('operation');
+    const selected = [...list.children].find(({ id }) => id === operation);
+    if (selected) requestAnimationFrame(() => selected.scrollIntoView({ block: 'nearest' }));
+    return list;
+  }
+
+  function batchRow(batch) {
+    const row = document.createElement('li');
+    row.id = 'boss-batch-' + batch.issue;
+    const title = 'Batch ' + batch.id.slice(0, 8);
+    const status = batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
+    row.append(batchTitle(batch, title), ' · ' + status);
+    return row;
+  }
+
+  function batchTitle(batch, title) {
+    if (!batch.issueReady) return title;
+    const link = document.createElement('a');
+    link.href = '/?issue=' + encodeURIComponent(batch.issue);
+    link.textContent = title;
+    return link;
   }
 
   function appendTargetDetails(section, { handoff, cutoff, hold }) {

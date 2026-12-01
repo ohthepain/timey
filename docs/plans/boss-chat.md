@@ -233,3 +233,31 @@ for any Boss-directed change in order.
   define ownership and recovery.
 - [Asset Storage management](asset-storage-management.md) defines retained
   references and deletion.
+
+### Stage GitHub checks for batch delivery
+
+Keep the current protected checks on `number_2` and every other target. The
+final Boss PR requires the `test` job from **Verify**. The protected Merge also
+runs the full suite after synchronizing the batch branch with the current
+target. Its receipt records the tested commit and tree and the confirmed
+merge commit and parents.
+
+1. Publish both workflows before enabling batching. On a disposable target
+   and integration branch, confirm that **Verify batch contribution** creates
+   **Batch contribution checks** on an opened PR and after an **edited** event
+   retargets the same PR.
+2. Require **Batch contribution checks** from GitHub Actions on
+   `boss/batch/**`. Keep strict up-to-date checks and enforce the rule for the
+   Factory App. The final target must likewise enforce its strict checks
+   without a merge bypass for the App. Factory checks these requirements
+   before retargeting or merging.
+3. Enable Boss coordination for `number_2` after the disposable checks pass.
+   To suppress Verify's full suite before assignment, set the Actions
+   repository variable `BOSS_BATCH_APP_LOGIN` to the Factory App's bot login.
+   A matching issue PR still targeting `number_2` fails the existing `test`
+   gate until Factory retargets it. A final PR uses a reserved
+   `boss/batch/` source and still runs the full Verify workflow. Leave the
+   variable unset during rollout until the integration branch rule is active.
+4. Save the check names, app identities, strict protection settings and
+   disposable PR receipts together. Keep the existing review and approval
+   settings when configuring required checks.

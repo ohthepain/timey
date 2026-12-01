@@ -1,0 +1,595 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { JSDOM } from 'jsdom';
+import { captureFixture } from './factory-capture-fixture.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { batchProvider } from './factory-ui/boss-batch-github.mjs';
+import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
+import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
+import { git } from './factory-ui/common.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
+
+const repository = 'fixture/disposable';
+const target = 'number_2';
+const published = ['2026-11-30T00:01:00Z', '2026-11-30T00:02:00Z', '2026-11-30T00:03:00Z'];
+const testCommand = ['node', '--test', 'scripts/boss-batch.check.mjs'];
+
+async function fixture(t) {
+  const evidence = join(process.cwd(), '.issues/evidence');
+  mkdirSync(evidence, { recursive: true });
+  const root = mkdtempSync(join(evidence, 'boss-batch-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  git(root, 'init', '-b', target);
+  git(root, 'config', 'user.name', 'Boss batch fixture');
+  git(root, 'config', 'user.email', 'boss@example.invalid');
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
+  git(root, 'add', '.gitignore');
+  git(root, 'commit', '-m', 'Initial disposable target');
+  git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  mkdirSync(join(root, '.issues'));
+  writeFileSync(
+    join(root, '.issues/issue-delivery-config.json'),
+    JSON.stringify({
+      provider: 'github',
+      repository,
+      remote: 'origin',
+      target,
+    })
+  );
+  let clock = '2026-12-01T04:30:00.000Z';
+  const reopen = async () => {
+    const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'batch' });
+    const store = createCoordination(recordStore(records, null));
+    store.now = () => clock;
+    return new BossDelivery(store, repository, target);
+  };
+  const boss = await reopen();
+  await boss.enable();
+  return {
+    root,
+    boss,
+    reopen,
+    setClock(value) {
+      clock = value;
+    },
+  };
+}
+
+function addChange(root, file) {
+  writeFileSync(join(root, file), file + '\n');
+  git(root, 'add', file);
+  git(root, 'commit', '-m', file);
+  return git(root, 'rev-parse', 'HEAD');
+}
+
+function pullRequest(f, world, issue, number, at, branch = 'issue/' + issue) {
+  const checkout = join(f.root, '.issues', issue);
+  const base = git(f.root, 'rev-parse', target);
+  git(f.root, 'worktree', 'add', '-b', branch, checkout, base);
+  const sha = addChange(checkout, issue + '.txt');
+  world.createPR(number, branch, sha);
+  return { issue, number, at, checkout, base, branch };
+}
+
+function repositoryWorld(root) {
+  const refs = new Map([[target, git(root, 'rev-parse', target)]]);
+  const prs = new Map();
+  const retargeted = [];
+  let onReady;
+  let afterMerge;
+  const provider = {
+    config: { repository, target },
+    async inspect(number) {
+      return structuredClone(prs.get(number));
+    },
+    async findIssueBranchPR(branch) {
+      return structuredClone([...prs.values()].find((pr) => pr.head.ref === branch));
+    },
+    async targetFreshnessProtection() {
+      assert.equal(this.config.batchCheck.name, 'Batch contribution checks');
+    },
+    async gh(args) {
+      const [, path] = args;
+      if (path === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+      if (path.includes('/git/ref')) return refsResponse(refs, path, args);
+      if (path.includes('/git/commits/')) return gitCommitResponse(root, path.split('/').at(-1));
+      assert.equal(args[3], 'PATCH');
+      const pr = prs.get(Number(path.split('/').at(-1)));
+      pr.base.ref = args[5].slice('base='.length);
+      retargeted.push({ pr: pr.number, branch: pr.base.ref });
+      return JSON.stringify(pr);
+    },
+    async ready(pr, branch, head) {
+      assert.equal(pr.head.ref, branch);
+      assert.equal(pr.head.sha, head);
+      assert.equal(pr.base.ref, this.config.target);
+      const base = refs.get(pr.base.ref);
+      await onReady?.(pr);
+      return {
+        head,
+        target: base,
+        checks: [{ name: this.config.batchCheck?.name ?? 'test', isRequired: true }],
+        ...(pr.merged_at && { merge: { url: pr.html_url, revision: pr.merge_commit_sha } }),
+      };
+    },
+    async merge(number, head, { beforeMerge, requireFreshTarget }) {
+      assert.equal(requireFreshTarget, true);
+      await beforeMerge();
+      const pr = prs.get(number);
+      const base = refs.get(pr.base.ref);
+      assert.equal(git(root, 'merge-base', head, base), base);
+      const tree = git(root, 'rev-parse', head + '^{tree}');
+      const revision = git(root, 'commit-tree', tree, '-p', base, '-p', head, '-m', 'Disposable PR ' + number);
+      refs.set(pr.base.ref, revision);
+      Object.assign(pr, { merged_at: '2026-12-01T05:00:00Z', state: 'closed', merge_commit_sha: revision });
+      await afterMerge?.(pr);
+      return { url: pr.html_url, revision };
+    },
+  };
+  const createPR = (number, branch, sha) => {
+    const repo = { full_name: repository };
+    prs.set(number, {
+      number,
+      state: 'open',
+      draft: false,
+      html_url: 'https://example.invalid/pr/' + number,
+      base: { ref: target, repo },
+      head: { ref: branch, sha, repo },
+    });
+  };
+  return {
+    refs,
+    prs,
+    retargeted,
+    provider,
+    createPR,
+    onReady(fn) {
+      onReady = fn;
+    },
+    afterMerge(fn) {
+      afterMerge = fn;
+    },
+    async execute({ command, args, cwd }) {
+      assert.equal(command, 'git');
+      if (args[0] === 'fetch') {
+        const [source, tracking] = args.at(-1).slice(1).split(':');
+        return git(cwd, 'update-ref', tracking, refs.get(source.slice('refs/heads/'.length)));
+      }
+      if (args[0] === 'push') {
+        const [sha, ref] = args.at(-1).split(':');
+        const branch = ref.slice('refs/heads/'.length);
+        const pr = [...prs.values()].find(({ head }) => head.ref === branch);
+        pr.head.sha = sha;
+        refs.set(branch, sha);
+        return '';
+      }
+      return git(cwd, ...args);
+    },
+  };
+}
+
+function refsResponse(refs, path, args) {
+  if (args[3] === 'POST') {
+    const branch = args[5].slice('ref=refs/heads/'.length);
+    assert.ok(!refs.has(branch));
+    refs.set(branch, args[7].slice('sha='.length));
+    return '{}';
+  }
+  const branch = path.split('/git/ref/heads/')[1];
+  if (!refs.has(branch)) throw Object.assign(Error('HTTP 404'), { githubStatus: 404 });
+  return JSON.stringify({ ref: 'refs/heads/' + branch, object: { sha: refs.get(branch) } });
+}
+
+function gitCommitResponse(root, commit) {
+  const [sha, tree, ...parents] = git(root, 'show', '-s', '--format=%H %T %P', commit).split(' ');
+  return JSON.stringify({ sha, tree: { sha: tree }, parents: parents.map((parent) => ({ sha: parent })) });
+}
+
+function mergeContext(
+  f,
+  pr,
+  attemptId,
+  { batch, previous = [], prepareMerge = false, signal = new AbortController().signal } = {}
+) {
+  const attempt = { id: attemptId, startedAt: f.boss.store.now() };
+  const block = { id: 'merge', attempts: [...previous, attempt] };
+  const flow = {
+    issueId: pr.issue,
+    destination: { branch: target, pr: pr.number },
+    target: { remote: 'origin', branch: target },
+    ...(batch && { bossBatch: batch.id }),
+    blocks: [
+      { kind: 'publish', attempts: [{ status: 'completed', endedAt: pr.at, result: { pr: pr.number } }] },
+      { kind: 'work', attempts: [{ status: 'completed', result: { focusedTests: [testCommand] } }] },
+      { kind: 'merge', ...block },
+    ],
+  };
+  return {
+    attempt,
+    signal,
+    block,
+    flow,
+    issue: { id: pr.issue },
+    onProgress() {},
+    input: { prepareMerge },
+    definition: { mergeWorkflow: { policy: 'automatic', pollSeconds: 1, checkTimeoutSeconds: 5, repairAttempts: 0 } },
+  };
+}
+
+function runMerge(f, world, pr, id, runs, setup) {
+  const ctx = mergeContext(f, pr, id, setup);
+  const service = { root: f.root, guard() {}, projectStores: { coordination: f.boss.store } };
+  const folder = join(f.root, '.issues', 'evidence', id);
+  mkdirSync(folder, { recursive: true });
+  return mergeFlowPR(service, ctx, pr, folder, {
+    provider: world.provider,
+    execute: world.execute,
+    mergeDelay() {},
+    async verifyWork() {
+      return { evidence: [] };
+    },
+    async verifyStack(_ctx, workspace, _folder, _execute, commands) {
+      const head = git(workspace.checkout, 'rev-parse', 'HEAD');
+      const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
+      runs.push({ issue: ctx.issue.id, head, tree, base: workspace.base, kind: commands ? 'focused' : 'full' });
+      if (commands) assert.deepEqual(commands, [testCommand]);
+    },
+  });
+}
+
+async function current(f) {
+  return (await f.boss.store.get(f.boss.key)).value;
+}
+
+function finalPullRequest(f, world, batch) {
+  const checkout = join(f.root, '.issues', batch.issue);
+  const base = world.refs.get(batch.branch);
+  git(f.root, 'worktree', 'add', '-b', batch.branch, checkout, base);
+  world.createPR(20, batch.branch, base);
+  return { issue: batch.issue, number: 20, at: published[2], checkout, base, branch: batch.branch };
+}
+
+test('published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const first = pullRequest(f, world, 'first', 1, published[0]);
+  const second = pullRequest(f, world, 'second', 2, published[1]);
+  const parked = pullRequest(f, world, 'published-only', 3, published[2]);
+  assert.deepEqual((await current(f)).queue, []);
+  const runs = [];
+  const firstReady = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  world.onReady(async ({ number }) => {
+    if (number !== first.number) return;
+    firstReady.resolve();
+    await release.promise;
+  });
+  const firstMerge = runMerge(f, world, first, 'first-merge', runs);
+  await Promise.race([firstReady.promise, firstMerge]);
+  const secondMerge = runMerge(f, world, second, 'second-merge', runs);
+  await waitForQueue(f, second.issue);
+  assert.deepEqual(
+    (await current(f)).queue.map(({ issue }) => issue),
+    ['first', 'second']
+  );
+  release.resolve();
+  const [a, b] = await Promise.all([firstMerge, secondMerge]);
+  assert.equal(a.summary, 'Integrated into the Boss batch.');
+  assert.equal(b.summary, a.summary);
+  assert.equal(world.prs.get(parked.number).base.ref, target);
+  const [batch] = (await current(f)).batches;
+  assert.equal(batch.reason, 'drain');
+  assert.deepEqual(Object.keys(batch.included), ['first', 'second']);
+  assert.ok(!batch.delivery);
+  assert.ok(
+    Object.values(batch.included).every(
+      ({ revision }) => git(f.root, 'merge-base', revision, world.refs.get(batch.branch)) === revision
+    )
+  );
+  const finalPR = finalPullRequest(f, world, batch);
+  const restarted = { ...f, boss: await f.reopen() };
+  assert.equal((await restarted.boss.batch(batch.issue)).branch, batch.branch);
+  world.onReady(({ number }) => {
+    if (number !== finalPR.number || runs.filter(({ kind }) => kind === 'full').length !== 1) return;
+    world.refs.set(target, addChange(f.root, 'late-target.txt'));
+    world.onReady(null);
+  });
+  const interrupted = new AbortController();
+  world.afterMerge(({ number }) => {
+    if (number !== finalPR.number) return;
+    interrupted.abort();
+    throw interrupted.signal.reason;
+  });
+  await assert.rejects(
+    runMerge(restarted, world, finalPR, 'final-merge', runs, { batch, signal: interrupted.signal }),
+    { name: 'AbortError' }
+  );
+  assert.equal((await restarted.boss.contribution(first.issue)).status, 'Integrated');
+  assert.ok((await current(restarted)).writes['final-merge'].tested);
+  const resumed = { ...f, boss: await f.reopen() };
+  world.afterMerge(() => assert.fail('The resumed operation tried to merge the same PR twice.'));
+  const final = await runMerge(resumed, world, finalPR, 'final-resume', runs, {
+    batch,
+    previous: [{ id: 'final-merge', status: 'stopped' }],
+  });
+  assert.equal(final.result.pr, finalPR.number);
+  assert.equal(world.prs.size, 4);
+  const stored = await resumed.boss.batch(batch.issue);
+  assert.equal((await restarted.boss.contribution(first.issue)).status, 'Delivered');
+  assert.equal((await restarted.boss.contribution(second.issue)).status, 'Delivered');
+  assert.deepEqual(
+    runs.map(({ kind }) => kind),
+    ['focused', 'focused', 'full', 'full']
+  );
+  assert.equal(stored.delivery.tested.commit, runs.at(-1).head);
+  assert.equal(stored.delivery.merge.tree, runs.at(-1).tree);
+  assert.equal(stored.delivery.revision, world.refs.get(target));
+  assert.deepEqual(stored.delivery.merge.parents, [runs.at(-1).base, runs.at(-1).head]);
+  assert.deepEqual(final.result.batchDelivery, stored.delivery);
+  t.diagnostic(
+    JSON.stringify({
+      integrated: batch.included,
+      parked: parked.number,
+      batch: batch.issue,
+      runs,
+      delivery: stored.delivery,
+    })
+  );
+});
+
+async function waitForQueue(f, issue) {
+  for (let count = 0; count < 100; count++) {
+    if ((await current(f)).queue.some((entry) => entry.issue === issue)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail('Merge did not request its delivery slot.');
+}
+
+test('cutoff finishes the active contribution and retargets the same paused PR into the next batch', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const runs = [];
+  const rollover = pullRequest(f, world, 'rollover', 4, published[0]);
+  const active = pullRequest(f, world, 'active', 5, published[1]);
+  const parked = await runMerge(f, world, rollover, 'prepare-rollover', runs, { prepareMerge: true });
+  assert.equal(parked.status, 'blocked');
+  const previous = world.prs.get(rollover.number).base.ref;
+  await scheduleMorning(f.boss, {
+    id: '5ea50ee5-1473-490e-b236-f7652eca045e',
+    local: '2026-12-01T04:45',
+    timeZone: 'UTC',
+    fullSuite: false,
+  });
+  world.onReady(async ({ number }) => {
+    if (number !== active.number) return;
+    f.setClock('2026-12-01T04:45:00.000Z');
+    await f.boss.checkpoint();
+    const [batch] = (await current(f)).batches;
+    assert.equal(batch.closing, 'cutoff');
+    assert.equal(batch.sealedAt, undefined);
+  });
+  await runMerge(f, world, active, 'active-merge', runs);
+  const [sealed] = (await current(f)).batches;
+  assert.equal(sealed.reason, 'cutoff');
+  assert.deepEqual(sealed.rolledOver, ['rollover']);
+  const restarted = { ...f, boss: await f.reopen() };
+  world.onReady(null);
+  await runMerge(restarted, world, rollover, 'rollover-merge', runs, {
+    previous: [{ id: 'prepare-rollover', status: 'blocked', result: parked.result }],
+  });
+  const [, next] = (await current(restarted)).batches;
+  assert.notEqual(next.branch, previous);
+  assert.equal(next.base, sealed.included.active.revision);
+  assert.equal(runs.at(-1).base, next.base);
+  assert.deepEqual(
+    world.retargeted.filter(({ pr }) => pr === rollover.number),
+    [
+      { pr: rollover.number, branch: previous },
+      { pr: rollover.number, branch: next.branch },
+    ]
+  );
+  assert.equal(runs.filter(({ issue }) => issue === rollover.issue).length, 2);
+  assert.equal(next.included.rollover.pr, rollover.number);
+  assert.equal((await restarted.boss.contribution(rollover.issue)).status, 'Integrated');
+  t.diagnostic(
+    JSON.stringify({
+      sealed: sealed.issue,
+      active: sealed.included,
+      rollover: sealed.rolledOver,
+      retargeted: world.retargeted,
+      runs,
+    })
+  );
+});
+
+test('GitHub workflow routing retains Verify on the final PR and on other targets', () => {
+  const contribution = parse(readFileSync('.github/workflows/boss-batch-checks.yml', 'utf8'));
+  const verify = parse(readFileSync('.github/workflows/test.yml', 'utf8'));
+  assert.deepEqual(contribution.on.pull_request.branches, ['boss/batch/**']);
+  assert.ok(contribution.on.pull_request.types.includes('edited'));
+  assert.deepEqual(verify.on.pull_request['branches-ignore'], ['boss/batch/**']);
+  assert.deepEqual(verify.on.push.branches, ['main', 'dev']);
+  assert.equal(contribution.jobs['batch-contribution'].name, 'Batch contribution checks');
+  assert.ok(verify.jobs.test.needs.includes('timey-browser'));
+  assert.match(verify.jobs.early.if, /github\.base_ref != 'number_2'/);
+  assert.match(verify.jobs.early.if, /startsWith\(github\.head_ref, 'boss\/batch\/'\)/);
+  assert.match(verify.jobs.test.steps.at(-1).run, /BOSS_MERGE_REQUIRED[\s\S]*process\.exit\(1\)/);
+});
+
+test('protected batch branches require their intended GitHub Actions job before Merge', async () => {
+  const branch = 'boss/batch/disposable';
+  const base = Object.assign(Object.create(StrategyProvider.prototype), { config: { repository, target } });
+  let check = { context: 'Batch contribution checks', integration_id: 15368 };
+  let bypass = 'never';
+  base.gh = async ([, path]) => {
+    if (path.includes('/rules/branches/'))
+      return JSON.stringify([
+        [
+          {
+            type: 'required_status_checks',
+            ruleset_id: 10,
+            parameters: { strict_required_status_checks_policy: true, required_status_checks: [check] },
+          },
+        ],
+      ]);
+    if (path.includes('/rulesets/'))
+      return JSON.stringify({ id: 10, enforcement: 'active', current_user_can_bypass: bypass });
+    assert.ok(path.endsWith('/protection'));
+    throw Object.assign(Error('HTTP 404'), { githubStatus: 404 });
+  };
+  const contribution = batchProvider(base, branch);
+  await contribution.targetFreshnessProtection();
+  check = { ...check, context: 'test' };
+  await assert.rejects(contribution.targetFreshnessProtection(), /Require Batch contribution checks/);
+  const final = batchProvider(base, target, true);
+  await final.targetFreshnessProtection();
+  bypass = 'always';
+  await assert.rejects(final.targetFreshnessProtection(), /without bypass/);
+});
+
+function generateBatch(id, extra = {}) {
+  return {
+    id,
+    branch: 'boss/batch/' + id,
+    issue: '20261201T043000000-' + id,
+    openedAt: '2026-12-01T04:30:00Z',
+    sealedAt: '2026-12-01T04:40:00Z',
+    reason: 'cutoff',
+    included: { fixture: { pr: 1, revision: 'integrated' } },
+    rolledOver: ['next-issue'],
+    repairs: ['fixture'],
+    ...extra,
+  };
+}
+
+test('Factory reuses the saved batch issue and flow, links earlier batches, and closes with Retro after delivery', async (t) => {
+  const { root, service } = captureFixture(t);
+  const checkoutRevision = git(root, 'rev-parse', 'HEAD');
+  git(root, 'branch', 'dev');
+  git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  const closureRuns = [];
+  const opts = {
+    observer: {
+      async observe() {
+        return {};
+      },
+    },
+    executor: {
+      async run(ctx) {
+        closureRuns.push(ctx.block.kind);
+        if (ctx.block.kind === 'publish') {
+          return { summary: 'Published final PR', result: { pr: 20, target, head: checkoutRevision } };
+        }
+        if (ctx.block.kind === 'merge') {
+          return {
+            summary: 'Final batch delivered.',
+            result: { pr: 20, revision: checkoutRevision, batchDelivery: { pr: 20 } },
+          };
+        }
+        if (ctx.block.kind === 'retro') {
+          assert.match(ctx.issue.content, /Integrated issues:.*fixture/);
+          assert.match(ctx.issue.content, /Rolled over at sealing:.*next-issue/);
+          assert.match(ctx.issue.content, /Contribution merges that needed repair:.*fixture/);
+        }
+        return { summary: 'Retained batch ' + ctx.block.kind + ' fixture.' };
+      },
+      close() {},
+    },
+  };
+  const config = { repository, target, remote: 'origin' };
+  let flows = createIssueFlows(service, opts);
+  await ensureProjectStores(service, { fresh: true });
+  const older = generateBatch('previous', { delivery: { pr: 10 }, issueReady: true });
+  const batch = generateBatch('current', {
+    issueReady: true,
+    included: { fixture: { pr: 1, revision: checkoutRevision } },
+  });
+  git(root, 'branch', batch.branch, checkoutRevision);
+  await flows.prepareBossBatch(config, older);
+  await flows.prepareBossBatch(config, batch);
+  const stores = service.projectStores;
+  const first = await stores.readIssue(batch.issue);
+  flows.close();
+  flows = createIssueFlows(service, opts);
+  await flows.prepareBossBatch(config, batch);
+  const saved = await stores.readIssue(batch.issue);
+  assert.equal(saved.number, first.number);
+  assert.deepEqual(saved.flow, first.flow);
+  assert.equal(saved.flow.folder, 'Boss');
+  assert.deepEqual(
+    saved.flow.blocks.map(({ kind }) => kind),
+    ['request', 'publish', 'merge', 'close']
+  );
+  assert.equal((await stores.listIssues()).filter(({ id }) => id === batch.issue).length, 1);
+  const links = await linksFromBoss(t, [older, batch]);
+  assert.deepEqual(
+    links,
+    [batch.issue, older.issue].map((id) => '/?issue=' + id)
+  );
+  const view = await flows.view(batch.issue);
+  assert.equal(view.flow.folder, 'Boss');
+
+  flows.manualClosureArtifact = async () => ({ revision: checkoutRevision, checkout: root, evidence: [] });
+  await flows.advanceBossBatch(config, batch);
+  await flows.active.get(batch.issue)?.task;
+  await flows.advanceBossBatch(config, batch);
+  await waitForClosure(flows, batch.issue);
+  assert.deepEqual(closureRuns, ['publish', 'merge', 'retro', 'cleanup']);
+  t.diagnostic(
+    JSON.stringify({ issue: batch.issue, number: saved.number, folder: view.flow.folder, links, closureRuns })
+  );
+});
+
+async function linksFromBoss(t, batches) {
+  const dom = new JSDOM(readFileSync('scripts/factory-ui/flow.html', 'utf8'), {
+    url: 'http://example.invalid/?projectTab=boss',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  window.timeyView = { render() {}, read() {}, write() {} };
+  window.eval(readFileSync('scripts/factory-ui/boss-chat-ui.js', 'utf8'));
+  const ready = Promise.withResolvers();
+  window
+    .createBossChatUI({
+      async request(path) {
+        if (path !== '/api/boss-chat') return { chats: [] };
+        ready.resolve();
+        return {
+          status: 'sleeping',
+          messages: [],
+          targets: [{ repository, branch: target, active: [], queue: [], batches }],
+        };
+      },
+    })
+    .setVisible(true);
+  await ready.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  return [...window.document.querySelectorAll('#boss-targets a')].map((link) => link.getAttribute('href'));
+}
+
+async function waitForClosure(flows, id) {
+  for (let count = 0; count < 100; count++) {
+    await flows.active.get(id)?.task;
+    const issue = flows.selected(id);
+    if (issue.closed && flows.read(issue).closing?.complete) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const issue = flows.selected(id);
+  assert.fail(
+    'Batch closure did not complete: ' +
+      JSON.stringify({
+        autoplay: flows.autoplay.get(id),
+        closing: flows.read(issue).closing,
+        blocks: flows.read(issue).blocks.map(({ kind, attempts }) => [kind, attempts.at(-1)?.summary]),
+      })
+  );
+}

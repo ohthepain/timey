@@ -672,7 +672,7 @@ export function createFactoryServer(service, options = {}) {
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
-    stopBoss = startBossRuntime(service);
+    stopBoss = startBossRuntime(service, () => flows(service));
   });
   server.once('close', () => {
     stopBoss?.();
@@ -1207,8 +1207,12 @@ async function bossView(service) {
   return { targets, messages, status: awake ? 'awake' : 'sleeping' };
 }
 
-function bossTargetWorking({ active, handoff }) {
-  if (active.length) return true;
+function bossTargetWorking({ active, handoff, batches }) {
+  if (
+    active.length ||
+    batches?.some((batch) => batch.sealedAt && Object.keys(batch.included).length && !batch.delivery)
+  )
+    return true;
   return Boolean(handoff?.startedAt && !handoff.outcome);
 }
 
