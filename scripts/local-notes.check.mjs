@@ -62,6 +62,27 @@ test('linked note display numbers follow the registry without changing saved not
   assert.equal(notes.get(created.id).text, 'Still editable');
 });
 
+test('an issue note retains its original destination through retries, edits and issue handoff', (t) => {
+  const { root } = gitFixture(t, 'local-note-origin-');
+  const notes = new LocalNotes(root);
+  const draft = {
+    action: 'create',
+    id: randomUUID(),
+    text: 'A note for the original issue',
+    originIssueId: 'original',
+  };
+  notes.action(draft);
+  notes.action(draft);
+  assert.equal(notes.view().notes.length, 1);
+  assert.throws(() => notes.action({ ...draft, originIssueId: 'other' }), /different issue/);
+  notes.action({ action: 'edit', id: draft.id, text: 'Edited note', basis: notes.view().basis });
+  notes.link(draft.id, 'follow-up', notes.view().basis);
+  const saved = notes.get(draft.id);
+  assert.equal(saved.originIssueId, 'original');
+  assert.equal(saved.issueId, 'follow-up');
+  assert.equal(saved.text, 'Edited note');
+});
+
 test('edits, completion, ordering and deletion preserve other notes and reject stale writes', (t) => {
   const { root } = gitFixture(t, 'local-notes-edits-');
   const notes = new LocalNotes(root);
