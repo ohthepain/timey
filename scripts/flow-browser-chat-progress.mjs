@@ -168,7 +168,6 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
   service.projectDiscuss?.close();
   service.projectDiscuss = null;
   service.projectDiscussOptions = {
-    ...service.projectDiscussOptions,
     skills: async () => [],
     createProvider: () => ({
       async turn(_session, _message, context) {
@@ -179,9 +178,14 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     }),
   };
   try {
-    await page.goto('/?projectTab=discuss');
-    await page.locator('#discuss-new').click();
-    await page.locator('#discuss-draft').fill('Follow the activity');
+    const response = await page.request.post('/api/project-discuss-action', {
+      data: { action: 'create', requestId: randomUUID() },
+      headers: { Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' },
+    });
+    const { selected, error } = await response.json();
+    assert.ok(response.ok(), error);
+    await page.goto('/?projectTab=discuss&conversation=' + selected.id);
+    await page.locator('#discuss-draft:not(:disabled)').fill('Follow the activity');
     await page.locator('#discuss-send').click();
     await poll(() => discuss, Boolean, 'Project Discuss response started');
     results.discuss = await exerciseChat({
