@@ -92,7 +92,6 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
 export async function artifactCleanupActionsBrowserChecks({ page, project, service, poll, screenshot, output }) {
   initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
   await ensureProjectStores(service);
-  const cleanup = await prepareArtifactCleanup(project, service);
   const id = '20261120-artifact-cleanup-actions';
   const executing = Promise.withResolvers();
   const finish = Promise.withResolvers();
@@ -117,17 +116,22 @@ export async function artifactCleanupActionsBrowserChecks({ page, project, servi
     const block = flow.blocks.find(({ kind }) => kind === 'work');
     await service.flows.action({ action: 'start', issueId: id, blockId: block.id, revision: flow.revision });
     await executing.promise;
-    await page.goto('/');
-    await page.getByRole('button', { name: '1 action running', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
-    const runningRow = await checkRunningRow(dialog, service.flows, id);
-    await checkArtifactCleanup({ page, cleanup, poll, screenshot, output, runningRow });
+    // Saving an issue or attempt with S3 configured schedules automatic reconciliation.
+    const cleanup = await prepareArtifactCleanup(project, service);
+    try {
+      await page.goto('/');
+      await page.getByRole('button', { name: '1 action running', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
+      const runningRow = await checkRunningRow(dialog, service.flows, id);
+      await checkArtifactCleanup({ page, cleanup, poll, screenshot, output, runningRow });
+    } finally {
+      await cleanup.close();
+    }
   } finally {
     const task = service.flows.active.get(id)?.task;
     finish.resolve();
     await Promise.allSettled([task]);
     service.flows.executor = previous;
-    await cleanup.close();
   }
 }
 
