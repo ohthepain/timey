@@ -97,8 +97,14 @@ async function archiveAndDelete(page, issue) {
   await frame.getByRole('button', { name: 'Delete selected', exact: true }).click();
   const deletion = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
   await deletion.getByRole('button', { name: 'Delete permanently', exact: true }).click();
-  await deletion.getByText('Deleted 1 issue.', { exact: true }).waitFor();
-  await deletion.getByRole('button', { name: 'Dismiss' }).click();
+  const dismiss = deletion.getByRole('button', { name: 'Dismiss', exact: true });
+  await dismiss.waitFor({ timeout: 60_000 });
+  assert.equal(
+    await deletion.getByRole('status').innerText(),
+    'Deleted 1 issue.',
+    await deletion.locator('#delete-issues-details').innerText()
+  );
+  await dismiss.click();
   await row.waitFor({ state: 'detached' });
 }
 
@@ -162,7 +168,9 @@ async function exerciseReview({ page, service, output, candidate, poll, screensh
 
   await archiveAndDelete(page, repeat);
   await openReview(page);
-  await entries(page, repeat).nth(1).waitFor();
+  const retainedEntries = entries(page, repeat);
+  await retainedEntries.nth(1).waitFor();
+  await original(retainedEntries).first().waitFor({ state: 'detached' });
   const retained = (await reviewObservations(page))[0].entries;
   assert.deepEqual(
     retained,
