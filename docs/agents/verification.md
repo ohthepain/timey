@@ -1,5 +1,12 @@
 # Verification
 
+`node scripts/flow-browser.mjs --closure-review` exercises the daily Review
+tab in a disposable Factory project. It closes issues on two UTC dates,
+reopens with a comment, checks independent review status, and verifies that the
+reports survive permanent deletion. It saves `closure-review.json` and
+screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
+interactive walkthrough in a separate disposable project.
+
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves

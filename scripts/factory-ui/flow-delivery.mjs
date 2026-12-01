@@ -1,3 +1,4 @@
+import { closureBrowserBehaviors } from './closure-review.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
@@ -748,6 +749,9 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
   return {
     revision: candidate.head,
     checkout: workspace.checkout,
+    reviewBehaviors: closureBrowserBehaviors(
+      browser ?? (featureProof?.current?.status === 'passed' ? featureProof.current : null)
+    ),
     evidence: [
       ...(workProof.requirements ?? [])
         .filter(({ status }) => status === 'satisfied')
