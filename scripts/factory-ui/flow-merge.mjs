@@ -6,6 +6,12 @@ import { stackedMergeBase } from './stacked-master.mjs';
 import { ensureWorkDependencies, runStackVerification, verificationTiming } from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import { browserFailure, runCandidateBrowser } from './flow-browser-evidence.mjs';
+import {
+  applicableFocusedCommands,
+  flowBrowserCommand,
+  replayFocusedCommands,
+  workFocusedCommands,
+} from './flow-focused-evidence.mjs';
 import { runMergeCompatibility } from './flow-compatibility.mjs';
 import { mergeGitHubProvider, inspectMergeOutcome } from './flow-merge-github.mjs';
 import {
@@ -680,14 +686,66 @@ function acknowledgePRHead(state, pr) {
   state.acknowledged = head;
 }
 
-async function prepareBrowserEvidence(service, ctx, workspace, head, options, state) {
-  if (state.browser.has(head)) return;
+async function prepareFocusedEvidence(service, ctx, workspace, head, options, state) {
   const candidate = { head, tree: treeOf(workspace) };
+  const repairs = state.repairHistory.revisions();
+  const repair = repairs.findLast(({ candidate }) => candidate.commit === head);
+  const origin = replayOrigin([...state.previousRepairs, ...repairs], head);
   const directory = join(state.folder, 'browser-' + head);
   mkdirSync(directory, { recursive: true });
+  try {
+    await prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, origin);
+    await prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state);
+  } finally {
+    const browser = state.browser.get(head);
+    bindBrowserRepair(browser, origin);
+    if (repair) retainRepairReplays(state, repair, browser);
+  }
+}
+
+function replayOrigin(repairs, head) {
+  return repairs.findLast(({ candidate }) => candidate.commit === head) ?? repairs.at(-1);
+}
+
+function bindBrowserRepair(browser, repair) {
+  if (browser && repair) browser.repairAttemptId = repair.repairAttemptId;
+}
+
+function retainRepairReplays(state, repair, browser) {
+  const commands = state.focused.get(repair.candidate.commit) ?? [];
+  state.repairHistory.recordReplays(repair.round, browser ? [...commands, browser] : commands);
+}
+
+async function prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, repair) {
+  if (!repair || state.focused.has(candidate.head)) return;
+  const planned = workFocusedCommands(deliveryWorkProof(ctx, candidate).attempts);
+  const commands = applicableFocusedCommands(
+    workspace.checkout,
+    candidate.head,
+    planned.filter((command) => !flowBrowserCommand(command))
+  );
+  const replays = [];
+  state.focused.set(candidate.head, replays);
+  for await (const replay of replayFocusedCommands(
+    ctx,
+    workspace,
+    directory,
+    candidate,
+    commands,
+    options.execute,
+    repair.repairAttemptId
+  )) {
+    replays.push(replay);
+    state.evidence.push(replay.log);
+  }
+}
+
+async function prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state) {
+  const { head } = candidate;
+  if (state.browser.has(head)) return;
   await state.timing.measure(
     'focused-replay',
-    timingOf(state.candidate),
+    timingOf({ ...candidate, target: state.comparisonTarget }),
     async () => {
       const result = await runCandidateBrowser(ctx, workspace, directory, candidate, options.execute, service.root);
       state.browser.set(head, result);
@@ -727,6 +785,7 @@ function receiptReplays(state, commit) {
   const bossBrowser = records.map(({ browser }) => browser).filter(Boolean);
   return {
     browserReplays: [...state.browser.values(), ...bossBrowser].filter(Boolean),
+    focusedReplays: [...state.focused.values()].flat(),
     bossContributions: state.bossContributions,
     bossChecks: state.bossContributions && records.map(({ check }) => check).filter(Boolean),
   };
@@ -764,7 +823,7 @@ function retainDeliveryReceipt(service, ctx, state, provider, workspace, result)
     fullSuite: result.batchDelivery,
     ...(browser && { browser, browserProofReason: 'Focused scenarios rerun on this candidate commit and tree.' }),
   };
-  const repairs = [...previousRepairRevisions(service.root, ctx.block.attempts), ...state.repairHistory.revisions()];
+  const repairs = [...state.previousRepairs, ...state.repairHistory.revisions()];
   receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
   const path = join(state.folder, 'delivery-receipt.json');
   writeJson(path, receipt);
@@ -809,7 +868,7 @@ async function checkMergeCandidate(ctx, workspace, options, state, head, target)
     const folder = join(state.folder, 'audit-' + head + '-' + target);
     const check = await state.timing.measure(
       'local-preflight',
-      timingOf(state.candidate),
+      timingOf({ head, tree: treeOf(workspace), target }),
       () => options.verifyWork(ctx, { ...workspace, base: target }, folder),
       ({ evidence }) => ({ evidence })
     );
@@ -961,7 +1020,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   await checkCombinedCandidate(ctx, workspace, options, state);
   await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
   await prepareBossEvidence(ctx, workspace, options.execute, state);
-  await prepareBrowserEvidence(service, ctx, workspace, head, options, state);
+  await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
   requireCleanCandidate(workspace, head);
   await stageMergeCandidate(ctx, workspace, provider, pr, invoke, state);
   acknowledgePRHead(state, pr);
@@ -1187,6 +1246,8 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     comparisonTarget: null,
     folder,
     browser: new Map(),
+    focused: new Map(),
+    previousRepairs: previousRepairRevisions(service.root, ctx.block.attempts),
     compatibility: new Map(),
     repairs: 0,
     blockers: new Map(),
@@ -1429,8 +1490,17 @@ async function runMerge(service, ctx, workspace, provider, lookup, invoke, optio
 }
 
 async function mergeStep(service, ctx, workspace, provider, lookup, invoke, options, state) {
+  const repair = state.repairHistory.revisions().at(-1);
+  if (pendingRepairReplay(workspace, repair)) {
+    await checkMergeCandidate(ctx, workspace, options, state, repair.candidate.commit, state.comparisonTarget);
+    await prepareFocusedEvidence(service, ctx, workspace, repair.candidate.commit, options, state);
+  }
   state.pr = await lookup(state.pr?.number);
   return reviewMerge(service, ctx, workspace, provider, state.pr, invoke, options, state, state.originalHead);
+}
+
+function pendingRepairReplay(workspace, repair) {
+  return repair && !repair.replays && headOf(workspace) === repair.candidate.commit;
 }
 
 function mergeCommand(execute, input) {

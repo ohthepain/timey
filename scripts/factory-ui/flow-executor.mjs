@@ -585,9 +585,20 @@ export function modelManifest(output) {
 
 function workFocusedResult(kind, output, checkout, head) {
   if (kind !== 'work') return {};
-  const { focusedTests } = modelManifest(output) ?? {};
-  if (focusedTests === undefined) return {};
-  return { focusedTests: normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head)) };
+  const { focusedTests, hostedProof } = modelManifest(output) ?? {};
+  const result = {};
+  if (focusedTests !== undefined)
+    result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
+  if (hostedProof !== undefined) {
+    requireThat(
+      Array.isArray(hostedProof) &&
+        hostedProof.length <= 20 &&
+        hostedProof.every((check) => typeof check === 'string' && check.trim() && check.length <= 2000),
+      'Record up to 20 outstanding hosted checks as nonempty descriptions in hostedProof.'
+    );
+    result.hostedProof = [...new Set(hostedProof.map((check) => check.trim()))];
+  }
+  return result;
 }
 
 function modelArtifacts(definition, output, workspace, response) {

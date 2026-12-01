@@ -395,6 +395,38 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
   );
 });
 
+test('Close shows each repaired feature check and the outstanding hosted scenario', async (t) => {
+  const { panel, error, ui } = await closureDialogFixture(t);
+  const candidate = { head: 'repaired-head', tree: 'repaired-tree' };
+  const checks = [
+    { status: 'passed', command: ['node', 'scripts/flow-browser.mjs', '--project-discuss'] },
+    { status: 'failed', command: ['node', '--test', 'scripts/boss-delivery.check.mjs'] },
+    { status: 'missing', command: ['node', '--test', 'scripts/store-deletion.check.mjs'] },
+  ];
+  const hosted = 'Observe protected GitHub checks on the disposable PR.';
+  await ui.open(() => ({
+    issueId: 'one',
+    closureReasons: [{ id: 'fixed', label: 'Fixed' }],
+    groupProof: {
+      candidate,
+      children: [],
+      featureProof: {
+        current: { candidate: { commit: candidate.head, tree: candidate.tree }, status: 'outstanding', checks },
+        outstandingHosted: [{ check: hosted, status: 'missing', attemptId: 'work' }],
+      },
+    },
+  }));
+  assert.equal(error.textContent, '');
+  const rows = [...panel.querySelectorAll('li')].map((row) => row.textContent);
+  for (const { command, status } of checks) {
+    const row = rows.find((line) => line.includes(command.join(' ')));
+    assert.match(row ?? '', new RegExp(status, 'i'));
+  }
+  assert.match(panel.textContent, /outstanding hosted proof/i);
+  assert.ok(rows.some((row) => row.includes(hosted)));
+  t.diagnostic(JSON.stringify({ closeRows: rows }));
+});
+
 test('Close shows loading feedback until context is ready and keeps confirmation guarded on failure', async (t) => {
   const { panel, approve, error, ui } = await closureDialogFixture(t);
   const context = Promise.withResolvers();

@@ -218,7 +218,7 @@
 
   function closureProofSummary(subIssues, groupProof, issueId) {
     if (groupProof?.kind === 'boss-batch') return bossProofSummary(groupProof, issueId);
-    return featureCheckSummary(groupProof?.featureProof?.current) + subIssueSummary(subIssues, groupProof);
+    return featureCheckSummary(groupProof?.featureProof) + subIssueSummary(subIssues, groupProof);
   }
 
   function bossProofSummary(groupProof, issueId) {
@@ -241,14 +241,20 @@
     return `<section aria-labelledby="closure-sub-issues"><h3 id="closure-sub-issues">Sub-issues</h3><p>Closing as Fixed also closes the attached sub-issues.</p>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
 
-  function featureCheckSummary(check) {
-    if (!check) return '';
-    if (check.status !== 'passed') return `<p>Feature replay · ${esc(check.reason)}</p>`;
-    const scenarios = (check.scenarios ?? [])
-      .map(({ name }) => name)
-      .filter(Boolean)
-      .join(', ');
-    return `<p>Feature replay passed · ${esc(scenarios)} <code>${esc(check.command.join(' '))}</code></p>`;
+  function featureCheckSummary(featureProof) {
+    if (!featureProof) return '';
+    const { current, outstandingHosted = [] } = featureProof;
+    const checks = (current?.checks ?? [])
+      .map(({ command, status }) => `<li>${verdictLabels[status]} · <code>${esc(command.join(' '))}</code></li>`)
+      .join('');
+    const hosted = outstandingHosted
+      .map(({ check, reason }) => `<li>${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`)
+      .join('');
+    return proofSection('Requested feature checks', checks) + proofSection('Outstanding hosted proof', hosted);
+  }
+
+  function proofSection(title, rows) {
+    return rows ? `<section><h3>${title}</h3><ul>${rows}</ul></section>` : '';
   }
 
   function candidateTree(groupProof) {

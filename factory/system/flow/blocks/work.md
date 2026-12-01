@@ -49,6 +49,9 @@ include `["node","--test","scripts/example.check.mjs"]`,
 `["node","scripts/flow-browser.mjs","--project-discuss"]`, a named focused
 `pnpm run test:…` script, and `pnpm exec vp test run` with specific test paths.
 Use `"focusedTests": []` when no focused automated tests apply, and explain why.
+List any outstanding hosted scenarios from Requested proof in a top-level
+`hostedProof` array of descriptions. Include checks that still need a hosted
+environment, even when their local fixture passes.
 
 Keep all work inside the saved issue checkout. Preserve unrelated changes. Report actual evidence and uncertainty. Do not turn advice into execution.
 
