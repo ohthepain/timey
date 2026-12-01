@@ -1,3 +1,4 @@
+import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
 import { issueTypes } from './flow-definitions.mjs';
@@ -645,9 +646,49 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
   const merged = mergedDelivery(ctx.flow);
   const pr = merged ? { number: merged.pr } : await provider.findByBranch(workspace.branch, provider.config.target);
   requireThat(pr, 'No PR exists for this issue branch. Publish and merge its PR before closing.');
-  const delivered = await provider.inspectExternalDelivery(pr.number, { requiredChecksOnly: true });
-  assertMatchingDelivery(ctx.flow, workspace, pr.number, delivered, merged);
+  const delivered = merged?.batch
+    ? await batchClosureDelivery(service, ctx, provider, workspace, merged)
+    : await provider.inspectExternalDelivery(pr.number, { requiredChecksOnly: true });
+  if (!merged?.batch) assertMatchingDelivery(ctx.flow, workspace, pr.number, delivered, merged);
   return recordClosureDelivery(ctx, workspace, folder, delivered);
+}
+
+async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
+  const boss = new BossDelivery(
+    service.projectStores.coordination,
+    provider.config.repository,
+    deliveryTarget(ctx.flow).branch
+  );
+  const batch = await boss.batch(merged.batch.issue);
+  requireThat(batch?.delivery, 'Wait for the final Boss batch PR to deliver this issue before closing it.');
+  const contribution = batch.included[ctx.issue.id];
+  requireThat(
+    contribution?.pr === merged.pr && contribution.revision === merged.revision,
+    'The contribution does not match the batch receipt.'
+  );
+  const finalPR = await provider.inspectExternalDelivery(batch.delivery.pr, { requiredChecksOnly: true });
+  requireThat(
+    finalPR.mergeCommit === batch.delivery.revision,
+    'The final Boss batch PR no longer matches its delivery receipt.'
+  );
+  const pr = await lookupFlowPR(provider, workspace.branch, merged.pr);
+  requireThat(
+    pr?.merged_at &&
+      pr.merge_commit_sha === contribution.revision &&
+      pr.base.ref === batch.branch &&
+      pr.head.sha === contribution.head,
+    'The integrated PR no longer matches its batch receipt.'
+  );
+  return {
+    ...finalPR,
+    number: pr.number,
+    url: pr.html_url,
+    head: contribution.head,
+    branch: workspace.branch,
+    mergedAt: pr.merged_at,
+    mergeCommit: contribution.revision,
+    batchDelivery: batch.delivery,
+  };
 }
 
 function assertMatchingDelivery(flow, workspace, number, delivered, merged) {

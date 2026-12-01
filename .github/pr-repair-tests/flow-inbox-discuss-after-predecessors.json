@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Discuss closes issues and confirms proposal deletion",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--project-discuss",
+    "--pinned-chat-composer",
+    "--project-night",
+    "--discuss-ui-design",
+    "--project-discuss-disposition",
+    "--inbox-discuss"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "46590404936",
+    "jobId": "142447991782",
+    "checkout": "da6c3f09bdb1985ab7d4d9e0dd119ffe83bcffd8",
+    "tree": "fad75efbb07684e33e589b43d2f12fb6c34acafb"
+  }
+}

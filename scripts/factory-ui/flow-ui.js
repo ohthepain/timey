@@ -3928,13 +3928,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderIssueAnnotations(issue);
     renderBlockingError();
     renderMergedIssueNotice(issue);
+    renderBossBatch(issue?.bossBatch);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
     const blocks = state.view?.flow?.blocks || [];
     const running = blocks.find((block) => isRunning(block));
     const completed = blocks.filter((block) => ['completed', 'succeeded', 'success'].includes(status(block))).length;
-    const issueStatus = state.view?.humanInput ? 'Needs your input' : words(issue?.status || 'new');
+    const issueStatus = issueHeadingStatus(issue);
     $('issue-subtitle').textContent = issue
       ? `${issueStatus}${closureLabel(issue)} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
       : '';
@@ -3959,10 +3960,30 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderInvestigationPage();
   }
 
+  function issueHeadingStatus(issue) {
+    if (state.view?.humanInput) return 'Needs your input';
+    return issue?.bossBatch?.status || words(issue?.status || 'new');
+  }
+
+  function renderBossBatch(batch) {
+    const link = $('issue-boss-batch');
+    link.hidden = !batch?.status;
+    if (!batch?.status) return;
+    link.textContent = batch.status + ' · Boss batch';
+    link.href = batch.issueReady
+      ? '/?issue=' + encodeURIComponent(batch.issue)
+      : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
+  }
+
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
     $('merged-issue-notice').hidden = !awaitingClose;
-    $('merged-issue-notice').textContent = awaitingClose ? 'Merged. This issue is read-only. Close it when ready.' : '';
+    const integrated = issue?.bossBatch?.status === 'Integrated';
+    $('merged-issue-notice').textContent = awaitingClose
+      ? integrated
+        ? 'Integrated into the Boss batch. Delivery is pending.'
+        : 'Merged. This issue is read-only. Close it when ready.'
+      : '';
   }
 
   function renderInvestigationPage() {

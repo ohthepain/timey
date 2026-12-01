@@ -963,9 +963,11 @@ try {
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
   );
   await check(flowBrowserScenarioNames['--project-discuss-disposition'], () =>
-    discussDispositionBrowserChecks({ page, service, project, root, output, poll, screenshot })
+    discussDispositionBrowserChecks({ page, service, project, root, output, poll, screenshot, candidate, runner })
   );
-  await check(inboxDiscussCheck, () => inboxDiscussBrowserChecks({ page, service, screenshot, output }));
+  await check(inboxDiscussCheck, () =>
+    inboxDiscussBrowserChecks({ page, service, screenshot, output, candidate, runner })
+  );
   part = '--ci-part=1b';
   await check('Factory provider settings save enablement and quota warnings', () =>
     providerSettingsBrowserChecks({ page, project, screenshot, output, candidate })
@@ -1016,7 +1018,19 @@ try {
         await screenshot('sidebar-labels');
         writeFileSync(
           join(output, 'sidebar-labels-styles.json'),
-          JSON.stringify({ candidate, styles, screenshot: join(output, 'sidebar-labels.png') }, null, 2) + '\n'
+          JSON.stringify(
+            {
+              candidate,
+              sourceCommit: candidate.revision,
+              sourceTree: candidate.tree,
+              sourceClean: candidate.clean,
+              sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+              styles,
+              screenshot: join(output, 'sidebar-labels.png'),
+            },
+            null,
+            2
+          ) + '\n'
         );
         assert.deepEqual(styles.issues, styles.notes, 'Issues text styling matches Local notes');
         const [queue] = await Promise.all([

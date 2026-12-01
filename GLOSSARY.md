@@ -300,6 +300,12 @@ Issue stores.
 Authority for one Factory Merge attempt to update, verify, repair, and deliver a
 candidate to a managed repository and target branch.
 
+**Boss batch**:
+A temporary integration branch and the issues that merged into it. An issue
+is **Integrated** once its PR lands on this branch and **Delivered** once
+the verified batch PR lands on the managed target. The batch issue keeps
+the final PR, delivery receipt, and Retro in the Boss folder.
+
 **Morning handoff**:
 An approved target checkpoint at a specified time in the project's time zone.
 It records unfinished work and, when requested, the suite result for the observed

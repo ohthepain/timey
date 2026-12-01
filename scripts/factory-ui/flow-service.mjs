@@ -1,3 +1,7 @@
+import { batchBranchPrefix } from './boss-batches.mjs';
+import { BossDelivery } from './boss-delivery.mjs';
+import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { prepareBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
 import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
 import { orderedMasterChildren, sequentialMaster, sequentialWork } from './sequential-master.mjs';
@@ -388,6 +392,17 @@ function requireRevisedRequestPrerequisites(flow, block) {
     work.every((attempt) => attempt?.status === 'completed'),
     'Complete Work for the revised request before delivery.'
   );
+}
+
+function proposedDestination(flow, environment, batch) {
+  const branch = environment.pr?.branch;
+  if (flow.destination?.pr && branch !== flow.destination.branch && !batch?.branches?.includes(branch)) return branch;
+}
+
+function autoCloseMerge(block, outcome, flow) {
+  if (block.kind !== 'merge' || outcome?.status !== 'completed') return false;
+  const { batch, batchDelivery, mergeOrigin } = outcome.result ?? {};
+  return (batchDelivery || (!batch && mergeOrigin === 'factory-confirmed')) && flow().autoClose;
 }
 
 function capturedFolderMetadata(root, folder) {
@@ -953,6 +968,7 @@ class IssueFlows {
     const observedFlow = this.read(issue, catalog, assignableFolders, resolveFolder);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const environment = await this.observer.observe(observedFlow, { refresh });
+    const bossBatch = await this.bossContribution(observedFlow);
     const savedFlow = await this.observedDelivery(issue, observedFlow, environment, catalog, {
       background: Boolean(this.service.projectStores),
     });
@@ -1000,6 +1016,7 @@ class IssueFlows {
         badges: selectedRow.badges,
         incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow),
+        bossBatch,
         closure: issue.closure,
       },
       flow,
@@ -1036,10 +1053,7 @@ class IssueFlows {
           (flow.destination?.pr
             ? { number: flow.destination.pr, url: flow.destination.url, title: flow.destination.title }
             : null),
-        proposedBranch:
-          flow.destination?.pr && environment.pr?.branch !== flow.destination.branch
-            ? environment.pr?.branch
-            : undefined,
+        proposedBranch: proposedDestination(flow, environment, bossBatch),
       },
       flowDefinitions,
       startingPointEditable: !branchView.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
@@ -1120,7 +1134,19 @@ class IssueFlows {
   suggestTargetUpdate(flow, environment, catalog) {
     if (!mergedDelivery(flow)) suggestTargetUpdate(flow, environment, catalog);
   }
+  bossContribution(flow) {
+    const { projectStores, storeStatus, root } = this.service;
+    if (storeStatus?.unavailable || !projectStores?.coordination) return mergedDelivery(flow)?.batch;
+    if (deliveryTarget(flow).branch !== 'number_2' || flow.bossBatch) return;
+    const config = bossDeliveryConfig(root);
+    if (config)
+      return new BossDelivery(projectStores.coordination, config.repository, 'number_2').contribution(flow.issueId);
+  }
+  async observedBatchBase(flow, branch) {
+    return branch?.startsWith(batchBranchPrefix) && (await this.bossContribution(flow))?.branches?.includes(branch);
+  }
   async observedDelivery(issue, flow, environment, catalog, { background = false } = {}) {
+    if (flow.bossBatch || (await this.observedBatchBase(flow, environment.pr?.branch))) return flow;
     const merged = mergedDelivery(flow) ? null : observedMergeReceipt(environment.pr);
     const visible = merged ? { ...flow, merged } : flow;
     if (
@@ -1168,7 +1194,7 @@ class IssueFlows {
     return true;
   }
   async refreshMergeState(issue, flow) {
-    if (mergedDelivery(flow)) return flow;
+    if (mergedDelivery(flow) || flow.bossBatch) return flow;
     const workspace = flowWorkspace(this.service, flow);
     if (!flow.destination?.pr && !workspace?.branch && !workspace?.pr) return flow;
     const observed = await this.observer.observe(flow, { refresh: true });
@@ -1176,6 +1202,7 @@ class IssueFlows {
       !observed.remoteError,
       'Cannot confirm whether this PR merged. Refresh its GitHub status before editing.'
     );
+    if (await this.observedBatchBase(flow, observed.pr?.branch)) return flow;
     if (
       observed.pr?.mergedAt &&
       this.service.projectStores &&
@@ -1440,9 +1467,49 @@ class IssueFlows {
     await this.saveEdit(flow, new Set([request.id]));
     return this.view(issue.id);
   }
+  prepareBossBatch(config, batch) {
+    this.service.ownServer();
+    return publishBatchIssue(this, config, batch);
+  }
+  async advanceBossBatch(config, batch) {
+    const id = batch.issue;
+    if (this.active.has(id) || this.closureTasks.has(id)) return;
+    const issue = this.selected(id);
+    const catalog = this.catalog.read().entries;
+    let flow = this.read(issue, catalog);
+    if (issue.closed) {
+      if (flow.closing?.complete) return 'closed';
+      this.resumeClosure(id);
+      return;
+    }
+    if (batch.delivery && mergedDelivery(flow)) return this.autoClose(id);
+    const block = flow.blocks.find(
+      (entry) => ['publish', 'merge'].includes(entry.kind) && !completedBlock(entry, flow)
+    );
+    if (!block) return;
+    const previous = latestCurrentAttempt(block);
+    if (previous && !unresolvedAttempt(previous) && !batch.delivery) return;
+    if (await this.service.projectStores.coordination.get('claims/' + id)) return;
+    this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId: id });
+    this.service.ownServer();
+    const workspace = await prepareBatchWorkspace(this.service, flow, config, batch);
+    if (!flow.workspace) flow = await this.store.save({ ...flow, workspace }, flow.revision);
+    return this.start(
+      issue,
+      flow,
+      {
+        blockId: block.id,
+        action: previous ? 'continue' : 'start',
+        confirmed: true,
+      },
+      catalog,
+      block.kind === 'publish' ? 'play' : null
+    );
+  }
   async autoClose(id) {
     const issue = this.selected(id);
     const flow = this.read(issue);
+    if (!flow.autoClose) return;
     this.pause(id, 'Closing after Factory Merge.');
     try {
       this.service.serverControl?.allow('/api/issue-decision', { issueId: id, kind: 'close' });
@@ -1456,7 +1523,9 @@ class IssueFlows {
           flowRevision: flow.revision,
           state: saved.state,
           basis: decisionBasis(queue, saved),
-          reason: 'Automatic closure was approved for this delivery.',
+          reason: flow.bossBatch
+            ? 'The final Boss batch PR landed with a verified combined candidate.'
+            : 'Automatic closure was approved for this delivery.',
           resolution: 'fixed',
           automatic: true,
         },
@@ -2329,7 +2398,7 @@ class IssueFlows {
             return this.view(issue.id);
           }
           requireThat(
-            !pr || pr.base.ref === deliveryTarget(flow).branch,
+            !pr || pr.base.ref === deliveryTarget(flow).branch || (await this.observedBatchBase(flow, pr.base.ref)),
             'GitHub changed the PR base. Accept it in Destination before merging.'
           );
         }
@@ -3556,12 +3625,7 @@ class IssueFlows {
       if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
         await this.closureTasks.get(issue.id);
         this.resumeClosure(issue.id);
-      } else if (
-        block.kind === 'merge' &&
-        outcome?.status === 'completed' &&
-        outcome.result?.mergeOrigin === 'factory-confirmed' &&
-        this.read(issue).autoClose
-      ) {
+      } else if (autoCloseMerge(block, outcome, () => this.read(issue))) {
         await this.autoClose(issue.id);
       } else this.finishAttemptPlayback(issue, block, attempt, outcome);
     }

@@ -62,7 +62,12 @@ void test('Times only Verify commands and combines Early checks with the repair 
 
 void test('Publishes timings for completed jobs when a peer fails and compares against prior successful main runs', (t) => {
   const directory = fixtureDirectory(t);
-  const { test: aggregate, ...jobs } = workflow.jobs;
+  const { test: aggregate, ...otherJobs } = workflow.jobs;
+  const jobs = Object.fromEntries(
+    Object.entries(otherJobs).filter(([, job]) =>
+      job.steps.some(({ uses }) => uses === './.github/actions/verify-suite')
+    )
+  );
   assert.equal(aggregate.if, 'always()');
   assert.deepEqual(aggregate.needs, Object.keys(jobs));
   const report = aggregate.steps.find(({ name }) => name === 'Report Verify job timings');

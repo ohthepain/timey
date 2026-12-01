@@ -3,8 +3,8 @@
   "name": "Issues and Local notes use matching text styles after Interface State",
   "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--interface-state", "--sidebar-labels"],
   "source": {
-    "attemptId": "c5c8a546-1033-4413-8346-fc2fe59c41f2",
-    "checkout": "aa5af0fa42cfa5f73caf41de5a25741798887504",
-    "tree": "64ed1c0af7716a191552cbe7d4d03f7d5281e42d"
+    "attemptId": "9f222872-68b5-4013-9c69-fb3c0d5f1929",
+    "checkout": "08001abce5bb36cdbb419a8811ff458f4c8891cb",
+    "tree": "f9274d627eaa79010dd1c2c5108f2e176b988568"
   }
 }
