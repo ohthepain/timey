@@ -448,10 +448,13 @@ let workId;
 let passed = false;
 let failure;
 function expectedReportConsoleError({ text, location }) {
+  const sandboxBlock =
+    "Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.";
+  const source = location?.url;
+  if (text === sandboxBlock) return ['', 'about:srcdoc'].includes(source);
   return (
-    location?.url === 'about:srcdoc' &&
-    (text.startsWith("Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed") ||
-      text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates"))
+    source === 'about:srcdoc' &&
+    text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates")
   );
 }
 

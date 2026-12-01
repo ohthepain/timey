@@ -190,6 +190,7 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
   const first = await seedProjectChat(page, firstTitle, poll, service);
   const second = await seedProjectChat(page, secondTitle, poll, service);
   await projectAction(page, { action: 'draft', conversationId: second, draft: { text: secondDraft } });
+  await page.goto('/?projectTab=discuss&conversation=' + first);
   await openProjectChat(page, first, firstTitle);
   evidence.project = {
     headerVisibility: await assertChatHeaderHidden(page),
