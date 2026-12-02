@@ -21,7 +21,7 @@ import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.
 import { StrategyProvider } from './strategy-provider.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
-import { requireGroupProof } from './flow-group-proof.mjs';
+import { currentGroupAttempts, requireGroupProof, retainedGroupAttempt } from './flow-group-proof.mjs';
 import {
   deliveryReplayCandidate,
   exactDeliveryReceipt,
@@ -31,8 +31,7 @@ import {
   receiptRepairBrowserProof,
   savedDeliveryIdentity,
 } from './flow-repair-evidence.mjs';
-import { currentGroupAttempts, retainedGroupAttempt } from './flow-group-proof.mjs';
-import { evidencePath } from './stores/evidence.mjs';
+import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
 import {
   deliveryConnection,
@@ -716,6 +715,14 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     mergedAt: pr.merged_at,
     mergeCommit: contribution.revision,
     batchDelivery: batch.delivery,
+    batchCI: closureCI(
+      finalPR.number,
+      {
+        commit: finalPR.head,
+        tree: batch.delivery.tested?.commit === finalPR.head ? batch.delivery.tested.tree : undefined,
+      },
+      finalPR
+    ),
   };
 }
 
@@ -736,6 +743,35 @@ function assertMatchingDelivery(flow, workspace, number, delivered, merged) {
   );
 }
 
+function closureCI(pr, candidate, { checks = [], jobs, evidence }) {
+  return {
+    pr,
+    candidate,
+    checks,
+    jobs,
+    evidence,
+    ...(!checks.length && !jobs?.length && { unavailable: 'No CI observations were retained for this candidate.' }),
+  };
+}
+
+function closureIssueCI(root, delivered, candidate, receipt) {
+  if (receipt) {
+    try {
+      const { checks, jobs } = JSON.parse(readFileSync(retainedEvidencePath(root, receipt.path, receipt.sha256)));
+      if (checks?.length || jobs?.length)
+        return closureCI(delivered.number, candidate, { checks, jobs, evidence: receipt });
+    } catch {
+      // The receipt may no longer be readable. Retain the gap or the direct PR observations.
+    }
+  }
+  return closureCI(delivered.number, candidate, delivered.batchDelivery ? {} : delivered);
+}
+
+function closureBrowserGap(browser, repairBrowserProof, featureProof) {
+  if (!browser && !repairBrowserProof && featureProof?.current?.status !== 'passed')
+    return { browserUnavailable: 'No retained matching browser proof covers the delivery.' };
+}
+
 async function recordClosureDelivery(ctx, workspace, folder, provider, delivered) {
   const candidate = {
     head: delivered.head,
@@ -748,6 +784,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     pr: delivered.number,
     revision: delivered.mergeCommit,
   });
+  const testedIssueCandidate = { commit: candidate.head, tree: candidate.tree };
   const bossProof = ctx.flow.bossBatch
     ? bossClosureProof(
         ctx.evidenceRoot,
@@ -758,13 +795,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     : undefined;
   const identity = await resolveClosureDelivery(ctx, workspace, provider, delivered.mergeCommit, deliveryReceipt);
   const workProof = deliveryWorkProof(ctx, candidate, identity?.tree);
-  const replayCandidate = deliveryReplayCandidate({ commit: candidate.head, tree: candidate.tree }, identity);
-  const browser = receiptDeliveredBrowserReplay(
-    ctx.evidenceRoot,
-    deliveryReceipt,
-    { commit: candidate.head, tree: candidate.tree },
-    identity
-  );
+  const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
+  const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
   const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate, {
     delivered: identity,
     workProof,
@@ -774,9 +806,11 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   writeJson(path, {
     ...delivered,
     candidateTree: candidate.tree,
+    testedIssueCandidate,
     observedCheckoutRevision: git(ctx.evidenceRoot, 'rev-parse', 'HEAD'),
-    deliveredMergeRevision: delivered.mergeCommit,
+    deliveredMergeRevision: delivered.batchDelivery?.revision ?? delivered.mergeCommit,
     verificationRerun: false,
+    issueCI: closureIssueCI(ctx.evidenceRoot, delivered, testedIssueCandidate, deliveryReceipt),
     workProof,
     deliveryReceipt,
     delivered: identity,
@@ -784,6 +818,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     featureProof,
     bossProof,
     repairBrowserProof,
+    ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   });
   return {
     revision: candidate.head,
@@ -807,7 +842,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
         (file) => file && retainedClosureProof(ctx.evidenceRoot, file)
       ),
       ...(repairBrowserProof ? [repairBrowserProof.file] : []),
-      { path, sha256: digest(readFileSync(path)) },
+      { path, label: 'Close delivery evidence', sha256: digest(readFileSync(path)) },
     ],
   };
 }

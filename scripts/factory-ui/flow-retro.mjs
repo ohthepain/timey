@@ -11,10 +11,15 @@ import { redactValue } from './activity.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { exportRetroThread, groupVerificationTurns, repairTurns } from './flow-retro-thread.mjs';
 import { deliveryReplayCandidate, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
-import { retainedEvidencePath } from './stores/evidence.mjs';
 import { readFileSync } from 'node:fs';
 import { groupClosureProof } from './flow-group-closure.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
+import {
+  closeDeliveryReference,
+  readRetroEvidence,
+  retroBatchContributions,
+  retroRepairIndex,
+} from './flow-retro-delivery.mjs';
 
 function closureSnapshot(root, issue, flow) {
   return flow.closing?.groupProof ?? groupClosureProof(root, issue, flow, flow.workspace?.checkout);
@@ -43,21 +48,29 @@ async function retroHistory(service, { issue, flow, signal }) {
     .filter((block) => block.kind !== 'retro')
     .flatMap((block) => block.attempts.map((attempt) => ({ block: block.label, kind: block.kind, ...attempt })))
     .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+  const contributions = await retroBatchContributions(service, issue.id, flow);
+  const mergeAttempts = [...attempts.filter(isMergeEvidenceAttempt), ...contributions.filter(({ id }) => id)];
+  const mergeRepairs = mergeAttempts.flatMap((attempt) => optionalReference(retroRepairIndex(service.root, attempt)));
+  const threadAttempts = withIndexedRepairTurns(attempts, mergeAttempts, mergeRepairs);
   const threadIds = new Set(
     [
       ...boundConversationThreads(saved),
       ...timeline.map((event) => event.source?.threadId),
       ...attempts.map((entry) => entry.result?.threadId),
-      ...attempts.flatMap((entry) => repairTurns(entry).map(({ threadId }) => threadId)),
+      ...threadAttempts.flatMap((entry) => repairTurns(entry).map(({ threadId }) => threadId)),
       ...attempts.flatMap((entry) => groupVerificationTurns(entry).map(({ threadId }) => threadId)),
     ].filter(Boolean)
   );
-  const threads = await Promise.all([...threadIds].map((id) => readThread(service.codex, id, signal, attempts)));
+  const threads = await Promise.all([...threadIds].map((id) => readThread(service.codex, id, signal, threadAttempts)));
   signal.throwIfAborted();
   return {
     report: issue.content,
     timeline,
     attempts,
+    mergeAttempts,
+    mergeRepairs,
+    contributions,
+    closeDelivery: closeDeliveryReference(report, attempts),
     threads: threads.toSorted((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity)),
     groupClosure: closureSnapshot(service.root, issue, flow),
     coverage:
@@ -65,14 +78,40 @@ async function retroHistory(service, { issue, flow, signal }) {
   };
 }
 
-function retroEvidence(root, history) {
+function isMergeEvidenceAttempt({ kind, evidence = [] }) {
+  return kind === 'merge' || evidence.some(({ label }) => label === 'Merge repair index');
+}
+
+function withIndexedRepairTurns(attempts, mergeAttempts, indexes) {
+  const turns = new Map(indexes.map(({ attemptId, attempts = [] }) => [attemptId, attempts]));
+  return [...attempts, ...mergeAttempts.filter(({ contribution }) => contribution)].map((attempt) => {
+    const recorded = repairTurns(attempt);
+    const recovered = (turns.get(attempt.id) ?? []).flatMap(({ round, conversation }) => {
+      const id = `${attempt.id}-repair-${round}`;
+      if (!conversation?.turnId || recorded.some((turn) => turn.id === id)) return [];
+      return [{ repairTurn: { id, ...conversation } }];
+    });
+    return { ...attempt, evidence: [...(attempt.evidence ?? []), ...recovered] };
+  });
+}
+
+function retroEvidence(root, { mergeAttempts, mergeRepairs, contributions, closeDelivery, ...history }) {
   const directory = join(root, '.issues/factory-ui/flow-evidence', 'retro-' + randomUUID());
   const safe = redactValue({
     ...history,
-    repairs: exportRepairEvidence(root, directory, history.attempts),
-    mergeRepairs: exportMergeRepairs(root, directory, history),
-    mergeTimings: exportMergeTimings(root, directory, history.attempts),
-    deliveryReceipts: exportDeliveryReceipts(root, directory, history.attempts),
+    repairs: exportRepairEvidence(root, directory, [...history.attempts, ...contributions]),
+    mergeRepairs: mergeRepairs.map((entry, index) =>
+      exportMergeRepair(root, directory, entry, index + 1, history.threads, mergeAttempts)
+    ),
+    mergeTimings: exportMergeTimings(root, directory, mergeAttempts),
+    deliveryReceipts: exportDeliveryReceipts(root, directory, mergeAttempts),
+    batchContributions: contributions.map(({ id: attemptId, contribution, unavailable, evidenceUnavailable }) => ({
+      ...contribution,
+      attemptId,
+      unavailable,
+      evidenceUnavailable,
+    })),
+    closeDelivery: exportCloseDelivery(root, directory, closeDelivery),
     groupVerifications: exportGroupVerifications(root, directory, history),
   });
   const sections = Object.fromEntries(
@@ -85,6 +124,8 @@ function retroEvidence(root, history) {
       'mergeRepairs',
       'mergeTimings',
       'deliveryReceipts',
+      'batchContributions',
+      'closeDelivery',
       'groupVerifications',
       'groupClosure',
     ].map((key) => [key, writeDiscussionEvidence(directory, key + '.json', JSON.stringify(safe[key], null, 2))])
@@ -100,85 +141,126 @@ function exportRepairEvidence(root, directory, attempts) {
   return files.map(({ id, file }, index) => exportRepair(root, directory, id, file, index + 1));
 }
 
-function readRepairEvidence(root, { path, sha256 }, parentPath) {
-  const bytes = readFileSync(retainedEvidencePath(root, path, sha256, parentPath));
-  requireThat(digest(bytes) === sha256, 'The retained repair evidence digest changed.');
-  return bytes;
-}
-
 function exportMergeTimings(root, directory, attempts) {
-  return attempts
-    .filter(({ kind }) => kind === 'merge')
-    .map(({ id: attemptId, evidence = [] }, index) => {
-      const file = evidence.find(({ key }) => key === 'mergeTiming');
-      return {
-        attemptId,
-        timing: file
-          ? exportRepairAttachment(root, directory, file, `merge-timing-${index + 1}.json`)
-          : { unavailable: 'This Merge attempt has no retained timing evidence.' },
-      };
-    });
+  return attempts.map(({ id: attemptId, contribution, evidence = [] }, index) => {
+    const file = evidence.find(({ key }) => key === 'mergeTiming');
+    return {
+      attemptId,
+      contribution,
+      timing: file
+        ? exportRepairAttachment(root, directory, file, `merge-timing-${index + 1}.json`)
+        : { unavailable: 'This Merge attempt has no retained timing evidence.' },
+    };
+  });
 }
 
 function exportDeliveryReceipts(root, directory, attempts) {
   return attempts
-    .filter(({ kind, result }) => kind === 'merge' && result?.revision)
-    .filter(({ result }) => result.deliveryReceipt)
-    .map(({ id, result }, index) => exportDeliveryReceipt(root, directory, id, result.deliveryReceipt, index + 1));
+    .filter(({ result }) => result?.revision)
+    .map(({ id, result, contribution }, index) => ({
+      ...exportDeliveryReceipt(root, directory, id, result.deliveryReceipt, index + 1),
+      contribution,
+      reportedRevision: result.revision,
+    }));
 }
 
 function exportDeliveryReceipt(root, directory, attemptId, file, position) {
   const prefix = 'delivery-' + position;
+  if (!file) return { attemptId, receipt: { unavailable: 'No delivery receipt was linked.' } };
   try {
-    const bytes = readRepairEvidence(root, file);
+    const bytes = readRetroEvidence(root, file);
     const { candidate, delivered, comparisonTarget, jobs } = JSON.parse(bytes);
     const receipt = writeDiscussionEvidence(directory, prefix + '-receipt.json', bytes);
-    const proof = receiptRepairBrowserProof(root, file, candidate);
-    const repairBrowserProof = proof && {
-      ...proof,
-      file: exportRepairAttachment(root, directory, proof.file, prefix + '-repair-browser.json'),
+    return {
+      attemptId,
+      receipt,
+      candidate,
+      delivered,
+      comparisonTarget,
+      jobs: recordedDeliveryJobs(jobs),
+      ...exportReceiptBrowser(root, directory, file, deliveryReplayCandidate(candidate, delivered), prefix),
     };
-    const source = deliveryReplayCandidate(candidate, delivered);
-    const browser = receiptBrowserReplay(root, file, { head: source.commit, tree: source.tree });
-    const finalBrowser = browser && exportBrowserReplay(root, directory, browser, prefix);
-    return { attemptId, receipt, candidate, delivered, comparisonTarget, jobs, repairBrowserProof, finalBrowser };
   } catch (error) {
     return { attemptId, receipt: { sha256: file.sha256, unavailable: error.message } };
   }
 }
 
-function exportMergeRepairs(root, directory, { attempts, threads }) {
-  const indexes = attempts.flatMap(({ evidence = [] }) =>
-    evidence.filter(({ label }) => label === 'Merge repair index')
-  );
-  return indexes.map((file, index) => exportMergeRepair(root, directory, file, index + 1, threads));
+function recordedDeliveryJobs(jobs) {
+  return jobs?.length ? jobs : { unavailable: 'No CI jobs were retained.' };
 }
 
-function exportMergeRepair(root, directory, file, repairIndex, threads) {
-  try {
-    const { attemptId, attempts, delivery } = JSON.parse(readRepairEvidence(root, file));
-    const saved = new Map();
-    const copy = (source, parentPath = file.path) => {
-      if (!saved.has(source.sha256)) {
-        const name = `merge-repair-${repairIndex}-attachment-${saved.size + 1}.log`;
-        saved.set(source.sha256, exportRepairAttachment(root, directory, source, name, parentPath));
-      }
-      return saved.get(source.sha256);
-    };
-    return {
-      attemptId,
-      delivery,
-      attempts: attempts.map((entry) => exportRepairAttempt(root, entry, copy, file.path, threads)),
-    };
-  } catch (error) {
-    return { sha256: file.sha256, unavailable: error.message };
-  }
+function exportReceiptBrowser(root, directory, file, candidate, prefix) {
+  const proof = receiptRepairBrowserProof(root, file, candidate);
+  const replay = receiptBrowserReplay(root, file, { head: candidate.commit, tree: candidate.tree });
+  return {
+    repairBrowserProof: exportRepairProof(proof, (attachment) =>
+      exportRepairAttachment(root, directory, attachment, prefix + '-repair-browser.json')
+    ),
+    finalBrowser: exportOptionalReplay(root, directory, replay, prefix) ?? {
+      unavailable: 'No retained matching browser replay.',
+    },
+  };
+}
+
+function exportOptionalReplay(root, directory, replay, prefix) {
+  if (replay) return exportBrowserReplay(root, directory, replay, prefix);
+}
+
+function exportMergeRepair(
+  root,
+  directory,
+  { attemptId, attempts, delivery, contribution, file, unavailable },
+  position,
+  threads,
+  mergeAttempts
+) {
+  if (unavailable) return { attemptId, contribution, sha256: file?.sha256, unavailable };
+  const receipt = mergeAttemptReceipt(mergeAttempts, attemptId);
+  const prefix = `merge-repair-${position}`;
+  const saved = new Map();
+  const copy = (source, parentPath = file.path) => {
+    if (!saved.has(source.sha256)) {
+      const name = `${prefix}-attachment-${saved.size + 1}-${basename(source.path)}`;
+      saved.set(source.sha256, exportRepairAttachment(root, directory, source, name, parentPath));
+    }
+    return saved.get(source.sha256);
+  };
+  return {
+    attemptId,
+    contribution,
+    index: copy(file),
+    delivery: delivery ?? { unavailable: 'The repair index has no recorded delivery.' },
+    attempts: attempts.map((entry) => {
+      const round = exportRepairAttempt(root, entry, copy, file.path, threads);
+      const replay = exportRoundReplay(root, directory, receipt, entry, prefix);
+      return {
+        id: `${attemptId}-repair-${entry.round}`,
+        ...round,
+        replay,
+        browserUnavailable: roundBrowserGap(round.browserProof, replay),
+      };
+    }),
+  };
+}
+
+function mergeAttemptReceipt(attempts, attemptId) {
+  return attempts.find(({ id }) => id === attemptId)?.result?.deliveryReceipt;
+}
+
+function exportRoundReplay(root, directory, receipt, { repairedRevision, round }, prefix) {
+  if (!repairedRevision) return;
+  const replay = receiptBrowserReplay(root, receipt, { head: repairedRevision.commit, tree: repairedRevision.tree });
+  return exportOptionalReplay(root, directory, replay, `${prefix}-round-${round}-browser`);
+}
+
+function roundBrowserGap(proof, replay) {
+  if (!proof && !replay) return 'No matching repair browser replay was retained.';
 }
 
 function repairOutcome(root, result, parentPath) {
   if (!result) return {};
   try {
-    return JSON.parse(readRepairEvidence(root, result, parentPath));
+    return JSON.parse(readRetroEvidence(root, result, parentPath));
   } catch {
     return {};
   }
@@ -275,6 +357,8 @@ function exportRepairProof(proof, copy) {
 function exportRepairFailure(failure, copy) {
   return {
     ...failure,
+    ciUnavailable:
+      failure.ciRuns?.length || failure.ciFailure ? undefined : 'No CI observation was retained for this failure.',
     evidence: failure.evidence?.map((reference) => copy(reference)),
     checks: failure.checks?.map((check) => ({ ...check, log: check.log && copy(check.log) })),
   };
@@ -282,10 +366,70 @@ function exportRepairFailure(failure, copy) {
 
 function exportRepairAttachment(root, directory, file, name, parentPath) {
   try {
-    return writeDiscussionEvidence(directory, name, readRepairEvidence(root, file, parentPath));
+    const bytes = readRetroEvidence(root, file, parentPath);
+    return { ...writeDiscussionEvidence(directory, name, bytes), label: file.label };
   } catch (error) {
     return { sha256: file.sha256, unavailable: error.message };
   }
+}
+
+function exportCloseDelivery(root, directory, file) {
+  if (!file) return { unavailable: 'No Close delivery manifest was retained.' };
+  try {
+    const bytes = readRetroEvidence(root, file);
+    const record = JSON.parse(bytes);
+    const manifest = writeDiscussionEvidence(directory, 'close-delivery.json', bytes);
+    return { manifest, ...closeDeliveryDetails(root, directory, record) };
+  } catch (error) {
+    return { sha256: file.sha256, unavailable: error.message };
+  }
+}
+
+function closeDeliveryDetails(root, directory, record) {
+  const { batchDelivery, observedCheckoutRevision, verificationRerun } = record;
+  const candidate = record.testedIssueCandidate ?? { commit: record.head, tree: record.candidateTree };
+  const receipt = exportDeliveryReceipt(root, directory, undefined, record.deliveryReceipt, 'close');
+  return {
+    testedIssueCandidate: candidate,
+    deliveredMergeRevision: batchDelivery?.revision ?? record.deliveredMergeRevision,
+    observedCheckoutRevision,
+    verificationRerun,
+    issueCI: exportCloseCI(record, candidate, receipt),
+    batchCI: closeBatchCI(record),
+    ...closeBrowserEvidence(root, directory, record, receipt),
+  };
+}
+
+function closeBatchCI({ batchCI, batchDelivery, checks }) {
+  if (!batchDelivery) return;
+  return batchCI ?? { pr: batchDelivery.pr, candidate: batchDelivery.tested, checks };
+}
+
+function closeBrowserEvidence(root, directory, record, receipt) {
+  const browser = exportOptionalReplay(root, directory, record.browser, 'close-browser');
+  const repairBrowserProof = exportRepairProof(record.repairBrowserProof, (proof) =>
+    exportRepairAttachment(root, directory, proof, 'close-repair-browser.json')
+  );
+  return {
+    browser: browser ?? receipt.finalBrowser ?? { unavailable: 'No focused issue browser replay was retained.' },
+    repairBrowserProof: repairBrowserProof ?? receipt.repairBrowserProof,
+  };
+}
+
+function exportCloseCI(record, candidate, receipt) {
+  const ci = record.issueCI ?? { pr: record.number, candidate };
+  if (sameReceiptCandidate(receipt.candidate, candidate))
+    return { ...ci, jobs: ci.jobs ?? receipt.jobs, evidence: receipt.receipt };
+  return { ...ci, ...unlinkedCloseCI(record, ci) };
+}
+
+function sameReceiptCandidate(saved, candidate) {
+  return saved && saved.commit === candidate.commit && saved.tree === candidate.tree;
+}
+
+function unlinkedCloseCI(record, ci) {
+  if (!record.batchDelivery) return { checks: ci.checks ?? record.checks };
+  return { unavailable: ci.unavailable ?? 'No matching issue CI receipt was retained.' };
 }
 
 function workGroupProof({ artifacts }) {
@@ -342,7 +486,7 @@ function exportDeliveryReplays(root, directory, attempt, prefix, operations) {
       delivered,
       comparisonTarget,
       jobs,
-    } = JSON.parse(readRepairEvidence(root, deliveryReceipt));
+    } = JSON.parse(readRetroEvidence(root, deliveryReceipt));
     const source = deliveryReplayCandidate(candidate, delivered);
     const final = receiptBrowserReplay(root, deliveryReceipt, { head: source.commit, tree: source.tree });
     return browserReplays.map((replay, index) => ({
@@ -422,7 +566,7 @@ function exportLegacyVerification(root, directory, file, matching, prefix, threa
 function exportIndexedVerification(root, directory, attemptId, file, prefix, operations) {
   const linked = { attemptId, ...file.groupVerification, operations };
   try {
-    const { proof, logs } = JSON.parse(readRepairEvidence(root, file));
+    const { proof, logs } = JSON.parse(readRetroEvidence(root, file));
     return {
       ...linked,
       proof: proof && exportRepairAttachment(root, directory, proof, prefix + '-proof.json'),
@@ -480,7 +624,7 @@ function exportWorkVerification(root, directory, attempt, prefix, threads, opera
 function exportRepair(root, directory, attemptId, file, repairIndex) {
   const linked = { attemptId, ...file.repairTurn };
   try {
-    const { logs } = JSON.parse(readRepairEvidence(root, file));
+    const { logs } = JSON.parse(readRetroEvidence(root, file));
     return {
       ...linked,
       logs: logs.map((log, index) =>
@@ -531,7 +675,7 @@ export async function runRetro(service, ctx, create = createDiscussionRuntime) {
         [
           ctx.definition.prompt,
           'Use the issue report, timeline, attempts, and linked Codex turns as evidence. Preserve order within each thread. Use recorded repair attempt and turn IDs to link repairs before using timestamps for other events. State missing history and unclear ordering.',
-          'The evidence index links to the report, timeline, attempts, linked Codex turns, repair command logs, merge repair revisions, Merge timing intervals and unknown gaps, CI runs and failure attachments, delivery receipts with matching repair browser proof, group verification history, and the child proof snapshot from Close. Search and read relevant ranges across the history, including earlier attempts. Inspect relevant project files and recent Git work when useful. Cite evidence paths/revisions, distinguish observations from claims, and state which evidence was unavailable or not inspected.',
+          'The evidence index links to the report, timeline, attempts, linked Codex turns, Boss batch contribution receipts, revision-specific Close delivery evidence, repair command logs, merge repair revisions, Merge timing intervals and unknown gaps, CI runs and failure attachments, delivery receipts with matching repair browser proof, group verification history, and the child proof snapshot from Close. Search and read relevant ranges across the history, including earlier attempts. Inspect relevant project files and recent Git work when useful. Cite evidence paths/revisions, distinguish observations from claims, and state which evidence was unavailable or not inspected.',
           'Write the summary for the source issue report. Use plain language and short Markdown paragraphs or bullets to explain what happened, what problems you found, and why they mattered. The report adds the heading and any follow-up links. Classify each follow-up as investigation for an open question, bug for a defect, or feature for an improvement. An empty recommendation list is valid. Do not claim model descriptions prove actual checks, merge or acceptance.',
         ].join('\n\n')
       );
