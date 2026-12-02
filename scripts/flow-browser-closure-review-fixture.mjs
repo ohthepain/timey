@@ -10,7 +10,7 @@ export const closureReviewFixtures = {
   historical: { id: '20261201-review-historical', title: 'Historical closure fixture' },
   repeat: { id: '20261201-review-repeat', title: 'Keyboard shortcut fixture' },
   earlier: { id: '20261201-review-earlier', title: 'Earlier closure fixture' },
-  boss: { id: '20261201-review-boss', title: 'Boss batch closure fixture' },
+  boss: { id: '20261201-review-boss', title: 'Boss batch closure fixture', closeWithOutstandingProof: true },
 };
 
 export const reviewFixtureEvidence = {
@@ -63,6 +63,9 @@ export async function seedClosureReview({ service, project, root }) {
   await importFixture(project, boss);
   const flow = service.flows.read(service.flows.selected(boss.id));
   flow.bossBatch = 'closure-review-fixture-batch';
+  flow.bossContributions = [
+    { ...earlier, pr: 1, revision, head: revision, requestedProof: 'Verify the earlier contribution after delivery.' },
+  ];
   await service.flows.store.save(flow, flow.revision);
 }
 

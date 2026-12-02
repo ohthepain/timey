@@ -113,13 +113,6 @@
   flex-wrap: wrap;
   gap: 6px;
 }
-.local-note-control-icon,
-.floating-local-note .local-note-control-label {
-  display: none;
-}
-.floating-local-note .local-note-control-icon {
-  display: block;
-}
 .floating-local-note {
   position: fixed;
   z-index: 21;

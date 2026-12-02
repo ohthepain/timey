@@ -34,12 +34,13 @@ async function submitClose(dialog) {
   await dialog.waitFor({ state: 'hidden' });
 }
 
-async function closeIssue(page, poll, flows, { id, title }, previousDay = false) {
+async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingProof }, previousDay = false) {
   await page.goto('/?issue=' + id);
   await page.locator('#issue-title').filter({ hasText: title }).waitFor();
   await page.locator('#close-with-reason').click();
   const dialog = page.getByRole('dialog', { name: 'Close this issue' });
   await dialog.getByLabel('Reason', { exact: true }).selectOption('duplicate');
+  if (closeWithOutstandingProof) await dialog.getByLabel('Close with outstanding child proof').check();
   if (previousDay) await withEarlierClosureDate(() => submitClose(dialog));
   else await submitClose(dialog);
   assert.equal(flows.selected(id).closed, true);

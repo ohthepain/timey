@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "walk through the daily closure review on a disposable Factory project",
+  "command": ["node", "--test", "scripts/closure-review-tutorial.check.mjs"],
+  "expectedTests": ["walk through the daily closure review on a disposable Factory project"],
+  "source": {
+    "attemptId": "2ab803a6-c1ed-44cc-ab68-ff560fcba66d",
+    "checkout": "995239a6cc5830631ed9b8399a0e151874c3959b",
+    "tree": "fe981cec7f4b5ad99a66723e11dbe817941bd986"
+  }
+}

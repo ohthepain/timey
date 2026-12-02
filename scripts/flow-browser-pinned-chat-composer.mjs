@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { assertChatHeaderHidden } from './flow-browser-chat-style.mjs';
 import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 const issueId = '20261129-pinned-composer-issue';
@@ -189,10 +190,15 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
   const first = await seedProjectChat(page, firstTitle, poll, service);
   const second = await seedProjectChat(page, secondTitle, poll, service);
   await projectAction(page, { action: 'draft', conversationId: second, draft: { text: secondDraft } });
+  await page.goto('/?projectTab=discuss&conversation=' + first);
   await openProjectChat(page, first, firstTitle);
-  evidence.project = { unpinnedBounds: await observeDockLayout(page, ui.dock) };
+  evidence.project = {
+    headerVisibility: await assertChatHeaderHidden(page),
+    unpinnedBounds: await observeDockLayout(page, ui.dock),
+  };
   await issue.press('Enter');
   await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
   await ui.dock.waitFor({ state: 'hidden' });
   evidence.project.collapsedOnIssue = true;
 
@@ -329,6 +335,7 @@ async function scopedChatChecks({ page, poll, turns, evidence }, surface) {
   const ui = controls(page);
   await surface.open();
   await surface.transcript.waitFor();
+  const headerVisibility = await assertChatHeaderHidden(page);
   await ui.dock.waitFor();
   await surface.leave();
   await surface.destination.waitFor();
@@ -373,6 +380,7 @@ async function scopedChatChecks({ page, poll, turns, evidence }, surface) {
   await ui.pin.press('Space');
   await ui.dock.waitFor({ state: 'hidden' });
   evidence[surface.name] = {
+    headerVisibility,
     target,
     routed,
     reloadDraft,
@@ -431,9 +439,15 @@ export async function pinnedChatComposerBrowserChecks({ page, project, service, 
   const context = { page, service, poll, turns, evidence, screenshot };
   try {
     await page.goto('/');
+    await page.locator('.breadcrumb').waitFor();
+    await page.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
     const projectChats = await projectChecks(context);
     for (const surface of [issueSurface(page), folderSurface(page, folder.id), nightSurface(page, run, otherRun)])
       await scopedChatChecks(context, surface);
+    await page.locator('#open-issues button[data-folder="' + folderName + '"]').press('Enter');
+    await page.locator('#folder-chat-toggle').click();
+    await page.locator('#folder-chat [role="log"]').waitFor();
+    evidence.embeddedFolderChat = await assertChatHeaderHidden(page);
     await unavailableChecks(context, projectChats);
     await projectAction(page, { action: 'close', conversationId: projectChats.first });
   } finally {

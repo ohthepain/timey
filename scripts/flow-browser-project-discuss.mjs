@@ -238,6 +238,8 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     'Queued remove was not retained.'
   );
   const held = attachedSession().messages.find((m) => m.role === 'user' && m.text === 'Hold response');
+  await page.mouse.move(0, 0);
+  await messages.locator(`[data-discuss-message="${held.id}"]`).hover();
   await page.locator(`[data-discuss-edit="${held.id}"]`).click();
   assert.equal(await page.locator('#discuss-draft').inputValue(), 'Hold response');
   assert.equal(calls.length, 4);
