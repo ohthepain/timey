@@ -11,6 +11,14 @@ no explicit take/skip decision exists. These skips end factory responsibility;
 they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
+For a sealed Boss batch, Merge fetches the destination and prepares the combined
+candidate locally before opening the final pull request. It resolves conflicts
+and runs the full local suite and compatibility checks on that candidate. A
+protected batch repair goes through the same local gates before Factory pushes
+its repair branch or opens its PR. If the destination advances during the checks,
+Factory fetches it and verifies the updated combination. GitHub's required checks
+still gate both protected merges.
+
 ## Default draft PR handoff
 
 Implement within the approved scope, attempt relevant checks once for each changed

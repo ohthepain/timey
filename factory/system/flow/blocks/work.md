@@ -61,7 +61,11 @@ when one is available. Save temporary evidence files in an ignored location insi
 the checkout. Report any gap and why the proof could not be collected in the
 response. Finish available implementation and verification steps before returning. Missing
 measurements or uncollected proof are unfinished work to continue in the same
-conversation. Use `failure` only for a concrete blocker, paired with `blocker`:
+conversation. Use `failure` only for a concrete blocker. A demonstrated defect in
+Factory itself that stops Work on a bug issue can pair `failure` with `factoryBug`.
+Identify the affected Factory code, reproducible diagnostic, and retained evidence.
+Boss handles the separate repair and restart. For other failures, pair `failure`
+with `blocker`:
 `human-input`, `permission-denied`, `permission-unavailable`, or
 `external-dependency`. Explain the specific input, permission or dependency
 preventing progress. Never make a required human decision yourself.

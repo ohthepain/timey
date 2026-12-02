@@ -121,7 +121,9 @@ while one shared refresh runs in the background. Polling starts another refresh
 no sooner than 30 seconds after the previous refresh finishes. After a server
 restart, cached issues remain read-only until storage is confirmed. A failed
 refresh shows a warning and preserves cached browsing. Shared edits and execution
-still wait for fresh authoritative checks. Opening an issue refreshes its retained
+still wait for fresh authoritative checks. Postgres reads the selected reports,
+flows, and sequential memberships in batches during a shared refresh.
+Opening an issue refreshes its retained
 evidence manifest in the background. Issue views and evidence listings use
 manifest metadata. Opening a file or command log verifies the requested bytes
 against the saved digest and reuses a valid local copy. A log stored in chunks
@@ -242,6 +244,12 @@ changes and runs wait for storage. An existing Work attempt can finish locally;
 its retained result remains pending until synchronization succeeds. Local Stop
 still cancels the owning runner. Remote Stop remains a request until its owner
 acknowledges it, and neither a lost connection nor elapsed time releases a claim.
+
+Active attempts retain progress on the owning runner as it arrives. The runner
+checks shared ownership and remote Stop requests every five seconds. It publishes
+periodic shared progress and Flow updates about every 30 seconds. When an
+attempt enters a checkpoint wait or finishes, the runner flushes pending
+progress before yielding capacity or confirming the result.
 
 ## Finish an interrupted deletion
 

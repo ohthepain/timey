@@ -1044,7 +1044,9 @@ enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`
 retains and resolves immutable evidence without rewriting hashed proof JSON.
 `stores/postgres-connection.mjs` tests access to an existing target or the
 Postgres maintenance database, then idempotently creates a missing dedicated
-database only through the explicit Postgres settings setup action.
+database only through the explicit Postgres settings setup action. The PostgreSQL
+record provider uses a byte-ordered index for prefix reads and their pagination
+cursors, so narrow reads can skip unrelated records even on locale-sorted databases.
 `stores/asset-claims.mjs` uses the S3 upload registry to coordinate writes,
 reference publication, and deletion for each physical object. The record
 provider includes a bounded reference projection with large records and their
@@ -1213,6 +1215,14 @@ and target revision. `flow-merge-github.mjs` bounds transient GitHub observation
 and merge retries, reconciling uncertain writes before repeating them. Merge
 uses GitHub's configured checks and reviews for the exact PR head. Close
 records the merged PR receipt and the candidate tree alongside Work proof.
+`flow-factory-blocker.mjs` recognizes an explicit `factoryBug` diagnosis on a
+blocked bug issue's Work or Merge. It retains the attempt, evidence, and
+originating runner. `boss-restart.mjs` saves the recovery operation and Boss
+Chat outcomes. `boss-repair-issue.mjs` uses the normal Work, Publish, and
+protected Merge blocks for the linked repair. `boss-restart-process.mjs`
+prepares the merged checkout and supervises the existing graceful restart.
+Flow Service records the recovery ID when it admits the resumed attempt so
+interrupted recovery reconciles the saved admission.
 `flow-human-input.mjs` describes required PR review and derives the outstanding
 request from retained attempts, including legacy review blockers. Flow views and
 sidebar rows expose it separately from execution status; the UI offers explicit

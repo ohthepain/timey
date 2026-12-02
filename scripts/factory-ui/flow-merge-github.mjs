@@ -17,8 +17,8 @@ export function mergeGitHubProvider(provider, ctx, connection) {
         const { merge } = await provider.ready(actual, actual.head.ref, head);
         return { ...merge, mergeOrigin: 'observed-merged' };
       },
-      validate(replaying) {
-        if (replaying) settings.authorize();
+      async validate(replaying) {
+        if (replaying) await settings.authorize();
       },
       write: () => provider.merge(number, head, settings),
     });

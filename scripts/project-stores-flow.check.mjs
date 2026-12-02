@@ -909,6 +909,58 @@ test('manual operation admits no execution and releases local activity when atom
   assert.equal(executions, 1);
 });
 
+test('active work checks ownership between shared checkpoints and flushes before releasing its claim', async (t) => {
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const f = await fixture(t, async ({ onProgress }) => {
+    onProgress('First output.\n');
+    entered.resolve(onProgress);
+    await finish.promise;
+    return { summary: 'Finished' };
+  });
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const issue = f.flows.selected(f.id);
+  await f.flows.start(
+    issue,
+    f.flows.read(issue),
+    { blockId: f.blockId, action: 'start' },
+    f.flows.catalog.read().entries
+  );
+  const active = f.flows.active.get(f.id);
+  const onProgress = await entered.promise;
+  const progressKey = 'progress/' + f.id + '/' + active.attemptId;
+  const checkpoints = [];
+  const synchronize = f.flows.synchronizeAttempt.bind(f.flows);
+  f.flows.synchronizeAttempt = (...args) => {
+    const task = synchronize(...args);
+    checkpoints.push(task);
+    return task;
+  };
+  try {
+    const revision = (await f.project.readIssue(f.id)).flow.revision;
+    for (let tick = 1; tick <= 6; tick++) {
+      t.mock.timers.tick(5000);
+      assert.equal(checkpoints.length, tick);
+      await checkpoints.at(-1);
+      if (tick < 6) {
+        assert.equal((await f.project.readIssue(f.id)).flow.revision, revision);
+        assert.equal(await f.records.get(progressKey), null);
+      }
+    }
+    assert.match((await f.project.readIssue(f.id)).flow.blocks.at(-1).attempts.at(-1).output, /First output/);
+    const progress = await f.records.get(progressKey);
+    onProgress('Final output.\n');
+    finish.resolve();
+    await active.task;
+    assert.ok((await f.records.get(progressKey)).value.sequence > progress.value.sequence);
+    assert.equal(await f.records.get('claims/' + f.id), null);
+    assert.match((await f.project.readIssue(f.id)).flow.blocks.at(-1).attempts.at(-1).output, /Final output/);
+  } finally {
+    finish.resolve();
+    await active.task;
+  }
+});
+
 test('manual operation coalesces checkpoints and waits for an in-flight save before completion', async (t) => {
   const f = await fixture(t);
   const { runOwnedOperation } = await import('./factory-ui/stores/owned-operation.mjs');

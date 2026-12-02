@@ -11,7 +11,9 @@ hosts.
 A blocked update keeps Factory running. The banner explains the blocker and
 offers **Retry checkout update** after it is resolved. If the checkout has
 local changes, save those changes before retrying. If Git has an unfinished
-operation, inspect it in the installed checkout.
+operation, inspect it in the installed checkout. If a manual restart starts
+Factory on the same target branch at a revision containing the requested merge,
+Factory clears the saved request and its warning.
 
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
@@ -850,6 +852,20 @@ coordinator locks before handing the installed listener to a replacement on the
 same port. It installs no build. Saved chats, pending questions and progress
 remain in the project. The button is hidden on preview copies and while a restart
 is already in progress.
+
+When Work or Merge reports a demonstrated Factory defect on a bug issue, Boss
+Chat records **Restart required for issue** with links to the blocked block and
+the repair issue. Boss runs the linked repair through Work, Publish, and Merge.
+Work retains focused check results. The separate **Boss fix** PR uses the
+protected destination and its required checks.
+
+After GitHub confirms the merge, Boss prepares a clean checkout that contains
+the repair and the running Factory revision. The graceful restart drains
+active work before the replacement starts. The original block continues after
+Factory verifies the replacement's issue page, queue, process, and revision.
+Boss Chat records the outcomes. A failed repair or unverified restart leaves
+the block and its evidence available. Interrupted recovery reconciles the
+saved issue, PR, and continuation before taking another action.
 
 The right edge of the header shows the first seven characters of the commit
 from which Factory started. Select the hash to copy the full commit ID. The

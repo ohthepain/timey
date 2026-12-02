@@ -193,6 +193,9 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
       get(key) {
         return this.records.get(key);
       },
+      getMany(keys) {
+        return this.records.getMany?.(keys) ?? Promise.all(keys.map((key) => this.get(key)));
+      },
       list(prefix, select) {
         return this.records.list(prefix, select);
       },

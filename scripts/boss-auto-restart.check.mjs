@@ -142,12 +142,13 @@ exec git "$@"
   };
 }
 
-async function startFixture(t) {
+async function startFixture(t, prepare = () => {}) {
   const evidence = resolve('.issues/evidence');
   mkdirSync(evidence, { recursive: true });
   const root = mkdtempSync(join(evidence, 'boss-auto-restart-'));
   const checkouts = prepareCheckouts(root);
   const { checkout, project, upstream } = checkouts;
+  prepare(checkouts);
   const speechFile = join(root, 'speech.jsonl');
   const audio = process.env.FACTORY_RESTART_PROOF_AUDIO;
   const child = fork(join(checkout, 'scripts/factory-ui.mjs'), ['--project', project, '--port', '0'], {
@@ -206,6 +207,25 @@ async function startFixture(t) {
         : [],
   };
 }
+
+test('a manual restart on a newer target clears the saved Auto-restart warning', async (t) => {
+  let replacement;
+  const fixture = await startFixture(t, ({ checkout, project, upstream, revision }) => {
+    git(checkout, 'fetch', upstream, branch);
+    git(checkout, 'merge', '--ff-only', 'FETCH_HEAD');
+    replacement = updateFile(checkout, 'tracked.txt', 'newer\n', 'Advance installed Factory');
+    const directory = join(project, '.issues/factory-ui');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      join(directory, 'boss-auto-restart.json'),
+      JSON.stringify([{ id: 'blocked-batch', repository, branch, remote: 'origin', revision, phase: 'blocked' }])
+    );
+  });
+  const live = await readRuntime(fixture.url);
+  assert.equal(live.revision, replacement);
+  assert.equal(live.server.autoRestart, null);
+  assert.deepEqual(fixture.speech(), []);
+});
 
 async function post(fixture, path, body) {
   const { url } = fixture;

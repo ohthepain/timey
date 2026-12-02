@@ -20,7 +20,11 @@ Your words and the agent's clarified fields. It is the required first block.
 The issue flow stores the settings for Starting point and Destination.
 Older records preserve their settings from the former Target block.
 A starting point records the full Git ref, display name and exact base commit.
-New issues start from the configured delivery branch. Destination follows the
+New issues select the configured delivery branch. When Work creates its first
+checkout, Factory fetches the selected remote branch or reads the selected local
+branch tip and records that commit as the workspace base. If the remote fetch
+fails, Work reports the error before creating the checkout. Later runs reuse the
+saved checkout. Destination follows the
 starting branch on the configured remote until explicitly pinned. An existing
 PR establishes the locked Destination. External base changes require explicit
 acceptance before Publish or Merge. For an idle, unpublished issue, choose a new

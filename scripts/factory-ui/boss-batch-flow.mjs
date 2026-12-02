@@ -51,12 +51,11 @@ async function batchIssueInput(controller, config, batch) {
   const target = { ...flowTarget(root), remote: config.remote, branch: config.target };
   const flow = newFlow({ ...metadata, content: report }, target, catalog);
   const [request] = flow.blocks;
-  const publish = { ...makeBlock('publish', [request.id], false, catalog), id: 'publish', flowKey: 'publish' };
-  const merge = { ...makeBlock('merge', [publish.id], false, catalog), id: 'merge', flowKey: 'merge' };
+  const merge = { ...makeBlock('merge', [request.id], false, catalog), id: 'merge', flowKey: 'merge' };
   request.data = { wording, fields: { type: 'feature', goal: title }, runRetro: true };
   const close = flow.blocks.find(({ kind }) => kind === 'close');
   close.after = [merge.id];
-  flow.blocks = [request, publish, merge, close];
+  flow.blocks = [request, merge, close];
   flow.folder = batchFolder;
   flow.destination = { branch: target.branch };
   flow.bossBatch = batch.id;

@@ -49,7 +49,7 @@ import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { flowClosureArtifact, publishFlowPR } from './flow-delivery.mjs';
 import { mergeFlowPR } from './flow-merge.mjs';
 import { runWorkVerification, resumeWorkDependencies, workVerificationScript } from './flow-verification.mjs';
-import { moveIssueBase, startingBranchUpstream, updateIssueBranch } from './flow-update-branch.mjs';
+import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBranch } from './flow-update-branch.mjs';
 import { runRetro } from './flow-retro.mjs';
 import { groupProofRequest, sequentialProofBlocker, withGroupProof } from './flow-group-proof.mjs';
 import { sourceObservation } from './flow-group-scope.mjs';
@@ -63,6 +63,7 @@ import { isInvestigation } from './investigation-records.mjs';
 import { investigationSnapshot, removeInvestigationSnapshot } from './investigation-snapshot.mjs';
 import { inquiryKinds, investigationOutputKinds } from './investigation-flow.mjs';
 import { investigationOutputExecution } from './investigation-output-execution.mjs';
+import { eligibleFactoryBlocker, factoryBlockerReport } from './flow-factory-blocker.mjs';
 
 const readOnlyBlocks = new Set([
   'request',
@@ -127,7 +128,7 @@ export function createFlowExecutor(service, options = {}) {
       const context = {
         ...ctx,
         evidenceRoot: service.root,
-        definition,
+        definition: batchPublicationDefinition(ctx, catalog) ?? definition,
         signal: controller.signal,
         onProgress: (text, step = false) => {
           if (step) onStep(text);
@@ -368,7 +369,7 @@ async function workspaceFor(service, ctx, prepare = true) {
     : {
         checkout: join(service.root, '.issues/issue-work', ctx.issue.id + suffix),
         branch: `codex/issue-${ctx.issue.issueNumber ?? ctx.issue.id}${suffix}`,
-        base: startingRevision(service.root, ctx.flow),
+        base: await newWorkspaceBase(service, ctx),
       };
   const managed = realpathSync(join(service.root, '.issues'));
   const path = resolve(workspace.checkout);
@@ -456,6 +457,22 @@ function startingRevision(root, flow) {
   } catch {
     return git(root, 'rev-parse', '--verify', `refs/heads/${target.branch}`);
   }
+}
+
+async function newWorkspaceBase(service, ctx) {
+  const { root } = service;
+  const point = startingPoint(ctx.flow);
+  if (ctx.block.kind !== 'work' || !point) return startingRevision(root, ctx.flow);
+  const readGit = (...args) => git(root, ...args);
+  if (point.ref.startsWith('refs/heads/')) return readGit('rev-parse', '--verify', point.ref + '^{commit}');
+  const upstream = await startingBranchUpstream(ctx.flow, readGit);
+  ctx.onStep?.('Fetching the latest commit from the starting branch.');
+  const log = join(evidenceDirectory(service, ctx), 'starting-branch.log');
+  const base = await fetchIssueTarget(root, upstream, (command, args) =>
+    executeCommand({ command, args, cwd: root, log, signal: ctx.signal, onProgress: ctx.onProgress })
+  );
+  ctx.signal.throwIfAborted();
+  return base;
 }
 
 function guardBlock(service, ctx, operation, base) {
@@ -613,11 +630,16 @@ function workFocusedResult(kind, output, checkout, head) {
   return result;
 }
 
-function modelArtifacts(definition, output, workspace, response) {
+function reportedFactoryBug(ctx, recorded) {
+  if (typeof recorded?.failure !== 'string' || !recorded.failure.trim()) return;
+  if (eligibleFactoryBlocker(ctx.issue, ctx.flow, ctx.block)) return factoryBlockerReport(recorded);
+}
+
+function modelArtifacts(ctx, output, workspace, response) {
   const recorded = modelManifest(output);
   const files = {};
   const values = {};
-  for (const artifact of definition.artifacts) {
+  for (const artifact of ctx.definition.artifacts) {
     const { key, kind, label } = artifact;
     if (kind === 'value' && Object.hasOwn(recorded?.values ?? {}, key)) values[key] = recorded.values[key];
     if (kind !== 'file') continue;
@@ -631,10 +653,12 @@ function modelArtifacts(definition, output, workspace, response) {
     }
   }
   const failure = typeof recorded?.failure === 'string' && recorded.failure.trim();
+  const factoryBug = reportedFactoryBug(ctx, recorded);
   return {
     artifacts: { values, files },
     evidence: [response, ...Object.values(files).filter((item) => item !== response)],
     ...(failure ? { status: 'blocked', summary: failure.slice(0, 1200) } : {}),
+    ...(factoryBug && { factoryBug }),
     ...(recorded?.blocker === 'human-input' ? { blocker: 'human-input' } : {}),
   };
 }
@@ -652,11 +676,19 @@ function commandArtifacts(definition, result) {
   return { values, files };
 }
 
-function runMergeRepair(service, ctx, owned, options, error, round, record) {
-  return runMergeModel(service, { ...ctx, continuing: ctx.continuing || error.resumeRepair || round > 1 }, owned, {
-    ...options,
-    repair: { ...record, error, round },
-  });
+async function runMergeRepair(service, ctx, owned, options, error, round, record) {
+  const repair = await runMergeModel(
+    service,
+    { ...ctx, continuing: ctx.continuing || error.resumeRepair || round > 1 },
+    owned,
+    {
+      ...options,
+      repair: { ...record, error, round },
+    }
+  );
+  if (repair.factoryBug)
+    throw Object.assign(Error(repair.summary), { factoryBug: repair.factoryBug, evidence: repair.evidence });
+  return repair;
 }
 
 async function runMergeModel(service, ctx, owned, options) {
@@ -727,7 +759,12 @@ async function runBranchConflictRepair(service, ctx, owned, options, paths, targ
       id: ctx.attempt.id + '-conflict-' + target + '-' + recovery.attempt,
       branchConflictTarget: target,
     },
-    block: { ...ctx.block, prompt: '', skill: null },
+    block: {
+      ...ctx.block,
+      attempts: ctx.block.attempts?.filter((attempt) => attempt.id !== ctx.attempt.id),
+      prompt: '',
+      skill: null,
+    },
     definition: { ...ctx.definition, prompt: task, artifacts: ctx.definition?.artifacts ?? [] },
   };
   try {
@@ -793,8 +830,12 @@ function modelCommandProgress(ctx) {
 const liveProofHandoff =
   'Identify each explicit child proof requirement for live behavior. This assignment does not authorize that side effect or attest to physical observations. Report the actual check in top-level flow-result liveProofRequirements as [{"id":"child ID","check":"required live behavior to observe","source":"live-observation"}]. Use "live-observation" for physical or other directly observed behavior and "live-github" for a disposable GitHub check. Complete independent work. Record any missing live observation even if a fixture, focused check, or suite passes. Omit those children from the subIssueProof file unless reporting an actual failure distinct from the pending live check.';
 
+const factoryBlockerHandoff =
+  'If a defect in Factory itself prevents this block from continuing, include a failure and a top-level factoryBug string in flow-result. Describe the affected Factory code, the reproducible diagnostic and the evidence already retained. This asks Boss to repair Factory separately and restart it. Use this only for a demonstrated Factory defect. Issue code failures, missing dependencies, required checks, permissions and human decisions retain their existing handling.';
+
 function modelPrompt(ctx, options) {
   if (options.branchConflictTask) return options.branchConflictTask;
+  const factoryBugHandoff = eligibleFactoryBlocker(ctx.issue, ctx.flow, ctx.block) && factoryBlockerHandoff;
   if (options.workBase)
     return blockInput(ctx, {
       workExecution: {
@@ -806,6 +847,7 @@ function modelPrompt(ctx, options) {
           'When an interactive tool request is declined, continue with the tools available. If a required check still needs a person, identify the tool, the action it requires, and the proof it blocks.',
       },
       ...(ctx.issue.issue_group || ctx.proofChildren ? { liveProofHandoff } : {}),
+      ...(factoryBugHandoff && { factoryBugHandoff }),
       workComparisonBase: options.workBase,
       destinationRevision: options.destinationRevision,
       formatAndAuditCommand: [
@@ -830,12 +872,21 @@ function modelPrompt(ctx, options) {
       'Reproduce and repair inherited test failures, formatting failures, and new Fallow findings that block delivery. Name the exact failed tests, assertions and errors from the supplied evidence. Reproduce those cases with focused commands before editing, including required predecessor scenarios for order-dependent failures and GitHub environment differences. Repair the demonstrated cause and run those cases first. Add or update a dedicated PR repair check that runs the failed cases before the broad suite and reports each result by name. Preserve assertions and coverage. Record focused commands and actual results, commit the repair and return promptly so Factory can push the candidate and wait for GitHub; do not duplicate full-suite runs inside the repair worker or add unrelated cleanup.',
       'List checkout-local command log files in flow-result repair.logs so Factory copies them into the attempt evidence.',
       ...(ctx.issue.issue_group ? [liveProofHandoff] : []),
+      ...(options.repair.error.conflict
+        ? [
+            'Resolve the pending local Git merge and stage the resolved paths. Commit the merge with git commit --no-edit to retain the Merge-Conflict trailers prepared by Factory.',
+          ]
+        : []),
       'Preserve the issue and target history. Commit the repaired candidate in this checkout. Factory will push the repaired commit and wait for GitHub checks.',
       'Request needed native command permission first. If a product decision, unrelated change, unavailable permission, or denied request blocks repair, stop and end your response with a flow-result fenced JSON object containing a failure string that names the blocker.',
-    ].join('\n'),
+      factoryBugHandoff,
+    ]
+      .filter(Boolean)
+      .join('\n'),
     failure: options.repair.error.message,
     resumedFrom: options.repair.error.resumeRepair,
     failedRevision: options.repair.error.failedRevision,
+    conflict: options.repair.error.conflict,
     ciRuns: options.repair.error.githubRuns,
     evidence: options.repair.evidence,
     failedChecks: options.repair.failedChecks,
@@ -884,6 +935,7 @@ function modelLiveProof(ctx, options) {
 async function checkWorkResponse(ctx, options, workspace, folder, round, output, prompt) {
   if (ctx.block.kind !== 'work') return {};
   const manifest = modelManifest(output);
+  if (reportedFactoryBug(ctx, manifest)) return {};
   const progress = (ctx.workProgress ??= createWorkProgress());
   const followup = progress.followup(manifest, prompt);
   if (followup) return { repairPrompt: followup, failedChecks: [] };
@@ -1320,7 +1372,7 @@ async function runModel(service, ctx, owned, options) {
     recordModelMessage(service, ctx, options, threadId, 'result', output);
     retain({ status: 'idle' });
     const response = { path: outputPath, label: 'Block response', sha256: digest(readFileSync(outputPath)) };
-    const retained = modelArtifacts(ctx.definition, outputs.at(-1), workspace, response);
+    const retained = modelArtifacts(ctx, outputs.at(-1), workspace, response);
     retained.evidence.push(...turns.evidence(outputs.at(-1), workspace, retained.artifacts.files.log));
     outputExecution?.complete(modelManifest(outputs.at(-1)), retained);
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
@@ -1421,6 +1473,11 @@ async function runReconciledCommand(service, ctx, options) {
   return result;
 }
 
+function batchPublicationDefinition({ flow, block }, catalog) {
+  if (!flow.bossBatch || block.kind !== 'publish') return;
+  return catalog.read().entries.find(({ id }) => id === 'merge');
+}
+
 async function runCommand(service, ctx, options) {
   ctx.signal.throwIfAborted();
   const kind = ctx.block.kind;
@@ -1459,7 +1516,9 @@ async function runCommand(service, ctx, options) {
     );
   if (kind === 'publish') {
     const workspace = await workspaceFor(service, ctx);
-    const published = await publishFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), options);
+    if (ctx.flow.bossBatch) await reconcileMergeRepair(service, ctx, workspace, options);
+    const publish = ctx.flow.bossBatch ? mergeFlowPR : publishFlowPR;
+    const published = await publish(service, ctx, workspace, evidenceDirectory(service, ctx), options);
     return {
       ...commandResult(service, ctx, published.result, published.summary, published.evidence),
       workspace: published.workspace,

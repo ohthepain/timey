@@ -248,7 +248,10 @@ function mergeExecutor(service, provider, remote, currentPR) {
       assert.equal(error.code, 'target-conflict');
       assert.equal(git(pr.checkout, 'rev-parse', 'MERGE_HEAD'), pr.initialTarget);
       assert.equal(git(pr.checkout, 'diff', '--name-only', '--diff-filter=U'), 'source.txt');
-      const head = commitFile(pr.checkout, 'source.txt', issueLine + targetLine);
+      writeFileSync(join(pr.checkout, 'source.txt'), issueLine + targetLine);
+      git(pr.checkout, 'add', 'source.txt');
+      git(pr.checkout, 'commit', '--no-edit');
+      const head = git(pr.checkout, 'rev-parse', 'HEAD');
       pr.events.push({ action: 'Owning issue repair committed', head, target: pr.initialTarget });
       return { status: 'completed', summary: 'Preserved both edits in the local merge.', evidence: [] };
     },

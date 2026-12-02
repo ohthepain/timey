@@ -110,26 +110,11 @@ export async function runOwnedOperation(flows, options) {
   return (await startOwnedOperation(flows, options)).task;
 }
 
-function operationCheckpoint(flows, issue, owner, controller) {
-  let pending;
-  const timer = setInterval(() => {
-    pending ||= flows
-      .synchronizeAttempt(issue, owner, controller)
-      .catch((error) => flows.pause(issue.id, 'Waiting for shared storage: ' + redactValue(error.message)))
-      .finally(() => {
-        pending = null;
-      });
-  }, 5000);
-  timer.unref();
-  return () => {
-    clearInterval(timer);
-    return pending;
-  };
-}
-
 async function executeOperation(flows, { issue, admitted, block, attempt, controller, run }) {
   const context = operationContext(flows, issue, admitted, block, attempt, controller);
-  const checkpoint = operationCheckpoint(flows, issue, admitted.owned.storeOwner, controller);
+  const stopCheckpoint = flows.attemptCheckpoints(issue, admitted.owned.storeOwner, controller, {
+    onError: (error) => flows.pause(issue.id, 'Waiting for shared storage: ' + redactValue(error.message)),
+  });
   let result;
   let failure;
   try {
@@ -137,7 +122,7 @@ async function executeOperation(flows, { issue, admitted, block, attempt, contro
   } catch (error) {
     failure = error;
   } finally {
-    await checkpoint();
+    await stopCheckpoint();
   }
   const outcome = terminalOutcome(flows, issue, block, attempt, result, failure, controller);
   await runMetadataOperation(flows.service.projectStores, () =>
