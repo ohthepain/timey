@@ -56,6 +56,7 @@ const serverControlUI = (() => {
     const element = panel();
     refreshOpenActions(value, request);
     state = value;
+    showAutoRestart(value.autoRestart, request);
     const count = element.querySelector('[data-server-count]');
     if (count) count.textContent = counts(state);
     if (count)
@@ -118,6 +119,35 @@ const serverControlUI = (() => {
     document.dispatchEvent(
       new CustomEvent('factory-actions-paused', { detail: requestedPause ?? state.phase !== 'idle' })
     );
+  }
+  function showAutoRestart(restart, request) {
+    const banner = document.getElementById('auto-restart-banner');
+    if (!banner) return;
+    banner.hidden = !restart;
+    if (!restart) return;
+    const { branch, phase, reason } = restart;
+    const messages = {
+      pending: `Factory restart pending. Boss merged a batch into ${branch}. Waiting for Boss to be idle.`,
+      updating: `Updating the Factory checkout from ${branch}.`,
+      blocked: `Factory is still running. Auto-restart is blocked. ${reason}`,
+      restarting: 'Restarting Factory after the Boss batch merge.',
+    };
+    const message = banner.querySelector('[data-auto-restart-message]');
+    if (message.textContent !== messages[phase]) message.textContent = messages[phase];
+    configureAutoRestartRetry(banner, phase === 'blocked', request);
+  }
+  function configureAutoRestartRetry(banner, blocked, request) {
+    const retry = banner.querySelector('[data-auto-restart-retry]');
+    const error = banner.querySelector('[data-auto-restart-error]');
+    retry.hidden = !blocked;
+    retry.disabled = busy;
+    if (retry.hidden) error.textContent = '';
+    retry.onclick = () => {
+      error.textContent = '';
+      void change('server-auto-restart-retry', request, (problem) => {
+        error.textContent = problem;
+      });
+    };
   }
   function refreshOpenActions(value, request) {
     const dialog = actionsDialog();
@@ -319,7 +349,7 @@ const serverControlUI = (() => {
       ? 'New work is paused. Finishing current actions.'
       : 'Restarting the installed UI…';
   }
-  async function change(path, request) {
+  async function change(path, request, showFailure = showProblem) {
     if (busy) return;
     busy = true;
     let problem = null;
@@ -333,11 +363,11 @@ const serverControlUI = (() => {
       busy = false;
       requestedPause = null;
       show(state, request);
-      showProblem(problem);
+      if (problem) showFailure(problem);
     }
   }
   function showProblem(problem) {
-    if (problem) panel().querySelector('[data-server-message]').textContent = problem;
+    panel().querySelector('[data-server-message]').textContent = problem;
   }
   function counts(value) {
     const action = value.actions === 1 ? 'action' : 'actions';

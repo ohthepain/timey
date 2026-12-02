@@ -1429,8 +1429,11 @@ uses Factory's supplied instructions so it can start with a conflicted skill fil
 `flow-result` blocker of `human-input` or a permission denial stops the loop early.
 Only a fully staged resolution is committed. Failed attempts retain the merge.
 Unresolved conflicts turn Fix Branch red after the operation stops, including
-when an older repair record is stale or passed. The dialog offers Retry Update
-Branch after automatic recovery has failed; it reuses the guarded update path.
+when an older repair record is stale or passed. The dialog offers **Fix Branch**
+on the first attempt and **Retry Branch Fix** if that attempt leaves conflicts.
+Both use the guarded update path. If the repair worker disconnects, **Check
+Worker and Allow Retry** verifies that the worker stopped before allowing a
+retry. Action errors appear inside the dialog.
 `flow-executor.check.mjs` checks recovery on a later attempt, exhaustion, and human
 input. `--branch-repair` checks the red fallback and retry through the real UI.
 `flow.check.mjs` checks that Start and Resume recover a pending branch merge

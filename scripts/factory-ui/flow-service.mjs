@@ -1,3 +1,4 @@
+import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { batchBranchPrefix } from './boss-batches.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -27,7 +28,7 @@ import {
 import { guardProviderWork } from './provider-runtime.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
-import { sameOwner } from './stores/coordination.mjs';
+import { assertStoreState, sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
@@ -209,7 +210,7 @@ import {
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
-import { issueDependencyBlocker } from './flow-issue-dependencies.mjs';
+import { bossBatchPrerequisites, issueDependencyBlocker } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -281,6 +282,8 @@ const scopedFolderActions = new Set([
 const cachedFlowActions = new Set(['agent-answer', 'cancel-confirmation', 'reveal-definition', 'open-block-extension']);
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
+const admittedRunAction = Symbol('admittedRunAction');
+const runActions = new Set(['start', 'continue', 'run-request', 'confirm-publish']);
 const offlineFixerControl = Symbol('offlineFixerControl');
 
 export async function prepareFlowActionStores(service, input) {
@@ -568,6 +571,13 @@ function validateCaptureSource(input, flows) {
   );
 }
 
+function requestAction(input, flow) {
+  return (
+    ['request', 'run-request'].includes(input.action) ||
+    (input.action === 'refresh-definition' && input.blockId === requestBlock(flow).id)
+  );
+}
+
 class IssueFlows {
   constructor(service, options) {
     this.service = service;
@@ -581,6 +591,7 @@ class IssueFlows {
     this.observer = options.observer || createFlowObserver(service, { provider: this.deliveryOptions.provider });
     this.executor = options.executor || createFlowExecutor(service, this.deliveryOptions);
     this.active = new Map();
+    this.runCapacity = new FlowRunCapacity(this);
     this.evidenceLoads = new Map();
     this.artifactReads = new Map();
     this.artifactReadBytes = 0;
@@ -1014,6 +1025,10 @@ class IssueFlows {
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
+    const runRequest = await this.runCapacity
+      .queue()
+      ?.find(id)
+      .catch(() => undefined);
     const { runId: _fixerRunId, ...autoplay } = this.autoplay.get(id) ?? { mode: 'paused' };
     return {
       ...data,
@@ -1064,6 +1079,7 @@ class IssueFlows {
       closurePreview: await this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
+      runRequest: runRequest && { state: runRequest.state, blockId: runRequest.blockId, reason: runRequest.reason },
       canDiscardWork: this.canDiscardWork(issue, savedFlow, ownership),
       destination: {
         branch: deliveryTarget(flow).branch,
@@ -1251,7 +1267,8 @@ class IssueFlows {
   }
   async actionFlow(issue, input, catalog) {
     if (input.action === 'open-block') return this.refreshMergeState(issue, this.read(issue, catalog));
-    if (!allowsMergedAction(input.action)) await this.requireEditableIssue(issue.id);
+    if (input.action !== 'rework-boss-contribution' && !allowsMergedAction(input.action))
+      await this.requireEditableIssue(issue.id);
     return this.read(issue, catalog);
   }
   visibleFlow(flow) {
@@ -1461,6 +1478,24 @@ class IssueFlows {
     const flow = this.read(issue);
     const from = digest(issue.content);
     if (flow.reopen?.from === from) return;
+    await this.newDeliveryGeneration(flow, { from });
+  }
+  async reworkBossContribution(issue, flow) {
+    requireThat(!issue.closed && issue.location !== 'archive', 'Choose an open issue to prepare batch repair.');
+    requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for the active issue operation to finish.');
+    const batch = await this.bossContribution(flow);
+    const current = mergedIssueState(flow, batch);
+    requireThat(current.canReworkBossContribution, 'This issue has no deferred Boss contribution to repair.');
+    const { issue: batchIssue, deferralId, reason } = batch;
+    const { branch } = deliveryTarget(flow);
+    await this.newDeliveryGeneration(flow, {
+      from: deferralId,
+      deferredBatch: { issue: batchIssue, reason, branch },
+    });
+    this.pauseAutoplay(issue.id, 'Batch repair is ready to start.');
+    return this.view(issue.id);
+  }
+  async newDeliveryGeneration(flow, { from, deferredBatch }) {
     const merged = mergedDelivery(flow);
     const at = new Date().toISOString();
     if (merged || flow.workspace) {
@@ -1469,7 +1504,7 @@ class IssueFlows {
         { merged, workspace: flow.workspace, destination: flow.destination, closure: flow.closing },
       ];
     }
-    flow.reopen = { id: randomUUID(), at, from };
+    flow.reopen = { id: randomUUID(), at, from, ...(deferredBatch && { deferredBatch }) };
     delete flow.merged;
     delete flow.closing;
     delete flow.autoClose;
@@ -1483,6 +1518,10 @@ class IssueFlows {
     delete flow.startingPoint;
     delete flow.executionSettings;
     delete flow.resolvedBranch;
+    if (deferredBatch) {
+      flow.target.branch = deferredBatch.branch;
+      flow.destination = { branch: deferredBatch.branch };
+    }
     invalidateBlocks(flow, new Set(flow.blocks.map(({ id }) => id)));
     for (const error of flow.blockingErrors || []) error.resolvedAt ??= at;
     await this.store.save(flow, flow.revision, { purpose: 'reopen' });
@@ -1728,7 +1767,7 @@ class IssueFlows {
     const mode = this.autoplay.get(issueId)?.mode;
     if (mode === 'playing' || mode === 'waiting') this.pause(issueId, reason);
   }
-  async advanceAutoplay(issueId, retry = false) {
+  async advanceAutoplay(issueId, retry = false, admitted = false) {
     let blockedBlock;
     if (this.autoplay.get(issueId)?.mode !== 'playing' || this.active.has(issueId)) return;
     try {
@@ -1765,6 +1804,20 @@ class IssueFlows {
         return;
       }
       if (await this.checkDefinition(issue, flow, next.id, catalog)) return;
+      if (!admitted && this.runCapacity.queue()) {
+        const { runId } = this.autoplay.get(issueId);
+        const ticket = {
+          kind: 'route',
+          issueId,
+          title: issue.title,
+          blockId: next.id,
+          revision: flow.revision,
+          runId,
+          retry,
+        };
+        await this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket), { detached: true });
+        return;
+      }
       if (next.kind === 'request') {
         await this.refreshRequest(issue, flow, next.data.wording, catalog, { keepPlaying: true });
         return;
@@ -1924,8 +1977,9 @@ class IssueFlows {
     if (input.action === 'discard-work' && claim.value.attemptId === discardWorkId(input.issueId, input.revision))
       return;
     const owner = this.active.get(input.issueId)?.storeOwner;
-    requireThat(
+    assertStoreState(
       ['play', 'folder-detach-blocked'].includes(input.action) && sameOwner(claim.value, owner),
+      'STORE_FLOW_CLAIM_HELD',
       'Stop or explicitly recover the owning attempt before editing or starting this issue.'
     );
   }
@@ -1939,6 +1993,7 @@ class IssueFlows {
         'pause',
         'cancel-confirmation',
         'branch-repair-stop',
+        'branch-repair-reconcile',
         'open-block',
         'open-worktree',
         'agent-answer',
@@ -1950,6 +2005,8 @@ class IssueFlows {
     const waiting = this.autoplay.get(input.issueId);
     this.groups.requireScopeStable(input.issueId);
     try {
+      if (runActions.has(input.action) && !input[admittedRunAction] && this.runCapacity.queue())
+        return await this.dispatchRunAction(input);
       return await this.dispatch(input);
     } catch (error) {
       if (
@@ -1966,7 +2023,7 @@ class IssueFlows {
     try {
       return await operation();
     } catch (error) {
-      await this.rememberBlockingFailure(input, error);
+      if (error.code !== 'STORE_FLOW_CLAIM_HELD') await this.rememberBlockingFailure(input, error);
       throw error;
     }
   }
@@ -2126,8 +2183,25 @@ class IssueFlows {
       return this.view(issue.id);
     }
   }
-  pausePlayback(issueId, { action, blockId }) {
+  async resumeRunRequest(ticket) {
+    const action = ticket.input?.action ?? 'play';
+    this.service.serverControl?.allow('/api/flow-action', { action, issueId: ticket.issueId });
+    const issue = this.selected(ticket.issueId);
+    const flow = this.read(issue);
+    this.requireActionRevision(ticket, flow);
+    this.requireAvailableAction(issue, flow, action);
+    if (ticket.kind === 'night') return this.overnight.resumeRunRequest(ticket);
+    this.overnight.requireManualAction(issue.id, action);
+    if (ticket.kind === 'action')
+      return this.action({ ...ticket.input, [admittedRunAction]: true }, { storesReady: true });
+    const playback = this.autoplay.get(issue.id);
+    if (playback?.userPaused) return;
+    this.autoplay.set(issue.id, { mode: 'playing', runId: ticket.runId });
+    return this.advanceAutoplay(issue.id, ticket.retry, true);
+  }
+  async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
+    if (action === 'pause' && !offline && !this.active.has(issueId)) await this.runCapacity.cancel(issueId);
     if (action === 'pause' || (waiting?.mode === 'waiting' && waiting.blockId === blockId)) {
       this.autoplay.set(issueId, { ...waiting, mode: 'paused', userPaused: action === 'pause' });
       if (action === 'pause') this.service.fixer?.control(issueId, 'pause');
@@ -2135,7 +2209,7 @@ class IssueFlows {
     }
     return this.view(issueId);
   }
-  playRoute(issue, flow, input) {
+  async playRoute(issue, flow, input) {
     this.groups.requireChildren(issue);
     this.requireOpenRoute(issue);
     const assignment = input[recoveryPlayback];
@@ -2148,9 +2222,27 @@ class IssueFlows {
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
       this.autoplay.set(issue.id, { mode: 'playing', runId });
-      void this.advanceAutoplay(issue.id, true);
+      if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id, true);
+      else void this.advanceAutoplay(issue.id, true);
     }
     return this.view(issue.id);
+  }
+  async dispatchRunAction(input) {
+    this.service.ownServer();
+    const issue = this.selected(input.issueId);
+    const flow = await this.actionFlow(issue, input, this.catalog.read().entries);
+    this.requireAvailableAction(issue, flow, input.action);
+    this.overnight.requireManualAction(issue.id, input.action);
+    if (input.action !== 'confirm-publish') this.requireActionRevision(input, flow);
+    const ticket = {
+      kind: 'action',
+      issueId: issue.id,
+      title: issue.title,
+      blockId: input.blockId,
+      revision: flow.revision,
+      input,
+    };
+    return this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket));
   }
   async dispatch(input) {
     this.service.ownServer();
@@ -2191,30 +2283,8 @@ class IssueFlows {
     if (closureActions.has(input.action)) return await this.dispatchClosure(input, issue, flow, catalog);
     if (['open-block-extension', 'reveal-definition'].includes(input.action))
       return this.openDefinitionFile(issue, flow, input, catalog);
-    if (
-      input.action === 'request' ||
-      input.action === 'run-request' ||
-      (input.action === 'refresh-definition' && input.blockId === requestBlock(flow).id)
-    ) {
-      const request = requestBlock(flow);
-      const wording = input.action === 'request' ? input.wording : request.data.wording;
-      requireThat(
-        typeof wording === 'string' && wording.trim() && wording.length <= 24000,
-        'Enter Your words in up to 24,000 characters.'
-      );
-      if (input.action === 'run-request') {
-        requireThat(
-          input.blockId === request.id && !this.active.has(issue.id),
-          'Choose Request when the issue is idle.'
-        );
-        void this.refreshRequest(issue, flow, wording, catalog).catch((error) =>
-          this.pause(issue.id, redactValue(error.message))
-        );
-        return { accepted: true, issueId: issue.id, blockId: request.id };
-      }
-      return this.refreshRequest(issue, flow, wording, catalog, { background: input.background === true });
-    }
-    if (['rebuild-flow', 'select-flow', 'discard-work'].includes(input.action))
+    if (requestAction(input, flow)) return this.dispatchRequestAction(issue, flow, input, catalog);
+    if (['rebuild-flow', 'select-flow', 'discard-work', 'rework-boss-contribution'].includes(input.action))
       return this.changeFlowRoute(issue, flow, catalog, input);
     if (input.action === 'export-flow') return await this.exportFlow(issue, flow, catalog, input);
     if (input.action === 'reveal-flow') return this.revealFlow(issue, flow, catalog);
@@ -2226,6 +2296,22 @@ class IssueFlows {
     if (input.action === 'issue-settings') return await this.editIssueSettings(issue, flow, input);
     if (['rename-issue', 'edit-issue-nickname'].includes(input.action)) return this.editIssueName(issue, flow, input);
     return this.dispatchBlockAction(issue, flow, input, catalog);
+  }
+  dispatchRequestAction(issue, flow, input, catalog) {
+    const request = requestBlock(flow);
+    const wording = input.action === 'request' ? input.wording : request.data.wording;
+    requireThat(
+      typeof wording === 'string' && wording.trim() && wording.length <= 24000,
+      'Enter Your words in up to 24,000 characters.'
+    );
+    if (input.action !== 'run-request')
+      return this.refreshRequest(issue, flow, wording, catalog, { background: input.background === true });
+    requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
+    if (input[admittedRunAction]) return this.refreshRequest(issue, flow, wording, catalog, { background: true });
+    void this.refreshRequest(issue, flow, wording, catalog).catch((error) =>
+      this.pause(issue.id, redactValue(error.message))
+    );
+    return { accepted: true, issueId: issue.id, blockId: request.id };
   }
   requireActionRevision(input, flow) {
     if (!['comment', 'open-block', 'decide-live-verification'].includes(input.action))
@@ -2247,6 +2333,7 @@ class IssueFlows {
     );
   }
   changeFlowRoute(issue, flow, catalog, input) {
+    if (input.action === 'rework-boss-contribution') return this.reworkBossContribution(issue, flow);
     return input.action === 'discard-work'
       ? this.discardWork(issue, flow, input)
       : this.applyFlowDefinition(issue, flow, catalog, input);
@@ -3062,6 +3149,11 @@ class IssueFlows {
       }
       destination = input.branch === null ? null : { branch: input.branch };
     }
+    const deferredBatch = flow.reopen?.deferredBatch;
+    requireThat(
+      !deferredBatch || destination?.branch === deferredBatch.branch,
+      'The batch repair must use the original managed destination.'
+    );
     const current = this.read(issue);
     requireThat(
       current.revision === flow.revision && !this.active.has(issue.id),
@@ -3368,6 +3460,17 @@ class IssueFlows {
   }
 
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
+    if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
+      const intent = { kind: 'internal', issueId: issue.id, title: issue.title, blockId: input.blockId };
+      return this.runCapacity.submit(
+        intent,
+        () => {
+          this.requireActionRevision({ revision: flow.revision }, this.read(issue));
+          return this.start(issue, flow, input, catalog, publication, stacked);
+        },
+        { wait: true }
+      );
+    }
     const originalPlayback = this.autoplay.get(issue.id);
     requireThat(!flow.discarding && !this.discards.has(issue.id), 'Finish discarding this run before starting work.');
     if (!input.closureId) {
@@ -3575,6 +3678,7 @@ class IssueFlows {
             expectedRevision: flow.revision,
             operationId: 'attempt-' + attempt.id,
             purpose,
+            runSlot: this.runCapacity.slots.get(issue.id),
           })
         );
         owned.storeOwner = admitted.owner;
@@ -3630,6 +3734,7 @@ class IssueFlows {
   }
   async executeBlock(issue, flow, block, attemptId, controller, input, definition) {
     const blockId = block.id;
+    const runSlot = this.runCapacity.slots.get(issue.id);
     const attempt = block.attempts.at(-1);
     const owner = this.active.get(issue.id)?.storeOwner;
     let synchronizing = false;
@@ -3708,10 +3813,12 @@ class IssueFlows {
               ),
               issue,
               flow: input.stacked ? { ...flow, workspace: input.stacked.workspace } : flow,
+              batchPrerequisites: (ids) => bossBatchPrerequisites(this, ids),
               block,
               attempt,
               signal: controller.signal,
               continuing: input.action === 'continue',
+              waitAtCheckpoint: (reason, wait) => this.runCapacity.checkpoint(runSlot, controller.signal, reason, wait),
               tools,
               onWorkSource: (phase, observation) =>
                 this.changeAttempt(issue, blockId, attemptId, (current) => {
@@ -3838,6 +3945,9 @@ class IssueFlows {
           });
         }
       }
+      await this.runCapacity
+        .release(runSlot)
+        .catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
       if (this.active.get(issue.id)?.attemptId === attemptId) this.active.delete(issue.id);
       this.service.flowChanges?.notify();
       if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
@@ -3956,6 +4066,12 @@ class IssueFlows {
   }
   async stop(flow, input) {
     const active = this.active.get(flow.issueId);
+    if (!active?.task && !active?.storeOwner && (await this.runCapacity.cancel(flow.issueId))) {
+      this.service.fixer?.control(flow.issueId, 'stop');
+      this.pause(flow.issueId, 'Queued Run stopped.');
+      this.autoplay.get(flow.issueId).userPaused = true;
+      return { stopping: false, queuedStopped: true };
+    }
     if (!active && input[offlineFixerControl]) {
       this.service.fixer.control(flow.issueId, 'stop');
       this.autoplay.set(flow.issueId, { mode: 'paused', userPaused: true });
@@ -4486,6 +4602,7 @@ class IssueFlows {
     return this.view(issue.id);
   }
   close() {
+    this.runCapacity.closed = true;
     this.branchRepairs.close();
     this.overnight.close();
     this.autoplay.clear();
