@@ -1179,13 +1179,13 @@ async function linksFromBoss(t, batches) {
 }
 
 async function waitForClosure(flows, id) {
-  for (let count = 0; count < 100; count++) {
-    await flows.active.get(id)?.task;
-    const issue = flows.selected(id);
-    if (issue.closed && flows.read(issue).closing?.complete) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  for (;;) {
+    const task = flows.active.get(id)?.task ?? flows.closureTasks.get(id);
+    if (!task) break;
+    await task;
   }
   const issue = flows.selected(id);
+  if (issue.closed && flows.read(issue).closing?.complete) return;
   assert.fail(
     'Batch closure did not complete: ' +
       JSON.stringify({
