@@ -29,8 +29,11 @@ model is used.
 
 `node scripts/flow-browser.mjs --ci-part=1a --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run
-chats. It waits for Night Run tabs to become enabled after the planner opens
-before switching runs by keyboard.
+chats. The pinned composer scenario measures the Project Discuss sidebar at
+default and expanded composer heights, including a narrow viewport, and checks
+the issue layout while the composer stays pinned. It records those bounds in
+`pinned-chat-composer.json`. It waits for Night Run tabs to become enabled after
+the planner opens before switching runs by keyboard.
 The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
