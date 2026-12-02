@@ -626,12 +626,14 @@ proposal changes before you confirm, resolve it again before deleting it.
 
 ## Project Metrics and Tests
 
-**Metrics** uses one date range for heap use, work in progress, issue openings
-and closures, and GitHub CI test failures. Each running Factory instance has
-its own heap series. Gaps mark periods without a sample. Work totals deduplicate
-action IDs and issue IDs across servers at each sample. Automated readiness
-polling counts as active work. Human, permission, PR review, and shared storage
-waits stay out of these totals.
+**Metrics** applies one date range to three full-width charts. **Work and issue
+activity** shows active actions, active issues, issues opened, and issues closed
+on a shared count axis. Active totals show the peak for each interval after
+deduplicating action and issue IDs across servers at each sample. Automated
+readiness polling counts as active work. Human, permission, PR review, and
+shared storage waits stay out of these totals. **GitHub CI test failures** uses
+its own count axis. **Node.js heap usage** shows a series in MiB for each running
+Factory instance, with gaps where samples are missing.
 
 Collection begins when Factory first connects to the project's PostgreSQL
 telemetry store. Factory can use `FACTORY_METRICS_DB_URL` or an existing
