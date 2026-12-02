@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import YAML from 'yaml';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { flowClosureArtifact, prepareFlowPublication, publishFlowPR } from './factory-ui/flow-delivery.mjs';
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
@@ -712,6 +713,108 @@ test('Close retains exact delivery evidence when the local target checkout lags'
       receiptSha256: result.deliveryReceipt.sha256,
       browserEvidenceSha256: [manifest.browser.log, manifest.browser.results, screenshot].map(({ sha256 }) => sha256),
       workProofSha256: proof.sha256,
+    })
+  );
+});
+
+function batchClosureFixture(f, head, deliveredMergeRevision, tested) {
+  const issue = f.ctx.issue.id;
+  const included = { pr: 216, revision: tested.parents[0], head };
+  const batch = { issue: 'boss-batch', branch: 'boss/batch/fixture' };
+  const delivery = { pr: 220, revision: deliveredMergeRevision, tested };
+  const coordination = {
+    async get(key) {
+      assert.equal(key, new BossDelivery(coordination, f.provider.config.repository, 'dev').key);
+      return { value: { batches: [{ ...batch, included: { [issue]: included }, delivery }] } };
+    },
+  };
+  f.service.projectStores = { coordination };
+  const repository = { full_name: f.provider.config.repository };
+  f.provider.inspect = async (number) => ({
+    number,
+    html_url: 'https://example.invalid/pr/216',
+    head: { ref: f.workspace.branch, sha: head, repo: repository },
+    base: { ref: batch.branch, repo: repository },
+    merged_at: '2026-12-01T22:28:00Z',
+    merge_commit_sha: included.revision,
+  });
+  f.provider.inspectExternalDelivery = async (number, options) => {
+    assert.equal(number, delivery.pr);
+    assert.deepEqual(options, { requiredChecksOnly: true });
+    return {
+      number,
+      head: tested.commit,
+      mergeCommit: deliveredMergeRevision,
+      checks: [{ detailsUrl: 'https://example.invalid/runs/46775809630' }],
+    };
+  };
+  const result = { ...included, batch };
+  f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ status: 'completed', result }] });
+  return result;
+}
+
+test('Close after Boss batch delivery keeps CI and browser proof on their observed revisions', async (t) => {
+  const f = fixture(t);
+  const { tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  const observed = f.queue.git('rev-parse', 'HEAD');
+  f.source.git('fetch', f.root, observed);
+  const head = f.source.git('commit-tree', tree, '-p', observed, '-m', 'Tested issue candidate');
+  const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
+  const batchHead = f.source.git('commit-tree', tree, '-p', contribution, '-m', 'Verified batch candidate');
+  const delivered = f.source.git('commit-tree', tree, '-p', observed, '-p', batchHead, '-m', 'Deliver batch');
+  const result = batchClosureFixture(f, head, delivered, { commit: batchHead, tree, parents: [contribution] });
+  const retain = (name, value) => {
+    const path = join(f.folder, name);
+    writeFileSync(path, JSON.stringify(value));
+    return { path, sha256: digest(readFileSync(path)) };
+  };
+  const checks = [{ detailsUrl: 'https://example.invalid/runs/46759539448' }];
+  const testedIssueCandidate = { commit: head, tree };
+  const browser = {
+    candidate: { head, tree },
+    command: ['node', 'scripts/flow-browser.mjs', '--project-discuss-disposition'],
+    exit: 0,
+    log: retain('browser.log', 'Focused replay passed.'),
+    results: retain('results.json', { passed: true, candidate: { revision: head, tree, clean: true } }),
+  };
+  result.deliveryReceipt = retain('receipt.json', { candidate: testedIssueCandidate, browser, checks });
+  await f.close();
+  const [closed] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  const accepted = closed.accepted_result;
+  const manifestPath = accepted.evidence.find(({ source }) => source === join(f.folder, 'merged-delivery.json')).path;
+  const manifest = JSON.parse(readFileSync(manifestPath));
+  assert.equal(accepted.revision, head);
+  assert.equal(accepted.observed_project_revision, observed);
+  assert.deepEqual(manifest.testedIssueCandidate, testedIssueCandidate);
+  assert.equal(manifest.deliveredMergeRevision, delivered);
+  assert.equal(manifest.mergeCommit, contribution);
+  assert.equal(manifest.observedCheckoutRevision, observed);
+  assert.equal(f.queue.git('rev-parse', 'HEAD'), observed);
+  assert.equal(manifest.verificationRerun, false);
+  assert.equal(accepted.verification_rerun, false);
+  assert.deepEqual(manifest.issueCI, {
+    pr: 216,
+    candidate: testedIssueCandidate,
+    checks,
+    evidence: result.deliveryReceipt,
+  });
+  assert.deepEqual(manifest.batchCI, {
+    pr: 220,
+    candidate: { commit: batchHead, tree },
+    checks: [{ detailsUrl: 'https://example.invalid/runs/46775809630' }],
+  });
+  assert.deepEqual(manifest.browser, browser);
+  assert.ok(accepted.evidence.some(({ sha256 }) => sha256 === browser.results.sha256));
+  assert.deepEqual(f.calls, []);
+  t.diagnostic(
+    JSON.stringify({
+      testedIssueCandidate,
+      deliveredMergeRevision: delivered,
+      observedCheckoutRevision: observed,
+      verificationRerun: manifest.verificationRerun,
+      browserEvidenceSha256: browser.results.sha256,
+      issueCI: manifest.issueCI,
+      batchCI: manifest.batchCI,
     })
   );
 });

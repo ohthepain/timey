@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { digest } from './factory-ui/common.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
 import { exportRetroThread } from './factory-ui/flow-retro-thread.mjs';
 import { gitFixture } from './git-fixture.mjs';
@@ -236,4 +237,195 @@ test('retrospective exports retain archived public messages and separate call ou
   assert.equal(items[1].call_id, items[2].call_id);
   assert.equal(items[2].output, 'passed');
   assert.equal(items[3].content, undefined);
+});
+
+function retroFile(path, body) {
+  const bytes = typeof body === 'string' ? body : JSON.stringify(body);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes);
+  return { path, sha256: digest(bytes) };
+}
+
+async function deliveryRetro(t, blocks, setup = () => ({})) {
+  const { root, git } = gitFixture(t, 'retro-delivery-');
+  const issues = join(root, '.issues');
+  mkdirSync(issues);
+  cpSync(new URL('../.issues/triage-labels.md', import.meta.url), join(issues, 'triage-labels.md'));
+  const id = '20261113-one';
+  const content = `---\nid: ${id}\ntitle: Review delivery\nstate: backlog\ncreated: 2026-11-13T12:00:00Z\n---\n\n## Original request\n\nReview delivery.\n`;
+  writeFileSync(join(issues, id + '.md'), content);
+  git('commit', '--allow-empty', '-qm', 'Fixture');
+  const service = {
+    root,
+    store: { runs: [], directory: issues },
+    codex: { async ready() {}, async call() {} },
+  };
+  const flow = { blocks };
+  Object.assign(service, setup({ root, service, flow, id }));
+  const result = await runRetro(
+    service,
+    {
+      issue: { id, content },
+      flow,
+      definition: { prompt: 'Review delivery.' },
+      signal: new AbortController().signal,
+    },
+    () => ({
+      async begin() {},
+      async ask() {
+        return JSON.stringify({ summary: 'Reviewed delivery.', recommendations: [] });
+      },
+      close() {},
+    })
+  );
+  const { sections } = JSON.parse(readFileSync(result.evidence[0].path));
+  return (key) => JSON.parse(readFileSync(sections[key].path));
+}
+
+test('Retro recovers an uncertain Merge index and its ordered repair turns without evidence links', async (t) => {
+  const id = 'uncertain-attempt';
+  const sections = await deliveryRetro(
+    t,
+    [{ kind: 'merge', attempts: [{ id, status: 'uncertain', evidence: [] }] }],
+    ({ root }) => {
+      const directory = join(root, '.issues/factory-ui/flow-evidence', id);
+      const log = retroFile(join(directory, 'compatibility.log'), 'A retained compatibility assertion failed.');
+      retroFile(join(directory, 'repair-index.json'), {
+        attemptId: id,
+        attempts: [2, 1].map((round) => ({
+          round,
+          conversation: { threadId: 'repair-thread', turnId: 'repair-turn-' + round },
+          failure: { checks: [{ command: ['node', '--test', 'compatibility.check.mjs'], log }] },
+        })),
+      });
+    }
+  );
+  const [repair] = sections('mergeRepairs');
+  assert.equal(repair.attemptId, id);
+  assert.deepEqual(
+    repair.attempts.map(({ conversation }) => conversation.turnId),
+    ['repair-turn-2', 'repair-turn-1']
+  );
+  const [check] = repair.attempts[0].failure.checks;
+  assert.equal(readFileSync(check.log.path, 'utf8'), 'A retained compatibility assertion failed.');
+  assert.match(repair.attempts[0].failure.ciUnavailable, /No CI observation/);
+  assert.equal(sections('threads')[0].unavailable, true);
+  assert.deepEqual(sections('threads')[0].attemptIds, [id]);
+  assert.match(sections('mergeTimings')[0].timing.unavailable, /no retained timing/);
+});
+
+test('Retro follows a Boss contribution receipt to the matching child repair and replay', async (t) => {
+  const attemptId = 'child-merge';
+  const contribution = { pr: 204, head: 'repaired-commit', revision: 'integrated-commit' };
+  const sections = await deliveryRetro(t, [], ({ root, flow, id }) => {
+    const issueId = 'child-issue';
+    const candidate = { commit: contribution.head, tree: 'repaired-tree' };
+    const directory = join(root, '.issues/factory-ui/flow-evidence', attemptId);
+    const log = retroFile(join(directory, 'browser.log'), 'Passing focused browser replay.');
+    const results = retroFile(join(directory, 'browser.json'), {
+      passed: true,
+      candidate: { revision: candidate.commit, tree: candidate.tree, clean: true },
+    });
+    const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
+      candidate,
+      browser: { candidate: { head: candidate.commit, tree: candidate.tree }, exit: 0, log, results },
+    });
+    const index = retroFile(join(directory, 'repair-index.json'), {
+      attemptId,
+      attempts: [
+        {
+          round: 1,
+          conversation: { threadId: 'child-thread', turnId: 'child-repair-turn' },
+          repairedRevision: candidate,
+          failure: {
+            revision: { commit: 'failed-commit' },
+            evidence: [{ path: join(directory, 'missing.log'), sha256: '0'.repeat(64) }],
+          },
+        },
+      ],
+    });
+    const attempt = {
+      id: attemptId,
+      status: 'completed',
+      evidence: [{ ...index, label: 'Merge repair index' }],
+      result: { ...contribution, batch: { issue: id }, deliveryReceipt },
+    };
+    flow.target = { branch: 'dev' };
+    flow.bossBatch = 'batch';
+    retroFile(join(root, '.issues/issue-delivery-config.json'), { provider: 'github', repository: 'owner/repo' });
+    return {
+      projectStores: {
+        coordination: {
+          async get() {
+            return { value: { batches: [{ id: 'batch', issue: id, included: { [issueId]: contribution } }] } };
+          },
+        },
+        async readIssue() {
+          return {
+            flow: {
+              blocks: [
+                {
+                  kind: 'merge',
+                  attempts: [
+                    attempt,
+                    {
+                      ...attempt,
+                      id: 'different-merge',
+                      result: { ...attempt.result, revision: 'other-integration' },
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        },
+      },
+    };
+  });
+  const [repair] = sections('mergeRepairs');
+  assert.equal(repair.contribution.issueId, 'child-issue');
+  assert.equal(repair.contribution.pr, 204);
+  assert.equal(repair.attemptId, attemptId);
+  const [round] = repair.attempts;
+  assert.equal(round.conversation.turnId, 'child-repair-turn');
+  assert.equal(round.failure.revision.commit, 'failed-commit');
+  assert.match(round.failure.evidence[0].unavailable, /unavailable/);
+  assert.equal(round.replay.candidate.head, round.repairedRevision.commit);
+  assert.equal(readFileSync(round.replay.log.path, 'utf8'), 'Passing focused browser replay.');
+  assert.equal(sections('deliveryReceipts')[0].reportedRevision, 'integrated-commit');
+});
+
+test('Retro shows the tested issue, delivered batch and observed checkout from legacy Close evidence', async (t) => {
+  const close = { id: 'close-attempt', evidence: [] };
+  const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root }) => {
+    const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
+    const candidate = { commit: 'tested-issue', tree: 'issue-tree' };
+    const batchCandidate = { commit: 'tested-batch', tree: 'batch-tree' };
+    const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
+      candidate,
+      jobs: [{ runId: 'issue-ci' }],
+    });
+    const manifest = retroFile(join(directory, 'merged-delivery.json'), {
+      number: 216,
+      head: candidate.commit,
+      candidateTree: candidate.tree,
+      deliveredMergeRevision: 'issue-integration',
+      batchDelivery: { pr: 220, revision: 'batch-landing', tested: batchCandidate },
+      observedCheckoutRevision: 'earlier-checkout',
+      verificationRerun: false,
+      deliveryReceipt,
+      checks: [{ detailsUrl: 'batch-ci' }],
+    });
+    close.evidence.push(manifest);
+  });
+  const result = sections('closeDelivery');
+  assert.deepEqual(result.testedIssueCandidate, { commit: 'tested-issue', tree: 'issue-tree' });
+  assert.equal(result.deliveredMergeRevision, 'batch-landing');
+  assert.equal(result.observedCheckoutRevision, 'earlier-checkout');
+  assert.equal(result.verificationRerun, false);
+  assert.equal(result.issueCI.candidate.commit, 'tested-issue');
+  assert.equal(result.issueCI.jobs[0].runId, 'issue-ci');
+  assert.equal(result.batchCI.candidate.commit, 'tested-batch');
+  assert.equal(result.batchCI.checks[0].detailsUrl, 'batch-ci');
+  assert.match(result.browser.unavailable, /No retained matching browser/);
 });

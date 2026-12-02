@@ -834,6 +834,10 @@ the comparison target, failed and passing CI run identifiers, and the confirmed
 merge commit and its parents. Factory checks the saved attachment digests
 before publishing the delivery result. Retrospection materializes the index
 and linked failure output from retained issue evidence for review.
+`flow-retro-delivery.mjs` recovers an unlinked local index by Merge attempt ID
+and matches Boss contributions to child Merge receipts by issue, PR, candidate,
+and integration revision. Retro exports the recorded repair order, associated
+turns, and revision-specific proof, with gaps for unavailable evidence.
 `branch-repair.mjs` owns issue-page branch repair runs and approval. It checks
 the selected model against Factory's provider settings before preparing the
 isolated checkout or opening a repair session, and retains setup failures in
