@@ -1408,8 +1408,12 @@ test('Merge retains repaired check results and earlier Work proof through the Ar
     if (!repairHeads.length) assert.match(gitAt(checkout, 'ls-files', '-u'), /source.txt/);
     writeFileSync(join(checkout, 'source.txt'), `Work and target source, repair ${repairHeads.length + 1}.\n`);
     gitAt(checkout, 'add', 'source.txt');
-    if (repairHeads.length) failCoordinationReplay(checkout, gitAt);
-    gitAt(checkout, 'commit', '-m', 'Repair candidate');
+    if (repairHeads.length) {
+      failCoordinationReplay(checkout, gitAt);
+      gitAt(checkout, 'commit', '-m', 'Repair candidate');
+    } else {
+      gitAt(checkout, 'commit', '--no-edit');
+    }
     repairHeads.push(gitAt(checkout, 'rev-parse', 'HEAD'));
     await repairTurn(...args);
     const path = '.issues/merge-target-update.json';
@@ -4478,8 +4482,12 @@ void test('Merge waits for newly published checks to register before merging', a
 void test('Merge refreshes the target while waiting for CI and incorporates an advance during the wait', async (t) => {
   let pending = 3;
   let fetches = 0;
+  let fetchesAtReadiness;
+  let fetchesAtPreviousWait = 0;
   const f = mergeFixture(t, {
     onReady() {
+      assert.ok(fetches > fetchesAtPreviousWait, 'Refresh the target before polling GitHub readiness.');
+      fetchesAtReadiness = fetches;
       if (pending) throw Object.assign(Error('Required checks pending'), { code: 'STRATEGY_PENDING' });
     },
     onGit(args) {
@@ -4487,7 +4495,8 @@ void test('Merge refreshes the target while waiting for CI and incorporates an a
     },
     onWait(advance) {
       if (!pending) return;
-      assert.equal(fetches, 2 * (4 - pending), 'Refresh the target before and after each pending readiness request.');
+      assert.ok(fetches > fetchesAtReadiness, 'Refresh the target after pending GitHub readiness.');
+      fetchesAtPreviousWait = fetches;
       assert.equal(
         f.observations.some(({ operation }) => operation === 'verify'),
         false

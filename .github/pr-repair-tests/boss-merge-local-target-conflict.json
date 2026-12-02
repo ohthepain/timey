@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "name": "Boss Merge target conflict resolution preserves local checks and merged PR recovery",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss Merge local target|^cutoff finishes the active contribution|^Auto-restart receives|^Merge reports the outstanding Folder Chat proof|^Merge retries an uncertain successful merge",
+    "scripts/boss-batch.check.mjs",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": [
+    "Auto-restart receives only confirmed Boss target merges, including one-item and multi-item batches",
+    "Auto-restart receives no request from a confirmed merge on an unmanaged target",
+    "Boss Merge local target checks gate direct delivery for two queued conflicting candidates",
+    "Boss Merge local target checks gate batch contribution for two queued conflicting candidates",
+    "Boss Merge local target records conflicts before a paused repair",
+    "Boss Merge local target records conflicts before a failed repair",
+    "cutoff finishes the active contribution and retargets the same paused PR into the next batch",
+    "Merge reports the outstanding Folder Chat proof after external delivery on a different tree",
+    "Merge retries an uncertain successful merge by inspecting GitHub without another merge request"
+  ],
+  "source": {
+    "attemptId": "70442e4a-ac36-44bb-9516-32d318bae1d8",
+    "checkout": "50756c347640d56dffa656d2dbbae0e2dabb933a",
+    "tree": "7be92663d501de8caf1084fdcd1729481f36d052"
+  }
+}

@@ -28,6 +28,21 @@ can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
 continue to apply to the current PR head and target.
 
+Once Boss grants the slot, Merge fetches the effective destination and merges
+that commit into the managed issue checkout. This is the delivery branch for
+one-by-one delivery and the integration branch for a batch contribution.
+Factory resolves conflicts in the checkout before retargeting the PR or pushing
+an updated candidate. If the destination advances during checks, Merge repeats
+the local comparison against the new commit before writing to GitHub.
+
+The Merge attempt's `merge-conflicts.json` evidence records each conflict event
+with its candidate, target, and unresolved paths from Git. Paused and failed
+repairs retain those paths. When Retry continues the same conflict, it keeps the
+event ID so each path can be counted once. The resolution commit includes one
+`Merge-Conflict: <path>` trailer per path. Trailer values use JSON string quoting
+for paths with control characters, quotation marks, or leading or trailing
+whitespace. A conflict-free merge has no conflict trailers.
+
 Select **Hold target** with a reason to stop new admissions. **Release target**
 reopens admission after a hold or a completed morning handoff. If a GitHub
 response was lost during a merge, resume the affected Merge. Factory checks
