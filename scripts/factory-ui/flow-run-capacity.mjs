@@ -1,8 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { assertStoreState } from './stores/coordination.mjs';
 import { redactValue } from './activity.mjs';
+
+const runQueueMarker = (root) => join(root, '.issues/boss-run-started');
+
+export function runQueueStarted(root) {
+  return existsSync(runQueueMarker(root));
+}
+
+function markRunQueueStarted(root) {
+  if (!runQueueStarted(root)) writeFileSync(runQueueMarker(root), '');
+}
 
 export class FlowRunCapacity {
   constructor(flows) {
@@ -20,6 +32,7 @@ export class FlowRunCapacity {
   async submit(intent, work, { wait = false, detached = false } = {}) {
     const queue = this.queue();
     if (!queue) return work();
+    markRunQueueStarted(this.flows.service.root);
     const ticket = await queue.request({ ...intent, ...(intent.kind === 'internal' && { createdBy: this.session }) });
     if (wait) return this.runWhenGranted(queue, ticket, work);
     return this.accept(queue, ticket, work, detached);

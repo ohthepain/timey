@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gitFixture } from './git-fixture.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { makeBlock, newFlow } from './factory-ui/flow-store.mjs';
@@ -53,7 +54,7 @@ async function fixture(t, run) {
     await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
     return { action: 'play', issueId: id, blockId: flow.blocks.at(-1).id };
   };
-  return { stores, queue, open, seed };
+  return { service, stores, queue, open, seed };
 }
 
 async function until(read, predicate) {
@@ -97,7 +98,7 @@ test('Start queues, saved CI checkpoints give up capacity, queued Stop survives 
   const ready = Promise.withResolvers();
   const finishSecond = Promise.withResolvers();
   const observed = [];
-  const { stores, queue, open, seed } = await fixture(t, async (ctx) => {
+  const { service, stores, queue, open, seed } = await fixture(t, async (ctx) => {
     const { issue, waitAtCheckpoint, onProgress } = ctx;
     observed.push(issue.id);
     if (issue.id === 'first') {
@@ -163,7 +164,8 @@ test('Start queues, saved CI checkpoints give up capacity, queued Stop survives 
   flows.close();
   assert.equal((await queue.find('stale-claim')).state, 'granted');
   flows = open();
-  await pumpRunCapacity(flows.runCapacity);
+  service.serverControl = { status: () => ({ phase: 'idle' }), allow() {} };
+  t.after(startBossRuntime(service, () => flows, true));
   await until(
     () => observed,
     (values) => values.includes('after-restart')

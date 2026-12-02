@@ -106,7 +106,9 @@ the Merge queue's publication order, approval requirements, or delivery rules.
 
 Queued work stays with the runner that accepted it. This preserves that
 runner's checkout and provider context. On restart, that runner reads its
-saved queue and rechecks the issue before starting. An interrupted attempt
+saved queue and rechecks the issue before starting. A local marker written
+before the first Run request enables polling across restarts. A runner that
+has never submitted Run work skips the background Run queue poll. An interrupted attempt
 keeps its existing recovery requirements. A different runner's live claim
 continues to protect its issue. No capacity split or production limit is
 configured by default.
