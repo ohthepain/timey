@@ -156,6 +156,7 @@ export function startBossRuntime(service, openFlows, manualFixer = false) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
   const pending = new Set();
+  service.bossBusy = () => pending.size > 0;
   const dispatch = (key, work) => {
     if (pending.has(key)) return;
     pending.add(key);
@@ -168,7 +169,8 @@ export function startBossRuntime(service, openFlows, manualFixer = false) {
   const runner = randomUUID();
   const run = () => {
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
-    if (!manualFixer) void service.fixer?.tick()?.catch(reportBossError);
+    if (!manualFixer && !['updating', 'restarting'].includes(service.autoRestart?.status()?.phase))
+      dispatch('fixer', () => service.fixer?.tick());
   };
   const timer = setInterval(run, 15_000);
   timer.unref();

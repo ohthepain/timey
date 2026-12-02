@@ -563,6 +563,8 @@ bounded retention and failed-recovery lock preservation.
 `factory-ui/server-control.mjs` counts live actions, unfinished saved runs, cleanup
 and temporary chats. It blocks new UI work while paused or draining.
 `restart-process.mjs` hands the installed listener to a replacement process.
+`boss-auto-restart.mjs` queues confirmed Boss target merges, checks and advances
+the installed checkout, and records the Boss announcements around the handoff.
 `server-control-ui.js` owns the header controls
 and reconnects without replacing the page or its draft. Disposable process and
 transport tests live in `factory-server-control.check.mjs`.

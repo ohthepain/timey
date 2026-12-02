@@ -1,6 +1,7 @@
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
+import { createBossAutoRestart } from './boss-auto-restart.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
@@ -432,6 +433,7 @@ const independentActions = new Set([
   '/api/ai-provider-action',
   '/api/server-pause',
   '/api/server-restart',
+  '/api/server-auto-restart-retry',
   '/api/server-cancel-restart',
 ]);
 
@@ -635,6 +637,11 @@ async function mutation(service, path, value, onStorageProgress) {
     '/api/issue-worktree-delete': () => deleteIssueWorktree(service, value),
     '/api/server-pause': () => service.serverControl.pause(),
     '/api/server-restart': () => service.serverControl.request(),
+    '/api/server-auto-restart-retry': () => {
+      requireThat(service.autoRestart, 'This Factory server does not support Auto-restart.');
+      service.autoRestart.retry();
+      return service.serverControl.status();
+    },
     '/api/server-cancel-restart': () => service.serverControl.cancel(),
     '/api/server-action': () => controlServerAction(service, value),
     '/api/issue-priority': () => changePriority(service, value),
@@ -690,11 +697,15 @@ export function createFactoryServer(service, options = {}) {
     }
   });
   server.instanceId = randomBytes(16).toString('hex');
-  if (service.reviewMode !== 'preview') attachFixer(service, server.instanceId, options.fixer);
+  if (service.reviewMode !== 'preview') {
+    if (options.restart) service.autoRestart = createBossAutoRestart(service, server.instanceId, options.bossSpeech);
+    attachFixer(service, server.instanceId, options.fixer);
+  }
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
+    void service.autoRestart?.ready().catch((error) => console.warn('Boss restart announcement: ' + error.message));
     stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual);
   });
   server.once('close', () => {

@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const pages = [
+    ['general', 'General'],
     ['issues', 'Issues'],
     ['app', 'App'],
     ['lifecycle', 'Issue Lifecycle'],
@@ -96,6 +97,13 @@
             `${group ? `<p data-settings-group>${group}</p>` : ''}<a href="${esc(pageUrl(id))}" data-settings-page="${id}"${id === page ? ' aria-current="page"' : ''}>${label}</a>`
         )
         .join('');
+    }
+    function renderGeneral() {
+      return `<form data-settings-form>
+        <label data-settings-switch><input name="autoRestart" type="checkbox" role="switch" aria-describedby="auto-restart-help"${data.autoRestart ? ' checked' : ''} /> Auto-restart</label>
+        <p id="auto-restart-help">Boss merges each batch through the existing merge flow, including its checks and approvals. After a successful merge, Factory waits for Boss to be idle, updates its running checkout from the merged target branch, and restarts.</p>
+        ${saveButton}
+      </form>`;
     }
     function renderIssues() {
       if (data.kind === 'plain')
@@ -622,6 +630,7 @@
       if (button) void detectApp(button);
     });
     const renderers = {
+      general: renderGeneral,
       providers: () => window.factoryProviderSettings.render(data, esc, saveButton),
       postgres: renderPostgres,
       issues: renderIssues,
@@ -761,6 +770,8 @@
       try {
         const fields = values();
         const saves = {
+          general: () =>
+            post('/api/project-settings', { action: 'save-auto-restart', autoRestart: fields.autoRestart === 'on' }),
           providers: () => post('/api/ai-providers', window.factoryProviderSettings.input(data, fields)),
           app: () => post('/api/project-app', { action: 'save', revision: data.revision, settings: fields }),
           issues: () =>
@@ -816,8 +827,8 @@
         void load(value);
       });
     }
-    function open(value = 'issues') {
-      const selected = Object.hasOwn(renderers, value) ? value : 'issues';
+    function open(value = 'general') {
+      const selected = Object.hasOwn(renderers, value) ? value : 'general';
       if (!view.hidden) return select(selected);
       returnFocus = document.activeElement;
       view.hidden = false;

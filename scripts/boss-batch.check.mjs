@@ -263,6 +263,7 @@ function runMerge(f, world, pr, id, runs, setup) {
   const ctx = mergeContext(f, pr, id, setup);
   const service = {
     root: f.root,
+    autoRestart: setup?.autoRestart,
     guard() {},
     projectStores: {
       coordination: f.boss.store,
@@ -414,6 +415,86 @@ test('published Merge requests integrate in order, then final Merge retests the 
       delivery: stored.delivery,
     })
   );
+});
+
+test('Auto-restart receives only confirmed Boss target merges, including one-item and multi-item batches', async (t) => {
+  for (const count of [1, 2]) {
+    const f = await fixture(t);
+    const world = repositoryWorld(f.root);
+    const requests = [];
+    const autoRestart = { enqueue: (request) => requests.push(request) };
+    const options = { autoRestart };
+    const contributions = Array.from({ length: count }, (_, index) =>
+      pullRequest(f, world, 'contribution-' + index, index + 1, published[index])
+    );
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    world.onReady(async ({ number }) => {
+      if (number === contributions[0].number) {
+        started.resolve();
+        await release.promise;
+      }
+    });
+    const first = runMerge(f, world, contributions[0], 'first', [], options);
+    await Promise.race([started.promise, first]);
+    const second = count === 2 ? runMerge(f, world, contributions[1], 'second', [], options) : null;
+    if (second) await waitForQueue(f, contributions[1].issue);
+    release.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(requests, [], 'Partial merges to the batch branch do not request a restart.');
+
+    const [batch] = (await current(f)).batches;
+    assert.equal(Object.keys(batch.included).length, count);
+    const pr = finalPullRequest(f, world, batch);
+    const prepared = await runMerge(f, world, pr, 'prepare-only', [], { ...options, batch, prepareMerge: true });
+    assert.equal(prepared.status, 'blocked');
+    assert.equal(world.prs.get(pr.number).state, 'open');
+    assert.deepEqual(requests, [], 'An open, checked PR does not request a restart.');
+
+    const merge = world.provider.merge;
+    world.provider.merge = async () => {
+      throw Error('Fixture GitHub refused the merge.');
+    };
+    await assert.rejects(runMerge(f, world, pr, 'refused', [], { ...options, batch }), /refused the merge/);
+    assert.deepEqual(requests, [], 'A failed merge does not request a restart.');
+    world.provider.merge = merge;
+
+    const result = await runMerge(f, world, pr, 'delivered', [], {
+      ...options,
+      batch,
+      previous: [{ id: 'refused', status: 'failed' }],
+    });
+    assert.equal(result.result.revision, world.refs.get(target));
+    assert.deepEqual(requests, [
+      { branch: target, repository, remote: 'origin', id: 'delivered', revision: result.result.revision },
+    ]);
+    const observed = await runMerge(f, world, pr, 'observe-merged', [], { ...options, batch });
+    assert.equal(observed.result.alreadyMerged, true);
+    assert.equal(requests.length, 1, 'Observing an already merged PR does not request another restart.');
+    t.diagnostic(
+      JSON.stringify({
+        contributions: count,
+        openPR: 'no restart',
+        failed: 'no restart',
+        partial: 'no restart',
+        alreadyMerged: 'no restart',
+        request: requests[0],
+      })
+    );
+  }
+});
+
+test('Auto-restart receives no request from a confirmed merge on an unmanaged target', async (t) => {
+  const f = await fixture(t);
+  await f.boss.update((value) => {
+    value.managed = false;
+  });
+  const world = repositoryWorld(f.root);
+  const pr = pullRequest(f, world, 'unmanaged', 1, published[0]);
+  const result = await runMerge(f, world, pr, 'unmanaged', [], {
+    autoRestart: { enqueue: () => assert.fail('A non-Boss merge requested Auto-restart.') },
+  });
+  assert.equal(result.result.revision, world.refs.get(target));
 });
 
 test('Boss Merge records a failed local browser shard, its repair handoff and CI on the repaired candidate', async (t) => {
