@@ -1,7 +1,7 @@
 import { readSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, realpathSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { openIssueStore, openRecordStore } from './factory-ui/stores/providers.mjs';
@@ -505,6 +505,77 @@ async function managedWorkspace(f) {
   f.flows.view = async () => ({});
   return { checkout, base, branch };
 }
+
+test('branch repair recovery releases only its own retired attempt after the worker stops', async (t) => {
+  const f = await fixture(t);
+  await managedWorkspace(f);
+  const repairs = f.flows.branchRepairs;
+  repairs.run = async () => {
+    throw Object.assign(Error('Provider disconnected during repair'), { uncertain: true });
+  };
+  const action = (name, repairId) =>
+    f.flows.action(
+      { action: name, issueId: f.id, repairId, revision: f.flows.read(f.flows.selected(f.id)).revision },
+      { storesReady: true }
+    );
+  await action('branch-repair-start');
+  await repairs.active.get(f.id)?.task;
+  const original = repairs.read(f.id);
+  const claimKey = 'claims/' + f.id;
+  const owner = (await f.records.get(claimKey)).value;
+  const reconcile = () => action('branch-repair-reconcile', original.id);
+  repairs.reconcileWorker = async () => {
+    throw Error('The saved worker is still active.');
+  };
+  await assert.rejects(reconcile(), /still active/);
+  assert.equal((await f.records.get(claimKey)).value.token, owner.token);
+  await assert.rejects(action('update-worktree'), {
+    code: 'STORE_FLOW_CLAIM_HELD',
+    message: 'Stop or explicitly recover the owning attempt before editing or starting this issue.',
+  });
+
+  repairs.reconcileWorker = async () => {};
+  await reconcile();
+  assert.equal(await f.records.get(claimKey), null);
+  const { flow } = await f.project.readIssue(f.id);
+  const operation = flow.retiredBlocks.find(({ operation }) => operation === 'prepare-branch-repair');
+  assert.equal(operation.attempts[0].id, owner.attemptId);
+  assert.ok(operation.attempts[0].reconciledAt);
+  assert.equal(repairs.view(f.flows.selected(f.id), flow).status, 'retryable');
+});
+
+test('branch repair recovery leaves an unrelated attempt owned', async (t) => {
+  const f = await fixture(t);
+  await managedWorkspace(f);
+  const issue = f.flows.selected(f.id);
+  const { flow } = await f.project.readIssue(f.id);
+  const { owner } = await f.project.beginAttempt({
+    issueId: f.id,
+    blockId: f.blockId,
+    attempt: { id: 'unrelated-attempt' },
+    expectedRevision: flow.revision,
+    operationId: 'admit-unrelated',
+  });
+  await f.project.refresh();
+  const repairs = f.flows.branchRepairs;
+  const folder = join(repairs.directory, f.id);
+  mkdirSync(folder, { recursive: true });
+  repairs.save({ id: 'prior-repair', issueId: f.id, status: 'uncertain', folder });
+  repairs.reconcileWorker = async () => assert.fail('An unrelated operation must not invoke repair recovery.');
+  await assert.rejects(
+    f.flows.action(
+      {
+        action: 'branch-repair-reconcile',
+        issueId: f.id,
+        revision: f.flows.read(issue).revision,
+        repairId: 'prior-repair',
+      },
+      { storesReady: true }
+    ),
+    /another operation or runner/
+  );
+  assert.equal((await f.records.get('claims/' + f.id)).value.token, owner.token);
+});
 
 test('aborting a real merge is admitted before Git changes and retained outside the runnable route', async (t) => {
   const f = await fixture(t);

@@ -27,7 +27,7 @@ import {
 import { guardProviderWork } from './provider-runtime.mjs';
 import { withDiagnosticContext } from './diagnostic-activity.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
-import { sameOwner } from './stores/coordination.mjs';
+import { assertStoreState, sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
@@ -1924,8 +1924,9 @@ class IssueFlows {
     if (input.action === 'discard-work' && claim.value.attemptId === discardWorkId(input.issueId, input.revision))
       return;
     const owner = this.active.get(input.issueId)?.storeOwner;
-    requireThat(
+    assertStoreState(
       ['play', 'folder-detach-blocked'].includes(input.action) && sameOwner(claim.value, owner),
+      'STORE_FLOW_CLAIM_HELD',
       'Stop or explicitly recover the owning attempt before editing or starting this issue.'
     );
   }
@@ -1939,6 +1940,7 @@ class IssueFlows {
         'pause',
         'cancel-confirmation',
         'branch-repair-stop',
+        'branch-repair-reconcile',
         'open-block',
         'open-worktree',
         'agent-answer',
@@ -1966,7 +1968,7 @@ class IssueFlows {
     try {
       return await operation();
     } catch (error) {
-      await this.rememberBlockingFailure(input, error);
+      if (error.code !== 'STORE_FLOW_CLAIM_HELD') await this.rememberBlockingFailure(input, error);
       throw error;
     }
   }

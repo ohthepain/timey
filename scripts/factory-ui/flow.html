@@ -154,7 +154,8 @@
     <header class="factory-header" aria-label="Factory">
       <div class="project-header">
         <a class="brand" href="/" aria-label="Project home">
-          <span class="brand-mark" aria-hidden="true">⌘</span> <span id="project-name">Factory</span>
+          <span class="brand-mark" aria-hidden="true">⌘</span>
+          <span id="project-name">Factory</span>
         </a>
         <button type="button" class="small-button" id="project-app">App</button>
         <button type="button" class="small-button" id="project-app-stop" hidden>Stop app</button>
@@ -362,7 +363,9 @@
           ><span aria-hidden="true">⌕</span
           ><input id="issue-search" type="search" placeholder="Find an issue…" aria-label="Find an issue"
         /></label>
-        <div id="factory-project-account" class="factory-project-account"><!-- project-account --></div>
+        <div id="factory-project-account" class="factory-project-account">
+          <!-- project-account -->
+        </div>
       </div>
       <small class="project-actions-message" data-server-message role="status"></small>
     </header>
@@ -1237,7 +1240,9 @@
             <p id="boss-status" class="muted" role="status"></p>
             <div id="boss-targets"></div>
             <p id="boss-read-error" role="alert" hidden></p>
-            <p><a href="/?projectTab=admin#boss-settings">Boss coordination settings</a></p>
+            <p>
+              <a href="/?projectTab=admin#boss-settings">Boss coordination settings</a>
+            </p>
             <div id="boss-messages" class="discuss-messages" role="log"></div>
           </section>
           <section
@@ -1323,7 +1328,10 @@
                 </div>
                 <div id="night-reasoning" aria-live="polite"></div>
                 <form id="night-master" class="night-master" hidden>
-                  <label>Combined request <textarea id="night-master-wording" required></textarea></label>
+                  <label
+                    >Combined request
+                    <textarea id="night-master-wording" required></textarea>
+                  </label>
                   <label id="night-stacked-option" class="check-row">
                     <input type="checkbox" id="night-stacked-master" /> Stacked Master
                   </label>
@@ -1640,7 +1648,8 @@
             data-tab="artifacts"
             data-ui-source="flow/block-inspector/artifacts-tab"
           >
-            <span data-ui-label>Artifacts</span> <span id="artifact-count"></span>
+            <span data-ui-label>Artifacts</span>
+            <span id="artifact-count"></span>
           </button>
         </div>
         <section id="issue-grouping" class="issue-grouping" aria-label="Grouped issues" hidden></section>
@@ -1894,7 +1903,8 @@
         <button class="icon-button" data-close-dialog="file-dialog" aria-label="Close artifact">×</button>
       </div>
       <label id="file-restate-control" class="actions-switch" hidden>
-        <input id="file-restate" type="checkbox" role="switch" disabled /> Restate
+        <input id="file-restate" type="checkbox" role="switch" disabled />
+        Restate
       </label>
       <section id="file-merge-timing" class="merge-timing-table" aria-label="Merge timing" hidden></section>
       <label id="file-show-json-control" class="actions-switch" hidden>
@@ -1956,7 +1966,9 @@
     </div>
     <dialog id="view-source-dialog" class="modal view-source-dialog" aria-labelledby="view-source-title">
       <form id="view-source-form">
-        <div class="modal-heading"><h2 id="view-source-title">UI source</h2></div>
+        <div class="modal-heading">
+          <h2 id="view-source-title">UI source</h2>
+        </div>
         <pre id="view-source-location" class="file-content"></pre>
         <label id="view-source-field" class="field"
           >Label<input id="view-source-label" required maxlength="120"
@@ -1992,7 +2004,9 @@
       </div>
     </dialog>
     <dialog id="issue-report-dialog" class="modal issue-report-dialog" aria-labelledby="issue-report-title">
-      <div class="modal-heading"><h2 id="issue-report-title">Issue report</h2></div>
+      <div class="modal-heading">
+        <h2 id="issue-report-title">Issue report</h2>
+      </div>
       <article id="issue-report-content" class="issue-report-content"></article>
       <div class="modal-footer">
         <button type="button" class="small-button" data-close-dialog="issue-report-dialog">Close</button>
@@ -2132,6 +2146,7 @@
       <p data-repair-status role="status"></p>
       <p class="muted" data-repair-timing></p>
       <p data-repair-error role="alert"></p>
+      <p id="branch-repair-action-error" role="alert" hidden></p>
       <h3>Progress and check output</h3>
       <pre data-repair-output></pre>
       <section data-repair-review>
@@ -2146,7 +2161,7 @@
       <footer>
         <button class="primary-button" type="button" data-repair-command></button
         ><button class="small-button" type="button" data-repair-stop>Stop</button
-        ><button class="small-button" type="button" data-repair-reconcile>Retain interrupted run and allow retry</button
+        ><button class="primary-button" type="button" data-repair-reconcile>Check Worker and Allow Retry</button
         ><button class="small-button" type="button" data-repair-close>Close</button>
       </footer>
     </dialog>
@@ -2217,7 +2232,9 @@
                 aria-label="Send message"
                 title="Send message"
               >
-                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5" /></svg>
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M10 16V4M5 9l5-5 5 5" />
+                </svg>
               </button>
             </div>
           </div>
