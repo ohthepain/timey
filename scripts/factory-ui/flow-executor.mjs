@@ -49,7 +49,7 @@ import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { flowClosureArtifact, publishFlowPR } from './flow-delivery.mjs';
 import { mergeFlowPR } from './flow-merge.mjs';
 import { runWorkVerification, resumeWorkDependencies, workVerificationScript } from './flow-verification.mjs';
-import { moveIssueBase, startingBranchUpstream, updateIssueBranch } from './flow-update-branch.mjs';
+import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBranch } from './flow-update-branch.mjs';
 import { runRetro } from './flow-retro.mjs';
 import { groupProofRequest, sequentialProofBlocker, withGroupProof } from './flow-group-proof.mjs';
 import { sourceObservation } from './flow-group-scope.mjs';
@@ -369,7 +369,7 @@ async function workspaceFor(service, ctx, prepare = true) {
     : {
         checkout: join(service.root, '.issues/issue-work', ctx.issue.id + suffix),
         branch: `codex/issue-${ctx.issue.issueNumber ?? ctx.issue.id}${suffix}`,
-        base: startingRevision(service.root, ctx.flow),
+        base: await newWorkspaceBase(service, ctx),
       };
   const managed = realpathSync(join(service.root, '.issues'));
   const path = resolve(workspace.checkout);
@@ -457,6 +457,22 @@ function startingRevision(root, flow) {
   } catch {
     return git(root, 'rev-parse', '--verify', `refs/heads/${target.branch}`);
   }
+}
+
+async function newWorkspaceBase(service, ctx) {
+  const { root } = service;
+  const point = startingPoint(ctx.flow);
+  if (ctx.block.kind !== 'work' || !point) return startingRevision(root, ctx.flow);
+  const readGit = (...args) => git(root, ...args);
+  if (point.ref.startsWith('refs/heads/')) return readGit('rev-parse', '--verify', point.ref + '^{commit}');
+  const upstream = await startingBranchUpstream(ctx.flow, readGit);
+  ctx.onStep?.('Fetching the latest commit from the starting branch.');
+  const log = join(evidenceDirectory(service, ctx), 'starting-branch.log');
+  const base = await fetchIssueTarget(root, upstream, (command, args) =>
+    executeCommand({ command, args, cwd: root, log, signal: ctx.signal, onProgress: ctx.onProgress })
+  );
+  ctx.signal.throwIfAborted();
+  return base;
 }
 
 function guardBlock(service, ctx, operation, base) {

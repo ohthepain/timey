@@ -454,16 +454,15 @@ test('Work retains a model-reported Factory defect for Boss recovery on a bug is
   assert.match(JSON.parse(turns[0].prompt).factoryBugHandoff, /demonstrated Factory defect/);
 });
 
-test('a new checkout uses the selected starting commit and retains it when the source branch moves', async (t) => {
+test('first Work uses the current selected local branch and retains its checkout when the branch moves', async (t) => {
   const f = fixture(t);
   const destination = f.git('rev-parse', 'dev');
   f.git('checkout', '-b', 'selected-base');
+  f.flow.startingPoint = { ref: 'refs/heads/selected-base', name: 'selected-base', commit: destination };
   writeFileSync(join(f.root, 'source.txt'), 'Content from the selected starting branch.\n');
   f.git('commit', '-am', 'Selected branch content');
   const selected = f.git('rev-parse', 'HEAD');
   f.git('checkout', 'dev');
-  f.flow.startingPoint = { ref: 'refs/heads/selected-base', name: 'selected-base', commit: selected };
-  f.git('update-ref', 'refs/heads/selected-base', destination);
   const first = await f.run('work');
   assert.equal(first.workspace.base, selected);
   assert.equal(
@@ -472,9 +471,30 @@ test('a new checkout uses the selected starting commit and retains it when the s
   );
   assert.equal(f.git('rev-parse', 'dev'), destination);
   assert.equal(f.git('branch', '--show-current'), 'dev');
-  f.flow.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: destination };
+  f.git('update-ref', 'refs/heads/selected-base', destination);
   const retry = await f.run('work');
   assert.equal(retry.workspace.base, selected, 'A retained checkout must keep its original base.');
+});
+
+test('first Work fetches the selected remote branch before creating its checkout', async (t) => {
+  const f = fixture(t);
+  f.git('remote', 'add', 'origin', f.root);
+  const captured = f.git('rev-parse', 'dev');
+  f.git('branch', 'selected-base', captured);
+  f.git('fetch', 'origin', 'selected-base');
+  f.flow.startingPoint = { ref: 'refs/remotes/origin/selected-base', name: 'origin/selected-base', commit: captured };
+  f.git('checkout', 'selected-base');
+  writeFileSync(join(f.root, 'source.txt'), 'Latest starting branch content.\n');
+  f.git('commit', '-am', 'Advance the starting branch');
+  const latest = f.git('rev-parse', 'HEAD');
+  f.git('checkout', 'dev');
+  assert.equal(f.git('rev-parse', 'origin/selected-base'), captured);
+
+  const first = await f.run('work');
+
+  assert.equal(first.workspace.base, latest);
+  assert.equal(f.git('-C', first.workspace.checkout, 'rev-parse', 'HEAD'), latest);
+  assert.equal(f.git('rev-parse', 'dev'), captured);
 });
 
 test('Work repairs formatting and Fallow in its own chat and standalone Verify cannot run', async (t) => {
