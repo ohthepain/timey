@@ -78,6 +78,29 @@ test('project conversations are idle on read, create is idempotent, and historie
   );
 });
 
+test('draft autosave retains text and skills when the saved model is unavailable', async (t) => {
+  const { discuss, options, calls } = fixture(t);
+  const { selected: conversation } = await discuss.action({ action: 'create' });
+  options.modelSettings = () => ({
+    ...choices,
+    defaults: { model: 'model-b', effort: 'high' },
+    models: [choices.models[1]],
+  });
+  const save = (draft) => discuss.action({ action: 'draft', conversationId: conversation.id, draft });
+  await save({ text: 'Keep my draft', skills: ['bro'] });
+  assert.deepEqual(discuss.view(conversation.id).selected.settings.skills, ['bro']);
+  await assert.rejects(() => save({ text: 'Reject this draft', skills: ['bro', 'bro'] }), /distinct skills/);
+  const { selected } = discuss.view(conversation.id);
+  assert.equal(selected.draft.text, 'Keep my draft');
+  assert.deepEqual(selected.settings.skills, ['bro']);
+  assert.equal(selected.settings.model, 'model-a');
+  await assert.rejects(
+    () => discuss.action({ action: 'send', conversationId: conversation.id, text: selected.draft.text }),
+    /Choose an available model/
+  );
+  assert.equal(calls.length, 0);
+});
+
 test('closed conversation rejects a stale send even when another conversation is open', async (t) => {
   const { discuss, calls } = fixture(t);
   const { selected: pinned } = await discuss.action({ action: 'create' });
@@ -301,8 +324,11 @@ test('the Notes browser handoff saves an outgoing Discuss draft before replacing
     },
     async goto() {
       const discuss = (f.service.projectDiscuss ||= new ProjectDiscuss(f.service, f.service.projectDiscussOptions));
-      await discuss.action({ action: 'settings', conversationId: session.id, settings: { skills: [] } });
-      await discuss.action({ action: 'draft', conversationId: session.id, draft: { text: 'Outgoing draft' } });
+      await discuss.action({
+        action: 'draft',
+        conversationId: session.id,
+        draft: { text: 'Outgoing draft', skills: [] },
+      });
       throw navigated;
     },
   };
