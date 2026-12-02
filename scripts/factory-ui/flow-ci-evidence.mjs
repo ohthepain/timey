@@ -118,7 +118,7 @@ function retainedRunMatches(run, previous) {
   return run.run_attempt && run.run_attempt === previous?.run.attempt && filesIntact(previous);
 }
 
-async function runEvidence(provider, id, head, root, previous) {
+async function runEvidence(provider, id, head, root, previous, collectedAttemptId) {
   const run = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/actions/runs/${id}`]));
   requireThat(run.head_sha === head, 'GitHub failure evidence belongs to a different commit.');
   if (retainedRunMatches(run, previous)) return previous;
@@ -131,6 +131,7 @@ async function runEvidence(provider, id, head, root, previous) {
     evidence,
     run: { head: run.head_sha, runId: id, attempt: run.run_attempt },
     collectedAt: new Date().toISOString(),
+    collectedAttemptId,
   };
 }
 
@@ -156,7 +157,7 @@ function failedCheckRuns(repository, error) {
   return [...new Map(combined.map((check) => [check.url, check])).values()];
 }
 
-export async function retainGitHubFailure(provider, error, head, root, retained = []) {
+export async function retainGitHubFailure(provider, error, head, root, retained = [], collectedAttemptId) {
   const checks = failedCheckRuns(provider.config.repository, error);
   const ids = [...new Set(checks.map(({ runId }) => runId))];
   const settled = await Promise.allSettled(
@@ -166,7 +167,8 @@ export async function retainGitHubFailure(provider, error, head, root, retained 
         id,
         head,
         root,
-        retained.find(({ run }) => run.runId === id)
+        retained.find(({ run }) => run.runId === id),
+        collectedAttemptId
       )
     )
   );
@@ -215,7 +217,11 @@ function failureAvailableAt(jobs) {
 function failureTiming(checkpoint, results) {
   return results.map(({ runId, attempt: runAttempt, checks }) => {
     const jobs = checks.map((check) => checkpoint.jobs.find((job) => sameJob(job, check)));
-    const { collectedAt = null } = checkpoint.retained.find(({ run }) => run.runId === runId) ?? {};
+    const {
+      collectedAt = null,
+      collectedAttemptId,
+      evidence,
+    } = checkpoint.retained.find(({ run }) => run.runId === runId) ?? {};
     return {
       revision: checkpoint.head,
       target: checkpoint.target,
@@ -225,6 +231,8 @@ function failureTiming(checkpoint, results) {
       firstObservedAttemptIds: [...new Set(jobs.map((job) => job?.firstObservedAttemptId).filter(Boolean))],
       availableAt: failureAvailableAt(jobs),
       collectedAt,
+      collectedAttemptId,
+      evidence,
     };
   });
 }
@@ -252,7 +260,7 @@ export function mergeCICheckpoint(root, repository, { block, attempt }) {
     async retain(provider, error, candidate, pr) {
       const identity = { repository, pr, ...candidate };
       if (!matchingCI(checkpoint, identity)) checkpoint = { ...identity, jobs: [], retained: [] };
-      await retainGitHubFailure(provider, error, candidate.head, root, checkpoint.retained);
+      await retainGitHubFailure(provider, error, candidate.head, root, checkpoint.retained, attempt.id);
       error.failedRevision = candidate.head;
       error.ciFailure = failureTiming(checkpoint, error.githubRuns);
     },

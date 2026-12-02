@@ -139,6 +139,8 @@ async function checkIncomingReference(page, output) {
 async function checkListControls(page, output, poll) {
   const sidebar = page.locator('#open-issues');
   const sidebarFilter = page.locator('#issue-badge-controls').locator('[data-issue-badge-filter]');
+  const inboxToggle = page.getByRole('button', { name: 'Inbox filters', exact: true });
+  if ((await inboxToggle.getAttribute('aria-expanded')) === 'false') await inboxToggle.click();
   await sidebarFilter.selectOption('empty');
   assert.equal(await sidebar.locator(`[data-issue="${master}"]`).count(), 0);
   assert.equal(await sidebar.locator(`[data-issue="${standalone}"]`).count(), 0);
@@ -147,6 +149,8 @@ async function checkListControls(page, output, poll) {
   await heading.getByRole('heading', { name: titles[empty], exact: true }).waitFor();
   assert.equal(await heading.locator(badge('master-issue')).count(), 1);
   assert.equal(await heading.locator(badge('empty')).count(), 1);
+  await sidebarFilter.selectOption('');
+  await inboxToggle.click();
   await page.goto('/?projectTab=issues');
   const frame = page.frameLocator('#project-issues iframe');
   await frame.locator('[data-project-issue-mode="open"]').waitFor();
@@ -194,6 +198,85 @@ async function checkListControls(page, output, poll) {
   await frame.locator(`[data-issue-row="${child}"] .issue-sidebar-link`).click();
   await page.locator('#issue-heading').getByRole('heading', { name: titles[child], exact: true }).waitFor();
   return { normal, ordered, filters: filterObservations };
+}
+
+async function checkInboxFilters(page, output, candidate) {
+  const context = page.context();
+  const url = new URL('/?issue=' + standalone, page.url()).href;
+  const firstPage = await context.newPage();
+  const toggleFor = (tab) => tab.getByRole('button', { name: 'Inbox filters', exact: true });
+  const filterFor = (tab) => tab.getByRole('combobox', { name: 'Filter by badge', includeHidden: true });
+  const attentionFor = (tab) => tab.getByRole('checkbox', { name: 'Attention first', includeHidden: true });
+  const rowIds = (tab) =>
+    tab.locator('#open-issues [data-issue]').evaluateAll((rows) => rows.map((row) => row.dataset.issue));
+
+  await firstPage.goto(url);
+  await firstPage.locator('#open-issues [data-issue="' + standalone + '"]').waitFor();
+  const toggle = toggleFor(firstPage);
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await filterFor(firstPage).isVisible(), false);
+  assert.equal(await attentionFor(firstPage).isVisible(), false);
+  const appearance = await toggle.evaluate((button) => ({
+    background: getComputedStyle(button).backgroundColor,
+    count: button.nextElementSibling?.textContent,
+    immediatelyLeft:
+      button.nextElementSibling?.id === 'inbox-count' &&
+      button.getBoundingClientRect().right <= button.nextElementSibling.getBoundingClientRect().left,
+  }));
+  assert.equal(appearance.background, 'rgba(0, 0, 0, 0)');
+  assert.equal(appearance.immediatelyLeft, true);
+  assert.ok(Number(appearance.count) > 0);
+
+  await toggle.click();
+  await filterFor(firstPage).selectOption('not-ready');
+  const normal = await rowIds(firstPage);
+  assert.deepEqual(normal.toSorted(), [standalone, other].toSorted());
+  const [unblocked, blocked] = normal;
+  await openIssue(firstPage, blocked);
+  const record = await addAnnotation(firstPage, 'blocked', '');
+  await firstPage.locator(`#open-issues [data-issue="${blocked}"] ${badge('blocked')}`).waitFor();
+  await attentionFor(firstPage).check();
+  assert.deepEqual(await rowIds(firstPage), [blocked, unblocked]);
+  await firstPage.close();
+
+  const observations = {};
+  for (const expanded of [true, false]) {
+    const reopened = await context.newPage();
+    await reopened.goto(url);
+    await reopened.locator(`#open-issues [data-issue="${blocked}"]`).waitFor();
+    const reopenedToggle = toggleFor(reopened);
+    const observation = {
+      expanded: await reopenedToggle.getAttribute('aria-expanded'),
+      badgeVisible: await filterFor(reopened).isVisible(),
+      badge: await filterFor(reopened).inputValue(),
+      attentionVisible: await attentionFor(reopened).isVisible(),
+      attentionFirst: await attentionFor(reopened).isChecked(),
+      rows: await rowIds(reopened),
+    };
+    assert.deepEqual(observation, {
+      expanded: String(expanded),
+      badgeVisible: expanded,
+      badge: 'not-ready',
+      attentionVisible: expanded,
+      attentionFirst: true,
+      rows: [blocked, unblocked],
+    });
+    observations[expanded ? 'expanded' : 'collapsed'] = observation;
+    await reopenedToggle.click();
+    if (!expanded) {
+      await attentionFor(reopened).uncheck();
+      await filterFor(reopened).selectOption('');
+      await reopenedToggle.click();
+      await openIssue(reopened, blocked);
+      await reopened.getByRole('button', { name: 'Annotations', exact: true }).click();
+      await clearAnnotation(reopened, record);
+    }
+    await reopened.close();
+  }
+  writeFileSync(
+    join(output, 'inbox-filter-proof.json'),
+    JSON.stringify({ candidate, appearance, normal, observations }, null, 2)
+  );
 }
 
 async function checkHistory(page, first, second, comment, output) {
@@ -308,7 +391,7 @@ async function checkDependencies({ page, project, root, output }) {
   );
 }
 
-export async function issueAnnotationBrowserChecks({ page, project, root, output, poll }) {
+export async function issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate }) {
   installHumanInput(project, root);
   await withQueueConfiguration({ page, project, root }, async () => {
     try {
@@ -317,6 +400,7 @@ export async function issueAnnotationBrowserChecks({ page, project, root, output
         await openIssue(page, id);
         await addAnnotation(page, 'not-ready', '');
       }
+      await checkInboxFilters(page, output, candidate);
       await openIssue(page, child);
       const toggle = await checkAnnotationToggle(page, output);
       writeFileSync(join(output, 'annotation-toggle.json'), JSON.stringify(toggle, null, 2) + '\n');

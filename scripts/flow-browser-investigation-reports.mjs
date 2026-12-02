@@ -1,5 +1,5 @@
 import { fixtureRoute } from './flow-browser-routes.mjs';
-import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
+import { assertChatHeaderHidden, assertUserMessageBox } from './flow-browser-chat-style.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -143,6 +143,7 @@ export async function investigationReportsBrowserChecks({ page, service, project
   await page.locator('[data-report-open="' + first.id + '"]').click();
   await page.locator('.report-content table').waitFor();
   assert.equal(await page.locator('.report-discussion-panel').isVisible(), false, 'First visit is reading only.');
+  await page.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
   assert.equal(await page.locator('[data-report-run] option').count(), 2, 'Selector contains only this investigation.');
   assert.equal(
     await page
@@ -159,6 +160,7 @@ export async function investigationReportsBrowserChecks({ page, service, project
   );
   await page.locator('[data-report-discuss]').click();
   await page.locator('#report-discuss-draft').waitFor();
+  const headerVisibility = await assertChatHeaderHidden(page);
   await page
     .locator('#report-discuss-messages')
     .getByText('Historical inquiry finding retained by the ordinary flow.', { exact: true })
@@ -286,6 +288,7 @@ export async function investigationReportsBrowserChecks({ page, service, project
     JSON.stringify(
       {
         reportId: first.id,
+        headerVisibility,
         restoredDraft: await page.locator('#report-discuss-draft').inputValue(),
         scrollDuringDiscussionLoad: true,
       },

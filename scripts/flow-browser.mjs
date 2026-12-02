@@ -448,10 +448,13 @@ let workId;
 let passed = false;
 let failure;
 function expectedReportConsoleError({ text, location }) {
+  const sandboxBlock =
+    "Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.";
+  const source = location?.url;
+  if (text === sandboxBlock) return ['', 'about:srcdoc'].includes(source);
   return (
-    location?.url === 'about:srcdoc' &&
-    (text.startsWith("Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed") ||
-      text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates"))
+    source === 'about:srcdoc' &&
+    text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates")
   );
 }
 
@@ -933,7 +936,9 @@ try {
   await check(investigativeGroupingCheck, () =>
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
-  await check(issueAnnotationsCheck, () => issueAnnotationBrowserChecks({ page, project, root, output, poll }));
+  await check(issueAnnotationsCheck, () =>
+    issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate })
+  );
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
       projectNavigationBrowserChecks({ page, poll, screenshot, output, candidate, project, service, root })
@@ -1079,9 +1084,17 @@ try {
   await check('Activity dots stay anchored and reflect actual work', () =>
     activityBrowserChecks({ page, project, service, poll, screenshot, output })
   );
-  await check('Issue and project chats retain semantic progress', () =>
-    chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction })
-  );
+  await check('Issue and project chats retain semantic progress', async () => {
+    const firstResponse = logs.responses.length;
+    await chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction });
+    await Promise.all(pendingResponses);
+    assert.deepEqual(
+      logs.responses
+        .slice(firstResponse)
+        .filter(({ path, status }) => path === '/api/project-discuss-action' && status >= 400),
+      []
+    );
+  });
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {

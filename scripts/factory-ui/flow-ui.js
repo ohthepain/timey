@@ -1,10 +1,20 @@
 import { reorderedBlocks } from './flow-order.mjs';
+import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './merge-timing-ui.mjs';
 
 (() => {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
   const view = window.timeyView;
+  const inboxFiltersKey = 'factory.inbox.filters';
+
+  function readInboxFilters() {
+    try {
+      return JSON.parse(localStorage.getItem(inboxFiltersKey)) ?? {};
+    } catch {
+      return {};
+    }
+  }
   function readFileFolder(root, path) {
     const selector = `[data-file-root="${CSS.escape(root)}"][data-file-path="${CSS.escape(path)}"]`;
     const label = document.querySelector(selector)?.textContent;
@@ -26,6 +36,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   const initialDestination = readDestination();
+  const savedInboxFilters = readInboxFilters();
   const state = {
     index: { issues: [], folders: [], catalog: [] },
     view: null,
@@ -42,8 +53,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     inspectorWidth: null,
     tab: 'details',
     search: '',
-    badgeFilter: '',
-    attentionFirst: false,
+    badgeFilter: Object.hasOwn(window.issueGroupUI.badgeLabels, savedInboxFilters.badge) ? savedInboxFilters.badge : '',
+    attentionFirst: savedInboxFilters.attentionFirst === true,
     annotationSaving: false,
     annotationSubmissions: new Map(),
     draggedIssueId: null,
@@ -657,6 +668,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const id = discussOpen && state.view?.issue?.id;
     const expanded = Boolean(id && discussExpanded);
     $('app').toggleAttribute('data-issue-discuss-expanded', expanded);
+    $('issue-heading').toggleAttribute('data-issue-discuss', Boolean(id));
     $('issue-discuss-panel').hidden = !id;
     $('reopen-feedback').hidden =
       !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixerConversationFromUrl());
@@ -1378,6 +1390,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       })
       .join('');
     const closed = issues.filter((issue) => issue.status === 'closed');
+    $('inbox-count').textContent = issues.length - closed.length;
     $('migrate-issue-folders').hidden = !(state.index.legacyFolders || []).length;
     const archive = (state.archivedIssues || []).filter(matches);
     const collection = (id, name, content) =>
@@ -3558,6 +3571,7 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   function renderInspector() {
     const block = activeBlock();
+    $('issue-heading').toggleAttribute('data-inspector-conversation', state.tab === 'conversation');
     const style = blockStyle(block?.definition ?? block?.kind);
     $('inspector-title').style.setProperty('--block-color', style.color);
     $('inspector-symbol').textContent = block ? style.icon : '◇';
@@ -4610,11 +4624,15 @@ import { reorderedBlocks } from './flow-order.mjs';
     await load(true);
   }
 
-  async function inspectFile(path, artifactId, flowFile = false) {
+  async function inspectFile(path, artifactId, flowFile = false, eventId) {
     const file = { artifactId, issueId: state.issueId, raw: '', restatement: null, request: null };
     inspectedFile = file;
     $('file-title').textContent = path;
     $('file-content').textContent = 'Reading artifact…';
+    $('file-content').hidden = false;
+    $('file-merge-timing').hidden = true;
+    $('file-show-json-control').hidden = true;
+    $('file-show-json').checked = false;
     $('file-restate').checked = false;
     $('file-restate').disabled = true;
     $('file-restate-control').hidden = !artifactId;
@@ -4630,9 +4648,25 @@ import { reorderedBlocks } from './flow-order.mjs';
       file.raw = result.content ?? result.file?.content ?? '';
       $('file-content').textContent = file.raw || 'This artifact is empty.';
       $('file-restate').disabled = !file.raw.trim();
+      inspectMergeTiming(file, eventId);
     } catch (error) {
       if (inspectedFile === file) $('file-content').textContent = error.message;
     }
+  }
+
+  function inspectMergeTiming(file, eventId) {
+    const artifacts = state.view?.artifacts ?? [];
+    const artifact = artifacts.find(({ id }) => id === file.artifactId);
+    if (artifact?.label !== 'Merge timing') return;
+    const report = mergeTimingReport(file.raw, artifact.attemptId);
+    if (!report) return;
+    $('file-merge-timing').innerHTML = renderMergeTiming(report, artifacts, escape);
+    $('file-merge-timing').hidden = false;
+    $('file-title').textContent = artifact.label;
+    $('file-content').hidden = true;
+    $('file-restate-control').hidden = true;
+    $('file-show-json-control').hidden = false;
+    if (eventId) focusMergeTimingEvent(report, eventId, document);
   }
 
   async function restateFile() {
@@ -4930,7 +4964,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (button.dataset.closeDialog) return $(button.dataset.closeDialog).close();
     if (button.hasAttribute('data-open-palette')) return openPalette();
     if (button.dataset.addKind) return void addBlock(button.dataset.addKind);
-    if (button.dataset.openFile) return void inspectFile(button.dataset.openFile, button.dataset.artifactId);
+    if (button.dataset.openFile)
+      return void inspectFile(button.dataset.openFile, button.dataset.artifactId, false, button.dataset.timingEvent);
     if (button.dataset.openFlowFile) return void inspectFile(button.dataset.openFlowFile, null, true);
     if (button.dataset.deleteArtifact) return void deleteArtifact(button.dataset.deleteArtifact);
     if (button.hasAttribute('data-add-edit')) {
@@ -4976,6 +5011,15 @@ import { reorderedBlocks } from './flow-order.mjs';
   });
 
   $('file-restate').addEventListener('change', () => void restateFile());
+  $('file-show-json').addEventListener('change', (event) => {
+    $('file-content').hidden = !event.target.checked;
+  });
+  $('file-merge-timing').addEventListener('click', (event) => {
+    const link = event.target.closest('[data-timing-row]');
+    if (!link) return;
+    event.preventDefault();
+    $(link.dataset.timingRow)?.focus();
+  });
   $('file-dialog').addEventListener('close', () => {
     inspectedFile = null;
   });
@@ -5636,12 +5680,41 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.collapsedSearchFolders.clear();
     renderSidebar();
   });
-  $('issue-badge-controls').innerHTML = window.issueGroupUI.badgeControls();
-  $('issue-badge-controls').addEventListener('change', (event) => {
+  const inboxFilters = $('issue-badge-controls');
+  const inboxFilterToggle = $('inbox-filter-toggle');
+
+  function showInboxFilters(expanded) {
+    inboxFilterToggle.setAttribute('aria-expanded', String(expanded));
+    inboxFilters.hidden = !expanded;
+  }
+
+  function saveInboxFilters() {
+    try {
+      localStorage.setItem(
+        inboxFiltersKey,
+        JSON.stringify({
+          expanded: !inboxFilters.hidden,
+          badge: state.badgeFilter,
+          attentionFirst: state.attentionFirst,
+        })
+      );
+    } catch {
+      // The Inbox remains usable when browser storage is unavailable.
+    }
+  }
+
+  inboxFilters.innerHTML = window.issueGroupUI.badgeControls(state.badgeFilter, state.attentionFirst);
+  showInboxFilters(savedInboxFilters.expanded === true);
+  inboxFilterToggle.addEventListener('click', () => {
+    showInboxFilters(inboxFilters.hidden);
+    saveInboxFilters();
+  });
+  inboxFilters.addEventListener('change', (event) => {
     if (event.target.hasAttribute('data-issue-badge-filter')) {
       state.badgeFilter = event.target.value;
       state.collapsedSearchFolders.clear();
     } else state.attentionFirst = event.target.checked;
+    saveInboxFilters();
     renderSidebar();
   });
   $('new-folder').addEventListener('click', () => {

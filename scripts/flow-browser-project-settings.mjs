@@ -235,7 +235,6 @@ async function checkHotkeyDrafts({ page, logs, poll, observations }) {
   await checkDictationShortcuts(page, observations);
   await checkUnmodifiedHold(page, observations);
   await checkUnmodifiedToggle(page, observations);
-  page.once('dialog', (confirmation) => void confirmation.accept());
   await page.locator('#local-note-edit-cancel').click();
   await page.locator('#local-note-form').waitFor({ state: 'hidden' });
   await page.keyboard.press('Control+Alt+J');

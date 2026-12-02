@@ -113,8 +113,15 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
+
+The sidebar **Inbox** links to Project Issues. Its count shows matching open
+issues. Select the magnifying glass beside the count to show or hide **Badge**
+and **Attention first**. The controls start hidden. The browser remembers their
+visibility and settings, and the filters stay active when the controls are hidden.
+
 The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
-sits on the right of the second header row. Find **Inspect UI** and **View index**
+sits on the right of the second header row outside chat. Chat views omit the
+workspace breadcrumbs and Refresh. Find **Inspect UI** and **View index**
 in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
 and resume normal interaction. In Details, click the displayed model name to
 choose a model where selection is available. The **.md** menu and definition
@@ -595,8 +602,12 @@ The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
 In Project Discuss, name an open, approved issue and a configured reason to close
-it. You can include details to save with the reason. Discuss returns the recorded
-reason and the issue link. To remove an issue awaiting approval, ask to delete
+it. You can include details to save with the reason. If required child proof is
+outstanding, Discuss shows the issue, reason, and outstanding checks. Select
+**Close with outstanding child proof** to record the exception, or **Cancel** to
+leave the issue open. If the issue or proof changes, review and confirm the
+updated details. Discuss returns the recorded reason and the issue link. To
+remove an issue awaiting approval, ask to delete
 the proposal, then confirm permanent deletion of the named proposal. If the
 proposal changes before you confirm, resolve it again before deleting it.
 
