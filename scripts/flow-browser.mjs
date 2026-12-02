@@ -1,6 +1,7 @@
+import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
-import { fixtureRoute, withHealthyBrowserFixture } from './flow-browser-routes.mjs';
+import { fixtureRoute, withHealthyBrowserFixture, observeFlowRefresh } from './flow-browser-routes.mjs';
 import { readyControl } from './browser-controls.mjs';
 import {
   masterDragBrowserChecks,
@@ -791,6 +792,19 @@ try {
           })
       );
   });
+  await check(flowBrowserScenarioNames['--workspace-header'], () =>
+    withQueueConfiguration({ page, project, root }, () => {
+      installBrowserHumanInput(project, root);
+      return workspaceHeaderBrowserChecks({
+        page,
+        project,
+        output,
+        candidate,
+        screenshot,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+      });
+    })
+  );
   await check(flowBrowserScenarioNames['--report-library'], () =>
     reportLibraryBrowserChecks({ page, project, output, candidate, screenshot })
   );
@@ -805,9 +819,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--close-feature-proof'], () => {
     ensureFixtureLifecycle();
-    return closeFeatureProofBrowserCheck({ page, project, service, output, candidate, screenshot });
+    return closeFeatureProofBrowserCheck({ page, project, service, output, candidate, screenshot, runner });
   });
-  await check('Successful refresh clears rejected branch update errors', () =>
+  await check('Rejected branch update errors can be dismissed', () =>
     errorRecoveryBrowserChecks({ page, service, project, output })
   );
   const noChangesCheck = () =>
@@ -1371,7 +1385,7 @@ try {
       const wording = page.locator('#request-form [name="wording"]');
       await wording.fill('Draft retained through storage recovery.');
       storage = { phase: 'ready', available: true, unavailable: false };
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       await poll(
         () => warning.textContent(),
         (value) => value === '',
@@ -1384,13 +1398,13 @@ try {
         unavailable: true,
         warning: 'Shared storage is unavailable. Cached data is read-only; local drafts are retained.',
       };
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       await page.locator('#error-banner').waitFor({ state: 'visible' });
       assert.match(await page.locator('#error-message').textContent(), /Shared storage is unavailable/);
       assert.equal(await page.locator('#run-block').isDisabled(), true);
       assert.equal(await wording.inputValue(), 'Draft retained through storage recovery.');
       storage = { phase: 'ready', available: true, unavailable: false };
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       await poll(
         () => warning.textContent(),
         (value) => value === '',
@@ -1436,23 +1450,14 @@ try {
     try {
       await page.goto('/?issue=' + id);
       const wording = page.locator('#request-form [name="wording"]');
-      await wording.fill('Unsaved wording survives on-demand refresh.');
+      await wording.fill('Unsaved wording survives automatic refresh.');
       for (const blockId of ['work', 'publish', 'request']) await selectBlock(blockId);
       await page.waitForTimeout(2400);
       assert.equal(inspections.length, 0, 'Navigation started automatic block mutation checks.');
       assert.equal(refreshes.length, 0, 'Idle polling requested remote refresh.');
-      const refreshed = page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return url.pathname === '/api/flow' && url.searchParams.get('refresh') === 'true';
-      });
-      await page.locator('#refresh').click();
-      await refreshed;
-      await poll(
-        () => wording.inputValue(),
-        (value) => value === 'Unsaved wording survives on-demand refresh.',
-        'Refresh discarded the unsaved wording.'
-      );
-      assert.equal(refreshes.length, 1);
+      await observeFlowRefresh(page, service);
+      assert.equal(await wording.inputValue(), 'Unsaved wording survives automatic refresh.');
+      assert.equal(refreshes.length, 0);
       assert.equal(await page.locator('#run-block').isEnabled(), true);
       assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);
       const pulse = page.locator('#diagnostics-trigger');
@@ -1520,8 +1525,11 @@ try {
         await removeResetResponse();
       }
       writeFileSync(join(output, 'pulse-sidebar.json'), JSON.stringify({ collapsed, expanded }, null, 2));
-      await screenshot('github-refresh-on-demand');
-      writeFileSync(join(output, 'github-refresh-on-demand.json'), JSON.stringify({ inspections, refreshes }, null, 2));
+      await screenshot('automatic-flow-refresh');
+      writeFileSync(
+        join(output, 'automatic-flow-refresh-proof.json'),
+        JSON.stringify({ inspections, refreshes }, null, 2)
+      );
     } finally {
       page.off('request', observeRequest);
       await page.goto('about:blank');
@@ -1817,6 +1825,7 @@ try {
     await page.locator('#request-form').waitFor();
   });
   await check(tabSourceCheck, async () => {
+    await ensureBrowserFolderIssue();
     const holdSourceEvents = await page.addInitScript(() => {
       const dispatch = window.dispatchEvent;
       window.dispatchEvent = function (event) {
@@ -1838,8 +1847,7 @@ try {
     await page.locator('[data-view-source-entry="flow/block-inspector/details-tab"]').waitFor();
     await page.keyboard.press('Escape');
     await page.locator('#view-inspect').click();
-    await page.locator('#refresh').click();
-    await page.locator('#toast').filter({ hasText: 'Current view refreshed.' }).waitFor();
+    await observeFlowRefresh(page, service);
     await tab.hover();
     await page.getByRole('tooltip').filter({ hasText: 'Inherited' }).waitFor();
     await tab.click({ button: 'right' });
@@ -2022,6 +2030,7 @@ try {
   });
   let closedId;
   await check(closedDestinationCheck, async () => {
+    await ensureBrowserFolderIssue();
     const closed = await service.flows.capture({
       folder: 'Inbox',
       requestId: randomUUID(),
@@ -2048,7 +2057,7 @@ try {
       await poll(graphGeometry, (value) => Math.abs(value.end) < 2, 'The closed Destination was not bottom aligned.');
       const bounds = await graphGeometry();
       assert.ok(bounds.range <= Math.max(0, bounds.contentHeight - bounds.viewportHeight) + 48);
-      await page.locator('#refresh').click();
+      await observeFlowRefresh(page, service);
       assert.ok(Math.abs((await graphGeometry()).end) < 2, 'Polling moved a closed issue away from Destination.');
     }
     await screenshot('bounded-closed');
@@ -2365,8 +2374,10 @@ try {
     }
   });
   await check(blockRevealCheck, async () => {
+    await ensureBrowserFolderIssue();
+    const targetId = (await view()).flow.blocks[1].id;
     await page.setViewportSize({ width: 1440, height: 600 });
-    const target = page.locator('[data-block="' + workId + '"]');
+    const target = page.locator('[data-block="' + targetId + '"]');
     const visible = await target.evaluate((node) => {
       const scroll = document.getElementById('graph-scroll');
       const card = node.getBoundingClientRect();
@@ -2376,12 +2387,9 @@ try {
     });
     const before = visible.scrollTop;
     await page.mouse.click(visible.box.x + visible.box.width / 2, visible.box.y + visible.box.height / 2);
-    await poll(selectedGeometry, (value) => value.blockId === workId, 'The visible block was not selected.');
+    await poll(selectedGeometry, (value) => value.blockId === targetId, 'The visible block was not selected.');
     assert.ok(Math.abs((await selectedGeometry()).scrollTop - before) < 2, 'Selecting a visible card jumped.');
-    await Promise.all([
-      page.waitForResponse((response) => response.url().includes('/api/flow?')),
-      page.locator('#refresh').click(),
-    ]);
+    await observeFlowRefresh(page, service);
     assert.ok(Math.abs((await selectedGeometry()).scrollTop - before) < 2, 'Refreshing shifted the graph.');
     await target.evaluate((node) => {
       const scroll = document.getElementById('graph-scroll');
@@ -2396,7 +2404,7 @@ try {
     const after = await poll(
       selectedGeometry,
       (value) =>
-        value.blockId === workId &&
+        value.blockId === targetId &&
         value.scrollTop < clipped.scrollTop - 20 &&
         value.top >= -1 &&
         value.bottom <= value.viewportHeight + 1,
@@ -3460,7 +3468,7 @@ try {
       const url = page.url();
 
       await context.clearCookies();
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       const expired = page.locator(screen.error).filter({ hasText: /session expired.*Reload this page/ });
       await expired.waitFor();
       await page.waitForResponse((response) => response.url().endsWith('/api/health') && response.status() === 204);

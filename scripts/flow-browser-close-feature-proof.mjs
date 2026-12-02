@@ -15,7 +15,7 @@ function retain(folder, name, bytes, label) {
   return { path, sha256: digest(bytes), label };
 }
 
-export async function closeFeatureProofBrowserCheck({ page, project, service, output, candidate, screenshot }) {
+export async function closeFeatureProofBrowserCheck({ page, project, service, output, candidate, screenshot, runner }) {
   const folder = join(project, '.issues', 'close-feature-proof');
   mkdirSync(folder, { recursive: true });
   const head = git(project, 'rev-parse', 'HEAD');
@@ -33,6 +33,7 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
   const observations = {};
   const cases = {
     absent: { expectedReplay: /Missing/, focusedReplays: [] },
+    matchingWork: { expectedReplay: /Missing/, focusedReplays: [], sourceHead: head },
     wrongCommit: { expectedReplay: /Missing/, focusedReplays: [replay(workHead, tree)] },
     wrongTree: {
       expectedReplay: /Missing/,
@@ -43,13 +44,17 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
   function replay(head, tree) {
     return { candidate: { head, tree }, command, exit: 0, log };
   }
-  for (const [name, { focusedReplays, expectedReplay }] of Object.entries(cases)) {
+  for (const [name, { focusedReplays, expectedReplay, sourceHead = workHead }] of Object.entries(cases)) {
     const id = '20261202-retained-work-proof-' + name;
     await writeBrowserIssue(service, { id, title: 'Review retained Work proof', body: 'Review the saved delivery.' });
+    const workProof = {
+      ...receipt.workProof,
+      attempts: receipt.workProof.attempts.map((attempt) => ({ ...attempt, head: sourceHead })),
+    };
     const deliveryReceipt = retain(
       folder,
       'delivery-' + name + '.json',
-      JSON.stringify({ ...receipt, focusedReplays }),
+      JSON.stringify({ ...receipt, workProof, focusedReplays }),
       'Candidate delivery receipt'
     );
     const flow = service.flows.read(service.flows.selected(id));
@@ -58,12 +63,20 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
     await page.goto('/?issue=' + id);
     await page.locator('[data-close-issue]').click();
     const dialog = page.getByRole('dialog', { name: 'Close this issue' });
-    const rendered = await inspectProof(page, dialog, { head: workHead, tree, file, expectedReplay });
+    const rendered = await inspectProof(page, dialog, { head: sourceHead, tree, file, expectedReplay });
     observations[name] = { receipt: deliveryReceipt, focusedReplays, ...rendered };
     if (name === 'absent') await screenshot('close-feature-proof');
     await dialog.locator('#cancel-issue-closure').click();
   }
-  writeFileSync(join(output, 'close-feature-proof.json'), JSON.stringify({ candidate, observations }, null, 2));
+  const proof = {
+    sourceCommit: candidate.revision,
+    sourceTree: candidate.tree,
+    sourceStatus: candidate.clean ? '' : 'dirty',
+    sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    candidate,
+    observations,
+  };
+  writeFileSync(join(output, 'close-feature-proof.json'), JSON.stringify(proof, null, 2));
 }
 
 async function inspectProof(page, dialog, { head, tree, file, expectedReplay }) {
@@ -74,6 +87,7 @@ async function inspectProof(page, dialog, { head, tree, file, expectedReplay }) 
   const replayText = await section('Merge replay').innerText();
   assert.ok(replayText.includes(command.join(' ')));
   assert.match(replayText, expectedReplay);
+  assert.equal((await dialog.innerText()).includes('Feature replay passed'), expectedReplay.test('Passed'));
   const hostedText = await section('Outstanding hosted proof').innerText();
   assert.ok(hostedText.includes(hosted));
   assert.match(hostedText, /Missing/);

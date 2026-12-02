@@ -143,7 +143,6 @@ export async function investigationReportsBrowserChecks({ page, service, project
   await page.locator('[data-report-open="' + first.id + '"]').click();
   await page.locator('.report-content table').waitFor();
   assert.equal(await page.locator('.report-discussion-panel').isVisible(), false, 'First visit is reading only.');
-  await page.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
   assert.equal(await page.locator('[data-report-run] option').count(), 2, 'Selector contains only this investigation.');
   assert.equal(
     await page

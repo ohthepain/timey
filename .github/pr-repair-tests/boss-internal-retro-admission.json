@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Boss reconciliation keeps queued internal work from the current session and drops it after restart",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss reconciliation keeps queued internal work from the current session and drops it after restart$",
+    "scripts/boss-run-queue.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss reconciliation keeps queued internal work from the current session and drops it after restart"
+  ],
+  "source": {
+    "attemptId": "58cbc2bd-6b07-4978-963b-bafe96fbc464",
+    "checkout": "14f3b18032d260adb62eae112722a9b79b8ea46a",
+    "tree": "846ad6cfb8d8a0b45c475d2bae05b541d52a053b"
+  }
+}

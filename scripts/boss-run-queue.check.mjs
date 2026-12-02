@@ -92,6 +92,22 @@ test('two runners race for one slot and share one request per issue', async (t) 
   await assert.rejects(other.request({ issueId: 'first' }), { code: 'BOSS_RUN_REQUESTED' });
 });
 
+test('Boss reconciliation keeps queued internal work from the current session and drops it after restart', async (t) => {
+  const { queue } = await fixture(t);
+  const session = 'active-session';
+  const pending = await queue.request({ kind: 'internal', issueId: 'retro-retry', createdBy: session });
+  const orphaned = await queue.request({ kind: 'internal', issueId: 'orphaned-retro', createdBy: 'previous-session' });
+
+  await queue.reconcile(session, () => false);
+  assert.equal(await queue.has(pending), true);
+  assert.equal(await queue.has(orphaned), false);
+
+  const slot = await queue.grant(pending, session);
+  assert.equal(slot?.state, 'granted');
+  await queue.reconcile('replacement-session', () => false);
+  assert.equal(await queue.has(pending), false);
+});
+
 test('Start queues, saved CI checkpoints give up capacity, queued Stop survives restart, and evidence resumes', async (t) => {
   const entered = Promise.withResolvers();
   const beginWait = Promise.withResolvers();

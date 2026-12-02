@@ -41,6 +41,7 @@ export const localNoteActionSchema = z
     text: noteText.optional(),
     done: z.boolean().optional(),
     direction: z.enum(['up', 'down']).optional(),
+    targetId: z.uuid().optional(),
     basis: z.string().optional(),
     originIssueId: issueId,
   })
@@ -53,6 +54,18 @@ function projectRoot(root) {
   } catch {
     return resolve(root);
   }
+}
+
+function moveNote(notes, index, { targetId, direction }) {
+  const offset = { up: -1, down: 1 }[direction];
+  const target = targetId ? notes.findIndex((entry) => entry.id === targetId) : index + offset;
+  if (!notes[target]) {
+    requireThat(!targetId, 'This local note no longer exists.');
+    requireThat(direction, 'Choose up or down.');
+    return;
+  }
+  const [moved] = notes.splice(index, 1);
+  notes.splice(target, 0, moved);
 }
 
 export class LocalNotes {
@@ -143,11 +156,8 @@ export class LocalNotes {
       const index = notes.findIndex((entry) => entry.id === input.id);
       requireThat(index !== -1, 'This local note no longer exists.');
       if (input.action === 'delete') notes.splice(index, 1);
-      else if (input.action === 'move') {
-        requireThat(input.direction, 'Choose up or down.');
-        const target = index + (input.direction === 'up' ? -1 : 1);
-        if (target >= 0 && target < notes.length) [notes[index], notes[target]] = [notes[target], notes[index]];
-      } else {
+      else if (input.action === 'move') moveNote(notes, index, input);
+      else {
         if (input.action === 'edit') notes[index].text = noteText.parse(input.text);
         else notes[index].done = z.boolean().parse(input.done);
         notes[index].updatedAt = new Date().toISOString();

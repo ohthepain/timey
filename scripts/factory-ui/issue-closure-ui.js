@@ -218,7 +218,7 @@
 
   function closureProofSummary(subIssues, groupProof, issueId) {
     if (groupProof?.kind === 'boss-batch') return bossProofSummary(groupProof, issueId);
-    return featureCheckSummary(groupProof?.featureProof, issueId) + subIssueSummary(subIssues, groupProof);
+    return subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof?.featureProof, issueId);
   }
 
   function bossProofSummary(groupProof, issueId) {
@@ -254,11 +254,15 @@
     const { current, retainedWork = [], outstandingHosted = [] } = featureProof;
     const work = retainedWork.map((attempt) => retainedWorkRow(attempt, issueId)).join('');
     const checks = (current?.checks ?? [])
-      .map(({ command, status }) => `<li>${verdictLabels[status]} · <code>${esc(command.join(' '))}</code></li>`)
+      .map(
+        ({ command, status, workAttempt }) =>
+          `<li>${verdictLabels[workAttempt ? 'missing' : status]} · <code>${esc(command.join(' '))}</code></li>`
+      )
       .join('');
     const hosted = outstandingHosted.map(hostedProofRow).join('');
     return (
       proofSection('Retained Work proof', work) +
+      featureReplayStatus(current) +
       proofSection('Merge replay', checks) +
       proofSection('Outstanding hosted proof', hosted)
     );
@@ -273,6 +277,14 @@
   function hostedProofRow({ check, status, reason }) {
     const label = verdictLabels[status] ?? 'Outstanding';
     return `<li>${label} · ${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
+  }
+
+  function featureReplayStatus(current = {}) {
+    if (current.status === 'passed' && !current.checks?.some(({ workAttempt }) => workAttempt)) {
+      return '<p>Feature replay passed</p>';
+    }
+    if (current.reason) return `<p>Delivery verification pending · ${esc(current.reason)}</p>`;
+    return '';
   }
 
   function proofSection(title, rows) {

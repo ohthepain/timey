@@ -809,14 +809,6 @@
           loadProjectIssueSelection();
         }
 
-        window.addEventListener('message', (event) => {
-          if (
-            event.origin === location.origin &&
-            event.source === window.parent &&
-            event.data?.type === 'factory-refresh'
-          )
-            void refresh(true);
-        });
         void refresh();
         setInterval(refresh, 4000);
       });

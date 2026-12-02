@@ -4,16 +4,28 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=Merge retains repaired check results and earlier Work proof through the Artifact store|published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement|Boss Merge records a failed local browser shard, its repair handoff and CI on the repaired candidate|Close shows each repaired feature check and the outstanding hosted scenario",
+    "--test-name-pattern=^(?:Merge retains repaired check results and earlier Work proof through the Artifact store|published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement|Boss Merge records a failed local browser shard, its repair handoff and CI on the repaired candidate|Close shows each repaired feature check and the outstanding hosted scenario)$",
+    "--test-name-pattern=^(?:Merge reports the outstanding Folder Chat proof after external delivery on a different tree|Merge and Close retain the timing replay and repair turn after a target refresh|Close shows the outstanding timing requirement or matching replay commands|Close keeps earlier Folder Chat replays outstanding until the delivered tree has proof)$",
+    "--test-name-pattern=^(?:Close shows prior verdicts, candidate trees, and outstanding child proof|a new flow closes through the actual decision writer with immutable verification and merged target evidence|An authorized live attachment remains in history while Merge uses GitHub readiness)$",
+    "--test-name-pattern=^Boss batch Close shows green CI alongside five sealed contributions with mixed proof$",
     "scripts/flow-executor.check.mjs",
     "scripts/boss-batch.check.mjs",
-    "scripts/closure-menu.check.mjs"
+    "scripts/closure-menu.check.mjs",
+    "scripts/flow-delivery.check.mjs"
   ],
   "expectedTests": [
     "Merge retains repaired check results and earlier Work proof through the Artifact store",
     "published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement",
     "Boss Merge records a failed local browser shard, its repair handoff and CI on the repaired candidate",
-    "Close shows each repaired feature check and the outstanding hosted scenario"
+    "Close shows each repaired feature check and the outstanding hosted scenario",
+    "Merge reports the outstanding Folder Chat proof after external delivery on a different tree",
+    "Merge and Close retain the timing replay and repair turn after a target refresh",
+    "Close shows the outstanding timing requirement or matching replay commands",
+    "Close keeps earlier Folder Chat replays outstanding until the delivered tree has proof",
+    "Close shows prior verdicts, candidate trees, and outstanding child proof",
+    "a new flow closes through the actual decision writer with immutable verification and merged target evidence",
+    "An authorized live attachment remains in history while Merge uses GitHub readiness",
+    "Boss batch Close shows green CI alongside five sealed contributions with mixed proof"
   ],
   "source": {
     "attemptId": "559c2517-ae05-4d0e-a62b-6b2f2b78145c",
