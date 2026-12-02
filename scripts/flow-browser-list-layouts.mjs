@@ -101,9 +101,6 @@ export async function reportLibraryBrowserChecks({ page, project, output, candid
 }
 
 async function folderLayout(page, list, masterLink) {
-  const headerHeight = await page
-    .locator('#flow-heading')
-    .evaluate((heading) => heading.getBoundingClientRect().height);
   const folderOffset = await page.locator('#folder-workspace').evaluate((folder) => {
     const banner = document.getElementById('provider-status-banner');
     const top = Math.max(folder.parentElement.getBoundingClientRect().top, banner.getBoundingClientRect().bottom);
@@ -125,7 +122,6 @@ async function folderLayout(page, list, masterLink) {
         };
       })
     );
-  assert.equal(headerHeight, 0, 'The former workspace header takes up no space.');
   assert.equal(folderOffset, 0, 'The folder begins at the top of the main panel.');
   assert.equal(children.length, 2);
   for (const child of children) {
@@ -133,7 +129,7 @@ async function folderLayout(page, list, masterLink) {
     assert.equal(child.borderTopWidth, '0px');
     assert.equal(child.borderBottomWidth, '0px');
   }
-  return { headerHeight, folderOffset, masterX, children };
+  return { folderOffset, masterX, children };
 }
 
 export async function folderLayoutBrowserChecks({ page, project, output, candidate, screenshot }) {

@@ -1,7 +1,7 @@
 {
   "version": 2,
   "name": "Pinned chat composer retains its conversation across Factory navigation",
-  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--project-discuss", "--pinned-chat-composer"],
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--project-discuss", "--pinned-chat-composer"],
   "timeoutMs": 180000,
   "source": {
     "runId": "46460207409",

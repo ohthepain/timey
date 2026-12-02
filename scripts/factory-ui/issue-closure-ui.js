@@ -218,7 +218,7 @@
 
   function closureProofSummary(subIssues, groupProof, issueId) {
     if (groupProof?.kind === 'boss-batch') return bossProofSummary(groupProof, issueId);
-    return featureCheckSummary(groupProof?.featureProof) + subIssueSummary(subIssues, groupProof);
+    return subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof?.featureProof, issueId);
   }
 
   function bossProofSummary(groupProof, issueId) {
@@ -231,7 +231,15 @@
         return `<li><a href="/?issue=${encodeURIComponent(id)}">${esc(label)}</a>${request}${requirementSummary(requirements, issueId)}</li>`;
       })
       .join('');
-    return `<section aria-labelledby="closure-boss-issues"><h3 id="closure-boss-issues">Integrated issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
+    return `${batchCheckSummary(groupProof)}<section aria-labelledby="closure-boss-issues"><h3 id="closure-boss-issues">Integrated issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
+  }
+
+  function batchCheckSummary({ fullSuite, requiredChecks = [] }) {
+    const suite = fullSuite ? '<p>Full suite · Passed</p>' : '';
+    const checks = requiredChecks
+      .map(({ name, result }) => `<p>Required CI · ${esc(name)} · ${esc(result === 'SUCCESS' ? 'Passed' : result)}</p>`)
+      .join('');
+    return suite + checks;
   }
 
   function subIssueSummary(subIssues, groupProof) {
@@ -241,16 +249,42 @@
     return `<section aria-labelledby="closure-sub-issues"><h3 id="closure-sub-issues">Sub-issues</h3><p>Closing as Fixed also closes the attached sub-issues.</p>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
 
-  function featureCheckSummary(featureProof) {
+  function featureCheckSummary(featureProof, issueId) {
     if (!featureProof) return '';
-    const { current, outstandingHosted = [] } = featureProof;
+    const { current, retainedWork = [], outstandingHosted = [] } = featureProof;
+    const work = retainedWork.map((attempt) => retainedWorkRow(attempt, issueId)).join('');
     const checks = (current?.checks ?? [])
-      .map(({ command, status }) => `<li>${verdictLabels[status]} · <code>${esc(command.join(' '))}</code></li>`)
+      .map(
+        ({ command, status, workAttempt }) =>
+          `<li>${verdictLabels[workAttempt ? 'missing' : status]} · <code>${esc(command.join(' '))}</code></li>`
+      )
       .join('');
-    const hosted = outstandingHosted
-      .map(({ check, reason }) => `<li>${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`)
-      .join('');
-    return proofSection('Requested feature checks', checks) + proofSection('Outstanding hosted proof', hosted);
+    const hosted = outstandingHosted.map(hostedProofRow).join('');
+    return (
+      proofSection('Retained Work proof', work) +
+      featureReplayStatus(current) +
+      proofSection('Merge replay', checks) +
+      proofSection('Outstanding hosted proof', hosted)
+    );
+  }
+
+  function retainedWorkRow({ attemptId, head, tree, focusedTests, file }, issueId) {
+    const commands = focusedTests.map((command) => `<li><code>${esc(command.join(' '))}</code></li>`).join('');
+    const source = `Attempt <code>${esc(attemptId)}</code> · Commit <code>${esc(head || 'Unavailable')}</code> · Tree <code>${esc(tree || 'Unavailable')}</code>`;
+    return `<li>Passed in Work · ${source}${proofLinks(issueId, [file])}<ul>${commands}</ul></li>`;
+  }
+
+  function hostedProofRow({ check, status, reason }) {
+    const label = verdictLabels[status] ?? 'Outstanding';
+    return `<li>${label} · ${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
+  }
+
+  function featureReplayStatus(current = {}) {
+    if (current.status === 'passed' && !current.checks?.some(({ workAttempt }) => workAttempt)) {
+      return '<p>Feature replay passed</p>';
+    }
+    if (current.reason) return `<p>Delivery verification pending · ${esc(current.reason)}</p>`;
+    return '';
   }
 
   function proofSection(title, rows) {

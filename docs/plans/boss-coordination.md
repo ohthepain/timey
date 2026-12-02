@@ -28,6 +28,21 @@ can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
 continue to apply to the current PR head and target.
 
+Once Boss grants the slot, Merge fetches the effective destination and merges
+that commit into the managed issue checkout. This is the delivery branch for
+one-by-one delivery and the integration branch for a batch contribution.
+Factory resolves conflicts in the checkout before retargeting the PR or pushing
+an updated candidate. If the destination advances during checks, Merge repeats
+the local comparison against the new commit before writing to GitHub.
+
+The Merge attempt's `merge-conflicts.json` evidence records each conflict event
+with its candidate, target, and unresolved paths from Git. Paused and failed
+repairs retain those paths. When Retry continues the same conflict, it keeps the
+event ID so each path can be counted once. The resolution commit includes one
+`Merge-Conflict: <path>` trailer per path. Trailer values use JSON string quoting
+for paths with control characters, quotation marks, or leading or trailing
+whitespace. A conflict-free merge has no conflict trailers.
+
 Select **Hold target** with a reason to stop new admissions. **Release target**
 reopens admission after a hold or a completed morning handoff. If a GitHub
 response was lost during a merge, resume the affected Merge. Factory checks
@@ -97,3 +112,30 @@ Automatic cleanup accepts the digest and byte count of an eligible S3 asset.
 At execution, the automatic collector checks the saved upload, retention, current
 references, and the approved policy. Forced deletion remains an Admin operation
 with its own approval.
+
+## Set Run capacity
+
+Open **Project Settings** and select **Run Capacity**. Set a positive whole
+number to limit simultaneous issue runs across the project's Coordination
+store. Leave the field blank for no limit. Lowering the limit lets running
+blocks finish and holds new grants until capacity is available.
+
+**The Boss** shows the Run queue, grants, and wait reasons above the Merge
+queue. Start, Resume, and Night Run use the Run queue after their existing
+eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
+request. The existing controls still apply once the Flow starts.
+
+A Flow returns its Run slot when its worker finishes a block or saves a
+checkpoint before waiting for GitHub checks or a Merge slot. When the wait
+ends, the worker requests capacity again before continuing. Its saved Flow,
+evidence, and execution claim are retained. Run capacity does not change
+the Merge queue's publication order, approval requirements, or delivery rules.
+
+Queued work stays with the runner that accepted it. This preserves that
+runner's checkout and provider context. On restart, that runner reads its
+saved queue and rechecks the issue before starting. A local marker written
+before the first Run request enables polling across restarts. A runner that
+has never submitted Run work skips the background Run queue poll. An interrupted attempt
+keeps its existing recovery requirements. A different runner's live claim
+continues to protect its issue. No capacity split or production limit is
+configured by default.

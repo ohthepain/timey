@@ -1,4 +1,5 @@
 import { runOwnedOperation } from './stores/owned-operation.mjs';
+import { recoverOwnership } from './stores/recovery.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, relative, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +22,11 @@ import { agentModel } from './agent-models.mjs';
 
 const running = new Set(['running', 'stopping']);
 const unreconciled = new Set([...running, 'uncertain']);
+const protectedMergeStatus = new Set([...unreconciled, 'interrupted']);
+const inactiveStatus = new Map([
+  ...[...unreconciled].map((status) => [status, 'interrupted']),
+  ['interrupted', 'retryable'],
+]);
 
 function mergeConflictFailure(merge, busy) {
   if (!merge || !merge.conflicts.length || busy) return null;
@@ -32,8 +38,26 @@ function mergeConflictFailure(merge, busy) {
 }
 
 function mergeFailureView(view, failure) {
-  if (!failure || unreconciled.has(view.status)) return view;
-  return { ...view, status: 'broken', failure, step: failure.summary, error: null };
+  if (!failure || protectedMergeStatus.has(view.status)) return view;
+  return {
+    ...view,
+    status: view.status === 'retryable' ? 'retryable' : 'broken',
+    failure,
+    step: failure.summary,
+    error: null,
+  };
+}
+
+function prepareRepairAttempt(flow, attemptId) {
+  return [...flow.blocks, ...(flow.retiredBlocks ?? [])]
+    .filter(({ operation }) => operation === 'prepare-branch-repair')
+    .flatMap(({ attempts }) => attempts)
+    .find(({ id }) => id === attemptId);
+}
+
+function claimMatchesRepair(flow, attemptId, repairId) {
+  if (!flow) return false;
+  return prepareRepairAttempt(flow, attemptId)?.result?.repairId === repairId;
 }
 
 export function branchCheckFailure(flow) {
@@ -145,9 +169,9 @@ export class BranchRepairs {
     );
   }
   recordStatus(record, flow) {
-    if (unreconciled.has(record.status)) return this.active.has(flow.issueId) ? record.status : 'interrupted';
-    if (!['ready', 'passed'].includes(record.status)) return record.status;
-    return this.candidateStatus(record, flow);
+    if (['ready', 'passed'].includes(record.status)) return this.candidateStatus(record, flow);
+    if (this.active.has(flow.issueId)) return record.status;
+    return inactiveStatus.get(record.status) ?? record.status;
   }
   candidateStatus(record, flow) {
     try {
@@ -177,7 +201,7 @@ export class BranchRepairs {
       return;
     }
     this.requireIdle(issue);
-    if (input.action === 'branch-repair-reconcile') return this.reconcile(issue);
+    if (input.action === 'branch-repair-reconcile') return this.reconcile(issue, input.repairId);
     requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an approved, open issue.');
     this.flows.groups.requireIndependent(issue.id);
     requireThat(input.revision === flow.revision, 'This issue changed. Refresh before fixing its branch.');
@@ -301,16 +325,51 @@ export class BranchRepairs {
       });
     apply();
   }
-  async reconcile(issue) {
+  async reconcile(issue, repairId) {
     requireThat(!this.active.has(issue.id), 'Stop the active repair before reconciling it.');
-    const record = this.read(issue.id);
-    requireThat(record && unreconciled.has(record.status), 'No interrupted repair needs reconciliation.');
+    const record = this.currentRepair(issue.id, repairId);
+    requireThat(unreconciled.has(record.status), 'The interrupted repair changed. Refresh its details.');
+    const service = this.flows.service;
+    const owner = await this.repairOwner(service.projectStores, record);
     await this.reconcileWorker(record);
-    this.save(record, {
+    if (owner)
+      await recoverOwnership(service, {
+        issueId: issue.id,
+        attemptId: owner.attemptId,
+        runnerId: owner.runnerId,
+        ownerToken: owner.token,
+        operationId: 'branch-repair-' + record.id,
+        confirmed: true,
+        reason: 'Factory verified the original branch repair worker stopped and retained its candidate and logs.',
+      });
+    this.retainInterruptedRepair(issue.id, repairId);
+  }
+  currentRepair(issueId, repairId) {
+    const record = this.read(issueId);
+    requireThat(record && record.id === repairId, 'The interrupted repair changed. Refresh its details.');
+    return record;
+  }
+  retainInterruptedRepair(issueId, repairId) {
+    const current = this.currentRepair(issueId, repairId);
+    if (current.status === 'interrupted') return;
+    writeJson(this.recordPath(issueId), {
+      ...current,
       status: 'interrupted',
       step: 'Previous repair retained for review',
-      endedAt: new Date().toISOString(),
+      error: null,
+      endedAt: current.endedAt || new Date().toISOString(),
     });
+  }
+  async repairOwner(stores, record) {
+    const claim = await stores?.coordination.get('claims/' + record.issueId);
+    if (!claim) return;
+    const owner = claim.value;
+    const failure =
+      'The saved claim belongs to another operation or runner. Reconcile that owner before retrying this repair.';
+    requireThat(owner.runnerId === stores.runnerId, failure);
+    const flow = await stores.coordination.get('flows/' + record.issueId);
+    requireThat(claimMatchesRepair(flow?.value, owner.attemptId, record.id), failure);
+    return owner;
   }
   close() {
     for (const active of this.active.values()) active.controller.abort();

@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "Daily closure review retains independent reports through reopen and deletion",
+  "name": "Merge reconciles and publishes the issue before requesting GitHub readiness",
   "command": [
     "node",
     "scripts/flow-browser.mjs",
@@ -12,8 +12,8 @@
   ],
   "timeoutMs": 240000,
   "source": {
-    "attemptId": "2ab803a6-c1ed-44cc-ab68-ff560fcba66d",
-    "checkout": "353ec0b5d864d91466209b783914b0aceacf5c5a",
-    "tree": "3476b4b9d6ed0748a9297e4ad4e8a544a6ab12f8"
+    "attemptId": "70442e4a-ac36-44bb-9516-32d318bae1d8",
+    "checkout": "9e8c5f0c3d2de8c412bebc7a1f8b6218d3f53333",
+    "tree": "cdfed4dd424969152b5be4932e2c4ef72dca00ec"
   }
 }

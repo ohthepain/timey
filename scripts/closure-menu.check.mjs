@@ -395,6 +395,22 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
   );
 });
 
+test('Close shows the outstanding timing requirement or matching replay commands', async (t) => {
+  const { panel, ui } = await closureDialogFixture(t);
+  const command = ['node', '--test', 'scripts/verify-ci-timing.check.mjs'];
+  const open = (current) =>
+    ui.open(() => ({
+      issueId: 'one',
+      closureReasons: [{ id: 'fixed', label: 'Fixed' }],
+      groupProof: { children: [], featureProof: { current } },
+    }));
+  await open({ status: 'outstanding', reason: 'Replay required: ' + command.join(' ') });
+  assert.match(panel.textContent, /Delivery verification pending.*verify-ci-timing\.check\.mjs/);
+  await open({ status: 'passed', checks: [{ command, status: 'passed' }] });
+  assert.match(panel.textContent, /Feature replay passed/);
+  assert.equal(panel.querySelector('code').textContent, command.join(' '));
+});
+
 test('Close shows each repaired feature check and the outstanding hosted scenario', async (t) => {
   const { panel, error, ui } = await closureDialogFixture(t);
   const candidate = { head: 'repaired-head', tree: 'repaired-tree' };

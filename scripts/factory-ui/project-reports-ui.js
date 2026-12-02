@@ -99,7 +99,6 @@
     }
     function closeChat() {
       remember();
-      setReportChatVisible(false);
       chat?.destroy();
       chat = null;
     }
@@ -247,14 +246,10 @@
       });
       resize(saved.split);
     }
-    function setReportChatVisible(shown) {
-      root.closest('.flow-main').toggleAttribute('data-report-chat', shown && visible);
-    }
     function layoutDiscussion(shown) {
       const workspace = root.querySelector('.report-workspace');
       if (!workspace) return;
       workspace.dataset.discuss = String(shown);
-      setReportChatVisible(shown);
       root.querySelector('.report-divider').hidden = !shown;
       root.querySelector('.report-discussion-panel').hidden = !shown;
       const toggle = root.querySelector('[data-report-discuss]');
@@ -364,7 +359,6 @@
         const was = visible;
         visible = value;
         root.hidden = !value;
-        setReportChatVisible(Boolean(root.querySelector('.report-workspace[data-discuss="true"]')));
         if (!value) {
           remember();
           if (chat) chat.setVisible(false);
