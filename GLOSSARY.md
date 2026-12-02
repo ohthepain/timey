@@ -264,7 +264,7 @@ a verified snapshot.
 **Requires Factory version**:
 A version tag or commit attached to a dependency. The attachment shares the
 dependency’s existing reference. Factory uses the serving runner’s startup
-revision to report availability. Restart and deployment are operator actions.
+revision to report availability. This dependency does not request a restart.
 
 **Work scope**:
 The attached sub-issues whose requirements and proof obligations a Work attempt
@@ -309,6 +309,11 @@ A temporary integration branch and the issues that merged into it. An issue
 is **Integrated** once its PR lands on this branch and **Delivered** once
 the verified batch PR lands on the managed target. The batch issue keeps
 the final PR, delivery receipt, and Retro in the Boss folder.
+
+**Boss repair**:
+A linked issue and separate protected PR for a demonstrated Factory defect
+that stops Work or Merge on a bug issue. The originating runner tracks the
+repair, verified restart, and continuation of the saved block.
 
 **Deferred Boss contribution**:
 An integrated issue excluded from delivery because the combined suite identified

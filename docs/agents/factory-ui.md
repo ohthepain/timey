@@ -851,6 +851,20 @@ same port. It installs no build. Saved chats, pending questions and progress
 remain in the project. The button is hidden on preview copies and while a restart
 is already in progress.
 
+When Work or Merge reports a demonstrated Factory defect on a bug issue, Boss
+Chat records **Restart required for issue** with links to the blocked block and
+the repair issue. Boss runs the linked repair through Work, Publish, and Merge.
+Work retains focused check results. The separate **Boss fix** PR uses the
+protected destination and its required checks.
+
+After GitHub confirms the merge, Boss prepares a clean checkout that contains
+the repair and the running Factory revision. The graceful restart drains
+active work before the replacement starts. The original block continues after
+Factory verifies the replacement's issue page, queue, process, and revision.
+Boss Chat records the outcomes. A failed repair or unverified restart leaves
+the block and its evidence available. Interrupted recovery reconciles the
+saved issue, PR, and continuation before taking another action.
+
 The right edge of the header shows the first seven characters of the commit
 from which Factory started. Select the hash to copy the full commit ID. The
 value identifies the Factory source checkout and stays fixed until restart.

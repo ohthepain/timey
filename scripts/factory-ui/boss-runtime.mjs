@@ -18,6 +18,9 @@ import { cleanProjectAssetUploads, ensureProjectStores } from './stores/runtime.
 import { runBossAssetCleanups } from './boss-policy.mjs';
 import { reconcileBossQueue } from './boss-reconcile.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
+import { processBossRestarts } from './boss-restart.mjs';
+import { observeBossRestart, prepareBossRestart, scheduleBossRestart } from './boss-restart-process.mjs';
+import { advanceBossRepair } from './boss-repair-issue.mjs';
 
 const exec = promisify(execFile);
 
@@ -74,6 +77,20 @@ async function tick(service, { signal, runner, dispatch, openFlows }) {
     const boss = new BossDelivery(coordination, target.repository, target.branch);
     dispatchTarget(service, config, boss, target, { dispatch, signal, runner, openFlows });
   }
+}
+
+async function tickRestarts(service, openFlows, url, signal) {
+  if (!bossDeliveryConfig(service.root)) return;
+  const { coordination } = await ensureProjectStores(service, { display: true });
+  const controller = openFlows();
+  return processBossRestarts(coordination, controller, {
+    runnerId: service.projectStores.runnerId,
+    canAdvance: () => service.serverControl.status().phase === 'idle',
+    advanceRepair: (request, report) => advanceBossRepair(controller, request, report),
+    prepareRestart: (request, delivery) => prepareBossRestart(service, url, request, delivery, signal),
+    observeRestart: observeBossRestart,
+    scheduleRestart: scheduleBossRestart,
+  });
 }
 
 function checkpointTarget(value, repository) {
@@ -154,7 +171,11 @@ async function prepareBatchIssues(controller, config, boss, pending) {
   }
 }
 
-export function startBossRuntime(service, openFlows, manualFixer = false) {
+function canTickFixer(service, manualFixer) {
+  return !manualFixer && !['updating', 'restarting'].includes(service.autoRestart?.status()?.phase);
+}
+
+export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
   const pending = new Set();
@@ -182,9 +203,9 @@ export function startBossRuntime(service, openFlows, manualFixer = false) {
   };
   const runner = randomUUID();
   const run = () => {
+    if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal));
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
-    if (!manualFixer && !['updating', 'restarting'].includes(service.autoRestart?.status()?.phase))
-      dispatch('fixer', () => service.fixer?.tick());
+    if (canTickFixer(service, manualFixer)) dispatch('fixer', () => service.fixer?.tick());
   };
   const timer = setInterval(run, 15_000);
   timer.unref();

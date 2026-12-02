@@ -69,11 +69,12 @@ function passingCheck({ passed, skipped, command }) {
 }
 
 export function passedBatchChecks(evidence = [], candidate, checks) {
-  const file = evidence.find(({ key }) => key === 'report');
-  const report = exactProbeReport(file?.path, candidate);
-  if (!report || !checks.length) return false;
-  const passed = new Set(report.checks.filter(passingCheck).map(({ name }) => name));
-  return checks.every((check) => passed.has(check));
+  const reports = evidence
+    .filter(({ key }) => key === 'report')
+    .map(({ path }) => exactProbeReport(path, candidate))
+    .filter(Boolean);
+  const passed = new Set(reports.flatMap(({ checks }) => checks.filter(passingCheck).map(({ name }) => name)));
+  return checks.length > 0 && checks.every((check) => passed.has(check));
 }
 
 function cleanProbe(checkout, head) {
