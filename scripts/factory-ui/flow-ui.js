@@ -341,7 +341,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       failed: '!',
       blocked: '⊘',
       merged: '⑂',
-      'need-merge-from-dev': '↺',
       'need-input': '?',
       uncertain: '?',
       'ready-to-merge': '⑂',
@@ -351,7 +350,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       'needs-input': '◇',
       'need-input': '◇',
       'ready-to-merge': '⑂',
-      'need-to-merge-from-dev': '↙',
       stopped: 'Ⅱ',
       paused: 'Ⅱ',
     };
