@@ -622,7 +622,7 @@ function observedMergeBlocker(error) {
 }
 
 async function confirmMergePush(workspace, provider, pr) {
-  const actual = await lookupFlowPR(provider, workspace.branch, pr.number);
+  const actual = await lookupFlowPR(provider, workspace.branch, pr.number, { metadataOnly: true });
   requireThat(actual?.head.sha === pr.head.sha, 'The PR branch changed independently. Reconcile it before merging.');
   await requireOpenMergePR(workspace, provider, actual);
 }
