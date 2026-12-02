@@ -708,7 +708,8 @@ export function createFactoryServer(service, options = {}) {
   server.once('listening', () => {
     service.telemetry.start();
     void service.autoRestart?.ready().catch((error) => console.warn('Boss restart announcement: ' + error.message));
-    stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual);
+    const url = options.restart ? 'http://127.0.0.1:' + server.address().port : undefined;
+    stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual, url);
   });
   server.once('close', () => {
     service.fixer?.close();

@@ -160,8 +160,11 @@ test('Start queues, saved CI checkpoints give up capacity, queued Stop survives 
   assert.equal(await queue.find('stopped'), undefined);
   finishSecond.resolve();
   await secondTask;
-  await flows.active.get('first').task;
-  const finished = (await stores.readIssue('first')).flow.blocks.at(-1).attempts;
+  const finished = await until(
+    async () => (await stores.readIssue('first')).flow.blocks.at(-1).attempts,
+    (attempts) => attempts.at(-1)?.status === 'completed'
+  );
+  await flows.active.get('first')?.task;
   assert.equal(finished.length, 1);
   assert.equal(finished[0].id, firstClaim.attemptId);
   assert.match(finished[0].output, /Saved proof before CI.*Continued the same attempt/s);

@@ -14,7 +14,7 @@ export async function publishBatchRepair(
   ctx,
   workspace,
   connection,
-  { head, base, remote, invoke, authorize, timing }
+  { head, base, remote, invoke, authorize, revalidate, timing }
 ) {
   const branch = 'boss/repair/' + ctx.flow.bossBatch + '-' + head;
   const { recorder, identity } = timing;
@@ -30,7 +30,7 @@ export async function publishBatchRepair(
       head,
       invoke,
       validateRemote: authorize,
-      revalidate: authorize,
+      revalidate,
       resume: resumeDeliveryWrite(ctx, 'Git push'),
     })
   );
@@ -45,7 +45,7 @@ export async function publishBatchRepair(
           const current = await find();
           return current && requireRepairPR(current, provider.config, branch, head);
         },
-        validate: authorize,
+        validate: revalidate,
         write: () =>
           provider.publish({ branch }, head, {
             title: 'Update Boss batch candidate',
@@ -85,10 +85,10 @@ export async function mergeBatchRepair(provider, ctx, pr, connection, base, auth
   if (pr.merged_at) return pr.merge_commit_sha;
   const operation = 'Merge Boss batch repair PR';
   const beforeMerge = async () => {
-    await authorize();
     const current = requireRepairPR(await provider.inspect(number), provider.config, head.ref, head.sha);
     requireThat(!current.merged_at, 'Refresh the already merged Boss batch repair PR.');
     await recordRepairReadiness(provider, current, base, recorder, { ...identity, pr: number });
+    await authorize();
   };
   const result = await connection.reconcile(operation, {
     resume: resumeDeliveryWrite(ctx, operation),
@@ -114,22 +114,11 @@ async function recordRepairReadiness(provider, pr, base, recorder, identity) {
   }
 }
 
-export async function prepareBatchPR(
-  provider,
-  ctx,
-  workspace,
-  connection,
-  lookup,
-  assignment,
-  target,
-  authorize,
-  { recorder, identity }
-) {
+export async function prepareBatchPR(provider, ctx, connection, assignment, target, pr, authorize) {
   const { batch, previousBranches } = assignment;
-  const pr = await lookup();
   requireThat(pr, 'Publish the issue PR before requesting batch integration.');
   if (landedDirectly(pr, target)) return;
-  if (pr.base.ref === batch.branch) return batch;
+  if (pr.base.ref === batch.branch) return { batch };
   requireThat(
     [target, ...previousBranches].includes(pr.base.ref),
     'The published PR points to a different target. Reconcile it before batch integration.'
@@ -140,10 +129,7 @@ export async function prepareBatchPR(
   await connection.read('Batch branch protection', () =>
     batchProvider(provider, batch.branch).targetFreshnessProtection()
   );
-  await recorder.measure('publication', { ...identity, pr: pr.number, branch: batch.branch }, () =>
-    retargetBatchPR(provider, ctx, workspace, connection, lookup, pr, batch.branch, authorize)
-  );
-  return batch;
+  return { batch, sourcePR: pr };
 }
 
 function landedDirectly(pr, target) {
@@ -193,9 +179,10 @@ async function ensureBatchBranch(provider, ctx, connection, { branch, base }, ta
   });
 }
 
-async function retargetBatchPR(provider, ctx, workspace, connection, lookup, pr, branch, authorize) {
+export function retargetBatchPR(provider, ctx, connection, lookup, pr, authorize) {
+  const { repository, target: branch } = provider.config;
   const operation = 'Retarget batch contribution PR';
-  await connection.reconcile(operation, {
+  return connection.reconcile(operation, {
     resume: resumeDeliveryWrite(ctx, operation),
     async observe() {
       const current = await lookup(pr.number);
@@ -208,19 +195,22 @@ async function retargetBatchPR(provider, ctx, workspace, connection, lookup, pr,
       return null;
     },
     async validate() {
-      await authorize();
       const current = await lookup(pr.number);
       requireThat(current?.head.sha === pr.head.sha, 'The PR head changed during batch assignment. Retry Merge.');
-      await assertPublicationIdle(provider, current, workspace.branch, pr.base.ref);
+      requireThat(!current.draft, 'The issue PR must be open and ready for review.');
+      await assertPublicationIdle(provider, current, pr.head.ref, pr.base.ref);
+      await authorize();
     },
-    write: () =>
-      provider.gh([
-        'api',
-        `repos/${provider.config.repository}/pulls/${pr.number}`,
-        '--method',
-        'PATCH',
-        '-f',
-        'base=' + branch,
-      ]),
+    write: async () =>
+      JSON.parse(
+        await provider.gh([
+          'api',
+          `repos/${repository}/pulls/${pr.number}`,
+          '--method',
+          'PATCH',
+          '-f',
+          'base=' + branch,
+        ])
+      ),
   });
 }

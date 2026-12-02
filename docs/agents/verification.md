@@ -679,7 +679,8 @@ directory. A failure in any shard fails the assembled verification.
 `node --test scripts/flow-stacked-master.check.mjs` covers Night Run repairing
 a failed GitHub check and resolving a target conflict during Stacked Master
 Merge. Both cases check that the full suite passes on the updated candidate
-before it is pushed and the run continues.
+before it is pushed and the run continues. The target-conflict fixture commits
+with `git commit --no-edit` to preserve the `Merge-Conflict` trailer prepared by Merge.
 It also covers retrying Stacked Work after merging the current delivery target
 into a stack with a child that was detached before integration.
 

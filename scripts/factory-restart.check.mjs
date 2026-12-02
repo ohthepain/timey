@@ -21,6 +21,7 @@ import { restartFactory } from './factory-restart.mjs';
 import { startFactory, waitFor, portReleased } from './factory-deploy-transport.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 import { factoryReportFlags } from './factory-ui/heap-crash.mjs';
+import { scheduleBossRestart } from './factory-ui/boss-restart-process.mjs';
 
 test('Factory health reports a real Node heap crash while the server is offline', (t) => {
   const project = mkdtempSync(join(tmpdir(), 'factory-heap-crash-'));
@@ -174,6 +175,74 @@ test('restart replaces a changed installed source using saved evidence and verif
   assert.equal(runtime.sourceChanged, false);
   assert.equal(f.messages.at(-1).startsWith('Ready:'), true);
   assert.equal(JSON.parse(readFileSync(result.receipt)).status, 'ready');
+});
+
+test('Boss restart drains work and verifies the replacement PID and pinned revision', async (t) => {
+  const f = await fixture(t);
+  const previous = await readRuntime(f.url);
+  writeFileSync(join(f.source.root, 'restart-marker.js'), 'export const marker = true;\n');
+  f.source.git('add', 'restart-marker.js');
+  f.source.git('commit', '-qm', 'Changed source');
+  f.verify();
+  assert.equal((await readRuntime(f.url)).sourceChanged, true);
+  const expectedRevision = f.source.git('rev-parse', 'HEAD');
+  const lock = join(f.queue.root, '.issues/factory-integration.lock');
+  const directory = join(f.queue.root, '.issues/evidence/disposable-restart');
+  const receipt = join(directory, 'restart.json');
+  const supervisor = join(directory, 'supervisor.json');
+  const log = join(directory, 'supervisor.log');
+  const job = {
+    checkout: f.options.checkout,
+    project: f.options.project,
+    url: f.url,
+    directory,
+    receipt,
+    revision: expectedRevision,
+    previousPid: previous.pid,
+    previousRevision: previous.revision,
+  };
+  mkdirSync(lock);
+  mkdirSync(directory, { recursive: true });
+  const readReceipt = () => {
+    if (!existsSync(receipt)) return;
+    const saved = JSON.parse(readFileSync(receipt, 'utf8'));
+    assert.notEqual(saved.status, 'failed', saved.error);
+    return saved;
+  };
+  try {
+    await scheduleBossRestart(job);
+    await waitFor(async () => {
+      readReceipt();
+      return (await readRuntime(f.url)).server.phase === 'paused';
+    }, 'Factory to pause for the lock');
+    const owner = readFileSync(supervisor, 'utf8');
+    await scheduleBossRestart(job);
+    assert.equal(readFileSync(supervisor, 'utf8'), owner);
+    const draining = await readRuntime(f.url);
+    assert.equal(draining.pid, previous.pid);
+    assert.deepEqual(draining.server.locks, ['factory-integration.lock']);
+    t.diagnostic('Factory kept PID ' + draining.pid + ' paused while the integration lock was held.');
+  } finally {
+    rmSync(lock, { recursive: true });
+  }
+  await waitFor(() => readReceipt()?.status === 'ready', 'the supervisor to verify the replacement');
+  const result = readReceipt();
+  assert.deepEqual(
+    result.readiness.http.filter((entry) => entry.phase === 'queue'),
+    [
+      { phase: 'queue', path: '/api/flow', event: 'request' },
+      { phase: 'queue', path: '/api/flow', event: 'response', status: 200, ok: true },
+    ]
+  );
+  assert.notEqual(result.pid, f.child.pid);
+  const runtime = await readRuntime(f.url);
+  assert.equal(runtime.pid, result.pid);
+  assert.equal(runtime.revision, expectedRevision);
+  assert.equal(runtime.sourceChanged, false);
+  assert.match(readFileSync(log, 'utf8'), /Ready: .*PID /);
+  assert.equal(result.readiness.observed.revision, expectedRevision);
+  assert.equal(Object.hasOwn(result.previous, 'sessionCookie'), false);
+  t.diagnostic('Factory served the issue queue from ' + runtime.revision + ' on replacement PID ' + runtime.pid + '.');
 });
 
 test('restart runs the current working tree without requiring clean or saved verification', async (t) => {

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { formatArgs, formattingFiles } from '../format-files.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
+import { unresolvedMergePaths as conflicts } from './flow-merge-state.mjs';
 import { permissionFailure } from './strategy-repair.mjs';
 
 const gitOperations = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'];
@@ -12,7 +13,6 @@ const paths = (checkout, command, ...args) =>
   git(checkout, command, '-z', ...args)
     .split('\0')
     .filter(Boolean);
-const conflicts = (checkout) => paths(checkout, 'diff', '--name-only', '--diff-filter=U');
 const head = (checkout) => git(checkout, 'rev-parse', 'HEAD');
 const branch = (checkout) => git(checkout, 'branch', '--show-current');
 const status = (checkout) => git(checkout, 'status', '--porcelain', '--untracked-files=all');
@@ -280,7 +280,7 @@ export async function mergeIssueTarget(checkout, target, invoke, onConflict) {
     await invoke('git', ['merge', '--no-edit', '--no-overwrite-ignore', target]);
   } catch (error) {
     const files = conflicts(checkout);
-    if (error.name === 'AbortError' || !files.length) throw error;
+    if (!files.length) throw error;
     return onConflict(files, error);
   }
 }
@@ -520,7 +520,8 @@ export async function updateIssueBranch(workspace, upstream, invoke, repair, sig
   requireIdleCheckout(workspace);
   requireThat(!status(checkout), 'Files changed while saving local work. Review the issue worktree before updating.');
   const savedHead = head(checkout);
-  const evidence = await mergeIssueTarget(checkout, target, invoke, (files) => {
+  const evidence = await mergeIssueTarget(checkout, target, invoke, (files, error) => {
+    if (error.name === 'AbortError') throw error;
     signal.throwIfAborted();
     return resolveConflicts(workspace, target, files, operations);
   });
