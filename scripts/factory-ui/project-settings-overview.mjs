@@ -1,3 +1,4 @@
+import { bossRunQueue } from './boss-run-queue.mjs';
 import { githubFetch } from './github-http.mjs';
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { digest, requireThat, writeJson } from './common.mjs';
-import { readProjectSettings } from './project-settings.mjs';
+import { readAutoRestartSetting, readProjectSettings, saveAutoRestartSetting } from './project-settings.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { githubAppEnvironment, githubAppEnvironmentKeys } from './project-env.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from './shared-issue-config.mjs';
@@ -131,6 +132,7 @@ export function readProjectSettingsOverview(service) {
   const settings = readProjectSettings(service.root);
   return {
     ...settings,
+    autoRestart: readAutoRestartSetting(service.root),
     humanInputSource: policySource,
     lifecycle: {
       ...settings.lifecycle,
@@ -258,12 +260,18 @@ async function openSource(path) {
 export function changeProjectSettings(service, input) {
   service.ownServer();
   const actions = {
+    'save-auto-restart': () => saveAutoRestartSetting(service.root, input.autoRestart),
     'open-lifecycle': () => openProjectSource(service.root, '.issues/triage-labels.md'),
     'open-policy': () => openSource(policySource),
     'test-git': () => testGitConnection(service.root),
     'test-storage': () =>
       sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root),
     'save-storage': () => saveStorage(service, input),
+    'save-run-capacity': async () => {
+      const store = service.projectStores?.coordination;
+      requireThat(store, 'Open the project Coordination store before changing Run capacity.');
+      return { runCapacity: await bossRunQueue(store).configure(input.limit) };
+    },
   };
   requireThat(Object.hasOwn(actions, input.action), 'Choose a supported project Settings action.');
   return actions[input.action]();

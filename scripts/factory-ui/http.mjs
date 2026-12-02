@@ -1,6 +1,8 @@
+import { bossRunQueue } from './boss-run-queue.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
+import { createBossAutoRestart } from './boss-auto-restart.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
@@ -134,13 +136,23 @@ function isFlowDecision(value, kind) {
   return value.flowRevision !== undefined && value.kind === kind;
 }
 
-export async function decideIssueAndCleanup(service, value) {
+export async function decideIssueAndCleanup(service, value, reviewProof) {
+  if (reviewProof && !reviewProof.current()) return { closureReview: {} };
   if (value.flowRevision !== undefined) {
     requireThat(!flowOwnsIssue(service, value.issueId), 'Wait for the running block or stop it before closing.');
     service.serverControl?.allow('/api/issue-decision', value);
   }
-  const artifact = isFixedAcceptance(value) ? await fixedAcceptanceArtifact(service, value) : null;
-  if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact);
+  let artifact = null;
+  if (isFixedAcceptance(value)) {
+    try {
+      artifact = await fixedAcceptanceArtifact(service, value);
+    } catch (error) {
+      if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+      throw error;
+    }
+    if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+  }
+  if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact, reviewProof);
   return decideWithoutFlowClosure(service, value, artifact);
 }
 
@@ -422,6 +434,7 @@ const independentActions = new Set([
   '/api/ai-provider-action',
   '/api/server-pause',
   '/api/server-restart',
+  '/api/server-auto-restart-retry',
   '/api/server-cancel-restart',
 ]);
 
@@ -476,6 +489,7 @@ function storeReadNeeded(path, query) {
     '/api/issue-discuss',
     '/api/night-discuss',
     '/api/boss-chat',
+    '/api/project-run-capacity',
     '/api/investigation-reports',
   ].includes(path);
 }
@@ -625,6 +639,11 @@ async function mutation(service, path, value, onStorageProgress) {
     '/api/issue-worktree-delete': () => deleteIssueWorktree(service, value),
     '/api/server-pause': () => service.serverControl.pause(),
     '/api/server-restart': () => service.serverControl.request(),
+    '/api/server-auto-restart-retry': () => {
+      requireThat(service.autoRestart, 'This Factory server does not support Auto-restart.');
+      service.autoRestart.retry();
+      return service.serverControl.status();
+    },
     '/api/server-cancel-restart': () => service.serverControl.cancel(),
     '/api/server-action': () => controlServerAction(service, value),
     '/api/issue-priority': () => changePriority(service, value),
@@ -680,12 +699,17 @@ export function createFactoryServer(service, options = {}) {
     }
   });
   server.instanceId = randomBytes(16).toString('hex');
-  if (service.reviewMode !== 'preview') attachFixer(service, server.instanceId, options.fixer);
+  if (service.reviewMode !== 'preview') {
+    if (options.restart) service.autoRestart = createBossAutoRestart(service, server.instanceId, options.bossSpeech);
+    attachFixer(service, server.instanceId, options.fixer);
+  }
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
-    stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual);
+    void service.autoRestart?.ready().catch((error) => console.warn('Boss restart announcement: ' + error.message));
+    const url = options.restart ? 'http://127.0.0.1:' + server.address().port : undefined;
+    stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual, url);
   });
   server.once('close', () => {
     service.fixer?.close();
@@ -845,6 +869,7 @@ async function read(service, request, response, owner) {
       readProviderConfig(service.root) ? providerSettings(service.root) : { providers: [] },
     '/api/ai-providers': () => providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
     '/api/project-settings': () => readProjectSettingsOverview(service),
+    '/api/project-run-capacity': () => runCapacitySettings(service),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).view(),
     '/api/project-asset-storage': () =>
       url.searchParams.has('status')
@@ -1178,6 +1203,7 @@ function readResource(service, request, response, owner) {
     '/chat-progress.css': 'chat-progress.css',
     '/flow-ui.js': 'flow-ui.js',
     '/flow-order.mjs': 'flow-order.mjs',
+    '/merge-timing-ui.mjs': 'merge-timing-ui.mjs',
     '/flow-interactions.css': 'flow-interactions.css',
     '/branch-repair-ui.js': 'branch-repair-ui.js',
     '/project-home-ui.js': 'project-home-ui.js',
@@ -1268,15 +1294,26 @@ function discussView(service, conversation, owner) {
   return discuss.coordinationView(discuss.view(conversation, owner));
 }
 
+async function runCapacitySettings(service) {
+  const store = service.projectStores?.coordination;
+  const run = store && (await bossRunQueue(store).read());
+  return { runCapacity: { limit: run?.limit ?? null } };
+}
+
 async function bossView(service) {
   const store = service.projectStores?.coordination;
   if (!store) return { targets: [], messages: [], status: 'sleeping' };
-  const [targets, messages] = await Promise.all([
+  const [targets, messages, run] = await Promise.all([
     store.list('boss/targets/', ({ value }) => (value.managed ? value : undefined)),
     bossMessages(store),
+    bossRunQueue(store).read(),
   ]);
-  const awake = messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
+  const awake = run.entries.length || messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
   return {
+    run: {
+      limit: run.limit,
+      entries: run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason })),
+    },
     targets: targets.map((target) => bossTargetView(service.root, target)),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
     status: awake ? 'awake' : 'sleeping',
@@ -1403,9 +1440,9 @@ function projectDiscuss(service) {
     },
     home: () => projectHome(service),
     flows: () => flows(service),
-    closeIssue: async (value) => {
+    closeIssue: async (value, reviewProof) => {
       await prepareStoreMutation(service, '/api/issue-decision', value);
-      return decideIssueAndCleanup(service, value);
+      return decideIssueAndCleanup(service, value, reviewProof);
     },
   });
   return service.projectDiscuss;

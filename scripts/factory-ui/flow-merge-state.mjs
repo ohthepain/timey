@@ -1,5 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { git } from './common.mjs';
+import { cleanEnvironment, git } from './common.mjs';
+
+export function unresolvedMergePaths(checkout) {
+  const output = execFileSync('git', ['-C', checkout, 'diff', '--name-only', '--diff-filter=U', '-z'], {
+    encoding: 'utf8',
+    env: cleanEnvironment(),
+    stdio: 'pipe',
+  });
+  return output.split('\0').filter(Boolean);
+}
 
 export function pendingIssueMerge(checkout) {
   if (!checkout || !existsSync(checkout)) return null;
@@ -8,6 +18,6 @@ export function pendingIssueMerge(checkout) {
   return {
     head: git(checkout, 'rev-parse', 'HEAD'),
     target: git(checkout, 'rev-parse', 'MERGE_HEAD'),
-    conflicts: git(checkout, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean),
+    conflicts: unresolvedMergePaths(checkout),
   };
 }

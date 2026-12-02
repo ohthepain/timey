@@ -4,7 +4,7 @@ shared_state_bucket        = "REPLACE_WITH_SHARED_STATE_BUCKET"
 app_origin                 = "https://themethod.live"
 alb_certificate_arn        = "REPLACE_WITH_EXISTING_ACM_CERTIFICATE_ARN"
 # Replace 0 with an unused priority (1..50000). Logmaster uses 100 and 110; nwords uses 200 and 210.
-alb_listener_rule_priority = 0
+alb_listener_rule_priority = 300
 # False if another state already owns this certificate attachment to the listener.
 attach_alb_certificate     = true
 # Set to 1 after database provisioning and the initial image push.

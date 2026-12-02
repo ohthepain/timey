@@ -49,6 +49,9 @@ include `["node","--test","scripts/example.check.mjs"]`,
 `["node","scripts/flow-browser.mjs","--project-discuss"]`, a named focused
 `pnpm run test:…` script, and `pnpm exec vp test run` with specific test paths.
 Use `"focusedTests": []` when no focused automated tests apply, and explain why.
+List any outstanding hosted scenarios from Requested proof in a top-level
+`hostedProof` array of descriptions. Include checks that still need a hosted
+environment, even when their local fixture passes.
 
 For changes spanning Factory browser scenarios that share state, also run the
 selected `scripts/flow-browser.mjs` scenarios together on the clean committed
@@ -67,7 +70,11 @@ when one is available. Save temporary evidence files in an ignored location insi
 the checkout. Report any gap and why the proof could not be collected in the
 response. Finish available implementation and verification steps before returning. Missing
 measurements or uncollected proof are unfinished work to continue in the same
-conversation. Use `failure` only for a concrete blocker, paired with `blocker`:
+conversation. Use `failure` only for a concrete blocker. A demonstrated defect in
+Factory itself that stops Work on a bug issue can pair `failure` with `factoryBug`.
+Identify the affected Factory code, reproducible diagnostic, and retained evidence.
+Boss handles the separate repair and restart. For other failures, pair `failure`
+with `blocker`:
 `human-input`, `permission-denied`, `permission-unavailable`, or
 `external-dependency`. Explain the specific input, permission or dependency
 preventing progress. Never make a required human decision yourself.

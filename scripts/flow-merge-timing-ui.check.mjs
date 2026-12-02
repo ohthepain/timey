@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { JSDOM } from 'jsdom';
+import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './factory-ui/merge-timing-ui.mjs';
+
+test('Merge timing inspection shows observed coverage, gaps, and links to the original handoff and evidence', async (t) => {
+  const ui = new URL('./factory-ui/', import.meta.url);
+  const dom = new JSDOM(readFileSync(new URL('flow.html', ui), 'utf8'), { runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const $ = (id) => window.document.getElementById(id);
+  $('file-dialog').showModal = () => {
+    $('file-dialog').open = true;
+  };
+  const state = {
+    issueId: 'batch',
+    view: {
+      artifacts: [
+        { id: 'old', attemptId: 'first', label: 'Merge timing', path: '/first/merge-timing.json' },
+        { id: 'current', attemptId: 'second', label: 'Merge timing', path: '/second/merge-timing.json' },
+        { id: 'log', label: 'Browser details', path: '/retained/browser.log', originalPath: '/second/browser.log' },
+      ],
+    },
+  };
+  const start = '2026-12-01T10:00:00Z';
+  const finish = '2026-12-01T10:01:00Z';
+  const handoff = {
+    id: 'first:handoff',
+    phase: 'repair-handoff',
+    startedAt: start,
+    elapsedMs: null,
+    unknown: 'missing start or finish timestamp',
+    revision: 'original-commit',
+    turnId: 'repair-turn',
+  };
+  const intervals = [
+    {
+      id: 'second:suite',
+      phase: 'local-suite',
+      status: 'failed',
+      name: 'browser shard <b>2</b>',
+      startedAt: start,
+      finishedAt: finish,
+      elapsedMs: 60000,
+      revision: 'repaired-commit',
+      tree: 'repaired-tree',
+      evidence: [{ path: '/second/browser.log' }],
+    },
+    {
+      id: 'second:repair',
+      phase: 'repair',
+      sourceEventId: 'second:suite',
+      resumedFrom: { attemptId: 'first', turnId: 'repair-turn', handoffEventId: 'first:handoff' },
+    },
+    { phase: 'ci-execution', runId: '12345', runAttempt: 2, startedAt: start, finishedAt: finish, elapsedMs: 60000 },
+    { phase: 'ci-queue', finishedAt: start, unknown: 'missing start or finish timestamp' },
+    { phase: 'unattributed', elapsedMs: 30000 },
+  ];
+  const report = { attemptId: 'second', elapsedMs: 90000, coveredMs: 60000, unclassifiedMs: 30000, intervals };
+  const data = {
+    current: { content: JSON.stringify(report) },
+    old: { content: JSON.stringify({ attemptId: 'first', intervals: [handoff] }) },
+    log: { content: 'Assertion failed.' },
+  };
+  const source = readFileSync(new URL('flow-ui.js', ui), 'utf8');
+  const inspectSource = source.slice(
+    source.indexOf('  async function inspectFile('),
+    source.indexOf('  async function restateFile(')
+  );
+  const inspect = Function(
+    '$',
+    'state',
+    'json',
+    'document',
+    'escape',
+    'mergeTimingReport',
+    'renderMergeTiming',
+    'focusMergeTimingEvent',
+    'let inspectedFile;\n' + inspectSource + '\nreturn inspectFile;'
+  )(
+    $,
+    state,
+    async (path) => data[new URL(path, 'http://localhost').searchParams.get('artifact')],
+    window.document,
+    (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    mergeTimingReport,
+    renderMergeTiming,
+    focusMergeTimingEvent
+  );
+  await inspect('/second/merge-timing.json', 'current');
+  const timing = $('file-merge-timing');
+  assert.equal(timing.hidden, false);
+  assert.equal($('file-content').hidden, true);
+  assert.equal($('file-show-json-control').hidden, false);
+  assert.equal($('file-content').textContent, data.current.content);
+  assert.match(timing.textContent, /Elapsed 90 s · Observed 60 s · Unknown 30 s/);
+  assert.match(timing.textContent, /Local suite verification · browser shard <b>2<\/b> · failed/);
+  assert.equal(timing.querySelector('b'), null);
+  assert.match(timing.textContent, /Candidate repaired-commit/);
+  assert.match(timing.textContent, /Tree repaired-tree/);
+  assert.match(timing.textContent, /CI run 12345/);
+  assert.match(timing.textContent, /CI attempt 2/);
+  assert.match(timing.textContent, /Unknown gap/);
+  const related = timing.querySelector('[data-timing-row]');
+  assert.equal(
+    window.document.getElementById(related.dataset.timingRow).querySelector('th').textContent.includes('Local suite'),
+    true
+  );
+  const evidence = timing.querySelector('[data-artifact-id="log"]');
+  assert.equal(evidence.dataset.openFile, '/retained/browser.log');
+  const retry = timing.querySelector('[data-artifact-id="old"]');
+  await inspect(retry.dataset.openFile, retry.dataset.artifactId, false, retry.dataset.timingEvent);
+  assert.match(timing.textContent, /Repair handoff|repair handoff/);
+  assert.match(timing.textContent, /missing start or finish timestamp/);
+  assert.match(timing.textContent, /Candidate original-commit/);
+  assert.equal(window.document.activeElement.id, 'merge-timing-first:handoff');
+  await inspect(evidence.dataset.openFile, evidence.dataset.artifactId);
+  assert.equal(timing.hidden, true);
+  assert.equal($('file-content').hidden, false);
+  assert.equal($('file-content').textContent, data.log.content);
+});

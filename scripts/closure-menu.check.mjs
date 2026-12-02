@@ -395,6 +395,54 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
   );
 });
 
+test('Close shows the outstanding timing requirement or matching replay commands', async (t) => {
+  const { panel, ui } = await closureDialogFixture(t);
+  const command = ['node', '--test', 'scripts/verify-ci-timing.check.mjs'];
+  const open = (current) =>
+    ui.open(() => ({
+      issueId: 'one',
+      closureReasons: [{ id: 'fixed', label: 'Fixed' }],
+      groupProof: { children: [], featureProof: { current } },
+    }));
+  await open({ status: 'outstanding', reason: 'Replay required: ' + command.join(' ') });
+  assert.match(panel.textContent, /Delivery verification pending.*verify-ci-timing\.check\.mjs/);
+  await open({ status: 'passed', checks: [{ command, status: 'passed' }] });
+  assert.match(panel.textContent, /Feature replay passed/);
+  assert.equal(panel.querySelector('code').textContent, command.join(' '));
+});
+
+test('Close shows each repaired feature check and the outstanding hosted scenario', async (t) => {
+  const { panel, error, ui } = await closureDialogFixture(t);
+  const candidate = { head: 'repaired-head', tree: 'repaired-tree' };
+  const checks = [
+    { status: 'passed', command: ['node', 'scripts/flow-browser.mjs', '--project-discuss'] },
+    { status: 'failed', command: ['node', '--test', 'scripts/boss-delivery.check.mjs'] },
+    { status: 'missing', command: ['node', '--test', 'scripts/store-deletion.check.mjs'] },
+  ];
+  const hosted = 'Observe protected GitHub checks on the disposable PR.';
+  await ui.open(() => ({
+    issueId: 'one',
+    closureReasons: [{ id: 'fixed', label: 'Fixed' }],
+    groupProof: {
+      candidate,
+      children: [],
+      featureProof: {
+        current: { candidate: { commit: candidate.head, tree: candidate.tree }, status: 'outstanding', checks },
+        outstandingHosted: [{ check: hosted, status: 'missing', attemptId: 'work' }],
+      },
+    },
+  }));
+  assert.equal(error.textContent, '');
+  const rows = [...panel.querySelectorAll('li')].map((row) => row.textContent);
+  for (const { command, status } of checks) {
+    const row = rows.find((line) => line.includes(command.join(' ')));
+    assert.match(row ?? '', new RegExp(status, 'i'));
+  }
+  assert.match(panel.textContent, /outstanding hosted proof/i);
+  assert.ok(rows.some((row) => row.includes(hosted)));
+  t.diagnostic(JSON.stringify({ closeRows: rows }));
+});
+
 test('Close shows loading feedback until context is ready and keeps confirmation guarded on failure', async (t) => {
   const { panel, approve, error, ui } = await closureDialogFixture(t);
   const context = Promise.withResolvers();

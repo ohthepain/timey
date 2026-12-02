@@ -1,6 +1,12 @@
 import { parse } from 'yaml';
 import { groupChildScopes } from '../issue-group.mjs';
-import { exactMembershipOrder, membershipRecords, planMembershipChanges } from '../issue-memberships.mjs';
+import {
+  exactMembershipOrder,
+  membershipKey,
+  membershipRecords,
+  planMembershipChanges,
+  sortedMemberships,
+} from '../issue-memberships.mjs';
 import { assertStoreState } from './coordination.mjs';
 
 const marker = 'project/sequential-memberships';
@@ -17,8 +23,11 @@ export function sequentialReport(report) {
   return report.includes('issue_group:') && groupReportMetadata(report).issue_group?.sequential === true;
 }
 
-export function projectedMemberships(reader, id, report) {
-  if (sequentialReport(report)) return membershipRecords(reader, id);
+export async function projectedMemberships(reader, issues) {
+  const ids = issues.filter(({ report }) => sequentialReport(report)).map(({ id }) => id);
+  if (!ids.length) return new Map();
+  const records = await reader.getMany(ids.map(membershipKey));
+  return new Map(ids.map((id, index) => [id, sortedMemberships(records[index])]));
 }
 
 function legacyIds({ issue_group: group = {}, closure: { reason = 'fixed' } = {} }) {

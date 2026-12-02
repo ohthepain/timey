@@ -4,8 +4,10 @@
   "command": [
     "node",
     "scripts/flow-browser.mjs",
-    "--ci-part=1a",
+    "--ci-part=1b",
     "--project-discuss",
+    "--boss-conversation",
+    "--boss-queue-messages",
     "--pinned-chat-composer",
     "--project-night",
     "--discuss-ui-design",
@@ -14,9 +16,9 @@
   ],
   "timeoutMs": 240000,
   "source": {
-    "runId": "46590404936",
-    "jobId": "142447991782",
-    "checkout": "da6c3f09bdb1985ab7d4d9e0dd119ffe83bcffd8",
-    "tree": "fad75efbb07684e33e589b43d2f12fb6c34acafb"
+    "runId": "46887399556",
+    "jobId": "143484137619",
+    "checkout": "f578cd09d6b7fec6f46dec8a9fdec3ca52826b98",
+    "tree": "1f785d84c793a9e289c56a5dda9e975b630c642a"
   }
 }

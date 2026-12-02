@@ -30,3 +30,11 @@ export async function fixtureRoute(page, pattern, handler, options) {
     await Promise.all(active);
   };
 }
+
+export async function observeFlowRefresh(page, service) {
+  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/flow');
+  service.flowChanges.notify();
+  const response = await refreshed;
+  await response.finished();
+  return response;
+}

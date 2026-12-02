@@ -34,12 +34,13 @@ async function submitClose(dialog) {
   await dialog.waitFor({ state: 'hidden' });
 }
 
-async function closeIssue(page, poll, flows, { id, title }, previousDay = false) {
+async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingProof }, previousDay = false) {
   await page.goto('/?issue=' + id);
   await page.locator('#issue-title').filter({ hasText: title }).waitFor();
   await page.locator('#close-with-reason').click();
   const dialog = page.getByRole('dialog', { name: 'Close this issue' });
   await dialog.getByLabel('Reason', { exact: true }).selectOption('duplicate');
+  if (closeWithOutstandingProof) await dialog.getByLabel('Close with outstanding child proof').check();
   if (previousDay) await withEarlierClosureDate(() => submitClose(dialog));
   else await submitClose(dialog);
   assert.equal(flows.selected(id).closed, true);
@@ -130,7 +131,7 @@ async function reviewObservations(page) {
     }, fixtureIds);
 }
 
-async function exerciseReview({ page, service, output, candidate, poll, screenshot }) {
+async function exerciseReview({ page, service, output, candidate, runner, command, poll, screenshot }) {
   const { flows } = service;
   await page.goto('/');
   await openReview(page);
@@ -182,6 +183,11 @@ async function exerciseReview({ page, service, output, candidate, poll, screensh
     JSON.stringify(
       {
         candidate,
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceClean: candidate.clean,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+        command,
         fixture:
           'Factory in a disposable local project, with saved verification observations and one closure date set to yesterday.',
         historicalExcluded: historical.id,

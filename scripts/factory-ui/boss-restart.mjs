@@ -1,0 +1,119 @@
+import { recordRecoveryMessage } from './boss-chat.mjs';
+import { redactValue } from './activity.mjs';
+import { requireThat } from './common.mjs';
+import { factoryRecoveryKind } from './flow-factory-blocker.mjs';
+
+function issueLink(issue, block) {
+  const params = new URLSearchParams({ issue });
+  if (block) params.set('block', block);
+  return '/?' + params;
+}
+
+function recoveryReporter(store, request) {
+  const { id, issueId, blockId, repairIssueId } = request;
+  const original = issueLink(issueId, blockId);
+  const repair = issueLink(repairIssueId);
+  return (stage, summary, url) =>
+    recordRecoveryMessage(store, {
+      attempt: id + '/' + stage,
+      scope: { kind: 'issue', conversation: 'project-discussion', issueId, runId: null },
+      summary:
+        redactValue(summary).replace(/[\\`*_~[\]<>&]/g, '\\$&') +
+        '\n\n[Repair issue](' +
+        repair +
+        ')' +
+        (url ? ' · [Repair PR](' + url + ')' : ''),
+      operation: original,
+      linkLabel: 'Blocked issue',
+    });
+}
+
+async function openRequests(store, controller) {
+  for (const request of await controller.pendingBossRestarts()) {
+    const record = await store.get('operations/' + encodeURIComponent(request.id));
+    if (!record) await store.operation(request.id, factoryRecoveryKind, request);
+    await recoveryReporter(store, request)('request', 'Restart required for issue ' + request.issueId);
+  }
+}
+
+async function advanceDelivery(store, record, operations, report) {
+  const delivery = await operations.advanceRepair(record.value.input, report);
+  if (!delivery) return;
+  requireThat(/^[a-f0-9]{40}$/.test(delivery.revision), 'The repair merge did not provide a confirmed commit.');
+  await report('merged', 'GitHub confirmed the protected merge of Boss fix PR #' + delivery.pr + '.', delivery.url);
+  return store.updateOperation(record, { delivery }, 'merged');
+}
+
+async function finishRestart(store, record, controller, receipt, report) {
+  const { job, input, delivery } = record.value;
+  const { observed = {} } = receipt.readiness;
+  requireThat(
+    [observed.revision === job.revision, Number.isInteger(observed.pid), observed.pid !== job.previousPid].every(
+      Boolean
+    ),
+    'The replacement did not confirm a new process running the prepared revision containing the merged repair.'
+  );
+  await report('restarted', 'Factory is healthy on repair revision ' + job.revision + '.', delivery.url);
+  const resumed = await controller.resumeBossRestart(input);
+  await report(
+    'resumed',
+    'Factory resumed the saved ' + (input.kind === 'work' ? 'Work' : 'Merge') + ' block.',
+    delivery.url
+  );
+  await store.updateOperation(record, { status: 'confirmed', receipt, resumed }, 'resumed');
+}
+
+async function observeAndResume(store, record, controller, operations, report) {
+  const { job } = record.value;
+  const receipt = await operations.observeRestart(job);
+  if (receipt) return handleRestartReceipt(store, record, controller, operations, receipt, report);
+  if (operations.canAdvance()) await operations.scheduleRestart(job);
+}
+
+function handleRestartReceipt(store, record, controller, operations, receipt, report) {
+  const { readiness = {}, error = 'The Factory restart failed.' } = receipt;
+  requireThat(receipt.status !== 'failed', error);
+  if ([receipt.status === 'ready', readiness.outcome === 'ready', operations.canAdvance()].every(Boolean))
+    return finishRestart(store, record, controller, receipt, report);
+}
+
+async function advanceRecovery(store, record, controller, operations, report) {
+  const { input, job, delivery } = record.value;
+  if (job) return observeAndResume(store, record, controller, operations, report);
+  if (!operations.canAdvance()) return;
+  if (!delivery) return advanceDelivery(store, record, operations, report);
+  const prepared = await operations.prepareRestart(input, delivery);
+  await report('draining', 'Factory will drain active work before starting the merged repair.', delivery.url);
+  await store.updateOperation(record, { job: prepared }, 'restart-prepared');
+}
+
+async function advanceRequest(store, record, controller, operations) {
+  const report = recoveryReporter(store, record.value.input);
+  try {
+    await advanceRecovery(store, record, controller, operations, report);
+  } catch (error) {
+    if ([error.code === 'STORE_CONFLICT', error.name === 'AbortError'].some(Boolean)) throw error;
+    await failRecovery(store, record, report, error);
+  }
+}
+
+async function failRecovery(store, record, report, { message, evidence = [] }) {
+  const error = redactValue(message);
+  await report('failed', 'Factory recovery stopped. ' + error, record.value.delivery?.url);
+  await store.updateOperation(record, { status: 'failed', error, evidence }, 'failed');
+}
+
+export async function processBossRestarts(store, controller, operations) {
+  await openRequests(store, controller);
+  const pending = await store.listPendingOperations((record) => {
+    const operation = record.value;
+    if (
+      operation.kind === factoryRecoveryKind &&
+      operation.status === 'pending' &&
+      operation.input.runnerId === operations.runnerId
+    )
+      return record;
+  });
+  const current = pending.find(({ value }) => value.job) ?? pending[0];
+  if (current) await advanceRequest(store, current, controller, operations);
+}

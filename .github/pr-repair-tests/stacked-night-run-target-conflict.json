@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Night Run repairs a target conflict and verifies the stack on the new target",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Night Run repairs a target conflict and verifies the stack on the new target$",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": ["Night Run repairs a target conflict and verifies the stack on the new target"],
+  "source": {
+    "attemptId": "2830a86b-597e-4620-bc84-2078e739d2b5",
+    "checkout": "09433022d564d9ddb64c73305272672d0891a800",
+    "tree": "dab2565354a7ffa51472cbd9e46ff09c8ddcd91b"
+  }
+}

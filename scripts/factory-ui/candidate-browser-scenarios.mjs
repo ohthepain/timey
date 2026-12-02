@@ -9,11 +9,14 @@ export function candidateBrowserTestPolicy(checkout, commit) {
   let selectors;
   let parts;
   const registry = () => (declarations ??= readDeclarations(git(checkout, 'show', `${commit}:${registryPath}`)));
+  const scenarios = () => (selectors ??= registeredSelectors(registry()));
   return {
+    scenarioName(flag) {
+      return scenarios().get(flag);
+    },
     isSelector(flag) {
       if (!/^--[a-z][a-z0-9-]*$/.test(flag)) return false;
-      selectors ??= registeredSelectors(registry().get('flowBrowserScenarioNames'));
-      return selectors.has(flag);
+      return scenarios().has(flag);
     },
     isCiPart(flag) {
       if (!/^--ci-part=[a-z0-9][a-z0-9-]*$/.test(flag)) return false;
@@ -35,14 +38,18 @@ function readDeclarations(source) {
   );
 }
 
-function registeredSelectors(registry) {
+function registeredSelectors(declarations) {
+  const registry = declarations.get('flowBrowserScenarioNames');
   if (!registry || !ts.isObjectLiteralExpression(registry))
     throw Error(`Declare flowBrowserScenarioNames as an object in ${registryPath} in the Work candidate.`);
-  return new Set(
+  return new Map(
     registry.properties
       .filter(ts.isPropertyAssignment)
       .filter(({ name }) => ts.isStringLiteral(name))
-      .map(({ name }) => name.text)
+      .map(({ name, initializer }) => {
+        const value = ts.isIdentifier(initializer) ? declarations.get(initializer.text) : initializer;
+        return [name.text, value && ts.isStringLiteral(value) ? value.text : undefined];
+      })
   );
 }
 

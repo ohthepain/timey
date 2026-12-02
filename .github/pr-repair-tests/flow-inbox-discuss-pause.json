@@ -4,7 +4,7 @@
   "command": [
     "node",
     "scripts/flow-browser.mjs",
-    "--ci-part=1a",
+    "--ci-part=1b",
     "--project-discuss",
     "--project-discuss-disposition",
     "--inbox-discuss"

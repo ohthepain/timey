@@ -238,6 +238,8 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     'Queued remove was not retained.'
   );
   const held = attachedSession().messages.find((m) => m.role === 'user' && m.text === 'Hold response');
+  await page.mouse.move(0, 0);
+  await messages.locator(`[data-discuss-message="${held.id}"]`).hover();
   await page.locator(`[data-discuss-edit="${held.id}"]`).click();
   assert.equal(await page.locator('#discuss-draft').inputValue(), 'Hold response');
   assert.equal(calls.length, 4);
@@ -557,6 +559,17 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   await conversationTabOverflowChecks({ page, service, project, screenshot, attachedConversation });
   await checkContextualPrompts({ page, project, screenshot });
   await bossChatBrowserChecks({ page, service, poll, output, screenshot, calls });
+  if (process.env.TIMEY_FLOW_BROWSER_FIXTURE_FAULT === 'discuss-response') {
+    const url = new URL('/api/project-discuss-action?fixture=attribution', page.url()).href;
+    const removeFault = await fixtureRoute(page, url, (route) =>
+      route.fulfill({ status: 400, json: { error: 'Injected Discuss response failure' } })
+    );
+    try {
+      await page.evaluate(async (url) => (await fetch(url, { method: 'POST' })).text(), url);
+    } finally {
+      await removeFault();
+    }
+  }
 }
 
 async function checkStreamingScroll({ page, poll, output, streamedTurn }) {

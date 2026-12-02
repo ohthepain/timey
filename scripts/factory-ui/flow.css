@@ -457,14 +457,14 @@ kbd {
   min-height: 0;
   background: #171717;
 }
-.flow-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 67px;
-  border-bottom: 1px solid var(--line);
-  padding: 0 28px;
-}
+/*
+ * The shared Factory header owns workspace navigation and actions.
+ * The workspace below owns the flow canvas and its inspector.
+ * Keep the canvas layout independent of the header so the same
+ * controls work in the workspace tabs and embedded issue views.
+ * These rows are sized by the workspace grid at the end of this file.
+ * Header layout belongs in factory-header.css.
+ */
 .breadcrumb {
   color: #a2a2a2;
   font-size: 11px;
@@ -472,9 +472,9 @@ kbd {
   gap: 12px;
   min-width: 0;
 }
-.breadcrumb-divider {
-  color: #505050;
-}
+/*
+ * Browser checks still use the breadcrumb selector to detect the old header.
+ */
 .breadcrumb > span:last-child {
   color: #cecece;
   overflow: hidden;
@@ -1769,11 +1769,11 @@ kbd {
     margin-top: 20px;
     margin-bottom: 20px;
   }
-  .flow-heading {
-    min-height: 49px;
-    padding-left: 22px;
-    padding-right: 22px;
-  }
+  /*
+   * This breakpoint compacts the issue details and flow canvas.
+   * The shared Factory header uses its own responsive rules,
+   * independent of the canvas padding.
+   */
   .issue-heading {
     padding-top: 18px;
     padding-bottom: 14px;
@@ -1858,9 +1858,9 @@ kbd {
     gap: 10px;
     font-size: 9px;
   }
-  .flow-heading {
-    padding: 0 13px;
-  }
+  /*
+   * The shared header handles narrow-screen navigation spacing.
+   */
   .breadcrumb {
     gap: 7px;
     font-size: 9px;
@@ -1955,12 +1955,12 @@ kbd {
   }
 }
 
-.flow-heading-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
+/*
+ * Workspace actions render in the shared Factory header.
+ * The inspection toggle below stays in the work area because
+ * it changes the presentation of the flow canvas and inspector.
+ * Its active styling is scoped to the toggle's pressed state.
+ */
 
 .view-inspect-toggle[aria-pressed='true'] {
   border-color: var(--line-bright, currentColor);
@@ -2540,7 +2540,26 @@ kbd {
 body {
   display: grid;
   height: 100dvh;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.workspace,
+.settings-workspace {
+  grid-row: 3;
+}
+.auto-restart-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  padding: 8px var(--header-padding, 14px);
+  border-bottom: 1px solid #6f5c2e;
+  background: #302819;
+  color: #f0dfb9;
+  overflow-wrap: anywhere;
+}
+.auto-restart-banner > small:empty,
+html[data-project-issue-request-embed='true'] .auto-restart-banner {
+  display: none;
 }
 html[data-project-issue-request-embed='true'] body {
   display: block;
@@ -2635,9 +2654,9 @@ html[data-project-issue-request-embed='true'] .factory-header {
   display: block;
 }
 
-.issue-flow-meta .flow-heading-actions {
-  margin-left: auto;
-}
+/*
+ * Issue metadata and the block model picker use separate controls.
+ */
 [data-block-model-picker] select {
   position: absolute;
   inset: 0;
@@ -2745,4 +2764,23 @@ details[open] ~ [data-folder-settings-save] {
 }
 .folder-discuss .discuss-messages {
   min-height: 3rem;
+}
+.merge-timing-table {
+  overflow: auto;
+  margin-bottom: 1rem;
+}
+.merge-timing-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+.merge-timing-table td,
+.merge-timing-table th {
+  border-bottom: 1px solid #484848;
+  padding: 8px;
+  vertical-align: top;
+}
+.merge-timing-table code {
+  overflow-wrap: anywhere;
 }

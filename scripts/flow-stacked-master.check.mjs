@@ -545,7 +545,7 @@ test('Night Run repairs a target conflict and verifies the stack on the new targ
       assert.equal(git(checkout, 'rev-parse', 'MERGE_HEAD'), target);
       writeFileSync(join(checkout, 'first'), 'first\nAn independent destination change\n');
       git(checkout, 'add', 'first');
-      git(checkout, 'commit', '-qm', 'Resolve the destination conflict');
+      git(checkout, 'commit', '-q', '--no-edit');
       return { status: 'completed' };
     },
   });

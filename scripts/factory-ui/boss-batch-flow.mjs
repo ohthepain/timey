@@ -1,3 +1,4 @@
+import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -20,14 +21,14 @@ export async function publishBatchIssue(controller, config, batch) {
   const operationId = 'create-' + batch.issue;
   const operation = await stores.coordination.get('operations/' + operationId);
   if (!operation || operation.value.status !== 'confirmed') {
-    const input = operation?.value.input ?? batchIssueInput(controller, config, batch);
+    const input = operation?.value.input ?? (await batchIssueInput(controller, config, batch));
     await stores.createIssue({ ...input, operationId });
   }
   await stores.refresh({ issueIds: [batch.issue] });
   return controller.selected(batch.issue);
 }
 
-function batchIssueInput(controller, config, batch) {
+async function batchIssueInput(controller, config, batch) {
   const { root } = controller.service;
   const folder = createIssueFolderSettings(root, batchFolder);
   const title = 'Boss batch · ' + batch.id.slice(0, 8);
@@ -50,15 +51,15 @@ function batchIssueInput(controller, config, batch) {
   const target = { ...flowTarget(root), remote: config.remote, branch: config.target };
   const flow = newFlow({ ...metadata, content: report }, target, catalog);
   const [request] = flow.blocks;
-  const publish = { ...makeBlock('publish', [request.id], false, catalog), id: 'publish', flowKey: 'publish' };
-  const merge = { ...makeBlock('merge', [publish.id], false, catalog), id: 'merge', flowKey: 'merge' };
+  const merge = { ...makeBlock('merge', [request.id], false, catalog), id: 'merge', flowKey: 'merge' };
   request.data = { wording, fields: { type: 'feature', goal: title }, runRetro: true };
   const close = flow.blocks.find(({ kind }) => kind === 'close');
   close.after = [merge.id];
-  flow.blocks = [request, publish, merge, close];
+  flow.blocks = [request, merge, close];
   flow.folder = batchFolder;
   flow.destination = { branch: target.branch };
   flow.bossBatch = batch.id;
+  flow.bossContributions = await bossContributionSnapshot(controller.service, batch);
   flow.autoClose = true;
   return { id: batch.issue, report, flow, ...resolveIssueStorage(root, { folder: batchFolder }) };
 }

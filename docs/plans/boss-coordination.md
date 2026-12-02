@@ -28,6 +28,21 @@ can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
 continue to apply to the current PR head and target.
 
+Once Boss grants the slot, Merge fetches the effective destination and merges
+that commit into the managed issue checkout. This is the delivery branch for
+one-by-one delivery and the integration branch for a batch contribution.
+Factory resolves conflicts in the checkout before retargeting the PR or pushing
+an updated candidate. If the destination advances during checks, Merge repeats
+the local comparison against the new commit before writing to GitHub.
+
+The Merge attempt's `merge-conflicts.json` evidence records each conflict event
+with its candidate, target, and unresolved paths from Git. Paused and failed
+repairs retain those paths. When Retry continues the same conflict, it keeps the
+event ID so each path can be counted once. The resolution commit includes one
+`Merge-Conflict: <path>` trailer per path. Trailer values use JSON string quoting
+for paths with control characters, quotation marks, or leading or trailing
+whitespace. A conflict-free merge has no conflict trailers.
+
 Select **Hold target** with a reason to stop new admissions. **Release target**
 reopens admission after a hold or a completed morning handoff. If a GitHub
 response was lost during a merge, resume the affected Merge. Factory checks
@@ -42,6 +57,37 @@ In **The Boss**, the **×** removes a waiting or paused queue entry, or a stale
 active entry for a closed issue. An active merge or an unresolved GitHub write
 must be reconciled before removal. Removing a queue entry keeps the issue and
 its pull request.
+
+### Recover a failing batch
+
+Once the combined candidate is clean and passes formatting and Fallow, Boss
+runs the Update Branch metadata publication check and the sequence-aware Merge
+browser replay in parallel. The browser runs Full Send before Merge. These
+checks run before any protected batch update and the local full suite. The
+local full suite, contribution proof, GitHub required checks, and Merge approval
+policy still apply to delivery.
+
+The Merge timing report records when each combined commit and tree became
+available and when each focused check ran. For a hosted failure, it also records
+when the failed check finished on GitHub, when Factory collected the evidence,
+and when it handed the evidence to Merge repair.
+
+When the combined suite fails, Boss first uses the guarded Merge repair
+workflow. If repair stops without resolving the failure, Boss reproduces the
+failure on the saved candidate and checks what happens when it removes each
+contribution in isolation. If exactly one removal clears the failed checks,
+Boss defers that contribution and any contributions that require it. The batch
+issue retains the failed candidate, repair evidence, and isolation results. If
+the results leave the cause uncertain, the batch stays held.
+
+Boss replays the remaining contributions in their original merge order and
+verifies the protected batch candidate again before delivery. The deferred
+issue shows the reason and keeps its original checkout, PR, and evidence.
+Select **Prepare batch repair** to create a fresh Work generation for the same
+issue. Publish the repair as a replacement PR. Boss applies the normal
+contribution checks and requires the original failed checks to pass on the
+candidate prepared against the receiving branch. The usual approval and
+branch protection gates apply.
 
 ## Approve a morning handoff
 
@@ -66,3 +112,33 @@ Automatic cleanup accepts the digest and byte count of an eligible S3 asset.
 At execution, the automatic collector checks the saved upload, retention, current
 references, and the approved policy. Forced deletion remains an Admin operation
 with its own approval.
+
+## Set Run capacity
+
+Boss checks the shared Run queue every five seconds. Start and Play still check
+for an available slot when you submit them.
+
+Open **Project Settings** and select **Run Capacity**. Set a positive whole
+number to limit simultaneous issue runs across the project's Coordination
+store. Leave the field blank for no limit. Lowering the limit lets running
+blocks finish and holds new grants until capacity is available.
+
+**The Boss** shows the Run queue, grants, and wait reasons above the Merge
+queue. Start, Resume, and Night Run use the Run queue after their existing
+eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
+request. The existing controls still apply once the Flow starts.
+
+A Flow returns its Run slot when its worker finishes a block or saves a
+checkpoint before waiting for GitHub checks or a Merge slot. When the wait
+ends, the worker requests capacity again before continuing. Its saved Flow,
+evidence, and execution claim are retained. Run capacity does not change
+the Merge queue's publication order, approval requirements, or delivery rules.
+
+Queued work stays with the runner that accepted it. This preserves that
+runner's checkout and provider context. On restart, that runner reads its
+saved queue and rechecks the issue before starting. A local marker written
+before the first Run request enables polling across restarts. A runner that
+has never submitted Run work skips the background Run queue poll. An interrupted attempt
+keeps its existing recovery requirements. A different runner's live claim
+continues to protect its issue. No capacity split or production limit is
+configured by default.

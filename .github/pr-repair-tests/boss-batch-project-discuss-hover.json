@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "Project Discuss opens Edit message after hovering the message",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1",
+    "--issue-blocker-retries",
+    "--issue-annotations",
+    "--project-navigation",
+    "--investigation-reports",
+    "--project-discuss"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "46770312194",
+    "jobId": "143081800019",
+    "checkout": "26dde404c1431f25fa4332dfa2b1272bf1dbb26d",
+    "tree": "cc28672ef2455f7756e4389d5be4f02fcc5d7ebe"
+  }
+}

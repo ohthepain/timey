@@ -75,11 +75,11 @@ const methods = {
 };
 
 const additionalMethods = {
-  issue: { files: ['readSnapshot'], git: ['readSnapshot'], postgres: ['readSnapshot'] },
+  issue: { files: ['readSnapshot'], git: ['readSnapshot'], postgres: ['readSnapshot', 'readMany'] },
   records: {
     files: ['readSnapshot'],
     git: ['readSnapshot', 'transaction'],
-    postgres: ['readSnapshot', 'assetCounts', 'rebuildRetentionIndex', 'releasedArtifactUploads'],
+    postgres: ['readSnapshot', 'getMany', 'assetCounts', 'rebuildRetentionIndex', 'releasedArtifactUploads'],
   },
   artifact: {
     files: ['localDirectory'],

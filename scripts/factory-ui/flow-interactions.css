@@ -59,3 +59,9 @@ button.chat-icon-button:focus-visible,
   outline: 1px solid currentColor;
   outline-offset: -1px;
 }
+
+.inbox-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}

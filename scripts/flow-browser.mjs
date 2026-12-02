@@ -1,7 +1,8 @@
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
+import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
-import { fixtureRoute, withHealthyBrowserFixture } from './flow-browser-routes.mjs';
+import { fixtureRoute, withHealthyBrowserFixture, observeFlowRefresh } from './flow-browser-routes.mjs';
 import { readyControl } from './browser-controls.mjs';
 import {
   masterDragBrowserChecks,
@@ -100,7 +101,7 @@ import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-comp
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
 import { assetStorageBrowserChecks } from './flow-browser-asset-storage.mjs';
-import { projectSettingsBrowserChecks } from './flow-browser-project-settings.mjs';
+import { autoRestartBrowserChecks, projectSettingsBrowserChecks } from './flow-browser-project-settings.mjs';
 import { aiTextBrowserChecks } from './flow-browser-ai-text.mjs';
 import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './flow-browser-interface-state.mjs';
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
@@ -109,6 +110,7 @@ import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-
 import { actionsMenuBrowserChecks, artifactCleanupActionsBrowserChecks } from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
+import { closeFeatureProofBrowserCheck } from './flow-browser-close-feature-proof.mjs';
 import { retroReportBrowserChecks } from './flow-browser-retro-report.mjs';
 import { noChangesBrowserChecks } from './flow-browser-no-changes.mjs';
 import {
@@ -301,7 +303,9 @@ const {
 } = flowBrowserScenarioNames;
 let requestClarification;
 const pendingResponses = [];
-const expectedScenarioErrors = [];
+const expectedScenarioErrors = new Map();
+const requestScenarios = new WeakMap();
+let activeScenario = null;
 const logs = {
   console: [],
   pageErrors: [],
@@ -309,6 +313,7 @@ const logs = {
   responses: [],
   failedRequests: [],
   cancelledReads: [],
+  unexpected: [],
   execution: [],
   modelCalls: [],
   searchCalls: [],
@@ -448,14 +453,14 @@ let addedId;
 let workId;
 let passed = false;
 let failure;
-let responseFailure;
-let activeScenario;
-const requestScenarios = new WeakMap();
 function expectedReportConsoleError({ text, location }) {
+  const sandboxBlock =
+    "Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed and the 'allow-scripts' permission is not set.";
+  const source = location?.url;
+  if (text === sandboxBlock) return ['', 'about:srcdoc'].includes(source);
   return (
-    location?.url === 'about:srcdoc' &&
-    (text.startsWith("Blocked script execution in 'about:srcdoc' because the document's frame is sandboxed") ||
-      text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates"))
+    source === 'about:srcdoc' &&
+    text.startsWith("Loading the image 'https://example.invalid/report-tracker.png' violates")
   );
 }
 
@@ -466,49 +471,86 @@ const expectedBadRequestSuffixes = [
   '/api/issue-stores?issueId=' + unavailableNavigationIssue,
 ];
 
-function unexpectedConsoleErrors(entries) {
-  const errors = entries.filter((item) => item.type === 'error' && !expectedReportConsoleError(item));
-  return errors.filter((item) => {
-    const url = item.location?.url || '';
-    if (!/Failed to load resource/.test(item.text) || !item.text.includes('400')) return true;
-    return !url.includes('/api/folder-settings') && !expectedBadRequestSuffixes.some((suffix) => url.endsWith(suffix));
-  });
+function expectedBadRequest(url, status) {
+  return (
+    status === 400 &&
+    (url.includes('/api/folder-settings') || expectedBadRequestSuffixes.some((suffix) => url.endsWith(suffix)))
+  );
 }
-function consoleErrorsAfterExpectedResponses(expected) {
-  const errors = unexpectedConsoleErrors(logs.console);
-  const allowed = [...expectedScenarioErrors, ...expected];
-  const responses = logs.responses.filter(({ path, status, body }) =>
+
+function expectedResponse({ scenario, url, path, status, body }, expected) {
+  const allowed = [...(expectedScenarioErrors.get(scenario) ?? []), ...expected];
+  return (
+    expectedBadRequest(url, status) ||
     allowed.some(
       ([expectedPath, expectedStatus, error]) =>
         path === expectedPath && status === expectedStatus && body === JSON.stringify({ error })
     )
   );
-  for (const { path, status } of responses) {
-    const index = errors.findIndex(
-      ({ location, text }) =>
-        location?.url?.endsWith(path) &&
-        text.startsWith('Failed to load resource') &&
-        text.includes('status of ' + status)
-    );
-    if (index >= 0) errors.splice(index, 1);
-  }
-  responseFailure = firstUnexpectedResponse(
-    logs.responses.filter((entry) => !responses.includes(entry)),
-    errors
-  );
-  return errors;
 }
 
-async function assertCleanSidebarConsole() {
+function inScenario(entries, scenario = activeScenario) {
+  return entries.filter((entry) => entry.scenario === scenario);
+}
+
+function resourceErrorStatus(text) {
+  return Number(/^Failed to load resource: .*status of (\d{3})\b/.exec(text)?.[1]);
+}
+
+function consoleErrorsWithResponses(responses) {
+  const unmatched = [...responses];
+  return logs.console
+    .filter(({ type }) => type === 'error')
+    .map((entry) => {
+      const url = entry.location.url;
+      const status = resourceErrorStatus(entry.text);
+      const index = unmatched.findIndex((response) => response.url === url && response.status === status);
+      if (index < 0) return entry;
+      const [response] = unmatched.splice(index, 1);
+      return { ...entry, scenario: response.scenario, response };
+    });
+}
+
+function expectedConsoleError(entry) {
+  return (
+    entry.expected ||
+    expectedReportConsoleError(entry) ||
+    expectedBadRequest(entry.location.url, resourceErrorStatus(entry.text))
+  );
+}
+
+function failedBrowserRequest({ url, error }) {
+  return url !== 'https://example.invalid/report-tracker.png' || error?.errorText !== 'csp';
+}
+
+function browserErrors(scenario, expected, shard) {
+  const scope = (entries) => (shard ? entries : inScenario(entries, scenario));
+  const responses = logs.responses.filter(({ status }) => status >= 400);
+  return [
+    ...scope(consoleErrorsWithResponses(responses))
+      .filter((entry) => !expectedConsoleError(entry))
+      .filter(({ response }) => !response || !expectedResponse(response, expected)),
+    ...scope(logs.pageErrors),
+    ...scope(logs.failedRequests).filter(failedBrowserRequest),
+    ...(shard ? [] : scope(responses).filter((entry) => !expectedResponse(entry, expected))),
+  ];
+}
+
+async function assertCleanBrowser({ expected = [], shard = false } = {}) {
+  const scenario = activeScenario;
+  if (!shard) expectedScenarioErrors.set(scenario, expected);
   await Promise.all(pendingResponses);
-  const errors = consoleErrorsAfterExpectedResponses([
-    ['/api/issue-decision', 400, 'The test rejected the pending close.'],
-    ['/api/local-notes-action', 400, 'Local notes changed. Refresh before saving this edit.'],
-    ['/api/server-heap', 503, 'The test made the heap reading unavailable.'],
-    ['/api/flow-action', 400, 'Approve this issue before starting work.'],
-    ['/api/flow-action', 400, 'A selected issue changed. Review and save the draft again before starting.'],
-  ]);
-  assert.deepEqual(errors, []);
+  const errors = browserErrors(scenario, shard ? expected : [], shard);
+  if (errors.length) logs.unexpected.push({ scenario, shard, errors });
+  assert.deepEqual(errors, [], 'Unexpected browser errors in ' + scenario);
+}
+
+function cancelledBrowserRead({ method, url, error }) {
+  return (
+    method === 'GET' &&
+    ['/api/flow', '/api/flow-changes'].includes(new URL(url).pathname) &&
+    error?.errorText === 'net::ERR_ABORTED'
+  );
 }
 
 function ensureFixtureLifecycle() {
@@ -543,7 +585,7 @@ async function check(name, run) {
     console.error('FAIL ' + name);
     throw error;
   } finally {
-    activeScenario = undefined;
+    activeScenario = null;
   }
 }
 async function view() {
@@ -755,37 +797,45 @@ try {
   if (process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
   page.setDefaultTimeout(15000);
   page.on('console', (message) =>
-    logs.console.push({ type: message.type(), text: message.text(), location: message.location() })
+    logs.console.push({
+      scenario: activeScenario,
+      type: message.type(),
+      text: message.text(),
+      location: message.location(),
+    })
   );
-  page.on('pageerror', (error) => logs.pageErrors.push(error.stack));
-  page.on('request', (request) =>
+  page.on('pageerror', (error) => logs.pageErrors.push({ scenario: activeScenario, stack: error.stack }));
+  page.on('request', (request) => {
+    requestScenarios.set(request, activeScenario);
     logs.requests.push({
+      scenario: activeScenario,
       at: Date.now(),
       method: request.method(),
       path: new URL(request.url()).pathname,
       body: request.postData(),
-    })
-  );
-  page.on('requestfailed', (request) => {
-    const failure = { url: request.url(), error: request.failure() };
-    const cancelledRead =
-      request.method() === 'GET' &&
-      ['/api/flow', '/api/flow-changes'].includes(new URL(request.url()).pathname) &&
-      failure.error?.errorText === 'net::ERR_ABORTED';
-    logs[cancelledRead ? 'cancelledReads' : 'failedRequests'].push(failure);
+    });
   });
-  page.on('request', (request) => requestScenarios.set(request, activeScenario));
+  page.on('requestfailed', (request) => {
+    const failure = {
+      scenario: requestScenarios.get(request),
+      method: request.method(),
+      url: request.url(),
+      error: request.failure(),
+    };
+    logs[cancelledBrowserRead(failure) ? 'cancelledReads' : 'failedRequests'].push(failure);
+  });
   page.on('response', (response) => {
     const request = response.request();
     const url = response.url();
     const path = new URL(url).pathname;
     const entry = {
+      scenario: requestScenarios.get(request) ?? null,
       at: Date.now(),
+      method: request.method(),
       path,
       url,
-      scenario: requestScenarios.get(request),
       status: response.status(),
-      ...(path === '/api/flow-action' && { request: response.request().postData() }),
+      ...(path === '/api/flow-action' && { request: request.postData() }),
     };
     logs.responses.push(entry);
     if (response.status() >= 400)
@@ -794,13 +844,26 @@ try {
           .text()
           .then((body) => {
             entry.body = body.slice(0, 4000);
-            entry.request = response.request().postData();
+            entry.request = request.postData();
           })
           .catch((error) => {
             entry.body = error.message;
           })
       );
   });
+  await check(flowBrowserScenarioNames['--workspace-header'], () =>
+    withQueueConfiguration({ page, project, root }, () => {
+      installBrowserHumanInput(project, root);
+      return workspaceHeaderBrowserChecks({
+        page,
+        project,
+        output,
+        candidate,
+        screenshot,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+      });
+    })
+  );
   await check(flowBrowserScenarioNames['--report-library'], () =>
     reportLibraryBrowserChecks({ page, project, output, candidate, screenshot })
   );
@@ -813,7 +876,11 @@ try {
   await check('Manual Close remains discoverable after Merge and automatic closing needs no prompt', () =>
     manualCloseBrowserChecks({ page, project, service, output, root, poll, screenshot })
   );
-  await check('Successful refresh clears rejected branch update errors', () =>
+  await check(flowBrowserScenarioNames['--close-feature-proof'], () => {
+    ensureFixtureLifecycle();
+    return closeFeatureProofBrowserCheck({ page, project, service, output, candidate, screenshot, runner });
+  });
+  await check('Rejected branch update errors can be dismissed', () =>
     errorRecoveryBrowserChecks({ page, service, project, output })
   );
   const noChangesCheck = () =>
@@ -914,10 +981,10 @@ try {
       root,
       sourceCommit: candidate.revision,
     });
-    expectedScenarioErrors.push(
+    expectedScenarioErrors.set(activeScenario, [
       ['/api/flow-action', attachment.denied.status, attachment.denied.error],
-      ['/api/folder-strategies', 400, 'Choose a listed selection strategy or default.']
-    );
+      ['/api/folder-strategies', 400, 'Choose a listed selection strategy or default.'],
+    ]);
   });
   await check(flowBrowserScenarioNames['--issue-blocker-retries'], () =>
     blockerWorkspaceChecks({ page, project, service, poll, screenshot, output })
@@ -947,7 +1014,9 @@ try {
   await check(investigativeGroupingCheck, () =>
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
-  await check(issueAnnotationsCheck, () => issueAnnotationBrowserChecks({ page, project, root, output, poll }));
+  await check(issueAnnotationsCheck, () =>
+    issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate })
+  );
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
       projectNavigationBrowserChecks({ page, poll, screenshot, output, candidate, project, service, root })
@@ -970,7 +1039,11 @@ try {
       investigationFlowsBrowserChecks({ page, service, poll, screenshot })
     )
   );
-  await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
+  part = '--ci-part=1b';
+  await check(discussCheck, async () => {
+    await projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output });
+    await assertCleanBrowser();
+  });
   await check(flowBrowserScenarioNames['--boss-conversation'], () =>
     bossConversationBrowserChecks({ page, service, poll, screenshot, output, sourceCommit: candidate.revision })
   );
@@ -999,7 +1072,6 @@ try {
   await check(inboxDiscussCheck, () =>
     inboxDiscussBrowserChecks({ page, service, screenshot, output, candidate, runner })
   );
-  part = '--ci-part=1b';
   await check('Factory provider settings save enablement and quota warnings', () =>
     providerSettingsBrowserChecks({ page, project, screenshot, output, candidate })
   );
@@ -1007,6 +1079,9 @@ try {
     withQueueConfiguration({ page, project, root }, () =>
       projectSettingsBrowserChecks({ page, project, service, logs, poll, screenshot, output, candidate })
     )
+  );
+  await check(flowBrowserScenarioNames['--boss-auto-restart'], () =>
+    autoRestartBrowserChecks({ page, service, screenshot, output, candidate })
   );
   await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, poll, screenshot }));
   await check(storesCheck, () => issueStoresBrowserChecks({ page, project, service, logs, poll, screenshot }));
@@ -1030,6 +1105,10 @@ try {
         const notes = page.locator('#local-notes > header > h2');
         await issues.waitFor();
         await notes.waitFor();
+        if (process.env.TIMEY_FLOW_BROWSER_FIXTURE_FAULT === 'notes-style')
+          await notes.evaluate((node) => node.style.setProperty('font-size', '41px', 'important'));
+        if (process.env.TIMEY_FLOW_BROWSER_FIXTURE_FAULT === 'notes-console')
+          await page.evaluate(() => console.error('Injected Local Notes console error'));
         const textStyle = (node) => {
           const style = getComputedStyle(node);
           return Object.fromEntries(
@@ -1073,7 +1152,7 @@ try {
         const frame = page.frameLocator('#project-issues iframe');
         await frame.locator('[data-project-issue-mode="open"]').waitFor();
         await frame.locator(`[data-issue-row="${id}"]`).waitFor();
-        await assertCleanSidebarConsole();
+        await assertCleanBrowser();
       });
     } finally {
       await removeBrowserIssue(project, id);
@@ -1081,11 +1160,13 @@ try {
   });
   await check('Local notes capture and handoff preserve flow', async () => {
     await localNotesBrowserChecks({ page, project, service, poll, screenshot, output, candidate, runner });
-    await assertCleanSidebarConsole();
+    await assertCleanBrowser({
+      expected: [['/api/local-notes-action', 400, 'Local notes changed. Refresh before saving this edit.']],
+    });
   });
   await check('Floating notes retain drafts and save to their original destination', async () => {
     await floatNoteBrowserChecks({ page, project, poll, screenshot, output, candidate });
-    await assertCleanSidebarConsole();
+    await assertCleanBrowser();
   });
   await check('Automate me dots follow each active response', () =>
     automateActivityBrowserChecks({ page, service, screenshot, poll, output })
@@ -1093,9 +1174,14 @@ try {
   await check('Activity dots stay anchored and reflect actual work', () =>
     activityBrowserChecks({ page, project, service, poll, screenshot, output })
   );
-  await check('Issue and project chats retain semantic progress', () =>
-    chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction })
-  );
+  await check('Issue and project chats retain semantic progress', async () => {
+    await chatProgressBrowserChecks({ page, project, service, poll, screenshot, output, clickAction });
+    await Promise.all(pendingResponses);
+    assert.deepEqual(
+      inScenario(logs.responses).filter(({ path, status }) => path === '/api/project-discuss-action' && status >= 400),
+      []
+    );
+  });
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {
@@ -1151,7 +1237,15 @@ try {
     }
   });
   await check(folderSettingsCheck, () =>
-    flowFolderSettingsBrowserChecks({ page, project, service, logs, screenshot, poll })
+    flowFolderSettingsBrowserChecks({
+      page,
+      project,
+      service,
+      logs,
+      screenshot,
+      poll,
+      scenarioPageErrors: () => inScenario(logs.pageErrors),
+    })
   );
   if (process.argv.includes(flowBrowserOrderModifier)) await noChangesCheck();
   await check(followupsCheck, () => flowFollowupsBrowserChecks({ page, service, logs, screenshot }));
@@ -1179,11 +1273,13 @@ try {
     await palette.locator('button[data-close-dialog="palette-dialog"]').click();
   });
   await check(flowBrowserScenarioNames['--workspace-open'], async () => {
+    const executionCount = logs.execution.length;
+    const modelCallCount = logs.modelCalls.length;
     await page.goto('/');
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
-    assert.equal(logs.execution.length, 0);
-    assert.equal(logs.modelCalls.length, 0);
-    assert.equal(logs.requests.filter((item) => item.path === '/api/flow-skills').length, 0);
+    assert.equal(logs.execution.length, executionCount);
+    assert.equal(logs.modelCalls.length, modelCallCount);
+    assert.equal(inScenario(logs.requests).filter((item) => item.path === '/api/flow-skills').length, 0);
     assert.equal(await page.locator('#new-issue').count(), 1);
     await screenshot('empty-desktop');
   });
@@ -1268,6 +1364,8 @@ try {
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
   });
   await check(flowBrowserScenarioNames['--project-settings-initialize'], async () => {
+    const executionCount = logs.execution.length;
+    const modelCallCount = logs.modelCalls.length;
     const labels = join(project, '.issues/triage-labels.md');
     rmSync(labels, { force: true });
     await page.locator('#project-settings').click();
@@ -1278,8 +1376,8 @@ try {
     await initialize.waitFor();
     assert.equal(await openFile.isDisabled(), true);
     await screenshot('project-settings-missing');
-    assert.equal(logs.execution.length, 0);
-    assert.equal(logs.modelCalls.length, 0);
+    assert.equal(logs.execution.length, executionCount);
+    assert.equal(logs.modelCalls.length, modelCallCount);
     await page.keyboard.press('Escape');
     assert.throws(() => readFileSync(labels), /ENOENT/);
     await page.locator('#project-settings').click();
@@ -1289,8 +1387,8 @@ try {
     assert.equal(await initialize.count(), 0);
     const saved = readFileSync(labels, 'utf8');
     assert.match(saved, /ready-to-close/);
-    assert.equal(logs.execution.length, 0);
-    assert.equal(logs.modelCalls.length, 0);
+    assert.equal(logs.execution.length, executionCount);
+    assert.equal(logs.modelCalls.length, modelCallCount);
     await page.keyboard.press('Escape');
     await page.reload();
     await page.locator('#project-settings').click();
@@ -1364,7 +1462,7 @@ try {
       const wording = page.locator('#request-form [name="wording"]');
       await wording.fill('Draft retained through storage recovery.');
       storage = { phase: 'ready', available: true, unavailable: false };
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       await poll(
         () => warning.textContent(),
         (value) => value === '',
@@ -1377,13 +1475,13 @@ try {
         unavailable: true,
         warning: 'Shared storage is unavailable. Cached data is read-only; local drafts are retained.',
       };
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       await page.locator('#error-banner').waitFor({ state: 'visible' });
       assert.match(await page.locator('#error-message').textContent(), /Shared storage is unavailable/);
       assert.equal(await page.locator('#run-block').isDisabled(), true);
       assert.equal(await wording.inputValue(), 'Draft retained through storage recovery.');
       storage = { phase: 'ready', available: true, unavailable: false };
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       await poll(
         () => warning.textContent(),
         (value) => value === '',
@@ -1429,23 +1527,14 @@ try {
     try {
       await page.goto('/?issue=' + id);
       const wording = page.locator('#request-form [name="wording"]');
-      await wording.fill('Unsaved wording survives on-demand refresh.');
+      await wording.fill('Unsaved wording survives automatic refresh.');
       for (const blockId of ['work', 'publish', 'request']) await selectBlock(blockId);
       await page.waitForTimeout(2400);
       assert.equal(inspections.length, 0, 'Navigation started automatic block mutation checks.');
       assert.equal(refreshes.length, 0, 'Idle polling requested remote refresh.');
-      const refreshed = page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return url.pathname === '/api/flow' && url.searchParams.get('refresh') === 'true';
-      });
-      await page.locator('#refresh').click();
-      await refreshed;
-      await poll(
-        () => wording.inputValue(),
-        (value) => value === 'Unsaved wording survives on-demand refresh.',
-        'Refresh discarded the unsaved wording.'
-      );
-      assert.equal(refreshes.length, 1);
+      await observeFlowRefresh(page, service);
+      assert.equal(await wording.inputValue(), 'Unsaved wording survives automatic refresh.');
+      assert.equal(refreshes.length, 0);
       assert.equal(await page.locator('#run-block').isEnabled(), true);
       assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);
       const pulse = page.locator('#diagnostics-trigger');
@@ -1513,8 +1602,11 @@ try {
         await removeResetResponse();
       }
       writeFileSync(join(output, 'pulse-sidebar.json'), JSON.stringify({ collapsed, expanded }, null, 2));
-      await screenshot('github-refresh-on-demand');
-      writeFileSync(join(output, 'github-refresh-on-demand.json'), JSON.stringify({ inspections, refreshes }, null, 2));
+      await screenshot('automatic-flow-refresh');
+      writeFileSync(
+        join(output, 'automatic-flow-refresh-proof.json'),
+        JSON.stringify({ inspections, refreshes }, null, 2)
+      );
     } finally {
       page.off('request', observeRequest);
       await page.goto('about:blank');
@@ -1672,13 +1764,14 @@ try {
     assert.equal(requestData(data.flow).fields, null);
     assert.equal(logs.execution.length, executionCount, 'Folder issue creation should not start workflow execution.');
   });
-  async function ensureBrowserFolderIssue() {
+  async function ensureBrowserFolderIssue(type) {
     if (!issueId) {
       await service.flows.action({ action: 'create-folder', name: 'Browser folder' });
       const captured = await service.flows.action({
         action: 'capture',
         requestId: randomUUID(),
         description,
+        type,
         folder: 'Browser folder',
         storageProfile: 'default',
       });
@@ -1810,6 +1903,7 @@ try {
     await page.locator('#request-form').waitFor();
   });
   await check(tabSourceCheck, async () => {
+    await ensureBrowserFolderIssue();
     const holdSourceEvents = await page.addInitScript(() => {
       const dispatch = window.dispatchEvent;
       window.dispatchEvent = function (event) {
@@ -1824,15 +1918,14 @@ try {
     const tab = page.locator('#tab-details');
     const draft = page.locator('#request-form [name="wording"]');
     const flowPosts = () =>
-      logs.requests.filter(({ path, method }) => path === '/api/flow-action' && method === 'POST').length;
+      inScenario(logs.requests).filter(({ path, method }) => path === '/api/flow-action' && method === 'POST').length;
     const before = flowPosts();
     await draft.fill('Unsaved UI editing fixture');
     await page.locator('#view-index-open').click();
     await page.locator('[data-view-source-entry="flow/block-inspector/details-tab"]').waitFor();
     await page.keyboard.press('Escape');
     await page.locator('#view-inspect').click();
-    await page.locator('#refresh').click();
-    await page.locator('#toast').filter({ hasText: 'Current view refreshed.' }).waitFor();
+    await observeFlowRefresh(page, service);
     await tab.hover();
     await page.getByRole('tooltip').filter({ hasText: 'Inherited' }).waitFor();
     await tab.click({ button: 'right' });
@@ -1852,14 +1945,14 @@ try {
     writeFileSync(path, '## details-tab\n\nExternal change\n');
     await page.locator('#view-source-save').click();
     await page.locator('#view-source-error').filter({ hasText: 'changed on disk' }).waitFor();
-    const conflictLog = logs.console.findIndex(
+    const conflictLog = inScenario(logs.console).find(
       (entry) =>
         entry.type === 'error' &&
         entry.location.url.endsWith('/api/ui-sources') &&
         entry.text.includes('400 (Bad Request)')
     );
-    assert.ok(conflictLog >= 0, 'The stale editor should receive a rejected request.');
-    logs.console.splice(conflictLog, 1);
+    assert.ok(conflictLog, 'The stale editor should receive a rejected request.');
+    conflictLog.expected = true;
     assert.equal(await page.locator('#view-source-label').inputValue(), 'Stale draft');
     await page.keyboard.press('Escape');
     await page
@@ -2015,6 +2108,7 @@ try {
   });
   let closedId;
   await check(closedDestinationCheck, async () => {
+    await ensureBrowserFolderIssue();
     const closed = await service.flows.capture({
       folder: 'Inbox',
       requestId: randomUUID(),
@@ -2041,7 +2135,7 @@ try {
       await poll(graphGeometry, (value) => Math.abs(value.end) < 2, 'The closed Destination was not bottom aligned.');
       const bounds = await graphGeometry();
       assert.ok(bounds.range <= Math.max(0, bounds.contentHeight - bounds.viewportHeight) + 48);
-      await page.locator('#refresh').click();
+      await observeFlowRefresh(page, service);
       assert.ok(Math.abs((await graphGeometry()).end) < 2, 'Polling moved a closed issue away from Destination.');
     }
     await screenshot('bounded-closed');
@@ -2358,8 +2452,10 @@ try {
     }
   });
   await check(blockRevealCheck, async () => {
+    await ensureBrowserFolderIssue();
+    const targetId = (await view()).flow.blocks[1].id;
     await page.setViewportSize({ width: 1440, height: 600 });
-    const target = page.locator('[data-block="' + workId + '"]');
+    const target = page.locator('[data-block="' + targetId + '"]');
     const visible = await target.evaluate((node) => {
       const scroll = document.getElementById('graph-scroll');
       const card = node.getBoundingClientRect();
@@ -2369,12 +2465,9 @@ try {
     });
     const before = visible.scrollTop;
     await page.mouse.click(visible.box.x + visible.box.width / 2, visible.box.y + visible.box.height / 2);
-    await poll(selectedGeometry, (value) => value.blockId === workId, 'The visible block was not selected.');
+    await poll(selectedGeometry, (value) => value.blockId === targetId, 'The visible block was not selected.');
     assert.ok(Math.abs((await selectedGeometry()).scrollTop - before) < 2, 'Selecting a visible card jumped.');
-    await Promise.all([
-      page.waitForResponse((response) => response.url().includes('/api/flow?')),
-      page.locator('#refresh').click(),
-    ]);
+    await observeFlowRefresh(page, service);
     assert.ok(Math.abs((await selectedGeometry()).scrollTop - before) < 2, 'Refreshing shifted the graph.');
     await target.evaluate((node) => {
       const scroll = document.getElementById('graph-scroll');
@@ -2389,7 +2482,7 @@ try {
     const after = await poll(
       selectedGeometry,
       (value) =>
-        value.blockId === workId &&
+        value.blockId === targetId &&
         value.scrollTop < clipped.scrollTop - 20 &&
         value.top >= -1 &&
         value.bottom <= value.viewportHeight + 1,
@@ -2652,7 +2745,7 @@ try {
     );
     assert.equal(logs.execution.length, 2);
     assert.equal(logs.modelCalls.length, 0);
-    assert.equal(logs.requests.filter((item) => item.path === '/api/flow-skills').length, 0);
+    assert.equal(inScenario(logs.requests).filter((item) => item.path === '/api/flow-skills').length, 0);
   });
   await check('The responsive workspace keeps controls usable', async () => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -2724,21 +2817,13 @@ try {
   });
   await check('Candidate assets are unchanged and browser execution is clean', async () => {
     assert.deepEqual(fingerprint(), candidate.assets);
-    assert.deepEqual(logs.pageErrors, []);
-    assert.deepEqual(
-      logs.failedRequests.filter(
-        ({ url, error }) => url !== 'https://example.invalid/report-tracker.png' || error?.errorText !== 'csp'
-      ),
-      []
-    );
-    await Promise.all(pendingResponses);
-    assert.deepEqual(
-      consoleErrorsAfterExpectedResponses([
+    await assertCleanBrowser({
+      shard: true,
+      expected: [
         ['/api/flow-action', 400, 'Model is disabled in Factory settings.'],
         ['/api/flow-action', 409, 'Request admission rejected.'],
-      ]),
-      []
-    );
+      ],
+    });
     assert.equal(logs.execution.length, 2);
     assert.equal(logs.modelCalls.length, 0);
   });
@@ -2760,6 +2845,8 @@ try {
     assert.equal(logs.execution.at(-1).blockId, extraWorkId);
   });
   await check(updateWorktreeCheck, async () => {
+    ensureFixtureLifecycle();
+    await ensureBrowserFolderIssue('feature');
     await page.goto('/flow?issue=' + issueId);
     await page.locator('[data-node="__base"]').waitFor();
     const menu = page.locator('#environment .environment-chip').and(page.locator('#worktree-menu'));
@@ -2774,11 +2861,11 @@ try {
     git(project, 'remote', 'add', 'origin', remote);
     const target = git(project, 'commit-tree', branchTree, '-p', base, '-m', 'Target update');
     git(project, 'push', 'origin', target + ':refs/heads/older');
-    git(project, 'branch', '--set-upstream-to=origin/older', 'recent');
     const flow = service.flows.read(service.flows.selected(issueId));
     await service.flows.store.save(
       {
         ...flow,
+        startingPoint: { ref: 'refs/remotes/origin/older', name: 'origin/older', commit: base },
         destination: { branch: 'older' },
         workspace: { checkout: realpathSync(checkout), branch, base },
       },
@@ -2814,6 +2901,11 @@ try {
       },
     });
     const targetMenu = page.locator('#target-update-menu');
+    await targetMenu.waitFor({ state: 'visible' });
+    assert.equal(await targetMenu.getAttribute('aria-label'), 'Starting branch ahead by 1');
+    const issueStatus = page.locator(`#open-issues [data-issue="${issueId}"] .status-icon`);
+    await issueStatus.waitFor({ state: 'visible' });
+    assert.notEqual(await issueStatus.getAttribute('title'), 'need merge from dev');
     await targetMenu.selectOption('add');
     await page.getByText('Update Branch block added.', { exact: true }).waitFor();
     const blocks = (await view()).flow.blocks;
@@ -2989,7 +3081,7 @@ try {
     await checkDiscardPlayback();
     await page.reload();
     await page.locator('#issue-playback[data-playback-mode="start"]').waitFor();
-    assert.deepEqual(logs.pageErrors, []);
+    assert.deepEqual(inScenario(logs.pageErrors), []);
   });
   await check(issueHeaderCloseCheck, async () => {
     const closureIssueId = '20261116-header-close-fixture';
@@ -3010,11 +3102,12 @@ try {
     });
     const dialog = page.getByRole('dialog', { name: 'Close this issue' });
     const executionCount = logs.execution.length;
-    const decisionCount = logs.requests.filter(({ path }) => path === '/api/issue-decision').length;
+    const decisions = () => inScenario(logs.requests).filter(({ path }) => path === '/api/issue-decision').length;
+    const decisionCount = decisions();
     await close.click();
     await dialog.locator('#closure-reason').locator('option[value="fixed"]').waitFor({ state: 'attached' });
     await dialog.locator('#cancel-issue-closure').click();
-    assert.equal(logs.requests.filter(({ path }) => path === '/api/issue-decision').length, decisionCount);
+    assert.equal(decisions(), decisionCount);
     await close.click();
     await dialog.locator('#closure-reason').selectOption('duplicate');
     await dialog.locator('#reopen-reason').fill('Already covered by issue #44');
@@ -3107,7 +3200,7 @@ try {
       logs.execution.slice(executionCount).map(({ blockId }) => blockId),
       [service.flows.read(saved).blocks.find(({ kind }) => kind === 'cleanup').id]
     );
-    assert.deepEqual(logs.pageErrors, []);
+    assert.deepEqual(inScenario(logs.pageErrors), []);
   });
   await check(proposalsCheck, () =>
     proposalBrowserChecks({ page, project, service, output, candidate, logs, clickAction, previous: issueId })
@@ -3482,7 +3575,7 @@ try {
       const url = page.url();
 
       await context.clearCookies();
-      await page.locator('#refresh').click();
+      service.flowChanges.notify();
       const expired = page.locator(screen.error).filter({ hasText: /session expired.*Reload this page/ });
       await expired.waitFor();
       await page.waitForResponse((response) => response.url().endsWith('/api/health') && response.status() === 204);
@@ -3584,7 +3677,7 @@ try {
     retroReportBrowserChecks({ page, project, service, output, root, poll, candidate, runner })
   );
   await check(flowBrowserScenarioNames['--closure-review'], () =>
-    closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, screenshot })
+    closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
   );
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;
@@ -3638,7 +3731,10 @@ try {
         results,
         passed,
         failure,
-        firstUnexpectedResponse: responseFailure,
+        firstUnexpectedResponse: firstUnexpectedResponse(
+          logs.responses,
+          logs.unexpected.flatMap(({ errors }) => errors)
+        ),
         limitations: [
           'Execution is injected and deterministic. This proves real browser, HTTP, service and persistence behavior without running models or external publication.',
         ],

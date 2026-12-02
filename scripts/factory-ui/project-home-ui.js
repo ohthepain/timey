@@ -163,22 +163,16 @@
       return state.data?.automateMe?.sessions || [];
     }
 
-    function refreshWorkspace(remote) {
+    function refreshWorkspace() {
       if (projectTab === 'review') return review.refresh();
-      return refresh(remote);
+      return refresh();
     }
 
-    async function refresh(remote = false) {
-      if (remote === true && projectTab === 'issues') {
-        document
-          .querySelector('#project-issues iframe')
-          ?.contentWindow?.postMessage({ type: 'factory-refresh' }, location.origin);
-        return;
-      }
+    async function refresh() {
       if (state.loading) return;
       state.loading = true;
       try {
-        state.data = await request('/api/project-home' + (remote === true ? '?refresh=true' : ''));
+        state.data = await request('/api/project-home');
         showHomeError(state.data.storeStatus?.warning || '');
         renderHome();
         renderInvestigationPicker();
@@ -600,7 +594,6 @@
       openIssuesTab() {
         navigateHome('issues');
       },
-      refresh: refreshWorkspace,
     };
   };
 })();

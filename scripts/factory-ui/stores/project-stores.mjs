@@ -1,3 +1,4 @@
+import { bossRunQueue } from '../boss-run-queue.mjs';
 import { groupChildScopes } from '../issue-group.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
 import { randomUUID } from 'node:crypto';
@@ -34,6 +35,27 @@ const flowKey = (id) => 'flows/' + validIdentity(id);
 const catalogKey = (id) => 'catalog/' + validIdentity(id);
 const storagePair = ({ storeId, artifactStoreId }) => JSON.stringify([storeId, artifactStoreId]);
 const now = () => new Date().toISOString();
+
+function requireActiveCatalog(record) {
+  assertStoreState(Boolean(record), 'STORE_ISSUE_MISSING', 'The issue is not registered in the shared catalog.');
+  assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
+  return record;
+}
+
+function catalogIssue({ value }, issue) {
+  assertStoreState(Boolean(issue), 'STORE_ISSUE_MISSING', 'The authoritative issue report is missing.');
+  return {
+    ...issue,
+    report: reportText(issue.report),
+    id: value.id,
+    issue,
+    number: value.number,
+    storeId: value.storeId,
+    artifactStoreId: value.artifactStoreId,
+    homeEpoch: value.epoch,
+    catalog: value,
+  };
+}
 
 function localRunner(root) {
   const path = join(root, '.issues/store-runtime/runner.json');
@@ -142,12 +164,24 @@ function recordRevision(record) {
   return record?.revision ?? null;
 }
 
+function requireFlowSaveClaim(issueId, claim, owner) {
+  if (!owner) {
+    assertStoreState(!claim, 'STORE_CLAIMED', 'Another runner or attempt owns this issue.');
+    return;
+  }
+  assertStoreState(
+    owner.issueId === issueId && sameOwner(claim?.value, owner),
+    'STORE_NOT_OWNER',
+    'The exact issue claim is no longer owned by this attempt.'
+  );
+}
+
 function updatedFlow(record, flow, at) {
   return { ...cloneRecord(flow), revision: (record?.value.revision || 0) + 1, updatedAt: at };
 }
 
 function flowSaveTransaction(
-  { catalog, record, gate, unchanged, key, claimKey, operationId },
+  { catalog, record, claim, gate, unchanged, key, claimKey, operationId },
   input,
   inputHash,
   runnerId
@@ -173,7 +207,7 @@ function flowSaveTransaction(
       expected: [
         { key: catalog.key, revision: catalog.revision },
         { key: flowKey(input.issueId), revision: recordRevision(record) },
-        { key: claimKey, revision: null },
+        { key: claimKey, revision: recordRevision(claim) },
         { key: 'project/migration', revision: recordRevision(gate) },
         { key, revision: null },
       ],
@@ -252,41 +286,27 @@ export function createProjectStores({
         });
       },
       async catalog(issueId) {
-        const record = await this.coordination.get(catalogKey(issueId));
-        assertStoreState(Boolean(record), 'STORE_ISSUE_MISSING', 'The issue is not registered in the shared catalog.');
-        assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
-        return record;
+        return requireActiveCatalog(await this.coordination.get(catalogKey(issueId)));
       },
       async readIssue(issueId) {
         const catalog = await this.catalog(issueId);
         return this.readCatalogIssue(catalog, this.issueStore(catalog.value.storeId));
       },
       async readCatalogIssue(catalog, provider) {
-        const issueId = catalog.value.id;
-        const issue = await provider.read(issueId);
-        assertStoreState(Boolean(issue), 'STORE_ISSUE_MISSING', 'The authoritative issue report is missing.');
-        const report = reportText(issue.report);
-        const projection = await this.issueProjection(issueId, report);
-        return {
-          ...issue,
-          report,
-          ...projection,
-          id: issueId,
-          issue,
-          number: catalog.value.number,
-          storeId: catalog.value.storeId,
-          artifactStoreId: catalog.value.artifactStoreId,
-          homeEpoch: catalog.value.epoch,
-          catalog: catalog.value,
-        };
+        const issue = catalogIssue(catalog, await provider.read(catalog.value.id));
+        const [projected] = await this.projectIssueFlows([issue]);
+        return projected;
       },
-      async issueProjection(issueId, report) {
-        const [flow, memberships] = await Promise.all([
-          this.coordination.get(flowKey(issueId)),
-          projectedMemberships(this.coordination, issueId, report),
+      async projectIssueFlows(issues) {
+        if (!issues.length) return [];
+        const [flows, memberships] = await Promise.all([
+          this.coordination.getMany(issues.map(({ id }) => flowKey(id))),
+          projectedMemberships(this.coordination, issues),
         ]);
-        const { value = null, revision = null } = flow ?? {};
-        return { flow: value, flowRevision: revision, memberships };
+        return issues.map((issue, index) => {
+          const { value = null, revision = null } = flows[index] ?? {};
+          return { ...issue, flow: value, flowRevision: revision, memberships: memberships.get(issue.id) };
+        });
       },
       async pinnedRead(action) {
         const read = (records) => {
@@ -298,7 +318,7 @@ export function createProjectStores({
       },
       async displayCatalogs(issueIds) {
         if (!issueIds) return this.coordination.list('catalog/');
-        return (await Promise.all(issueIds.map((id) => this.coordination.get(catalogKey(id))))).filter(Boolean);
+        return (await this.coordination.getMany(issueIds.map(catalogKey))).filter(Boolean);
       },
       async listCatalogIssues({ location, issueIds } = {}, catalogs) {
         const entries = (catalogs ?? (await this.displayCatalogs(issueIds))).filter(
@@ -313,14 +333,14 @@ export function createProjectStores({
         const batches = await Promise.all(
           [...groups].map(async ([storeId, catalogs]) => {
             const provider = this.issueStore(storeId);
-            const read = (pinned) => Promise.all(catalogs.map((catalog) => this.readCatalogIssue(catalog, pinned)));
-            return typeof provider.readSnapshot === 'function' ? provider.readSnapshot(read) : read(provider);
+            const ids = catalogs.map(({ value }) => value.id);
+            const read = (pinned) => pinned.readMany?.(ids) ?? Promise.all(ids.map((id) => pinned.read(id)));
+            const reports = await (provider.readSnapshot ? provider.readSnapshot(read) : read(provider));
+            return catalogs.map((catalog, index) => catalogIssue(catalog, reports[index]));
           })
         );
-        return batches
-          .flat()
-          .filter((issue) => !location || issue.location === location)
-          .sort((a, b) => a.number - b.number);
+        const selected = batches.flat().filter((issue) => !location || issue.location === location);
+        return this.projectIssueFlows(selected.sort((a, b) => a.number - b.number));
       },
       listIssues(options = {}) {
         return this.pinnedRead((view) => view.listCatalogIssues(options));
@@ -330,7 +350,7 @@ export function createProjectStores({
       },
       async displayClaims(scope) {
         const records = scope
-          ? await Promise.all(scope.map((id) => this.coordination.get('claims/' + id)))
+          ? await this.coordination.getMany(scope.map((id) => 'claims/' + id))
           : await this.coordination.list('claims/');
         return records.filter(Boolean).map(({ value }) => value);
       },
@@ -811,25 +831,25 @@ export function createProjectStores({
           });
       },
       async atomicFlowSave({ issueId, flow, expectedRevision, operationId, owner, purpose }) {
-        if (owner) return null;
         flow = cloneRecord(flow);
         const { key, claimKey } = flowSaveKeys(issueId, operationId);
         const state = await this.pinnedRead(async (view) => {
-          const catalog = await view.catalog(issueId);
-          const [record, operation, claim, gate] = await Promise.all([
-            view.coordination.get(flowKey(issueId)),
-            view.coordination.get(key),
-            view.coordination.get(claimKey),
-            view.coordination.get('project/migration'),
+          const [catalog, record, operation, claim, gate] = await view.coordination.getMany([
+            catalogKey(issueId),
+            flowKey(issueId),
+            key,
+            claimKey,
+            'project/migration',
           ]);
+          requireActiveCatalog(catalog);
           return { catalog, record, operation, claim, gate };
         });
         const { record, operation, claim, gate } = state;
-        const input = { issueId, flow, expectedRevision, owner: null, purpose };
+        const input = { issueId, flow, expectedRevision, owner: owner || null, purpose };
         const inputHash = inputDigest({ kind: 'save-flow', input });
         if (operation) return confirmedFlowSave(this.coordination, operation, record, inputHash);
         const unchanged = validateFlowSave(record, flow, expectedRevision, purpose);
-        assertStoreState(!claim, 'STORE_CLAIMED', 'Another runner or attempt owns this issue.');
+        requireFlowSaveClaim(issueId, claim, owner);
         this.coordination.requireGate(gate);
         const saved = flowSaveTransaction(
           { ...state, unchanged, key, claimKey, operationId },
@@ -902,6 +922,7 @@ export function createProjectStores({
         operationId,
         flow: preparedFlow,
         purpose = 'edit',
+        runSlot,
       }) {
         const state = await this.readIssue(issueId);
         const selected = (preparedFlow || state.flow)?.blocks.find((entry) => entry.id === blockId);
@@ -951,20 +972,53 @@ export function createProjectStores({
         );
         block.attempts.push({ ...cloneRecord(attempt), status: 'running' });
         flow.revision = record.value.revision + 1;
-        await this.commitAdmission({ operationId, record, claimKey, op, flow, owner });
+        await this.commitAdmission({ operationId, record, claimKey, op, flow, owner, runSlot });
         this.openJournal(owner);
         return { owner, flow };
       },
-      async commitAdmission({ operationId, record, claimKey, op, flow, owner }) {
+      async commitAdmission(admission) {
+        for (;;) {
+          try {
+            return await this.saveAdmission(admission);
+          } catch (error) {
+            if (!(await this.retryRunAdmission(admission, error))) {
+              await this.rejectCancelledRun(admission.op, error);
+              throw error;
+            }
+          }
+        }
+      },
+      async rejectCancelledRun(op, error) {
+        if (error.code !== 'BOSS_RUN_CANCELLED') return;
+        await this.coordination.updateOperation(
+          op,
+          {
+            status: 'rejected',
+            errorCode: error.code,
+            error: error.message,
+          },
+          'cancelled'
+        );
+      },
+      async retryRunAdmission({ runSlot, record, claimKey }, error) {
+        if (![runSlot, error.code === 'STORE_CONFLICT'].every(Boolean)) return false;
+        const current = await this.coordination.get(record.key);
+        const claim = await this.coordination.get(claimKey);
+        return [(current?.revision ?? null) === record.revision, !claim].every(Boolean);
+      },
+      async saveAdmission({ operationId, record, claimKey, op, flow, owner, runSlot }) {
         const operation = await this.coordination.get(op.key);
+        const binding = runSlot && (await bossRunQueue(this.coordination).bind(runSlot, owner));
         await this.coordination.commit(
           operationId + '/admit',
           [
             { key: record.key, revision: record.revision },
             { key: claimKey, revision: null },
             { key: op.key, revision: operation.revision },
+            ...(binding ? [binding.expected] : []),
           ],
           [
+            ...(binding ? [binding.write] : []),
             { key: record.key, value: flow },
             { key: claimKey, value: owner },
             { key: op.key, value: { ...operation.value, status: 'confirmed', owner, confirmedAt: now() } },

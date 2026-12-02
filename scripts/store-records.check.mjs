@@ -20,6 +20,7 @@ import { createFactoryPool, ensureFactoryDatabase } from './factory-ui/stores/po
 import { openPostgresRecords } from './factory-ui/stores/providers/postgres.mjs';
 import { cleanEnvironment } from './factory-ui/common.mjs';
 import { createCoordination, deletionBlockers } from './factory-ui/stores/coordination.mjs';
+import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 
 const providers = (process.env.TIMEY_STORE_TEST_PROVIDERS || 'files,git').split(',');
 const sha = (value) => createHash('sha256').update(value).digest('hex');
@@ -698,6 +699,109 @@ test('read-only Postgres providers query existing storage without initializing t
   );
 });
 
+test('Postgres display snapshots batch exact Flow and report reads', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'timey-postgres-display-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const rows = new Map();
+  const put = (store, key, value) =>
+    rows.set(store + ':' + key, { store, key, revision: 'r1', value: { encoding: 'json', value } });
+  const ids = Array.from({ length: 48 }, (_, index) => 'issue-' + index);
+  const report = (id, body) => `---\nid: ${id}\n---\n${body}\n`;
+  for (const [index, id] of ids.entries()) {
+    put('coordination', 'catalog/' + id, { id, number: index + 1, state: 'active', storeId: 'issues' });
+    put('issues', 'issues/' + id + '/head', {
+      id,
+      report: Buffer.from(report(id, 'Issue ' + index)).toString('base64'),
+      location: index < 40 ? 'open' : 'closed',
+    });
+    put('coordination', 'flows/' + id, { issueId: id, revision: index + 1, blocks: [] });
+  }
+  for (const id of ids.slice(0, 2)) {
+    put('coordination', 'claims/' + id, { issueId: id, attemptId: 'active' });
+    put('coordination', 'commands/' + id + '/stop', { issueId: id, status: 'requested' });
+  }
+  const selects = [];
+  t.mock.method(pg.Pool.prototype, 'connect', async () => ({
+    async query(statement, args) {
+      if (!statement.trimStart().startsWith('SELECT')) return { rows: [] };
+      selects.push(statement);
+      const [, store, keys] = args;
+      if (Array.isArray(keys))
+        return {
+          rows: keys
+            .toReversed()
+            .map((key) => rows.get(store + ':' + key))
+            .filter(Boolean),
+        };
+      if (statement.includes('starts_with'))
+        return { rows: [...rows.values()].filter((row) => row.store === store && row.key.startsWith(keys)) };
+      return { rows: [rows.get(store + ':' + keys)].filter(Boolean) };
+    },
+    release() {},
+  }));
+  const config = { kind: 'postgres', connectionString: 'postgresql://fixture@localhost/factory_display_fixture' };
+  const options = { root, projectId: 'display', readOnly: true };
+  const records = await openRecordStore({ ...config, id: 'coordination' }, options);
+  const issues = await openIssueStore({ ...config, id: 'issues' }, options);
+  t.after(() => Promise.all([records.close(), issues.close()]));
+  const project = createProjectStores({
+    ...options,
+    runnerId: 'display-runner',
+    records,
+    artifacts: { id: 'artifacts' },
+    issueStores: { issues },
+  });
+  const snapshot = await project.snapshot();
+  assert.deepEqual(
+    snapshot.issues.map(({ id }) => id),
+    ids
+  );
+  assert.deepEqual(
+    snapshot.issues.map(({ flow }) => flow.issueId),
+    ids
+  );
+  assert.deepEqual(
+    snapshot.claims.map(({ issueId }) => issueId),
+    ids.slice(0, 2)
+  );
+  assert.deepEqual(
+    snapshot.commands.map(({ issueId }) => issueId),
+    ids.slice(0, 2)
+  );
+  assert.equal(selects.length, 5, 'The full snapshot should issue five SELECT statements for 48 issues.');
+
+  const [master, first, second] = ids;
+  const masterReport = `---\nid: ${master}\nissue_group:\n  sequential: true\n---\nUpdated master.\n`;
+  put('issues', 'issues/' + master + '/head', {
+    id: master,
+    report: Buffer.from(masterReport).toString('base64'),
+    location: 'open',
+  });
+  put('coordination', 'issue-annotations/' + master + '/grouping/memberships', {
+    memberships: [
+      { targetIssueId: second, position: 1 },
+      { targetIssueId: first, position: 0 },
+    ],
+  });
+  rows.delete('coordination:flows/' + second);
+  const scoped = await project.snapshot({ issueIds: [master] });
+  assert.deepEqual(scoped.issueIds, [master, first, second]);
+  assert.deepEqual(
+    scoped.issues.map(({ id }) => id),
+    scoped.issueIds
+  );
+  assert.equal(scoped.issues[0].report, masterReport);
+  assert.deepEqual(
+    scoped.issues[0].memberships.map(({ targetIssueId }) => targetIssueId),
+    [first, second]
+  );
+  assert.equal(scoped.issues[2].flow, null);
+  assert.equal(scoped.issues[2].flowRevision, null);
+
+  rows.delete('issues:issues/' + first + '/head');
+  await assert.rejects(project.snapshot({ issueIds: [master] }), { code: 'STORE_ISSUE_MISSING' });
+});
+
 test('read-only Postgres reference scans visit all pages within one snapshot', async (t) => {
   const ref = { storeId: 's3', key: 'test/sha256/' + 'a'.repeat(64), sha256: 'a'.repeat(64), bytes: 42 };
   const record = (key) => ({ id: key, key, revision: 'v1', value: { encoding: 'json', value: { ref } } });
@@ -950,11 +1054,19 @@ void test('Postgres prepares its deletion index once and can recover an interrup
   );
   t.after(() => records.close());
   await Promise.all([records.listPendingOperations(), records.listPendingOperations()]);
-  const builds = sql.filter((statement) => statement.startsWith('CREATE INDEX CONCURRENTLY'));
+  const builds = sql.filter((statement) => statement.startsWith('CREATE INDEX CONCURRENTLY store_pending_operations'));
+  assert.ok(
+    sql.includes(
+      'CREATE INDEX CONCURRENTLY store_record_prefix ON factory.store_records (project_id, store_id, key text_pattern_ops)'
+    )
+  );
   const reads = sql.filter((statement) => statement.startsWith('SELECT key, revision, value'));
   assert.equal(builds.length, 1);
   assert.equal(reads.length, 2);
-  assert.equal(sql.filter((statement) => statement.startsWith('DROP INDEX CONCURRENTLY')).length, 1);
+  assert.equal(
+    sql.filter((statement) => statement === 'DROP INDEX CONCURRENTLY factory.store_pending_operations').length,
+    1
+  );
   assert.ok(sql.indexOf(builds[0]) < sql.indexOf(reads[0]));
   const predicate = builds[0].split('WHERE ')[1];
   assert.ok(reads.every((statement) => statement.includes(predicate)));

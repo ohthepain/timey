@@ -47,7 +47,7 @@
           approve.textContent = 'Run Cleanup';
         }
         initializeFields(session, closureReasons, sharedQueue);
-        session.heading.insertAdjacentHTML('afterend', closureProofSummary(subIssues, groupProof));
+        session.heading.insertAdjacentHTML('afterend', closureProofSummary(subIssues, groupProof, decision.issueId));
         addProofDecision(groupProof);
       } catch (failure) {
         showError(session, failure);
@@ -216,8 +216,30 @@
   const sharedExplanation = 'The factory prepares a queue PR for the report. Local work is preserved.';
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
 
-  function closureProofSummary(subIssues, groupProof) {
-    return featureCheckSummary(groupProof?.featureProof?.current) + subIssueSummary(subIssues, groupProof);
+  function closureProofSummary(subIssues, groupProof, issueId) {
+    if (groupProof?.kind === 'boss-batch') return bossProofSummary(groupProof, issueId);
+    return subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof?.featureProof, issueId);
+  }
+
+  function bossProofSummary(groupProof, issueId) {
+    if (groupProof.scopeUnavailable) return '<p>The sealed Boss batch contribution list is unavailable.</p>';
+    const rows = groupProof.children
+      .map(({ id, title, number, requestedProof, requirements }) => {
+        const label = number == null ? title : '#' + number + ' ' + title;
+        const request =
+          requestedProof && requirements.some(({ command }) => command) ? `<p>${esc(requestedProof)}</p>` : '';
+        return `<li><a href="/?issue=${encodeURIComponent(id)}">${esc(label)}</a>${request}${requirementSummary(requirements, issueId)}</li>`;
+      })
+      .join('');
+    return `${batchCheckSummary(groupProof)}<section aria-labelledby="closure-boss-issues"><h3 id="closure-boss-issues">Integrated issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
+  }
+
+  function batchCheckSummary({ fullSuite, requiredChecks = [] }) {
+    const suite = fullSuite ? '<p>Full suite · Passed</p>' : '';
+    const checks = requiredChecks
+      .map(({ name, result }) => `<p>Required CI · ${esc(name)} · ${esc(result === 'SUCCESS' ? 'Passed' : result)}</p>`)
+      .join('');
+    return suite + checks;
   }
 
   function subIssueSummary(subIssues, groupProof) {
@@ -227,14 +249,46 @@
     return `<section aria-labelledby="closure-sub-issues"><h3 id="closure-sub-issues">Sub-issues</h3><p>Closing as Fixed also closes the attached sub-issues.</p>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
 
-  function featureCheckSummary(check) {
-    if (!check) return '';
-    if (check.status !== 'passed') return `<p>Feature replay · ${esc(check.reason)}</p>`;
-    const scenarios = (check.scenarios ?? [])
-      .map(({ name }) => name)
-      .filter(Boolean)
-      .join(', ');
-    return `<p>Feature replay passed · ${esc(scenarios)} <code>${esc(check.command.join(' '))}</code></p>`;
+  function featureCheckSummary(featureProof, issueId) {
+    if (!featureProof) return '';
+    const { current, retainedWork = [], outstandingHosted = [] } = featureProof;
+    const work = retainedWork.map((attempt) => retainedWorkRow(attempt, issueId)).join('');
+    const checks = (current?.checks ?? [])
+      .map(
+        ({ command, status, workAttempt }) =>
+          `<li>${verdictLabels[workAttempt ? 'missing' : status]} · <code>${esc(command.join(' '))}</code></li>`
+      )
+      .join('');
+    const hosted = outstandingHosted.map(hostedProofRow).join('');
+    return (
+      proofSection('Retained Work proof', work) +
+      featureReplayStatus(current) +
+      proofSection('Merge replay', checks) +
+      proofSection('Outstanding hosted proof', hosted)
+    );
+  }
+
+  function retainedWorkRow({ attemptId, head, tree, focusedTests, file }, issueId) {
+    const commands = focusedTests.map((command) => `<li><code>${esc(command.join(' '))}</code></li>`).join('');
+    const source = `Attempt <code>${esc(attemptId)}</code> · Commit <code>${esc(head || 'Unavailable')}</code> · Tree <code>${esc(tree || 'Unavailable')}</code>`;
+    return `<li>Passed in Work · ${source}${proofLinks(issueId, [file])}<ul>${commands}</ul></li>`;
+  }
+
+  function hostedProofRow({ check, status, reason }) {
+    const label = verdictLabels[status] ?? 'Outstanding';
+    return `<li>${label} · ${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`;
+  }
+
+  function featureReplayStatus(current = {}) {
+    if (current.status === 'passed' && !current.checks?.some(({ workAttempt }) => workAttempt)) {
+      return '<p>Feature replay passed</p>';
+    }
+    if (current.reason) return `<p>Delivery verification pending · ${esc(current.reason)}</p>`;
+    return '';
+  }
+
+  function proofSection(title, rows) {
+    return rows ? `<section><h3>${title}</h3><ul>${rows}</ul></section>` : '';
   }
 
   function candidateTree(groupProof) {
@@ -273,12 +327,23 @@
     return `<p>Repair proof · ${status} · ${esc(proof.observation)}${fixture}</p>`;
   }
 
-  function requirementSummary(requirements) {
+  function proofLinks(issueId, evidence) {
+    if (!issueId) return '';
+    return evidence
+      .map((file) => {
+        const url = `/api/flow-file?issue=${encodeURIComponent(issueId)}&path=${encodeURIComponent(file.path)}`;
+        return ` <a href="${esc(url)}" target="_blank" rel="noopener">${esc(file.label || 'Proof')}</a>`;
+      })
+      .join('');
+  }
+
+  function requirementSummary(requirements, issueId) {
     return requirements
-      .map(
-        ({ check, status, reason }) =>
-          `<p>${status === 'satisfied' ? 'Satisfied' : 'Outstanding proof'} · ${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</p>`
-      )
+      .map(({ check, status, reason, result, evidence = [] }) => {
+        const label = status === 'satisfied' ? 'Satisfied' : 'Outstanding proof';
+        const detail = [check, reason, result && `Exit ${result.exit}`].filter(Boolean).map(esc).join(' · ');
+        return `<p>${label} · ${detail}${proofLinks(issueId, evidence)}</p>`;
+      })
       .join('');
   }
 

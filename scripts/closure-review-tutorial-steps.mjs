@@ -29,7 +29,15 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
       'The original issue opens.',
       selected(fixture)
     );
-  const closeSteps = (key, reason, label) => [
+  const acknowledgeOutstandingProof = action(
+    'boss-close-proof',
+    'Select Close with outstanding child proof.',
+    '#close-with-unresolved-proof',
+    'The outstanding proof is acknowledged.',
+    (root) => root.querySelector('#close-with-unresolved-proof')?.checked === true,
+    'change'
+  );
+  const closeSteps = (key, reason, label, closeWithOutstandingProof = false) => [
     action(key + '-open', 'Select Close.', '#close-with-reason', 'The Close this issue dialog opens.', (root) =>
       Boolean(root.querySelector('#issue-closure-dialog[open] #closure-reason'))
     ),
@@ -41,6 +49,7 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
       (root) => root.querySelector('#closure-reason')?.value === reason,
       'change'
     ),
+    ...(closeWithOutstandingProof ? [acknowledgeOutstandingProof] : []),
     action(
       key + '-confirm',
       'Confirm the closure.',
@@ -163,7 +172,7 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
       (root) => text(entries(root)[0], report)?.includes('No verified behaviors were recorded')
     ),
     openIssue(boss, 'open-boss'),
-    ...closeSteps('boss-close', 'cannot-reproduce', 'Cannot Reproduce'),
+    ...closeSteps('boss-close', 'cannot-reproduce', 'Cannot Reproduce', boss.closeWithOutstandingProof),
     openReview('boss-review'),
     examine(
       'boss-omitted',

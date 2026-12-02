@@ -3,6 +3,7 @@
   "name": "Factory installed restart listener readiness and recovery",
   "expectedTests": [
     "restart replaces a changed installed source using saved evidence and verifies the new PID and hash",
+    "Boss restart drains work and verifies the replacement PID and pinned revision",
     "restart runs the current working tree without requiring clean or saved verification",
     "restart waits for a held integration lock and times out without stopping work or deleting it",
     "restart discovers matching saved evidence and never reports ready if the replacement exits",
@@ -11,7 +12,7 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(?:restart replaces a changed installed source using saved evidence and verifies the new PID and hash|restart runs the current working tree without requiring clean or saved verification|restart waits for a held integration lock and times out without stopping work or deleting it|restart discovers matching saved evidence and never reports ready if the replacement exits|an unknown deployment lock is preserved without pausing or stopping the server)$",
+    "--test-name-pattern=^(?:restart replaces a changed installed source|Boss restart drains work|restart runs the current working tree|restart waits for a held integration lock|restart discovers matching saved evidence|an unknown deployment lock is preserved)",
     "scripts/factory-restart.check.mjs"
   ],
   "source": {

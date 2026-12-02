@@ -1,8 +1,23 @@
 # Local factory UI
 
-The gear beside **Flow** opens **Project settings**. It edits tracked execution
-defaults in root `folder.md` and displays the human-input rules from the project
-adapter and the contents of `.issues/triage-labels.md`.
+The Factory settings gear opens **General** first. **Auto-restart** is off by
+default. Switch it on and save to restart this Factory after Boss successfully
+merges a batch, including a one-issue batch, through the existing merge flow.
+Factory displays a pending banner while Boss is busy. Once idle, Factory
+fast-forwards the installed checkout on the target branch to the confirmed
+merge commit. Boss speaks on the Factory host before shutdown and again after
+the replacement is listening. Speech uses `say` on macOS and `espeak` on other
+hosts.
+A blocked update keeps Factory running. The banner explains the blocker and
+offers **Retry checkout update** after it is resolved. If the checkout has
+local changes, save those changes before retrying. If Git has an unfinished
+operation, inspect it in the installed checkout. If a manual restart starts
+Factory on the same target branch at a revision containing the requested merge,
+Factory clears the saved request and its warning.
+
+The **Issues** category edits tracked execution defaults in root `folder.md`.
+**Issue Lifecycle** displays the human-input rules from the project adapter and
+the contents of `.issues/triage-labels.md`.
 On wider screens, the Settings category pane follows the width of the workspace sidebar.
 There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's
@@ -113,12 +128,19 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
-The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
-sits on the right of the second header row. Find **Inspect UI** and **View index**
-in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
-and resume normal interaction. In Details, click the displayed model name to
-choose a model where selection is available. The **.md** menu and definition
-refresh wand appear on the same row.
+
+The sidebar **Inbox** links to Project Issues. Its count shows matching open
+issues. Select the magnifying glass beside the count to show or hide **Badge**
+and **Attention first**. The controls start hidden. The browser remembers their
+visibility and settings, and the filters stay active when the controls are hidden.
+
+The pen beside the issue title opens **Edit nickname**. Open views update as
+saved data changes. In Project Issues, **Refresh queue** checks remote queue
+data on demand. Find **Inspect UI** and **View index** in the workspace sidebar
+footer. Click **Inspect UI** again to exit inspection and resume normal
+interaction. In Details, click the displayed model name to choose a model
+where selection is available. The **.md** menu and definition refresh wand
+appear on the same row.
 Opening an unattempted issue aligns Starting point with the graph viewport's top.
 Starting point includes a Git branch selector. It lists local and cached remote
 branches by latest commit date, newest first. Branches sharing a commit remain
@@ -588,6 +610,10 @@ Opening, reopening or switching conversations starts at the latest retained
 message. A conversation that stays open follows new messages at the bottom and
 preserves the reader’s position when they scroll up.
 
+Discuss saves the draft text, attachments, and selected skills together.
+If the saved model is unavailable, the draft still saves. Choose an available
+model to send it.
+
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
 note conversation offers actions based on the saved note and its neighbors.
@@ -595,19 +621,25 @@ The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
 In Project Discuss, name an open, approved issue and a configured reason to close
-it. You can include details to save with the reason. Discuss returns the recorded
-reason and the issue link. To remove an issue awaiting approval, ask to delete
+it. You can include details to save with the reason. If required child proof is
+outstanding, Discuss shows the issue, reason, and outstanding checks. Select
+**Close with outstanding child proof** to record the exception, or **Cancel** to
+leave the issue open. If the issue or proof changes, review and confirm the
+updated details. Discuss returns the recorded reason and the issue link. To
+remove an issue awaiting approval, ask to delete
 the proposal, then confirm permanent deletion of the named proposal. If the
 proposal changes before you confirm, resolve it again before deleting it.
 
 ## Project Metrics and Tests
 
-**Metrics** uses one date range for heap use, work in progress, issue openings
-and closures, and GitHub CI test failures. Each running Factory instance has
-its own heap series. Gaps mark periods without a sample. Work totals deduplicate
-action IDs and issue IDs across servers at each sample. Automated readiness
-polling counts as active work. Human, permission, PR review, and shared storage
-waits stay out of these totals.
+**Metrics** applies one date range to three full-width charts. **Work and issue
+activity** shows active actions, active issues, issues opened, and issues closed
+on a shared count axis. Active totals show the peak for each interval after
+deduplicating action and issue IDs across servers at each sample. Automated
+readiness polling counts as active work. Human, permission, PR review, and
+shared storage waits stay out of these totals. **GitHub CI test failures** uses
+its own count axis. **Node.js heap usage** shows a series in MiB for each running
+Factory instance, with gaps where samples are missing.
 
 Collection begins when Factory first connects to the project's PostgreSQL
 telemetry store. Factory can use `FACTORY_METRICS_DB_URL` or an existing
@@ -820,6 +852,20 @@ coordinator locks before handing the installed listener to a replacement on the
 same port. It installs no build. Saved chats, pending questions and progress
 remain in the project. The button is hidden on preview copies and while a restart
 is already in progress.
+
+When Work or Merge reports a demonstrated Factory defect on a bug issue, Boss
+Chat records **Restart required for issue** with links to the blocked block and
+the repair issue. Boss runs the linked repair through Work, Publish, and Merge.
+Work retains focused check results. The separate **Boss fix** PR uses the
+protected destination and its required checks.
+
+After GitHub confirms the merge, Boss prepares a clean checkout that contains
+the repair and the running Factory revision. The graceful restart drains
+active work before the replacement starts. The original block continues after
+Factory verifies the replacement's issue page, queue, process, and revision.
+Boss Chat records the outcomes. A failed repair or unverified restart leaves
+the block and its evidence available. Interrupted recovery reconciles the
+saved issue, PR, and continuation before taking another action.
 
 The right edge of the header shows the first seven characters of the commit
 from which Factory started. Select the hash to copy the full commit ID. The
