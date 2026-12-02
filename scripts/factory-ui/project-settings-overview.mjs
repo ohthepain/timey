@@ -6,7 +6,7 @@ import { join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { digest, requireThat, writeJson } from './common.mjs';
-import { readProjectSettings } from './project-settings.mjs';
+import { readAutoRestartSetting, readProjectSettings, saveAutoRestartSetting } from './project-settings.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { githubAppEnvironment, githubAppEnvironmentKeys } from './project-env.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from './shared-issue-config.mjs';
@@ -132,6 +132,7 @@ export function readProjectSettingsOverview(service) {
   const settings = readProjectSettings(service.root);
   return {
     ...settings,
+    autoRestart: readAutoRestartSetting(service.root),
     humanInputSource: policySource,
     lifecycle: {
       ...settings.lifecycle,
@@ -259,6 +260,7 @@ async function openSource(path) {
 export function changeProjectSettings(service, input) {
   service.ownServer();
   const actions = {
+    'save-auto-restart': () => saveAutoRestartSetting(service.root, input.autoRestart),
     'open-lifecycle': () => openProjectSource(service.root, '.issues/triage-labels.md'),
     'open-policy': () => openSource(policySource),
     'test-git': () => testGitConnection(service.root),

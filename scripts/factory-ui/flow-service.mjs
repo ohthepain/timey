@@ -210,7 +210,7 @@ import {
 import { branchStartingPoint, captureStartingPoint, flowBranches } from './flow-branches.mjs';
 import { FlowFolderSelection } from './flow-folder-selection.mjs';
 import { FlowOvernight } from './flow-overnight.mjs';
-import { issueDependencyBlocker } from './flow-issue-dependencies.mjs';
+import { bossBatchPrerequisites, issueDependencyBlocker } from './flow-issue-dependencies.mjs';
 
 function issueErrors(flow) {
   const blocker = lastBlockingError(flow);
@@ -1267,7 +1267,8 @@ class IssueFlows {
   }
   async actionFlow(issue, input, catalog) {
     if (input.action === 'open-block') return this.refreshMergeState(issue, this.read(issue, catalog));
-    if (!allowsMergedAction(input.action)) await this.requireEditableIssue(issue.id);
+    if (input.action !== 'rework-boss-contribution' && !allowsMergedAction(input.action))
+      await this.requireEditableIssue(issue.id);
     return this.read(issue, catalog);
   }
   visibleFlow(flow) {
@@ -1477,6 +1478,24 @@ class IssueFlows {
     const flow = this.read(issue);
     const from = digest(issue.content);
     if (flow.reopen?.from === from) return;
+    await this.newDeliveryGeneration(flow, { from });
+  }
+  async reworkBossContribution(issue, flow) {
+    requireThat(!issue.closed && issue.location !== 'archive', 'Choose an open issue to prepare batch repair.');
+    requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for the active issue operation to finish.');
+    const batch = await this.bossContribution(flow);
+    const current = mergedIssueState(flow, batch);
+    requireThat(current.canReworkBossContribution, 'This issue has no deferred Boss contribution to repair.');
+    const { issue: batchIssue, deferralId, reason } = batch;
+    const { branch } = deliveryTarget(flow);
+    await this.newDeliveryGeneration(flow, {
+      from: deferralId,
+      deferredBatch: { issue: batchIssue, reason, branch },
+    });
+    this.pauseAutoplay(issue.id, 'Batch repair is ready to start.');
+    return this.view(issue.id);
+  }
+  async newDeliveryGeneration(flow, { from, deferredBatch }) {
     const merged = mergedDelivery(flow);
     const at = new Date().toISOString();
     if (merged || flow.workspace) {
@@ -1485,7 +1504,7 @@ class IssueFlows {
         { merged, workspace: flow.workspace, destination: flow.destination, closure: flow.closing },
       ];
     }
-    flow.reopen = { id: randomUUID(), at, from };
+    flow.reopen = { id: randomUUID(), at, from, ...(deferredBatch && { deferredBatch }) };
     delete flow.merged;
     delete flow.closing;
     delete flow.autoClose;
@@ -1499,6 +1518,10 @@ class IssueFlows {
     delete flow.startingPoint;
     delete flow.executionSettings;
     delete flow.resolvedBranch;
+    if (deferredBatch) {
+      flow.target.branch = deferredBatch.branch;
+      flow.destination = { branch: deferredBatch.branch };
+    }
     invalidateBlocks(flow, new Set(flow.blocks.map(({ id }) => id)));
     for (const error of flow.blockingErrors || []) error.resolvedAt ??= at;
     await this.store.save(flow, flow.revision, { purpose: 'reopen' });
@@ -2259,7 +2282,7 @@ class IssueFlows {
     if (['open-block-extension', 'reveal-definition'].includes(input.action))
       return this.openDefinitionFile(issue, flow, input, catalog);
     if (requestAction(input, flow)) return this.dispatchRequestAction(issue, flow, input, catalog);
-    if (['rebuild-flow', 'select-flow', 'discard-work'].includes(input.action))
+    if (['rebuild-flow', 'select-flow', 'discard-work', 'rework-boss-contribution'].includes(input.action))
       return this.changeFlowRoute(issue, flow, catalog, input);
     if (input.action === 'export-flow') return await this.exportFlow(issue, flow, catalog, input);
     if (input.action === 'reveal-flow') return this.revealFlow(issue, flow, catalog);
@@ -2308,6 +2331,7 @@ class IssueFlows {
     );
   }
   changeFlowRoute(issue, flow, catalog, input) {
+    if (input.action === 'rework-boss-contribution') return this.reworkBossContribution(issue, flow);
     return input.action === 'discard-work'
       ? this.discardWork(issue, flow, input)
       : this.applyFlowDefinition(issue, flow, catalog, input);
@@ -3123,6 +3147,11 @@ class IssueFlows {
       }
       destination = input.branch === null ? null : { branch: input.branch };
     }
+    const deferredBatch = flow.reopen?.deferredBatch;
+    requireThat(
+      !deferredBatch || destination?.branch === deferredBatch.branch,
+      'The batch repair must use the original managed destination.'
+    );
     const current = this.read(issue);
     requireThat(
       current.revision === flow.revision && !this.active.has(issue.id),
@@ -3782,6 +3811,7 @@ class IssueFlows {
               ),
               issue,
               flow: input.stacked ? { ...flow, workspace: input.stacked.workspace } : flow,
+              batchPrerequisites: (ids) => bossBatchPrerequisites(this, ids),
               block,
               attempt,
               signal: controller.signal,

@@ -310,6 +310,12 @@ is **Integrated** once its PR lands on this branch and **Delivered** once
 the verified batch PR lands on the managed target. The batch issue keeps
 the final PR, delivery receipt, and Retro in the Boss folder.
 
+**Deferred Boss contribution**:
+An integrated issue excluded from delivery because the combined suite identified
+its change after repair stopped, or because it requires that change. Boss keeps
+the original PR, checkout, and evidence. A replacement contribution must pass
+the failed checks on the receiving batch candidate before it can integrate.
+
 **Morning handoff**:
 An approved target checkpoint at a specified time in the project's time zone.
 It records unfinished work and, when requested, the suite result for the observed

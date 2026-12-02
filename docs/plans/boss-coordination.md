@@ -43,6 +43,25 @@ active entry for a closed issue. An active merge or an unresolved GitHub write
 must be reconciled before removal. Removing a queue entry keeps the issue and
 its pull request.
 
+### Recover a failing batch
+
+When the combined suite fails, Boss first uses the guarded Merge repair
+workflow. If repair stops without resolving the failure, Boss reproduces the
+failure on the saved candidate and checks what happens when it removes each
+contribution in isolation. If exactly one removal clears the failed checks,
+Boss defers that contribution and any contributions that require it. The batch
+issue retains the failed candidate, repair evidence, and isolation results. If
+the results leave the cause uncertain, the batch stays held.
+
+Boss replays the remaining contributions in their original merge order and
+verifies the protected batch candidate again before delivery. The deferred
+issue shows the reason and keeps its original checkout, PR, and evidence.
+Select **Prepare batch repair** to create a fresh Work generation for the same
+issue. Publish the repair as a replacement PR. Boss applies the normal
+contribution checks and requires the original failed checks to pass on the
+candidate prepared against the receiving branch. The usual approval and
+branch protection gates apply.
+
 ## Approve a morning handoff
 
 Enter the date and time in the project's IANA time zone, such as
