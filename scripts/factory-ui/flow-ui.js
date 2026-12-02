@@ -3996,7 +3996,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     renderIssueAnnotations(issue);
     renderBlockingError();
     renderMergedIssueNotice(issue);
-    renderBossBatch(issue?.bossBatch);
+    renderBossBatch(issue);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
@@ -4033,7 +4033,9 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     return issue?.bossBatch?.status || words(issue?.status || 'new');
   }
 
-  function renderBossBatch(batch) {
+  function renderBossBatch(issue) {
+    const batch = issue?.bossBatch;
+    $('rework-boss-contribution').hidden = !issue?.canReworkBossContribution || issue.status === 'closed';
     const link = $('issue-boss-batch');
     link.hidden = !batch?.status;
     if (!batch?.status) return;
@@ -4045,12 +4047,15 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
-    $('merged-issue-notice').hidden = !awaitingClose;
-    $('merged-issue-notice').textContent = awaitingClose
-      ? issue.batchDeliveryPending
-        ? issue.readOnlyReason
-        : 'Merged. This issue is read-only. Close it when ready.'
-      : '';
+    const deferral = issue?.bossBatch?.status === 'Deferred' ? issue.bossBatch.reason : null;
+    $('merged-issue-notice').hidden = !awaitingClose && !deferral;
+    $('merged-issue-notice').textContent =
+      deferral ||
+      (awaitingClose
+        ? issue.batchDeliveryPending
+          ? issue.readOnlyReason
+          : 'Merged. This issue is read-only. Close it when ready.'
+        : '');
   }
 
   function renderInvestigationPage() {
@@ -5372,6 +5377,10 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     toast('Issue reopened.');
   }
 
+  $('rework-boss-contribution').addEventListener('click', (event) => {
+    event.stopPropagation();
+    void action('rework-boss-contribution');
+  });
   $('reopen-issue').addEventListener('click', async () => {
     const issueId = state.view?.issue?.id;
     if (!issueId || state.pending) return;
