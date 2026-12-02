@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Close separates retained Work proof from Merge replay and hosted proof",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--close-feature-proof", "--error-recovery"],
+  "source": {
+    "attemptId": "3440a7f7-c75e-44c1-a55b-3609abfc69e2",
+    "checkout": "44c79ac5372731d24e74064efb8a8ec0820b12bb",
+    "tree": "2625f442160cd3539ff4d3a1f3ed24c20edac054"
+  }
+}

@@ -1,4 +1,4 @@
-import { fixtureRoute } from './flow-browser-routes.mjs';
+import { fixtureRoute, observeFlowRefresh } from './flow-browser-routes.mjs';
 import { assertControlText, readyControl } from './browser-controls.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -548,11 +548,7 @@ async function checkNativeHistory({ page, poll, tablist, project, service, scree
     await badges.selectOption({ index: 1 });
     await badges.selectOption('');
     await inboxFilters.click();
-    const refreshed = page.waitForResponse(
-      (response) => new URL(response.url()).searchParams.get('refresh') === 'true'
-    );
-    await page.locator('#refresh').click();
-    assert.ok((await refreshed).ok());
+    assert.ok((await observeFlowRefresh(page, service)).ok());
     const afterRefresh = await history.send('Page.getNavigationHistory');
     assert.deepEqual(afterRefresh, beforeRefresh, 'Inspector tabs, filters and refresh must retain native history.');
     await page.goBack();

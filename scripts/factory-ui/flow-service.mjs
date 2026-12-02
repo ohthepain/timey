@@ -1405,7 +1405,14 @@ class IssueFlows {
     if (issue.issue_group || flow.bossBatch) await hydrateProjectEvidence(this.service, issue.id);
     const proofFlow = await this.closureProofFlow(flow);
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
-    const groupProof = groupClosureProof(this.service.root, issue, proofFlow, checkout, artifact?.revision);
+    const groupProof = groupClosureProof(
+      this.service.root,
+      issue,
+      proofFlow,
+      checkout,
+      artifact?.revision,
+      artifact?.delivered
+    );
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);

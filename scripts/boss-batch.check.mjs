@@ -1283,10 +1283,82 @@ function conversationBatchOptions(result, closureRuns) {
   };
 }
 
-async function writeConversationContribution(root, service, flows, { batch, workspace } = {}) {
+test('Boss batch Close shows green CI alongside five sealed contributions with mixed proof', async (t) => {
+  const { root, service } = captureFixture(t);
+  const targetRevision = git(root, 'rev-parse', 'HEAD');
+  const head = addChange(root, 'final-batch.txt');
+  const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+  const revision = git(root, 'commit-tree', tree, '-p', targetRevision, '-p', head, '-m', 'Final Boss batch merge');
+  git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  const flows = createIssueFlows(service);
+  await ensureProjectStores(service, { fresh: true });
+  const children = ['Passing check', 'Failed check', 'Earlier commit', 'Earlier tree', 'Missing check'].map(
+    (title, offset) => {
+      const command = ['node', '--test', 'scripts/child-' + offset + '.check.mjs'];
+      return {
+        id: '20261201T11504540' + offset + '-a31330214cddafb0',
+        title,
+        requirements: [{ check: command.join(' '), command }],
+      };
+    }
+  );
+  for (const child of children) await writeConversationContribution(root, service, flows, { child });
+  const included = Object.fromEntries(children.map(({ id }) => [id, { pr: 1, revision: head, head }]));
+  const batch = generateBatch('mixed-proof', { included, issueReady: true });
+  git(root, 'branch', batch.branch, head);
+  await flows.prepareBossBatch({ repository, target, remote: 'origin' }, batch);
+  const flow = flows.read(flows.selected(batch.issue));
+  const result = mixedProofDelivery(root, { commit: head, tree }, revision, targetRevision, children);
+  flow.blocks.find(({ kind }) => kind === 'merge').attempts = [{ id: 'batch-merge', status: 'completed', result }];
+  await flows.store.save(flow, flow.revision);
+
+  const { proof, panel, text } = await bossCloseDialog(t, flows, batch.issue);
+  assert.deepEqual(proof.candidate, { head, tree });
+  assert.deepEqual(
+    proof.children.map(({ id, requirements }) => [id, requirements[0].status]),
+    children.map(({ id }, index) => [id, index === 0 ? 'satisfied' : 'unresolved'])
+  );
+  assert.deepEqual(
+    [...panel.querySelectorAll('li > a')].map((link) => link.textContent.replace(/^#\d+ /, '')),
+    children.map(({ title }) => title)
+  );
+  assert.match(proof.children[1].requirements[0].reason, /failed/);
+  for (const child of proof.children.slice(2, 4)) assert.match(child.requirements[0].reason, /different candidate/);
+  assert.match(proof.children[4].requirements[0].reason, /No retained result/);
+  assert.match(text, /Outstanding proof/);
+  t.diagnostic(JSON.stringify({ retainedCI: result.checks, rendered: text, proof }));
+  assert.match(text, /Full suite · Passed/);
+  assert.match(text, /Required CI · test · Passed/);
+});
+
+function mixedProofDelivery(root, candidate, revision, targetRevision, children) {
+  const result = conversationDelivery(root, candidate, revision, targetRevision, 'missing');
+  const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path, 'utf8'));
+  const identities = [
+    candidate,
+    candidate,
+    { ...candidate, commit: 'earlier-commit' },
+    { ...candidate, tree: 'earlier-tree' },
+  ];
+  receipt.bossChecks = identities.map((identity, index) => ({
+    candidate: identity,
+    command: children[index].requirements[0].command,
+    exit: index === 1 ? 1 : 0,
+    log: retainFixture(root, 'boss-child-' + index + '.log', 'Check ' + index),
+  }));
+  receipt.bossContributions = [];
+  return { ...result, deliveryReceipt: retainFixture(root, 'delivery-receipt.json', receipt) };
+}
+
+async function writeConversationContribution(
+  root,
+  service,
+  flows,
+  { batch, workspace, child = conversationChild } = {}
+) {
   const report = `---
-id: ${conversationChild.id}
-title: ${conversationChild.title}
+id: ${child.id}
+title: ${child.title}
 state: backlog
 request_type: feature
 ---
@@ -1296,13 +1368,13 @@ request_type: feature
 Verify each greeting and retain both sides of the conversation.
 `;
   await service.projectStores.createIssue({
-    issueId: conversationChild.id,
+    issueId: child.id,
     report,
-    operationId: 'fixture-conversation-child',
+    operationId: 'fixture-conversation-' + child.id,
     ...resolveIssueStorage(root),
   });
-  await service.projectStores.refresh({ issueIds: [conversationChild.id] });
-  const issue = flows.selected(conversationChild.id);
+  await service.projectStores.refresh({ issueIds: [child.id] });
+  const issue = flows.selected(child.id);
   const flow = flows.read(issue);
   const request = flow.blocks.find(({ kind }) => kind === 'request');
   request.data.fields = { ...request.data.fields, requestedProof: 'Verify the greetings and both saved transcripts.' };
@@ -1311,7 +1383,7 @@ Verify each greeting and retain both sides of the conversation.
     {
       id: 'conversation-work',
       status: 'completed',
-      result: { focusedTests: conversationChild.requirements.map(({ command }) => command) },
+      result: { focusedTests: child.requirements.map(({ command }) => command) },
     },
   ];
   if (workspace) flow.workspace = workspace;

@@ -131,8 +131,9 @@ verify multiple pieces of evidence can still hydrate them in bulk.
 Rebuilding an idle flow saves its changed structure and confirmed operation in
 one Coordination transaction. The transaction checks the catalog, original flow,
 absent claim, migration gate, and operation revisions together. It does not
-publish a temporary claim before saving. Saves belonging to a running attempt
-and recovery of older pending operations retain their existing ownership protocol.
+publish a temporary claim before saving. New saves belonging to a running attempt
+also record the flow and confirmed operation together, checking the exact claim
+revision without releasing it. Older pending operations retain their recovery protocol.
 
 ## Move existing issues
 

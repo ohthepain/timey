@@ -244,13 +244,15 @@ Work records passing focused commands as argument arrays. Publish pushes the
 committed issue branch and creates or updates the PR. Merge runs the declared
 Flow browser scenarios before pushing an updated head. If Work declares either
 folder capture or folder grouping, Merge runs both and credits the scenarios
-that ran. When a repair changes the tree, Merge also replays the other
-applicable focused commands. Each repair record identifies the exact commit
-and tree, command, exit status, environment, and retained log.
+that ran. After a repair, Merge carries applicable focused commands, including timing checks,
+through each target refresh. Each replay identifies the exact commit and tree,
+command, exit status, environment, retained log, and originating repair turn.
 
 The delivery receipt preserves the original Work artifact under its original
 commit and tree. The receipt and Close show each focused check as passed,
-failed, or missing on the delivered candidate. They also list outstanding
+failed, or missing on the delivered commit and tree. Earlier proof remains linked to the revisions
+it tested. If matching proof is unavailable, the receipt and Close name the
+outstanding requirements. They also list outstanding
 hosted scenarios recorded by Work or through group live-proof requirements.
 Local fixture results and GitHub's required checks do not resolve those
 hosted scenarios. The issue's Artifact store retains the referenced files

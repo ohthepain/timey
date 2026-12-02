@@ -57,7 +57,7 @@ export async function flowBlockDeletionBrowserChecks(page, service, issueId) {
       () => page.keyboard.press('Escape'),
       () => page.locator('#inspector-title').click(),
       () => page.locator('#graph-scroll').click({ position: { x: 20, y: 20 } }),
-      () => page.locator('#refresh').focus(),
+      () => page.locator('#rename-issue').focus(),
     ]) {
       await selectCard(ids[0]);
       await clear();

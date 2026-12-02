@@ -112,36 +112,44 @@
 
   function chartSeries(data) {
     return [
-      ['Node.js heap usage (MiB)', heapSeries(data.heap)],
-      ['Work in progress (peak per interval)', ['actions', 'issues'].map((key) => series(data.work, key, key))],
       [
-        'Issues opened and closed',
-        ['opened', 'closed'].map((key) =>
+        'Work and issue activity',
+        'Count',
+        [
+          series(data.work, 'Active actions', 'actions'),
+          series(data.work, 'Active issues', 'issues'),
           series(
-            data.activity.filter((row) => row.kind === key),
-            key,
+            data.activity.filter(({ kind }) => kind === 'opened'),
+            'Issues opened',
             'count'
-          )
-        ),
+          ),
+          series(
+            data.activity.filter(({ kind }) => kind === 'closed'),
+            'Issues closed',
+            'count'
+          ),
+        ],
       ],
-      ['GitHub CI test failures', [series(data.failures, 'Failed executions', 'count')]],
+      ['GitHub CI test failures', 'Count', [series(data.failures, 'Failed executions', 'count')]],
+      ['Node.js heap usage', 'MiB', heapSeries(data.heap)],
     ];
   }
 
   function series(rows, name, key) {
     return {
-      name: name.charAt(0).toUpperCase() + name.slice(1),
+      name,
       points: rows.map((row) => [Number(row.at), Number(row[key])]),
     };
   }
 
-  function metricChart(title, seriesList, span) {
+  function metricChart(title, unit, seriesList, span) {
     const chart = getTemplate('chart').content.firstElementChild.cloneNode(true);
     chart.dataset.from = span.from;
     chart.dataset.until = span.until;
     chart.querySelector('h3').textContent = title;
+    chart.querySelector('[data-unit]').textContent = unit;
     const canvas = chart.querySelector('canvas');
-    canvas.setAttribute('aria-label', title);
+    canvas.setAttribute('aria-label', `${title} (${unit})`);
     if (!seriesList.some(({ points }) => points.length)) {
       canvas.replaceWith(Object.assign(document.createElement('p'), { textContent: 'No data in this range.' }));
       return chart;
@@ -225,7 +233,9 @@
     const target = container.querySelector('[data-view]');
     source(container, '/api/project-metrics', (data) => {
       for (const canvas of target.querySelectorAll('canvas')) plots.unobserve(canvas);
-      target.replaceChildren(...(data ? chartSeries(data).map(([title, rows]) => metricChart(title, rows, data)) : []));
+      target.replaceChildren(
+        ...(data ? chartSeries(data).map(([title, unit, rows]) => metricChart(title, unit, rows, data)) : [])
+      );
       for (const canvas of target.querySelectorAll('canvas')) plots.observe(canvas);
     });
   }
