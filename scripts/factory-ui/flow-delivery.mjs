@@ -1,3 +1,4 @@
+import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -617,12 +618,17 @@ function outstandingHostedWork(work) {
   );
 }
 
-export function deliveryWorkProof(ctx, candidate, deliveredTree) {
+export function deliveryWorkProof(ctx, candidate, deliveredTree, orderedReplays) {
   const proofTree = deliveredTree ?? candidate.tree;
   const requested = activeGroupRequest(ctx.issue, ctx.flow).fields?.requestedProof;
   const work = upstreamBlocks(ctx.block, ctx.flow.blocks).filter(({ kind }) => kind === 'work');
   return {
     requested,
+    openBrowserReplays: unresolvedWorkReplays(
+      upstreamBlocks(ctx.block, ctx.flow.blocks),
+      candidate.head ?? candidate.commit,
+      orderedReplays
+    ),
     hostedProof: outstandingHostedWork(work),
     ...(ctx.issue.issue_group && {
       requirements: groupLiveProofSummary(
@@ -651,6 +657,7 @@ function retainedWorkProof(root, blockId, attempt, candidateTree) {
     attemptId: attempt?.id,
     head: attempt?.result?.head,
     tree,
+    orderedBrowserReplay: attempt?.result?.orderedBrowserReplay,
     focusedTests: attempt?.status === 'completed' ? attempt.result?.focusedTests : undefined,
   };
   if (attempt?.status !== 'completed' || !file?.sha256) return { ...record, status: 'missing' };

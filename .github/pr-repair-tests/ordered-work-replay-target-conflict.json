@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "name": "Ordered Work replay and browser response attribution after target merge",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery|attributes discuss-response to the scenario that produced it|attributes notes-style to the scenario that produced it|attributes notes-console to the scenario that produced it)$",
+    "scripts/flow-executor.check.mjs",
+    "scripts/flow-browser-attribution.check.mjs"
+  ],
+  "expectedTests": [
+    "ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery",
+    "attributes discuss-response to the scenario that produced it",
+    "attributes notes-style to the scenario that produced it",
+    "attributes notes-console to the scenario that produced it"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "4342927b-bce1-4387-bfee-c13a427e3b96",
+    "checkout": "80ed7a0f6e6ca0024e25bd20906be7796ff5857a",
+    "tree": "e845726f79593adee1021d0ae556dd087bb6f900"
+  }
+}

@@ -1,3 +1,4 @@
+import { orderedReplayMessage, orderedWorkReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { blockExecutionSettings } from './block-models.mjs';
 import { agentModel, sessionProvider } from './agent-models.mjs';
 import { modelAvailability } from './provider-runtime.mjs';
@@ -628,6 +629,18 @@ function workFocusedResult(kind, output, checkout, head) {
     result.hostedProof = [...new Set(hostedProof.map((check) => check.trim()))];
   }
   return result;
+}
+
+function retainOrderedWorkReplay(ctx, output, workspace, head, folder, retained) {
+  const report = modelManifest(output)?.orderedBrowserReplay;
+  if (ctx.block.kind !== 'work' || report === undefined) return {};
+  const retain = (path, key, label) => retainModelFile(workspace, folder, { key, label }, path);
+  const file = retain(report.results, 'ordered-browser-replay', 'Ordered Work browser replay');
+  const comparison =
+    report.comparison && retain(report.comparison, 'ordered-browser-comparison', 'Ordered replay comparison');
+  const replay = orderedWorkReplay(workspace, head, file, comparison);
+  retained.evidence.push(...[file, comparison].filter(Boolean));
+  return { orderedBrowserReplay: replay };
 }
 
 function reportedFactoryBug(ctx, recorded) {
@@ -1378,8 +1391,13 @@ async function runModel(service, ctx, owned, options) {
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
     const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
     retainWorkCandidate(ctx.definition, retained, workCheck, head);
+    const ordered = retainOrderedWorkReplay(ctx, outputs.at(-1), workspace, head, folder, retained);
+    const replay = ordered.orderedBrowserReplay;
     return {
-      summary: outputs.at(-1).slice(0, 1200),
+      summary: [replay?.exit ? orderedReplayMessage(replay) : '', outputs.at(-1)]
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 1200),
       output,
       ...retained,
       ...sequentialProofBlocker(ctx.attempt, retained, service.root),
@@ -1402,6 +1420,7 @@ async function runModel(service, ctx, owned, options) {
         commit: head,
         uncommitted: candidate.uncommitted,
         ...workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head),
+        ...ordered,
         ...liveProof.result(),
         ...(owned.readOnlyInquiry && proposedLiveVerification(modelManifest(outputs.at(-1)))),
       },
@@ -1519,8 +1538,15 @@ async function runCommand(service, ctx, options) {
     if (ctx.flow.bossBatch) await reconcileMergeRepair(service, ctx, workspace, options);
     const publish = ctx.flow.bossBatch ? mergeFlowPR : publishFlowPR;
     const published = await publish(service, ctx, workspace, evidenceDirectory(service, ctx), options);
+    const openBrowserReplays = unresolvedWorkReplays(ctx.flow.blocks, published.result.head);
     return {
-      ...commandResult(service, ctx, published.result, published.summary, published.evidence),
+      ...commandResult(
+        service,
+        ctx,
+        { ...published.result, ...(openBrowserReplays.length && { openBrowserReplays }) },
+        published.summary,
+        published.evidence
+      ),
       workspace: published.workspace,
       ...(published.status ? { status: published.status } : {}),
     };
@@ -1597,6 +1623,7 @@ async function runCommand(service, ctx, options) {
     ctx.input?.branchConflictAnswer
   );
   const { target, head, updated, message, evidence } = update;
+  const openBrowserReplays = unresolvedWorkReplays(ctx.flow.blocks, head);
   const branchSummary = updated
     ? 'Updated the issue branch from the starting branch.'
     : 'The issue branch already contains the fetched starting branch.';
@@ -1606,7 +1633,13 @@ async function runCommand(service, ctx, options) {
     ...commandResult(
       service,
       ctx,
-      { upstream: upstream.remote + '/' + upstream.branch, fetchedCommit: target, head, containsFetchedCommit: true },
+      {
+        upstream: upstream.remote + '/' + upstream.branch,
+        fetchedCommit: target,
+        head,
+        containsFetchedCommit: true,
+        ...(openBrowserReplays.length && { openBrowserReplays }),
+      },
       branchSummary,
       [
         { key: 'mergeMessage', path: messagePath, label: 'Merge message', sha256: digest(readFileSync(messagePath)) },

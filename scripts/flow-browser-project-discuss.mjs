@@ -559,6 +559,17 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
   await conversationTabOverflowChecks({ page, service, project, screenshot, attachedConversation });
   await checkContextualPrompts({ page, project, screenshot });
   await bossChatBrowserChecks({ page, service, poll, output, screenshot, calls });
+  if (process.env.TIMEY_FLOW_BROWSER_FIXTURE_FAULT === 'discuss-response') {
+    const url = new URL('/api/project-discuss-action?fixture=attribution', page.url()).href;
+    const removeFault = await fixtureRoute(page, url, (route) =>
+      route.fulfill({ status: 400, json: { error: 'Injected Discuss response failure' } })
+    );
+    try {
+      await page.evaluate(async (url) => (await fetch(url, { method: 'POST' })).text(), url);
+    } finally {
+      await removeFault();
+    }
+  }
 }
 
 async function checkStreamingScroll({ page, poll, output, streamedTurn }) {

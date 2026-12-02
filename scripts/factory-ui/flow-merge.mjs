@@ -1,3 +1,4 @@
+import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import {
@@ -26,7 +27,7 @@ import {
   verificationTiming,
 } from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
-import { browserFailure, runCandidateBrowser } from './flow-browser-evidence.mjs';
+import { browserFailure, runCandidateBrowser, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import {
   applicableFocusedCommands,
   flowBrowserCommand,
@@ -64,6 +65,7 @@ import {
   latestCurrentAttempt,
   missingMergePR,
   publicationTimes,
+  upstreamBlocks,
   requestData,
 } from './flow-block-data.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
@@ -758,6 +760,7 @@ async function prepareFocusedEvidence(service, ctx, workspace, head, options, st
   mkdirSync(directory, { recursive: true });
   try {
     await prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, origin);
+    await prepareOrderedWorkReplays(ctx, workspace, candidate, options, state);
     await prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state);
   } finally {
     const browser = state.browser.get(head);
@@ -778,7 +781,15 @@ async function prepareBrowserEvidence(service, ctx, workspace, directory, candid
     'focused-replay',
     timingOf({ ...candidate, target: state.comparisonTarget }),
     async () => {
-      const result = await runCandidateBrowser(ctx, workspace, directory, candidate, options.execute, service.root);
+      const result = await runCandidateBrowser(
+        ctx,
+        workspace,
+        directory,
+        candidate,
+        options.execute,
+        service.root,
+        state.orderedBrowserReplays
+      );
       state.browser.set(head, result);
       if (!result) return;
       result.comparisonTarget = state.comparisonTarget;
@@ -873,6 +884,21 @@ function focusedReplayCommands(ctx, workspace, candidate, repair) {
   );
 }
 
+async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, state) {
+  const prior = state.orderedBrowserReplays;
+  const open = unresolvedWorkReplays(upstreamBlocks(ctx.block, ctx.flow.blocks), candidate.head, prior);
+  for (const { command } of open) {
+    const directory = join(state.folder, 'ordered-browser-' + prior.length);
+    mkdirSync(directory, { recursive: true });
+    const check = await runFocusedBrowser(ctx, workspace, directory, candidate, command, options.execute);
+    check.comparisonTarget = state.comparisonTarget;
+    prior.push(check);
+    state.evidence.push(...[check.log, check.results, ...check.files].filter(Boolean));
+    if (check.exit)
+      throw repairableBlocker('ci-failure', orderedReplayMessage(check), [check.log, check.results].filter(Boolean));
+  }
+}
+
 function failedBrowserCandidate(head, result) {
   const { scenario, assertion } = browserFailure(result);
   const diagnostic = [scenario, assertion].filter(Boolean).join('. ');
@@ -904,7 +930,8 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     comparisonTarget,
     checks,
     jobs: githubCheckRuns(provider.config.repository, checks),
-    workProof: deliveryWorkProof(work, candidate, delivered?.tree),
+    workProof: deliveryWorkProof(work, candidate, delivered?.tree, state.orderedBrowserReplays),
+    orderedBrowserReplays: state.orderedBrowserReplays,
     repairBrowserProof,
     ...receiptReplays(state, candidate.commit),
     fullSuite: result.batchDelivery,
@@ -1535,6 +1562,7 @@ function mergeEvidence(state, log) {
 async function completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log) {
   retainLiveRequirements(outcome.result, state);
   retainMergeStackProof(service, ctx, state, workspace, outcome.result);
+  outcome.result.orderedBrowserReplays = state.orderedBrowserReplays.map(({ files, log, ...replay }) => replay);
   const receipt = await buildDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result);
   outcome.result.deliveryReceipt = retainDeliveryReceipt(state, receipt);
   if (outcome.result.revision && !outcome.result.batch) recordPendingDelivery(outcome, receipt.featureProof?.current);
@@ -1662,6 +1690,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     comparisonTarget: null,
     folder,
     browser: new Map(),
+    orderedBrowserReplays: [],
     focused: new Map(),
     previousRepairs: previousRepairRevisions(service.root, ctx.block.attempts),
     compatibility: new Map(),

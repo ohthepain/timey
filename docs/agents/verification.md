@@ -869,9 +869,13 @@ replays for another commit or tree, and a passing replay for the delivered candi
 
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.
-Its console assertion catches draft saves that cross that fixture boundary. Run
-`node scripts/flow-browser.mjs --project-discuss --local-notes` to verify the
-Discuss-to-Notes transition; combining focused flags runs those scenarios together.
+Run `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --sidebar-labels --local-notes`
+to verify the Discuss-to-Notes sequence, including the sidebar text styles.
+The browser assertions name the scenario that produced an unexpected error, and
+`browser.log.json` retains the shard's browser events. Run
+`node --test scripts/flow-browser-attribution.check.mjs` to replay the sequence
+with an unexpected Discuss response, a Local Notes style change, and a Local
+Notes console error in separate fixture runs.
 Include `--project-night` to check the note link and issue header against the
 number assigned by the shared store after Work All Night creates numbered issues.
 
@@ -901,6 +905,18 @@ reads that declaration and the quoted flags in the candidate's
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
+For Factory changes spanning scenarios that share browser state, run those
+scenarios together from the clean committed Work candidate. In the Work
+manifest, set `orderedBrowserReplay.results` to the browser runner's
+`results.json` path and optionally set `orderedBrowserReplay.comparison` to the
+results from the same command on a comparison commit. The runner records the
+actual execution order and identifies the request's scenario when a later
+console check detects an unexpected HTTP response. Work retains this evidence
+alongside passing focused checks. An open replay failure appears in Results and
+carries through Update Branch and Publish. Merge reruns the same command on
+the candidate and records that run in the delivery receipt. Only a passing
+matching replay on the current revision clears the warning.
+
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or
 joined with `=`. It stores both forms as the same command.
