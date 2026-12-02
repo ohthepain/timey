@@ -1687,13 +1687,14 @@ try {
     assert.equal(requestData(data.flow).fields, null);
     assert.equal(logs.execution.length, executionCount, 'Folder issue creation should not start workflow execution.');
   });
-  async function ensureBrowserFolderIssue() {
+  async function ensureBrowserFolderIssue(type) {
     if (!issueId) {
       await service.flows.action({ action: 'create-folder', name: 'Browser folder' });
       const captured = await service.flows.action({
         action: 'capture',
         requestId: randomUUID(),
         description,
+        type,
         folder: 'Browser folder',
         storageProfile: 'default',
       });
@@ -2775,6 +2776,8 @@ try {
     assert.equal(logs.execution.at(-1).blockId, extraWorkId);
   });
   await check(updateWorktreeCheck, async () => {
+    ensureFixtureLifecycle();
+    await ensureBrowserFolderIssue('feature');
     await page.goto('/flow?issue=' + issueId);
     await page.locator('[data-node="__base"]').waitFor();
     const menu = page.locator('#environment .environment-chip').and(page.locator('#worktree-menu'));
@@ -2789,11 +2792,11 @@ try {
     git(project, 'remote', 'add', 'origin', remote);
     const target = git(project, 'commit-tree', branchTree, '-p', base, '-m', 'Target update');
     git(project, 'push', 'origin', target + ':refs/heads/older');
-    git(project, 'branch', '--set-upstream-to=origin/older', 'recent');
     const flow = service.flows.read(service.flows.selected(issueId));
     await service.flows.store.save(
       {
         ...flow,
+        startingPoint: { ref: 'refs/remotes/origin/older', name: 'origin/older', commit: base },
         destination: { branch: 'older' },
         workspace: { checkout: realpathSync(checkout), branch, base },
       },
@@ -2829,6 +2832,11 @@ try {
       },
     });
     const targetMenu = page.locator('#target-update-menu');
+    await targetMenu.waitFor({ state: 'visible' });
+    assert.equal(await targetMenu.getAttribute('aria-label'), 'Starting branch ahead by 1');
+    const issueStatus = page.locator(`#open-issues [data-issue="${issueId}"] .status-icon`);
+    await issueStatus.waitFor({ state: 'visible' });
+    assert.notEqual(await issueStatus.getAttribute('title'), 'need merge from dev');
     await targetMenu.selectOption('add');
     await page.getByText('Update Branch block added.', { exact: true }).waitFor();
     const blocks = (await view()).flow.blocks;

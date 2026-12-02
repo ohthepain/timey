@@ -912,7 +912,6 @@ class IssueFlows {
     if (requestOnly) data.issues = [selectedRow];
     if (!['closed', 'needs-approval'].includes(selectedRow.status) && !this.active.has(id)) {
       if (environment.pr?.mergedAt) selectedRow.status = 'merged';
-      else if (environment.startingBranchBehind > 0) selectedRow.status = 'need-merge-from-dev';
       else if (
         selectedRow.status === 'ready-to-merge' &&
         !flow.blocks.some((block) => flowVerificationHead(block) === environment.head)
