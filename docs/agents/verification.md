@@ -868,9 +868,13 @@ replays for another commit or tree, and a passing replay for the delivered candi
 
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.
-Its console assertion catches draft saves that cross that fixture boundary. Run
-`node scripts/flow-browser.mjs --project-discuss --local-notes` to verify the
-Discuss-to-Notes transition; combining focused flags runs those scenarios together.
+Run `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --sidebar-labels --local-notes`
+to verify the Discuss-to-Notes sequence, including the sidebar text styles.
+The browser assertions name the scenario that produced an unexpected error, and
+`browser.log.json` retains the shard's browser events. Run
+`node --test scripts/flow-browser-attribution.check.mjs` to replay the sequence
+with an unexpected Discuss response, a Local Notes style change, and a Local
+Notes console error in separate fixture runs.
 Include `--project-night` to check the note link and issue header against the
 number assigned by the shared store after Work All Night creates numbered issues.
 
