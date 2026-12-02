@@ -433,6 +433,27 @@ test('Work and Retry authorize implementation from the saved Asset Storage desig
   }
 });
 
+test('Work retains a model-reported Factory defect for Boss recovery on a bug issue', async (t) => {
+  const defect = 'Factory rejects the valid version 1 flow in the saved Work record.';
+  const failure = 'Requested proof could not be collected. ' + defect;
+  const output = '```flow-result\n' + JSON.stringify({ failure, factoryBug: defect }) + '\n```';
+  const f = fixture(t, {
+    respond: () => output,
+    verifyWork: () => assert.fail('There is no Work candidate to verify.'),
+  });
+  f.flow.type = 'bug';
+
+  const result = await f.run('work');
+
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.summary, failure);
+  assert.equal(result.factoryBug, defect);
+  assert.equal(readFileSync(result.evidence[0].path, 'utf8'), output);
+  const turns = f.calls.filter(({ method }) => method === 'turn');
+  assert.equal(turns.length, 1);
+  assert.match(JSON.parse(turns[0].prompt).factoryBugHandoff, /demonstrated Factory defect/);
+});
+
 test('a new checkout uses the selected starting commit and retains it when the source branch moves', async (t) => {
   const f = fixture(t);
   const destination = f.git('rev-parse', 'dev');
@@ -3759,6 +3780,34 @@ test('Update Branch preserves conflict edits when the target changes alongside t
   assert.equal(f.work('rev-parse', 'MERGE_HEAD'), f.target);
   assert.equal(f.work('show', ':source.txt'), stagedResolution.trim());
   assert.equal(readFileSync(join(f.checkout, conflictUI), 'utf8'), 'Unsaved conflict work.\n');
+});
+
+test('Merge forwards a Factory defect from its repair turn with retained evidence', async (t) => {
+  const defect = 'Factory drops the saved check log before the Merge repair can read it.';
+  const output = '```flow-result\n' + JSON.stringify({ failure: defect, factoryBug: defect }) + '\n```';
+  const f = mergeFixture(t, {
+    onReady() {
+      throw Object.assign(Error('Failed verification'), {
+        code: 'ci-failure',
+        verificationFailure: { summaries: [] },
+      });
+    },
+    respond(prompt) {
+      return JSON.parse(prompt).failure ? output : 'Observed block result.';
+    },
+  });
+  f.issue.request_type = 'bug';
+  f.flow.type = 'bug';
+  await f.run('understand');
+
+  await assert.rejects(f.run('merge'), (error) => {
+    assert.equal(error.factoryBug, defect, error.stack);
+    assert.ok(
+      error.evidence.some(({ path, label }) => label === 'Block response' && readFileSync(path, 'utf8') === output)
+    );
+    return true;
+  });
+  assert.equal(f.observations.filter(({ operation }) => operation === 'merge').length, 0);
 });
 
 test('Merge gives a new blocker its own repair budget and keeps pushing changed candidates', async (t) => {

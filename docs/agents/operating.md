@@ -180,14 +180,18 @@ The shared coordinator UI is optional queue discussion, not an execution depende
 AI can discuss requested priority changes or combining issues; discussion alone
 changes neither records nor authority. There is no automatic grouping operation.
 
-Failed or interrupted operations preserve evidence and stop for manual attention.
-Do not start AI recovery reviews, automatic continuation or completion repair tasks,
-or revive failures because conditions changed. Existing explicit retry operations
-remain available and retain their own safeguards. This overrides earlier automatic
-recovery behavior; it does not weaken required checks or authorize merge or acceptance.
+Failed or interrupted operations preserve evidence. Outside the recovery policies
+below, they stop for manual attention. Existing explicit retry operations retain
+their safeguards. Required checks, merge approval, and acceptance still apply.
 
-For an already-started Flow, Boss assigns a Fixer when the run reports an
-operational blocker. The assignment and its recovery record survive a Factory
+Boss repair handles a demonstrated Factory defect blocking Work or
+Merge on a bug issue. The finish-no-matter-what policy authorizes its linked
+repair issue, focused checks, protected PR merge, and graceful restart. Factory
+resumes only the exact saved block after the originating runner verifies the
+replacement.
+
+For an already-started Flow, Boss assigns a Fixer for other operational
+blockers. The assignment and its recovery record survive a Factory
 restart in `.issues/fixers/`, including when the store cannot accept a report.
 The Fixer checks the current Flow, claim, and operation receipts before
 resuming. It leaves ambiguous claims for reconciliation and honors existing
