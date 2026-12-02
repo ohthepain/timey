@@ -263,11 +263,13 @@ async function runBlock({ page, service, id, block, poll, selectBlock, clickActi
   await page.goto('/?issue=' + id);
   await selectBlock(block.id);
   await clickAction(page.locator('#run-block'));
-  return poll(
-    () => current().attempts.at(-1),
-    (attempt) => attempt?.endedAt && !service.flows.active.has(id),
-    'The block did not finish.'
+  const { attempt } = await poll(
+    () => ({ attempt: current().attempts.at(-1), active: service.flows.active.has(id) }),
+    ({ attempt, active }) => attempt?.endedAt && !active,
+    'The block did not finish.',
+    45_000
   );
+  return attempt;
 }
 
 async function runMergeControl(harness) {
