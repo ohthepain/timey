@@ -35,6 +35,7 @@ export const flowBrowserScenarioNames = {
   '--action-list-toggle': 'The Flow action count opens and closes the shared Action list',
   '--merged-issue': 'Merged issues preserve history and expose only closure controls',
   '--manual-close': 'Manual Close remains discoverable after Merge and automatic closing needs no prompt',
+  '--close-feature-proof': 'Close shows retained Work proof, Merge replay, and outstanding hosted proof',
   '--retro-report': 'Closed issue reports retain the Retro summary and open every follow-up',
   '--error-recovery': 'Successful refresh clears rejected branch update errors',
   '--no-changes': 'Publication with no changes offers Cannot Reproduce closure',

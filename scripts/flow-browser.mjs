@@ -108,6 +108,7 @@ import { floatNoteBrowserChecks, localNotesBrowserChecks } from './flow-browser-
 import { actionsMenuBrowserChecks, artifactCleanupActionsBrowserChecks } from './flow-browser-actions-menu.mjs';
 import { mergedIssueBrowserChecks } from './flow-browser-merged-issue.mjs';
 import { manualCloseBrowserChecks } from './flow-browser-manual-close.mjs';
+import { closeFeatureProofBrowserCheck } from './flow-browser-close-feature-proof.mjs';
 import { retroReportBrowserChecks } from './flow-browser-retro-report.mjs';
 import { noChangesBrowserChecks } from './flow-browser-no-changes.mjs';
 import {
@@ -802,6 +803,10 @@ try {
   await check('Manual Close remains discoverable after Merge and automatic closing needs no prompt', () =>
     manualCloseBrowserChecks({ page, project, service, output, root, poll, screenshot })
   );
+  await check(flowBrowserScenarioNames['--close-feature-proof'], () => {
+    ensureFixtureLifecycle();
+    return closeFeatureProofBrowserCheck({ page, project, service, output, candidate, screenshot });
+  });
   await check('Successful refresh clears rejected branch update errors', () =>
     errorRecoveryBrowserChecks({ page, service, project, output })
   );

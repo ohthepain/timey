@@ -169,10 +169,14 @@ export function deliveryFeatureProof(root, receipt, repairs = []) {
   if (!workProof) return;
   const commands = workFocusedCommands(workProof.attempts);
   const outstandingHosted = outstandingHostedChecks(workProof);
-  if (!repairs.length && !outstandingHosted.length) return;
+  if (![commands, repairs, outstandingHosted].some((entries) => entries.length)) return;
+  const retainedWork = workProof.attempts.filter(
+    ({ focusedTests, file }) => focusedTests?.length && retainedProofFile(root, file)
+  );
   return {
     requested: workProof.requested,
     commands,
+    retainedWork,
     outstandingHosted,
     ...featureTimeline(root, receipt, repairs, commands),
   };
@@ -229,7 +233,7 @@ function coveredScenarios(replay, command) {
 }
 
 function replayStatus(root, candidate, replay, command) {
-  if (!replayLogRetained(root, replay?.log)) return 'missing';
+  if (!retainedProofFile(root, replay?.log)) return 'missing';
   if (!flowBrowserCommand(command)) return commandExitStatus(replay);
   return browserReplayStatus(readEvidence(root, replay.results), candidate, replay, command);
 }
@@ -279,7 +283,7 @@ export function receiptBrowserReplay(root, receipt, { head, tree }) {
 
 function verifiedReplay(root, browser, head, tree) {
   const result = readEvidence(root, browser.results);
-  if (observedReplayMatches(result, head, tree) && replayLogRetained(root, browser.log)) return browser;
+  if (observedReplayMatches(result, head, tree) && retainedProofFile(root, browser.log)) return browser;
 }
 
 function receiptMatches(candidate, head, tree) {
@@ -303,9 +307,10 @@ function observedCandidateMatches(candidate, head, tree) {
   return candidate.clean !== false && candidate.revision === head && candidate.tree === tree;
 }
 
-function replayLogRetained(root, log) {
+function retainedProofFile(root, file) {
+  if (!file?.sha256) return false;
   try {
-    return Boolean(retainedEvidencePath(root, log.path, log.sha256));
+    return Boolean(retainedEvidencePath(root, file.path, file.sha256));
   } catch {
     return false;
   }
