@@ -85,7 +85,9 @@ retain beginning, middle and end, matching digests and survive session closure.
 These fixtures start no live model or production retro.
 `node scripts/flow-browser.mjs --ci-part=2 --retro-report` retries a failed
 Retro, checks that Cleanup removes the fixture checkout, and opens each retained
-follow-up from the closed issue report. The opted-in closure test in
+follow-up from the closed issue report. The Boss Run queue check verifies that
+reconciliation keeps a queued internal retry owned by the current session and
+discards it after that runner restarts. The opted-in closure test in
 `scripts/flow.check.mjs` finishes Retro while a view is loading and checks that
 the older view keeps recovery controls unavailable until a fresh view arrives.
 `node scripts/discussion-evidence-provider.mjs` separately checks the configured
