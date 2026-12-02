@@ -989,8 +989,6 @@ async function retryInChat(page) {
 
 async function retryInBlock(page) {
   await page.locator('#tab-details').click();
-  await page.locator('#refresh').click();
-  await page.getByText('Current view refreshed.', { exact: true }).waitFor();
   await page.locator('#issue-blocker-open').click();
   const [response] = await Promise.all([
     page.waitForResponse(

@@ -220,7 +220,6 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
   await ui.draft.evaluate((draft) => draft.style.removeProperty('height'));
   await issue.press('Enter');
   await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
   await ui.dock.waitFor({ state: 'hidden' });
   evidence.project.collapsedOnIssue = true;
 
@@ -463,8 +462,7 @@ export async function pinnedChatComposerBrowserChecks({ page, project, service, 
   const context = { page, service, poll, turns, evidence, screenshot };
   try {
     await page.goto('/');
-    await page.locator('.breadcrumb').waitFor();
-    await page.getByRole('button', { name: 'Refresh', exact: true }).waitFor();
+    await page.locator('#project-home-content').waitFor();
     const projectChats = await projectChecks(context);
     for (const surface of [issueSurface(page), folderSurface(page, folder.id), nightSurface(page, run, otherRun)])
       await scopedChatChecks(context, surface);

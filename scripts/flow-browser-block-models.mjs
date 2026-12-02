@@ -31,17 +31,9 @@ async function checkRequestControls(page, block, request, screenshot, poll) {
   const sidebar = page.getByRole('complementary', { name: 'Factory sidebar' });
   const index = sidebar.getByRole('button', { name: 'View index', exact: true });
   const identify = sidebar.getByRole('button', { name: 'Inspect UI', exact: true });
-  const refresh = page.locator('#issue-heading').getByRole('button', { name: 'Refresh', exact: true });
-  const [titleBox, flowBox, refreshBox] = await Promise.all([
-    title.boundingBox(),
-    flow.boundingBox(),
-    refresh.boundingBox(),
-  ]);
-  assert.ok(refreshBox.y >= titleBox.y + titleBox.height);
-  assert.ok(Math.abs(refreshBox.y + refreshBox.height / 2 - flowBox.y - flowBox.height / 2) < 3);
-  assert.ok(refreshBox.x > flowBox.x);
+  const [titleBox, flowBox] = await Promise.all([title.boundingBox(), flow.boundingBox()]);
+  assert.ok(flowBox.y >= titleBox.y + titleBox.height);
   assert.equal(await identify.isVisible(), true);
-  assert.equal(await refresh.isVisible(), true);
   assert.equal(await page.getByText('Workspace', { exact: true }).filter({ visible: true }).count(), 0);
   assert.equal(await page.getByText('INSPECTOR', { exact: true }).count(), 0);
   const picker = await chooseModel(page, 'Codex Luna', 'gpt-6.1-sol', poll);
@@ -58,7 +50,6 @@ async function checkRequestControls(page, block, request, screenshot, poll) {
   await identify.click();
   assert.equal(await identify.getAttribute('aria-pressed'), 'true');
   await identify.click();
-  await refresh.click();
   await page.reload();
   await block(request.id);
   assert.equal(await picker.inputValue(), 'gpt-6.1-sol');
