@@ -1,3 +1,4 @@
+import { observeFlowRefresh } from './flow-browser-routes.mjs';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -150,7 +151,7 @@ export async function nativeAgentBrowserChecks({ page, service, project, poll, s
         assert.equal(await page.locator('#issue-permission-review').isVisible(), false);
         const card = page.locator('[data-agent-approval="native-request"]');
         await card.locator('[data-agent-question="output"]').fill('Summary');
-        await page.locator('#refresh').click();
+        assert.ok((await observeFlowRefresh(page, service)).ok());
         assert.equal(await card.locator('[data-agent-question="output"]').inputValue(), 'Summary');
         await screenshot('native-agent-question');
         await card.locator('button[data-action="agent-answer"]:not([data-decision])').click();

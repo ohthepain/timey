@@ -4,7 +4,7 @@ const prefix = 'boss/messages/';
 const lastRecipientKey = 'boss/chat-recipient';
 const sender = { name: 'The Boss', icon: 'chat_king.png' };
 export const fixerIdentity = { name: 'Fixer', icon: 'chat_gangster.png' };
-const announcements = new Set(['delivery-outcome', 'fixer-restart']);
+const announcements = new Set(['delivery-outcome', 'fixer-restart', 'auto-restart']);
 
 const scopeKeys = { project: 'conversation', issue: 'issueId', night: 'runId' };
 
@@ -58,7 +58,7 @@ export function fixerIssueName({ issueId, issueNumber, issueTitle }) {
   return 'Issue ' + identifier + ' ' + issueTitle;
 }
 
-async function recordFixerExchange(store, type, assignmentId, message, summary) {
+async function recordStandaloneMessage(store, type, assignmentId, message, summary) {
   const id = inputDigest([type, assignmentId]);
   const key = prefix + id;
   if (await store.get(key)) return;
@@ -78,7 +78,7 @@ async function recordFixerExchange(store, type, assignmentId, message, summary) 
 }
 
 export function recordFixerCompletion(store, assignment) {
-  return recordFixerExchange(
+  return recordStandaloneMessage(
     store,
     'fixer-completion',
     assignment.id,
@@ -97,11 +97,21 @@ export function recordFixerRestart(store, { id, assignmentIds, completedAt }) {
   const count = assignmentIds.length;
   const text =
     'Coordinated one Factory restart for ' + count + (count === 1 ? ' Fixer assignment.' : ' Fixer assignments.');
-  return recordFixerExchange(
+  return recordStandaloneMessage(
     store,
     'fixer-restart',
     id,
     { role: 'assistant', identity: sender, text, createdAt: completedAt ?? store.now(), status: 'completed' },
+    text
+  );
+}
+
+export function recordAutoRestartAnnouncement(store, restartId, phase, text) {
+  return recordStandaloneMessage(
+    store,
+    'auto-restart',
+    restartId + '/' + phase,
+    { role: 'assistant', identity: sender, text, createdAt: store.now(), status: 'completed' },
     text
   );
 }

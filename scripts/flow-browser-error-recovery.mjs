@@ -8,7 +8,7 @@ export async function errorRecoveryBrowserChecks({ page, service, project, outpu
   await writeBrowserIssue(project, {
     id,
     title: 'Recover from a rejected branch update',
-    body: 'Refresh the shared queue before retrying.',
+    body: 'Dismiss the rejected update error before retrying.',
   });
   const issue = service.flows.selected(id);
   const flow = service.flows.read(issue);
@@ -28,9 +28,8 @@ export async function errorRecoveryBrowserChecks({ page, service, project, outpu
     });
     await screen.locator('#worktree-menu').selectOption('update');
     await screen.getByText(message, { exact: true }).waitFor();
-    await screen.locator('#refresh').click();
-    await screen.getByText('Current view refreshed.', { exact: true }).waitFor();
-    assert.equal(await screen.locator('#error-banner').isVisible(), false, 'Refresh retained the old action error.');
+    await screen.getByRole('button', { name: 'Dismiss error', exact: true }).click();
+    await screen.locator('#error-banner').waitFor({ state: 'hidden' });
     await screen.screenshot({ path: join(output, 'error-recovery.png'), fullPage: true });
   } finally {
     await screen.unrouteAll({ behavior: 'wait' });

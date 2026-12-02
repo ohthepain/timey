@@ -1,7 +1,16 @@
+import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { batchProvider, mergeBatchRepair, prepareBatchPR, publishBatchRepair } from './boss-batch-github.mjs';
+import { isolateBatchFailure, passedBatchChecks, removeInheritedDeferrals } from './boss-batch-isolation.mjs';
 import { recordDeliveryMessage } from './boss-chat.mjs';
-import { assignmentFor, BossDelivery, deliverBatch, waitForBoss } from './boss-delivery.mjs';
+import {
+  assignmentFor,
+  BossDelivery,
+  deferBatchContributions,
+  deliverBatch,
+  priorUndeliveredDeferrals,
+  waitForBoss,
+} from './boss-delivery.mjs';
 import { authorizeBossRepairMerge } from './boss-repair-issue.mjs';
 import { stackedMergeBase } from './stacked-master.mjs';
 import { ensureWorkDependencies, runStackVerification, verificationTiming } from './flow-verification.mjs';
@@ -23,6 +32,7 @@ import {
 } from './delivery-connection.mjs';
 import {
   deliveryFeatureProof,
+  localDeliveryIdentity,
   mergeRepairHistory,
   pausedMergeRepair,
   previousRepairRevisions,
@@ -63,13 +73,13 @@ function commitIdentity(workspace, commit) {
   return { commit: revision, tree, parents };
 }
 
-async function deliveryIdentity(provider, workspace, result) {
+async function deliveryIdentity(ctx, provider, workspace, result) {
   const { repository } = provider.config;
   const candidate = commitIdentity(workspace, result.head);
   const target = commitIdentity(workspace, result.target);
   const checks = githubCheckRuns(repository, result.checks ?? []);
   if (!result.revision) return { repository, pr: result.pr, candidate, target, checks };
-  const merge = await mergedIdentity(provider, result.revision);
+  const merge = await deliveryProofIdentity(ctx, provider, workspace, result.revision);
   return { repository, pr: result.pr, candidate, target, checks, merge };
 }
 
@@ -180,18 +190,20 @@ async function mergeTarget(workspace, target, invoke) {
 function reserveRepair(error, tree, state) {
   const key = blockerKey({ code: error.code, message: error.message, blockerKey: verificationFailureKey(error) });
   const blocker = state.blockers.get(key) || { attempts: 0, trees: new Set() };
-  requireThat(
-    blocker.attempts < state.workflow.repairAttempts,
-    'Stopped after ' + blocker.attempts + ' repair attempts for the same blocker. ' + error.message
-  );
-  requireThat(
-    !blocker.trees.has(tree),
-    'Merge repair returned to the same failing candidate without progress. ' + error.message
-  );
+  if (blocker.attempts >= state.workflow.repairAttempts)
+    throw repairStopped(
+      'Stopped after ' + blocker.attempts + ' repair attempts for the same blocker. ' + error.message
+    );
+  if (blocker.trees.has(tree))
+    throw repairStopped('Merge repair returned to the same failing candidate without progress. ' + error.message);
   blocker.attempts++;
   blocker.trees.add(tree);
   state.blockers.set(key, blocker);
   return blocker.attempts;
+}
+
+function repairStopped(message) {
+  return Object.assign(Error(message), { code: 'MERGE_REPAIR_STOPPED' });
 }
 
 async function repairCandidate(service, ctx, workspace, error, options, state) {
@@ -200,8 +212,8 @@ async function repairCandidate(service, ctx, workspace, error, options, state) {
   error.message = verificationFailureMessage(error);
   const before = headOf(workspace);
   const tree = treeOf(workspace);
-  const attempt = reserveRepair(error, tree, state);
   state.evidence.push(...(error.evidence ?? []));
+  const attempt = reserveRepair(error, tree, state);
   state.repairs += 1;
   ctx.onProgress('Repairing this Merge blocker (' + attempt + '/' + state.workflow.repairAttempts + ').\n', true);
   const record = state.repairHistory.start(
@@ -309,10 +321,8 @@ function checkedRepair(workspace, before, tree, comparisonTarget, code) {
     includesCommit(workspace, candidate, comparisonTarget),
     'The repair did not retain the fetched target in the issue branch.'
   );
-  requireThat(
-    code === 'target-conflict' || treeOf(workspace) !== tree,
-    'The repair did not change the candidate tree. Review the retained work before retrying.'
-  );
+  if (code !== 'target-conflict' && treeOf(workspace) === tree)
+    throw repairStopped('The repair did not change the candidate tree. Review the retained work before retrying.');
   return candidate;
 }
 
@@ -404,8 +414,11 @@ function repairPullRequest(provider, pr) {
 
 function committedRepair(workspace, before) {
   const after = headOf(workspace);
+  const clean = cleanCheckout(workspace);
+  if ([after === before, clean].every(Boolean))
+    throw repairStopped('The repair did not change the committed candidate. Review the retained work before retrying.');
   requireThat(
-    cleanCheckout(workspace) && after !== before && includesCommit(workspace, after, before),
+    [clean, after !== before, includesCommit(workspace, after, before)].every(Boolean),
     'The repair did not produce a changed, committed issue candidate. Review the retained work before retrying.'
   );
   return after;
@@ -460,6 +473,7 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
   const { head, target } = readiness;
   const identity = mergeWriteIdentity(pr, head, target);
   if (state.batchFinal) identity.tested = commitIdentity(workspace, head);
+  if (state.rejoin) identity.rejoin = state.rejoinProof;
   const attempt = ctx.attempt.id;
   const markWrite = () => state.boss?.markWrite(attempt, identity);
   await state.boss?.grant(attempt, identity);
@@ -693,7 +707,7 @@ async function prepareFocusedEvidence(service, ctx, workspace, head, options, st
   const candidate = { head, tree: treeOf(workspace) };
   const repairs = state.repairHistory.revisions();
   const repair = repairs.findLast(({ candidate }) => candidate.commit === head);
-  const origin = replayOrigin([...state.previousRepairs, ...repairs], head);
+  const origin = repairReplayOrigin(workspace, state, head);
   const directory = join(state.folder, 'browser-' + head);
   mkdirSync(directory, { recursive: true });
   try {
@@ -701,46 +715,14 @@ async function prepareFocusedEvidence(service, ctx, workspace, head, options, st
     await prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state);
   } finally {
     const browser = state.browser.get(head);
-    bindBrowserRepair(browser, origin);
+    if (browser) bindReplayOrigin(browser, origin);
     if (repair) retainRepairReplays(state, repair, browser);
   }
-}
-
-function replayOrigin(repairs, head) {
-  return repairs.findLast(({ candidate }) => candidate.commit === head) ?? repairs.at(-1);
-}
-
-function bindBrowserRepair(browser, repair) {
-  if (browser && repair) browser.repairAttemptId = repair.repairAttemptId;
 }
 
 function retainRepairReplays(state, repair, browser) {
   const commands = state.focused.get(repair.candidate.commit) ?? [];
   state.repairHistory.recordReplays(repair.round, browser ? [...commands, browser] : commands);
-}
-
-async function prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, repair) {
-  if (!repair || state.focused.has(candidate.head)) return;
-  const planned = workFocusedCommands(deliveryWorkProof(ctx, candidate).attempts);
-  const commands = applicableFocusedCommands(
-    workspace.checkout,
-    candidate.head,
-    planned.filter((command) => !flowBrowserCommand(command))
-  );
-  const replays = [];
-  state.focused.set(candidate.head, replays);
-  for await (const replay of replayFocusedCommands(
-    ctx,
-    workspace,
-    directory,
-    candidate,
-    commands,
-    options.execute,
-    repair.repairAttemptId
-  )) {
-    replays.push(replay);
-    state.evidence.push(replay.log);
-  }
 }
 
 async function prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state) {
@@ -794,6 +776,57 @@ function receiptReplays(state, commit) {
   };
 }
 
+function repairReplayOrigin(workspace, state, head) {
+  return [...state.previousRepairs, ...state.repairHistory.revisions()].findLast(({ candidate }) =>
+    repairAncestor(workspace, head, candidate.commit)
+  );
+}
+
+function repairAncestor(workspace, head, commit) {
+  try {
+    return includesCommit(workspace, head, commit);
+  } catch {
+    return false;
+  }
+}
+
+function bindReplayOrigin(replay, repair) {
+  if (!repair) return;
+  replay.repairOrigin = repair.repairOrigin;
+  replay.repairAttemptId = repair.repairAttemptId;
+}
+
+async function prepareCommandEvidence(ctx, workspace, directory, candidate, { execute }, state, repair) {
+  if (state.focused.has(candidate.head)) return;
+  const commands = focusedReplayCommands(ctx, workspace, candidate, repair);
+  const replays = [];
+  state.focused.set(candidate.head, replays);
+  for await (const replay of replayFocusedCommands(
+    ctx,
+    workspace,
+    directory,
+    candidate,
+    commands,
+    execute,
+    repair?.repairAttemptId
+  )) {
+    bindReplayOrigin(replay, repair);
+    replays.push(replay);
+    state.evidence.push(replay.log);
+  }
+}
+
+function focusedReplayCommands(ctx, workspace, candidate, repair) {
+  const { attempts } = deliveryWorkProof(ctx, candidate);
+  if (!repair && !attempts.some(({ tree }) => tree && tree !== candidate.tree)) return [];
+  const planned = workFocusedCommands(attempts);
+  return applicableFocusedCommands(
+    workspace.checkout,
+    candidate.head,
+    planned.filter((command) => !flowBrowserCommand(command))
+  );
+}
+
 function failedBrowserCandidate(head, result) {
   const { scenario, assertion } = browserFailure(result);
   const diagnostic = [scenario, assertion].filter(Boolean).join('. ');
@@ -804,30 +837,39 @@ function failedBrowserCandidate(head, result) {
   );
 }
 
-function retainDeliveryReceipt(service, ctx, state, provider, workspace, result) {
+async function buildDeliveryReceipt(service, ctx, state, provider, workspace, result) {
   const candidate = commitIdentity(workspace, result.head);
-  const browser = state.browser.get(candidate.commit);
-  const workProof = deliveryWorkProof(
-    { ...ctx, evidenceRoot: service.root, liveProofRequirements: result.liveProofRequirements },
-    candidate
-  );
-  const repairProof =
+  const repairs = [...state.previousRepairs, ...state.repairHistory.revisions()];
+  const delivered = state.delivered ?? (await deliveryProofIdentity(ctx, provider, workspace, result.revision));
+  const receipt = deliveryReceipt(service, ctx, state, provider, result, candidate, delivered);
+  receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
+  return receipt;
+}
+
+function deliveryReceipt(service, ctx, state, provider, result, candidate, delivered) {
+  const work = { ...ctx, evidenceRoot: service.root, liveProofRequirements: result.liveProofRequirements };
+  const repairBrowserProof =
     state.repairHistory.browserProof(candidate) ?? priorRepairBrowserProof(service.root, ctx.block.attempts, candidate);
-  const checks = result.checks ?? [];
-  const receipt = {
+  const { checks = [], target: comparisonTarget } = result;
+  const browser = state.browser.get(candidate.commit);
+  return {
     candidate,
-    comparisonTarget: result.target,
+    delivered,
+    comparisonTarget,
     checks,
     jobs: githubCheckRuns(provider.config.repository, checks),
-    workProof,
-    repairBrowserProof: repairProof,
+    workProof: deliveryWorkProof(work, candidate, delivered?.tree),
+    repairBrowserProof,
     ...receiptReplays(state, candidate.commit),
-    compatibility: state.compatibility.get(candidate.commit + ':' + result.target),
     fullSuite: result.batchDelivery,
-    ...(browser && { browser, browserProofReason: 'Focused scenarios rerun on this candidate commit and tree.' }),
+    rejoin: result.rejoin,
+    compatibility: state.compatibility.get(candidate.commit + ':' + comparisonTarget),
+    browser,
+    browserProofReason: browser && 'Focused scenarios rerun on this candidate commit and tree.',
   };
-  const repairs = [...state.previousRepairs, ...state.repairHistory.revisions()];
-  receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
+}
+
+function retainDeliveryReceipt(state, receipt) {
   const path = join(state.folder, 'delivery-receipt.json');
   writeJson(path, receipt);
   const file = {
@@ -838,6 +880,18 @@ function retainDeliveryReceipt(service, ctx, state, provider, workspace, result)
   };
   state.evidence.push(file);
   return file;
+}
+
+async function deliveryProofIdentity(ctx, provider, workspace, revision) {
+  if (!revision) return;
+  const identity = localDeliveryIdentity(workspace.checkout, revision);
+  if (identity.tree) return identity;
+  try {
+    return await mergedIdentity(provider, revision);
+  } catch {
+    ctx.signal.throwIfAborted();
+    return identity;
+  }
 }
 
 function requireMergeBranch(workspace) {
@@ -968,11 +1022,14 @@ async function checkBatchCandidate(ctx, workspace, options, state) {
   if (!needsBatchVerification(state, identity)) return;
   requireBatchLineage(state.batchFinal, workspace, head);
   const folder = join(state.folder, 'boss-batch-' + identity.replace(':', '-'));
-  state.evidence.push(
-    ...(await measureMergeSuite(state, 'local-suite', () =>
-      verifyBatchCandidate(ctx, { ...workspace, base: target }, folder, options, state.batchFinal)
-    ))
-  );
+  const evidence = await measureMergeSuite(state, 'local-suite', () =>
+    verifyBatchCandidate(ctx, { ...workspace, base: target }, folder, options, state.batchFinal)
+  ).catch((error) => {
+    if (state.batchFinal && error.code === 'ci-failure') error.batchSuite = true;
+    throw error;
+  });
+  state.evidence.push(...evidence);
+  if (state.rejoin) await checkRejoiningContribution(ctx, workspace, options, state, folder);
   requireCleanCandidate(workspace, head);
   state.batchChecked = identity;
 }
@@ -996,6 +1053,35 @@ function requireBatchLineage(batch, workspace, head) {
   if (!batch) return;
   for (const { revision } of Object.values(batch.included))
     requireThat(includesCommit(workspace, head, revision), 'The combined candidate lost an integrated issue.');
+}
+
+async function checkRejoiningContribution(ctx, workspace, options, state, folder) {
+  const { head, target, tree } = state.candidate;
+  requireThat(tree !== commitIdentity(workspace, target).tree, 'The replacement PR has no contribution to integrate.');
+  const verificationWorkspace = { ...workspace, base: target };
+  const evidence = await measureMergeSuite(state, 'deferred-contribution-suite', () =>
+    verifyBatchCandidate(ctx, verificationWorkspace, join(folder, 'rejoin'), options, true)
+  );
+  state.evidence.push(...evidence);
+  requireThat(
+    passedBatchChecks(evidence, state.candidate, state.rejoin.checks),
+    'This contribution remains deferred. The receiving candidate needs a passing result for ' +
+      state.rejoin.checks.join(', ') +
+      ' on ' +
+      head.slice(0, 12) +
+      '.'
+  );
+  state.rejoinProof = {
+    deferralId: state.rejoin.deferralId,
+    candidate: commitIdentity(workspace, head),
+    target,
+    checks: state.rejoin.checks,
+    evidence,
+  };
+}
+
+function matchesSuiteCandidate(report, { head, tree, target }) {
+  return report.revision === head && report.snapshot_tree === tree && report.base === target;
 }
 
 function batchFocusedTests(ctx) {
@@ -1060,9 +1146,12 @@ async function waitForMergeChecks(ctx, state, error, head, options) {
   }
   ctx.onProgress(error.message + '\n', true);
   const interval = Math.min(state.workflow.pollSeconds * 1000, next.remaining);
-  await state.timing.measure('readiness-wait', { ...timingOf(state.candidate ?? { head }), pr: state.pr?.number }, () =>
-    (options.mergeDelay ?? delay)(interval, undefined, { signal: ctx.signal })
-  );
+  const wait = () =>
+    state.timing.measure('readiness-wait', { ...timingOf(state.candidate ?? { head }), pr: state.pr?.number }, () =>
+      (options.mergeDelay ?? delay)(interval, undefined, { signal: ctx.signal })
+    );
+  if (ctx.waitAtCheckpoint) await ctx.waitAtCheckpoint(error.message, wait);
+  else await wait();
 }
 
 function mergeWait(state, head, now) {
@@ -1076,9 +1165,11 @@ function retainMergeFailure(error, { html_url, number, head } = {}, repository, 
     error.humanInput = { ...error.humanInput, url: html_url, repository, pr: number, head: head?.sha };
 }
 
-async function finishMerge(state, provider, workspace, outcome, observed = outcome.result) {
+async function finishMerge(ctx, state, provider, workspace, outcome, observed = outcome.result) {
   if (state.repairHistory.hasRepairs) {
-    state.repairHistory.complete(await deliveryIdentity(provider, workspace, observed));
+    const identity = await deliveryIdentity(ctx, provider, workspace, observed);
+    state.delivered = identity.merge;
+    state.repairHistory.complete(identity);
   }
   return outcome;
 }
@@ -1086,13 +1177,34 @@ async function finishMerge(state, provider, workspace, outcome, observed = outco
 async function reviewMerge(service, ctx, workspace, provider, pr, invoke, options, state, originalHead) {
   requireThat(pr, missingMergePR(workspace.branch));
   requireMergeTarget(ctx, pr);
-  if (pr.merged_at) return observeMergedPR(state, provider, workspace, pr, originalHead);
+  if (pr.merged_at) return observeMergedPR(ctx, state, provider, workspace, pr, originalHead);
   await requireOpenMergePR(workspace, provider, pr);
   if (state.batchFinal) await adoptBatchHead(ctx, workspace, pr, invoke, state);
+  await installBatchRebuild(workspace, invoke, state.batchFinal);
   state.pullRequest = repairPullRequest(provider, pr);
   await updateMergeCandidate(ctx, workspace, invoke, state, options.execute);
+  await updateInheritedBatchCandidate(ctx, workspace, invoke, state);
   const outcome = await advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state);
-  if (outcome) return finishMerge(state, provider, workspace, outcome);
+  if (outcome) return finishMerge(ctx, state, provider, workspace, outcome);
+}
+
+async function updateInheritedBatchCandidate(ctx, workspace, invoke, state) {
+  if (!state.batchFinal) return;
+  ctx.signal.throwIfAborted();
+  const { candidate, batchFinal, inheritedDeferrals } = state;
+  const entries = inheritedDeferrals
+    .filter(([id, entry]) => inheritsDeferral(workspace, batchFinal, id, entry))
+    .map(([id, { contribution }]) => [id, contribution]);
+  const head = removeInheritedDeferrals(workspace.checkout, candidate, entries);
+  if (head === candidate.head) return;
+  await invoke('git', ['merge', '--ff-only', head]);
+  state.candidate = { ...candidate, head, tree: treeOf(workspace) };
+}
+
+function inheritsDeferral(workspace, batch, id, { contribution }) {
+  return (
+    batch.base && !Object.hasOwn(batch.included, id) && includesCommit(workspace, batch.base, contribution.revision)
+  );
 }
 
 async function requireOpenMergePR(workspace, provider, pr) {
@@ -1101,12 +1213,109 @@ async function requireOpenMergePR(workspace, provider, pr) {
 }
 
 async function handleMergeBlocker(service, ctx, workspace, error, options, state) {
-  if (error.code === 'STRATEGY_PENDING')
-    await waitForMergeChecks(ctx, state, error, state.candidate?.head ?? headOf(workspace), options);
-  else await repairCandidate(service, ctx, workspace, error, options, state);
+  if (error.code === 'STRATEGY_PENDING') return waitForPendingCandidate(ctx, workspace, error, options, state);
+  try {
+    await repairCandidate(service, ctx, workspace, error, options, state);
+  } catch (stop) {
+    explainStoppedRejoin(state, error, stop);
+    if (!canIsolateFailure(ctx, error, stop)) throw stop;
+    return deferFailingContribution(service, ctx, workspace, options, state, error, stop);
+  }
 }
 
-async function observeMergedPR(state, provider, workspace, pr, head) {
+function explainStoppedRejoin(state, error, stop) {
+  if ([state.rejoin, error.verificationFailure, stop.code === 'MERGE_REPAIR_STOPPED'].every(Boolean))
+    stop.message = 'This contribution remains deferred. ' + error.message + ' ' + stop.message;
+}
+
+function waitForPendingCandidate(ctx, workspace, error, options, state) {
+  return waitForMergeChecks(ctx, state, error, state.candidate?.head ?? headOf(workspace), options);
+}
+
+function canIsolateFailure(ctx, error, stop) {
+  return error.batchSuite && stop.code === 'MERGE_REPAIR_STOPPED' && !ctx.signal.aborted;
+}
+
+async function installBatchRebuild(workspace, invoke, batch) {
+  const rebuild = batch?.rebuilds?.at(-1);
+  if (!rebuild) return;
+  const head = headOf(workspace);
+  if (includesCommit(workspace, head, rebuild.rebuilt)) return;
+  requireCleanCandidate(workspace, rebuild.failure.head);
+  await invoke('git', ['merge', '--ff-only', rebuild.rebuilt]);
+}
+
+function batchFailure(error, candidate) {
+  const { verificationFailure: { summaries = [] } = {} } = error;
+  const reports = summaries.map((path) => JSON.parse(readFileSync(path, 'utf8')));
+  if (!reports.every((report) => matchesSuiteCandidate(report, candidate))) return;
+  const checks = reports.flatMap(({ checks }) =>
+    checks.filter(({ passed }) => passed === false).map(({ name }) => name)
+  );
+  if (checks.length) return { ...candidate, checks, signature: verificationFailureKey(error) };
+}
+
+async function deferFailingContribution(service, ctx, workspace, options, state, error, stop) {
+  const failure = batchFailure(error, state.candidate);
+  requireThat(
+    [failure, state.repairHistory.hasRepairs].every(Boolean),
+    'Boss held the batch because no failed check and repair history could be matched to the candidate. ' + stop.message
+  );
+  const isolation = await probeBatchFailure(service, ctx, workspace, options, state, failure);
+  const decision = retainBatchIsolation(state, failure, isolation, error, stop);
+  ctx.signal.throwIfAborted();
+  requireCleanCandidate(workspace, failure.head);
+  state.batchFinal = await deferBatchContributions(state.boss, ctx.attempt.id, ctx.issue.id, decision);
+  state.bossContributions = await finalBatchContributions(service, state.batchFinal);
+  if (!Object.keys(state.batchFinal.included).length)
+    return { result: { pr: state.pr.number, ...failure }, summary: 'Boss deferred every contribution in this batch.' };
+}
+
+async function probeBatchFailure(service, ctx, workspace, options, state, failure) {
+  const batch = state.batchFinal;
+  const prerequisites = await batchPrerequisites(ctx, Object.keys(batch.included));
+  const authorize = () => {
+    ctx.signal.throwIfAborted();
+    service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+    requireCleanCandidate(workspace, failure.head);
+  };
+  ctx.onProgress('Checking which contribution caused the combined suite failure.\n', true);
+  return isolateBatchFailure({
+    workspace: { ...workspace, base: failure.target },
+    batch,
+    failure,
+    folder: batchIsolationDirectory(state, failure),
+    verify: (checkout, folder) =>
+      verifyBatchCandidate(ctx, { ...workspace, checkout, base: failure.target }, folder, options, true),
+    signal: ctx.signal,
+    prerequisites,
+    authorize,
+  });
+}
+
+function batchIsolationDirectory(state, failure) {
+  return join(state.folder, 'isolate-' + failure.head);
+}
+
+function retainBatchIsolation(state, failure, isolation, error, stop) {
+  const { culprit, rebuilt } = isolation;
+  const directory = batchIsolationDirectory(state, failure);
+  mkdirSync(directory, { recursive: true });
+  const path = join(directory, 'decision.json');
+  const decision = { failure, repairStop: stop.message, ...isolation, repairs: state.repairHistory.evidence() };
+  writeJson(path, decision);
+  const file = { path, sha256: digest(readFileSync(path)), label: 'Boss batch failure isolation' };
+  state.evidence.push(file, ...(error.evidence ?? []), ...isolation.probes.flatMap(({ evidence }) => evidence ?? []));
+  requireThat(
+    [culprit, rebuilt].every(Boolean),
+    'Boss held the batch after repair stopped. The failed check could not be isolated to one contribution. ' +
+      (isolation.diagnostic ?? '')
+  );
+  return { ...decision, file };
+}
+
+async function observeMergedPR(ctx, state, provider, workspace, pr, head) {
+  requireThat(!state.rejoin, 'The replacement PR merged before Boss could qualify it. Reconcile that merge first.');
   const identity = { revision: head, tree: commitIdentity(workspace, head).tree, pr: pr.number };
   const ready = await state.timing.measure(
     'merge-confirmation',
@@ -1117,7 +1326,7 @@ async function observeMergedPR(state, provider, workspace, pr, head) {
   state.timing.checks(identity, ready.checks);
   const result = { ...ready.merge, pr: pr.number, head: pr.head.sha, checks: ready.checks, alreadyMerged: true };
   const outcome = { result, summary: 'GitHub confirms the PR was already merged. Acceptance remains separate.' };
-  return finishMerge(state, provider, workspace, outcome, { ...ready, ...result });
+  return finishMerge(ctx, state, provider, workspace, outcome, { ...ready, ...result });
 }
 
 function requireMergeTarget(ctx, pr) {
@@ -1140,11 +1349,19 @@ function mergeEvidence(state, log) {
   ];
 }
 
-function completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log) {
+async function completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log) {
   retainLiveRequirements(outcome.result, state);
   retainMergeStackProof(service, ctx, state, workspace, outcome.result);
-  outcome.result.deliveryReceipt = retainDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result);
+  const receipt = await buildDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result);
+  outcome.result.deliveryReceipt = retainDeliveryReceipt(state, receipt);
+  if (outcome.result.revision && !outcome.result.batch) recordPendingDelivery(outcome, receipt.featureProof?.current);
   return { ...outcome, evidence: mergeEvidence(state, log), workspace: { ...workspace, pr: pr.number } };
+}
+
+function recordPendingDelivery(outcome, feature) {
+  if (feature?.status !== 'outstanding') return;
+  outcome.result.deliveryVerification = { status: 'pending', reason: feature.reason };
+  outcome.summary += ' Delivery verification pending. ' + feature.reason;
 }
 
 function retainMergeStackProof(service, ctx, state, workspace, result) {
@@ -1194,6 +1411,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
     timing.mark('merge-entry', { revision: headOf(workspace), tree: treeOf(workspace) });
     const repair = await authorizeBossRepairMerge(service, ctx, provider);
     const boss = repair ? undefined : mergeCoordinator(service, provider.config.repository, ctx.flow);
+    requireRejoinCoordinator(ctx.flow, boss);
     return withBossAdmission(
       service,
       boss,
@@ -1201,18 +1419,28 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
       provider,
       workspace,
       connection,
-      (deliveryCtx, effectiveProvider, batch, finalBatch) =>
+      (deliveryCtx, effectiveProvider, batch, finalBatch, rejoin) =>
         executeMergeFlow(service, deliveryCtx, workspace, folder, options, effectiveProvider, {
           workflow: repair ? { ...workflow, policy: 'automatic' } : workflow,
           connection,
           boss,
           batch,
           finalBatch,
+          rejoin,
           timing,
         }),
       timing
     );
   });
+}
+
+function requireRejoinCoordinator(flow, boss) {
+  const saved = flow.reopen?.deferredBatch;
+  if (!saved) return;
+  requireThat(
+    boss && deliveryTarget(flow).branch === saved.branch,
+    'Batch repair must merge through Boss on its original managed destination.'
+  );
 }
 
 async function retainMergeTiming(timing, execute) {
@@ -1226,7 +1454,7 @@ async function retainMergeTiming(timing, execute) {
 }
 
 async function executeMergeFlow(service, ctx, workspace, folder, options, source, delivery) {
-  const { connection, workflow, boss, batch, finalBatch, timing } = delivery;
+  const { connection, workflow, boss, batch, finalBatch, rejoin, timing } = delivery;
   const provider = mergeGitHubProvider(source, ctx, connection);
   const log = join(folder, 'merge.log');
   const invoke = (command, args) =>
@@ -1244,6 +1472,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     boss,
     batch,
     batchFinal: finalBatch,
+    rejoin,
     bossReplays: new Map(),
     batchRepair: batchProvider(source, workspace.branch),
     prepareOnly: ctx.input?.prepareMerge === true,
@@ -1268,6 +1497,8 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
   const lookup = mergePRLookup(provider, workspace, ctx.flow.destination);
   try {
     state.bossContributions = await finalBatchContributions(service, finalBatch);
+    await checkFinalPrerequisites(boss, ctx, finalBatch);
+    state.inheritedDeferrals = await inheritedDeferrals(boss, finalBatch);
     state.originalHead = headOf(workspace);
     state.stackBase = requireStackMergeLineage(ctx, workspace, state.originalHead);
     assertFlowRemote(workspace, deliveryTarget(ctx.flow).remote, provider.config.repository, 'fetch');
@@ -1282,6 +1513,10 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr, state.ci.saved());
     throw error;
   }
+}
+
+async function inheritedDeferrals(boss, batch) {
+  if (batch) return priorUndeliveredDeferrals(boss, batch.issue);
 }
 
 function finalBatchContributions(service, batch) {
@@ -1299,12 +1534,23 @@ async function completeBatchMerge(state, ctx, workspace, provider, completed, ou
     await recordFinalBatch(state, ctx, workspace, provider, outcome.result);
     outcome.result.bossContributions = state.bossContributions;
   }
+  await recordRejoinedContribution(provider, state.rejoinProof, outcome.result);
   if (batch) {
     outcome.result.batch = { issue: batch.issue, branch: batch.branch };
     outcome.result.repaired = state.repairHistory.hasRepairs;
     outcome.summary = 'Integrated into the Boss batch.';
   }
   return completed(state.pr, outcome);
+}
+
+async function recordRejoinedContribution(provider, proof, result) {
+  if (!proof) return;
+  requireThat(
+    proof.candidate.commit === result.head && proof.target === result.target,
+    'The replacement candidate changed after it qualified.'
+  );
+  const merge = await confirmTestedMerge(provider, result, proof.candidate);
+  result.rejoin = { ...proof, merge };
 }
 
 function mergeCoordinator(service, repository, flow) {
@@ -1320,7 +1566,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
   let result;
   try {
     await reconcileBossAdmission(boss, ctx, source, workspace, lookup);
-    const finalBatch = await requireFinalBatch(boss, ctx, workspace);
+    await requireFinalBatch(boss, ctx, workspace);
     const request = {
       issueId: ctx.issue.id,
       issueNumber: ctx.issue.issueNumber,
@@ -1331,29 +1577,85 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       publishedAt: firstPublication(ctx.flow, workspace.pr),
       batchFinal: ctx.flow.bossBatch,
     };
-    await waitForBoss(boss, request, ctx.signal, ctx.onProgress);
-    const batch = await prepareContribution(service, boss, ctx, provider, workspace, connection, lookup, timing);
-    result = await executeBossMerge(ctx, source, execute, batch, finalBatch);
-    await reportBossMerge(boss, ctx, result);
+    await waitForBoss(boss, request, ctx.signal, ctx.onProgress, ctx.waitAtCheckpoint);
+    const finalBatch = await requireFinalBatch(boss, ctx, workspace);
+    const contribution = await prepareContribution(service, boss, ctx, provider, workspace, connection, lookup, timing);
+    requireRejoinAssignment(ctx.flow, contribution);
+    result = await executeBossMerge(ctx, source, execute, contribution, finalBatch);
+    await reportBossMerge(service, boss, ctx, result, source.config.repository);
     return result;
   } finally {
     await boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt));
   }
 }
 
+function requireRejoinAssignment(flow, contribution) {
+  if (flow.reopen?.deferredBatch)
+    requireThat(contribution, 'Boss must assign the replacement PR to a protected batch before merging.');
+}
+
 async function prepareContribution(service, boss, ctx, provider, workspace, connection, lookup, recorder) {
   const assignment = await assignmentFor(boss, ctx.attempt.id);
   if (!assignment) return;
+  const { deferred } = assignment;
+  await requireReplacementPR(lookup, deferred);
+  await requireBatchPrerequisites(boss, ctx, [ctx.issue.id], assignment.batch);
   const authorize = () => authorizeBatchAssignment(service, ctx, workspace, provider);
   const identity = { revision: headOf(workspace), tree: treeOf(workspace) };
-  return prepareBatchPR(provider, ctx, workspace, connection, lookup, assignment, boss.scope.branch, authorize, {
-    recorder,
-    identity,
-  });
+  const batch = await prepareBatchPR(
+    provider,
+    ctx,
+    workspace,
+    connection,
+    lookup,
+    assignment,
+    boss.scope.branch,
+    authorize,
+    {
+      recorder,
+      identity,
+    }
+  );
+  if (batch) return { batch, deferred };
 }
 
-function executeBossMerge(ctx, source, execute, batch, finalBatch) {
-  if (batch) return execute(withBatchTarget(ctx, batch.branch), batchProvider(source, batch.branch), batch);
+async function requireReplacementPR(lookup, deferred) {
+  if (!deferred) return;
+  const pr = await lookup();
+  requireThat(
+    [pr, !pr?.merged_at, pr?.number !== deferred.contribution.pr, pr?.head.sha !== deferred.contribution.head].every(
+      Boolean
+    ),
+    'This contribution remains deferred. Publish a repaired candidate on a replacement PR. ' + deferred.reason
+  );
+}
+
+async function batchPrerequisites(ctx, issues) {
+  return (await ctx.batchPrerequisites?.(issues)) ?? new Map();
+}
+
+async function checkFinalPrerequisites(boss, ctx, batch) {
+  if (batch) await requireBatchPrerequisites(boss, ctx, Object.keys(batch.included), batch);
+}
+
+async function requireBatchPrerequisites(boss, ctx, issues, batch) {
+  const prerequisites = await batchPrerequisites(ctx, issues);
+  const ids = new Set([...prerequisites.values()].flat());
+  for (const id of ids) {
+    if (!Object.hasOwn(batch.included, id)) await requireDeliveredPrerequisite(boss, id);
+  }
+}
+
+async function requireDeliveredPrerequisite(boss, id) {
+  const status = await boss.contribution(id);
+  requireThat(status?.status !== 'Deferred', 'Boss batch is blocked by prerequisite ' + id + '. ' + status?.reason);
+}
+
+function executeBossMerge(ctx, source, execute, contribution, finalBatch) {
+  if (contribution) {
+    const { batch, deferred } = contribution;
+    return execute(withBatchTarget(ctx, batch.branch), batchProvider(source, batch.branch), batch, undefined, deferred);
+  }
   const provider = finalBatch ? batchProvider(source, source.config.target, true) : source;
   return execute(ctx, provider, undefined, finalBatch);
 }
@@ -1389,10 +1691,12 @@ function firstPublication(flow, workspacePR) {
   if (pr) return publicationTimes(flow.blocks, pr)[0];
 }
 
-async function reportBossMerge(boss, ctx, result) {
+async function reportBossMerge(service, boss, ctx, result, repository) {
   const target = await boss.store.get(boss.key);
   if (!target?.value.managed) return;
   const { issue, block, attempt } = ctx;
+  if (qualifiesForAutoRestart(target.value, result.result))
+    queueBossRestart(service.autoRestart, { ...boss.scope, repository }, ctx, result.result);
   const params = new URLSearchParams({ issue: issue.id, block: block.id });
   await recordDeliveryMessage(boss.store, {
     attempt: attempt.id,
@@ -1400,6 +1704,24 @@ async function reportBossMerge(boss, ctx, result) {
     summary: result.summary,
     operation: '/?' + params,
   });
+}
+
+function qualifiesForAutoRestart(target, { revision, mergeOrigin, batchDelivery }) {
+  if (mergeOrigin !== 'factory-confirmed' || !revision) return false;
+  return Boolean(batchDelivery || !usesBossBatches(target));
+}
+
+function queueBossRestart(autoRestart, scope, ctx, { revision }) {
+  try {
+    autoRestart?.enqueue({
+      ...scope,
+      remote: deliveryTarget(ctx.flow).remote,
+      id: ctx.attempt.id,
+      revision,
+    });
+  } catch (error) {
+    ctx.onProgress('Boss could not queue the Factory restart: ' + error.message + '\n', true);
+  }
 }
 
 function deliveryRelease(result, startedAt) {
@@ -1416,11 +1738,16 @@ async function reconcileBossAdmission(boss, ctx, provider, workspace, lookup) {
   const completed = attempts.findLastIndex(({ status }) => status === 'completed');
   const observe = async (write) => {
     const observed = await observeBossWrite(ctx, provider, workspace, lookup, write);
-    if (write.tested && observed.revision) await confirmFinalBatch(boss, ctx, provider, observed, write.tested);
+    if (observed.revision) await confirmRecoveredBatch(boss, ctx, provider, observed, write);
     return observed;
   };
   for (const attempt of attempts.slice(completed + 1).filter((entry) => canRecoverAttempt(entry, ctx.attempt.id)))
     await boss.recover(attempt.id, observe);
+}
+
+async function confirmRecoveredBatch(boss, ctx, provider, observed, write) {
+  if (write.tested) await confirmFinalBatch(boss, ctx, provider, observed, write.tested);
+  await recordRejoinedContribution(provider, write.rejoin, observed);
 }
 
 function canRecoverAttempt(previous, current) {
@@ -1468,28 +1795,37 @@ async function recordFinalBatch(state, ctx, workspace, provider, result) {
 }
 
 async function confirmFinalBatch(boss, ctx, provider, result, tested) {
+  const merge = await confirmTestedMerge(provider, result, tested);
+  const delivery = { pr: result.pr, revision: result.revision, target: result.target, tested, merge };
+  await deliverBatch(boss, ctx.issue.id, delivery);
+  return delivery;
+}
+
+async function confirmTestedMerge(provider, result, tested) {
   const merge = await mergedIdentity(provider, result.revision);
   requireThat(
     merge.parents.length === 2 &&
       merge.tree === tested.tree &&
       merge.parents[0] === result.target &&
       merge.parents[1] === tested.commit,
-    'The final merge does not match the tested Boss batch candidate and target.'
+    'The merge does not match the tested Boss candidate and target.'
   );
-  const delivery = { pr: result.pr, revision: result.revision, target: result.target, tested, merge };
-  await deliverBatch(boss, ctx.issue.id, delivery);
-  return delivery;
+  return merge;
 }
 
 async function runMerge(service, ctx, workspace, provider, lookup, invoke, options, state) {
   for (;;) {
     ctx.signal.throwIfAborted();
-    try {
-      const outcome = await mergeStep(service, ctx, workspace, provider, lookup, invoke, options, state);
-      if (outcome) return outcome;
-    } catch (error) {
-      await handleMergeBlocker(service, ctx, workspace, error, options, state);
-    }
+    const outcome = await mergeStepOrRepair(service, ctx, workspace, provider, lookup, invoke, options, state);
+    if (outcome) return outcome;
+  }
+}
+
+async function mergeStepOrRepair(service, ctx, workspace, provider, lookup, invoke, options, state) {
+  try {
+    return await mergeStep(service, ctx, workspace, provider, lookup, invoke, options, state);
+  } catch (error) {
+    return handleMergeBlocker(service, ctx, workspace, error, options, state);
   }
 }
 
@@ -1517,7 +1853,7 @@ async function resumeUncertainMerge(ctx, workspace, provider, lookup, state) {
   if (!pr?.merged_at) return null;
   requireMergeTarget(ctx, pr);
   state.pr = pr;
-  return observeMergedPR(state, provider, workspace, pr, state.originalHead);
+  return observeMergedPR(ctx, state, provider, workspace, pr, state.originalHead);
 }
 
 function pauseMergeForConnection(error, pr, ciCheckpoint) {

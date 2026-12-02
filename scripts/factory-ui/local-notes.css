@@ -45,14 +45,16 @@
 .local-note-row {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 2px 4px;
 }
 .local-note-row input {
-  margin-top: 4px;
+  margin: 6px 0 0;
   flex: 0 0 auto;
 }
-.local-note-title {
-  padding: 0;
+[data-note-edit] {
+  flex: 1 1 12ch;
+  padding: 3px 0;
   border: 0;
   background: none;
   color: inherit;
@@ -63,42 +65,55 @@
   line-height: 1.5;
   min-width: 0;
 }
-.local-note.is-done .local-note-title {
+[data-note-done] [data-note-edit] {
   text-decoration: line-through;
   opacity: 0.55;
 }
-.local-note details {
-  margin: 5px 0 0 22px;
-}
-.local-note summary {
-  cursor: pointer;
-  color: var(--muted);
-}
-.local-note-actions {
+[data-note-controls] {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 6px;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-inline-start: auto;
 }
-.local-note-actions button {
-  font-size: 11px;
-  padding: 3px 6px;
+.local-note-row .icon-button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
 }
-.local-note-issue {
+.local-note-row [data-note-linked-issue] {
+  width: auto;
+  padding-inline-end: 2px;
+  white-space: nowrap;
+  font-size: inherit;
+}
+[data-note-drag] {
+  cursor: grab;
+}
+[data-note-drag]:active {
+  cursor: grabbing;
+}
+[data-note-drag]::before {
+  content: '';
+  width: 8px;
+  height: 12px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 4px 4px;
+}
+.local-note[data-note-drop-target] {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
+}
+[data-note-origin-issue] {
   display: block;
   margin: 5px 0 0 22px;
 }
-#local-note-status {
+.local-note-status {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
 .local-note-editor-actions > button {
   margin-top: 5px;
   margin-inline-start: 0;
-}
-
-.local-note-row .chat-icon-button {
-  margin-inline-start: auto;
 }
 
 .local-note-icon {

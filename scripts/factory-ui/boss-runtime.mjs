@@ -1,3 +1,5 @@
+import { pumpRunCapacity, runQueueStarted } from './flow-run-capacity.mjs';
+import { bossRunQueue } from './boss-run-queue.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { reportBatchDelivery } from './boss-batch-flow.mjs';
 import { execFile } from 'node:child_process';
@@ -78,6 +80,7 @@ async function tick(service, { signal, runner, dispatch, openFlows }) {
 }
 
 async function tickRestarts(service, openFlows, url, signal) {
+  if (!bossDeliveryConfig(service.root)) return;
   const { coordination } = await ensureProjectStores(service, { display: true });
   const controller = openFlows();
   return processBossRestarts(coordination, controller, {
@@ -168,10 +171,15 @@ async function prepareBatchIssues(controller, config, boss, pending) {
   }
 }
 
-export function startBossRuntime(service, openFlows, url, manualFixer = false) {
+function canTickFixer(service, manualFixer) {
+  return !manualFixer && !['updating', 'restarting'].includes(service.autoRestart?.status()?.phase);
+}
+
+export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
   const pending = new Set();
+  service.bossBusy = () => pending.size > 0;
   const dispatch = (key, work) => {
     if (pending.has(key)) return;
     pending.add(key);
@@ -181,16 +189,32 @@ export function startBossRuntime(service, openFlows, url, manualFixer = false) {
       .finally(() => pending.delete(key));
   };
   const { signal } = controller;
+  const runQueue = () => {
+    if (!runQueueStarted(service.root)) return;
+    dispatch('run-queue', async () => {
+      if (service.serverControl.status().phase !== 'idle') return;
+      const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
+      const { entries } = await bossRunQueue(coordination).read();
+      if (entries.length) {
+        service.ownServer();
+        await pumpRunCapacity(openFlows().runCapacity);
+      }
+    });
+  };
   const runner = randomUUID();
   const run = () => {
     if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal));
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
-    if (!manualFixer) void service.fixer?.tick()?.catch(reportBossError);
+    if (canTickFixer(service, manualFixer)) dispatch('fixer', () => service.fixer?.tick());
   };
   const timer = setInterval(run, 15_000);
   timer.unref();
+  const runTimer = setInterval(runQueue, 1000);
+  runTimer.unref();
+  runQueue();
   run();
   return () => {
+    clearInterval(runTimer);
     clearInterval(timer);
     controller.abort();
   };

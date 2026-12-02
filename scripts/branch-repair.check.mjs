@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BranchRepairs, branchCheckFailure } from './factory-ui/branch-repair.mjs';
 import { branchRepairSource } from './factory-ui/branch-repair-workspace.mjs';
-import { runBranchRepair } from './factory-ui/branch-repair-runner.mjs';
+import { reconcileBranchRepair, runBranchRepair } from './factory-ui/branch-repair-runner.mjs';
 import { BlockCatalog } from './factory-ui/block-catalog.mjs';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { git } from './factory-ui/common.mjs';
@@ -431,13 +431,44 @@ test('uncertain provider ownership requires reconciliation before another repair
   await f.finish();
   assert.equal(f.repairs.view(f.issue, f.flow).status, 'interrupted');
   await assert.rejects(f.start(), /interrupted/);
+  const { id, folder } = f.repairs.read(f.issue.id);
+  const reconcile = () => f.repairs.action(f.issue, f.flow, { action: 'branch-repair-reconcile', repairId: id });
   f.repairs.reconcileWorker = async () => {
     throw Error('Original worker still active');
   };
-  await assert.rejects(f.repairs.reconcile(f.issue), /still active/);
+  await assert.rejects(reconcile(), /still active/);
+  assert.equal(f.repairs.view(f.issue, f.flow, { conflicts: ['source.txt'] }).status, 'interrupted');
   f.repairs.reconcileWorker = async () => {};
-  await f.repairs.reconcile(f.issue);
+  await reconcile();
   assert.equal(f.repairs.read(f.issue.id).status, 'interrupted');
+  assert.equal(f.repairs.view(f.issue, f.flow, { conflicts: ['source.txt'] }).status, 'retryable');
+  assert.equal(f.repairs.view(f.issue, f.flow).error, null);
+  assert.match(readFileSync(join(folder, 'run.json'), 'utf8'), /Provider disconnected during work/);
+});
+
+test('repair recovery verifies the saved Codex turn before allowing retry', async () => {
+  const record = { threadId: 'original-branch-repair', checkout: '/test/repair-checkout' };
+  let loaded = false;
+  let turnStatus = 'inProgress';
+  const connection = {
+    ready: async () => {},
+    async call(method, params) {
+      assert.equal(params.threadId, record.threadId);
+      if (method === 'thread/read') {
+        assert.equal(params.includeTurns, true);
+        return { thread: { status: { type: loaded ? 'idle' : 'notLoaded' }, turns: [{ status: turnStatus }] } };
+      }
+      assert.equal(method, 'thread/resume');
+      assert.equal(params.sandbox, 'read-only');
+      loaded = true;
+    },
+    close() {},
+  };
+  await assert.rejects(reconcileBranchRepair(record, { connection }), /still active or uncertain/);
+  assert.equal(loaded, false);
+  turnStatus = 'interrupted';
+  await reconcileBranchRepair(record, { connection });
+  assert.equal(loaded, true);
 });
 
 test('unresolved merge conflicts override an old passed branch check without changing the checkout', async (t) => {

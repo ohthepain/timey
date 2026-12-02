@@ -296,6 +296,10 @@ The project's shared authority for execution ownership, flows, attempt history,
 and pending operations. Each project selects one Coordination store across its
 Issue stores.
 
+**Boss Run slot**:
+Capacity for one issue Flow worker. A saved wait can release Run capacity while
+retaining ownership of the attempt and any Merge slot.
+
 **Boss delivery slot**:
 Authority for one Factory Merge attempt to update, verify, repair, and deliver a
 candidate to a managed repository and target branch.
@@ -310,6 +314,12 @@ the final PR, delivery receipt, and Retro in the Boss folder.
 A linked issue and separate protected PR for a demonstrated Factory defect
 that stops Work or Merge on a bug issue. The originating runner tracks the
 repair, verified restart, and continuation of the saved block.
+
+**Deferred Boss contribution**:
+An integrated issue excluded from delivery because the combined suite identified
+its change after repair stopped, or because it requires that change. Boss keeps
+the original PR, checkout, and evidence. A replacement contribution must pass
+the failed checks on the receiving batch candidate before it can integrate.
 
 **Morning handoff**:
 An approved target checkpoint at a specified time in the project's time zone.

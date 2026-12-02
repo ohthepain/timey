@@ -648,7 +648,7 @@ class StackedWork {
         attempt,
         nightRunId: this.ctx.attempt.nightRunId,
       };
-      await waitForBoss(boss, request, signal, onProgress);
+      await waitForBoss(boss, request, signal, onProgress, this.ctx.waitAtCheckpoint);
       outcome = recovered
         ? this.finishIntegration(recovered.merge, recovered.identity.target, recovered.identity)
         : await this.integrateAdmitted(child, workspace, provider, { boss, attempt });

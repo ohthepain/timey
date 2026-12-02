@@ -485,6 +485,17 @@ export async function moveFlowStartingPoint(service, ctx, point) {
   return { ...workspace, base: point.commit };
 }
 
+function deferredWorkInput(flow) {
+  const deferred = flow.reopen?.deferredBatch;
+  if (!deferred) return;
+  const { merged, workspace } = flow.pastDeliveries?.at(-1) ?? {};
+  return {
+    ...deferred,
+    originalContribution: { pr: merged?.pr, head: merged?.head, revision: merged?.revision, branch: workspace?.branch },
+    task: 'Carry the original issue change forward with the repair needed to clear the saved batch failure.',
+  };
+}
+
 function blockInput(ctx, extra = {}) {
   return JSON.stringify(
     {
@@ -494,6 +505,7 @@ function blockInput(ctx, extra = {}) {
       notes: (ctx.block.comments || []).slice(-20).map((comment) => comment.text),
       ...(ctx.sourceEvidence && { sourceIssue: ctx.sourceEvidence }),
       ...(ctx.issue.issue_group && { subIssues: groupProofRequest(ctx.issue, ctx.attempt.groupIssueIds) }),
+      ...(ctx.block.kind === 'work' && { deferredBatch: deferredWorkInput(ctx.flow) }),
       ...extra,
     },
     null,

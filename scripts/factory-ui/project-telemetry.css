@@ -25,9 +25,14 @@
 .telemetry-charts,
 .telemetry-triage {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(25rem, 100%), 1fr));
   gap: 1rem;
   align-items: start;
+}
+.telemetry-charts {
+  grid-template-columns: minmax(0, 1fr);
+}
+.telemetry-triage {
+  grid-template-columns: repeat(auto-fit, minmax(min(25rem, 100%), 1fr));
 }
 .telemetry-card,
 .telemetry-table,
@@ -41,13 +46,26 @@
   width: 100%;
   height: 12rem;
 }
+.telemetry-card h3,
+.telemetry-legend {
+  margin: 0;
+}
+.telemetry-card [data-unit] {
+  display: block;
+  margin-top: 0.5rem;
+  color: var(--muted, #c0c0c0);
+}
 .telemetry-legend,
 .telemetry-triage ul {
   list-style: none;
   padding: 0;
 }
 [data-series-color]::before {
-  content: '●';
+  content: '';
+  display: inline-block;
+  width: 0.75em;
+  border-top: 2px solid currentColor;
+  vertical-align: middle;
 }
 .telemetry-table {
   overflow: auto;

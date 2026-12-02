@@ -226,16 +226,28 @@ function evaluateContribution({ requirements = [], ...child }, records, candidat
 }
 
 export function bossClosureProof(root, file, candidate, sealedContributions) {
-  const receipt = evidenceJson(root, file) ?? {};
+  const receipt = matchingBatchReceipt(root, file, candidate);
   const contributions = sealedContributions ?? receipt.bossContributions;
-  const base = { kind: 'boss-batch', candidate };
+  const suite = batchSuite(receipt, candidate);
+  const base = { kind: 'boss-batch', candidate, ...suite };
   if (!contributions) return { ...base, children: [], scopeUnavailable: true };
-  return { ...base, children: evaluateContributions(root, receipt, candidate, contributions) };
+  const records = proofRecords(root, receipt);
+  return { ...base, children: contributions.map((child) => evaluateContribution(child, records, candidate)) };
 }
 
-function evaluateContributions(root, receipt, candidate, contributions) {
-  const records = matchesCandidate(receipt.candidate, candidate) ? proofRecords(root, receipt) : [];
-  return contributions.map((child) => evaluateContribution(child, records, candidate));
+function matchingBatchReceipt(root, file, candidate) {
+  const receipt = evidenceJson(root, file);
+  return matchesCandidate(receipt?.candidate, candidate) ? receipt : {};
+}
+
+function batchSuite({ fullSuite, checks = [] }, candidate) {
+  const requiredChecks = checks
+    .filter(({ isRequired }) => isRequired)
+    .map(({ name, context, conclusion, state }) => ({ name: name ?? context, result: conclusion ?? state }));
+  return {
+    ...(matchesCandidate(fullSuite?.tested, candidate) && { fullSuite }),
+    ...(requiredChecks.length && { requiredChecks }),
+  };
 }
 
 function distinctCommands(commands) {

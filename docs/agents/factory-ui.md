@@ -1,8 +1,21 @@
 # Local factory UI
 
-The gear beside **Flow** opens **Project settings**. It edits tracked execution
-defaults in root `folder.md` and displays the human-input rules from the project
-adapter and the contents of `.issues/triage-labels.md`.
+The Factory settings gear opens **General** first. **Auto-restart** is off by
+default. Switch it on and save to restart this Factory after Boss successfully
+merges a batch, including a one-issue batch, through the existing merge flow.
+Factory displays a pending banner while Boss is busy. Once idle, Factory
+fast-forwards the installed checkout on the target branch to the confirmed
+merge commit. Boss speaks on the Factory host before shutdown and again after
+the replacement is listening. Speech uses `say` on macOS and `espeak` on other
+hosts.
+A blocked update keeps Factory running. The banner explains the blocker and
+offers **Retry checkout update** after it is resolved. If the checkout has
+local changes, save those changes before retrying. If Git has an unfinished
+operation, inspect it in the installed checkout.
+
+The **Issues** category edits tracked execution defaults in root `folder.md`.
+**Issue Lifecycle** displays the human-input rules from the project adapter and
+the contents of `.issues/triage-labels.md`.
 On wider screens, the Settings category pane follows the width of the workspace sidebar.
 There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's
@@ -119,13 +132,13 @@ issues. Select the magnifying glass beside the count to show or hide **Badge**
 and **Attention first**. The controls start hidden. The browser remembers their
 visibility and settings, and the filters stay active when the controls are hidden.
 
-The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
-sits on the right of the second header row outside chat. Chat views omit the
-workspace breadcrumbs and Refresh. Find **Inspect UI** and **View index**
-in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
-and resume normal interaction. In Details, click the displayed model name to
-choose a model where selection is available. The **.md** menu and definition
-refresh wand appear on the same row.
+The pen beside the issue title opens **Edit nickname**. Open views update as
+saved data changes. In Project Issues, **Refresh queue** checks remote queue
+data on demand. Find **Inspect UI** and **View index** in the workspace sidebar
+footer. Click **Inspect UI** again to exit inspection and resume normal
+interaction. In Details, click the displayed model name to choose a model
+where selection is available. The **.md** menu and definition refresh wand
+appear on the same row.
 Opening an unattempted issue aligns Starting point with the graph viewport's top.
 Starting point includes a Git branch selector. It lists local and cached remote
 branches by latest commit date, newest first. Branches sharing a commit remain
@@ -595,6 +608,10 @@ Opening, reopening or switching conversations starts at the latest retained
 message. A conversation that stays open follows new messages at the bottom and
 preserves the reader’s position when they scroll up.
 
+Discuss saves the draft text, attachments, and selected skills together.
+If the saved model is unavailable, the draft still saves. Choose an available
+model to send it.
+
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
 note conversation offers actions based on the saved note and its neighbors.
@@ -613,12 +630,14 @@ proposal changes before you confirm, resolve it again before deleting it.
 
 ## Project Metrics and Tests
 
-**Metrics** uses one date range for heap use, work in progress, issue openings
-and closures, and GitHub CI test failures. Each running Factory instance has
-its own heap series. Gaps mark periods without a sample. Work totals deduplicate
-action IDs and issue IDs across servers at each sample. Automated readiness
-polling counts as active work. Human, permission, PR review, and shared storage
-waits stay out of these totals.
+**Metrics** applies one date range to three full-width charts. **Work and issue
+activity** shows active actions, active issues, issues opened, and issues closed
+on a shared count axis. Active totals show the peak for each interval after
+deduplicating action and issue IDs across servers at each sample. Automated
+readiness polling counts as active work. Human, permission, PR review, and
+shared storage waits stay out of these totals. **GitHub CI test failures** uses
+its own count axis. **Node.js heap usage** shows a series in MiB for each running
+Factory instance, with gaps where samples are missing.
 
 Collection begins when Factory first connects to the project's PostgreSQL
 telemetry store. Factory can use `FACTORY_METRICS_DB_URL` or an existing

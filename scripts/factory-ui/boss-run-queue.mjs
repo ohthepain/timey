@@ -1,0 +1,195 @@
+import { randomUUID } from 'node:crypto';
+import { assertStoreState, sameOwner, validIdentity } from './stores/coordination.mjs';
+
+const key = 'boss/run';
+const initial = () => ({ limit: null, entries: [] });
+const matchesClaim = (claim, owner) => (claim ? sameOwner(claim, owner) : !owner);
+
+export function bossRunQueue(store) {
+  async function read() {
+    return (await store.get(key))?.value ?? initial();
+  }
+
+  async function find(issueId) {
+    return (await read()).entries.find((entry) => entry.issueId === issueId);
+  }
+
+  async function has(ticket) {
+    const entry = await find(ticket.issueId);
+    return entry?.id === ticket.id;
+  }
+
+  async function snapshot() {
+    return (await store.get(key)) ?? { revision: null, value: initial() };
+  }
+
+  async function update(change) {
+    for (;;) {
+      const current = await snapshot();
+      const effect = await change(current.value);
+      if (!effect) return;
+      if (await save(current, effect.expected)) return effect.result;
+    }
+  }
+
+  async function save({ revision, value }, expected = []) {
+    try {
+      await store.commit('boss-run/' + randomUUID(), [{ key, revision }, ...expected], [{ key, value }]);
+      return true;
+    } catch (error) {
+      if (error.code !== 'STORE_CONFLICT') throw error;
+      return false;
+    }
+  }
+
+  function configure(limit) {
+    assertStoreState(
+      limit === null || (Number.isSafeInteger(limit) && limit >= 1),
+      'BOSS_RUN_LIMIT',
+      'Enter a positive whole number or leave the Run limit blank.'
+    );
+    return update((state) => {
+      state.limit = limit;
+      return { result: { limit } };
+    });
+  }
+
+  function request(intent) {
+    validIdentity(intent.issueId);
+    return update((state) => {
+      assertStoreState(
+        !state.entries.some(({ issueId }) => issueId === intent.issueId),
+        'BOSS_RUN_REQUESTED',
+        'This issue already has a Boss Run request.'
+      );
+      const ticket = {
+        ...intent,
+        id: randomUUID(),
+        runnerId: store.runnerId,
+        state: 'queued',
+        reason: 'Waiting for Run capacity.',
+      };
+      state.entries.push(ticket);
+      return { result: ticket };
+    });
+  }
+
+  function hasCapacity({ entries, limit }) {
+    return limit === null || entries.filter(({ state }) => state === 'granted').length < limit;
+  }
+
+  function canGrant(entry, session) {
+    return [
+      entry.state === 'queued',
+      entry.runnerId === store.runnerId,
+      !entry.owner || entry.session === session,
+    ].every(Boolean);
+  }
+
+  function reserve(entry, session) {
+    Object.assign(entry, { state: 'granted', session });
+    if (!entry.owner) {
+      entry.reservedUntil = Date.now() + 60_000;
+      entry.reservation = randomUUID();
+    }
+    delete entry.reason;
+  }
+
+  async function claimFor(issueId) {
+    const claimKey = 'claims/' + issueId;
+    return (await store.get(claimKey)) ?? { key: claimKey, revision: null, value: null };
+  }
+
+  function grant(ticket, session) {
+    return update(async (state) => {
+      const entry = state.entries.find(({ id }) => id === ticket.id);
+      if (![entry, hasCapacity(state)].every(Boolean)) return;
+      if (!canGrant(entry, session)) return;
+      const { key: claimKey, value, revision } = await claimFor(entry.issueId);
+      if (!matchesClaim(value, entry.owner)) return;
+      reserve(entry, session);
+      return { result: entry, expected: [{ key: claimKey, revision }] };
+    });
+  }
+
+  // Include this condition and write in the same commit that saves the Flow attempt and claim.
+  async function bind(ticket, owner) {
+    const current = await store.get(key);
+    const entry = current?.value.entries.find(({ id }) => id === ticket.id);
+    assertStoreState(
+      entry?.state === 'granted' && entry.reservation === ticket.reservation && entry.reservedUntil > Date.now(),
+      'BOSS_RUN_CANCELLED',
+      'The Boss Run reservation ended before the attempt could start.'
+    );
+    entry.owner = owner;
+    delete entry.reservedUntil;
+    return {
+      expected: { key, revision: current.revision },
+      write: { key, value: current.value },
+    };
+  }
+
+  function transition(ticket, next, reason) {
+    return update((state) => {
+      const index = state.entries.findIndex(
+        ({ id, reservation }) => id === ticket.id && reservation === ticket.reservation
+      );
+      if (index < 0) return;
+      const entry = state.entries[index];
+      state.entries.splice(index, 1);
+      if (next) state.entries.push({ ...entry, state: next, reason });
+      return { result: true };
+    });
+  }
+
+  function cancel(issueId) {
+    return update((state) => {
+      const entry = state.entries.find((row) => row.issueId === issueId && !row.owner);
+      if (!entry) return;
+      state.entries = state.entries.filter(({ id }) => id !== entry.id);
+      return { result: true };
+    });
+  }
+
+  function reconcile(session, isActive) {
+    return update(async (state) => {
+      const keep = [];
+      const previous = JSON.stringify(state.entries);
+      for (const entry of state.entries) {
+        if (await retain(entry, session, isActive)) keep.push(entry);
+      }
+      if (JSON.stringify(keep) === previous) return;
+      state.entries = keep;
+      return {};
+    });
+  }
+
+  function retain(entry, session, isActive) {
+    const localRunner = entry.runnerId === store.runnerId;
+    if ([localRunner, entry.createdBy, entry.createdBy !== session].every(Boolean)) return false;
+    if (!entry.session) return true;
+    return retainReservation(entry, localRunner && entry.session !== session, isActive);
+  }
+
+  function retainReservation(entry, restarted, isActive) {
+    if (!entry.owner) return preserveReservation(entry, restarted);
+    if (entry.runnerId === store.runnerId) return !restarted && isActive(entry);
+    return ownsRunClaim(entry);
+  }
+
+  function preserveReservation(entry, restarted) {
+    if (!restarted && entry.reservedUntil > Date.now()) return true;
+    delete entry.session;
+    delete entry.reservedUntil;
+    delete entry.reservation;
+    entry.state = 'queued';
+    entry.reason = 'Waiting for Run capacity.';
+    return true;
+  }
+
+  async function ownsRunClaim(entry) {
+    const { value } = await claimFor(entry.issueId);
+    return sameOwner(value, entry.owner);
+  }
+  return { store, read, find, has, configure, request, grant, bind, transition, cancel, reconcile };
+}

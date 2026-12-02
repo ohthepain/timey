@@ -34,7 +34,9 @@ share the store. See the [local notes design](../plans/local-notes.md).
 | Verification checkpoints | `scripts/verify.mjs`, `scripts/audit-result.mjs`, `.githooks/pre-commit`                                                                                                                                             | Isolated staged/working snapshots, strict audit and step evidence                                                                                                                                                   |
 | Factory controls         | `scripts/factory.mjs`, `scripts/factory-ledger.mjs`, `scripts/factory-interface.mjs`, `scripts/factory-status.mjs`, `scripts/factory-ui/flow.html`, [interface guide](factory.md), [factory UI guide](factory-ui.md) | Issue listing and responsive navigation, ledger CLI, saved progress, timers, manual decisions, explicit strategy verification retries and guarded worker dispatch                                                   |
 
-Boss coordination reads and writes the project's Coordination store through
+The Boss Run queue uses an atomic Coordination store record in
+`boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
+returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
 existing target refresh, focused checks, repair, and protected GitHub merge.
 For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
@@ -451,7 +453,7 @@ snapshot. `stores/runtime.mjs` performs initial synchronization when no snapshot
 exists, explicit refresh, and fresh mutation admission. Single-issue actions and selected bulk actions
 refresh their selected reports, flows, claims, and commands. Scoped snapshots
 retain other issues and their saved coordination state. Queue-wide operations
-and unscoped Refresh still read the complete queue. Local controls and previews
+and unscoped refresh requests still read the complete queue. Local controls and previews
 that use saved context skip snapshot refresh. Cached startup uses saved
 state and does not start a background refresh. Storage status retains its last
 confirmed check time and an explicit null warning after recovery. Failed refreshes
@@ -470,7 +472,7 @@ issues after confirmed publication. Cold startup still builds the initial snapsh
 Completed Flow capture retries refresh their saved issue before checking whether
 another runner deleted or moved it. `FlowService.storageView` consumes that status
 without repeating the project refresh. Selected-issue evidence loads once and
-can reload on explicit Refresh. Explicit file reads await evidence hydration.
+can reload on an explicit refresh request. Explicit file reads await evidence hydration.
 Flow persists
 observed PR changes in the background and shows merged issues read-only immediately.
 Flow actions reuse the fresh admission already performed by the authenticated
@@ -563,6 +565,8 @@ bounded retention and failed-recovery lock preservation.
 `factory-ui/server-control.mjs` counts live actions, unfinished saved runs, cleanup
 and temporary chats. It blocks new UI work while paused or draining.
 `restart-process.mjs` hands the installed listener to a replacement process.
+`boss-auto-restart.mjs` queues confirmed Boss target merges, checks and advances
+the installed checkout, and records the Boss announcements around the handoff.
 `server-control-ui.js` owns the header controls
 and reconnects without replacing the page or its draft. Disposable process and
 transport tests live in `factory-server-control.check.mjs`.
@@ -841,6 +845,10 @@ the comparison target, failed and passing CI run identifiers, and the confirmed
 merge commit and its parents. Factory checks the saved attachment digests
 before publishing the delivery result. Retrospection materializes the index
 and linked failure output from retained issue evidence for review.
+`flow-retro-delivery.mjs` recovers an unlinked local index by Merge attempt ID
+and matches Boss contributions to child Merge receipts by issue, PR, candidate,
+and integration revision. Retro exports the recorded repair order, associated
+turns, and revision-specific proof, with gaps for unavailable evidence.
 `branch-repair.mjs` owns issue-page branch repair runs and approval. It checks
 the selected model against Factory's provider settings before preparing the
 isolated checkout or opening a repair session, and retains setup failures in
@@ -1259,8 +1267,8 @@ The shared Flow UI owns the card layout, inspector sections, and controls.
 Selecting a block renders its saved details without an automatic mutation
 request. Start and explicit definition updates retain their server-side freshness
 and ownership checks. `flow-observer.mjs` retains PR observations under the local
-store-runtime directory across navigation and restart. Explicit Refresh updates
-only the current view; missing observations can fetch once. Authentication
+store-runtime directory across navigation and restart. Explicit refresh requests
+update the current view, and missing observations can fetch once. Authentication
 sessions in `github-app.mjs` share token caching and in-flight authentication
 across providers with the same project, repository, and credential identity.
 `factory-ui/view-sources.mjs` exposes the catalog's source locations to

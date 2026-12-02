@@ -192,15 +192,18 @@
       const id = selectedId;
       if (!id || !canSaveForm()) return;
       const snapshot = { text: draft.value, attachments: [...attachments] };
-      const snapshotSettings = { skills: skillComposer.skills() };
+      const skills = skillComposer.skills();
       const basis = JSON.stringify(snapshot);
       remember();
       try {
         const previous = draftSave;
         draftSave = (async () => {
           await previous.catch(() => {});
-          await post('project-discuss-action', { action: 'settings', conversationId: id, settings: snapshotSettings });
-          return post('project-discuss-action', { action: 'draft', conversationId: id, draft: snapshot });
+          return post('project-discuss-action', {
+            action: 'draft',
+            conversationId: id,
+            draft: { ...snapshot, skills },
+          });
         })();
         const result = await draftSave;
         if (hasDraft(id, basis)) {

@@ -89,10 +89,10 @@ export async function activityBrowserChecks({ page, project, service, poll, scre
     assert.ok(Math.abs(mobile.center - mobile.regionCenter) < 1);
     await screenshot('issue-activity-mobile');
     needsInput = true;
-    await page.locator('#refresh').click();
+    service.flowChanges.notify();
     await indicator.waitFor({ state: 'detached' });
     needsInput = false;
-    await page.locator('#refresh').click();
+    service.flowChanges.notify();
     await indicator.waitFor();
     pending.completion.resolve({ summary: 'The held work finished.' });
     await poll(
@@ -106,10 +106,10 @@ export async function activityBrowserChecks({ page, project, service, poll, scre
       const current = repairView.call(repairs, issue, ...args);
       return issue.id === id ? { ...current, status: repairStatus } : current;
     };
-    await page.locator('#refresh').click();
+    service.flowChanges.notify();
     await indicator.waitFor();
     repairStatus = 'ready';
-    await page.locator('#refresh').click();
+    service.flowChanges.notify();
     await indicator.waitFor({ state: 'detached' });
     writeFileSync(join(output, 'activity-indicator.json'), JSON.stringify({ before, after, mobile }, null, 2) + '\n');
   } finally {
