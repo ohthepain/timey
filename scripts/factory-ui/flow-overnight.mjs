@@ -587,6 +587,7 @@ export class FlowOvernight {
         if (!this.canAdvance(run)) return;
         const current = this.readRoute(row.id);
         this.flows.requireActionRevision(ticket, current.flow);
+        await requireBossCheckpoint(this.flows.service, current.flow, block);
         await this.runBlock(current.issue, current.flow, block, current.entries);
         return true;
       },

@@ -114,7 +114,7 @@ function runnableTicket(capacity, { state, issueId, owner, createdBy, runnerId }
 export async function pumpRunCapacity(capacity) {
   const queue = capacity.queue();
   if (!queue || capacity.closed) return;
-  await queue.reconcile(capacity.session);
+  await queue.reconcile(capacity.session, (entry) => capacity.slots.get(entry.issueId)?.id === entry.id);
   const { entries } = await queue.read();
   for (const ticket of entries.filter((entry) => runnableTicket(capacity, entry, queue.store.runnerId))) {
     await dispatchTicket(queue, capacity, ticket);

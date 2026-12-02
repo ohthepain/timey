@@ -151,12 +151,12 @@ export function bossRunQueue(store) {
     });
   }
 
-  function reconcile(session) {
+  function reconcile(session, isActive) {
     return update(async (state) => {
       const keep = [];
       const previous = JSON.stringify(state.entries);
       for (const entry of state.entries) {
-        if (await retain(entry, session)) keep.push(entry);
+        if (await retain(entry, session, isActive)) keep.push(entry);
       }
       if (JSON.stringify(keep) === previous) return;
       state.entries = keep;
@@ -164,16 +164,16 @@ export function bossRunQueue(store) {
     });
   }
 
-  function retain(entry, session) {
+  function retain(entry, session, isActive) {
     const restarted = [entry.runnerId === store.runnerId, entry.session !== session].every(Boolean);
     if ([restarted, entry.createdBy].every(Boolean)) return false;
     if (!entry.session) return true;
-    return retainReservation(entry, restarted);
+    return retainReservation(entry, restarted, isActive);
   }
 
-  function retainReservation(entry, restarted) {
+  function retainReservation(entry, restarted, isActive) {
     if (!entry.owner) return preserveReservation(entry, restarted);
-    if (restarted) return false;
+    if (entry.runnerId === store.runnerId) return !restarted && isActive(entry);
     return ownsRunClaim(entry);
   }
 
