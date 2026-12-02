@@ -33,6 +33,7 @@ const workChecks = args.includes('--work-checks');
 const requiredAudit = staged || workChecks;
 const writeFormat = workChecks && args.includes('--write-format');
 const step = args.includes('--step');
+const bossCompatibility = args.includes('--boss-compatibility');
 const baseIndex = args.indexOf('--base');
 const ciIndex = args.indexOf('--ci-suite');
 const ciSuite = ciIndex < 0 ? null : args[ciIndex + 1];
@@ -44,7 +45,7 @@ const stackBrowserParts = args.includes('--stack-browser-parts')
   : [];
 const stackBrowserNames = new Set(stackBrowserParts.map(([name]) => name));
 const isBrowserCheck = (name) =>
-  stackBrowserNames.has(name) || ['browser', 'flow-browser', 'timey-browser'].includes(name);
+  stackBrowserNames.has(name) || ['browser', 'flow-browser', 'timey-browser', 'boss-merge-browser'].includes(name);
 // Preserve the source index (including an alternate hook index), but never leak
 // repository-local Git variables into the disposable clone or child checks.
 const sourceEnv = { ...process.env };
@@ -252,17 +253,35 @@ async function checkExecutionPreflight() {
 
 async function runVerificationChecks() {
   if (ciSuite !== 'early') await checkExecutionPreflight();
+  return bossCompatibility ? runBossCompatibilityChecks() : runDeliveryChecks();
+}
+
+async function runDeliveryChecks() {
   if (ciSuite) mkdirSync(testResultOutput, { recursive: true });
   await runStackBrowserParts();
   for (const [name, command, ...args] of verificationCommands()) await run(name, command, args);
 }
 
-async function runStackBrowserParts() {
-  const outcomes = await Promise.allSettled(
-    stackBrowserParts.map(([name, part]) =>
-      run(name, process.execPath, ['scripts/flow-browser.mjs', '--ci-part=' + part])
-    )
+function runBossCompatibilityChecks() {
+  return runParallelChecks([
+    [
+      'boss-metadata-publication',
+      '--test',
+      '--test-name-pattern=^Update Branch block(s publish admission and completion in two Git metadata commits| publication failure leaves no local execution or shared claim)$',
+      'scripts/project-stores-flow.check.mjs',
+    ],
+    ['boss-merge-browser', 'scripts/flow-browser.mjs', '--ci-part=2', '--live-verification', '--merge-target-update'],
+  ]);
+}
+
+function runStackBrowserParts() {
+  return runParallelChecks(
+    stackBrowserParts.map(([name, part]) => [name, 'scripts/flow-browser.mjs', '--ci-part=' + part])
   );
+}
+
+async function runParallelChecks(checks) {
+  const outcomes = await Promise.allSettled(checks.map(([name, ...args]) => run(name, process.execPath, args)));
   const interrupted = outcomes.find(({ status }) => status === 'rejected');
   if (interrupted) throw interrupted.reason;
 }

@@ -287,6 +287,10 @@ function runMerge(f, world, pr, id, runs, setup) {
       await setup?.verifyLocal?.(workspace);
       return { evidence: [] };
     },
+    async verifyBossCompatibility(_ctx, workspace) {
+      const head = git(workspace.checkout, 'rev-parse', 'HEAD');
+      return (await setup?.verifyCompatibility?.(head)) ?? [];
+    },
     async verifyStack(_ctx, workspace, folder, _execute, commands) {
       const head = git(workspace.checkout, 'rev-parse', 'HEAD');
       const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
@@ -361,18 +365,42 @@ test('published Merge requests integrate in order, then final Merge retests the 
     world.onReady(null);
   });
   const interrupted = new AbortController();
+  const compatibility = [];
   world.afterMerge(({ number }) => {
     if (number !== finalPR.number) return;
     interrupted.abort();
     throw interrupted.signal.reason;
   });
   await assert.rejects(
-    runMerge(restarted, world, finalPR, 'final-merge', runs, { batch, signal: interrupted.signal }),
+    runMerge(restarted, world, finalPR, 'final-merge', runs, {
+      batch,
+      signal: interrupted.signal,
+      verifyCompatibility(head) {
+        assert.ok(!runs.some((run) => run.kind === 'full' && run.head === head));
+        compatibility.push(head);
+      },
+    }),
     (error) => {
       assert.equal(error.name, 'AbortError');
       const { intervals } = JSON.parse(readFileSync(error.evidence.find(({ key }) => key === 'mergeTiming').path));
       const repairReady = intervals.find(({ phase }) => phase === 'repair-pr-readiness');
       const publication = intervals.find(({ phase, pr }) => phase === 'publication' && pr === repairReady.pr);
+      const checked = intervals.filter(({ phase }) => phase === 'boss-compatibility');
+      assert.deepEqual(
+        checked.map(({ revision }) => revision),
+        compatibility
+      );
+      for (const { revision, startedAt } of checked) {
+        const available = intervals.find(
+          (entry) => entry.phase === 'candidate-available' && entry.revision === revision
+        );
+        assert.ok(available.finishedAt <= startedAt);
+      }
+      assert.ok(
+        checked.some(
+          ({ revision, finishedAt }) => revision === repairReady.revision && finishedAt <= publication.startedAt
+        )
+      );
       assert.equal(repairReady.attemptId, 'final-merge');
       assert.equal(publication.revision, repairReady.revision);
       assert.equal(publication.tree, repairReady.tree);
