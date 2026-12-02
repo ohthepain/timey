@@ -282,7 +282,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     const location = issue?.location;
     const closed = location === 'closed' || issue?.status === 'closed';
     const playing = ['playing', 'waiting'].includes(state.view?.autoplay?.mode);
-    if (playing) return 'pause';
+    if (playing || state.view?.runRequest?.state === 'queued') return 'pause';
     if (!issue || location === 'archive' || issue.batchDeliveryPending || state.view?.grouping?.master) return 'hidden';
     if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
     if (closed || issue.readOnly) return 'hidden';
@@ -3633,6 +3633,16 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     return playing || issueWorking() ? activeSpinner(blocks.find(blockWorking) || { kind: 'issue' }) : '';
   }
 
+  function renderPlaybackStatus(blocks, playback, playing) {
+    const run = state.view?.runRequest;
+    $('stop-queued-run').hidden = run?.state !== 'queued' || Boolean(state.view?.issue?.ownership);
+    const retry = blockerRetryProgress();
+    const status = playback?.userPaused
+      ? 'Paused'
+      : run?.reason || [retry?.label, retry?.text].filter(Boolean).join(' · ');
+    $('playback-status').innerHTML = status ? escape(status) : playbackSpinner(blocks, playback, playing);
+  }
+
   function renderPlayback(blocks) {
     const playback = state.view?.autoplay;
     const playing = playback?.mode === 'playing' || playback?.mode === 'waiting';
@@ -3644,12 +3654,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     waitingButton.textContent = waiting ? waiting.label + ' needs confirmation' : '';
     waitingButton.dataset.block = waiting?.id || '';
     const input = state.view?.agentApprovals?.[0]?.scope ? null : state.view?.humanInput;
-    const retry = blockerRetryProgress();
-    $('playback-status').innerHTML = playback?.userPaused
-      ? 'Paused'
-      : retry
-        ? escape([retry.label, retry.text].filter(Boolean).join(' · '))
-        : playbackSpinner(blocks, playback, playing);
+    renderPlaybackStatus(blocks, playback, playing);
     const blocker = state.view?.lastBlockingError;
     const reason = playback?.reason;
     const result = input?.message || (reason === blocker?.message ? '' : reason) || '';
@@ -5584,6 +5589,9 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   $('discard-work').addEventListener('click', () => {
     if (window.confirm('Discard this paused run and release its retained evidence?'))
       void action('discard-work', { confirmed: true });
+  });
+  $('stop-queued-run').addEventListener('click', () => {
+    void action('stop', { blockId: state.view?.runRequest?.blockId });
   });
   $('issue-playback').addEventListener('click', () => {
     const mode = playbackAction(state.view?.flow?.blocks || []);

@@ -1,3 +1,5 @@
+import { pumpRunCapacity } from './flow-run-capacity.mjs';
+import { bossRunQueue } from './boss-run-queue.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { reportBatchDelivery } from './boss-batch-flow.mjs';
 import { execFile } from 'node:child_process';
@@ -165,6 +167,16 @@ export function startBossRuntime(service, openFlows, manualFixer = false) {
       .finally(() => pending.delete(key));
   };
   const { signal } = controller;
+  const runQueue = () =>
+    dispatch('run-queue', async () => {
+      if (service.serverControl.status().phase !== 'idle') return;
+      const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
+      const { entries } = await bossRunQueue(coordination).read();
+      if (entries.length) {
+        service.ownServer();
+        await pumpRunCapacity(openFlows().runCapacity);
+      }
+    });
   const runner = randomUUID();
   const run = () => {
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
@@ -172,8 +184,12 @@ export function startBossRuntime(service, openFlows, manualFixer = false) {
   };
   const timer = setInterval(run, 15_000);
   timer.unref();
+  const runTimer = setInterval(runQueue, 1000);
+  runTimer.unref();
+  runQueue();
   run();
   return () => {
+    clearInterval(runTimer);
     clearInterval(timer);
     controller.abort();
   };

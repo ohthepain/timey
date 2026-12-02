@@ -121,15 +121,20 @@ async function newMessage(store, message) {
   return bossReplyWrites(store, message);
 }
 
-export async function waitForBoss(boss, request, signal, progress) {
-  let announced = false;
-  for (;;) {
-    signal.throwIfAborted();
-    if (await boss.requestSlot(request)) return;
-    await waitForAdmission(boss, announced, progress);
-    announced = true;
-    await delay(1000, undefined, { signal });
-  }
+export async function waitForBoss(boss, request, signal, progress, checkpoint) {
+  signal.throwIfAborted();
+  if (await boss.requestSlot(request)) return;
+  await waitForAdmission(boss, false, progress);
+  const wait = async () => {
+    do {
+      await delay(1000, undefined, { signal });
+      signal.throwIfAborted();
+      if (await boss.requestSlot(request)) return;
+      await waitForAdmission(boss, true, progress);
+    } while (true);
+  };
+  if (checkpoint) await checkpoint('Waiting for the Boss Merge slot.', wait);
+  else await wait();
 }
 
 async function waitForAdmission(boss, announced, progress) {

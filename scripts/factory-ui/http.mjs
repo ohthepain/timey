@@ -1,3 +1,4 @@
+import { bossRunQueue } from './boss-run-queue.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
@@ -486,6 +487,7 @@ function storeReadNeeded(path, query) {
     '/api/issue-discuss',
     '/api/night-discuss',
     '/api/boss-chat',
+    '/api/project-run-capacity',
     '/api/investigation-reports',
   ].includes(path);
 }
@@ -855,6 +857,7 @@ async function read(service, request, response, owner) {
       readProviderConfig(service.root) ? providerSettings(service.root) : { providers: [] },
     '/api/ai-providers': () => providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
     '/api/project-settings': () => readProjectSettingsOverview(service),
+    '/api/project-run-capacity': () => runCapacitySettings(service),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).view(),
     '/api/project-asset-storage': () =>
       url.searchParams.has('status')
@@ -1279,15 +1282,26 @@ function discussView(service, conversation, owner) {
   return discuss.coordinationView(discuss.view(conversation, owner));
 }
 
+async function runCapacitySettings(service) {
+  const store = service.projectStores?.coordination;
+  const run = store && (await bossRunQueue(store).read());
+  return { runCapacity: { limit: run?.limit ?? null } };
+}
+
 async function bossView(service) {
   const store = service.projectStores?.coordination;
   if (!store) return { targets: [], messages: [], status: 'sleeping' };
-  const [targets, messages] = await Promise.all([
+  const [targets, messages, run] = await Promise.all([
     store.list('boss/targets/', ({ value }) => (value.managed ? value : undefined)),
     bossMessages(store),
+    bossRunQueue(store).read(),
   ]);
-  const awake = messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
+  const awake = run.entries.length || messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
   return {
+    run: {
+      limit: run.limit,
+      entries: run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason })),
+    },
     targets: targets.map((target) => bossTargetView(service.root, target)),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
     status: awake ? 'awake' : 'sleeping',

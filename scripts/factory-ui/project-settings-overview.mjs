@@ -1,3 +1,4 @@
+import { bossRunQueue } from './boss-run-queue.mjs';
 import { githubFetch } from './github-http.mjs';
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
@@ -264,6 +265,11 @@ export function changeProjectSettings(service, input) {
     'test-storage': () =>
       sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root),
     'save-storage': () => saveStorage(service, input),
+    'save-run-capacity': async () => {
+      const store = service.projectStores?.coordination;
+      requireThat(store, 'Open the project Coordination store before changing Run capacity.');
+      return { runCapacity: await bossRunQueue(store).configure(input.limit) };
+    },
   };
   requireThat(Object.hasOwn(actions, input.action), 'Choose a supported project Settings action.');
   return actions[input.action]();
