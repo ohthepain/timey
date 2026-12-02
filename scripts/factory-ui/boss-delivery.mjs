@@ -2,6 +2,7 @@ import {
   assignBatch,
   assignedBatch,
   batchForIssue,
+  deferredContribution,
   recordBatchLanding,
   sealBatch,
   usesBossBatches,
@@ -146,7 +147,51 @@ export async function assignmentFor(boss, attempt) {
   const { value: target } = await boss.store.get(boss.key);
   const entry = target.queue.find((item) => item.attempt === attempt);
   const batch = assignedBatch(target, entry);
-  if (batch) return { batch, previousBranches: entry.previousBranches ?? [] };
+  if (batch)
+    return {
+      batch,
+      deferred: deferredContribution(target, entry.issue),
+      previousBranches: entry.previousBranches ?? [],
+    };
+}
+
+export function deferBatchContributions(boss, attempt, issue, decision) {
+  return boss.update((target) => {
+    const batch = requireDeferrableBatch(target, attempt, issue);
+    (batch.rebuilds ??= []).push(decision);
+    batch.deferrals ??= {};
+    for (const id of decision.excluded) deferContribution(batch, id, decision);
+    return batch;
+  });
+}
+
+function requireDeferrableBatch(target, attempt, issue) {
+  requireHolder(target, attempt);
+  const batch = target.batches.find((entry) => entry.issue === issue);
+  assertStoreState(
+    [target.holder === attempt, !target.writes[attempt], batch?.sealedAt, !batch?.delivery].every(Boolean),
+    'BOSS_BATCH_CHANGED',
+    'Reconcile the Boss batch before deferring a contribution.'
+  );
+  return batch;
+}
+
+function deferContribution(batch, id, { culprit, failure }) {
+  const contribution = batch.included[id];
+  assertStoreState(contribution, 'BOSS_BATCH_CHANGED', 'The deferred contribution is no longer in the batch.');
+  delete batch.included[id];
+  const checks = failure.checks.join(', ');
+  batch.deferrals[id] = {
+    contribution,
+    deferralId: batch.issue + ':' + failure.head,
+    checks: failure.checks,
+    reason:
+      id === culprit
+        ? 'After repair stopped, removing this contribution cleared ' +
+          checks +
+          '. A replacement must pass those checks.'
+        : 'This contribution requires ' + culprit + ', which Boss deferred after ' + checks + ' failed.',
+  };
 }
 
 export function deliverBatch(boss, issue, delivery) {
@@ -165,6 +210,8 @@ export function deliverBatch(boss, issue, delivery) {
 
 function contributionStatus(target, issue) {
   const integrated = batchForIssue(target, issue);
+  const deferred = deferredContribution(target, issue);
+  if (deferred) return deferredStatus(deferred);
   const entry = target.queue.find((item) => item.issue === issue);
   const batch = integrated ?? assignedBatch(target, entry);
   if (!batch) return;
@@ -174,6 +221,18 @@ function contributionStatus(target, issue) {
     branches: contributionBranches(batch, entry),
     status: integrationStatus(batch, integrated),
     issueReady: Boolean(batch.issueReady),
+  };
+}
+
+function deferredStatus({ batch, deferralId, reason }) {
+  return {
+    issue: batch.issue,
+    branch: batch.branch,
+    branches: [batch.branch],
+    issueReady: Boolean(batch.issueReady),
+    status: 'Deferred',
+    deferralId,
+    reason,
   };
 }
 
@@ -343,6 +402,20 @@ export class BossDelivery {
     );
     await this.finish(attempt, { paused: outcome === 'rejected', result: observed });
   }
+}
+
+export async function priorUndeliveredDeferrals(boss, issue) {
+  const target = (await boss.store.get(boss.key))?.value;
+  const batches = savedBatches(target);
+  const current = batches.findIndex((batch) => batch.issue === issue);
+  return batches
+    .slice(0, current)
+    .filter((batch) => !batch.delivery)
+    .flatMap(batchDeferrals);
+}
+
+function batchDeferrals(batch) {
+  return Object.entries(batch.deferrals ?? {});
 }
 
 function admit(target, request, now, id) {
