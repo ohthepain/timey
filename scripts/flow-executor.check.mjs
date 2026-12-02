@@ -4322,8 +4322,12 @@ void test('Merge waits for newly published checks to register before merging', a
 void test('Merge refreshes the target while waiting for CI and incorporates an advance during the wait', async (t) => {
   let pending = 3;
   let fetches = 0;
+  let fetchesAtReadiness;
+  let fetchesAtPreviousWait = 0;
   const f = mergeFixture(t, {
     onReady() {
+      assert.ok(fetches > fetchesAtPreviousWait, 'Refresh the target before polling GitHub readiness.');
+      fetchesAtReadiness = fetches;
       if (pending) throw Object.assign(Error('Required checks pending'), { code: 'STRATEGY_PENDING' });
     },
     onGit(args) {
@@ -4331,7 +4335,8 @@ void test('Merge refreshes the target while waiting for CI and incorporates an a
     },
     onWait(advance) {
       if (!pending) return;
-      assert.equal(fetches, 2 * (4 - pending), 'Refresh the target before and after each pending readiness request.');
+      assert.ok(fetches > fetchesAtReadiness, 'Refresh the target after pending GitHub readiness.');
+      fetchesAtPreviousWait = fetches;
       assert.equal(
         f.observations.some(({ operation }) => operation === 'verify'),
         false

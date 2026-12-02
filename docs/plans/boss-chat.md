@@ -185,7 +185,8 @@ and hide Close while it awaits delivery. Restore Close once the batch is
 The Boss seals the batch when its queue is empty and no merge holds its slot,
 or when a configured cutoff arrives. At cutoff the active merge may finish.
 Subsequent slots go to the next batch. Retarget an already-published PR that
-rolls over to the next temporary branch and rerun its focused checks there.
+rolls over only after merging the next temporary branch into the issue checkout,
+resolving conflicts, and running the focused checks against that branch.
 
 Create or resume one Factory-owned issue per sealed batch in the **Boss**
 folder. It owns the temporary branch, final PR, and **Publish PR → Merge** flow.
