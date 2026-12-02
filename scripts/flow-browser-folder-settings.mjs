@@ -49,7 +49,15 @@ async function writeFixtureIssues(project, ids, folderId) {
   }
 }
 
-export async function flowFolderSettingsBrowserChecks({ page, project, service, logs, screenshot, poll }) {
+export async function flowFolderSettingsBrowserChecks({
+  page,
+  project,
+  service,
+  logs,
+  screenshot,
+  poll,
+  scenarioPageErrors,
+}) {
   return withBrowserScenarioFixture({ project, service }, async () => {
     const executionCount = logs.execution.length;
     const modelCallCount = logs.modelCalls.length;
@@ -265,7 +273,7 @@ export async function flowFolderSettingsBrowserChecks({ page, project, service, 
     assert.equal(child.is_default_folder, false);
 
     assert.equal(logs.modelCalls.length, modelCallCount);
-    assert.deepEqual(logs.pageErrors, []);
+    assert.deepEqual(scenarioPageErrors(), []);
     const inbox = await api('folder-settings?folder=Inbox');
     await api('folder-settings', {
       folder: 'Inbox',
