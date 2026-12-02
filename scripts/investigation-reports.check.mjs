@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { factoryGitFixture } from './git-fixture.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
+import { retainedContentReferences } from './factory-ui/project-asset-retained-content.mjs';
 import { InvestigationOutputs } from './factory-ui/investigation-outputs.mjs';
 import { listAvailableSkills, skillInputs } from './factory-ui/skills.mjs';
 import { defaultIssueFolder } from './factory-ui/issue-folder-settings.mjs';
@@ -83,6 +84,19 @@ test('missing, changed, or unretained evidence never hides the retained report',
   assert.equal(unavailable.evidence[0].status, 'unavailable');
   assert.match(unavailable.content, /parser drops/);
   assert.equal(unavailable.contentVerified, true);
+});
+
+test('artifact cleanup distinguishes unpublished evidence from a missing retained copy', async (t) => {
+  const { reports, input, root } = reportFixture(t);
+  const saved = reports.publish({ ...input, evidence: [...input.evidence, { path: join(root, 'missing.txt') }] });
+  const retained = await retainedContentReferences(root);
+  assert.equal(retained.unavailable, false);
+  assert.deepEqual(
+    retained.refs.map(({ sha256 }) => sha256),
+    [saved.contentSha256, saved.evidence[0].sha256]
+  );
+  rmSync(saved.evidence[0].path);
+  assert.equal((await retainedContentReferences(root)).unavailable, true);
 });
 
 test('report evidence supplements source evidence and preserves source digests when duplicate paths are supplied', (t) => {

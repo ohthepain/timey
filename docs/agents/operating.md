@@ -186,6 +186,20 @@ or revive failures because conditions changed. Existing explicit retry operation
 remain available and retain their own safeguards. This overrides earlier automatic
 recovery behavior; it does not weaken required checks or authorize merge or acceptance.
 
+For an already-started Flow, Boss assigns a Fixer when the run reports an
+operational blocker. The assignment and its recovery record survive a Factory
+restart in `.issues/fixers/`, including when the store cannot accept a report.
+The Fixer checks the current Flow, claim, and operation receipts before
+resuming. It leaves ambiguous claims for reconciliation and honors existing
+approval gates, Pause, and Stop. Work handles test failures, and Merge handles
+merge conflicts and approvals.
+
+Open the issue's Fixer chat from the Chats sidebar to see the recovery record.
+The Fixer can use the normal Flow for a linked Factory fix and ask Boss for
+a restart. Boss combines requests into one server drain. The Fixers recheck
+their assigned runs when Factory starts again. Their finish notices and Boss's
+`Thanks.` are chat messages. The issue's own readiness report controls delivery.
+
 ## Issue strategies
 
 The explicit [strategy path](../adr/0009-issue-strategies.md) replaces role-by-role

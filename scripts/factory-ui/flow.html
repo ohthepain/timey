@@ -11,6 +11,7 @@
     <script src="/hotkeys-ui.js" defer></script>
     <script src="/ai-text-ui.js" defer></script>
     <link rel="stylesheet" href="/project-home.css" />
+    <link rel="stylesheet" href="/closure-review.css" />
     <link rel="stylesheet" href="/project-settings.css" />
     <link rel="stylesheet" href="/project-asset-storage.css" />
     <link rel="stylesheet" href="/github-calls.css" />
@@ -47,6 +48,7 @@
     <script src="/project-night-ui.js" defer></script>
     <script src="/project-telemetry-ui.js" defer></script>
     <link rel="stylesheet" href="/project-telemetry.css" />
+    <script src="/closure-review-ui.js" defer></script>
     <script src="/project-home-ui.js" defer></script>
     <script src="/investigation-issue-ui.js" defer></script>
     <script src="/investigation-flow-controls-ui.js" defer></script>
@@ -152,90 +154,12 @@
     <header class="factory-header" aria-label="Factory">
       <div class="project-header">
         <a class="brand" href="/" aria-label="Project home">
-          <span class="brand-mark" aria-hidden="true">⌘</span> <span id="project-name">Factory</span>
+          <span class="brand-mark" aria-hidden="true">⌘</span>
+          <span id="project-name">Factory</span>
         </a>
         <button type="button" class="small-button" id="project-app">App</button>
         <button type="button" class="small-button" id="project-app-stop" hidden>Stop app</button>
         <span id="project-app-status" role="status"></span>
-        <button
-          class="diagnostics-trigger"
-          id="diagnostics-trigger"
-          type="button"
-          popovertarget="diagnostics-panel"
-          aria-label="Performance and usage"
-          title="Codex API requests and usage"
-        >
-          <svg
-            width="17"
-            height="17"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M2 12h5l3-7 4 14 3-7h5" />
-          </svg>
-          <span id="codex-call-total">–</span>
-        </button>
-        <button
-          class="github-calls-button"
-          id="github-calls-button"
-          popovertarget="github-calls"
-          aria-label="GitHub API calls"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path
-              d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54v-2.09c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1.01 1.72 2.64 1.22 3.28.94.1-.73.39-1.22.71-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .95-.3 3.09 1.15a10.77 10.77 0 0 1 5.63 0c2.15-1.45 3.09-1.15 3.09-1.15.62 1.55.23 2.7.12 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.03.76 2.08v3.09c0 .3.21.65.78.54A11.25 11.25 0 0 0 12 .75Z"
-            />
-          </svg>
-          <span id="github-call-total">–</span>
-          <span class="github-call-failed" id="github-call-failed" hidden></span>
-        </button>
-        <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            aria-hidden="true"
-          >
-            <path
-              d="m9 3-.6 2.4-2.1 1.2L4 6l-2 3.5 1.7 1.8v2.4L2 15.5 4 19l2.3-.6 2.1 1.2L9 22h4l.6-2.4 2.1-1.2 2.3.6 2-3.5-1.7-1.8v-2.4L20 9l-2-3.5-2.3.6-2.1-1.2L13 3Z"
-            />
-            <circle cx="11" cy="12.5" r="3.5" />
-          </svg>
-        </button>
-      </div>
-      <div class="factory-header-tools">
-        <div class="project-actions-row">
-          <button
-            class="project-actions"
-            id="project-actions"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            disabled
-          >
-            0 actions running
-          </button>
-          <label class="actions-switch" id="flow-actions-switch"
-            ><input type="checkbox" role="switch" data-server-toggle disabled /> <span>No new actions</span></label
-          >
-          <button class="small-button" id="flow-server-restart" type="button" data-server-restart disabled>
-            Restart server
-          </button>
-        </div>
-        <small class="server-heap" title="Node.js heap usage and limit">Heap unavailable</small>
-        <button class="new-issue" id="new-issue"><span aria-hidden="true">＋</span> New issue <kbd>N</kbd></button>
-        <label class="search-box"
-          ><span aria-hidden="true">⌕</span
-          ><input id="issue-search" type="search" placeholder="Find an issue…" aria-label="Find an issue"
-        /></label>
       </div>
       <div class="project-workspace-tabs" role="tablist" aria-label="Project workspace">
         <button
@@ -257,6 +181,16 @@
           data-project-tab="issues"
         >
           Issues
+        </button>
+        <button
+          id="project-tab-review"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="project-review"
+          data-project-tab="review"
+        >
+          Review
         </button>
         <button
           id="project-tab-reports"
@@ -346,10 +280,100 @@
           Admin
         </button>
       </div>
-      <div id="factory-project-account" class="factory-project-account"><!-- project-account --></div>
-      <!-- factory-revision -->
+      <div class="project-header-settings">
+        <!-- factory-revision -->
+        <button class="icon-button" id="project-settings" aria-label="Factory settings" title="Factory settings">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <path
+              d="m9 3-.6 2.4-2.1 1.2L4 6l-2 3.5 1.7 1.8v2.4L2 15.5 4 19l2.3-.6 2.1 1.2L9 22h4l.6-2.4 2.1-1.2 2.3.6 2-3.5-1.7-1.8v-2.4L20 9l-2-3.5-2.3.6-2.1-1.2L13 3Z"
+            />
+            <circle cx="11" cy="12.5" r="3.5" />
+          </svg>
+        </button>
+      </div>
+      <div class="factory-header-tools">
+        <div class="project-monitors">
+          <button
+            class="github-calls-button"
+            id="github-calls-button"
+            popovertarget="github-calls"
+            aria-label="GitHub API calls"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54v-2.09c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1.01 1.72 2.64 1.22 3.28.94.1-.73.39-1.22.71-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .95-.3 3.09 1.15a10.77 10.77 0 0 1 5.63 0c2.15-1.45 3.09-1.15 3.09-1.15.62 1.55.23 2.7.12 2.98.72.79 1.15 1.79 1.15 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.03.76 2.08v3.09c0 .3.21.65.78.54A11.25 11.25 0 0 0 12 .75Z"
+              />
+            </svg>
+            <span id="github-call-total">–</span>
+            <span class="github-call-failed" id="github-call-failed" hidden></span>
+          </button>
+          <button
+            class="diagnostics-trigger"
+            id="diagnostics-trigger"
+            type="button"
+            popovertarget="diagnostics-panel"
+            aria-label="Performance and usage"
+            title="Codex API requests and usage"
+          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M2 12h5l3-7 4 14 3-7h5" />
+            </svg>
+            <span id="codex-call-total">–</span>
+          </button>
+        </div>
+        <div class="project-actions-row">
+          <button
+            class="project-actions"
+            id="project-actions"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            disabled
+          >
+            0 actions running
+          </button>
+          <label class="actions-switch" id="flow-actions-switch"
+            ><input type="checkbox" role="switch" data-server-toggle disabled /> <span>No new actions</span></label
+          >
+          <button class="small-button" id="flow-server-restart" type="button" data-server-restart disabled>
+            Restart server
+          </button>
+        </div>
+        <small class="server-heap" title="Node.js heap usage and limit">Heap unavailable</small>
+        <button class="new-issue" id="new-issue"><span aria-hidden="true">＋</span> New issue <kbd>N</kbd></button>
+        <label class="search-box"
+          ><span aria-hidden="true">⌕</span
+          ><input id="issue-search" type="search" placeholder="Find an issue…" aria-label="Find an issue"
+        /></label>
+        <div id="factory-project-account" class="factory-project-account">
+          <!-- project-account -->
+        </div>
+      </div>
       <small class="project-actions-message" data-server-message role="status"></small>
     </header>
+    <div id="auto-restart-banner" class="auto-restart-banner" hidden>
+      <p data-auto-restart-message role="status"></p>
+      <button class="small-button" type="button" data-auto-restart-retry hidden>Retry checkout update</button>
+      <small data-auto-restart-error role="alert"></small>
+    </div>
     <div id="app" class="workspace">
       <aside class="sidebar" aria-label="Factory sidebar">
         <div class="sidebar-content">
@@ -372,6 +396,7 @@
               <form id="local-note-form" hidden>
                 <textarea
                   id="local-note-text"
+                  class="local-note-text"
                   aria-label="Note text"
                   placeholder="A thought to keep…"
                   maxlength="24000"
@@ -379,12 +404,86 @@
                   required
                 ></textarea>
                 <div class="local-note-editor-actions">
-                  <button id="local-note-edit-cancel" type="button" class="small-button">Cancel</button
-                  ><button type="submit" class="small-button">Save note</button>
+                  <button
+                    id="local-note-float"
+                    type="button"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Float note"
+                    title="Float note"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 3H3v10h10V8M8 8l5-5m-4 0h4v4" />
+                    </svg>
+                  </button>
+                  <button
+                    id="local-note-dock"
+                    type="button"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Dock note"
+                    title="Dock note"
+                    hidden
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 3H3v10h10V8m0-5L8 8m4 0H8V4" />
+                    </svg>
+                  </button>
+                  <button
+                    id="local-note-edit-cancel"
+                    type="button"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Cancel"
+                    title="Cancel"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="m4 4 8 8m0-8-8 8" />
+                    </svg>
+                  </button>
+                  <button
+                    type="submit"
+                    class="icon-button local-note-icon local-note-action"
+                    aria-label="Save"
+                    title="Save"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="m3 8 3 3 7-7" />
+                    </svg>
+                  </button>
                 </div>
               </form>
               <ul id="local-note-list" class="local-note-list"></ul>
-              <p id="local-note-status" role="status" aria-live="polite"></p>
+              <p id="local-note-status" class="local-note-status" role="status" aria-live="polite"></p>
             </div>
           </section>
           <section class="sidebar-files" aria-label="Files">
@@ -398,13 +497,38 @@
             <nav id="sidebar-chat-list" aria-label="Chats"></nav>
           </details>
           <div class="sidebar-heading">
-            <button class="sidebar-issues-link" type="button" data-open-project-issues>Issues</button
-            ><button class="icon-button" id="new-folder" aria-label="New folder" title="New folder">＋</button>
+            <button class="sidebar-issues-link" type="button" data-open-project-issues>Inbox</button>
+            <div class="inbox-heading-actions">
+              <button
+                class="icon-button chat-icon-button"
+                id="inbox-filter-toggle"
+                type="button"
+                aria-label="Inbox filters"
+                title="Inbox filters"
+                aria-expanded="false"
+                aria-controls="issue-badge-controls"
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  aria-hidden="true"
+                >
+                  <circle cx="7" cy="7" r="4" />
+                  <path d="m10 10 3 3" />
+                </svg>
+              </button>
+              <span id="inbox-count" class="folder-count"></span>
+              <button class="icon-button" id="new-folder" aria-label="New folder" title="New folder">＋</button>
+            </div>
           </div>
           <button type="button" class="small-button" id="migrate-issue-folders" hidden>
             Move existing issue folders
           </button>
-          <div id="issue-badge-controls"></div>
+          <div id="issue-badge-controls" hidden></div>
           <nav id="issue-list" class="issue-list" aria-label="Issue list">
             <p class="sidebar-empty">Loading issues…</p>
           </nav>
@@ -441,22 +565,6 @@
           <span data-provider-status-text></span>
           <button type="button" data-provider-settings-open>Factory settings</button>
         </aside>
-        <header class="flow-heading" id="flow-heading">
-          <div class="breadcrumb">
-            <span>Workspace</span><span class="breadcrumb-divider">/</span><span id="flow-view-title">Issue flow</span>
-          </div>
-          <div class="flow-heading-actions" id="flow-heading-actions">
-            <button
-              class="icon-button issue-header-icon"
-              id="refresh"
-              type="button"
-              aria-label="Refresh"
-              title="Refresh saved state"
-            >
-              ↻
-            </button>
-          </div>
-        </header>
         <div class="error-banner" id="error-banner" role="alert" hidden>
           <span id="error-message"></span
           ><button class="icon-button" id="dismiss-error" aria-label="Dismiss error">×</button>
@@ -504,6 +612,16 @@
               <div class="issue-flow-meta" id="issue-flow-meta">
                 <span class="master-badge" id="issue-master-badge" data-issue-badge="master-issue" hidden>Master</span>
                 <span class="issue-heading-badges" id="issue-heading-badges"></span>
+                <a id="issue-boss-batch" hidden></a>
+                <button
+                  id="rework-boss-contribution"
+                  class="small-button"
+                  type="button"
+                  data-action="rework-boss-contribution"
+                  hidden
+                >
+                  Prepare batch repair
+                </button>
                 <button id="issue-night-run" class="small-button" type="button" hidden>Night Run</button>
                 <span id="issue-type-label"></span>
                 <span id="issue-subtitle"></span>
@@ -555,6 +673,7 @@
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="small-button" id="discard-work" type="button" hidden>Discard work</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
+              <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
                 id="discard-issue-work"
@@ -1069,6 +1188,21 @@
             <iframe title="Project issues" data-src="/project-issues"></iframe>
           </section>
           <section
+            id="project-review"
+            class="project-review"
+            role="tabpanel"
+            aria-labelledby="project-tab-review"
+            hidden
+          >
+            <header class="home-intro">
+              <h1>Daily closure review</h1>
+              <p>Dates and times are shown in UTC.</p>
+            </header>
+            <p id="closure-review-status" class="closure-review-feedback muted" role="status">Loading closures…</p>
+            <p id="closure-review-error" class="home-error" role="alert"></p>
+            <div id="closure-review-days" class="closure-review-days"></div>
+          </section>
+          <section
             id="project-reports"
             class="project-reports"
             role="tabpanel"
@@ -1103,9 +1237,13 @@
           <section id="project-boss" aria-label="The Boss" hidden>
             <h2>The Boss</h2>
             <p id="boss-status" class="muted" role="status"></p>
+            <h3>Run queue</h3>
+            <div id="boss-run-queue"></div>
+            <p><a href="/?projectTab=boss&amp;settings=run-capacity">Run capacity settings</a></p>
+            <h3>Merge queue</h3>
             <div id="boss-targets"></div>
             <p id="boss-read-error" role="alert" hidden></p>
-            <p><a href="/?projectTab=admin#boss-settings">Boss coordination settings</a></p>
+            <p><a href="/?projectTab=admin#boss-settings">Merge coordination settings</a></p>
             <div id="boss-messages" class="discuss-messages" role="log"></div>
           </section>
           <section
@@ -1191,7 +1329,10 @@
                 </div>
                 <div id="night-reasoning" aria-live="polite"></div>
                 <form id="night-master" class="night-master" hidden>
-                  <label>Combined request <textarea id="night-master-wording" required></textarea></label>
+                  <label
+                    >Combined request
+                    <textarea id="night-master-wording" required></textarea>
+                  </label>
                   <label id="night-stacked-option" class="check-row">
                     <input type="checkbox" id="night-stacked-master" /> Stacked Master
                   </label>
@@ -1274,17 +1415,28 @@
             <section id="boss-settings" aria-label="Boss coordination settings">
               <h2>Boss coordination</h2>
               <form id="boss-enable">
-                <label>Managed target <input name="branch" required autocomplete="off" /></label>
-                <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
-                <label>Reason <input name="reason" maxlength="500" /></label>
-                <button name="action" value="hold" type="submit" class="small-button">Hold target</button>
-                <button name="action" value="release" type="submit" class="small-button">Release target</button>
-                <label>Morning handoff <input name="local" type="datetime-local" /></label>
-                <label
-                  >Project time zone <input name="timeZone" placeholder="Europe/Stockholm" maxlength="100"
-                /></label>
-                <label><input name="fullSuite" type="checkbox" /> Reserve time for the full suite</label>
-                <button name="action" value="morning" type="submit" class="small-button">Approve morning goal</button>
+                <div class="boss-settings-row">
+                  <label
+                    >Managed target
+                    <select name="branch" required>
+                      <option value="" disabled selected>Choose a branch</option>
+                    </select></label
+                  >
+                  <button name="action" value="enable" type="submit" class="small-button">Enable coordination</button>
+                </div>
+                <div class="boss-settings-row">
+                  <label>Reason <input name="reason" maxlength="500" /></label>
+                  <button name="action" value="hold" type="submit" class="small-button">Hold target</button>
+                  <button name="action" value="release" type="submit" class="small-button">Release target</button>
+                </div>
+                <div class="boss-settings-row">
+                  <label>Morning handoff <input name="local" type="datetime-local" /></label>
+                  <label
+                    >Project time zone <input name="timeZone" placeholder="Europe/Stockholm" maxlength="100"
+                  /></label>
+                  <label><input name="fullSuite" type="checkbox" /> Reserve time for the full suite</label>
+                  <button name="action" value="morning" type="submit" class="small-button">Approve morning goal</button>
+                </div>
                 <fieldset>
                   <legend>Standing policy</legend>
                   <label><input name="branchAssignments" type="checkbox" /> Allow eligible branch assignments</label>
@@ -1428,6 +1580,7 @@
               ⤢
             </button>
             <button type="button" class="small-button" id="issue-discuss-flow">Back to flow</button>
+            <h2 id="issue-fixer-title" hidden></h2>
           </div>
           <p id="issue-discuss-error" role="alert" hidden></p>
           <details id="reopen-feedback" hidden>
@@ -1496,7 +1649,8 @@
             data-tab="artifacts"
             data-ui-source="flow/block-inspector/artifacts-tab"
           >
-            <span data-ui-label>Artifacts</span> <span id="artifact-count"></span>
+            <span data-ui-label>Artifacts</span>
+            <span id="artifact-count"></span>
           </button>
         </div>
         <section id="issue-grouping" class="issue-grouping" aria-label="Grouped issues" hidden></section>
@@ -1750,7 +1904,12 @@
         <button class="icon-button" data-close-dialog="file-dialog" aria-label="Close artifact">×</button>
       </div>
       <label id="file-restate-control" class="actions-switch" hidden>
-        <input id="file-restate" type="checkbox" role="switch" disabled /> Restate
+        <input id="file-restate" type="checkbox" role="switch" disabled />
+        Restate
+      </label>
+      <section id="file-merge-timing" class="merge-timing-table" aria-label="Merge timing" hidden></section>
+      <label id="file-show-json-control" class="actions-switch" hidden>
+        <input id="file-show-json" type="checkbox" /> Show raw JSON
       </label>
       <pre id="file-content" class="file-content" aria-live="polite"></pre>
     </dialog>
@@ -1808,7 +1967,9 @@
     </div>
     <dialog id="view-source-dialog" class="modal view-source-dialog" aria-labelledby="view-source-title">
       <form id="view-source-form">
-        <div class="modal-heading"><h2 id="view-source-title">UI source</h2></div>
+        <div class="modal-heading">
+          <h2 id="view-source-title">UI source</h2>
+        </div>
         <pre id="view-source-location" class="file-content"></pre>
         <label id="view-source-field" class="field"
           >Label<input id="view-source-label" required maxlength="120"
@@ -1844,7 +2005,9 @@
       </div>
     </dialog>
     <dialog id="issue-report-dialog" class="modal issue-report-dialog" aria-labelledby="issue-report-title">
-      <div class="modal-heading"><h2 id="issue-report-title">Issue report</h2></div>
+      <div class="modal-heading">
+        <h2 id="issue-report-title">Issue report</h2>
+      </div>
       <article id="issue-report-content" class="issue-report-content"></article>
       <div class="modal-footer">
         <button type="button" class="small-button" data-close-dialog="issue-report-dialog">Close</button>
@@ -1984,6 +2147,7 @@
       <p data-repair-status role="status"></p>
       <p class="muted" data-repair-timing></p>
       <p data-repair-error role="alert"></p>
+      <p id="branch-repair-action-error" role="alert" hidden></p>
       <h3>Progress and check output</h3>
       <pre data-repair-output></pre>
       <section data-repair-review>
@@ -1998,7 +2162,7 @@
       <footer>
         <button class="primary-button" type="button" data-repair-command></button
         ><button class="small-button" type="button" data-repair-stop>Stop</button
-        ><button class="small-button" type="button" data-repair-reconcile>Retain interrupted run and allow retry</button
+        ><button class="primary-button" type="button" data-repair-reconcile>Check Worker and Allow Retry</button
         ><button class="small-button" type="button" data-repair-close>Close</button>
       </footer>
     </dialog>
@@ -2069,7 +2233,9 @@
                 aria-label="Send message"
                 title="Send message"
               >
-                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5" /></svg>
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M10 16V4M5 9l5-5 5 5" />
+                </svg>
               </button>
             </div>
           </div>
@@ -2149,9 +2315,12 @@
     </template>
     <template id="telemetry-chart-template">
       <section class="telemetry-card">
-        <h3></h3>
+        <header class="telemetry-heading">
+          <h3></h3>
+          <ul class="telemetry-legend"></ul>
+        </header>
+        <small data-unit></small>
         <canvas width="1000" height="240" role="img"></canvas>
-        <ul class="telemetry-legend"></ul>
       </section>
     </template>
     <template id="telemetry-table-template">
@@ -2198,5 +2367,21 @@
         </button>
       </div></template
     >
+    <section id="floating-local-note" class="floating-local-note" aria-label="Floating note" hidden>
+      <button
+        id="floating-local-note-title"
+        class="floating-local-note-title"
+        type="button"
+        aria-label="Move floating note"
+      >
+        Floating note
+      </button>
+      <button
+        id="floating-local-note-resize"
+        class="floating-local-note-resize"
+        type="button"
+        aria-label="Resize floating note"
+      ></button>
+    </section>
   </body>
 </html>

@@ -39,11 +39,11 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 .project-home[data-project-tab='admin']:not([hidden]) ~ .flow-footer {
   display: none;
 }
-.workspace[data-home-view='open'] {
+[data-home-view='open'] {
   grid-template-rows: minmax(0, 1fr);
 }
-.workspace[data-home-view='open'] .sidebar,
-.workspace[data-home-view='open'] .flow-main {
+[data-home-view='open'] .sidebar,
+[data-home-view='open'] .flow-main {
   grid-row: 1;
 }
 .project-issues,

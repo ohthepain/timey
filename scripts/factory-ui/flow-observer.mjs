@@ -9,7 +9,7 @@ import { cleanEnvironment, digest, readJson, writeJson } from './common.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { flowPRLink, lookupFlowPR } from './flow-delivery.mjs';
 import { startingBranchUpstream } from './flow-update-branch.mjs';
-import { mergedDelivery } from './merged-issue.mjs';
+import { mergedDelivery, predatesIssueCapture } from './merged-issue.mjs';
 
 const execute = promisify(execFile);
 export async function flowGit(root, ...args) {
@@ -98,7 +98,7 @@ export function createFlowObserver(service, options = {}) {
       result.pr = { ...merged, number: merged.pr };
     } else if (Number.isSafeInteger(number) || workspace?.branch) {
       await observePR(flow, number, workspace?.branch, refresh);
-      Object.assign(result, remote.get(flow.issueId)?.value || {});
+      Object.assign(result, currentIssueObservation(flow.issueId, number, remote.get(flow.issueId)?.value));
     }
     return result;
   }
@@ -131,7 +131,7 @@ export function createFlowObserver(service, options = {}) {
     remote.set(flow.issueId, cache);
     cache.promise = Promise.resolve()
       .then(async () => {
-        const provider = options.provider || new StrategyProvider(service.root, config);
+        const provider = options.provider || new StrategyProvider(service.root, { ...config, issueId: flow.issueId });
         const pr = await lookupFlowPR(provider, branch, number, { metadataOnly: true });
         if (!pr) {
           cache.value = { pr: null, remoteObservedAt: new Date().toISOString() };
@@ -152,11 +152,22 @@ export function createFlowObserver(service, options = {}) {
   }
   return { observe };
 }
+function currentIssueObservation(issueId, number, observation = {}) {
+  if (!Number.isSafeInteger(number) && predatesIssueCapture(issueId, observationDate(observation.pr)))
+    return { ...observation, pr: null };
+  return observation;
+}
+
+function observationDate(pr) {
+  const { createdAt, mergedAt } = pr ?? {};
+  return createdAt ?? mergedAt;
+}
+
 function observedPRValue(root, repository, pr) {
   const head = pr.head?.sha;
   observePRReview(root, repository, pr.number, pr.reviewDecision, head);
   return {
-    pr: { ...flowPRLink(pr), title: pr.title, head, revision: pr.merge_commit_sha },
+    pr: { ...flowPRLink(pr), title: pr.title, head, revision: pr.merge_commit_sha, createdAt: pr.created_at },
     remoteObservedAt: new Date().toISOString(),
   };
 }

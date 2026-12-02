@@ -62,6 +62,27 @@ test('linked note display numbers follow the registry without changing saved not
   assert.equal(notes.get(created.id).text, 'Still editable');
 });
 
+test('an issue note retains its original destination through retries, edits and issue handoff', (t) => {
+  const { root } = gitFixture(t, 'local-note-origin-');
+  const notes = new LocalNotes(root);
+  const draft = {
+    action: 'create',
+    id: randomUUID(),
+    text: 'A note for the original issue',
+    originIssueId: 'original',
+  };
+  notes.action(draft);
+  notes.action(draft);
+  assert.equal(notes.view().notes.length, 1);
+  assert.throws(() => notes.action({ ...draft, originIssueId: 'other' }), /different issue/);
+  notes.action({ action: 'edit', id: draft.id, text: 'Edited note', basis: notes.view().basis });
+  notes.link(draft.id, 'follow-up', notes.view().basis);
+  const saved = notes.get(draft.id);
+  assert.equal(saved.originIssueId, 'original');
+  assert.equal(saved.issueId, 'follow-up');
+  assert.equal(saved.text, 'Edited note');
+});
+
 test('edits, completion, ordering and deletion preserve other notes and reject stale writes', (t) => {
   const { root } = gitFixture(t, 'local-notes-edits-');
   const notes = new LocalNotes(root);
@@ -87,6 +108,20 @@ test('edits, completion, ordering and deletion preserve other notes and reject s
   writeFileSync(join(notes.directory, 'write.lock'), '');
   assert.throws(() => notes.action({ action: 'create', text: 'Concurrent' }), /being saved/);
   assert.equal(notes.view().notes.length, 1);
+});
+
+test('moving to a note position preserves the intervening order and rejects stale positions', (t) => {
+  const { root } = gitFixture(t, 'local-notes-move-');
+  const notes = new LocalNotes(root);
+  for (const text of ['Third', 'Second', 'First']) notes.action({ action: 'create', text });
+  const initial = notes.view();
+  const [first, second, third] = initial.notes;
+  const move = { action: 'move', id: first.id, targetId: third.id, basis: initial.basis };
+  notes.action(move);
+  assert.deepEqual(new LocalNotes(root).view().notes, [second, third, first]);
+  assert.throws(() => notes.action(move), /Local notes changed/);
+  assert.throws(() => notes.action({ ...move, targetId: randomUUID(), basis: notes.view().basis }));
+  assert.deepEqual(notes.view().notes, [second, third, first]);
 });
 
 test('tracked and redirected storage is rejected without overwriting data', (t) => {

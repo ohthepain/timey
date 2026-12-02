@@ -641,7 +641,14 @@ class StackedWork {
     });
     let outcome;
     try {
-      await waitForBoss(boss, child.id, attempt, signal, onProgress);
+      const request = {
+        issueId: child.id,
+        issueNumber: child.issueNumber,
+        blockId: 'merge',
+        attempt,
+        nightRunId: this.ctx.attempt.nightRunId,
+      };
+      await waitForBoss(boss, request, signal, onProgress, this.ctx.waitAtCheckpoint);
       outcome = recovered
         ? this.finishIntegration(recovered.merge, recovered.identity.target, recovered.identity)
         : await this.integrateAdmitted(child, workspace, provider, { boss, attempt });

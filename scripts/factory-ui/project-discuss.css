@@ -734,14 +734,29 @@
   display: none;
 }
 
-:where(#sidebar-chat-list) a {
+:where(#sidebar-chats) summary {
+  cursor: pointer;
+}
+:where(#sidebar-chats) .folder-disclosure {
+  display: grid;
+  place-items: center;
+}
+:where(#sidebar-chat-list) a,
+:where(#sidebar-chat-list) button {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-height: 26px;
   padding: 3px 8px;
   border-radius: 5px;
   color: inherit;
   text-decoration: none;
+}
+:where(#sidebar-chat-list) button {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #a9a9a9;
 }
 :where(#project-boss) {
   min-height: 0;
@@ -750,6 +765,15 @@
 }
 :where(#boss-settings) form {
   margin-block: 12px;
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+.boss-settings-row {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 8px;
 }
 .discuss-message.assistant[data-speaker] {
   --speech-bubble: #252828;

@@ -3,15 +3,26 @@
 The **Local notes** section in the Flow sidebar opens expanded with the notes
 list and **＋ Note** visible. Select **＋ Note** or press Alt+N to open and focus
 the inline editor. Select a note's first-sentence preview to open its full text
-in the same editor. Use **Save note** to create a note or **Save changes** to
-update it. Enter saves the note, and Shift+Enter adds a line.
+in the same editor. Enter adds a line. Select the **Save** checkmark or press
+Cmd+Enter on Mac or Ctrl+Enter elsewhere to save the note.
 
-You can switch issues while editing and return to the same draft. The editor
-keeps one active draft. Opening a different note replaces it. Choose **Cancel**
-to clear the draft and close the editor without saving. Use the section's caret
-to hide or show the list and editor while keeping the draft.
+Choose **Float note** next to **Save** and **Cancel** to move the editor into a
+floating window. The window opens at the width and twice the height of the
+default sidebar editor, with room to adjust it to fit the viewport. Drag the
+title bar to move the window and drag its resize handle to change its size.
+The draft stays open as you navigate within the project. Choose **Dock note**
+to return the editor to the sidebar on the current page.
+
+The editor keeps one active draft. Press Escape or select the **Cancel** × to
+discard it immediately. Opening a different note asks before discarding unsaved
+changes. Decline to keep writing. Use the section's
+caret to hide or show the sidebar list and docked editor while keeping the draft.
 The quick-note button remains available while the section is collapsed.
-Notes also support completion, deletion, and manual ordering.
+Each note shows a completion checkbox, a Discuss button, a drag handle, an
+issue icon, and a delete button. Drag the handle onto another note to move it
+to that note's position. With the handle focused, press Alt+Up or Alt+Down to
+move one position. The order persists across reloads. Click **×** to delete
+a note immediately.
 
 The bundled `local-note` skill uses the same store through project chat tools
 or the installed `scripts/local-note.mjs` command. Capturing a note starts no
@@ -25,6 +36,10 @@ worktree, so branches and worktrees share `.local-notes/notes.json`. Other
 projects have separate stores. Non-Git projects use their supplied root.
 The folder is excluded locally through Git's exclude file before the first
 write. Already tracked notes are rejected rather than silently untracked.
+
+A new note belongs to the project page or issue where you opened its editor.
+You can save it from any page in that project. The sidebar shows the original
+issue link for notes started on an issue page.
 
 An exclusive write lock protects updates from concurrent CLI and server writers;
 atomic file replacement protects the saved document. Edits require the current
@@ -45,20 +60,23 @@ note and open the next discussion in sidebar order. When there is no next
 note, Discuss confirms the deletion in the current conversation. The command
 works only while discussing a current note and leaves any linked issue in place.
 
-**Turn into issue** opens the existing issue form with the note prefilled. The
+For an unlinked note, the issue icon opens the existing issue form with the note prefilled. The
 person can revise the description and settings before creation. Creation uses
 the ordinary issue flow and does not start its work. After creation, the note's
 project conversation contains a response linking to the issue and offering
 **Delete original note**. The note remains until that action is chosen, and a
-retained note links back to the issue. The sidebar link includes its display
-number, such as **Open issue #182**, from the project issue-number registry.
+retained note shows the display number beside its issue icon. Click the icon
+or number to open the linked issue.
 Notes keep the stable issue ID as their stored link.
 
 ## Verification
 
 `scripts/local-notes.check.mjs` exercises storage, worktree ownership, private
 Git exclusion, stale edits and quiet discussion preparation with disposable data.
-`scripts/flow-browser-local-notes.mjs` drives capture, first-sentence previews,
-reload, editing, completion, ordering, discussion and issue creation in the browser fixture.
+Run `node scripts/flow-browser.mjs --local-notes` to check capture, previews,
+editing, completion, pointer and keyboard ordering across reloads, single-click
+deletion, discussion, and issue handoff in the browser fixture.
+Run `node scripts/flow-browser.mjs --float-note` to check the floating window's
+dimensions, movement, resizing, docking, save destination, and cancellation.
 Provider fixtures establish transport behavior without contacting a live model.
 Human review remains useful for capture speed and layout taste.

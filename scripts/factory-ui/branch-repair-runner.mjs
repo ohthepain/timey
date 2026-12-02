@@ -93,18 +93,42 @@ async function checkBranchRepair({ run, signal, progress, step, retain }, round,
   }
 }
 
-export async function reconcileBranchRepair(record) {
-  requireThat(
-    record.threadId || !record.startup,
-    'Chat creation was uncertain. Reconcile the original provider session before retrying.'
-  );
-  if (!record.threadId) return;
-  const connection = createIssueChatConnection();
+function activeTurn(thread) {
+  return thread.turns?.some(({ status }) => status === 'inProgress');
+}
+
+function idleRepairThread(thread) {
+  return thread.status?.type === 'idle' && !activeTurn(thread);
+}
+
+async function loadRepairThread(connection, { threadId, checkout }) {
+  const read = async () => (await connection.call('thread/read', { threadId, includeTurns: true })).thread;
+  const thread = await read();
+  if (thread.status?.type !== 'notLoaded' || activeTurn(thread)) return thread;
+  await connection.call('thread/resume', {
+    threadId,
+    cwd: checkout,
+    sandbox: 'read-only',
+    approvalPolicy: 'never',
+    excludeTurns: true,
+  });
+  return read();
+}
+
+export async function reconcileBranchRepair(record, options = {}) {
+  if (!record.threadId) {
+    requireThat(
+      !record.startup,
+      'Chat creation was uncertain. Reconcile the original provider session before retrying.'
+    );
+    return;
+  }
+  const connection = options.connection || createIssueChatConnection();
   try {
     await connection.ready();
-    const { thread } = await connection.call('thread/read', { threadId: record.threadId, includeTurns: false });
+    const thread = await loadRepairThread(connection, record);
     requireThat(
-      thread.status?.type === 'idle',
+      idleRepairThread(thread),
       'The original repair worker is still active or uncertain. Stop it before retrying.'
     );
   } finally {

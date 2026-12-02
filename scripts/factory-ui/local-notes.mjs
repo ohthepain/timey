@@ -19,6 +19,10 @@ const noteText = z
   .min(1)
   .max(24000)
   .refine((value) => value.trim().length > 0, 'Enter a note.');
+const issueId = z
+  .string()
+  .regex(/^[\w-]+$/)
+  .optional();
 const note = z
   .object({
     id: z.uuid(),
@@ -26,10 +30,8 @@ const note = z
     done: z.boolean(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
-    issueId: z
-      .string()
-      .regex(/^[\w-]+$/)
-      .optional(),
+    issueId,
+    originIssueId: issueId,
   })
   .strict();
 export const localNoteActionSchema = z
@@ -39,7 +41,9 @@ export const localNoteActionSchema = z
     text: noteText.optional(),
     done: z.boolean().optional(),
     direction: z.enum(['up', 'down']).optional(),
+    targetId: z.uuid().optional(),
     basis: z.string().optional(),
+    originIssueId: issueId,
   })
   .strict();
 
@@ -50,6 +54,18 @@ function projectRoot(root) {
   } catch {
     return resolve(root);
   }
+}
+
+function moveNote(notes, index, { targetId, direction }) {
+  const offset = { up: -1, down: 1 }[direction];
+  const target = targetId ? notes.findIndex((entry) => entry.id === targetId) : index + offset;
+  if (!notes[target]) {
+    requireThat(!targetId, 'This local note no longer exists.');
+    requireThat(direction, 'Choose up or down.');
+    return;
+  }
+  const [moved] = notes.splice(index, 1);
+  notes.splice(target, 0, moved);
 }
 
 export class LocalNotes {
@@ -67,7 +83,7 @@ export class LocalNotes {
   }
   view() {
     const notes = this.read();
-    const linkedIds = notes.flatMap((entry) => (entry.issueId ? [entry.issueId] : []));
+    const linkedIds = notes.flatMap(({ issueId, originIssueId }) => [issueId, originIssueId].filter(Boolean));
     return {
       notes,
       basis: digest(JSON.stringify(notes)),
@@ -130,20 +146,18 @@ export class LocalNotes {
         const existing = notes.find((entry) => entry.id === id);
         if (existing) {
           requireThat(existing.text === text, 'This capture already contains different text.');
+          requireThat(existing.originIssueId === input.originIssueId, 'This capture belongs to a different issue.');
           return;
         }
         const now = new Date().toISOString();
-        notes.unshift({ id, text, done: false, createdAt: now, updatedAt: now });
+        notes.unshift({ id, text, done: false, createdAt: now, updatedAt: now, originIssueId: input.originIssueId });
         return;
       }
       const index = notes.findIndex((entry) => entry.id === input.id);
       requireThat(index !== -1, 'This local note no longer exists.');
       if (input.action === 'delete') notes.splice(index, 1);
-      else if (input.action === 'move') {
-        requireThat(input.direction, 'Choose up or down.');
-        const target = index + (input.direction === 'up' ? -1 : 1);
-        if (target >= 0 && target < notes.length) [notes[index], notes[target]] = [notes[target], notes[index]];
-      } else {
+      else if (input.action === 'move') moveNote(notes, index, input);
+      else {
         if (input.action === 'edit') notes[index].text = noteText.parse(input.text);
         else notes[index].done = z.boolean().parse(input.done);
         notes[index].updatedAt = new Date().toISOString();

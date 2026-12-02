@@ -6,7 +6,7 @@ import { digest, git, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';
 
 export const flowBrowserCommand = ([tool, script]) => tool === 'node' && script === 'scripts/flow-browser.mjs';
-const focusedEnvironment = { node: process.version, platform: process.platform, arch: process.arch };
+export const focusedEnvironment = { node: process.version, platform: process.platform, arch: process.arch };
 
 export function workFocusedCommands(attempts) {
   return [

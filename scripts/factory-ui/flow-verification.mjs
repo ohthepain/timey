@@ -116,15 +116,7 @@ function retryableDependencyFailure(error) {
   );
 }
 
-async function verificationCommand(ctx, checkout, folder, execute) {
-  requireThat(
-    existsSync(join(checkout, 'pnpm-lock.yaml')),
-    'Verification needs a pnpm-lock.yaml in the issue worktree.'
-  );
-  mkdirSync(folder, { recursive: true });
-  const log = join(folder, 'command.log');
-  const invoke = (command, args, label) =>
-    execute({ command, args, label, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress });
+export async function ensureWorkDependencies(ctx, checkout, folder, execute) {
   const workspaces = workspacePackages(checkout);
   ctx.signal.throwIfAborted();
   try {
@@ -135,6 +127,18 @@ async function verificationCommand(ctx, checkout, folder, execute) {
     ctx.onProgress('Installing dependencies in the issue worktree with pnpm install --frozen-lockfile.\n');
     await installWorkDependencies(ctx, checkout, folder, execute);
   }
+}
+
+async function verificationCommand(ctx, checkout, folder, execute) {
+  requireThat(
+    existsSync(join(checkout, 'pnpm-lock.yaml')),
+    'Verification needs a pnpm-lock.yaml in the issue worktree.'
+  );
+  mkdirSync(folder, { recursive: true });
+  const log = join(folder, 'command.log');
+  const invoke = (command, args, label) =>
+    execute({ command, args, label, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress });
+  await ensureWorkDependencies(ctx, checkout, folder, execute);
   return { invoke, log };
 }
 
@@ -162,6 +166,32 @@ function retainVerificationFailure(error, workspace, evidence) {
 
 function summaryEvidence(path) {
   return { path, key: 'report', label: 'Verification summary' };
+}
+
+export function verificationTiming(evidence = [], revision) {
+  const summary = evidence.find(({ key }) => key === 'report');
+  const report = readVerificationSummary(summary?.path);
+  if (!report || report.revision !== revision) return [];
+  const { phases = [], checks = [] } = report;
+  return [
+    ...phases
+      .filter(({ name }) => name === 'execution-preflight')
+      .map((entry) => timingEntry('execution-preflight', entry, summary)),
+    ...checks.map((entry) => timingEntry('local-suite-check', entry, summary)),
+  ];
+}
+
+function readVerificationSummary(path) {
+  if (!path) return;
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return;
+  }
+}
+
+function timingEntry(phase, { name, startedAt, finishedAt, passed }, summary) {
+  return { phase, name, startedAt, finishedAt, status: passed ? 'passed' : 'failed', evidence: [summary] };
 }
 
 export async function runStackVerification(ctx, workspace, folder, execute, focused) {

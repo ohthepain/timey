@@ -240,20 +240,23 @@ the Work head, tested commit and tree, destination commit, exact commands, and
 logs. A failure goes to Merge repair before the combined candidate starts
 GitHub CI. GitHub still checks the exact candidate before protected merge.
 
-Work runs its focused browser checks. Publish pushes the committed issue branch
-and creates or updates the PR. Merge reruns the declared scenarios on the
-candidate before pushing an updated head. If Work declares either folder
-capture or folder grouping, Merge runs both. After a repair, Merge carries the
-requested focused commands, including timing checks, through each target
-refresh. Each replay links to the Merge attempt and repair turn that prompted it.
+Work records passing focused commands as argument arrays. Publish pushes the
+committed issue branch and creates or updates the PR. Merge runs the declared
+Flow browser scenarios before pushing an updated head. If Work declares either
+folder capture or folder grouping, Merge runs both and credits the scenarios
+that ran. After a repair, Merge carries applicable focused commands, including timing checks,
+through each target refresh. Each replay identifies the exact commit and tree,
+command, exit status, environment, retained log, and originating repair turn.
 
-The Merge delivery receipt links the PR candidate and delivered commit and
-tree, command results,
-screenshots with SHA-256 hashes, observation files, and available GitHub job
-identifiers. The receipt and Close name each outstanding requirement when
-Factory lacks matching proof for the delivered tree. The receipt keeps the
-original Work proof and each repair replay linked to the revisions they tested.
-The issue's Artifact store retains these files through the Flow evidence manifest.
+The delivery receipt preserves the original Work artifact under its original
+commit and tree. The receipt and Close show each focused check as passed,
+failed, or missing on the delivered commit and tree. Earlier proof remains linked to the revisions
+it tested. If matching proof is unavailable, the receipt and Close name the
+outstanding requirements. They also list outstanding
+hosted scenarios recorded by Work or through group live-proof requirements.
+Local fixture results and GitHub's required checks do not resolve those
+hosted scenarios. The issue's Artifact store retains the referenced files
+through the Flow evidence manifest.
 
 Retro includes historical group proof even when a later Merge or Close
 succeeds. It retains the proof turn, candidate tree, child verdicts, and

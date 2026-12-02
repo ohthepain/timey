@@ -9,9 +9,9 @@ Each issue or master issue continues to own its work, repairs, and evidence.
 
 Each project has one **Project Discussion** chat and one read-only **Boss Chat**.
 Add a collapsible **Chats** section to the left column. Pin **Project Discussion**
-and **The Boss** at the top. Below them, show recent Night Run, issue, and note
-conversations in order of last message. Open the existing conversation from each
-entry and preserve its current route, history, and draft.
+and **The Boss** at the top. Below them, show the six most recently updated issue,
+Fixer, and note conversations. **Show more** reveals older conversations.
+Each row opens the existing conversation.
 Use compact, borderless rows with small icons and the same spacing, hover, and
 selection treatment as the neighboring Notes and Issues sections.
 
@@ -21,8 +21,11 @@ interpreted the request, the affected scope, and whether Factory saved it as an
 instruction. Questions and planning stay in the conversation until an authorized
 action saves a change.
 The Boss replies to people in Project Discussion and exchanges messages with
-the affected Night Runs and issues. Show operation outcomes as status attached to
-the Boss's confirmation, backed by the recorded operation.
+the affected Night Runs and issues. The first reply to a chat opens with
+`Hello issue #<issue number>.`, `Hello Night Run.`, or
+`Hello Project <Capitalized project name>.` Consecutive replies to the same chat
+skip the greeting. Switching back to a chat starts with a fresh greeting.
+Factory saves the greeting decision with the reply.
 
 Boss Chat is a read-only transcript with no composer. Opening it reads retained
 messages. Show the Boss’s outgoing instructions, replies from runs and issues,
@@ -30,6 +33,17 @@ and recorded outcomes. Link each exchange to the recipient conversation and the
 corresponding issue, run, or operation. The affected run or issue sees the same
 exchange. When the Boss sends a directive to an issue owned by a Night Run, show
 it to the owning run too.
+An automatic merge-slot request and a manual `@boss status` request appear with
+their replies and sender identities in both The Boss and the originating chat.
+Both chats read the saved exchange when reopened.
+
+Each Fixer assignment has a read-only conversation attached to its issue. Its
+title includes the issue number and name, and its chat icon is `chat_gangster.png`.
+The Fixer records recovery attempts
+and confirmed results there. When the issue reaches its normal finish line, Boss
+Chat shows the Fixer's completion message followed by the Boss's exact reply,
+“Thanks.” The issue's own readiness message controls delivery. The Boss also
+records a shared Factory restart in Boss Chat.
 
 | Chat opener        | Image                   |
 | ------------------ | ----------------------- |
@@ -108,10 +122,12 @@ already underway finish, and then admit the next merge through the queue. Other
 targets can continue independently.
 
 Work and focused checks can continue in separate checkouts. The Merge block
-requests its slot when it starts. Among requests waiting for the same managed
-target, the earliest confirmed PR publication goes first. A published PR with
-a manual Merge block can request its slot later and takes its publication
-priority among waiting requests. The current slot holder keeps the slot.
+requests its slot when it starts. The Boss replies with the issue number,
+title, and target branch when the request receives the slot or joins the queue.
+Among requests waiting for the same managed target, the earliest confirmed PR
+publication goes first. A published PR with a manual Merge block can request
+its slot later and takes its publication priority among waiting requests. The
+current slot holder keeps the slot.
 Deliveries without a retained publication timestamp use their request time.
 Merge waits for the slot before the final target refresh, any required update
 to the PR head, and the protected merge attempt. The shared Merge path applies
@@ -162,7 +178,9 @@ For `number_2`, give each batch its own temporary integration branch. Keep
 the existing issue work-branch assignment and request a slot only when the
 issue's Merge block starts. Among waiting requests, keep publication priority.
 Run focused checks on each issue PR against the temporary branch. Report
-**Integrated** after the issue PR lands on that branch.
+**Integrated** after the issue PR lands on that branch. Keep the issue read-only
+and hide Close while it awaits delivery. Restore Close once the batch is
+**Delivered**.
 
 The Boss seals the batch when its queue is empty and no merge holds its slot,
 or when a configured cutoff arrives. At cutoff the active merge may finish.
@@ -173,7 +191,12 @@ Create or resume one Factory-owned issue per sealed batch in the **Boss**
 folder. It owns the temporary branch, final PR, and **Publish PR → Merge** flow.
 The final Merge updates the candidate against the current target, runs the
 full suite on the exact combined candidate, and uses the existing conflict,
-test failure, and approval handling. Record each included issue as **Delivered**
+test failure, and approval handling. When the candidate changes, a repair PR
+lands it on the protected integration branch after the required contribution
+checks pass. The final PR then runs full verification on that exact head.
+Factory prepares dependencies before synchronizing a fresh batch checkout so
+the merge commit can run the project's Git hooks.
+Record each included issue as **Delivered**
 once the final PR lands in the target. Then automatically close the batch issue
 with the existing Retro, recording what landed, rolled over, or needed repair.
 
@@ -233,3 +256,31 @@ for any Boss-directed change in order.
   define ownership and recovery.
 - [Asset Storage management](asset-storage-management.md) defines retained
   references and deletion.
+
+### Stage GitHub checks for batch delivery
+
+Keep the current protected checks on `number_2` and every other target. The
+final Boss PR requires the `test` job from **Verify**. The protected Merge also
+runs the full suite after synchronizing the batch branch with the current
+target. Its receipt records the tested commit and tree and the confirmed
+merge commit and parents.
+
+1. Publish both workflows before enabling batching. On a disposable target
+   and integration branch, confirm that **Verify batch contribution** creates
+   **Batch contribution checks** on an opened PR and after an **edited** event
+   retargets the same PR.
+2. Require **Batch contribution checks** from GitHub Actions on
+   `boss/batch/**`. Keep strict up-to-date checks and enforce the rule for the
+   Factory App. The final target must likewise enforce its strict checks
+   without a merge bypass for the App. Factory checks these requirements
+   before retargeting or merging.
+3. Enable Boss coordination for `number_2` after the disposable checks pass.
+   To suppress Verify's full suite before assignment, set the Actions
+   repository variable `BOSS_BATCH_APP_LOGIN` to the Factory App's bot login.
+   A matching issue PR still targeting `number_2` fails the existing `test`
+   gate until Factory retargets it. A final PR uses a reserved
+   `boss/batch/` source and still runs the full Verify workflow. Leave the
+   variable unset during rollout until the integration branch rule is active.
+4. Save the check names, app identities, strict protection settings and
+   disposable PR receipts together. Keep the existing review and approval
+   settings when configuring required checks.

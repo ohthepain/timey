@@ -16,6 +16,11 @@ import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 const projectId = 'asset-storage-fixture';
 const prefix = 'factory/artifacts/' + projectId + '/sha256/';
 const archived = 'archived-asset-issue';
+const s3Stores = [
+  ['primary', 'Primary S3'],
+  ['secondary', 'Secondary S3'],
+  ['unavailable', 'Unavailable S3'],
+];
 
 function fixtures() {
   const inventory = Array.from({ length: 58 }, (_, index) => {
@@ -145,11 +150,7 @@ async function setup({ project, service, output }, { first, inventory }) {
   const stores = [
     { id: 'metadata', label: 'Metadata', kind: 'git', remote: 'asset-storage', branch: 'records' },
     partial,
-    ...[
-      ['primary', 'Primary S3'],
-      ['secondary', 'Secondary S3'],
-      ['unavailable', 'Unavailable S3'],
-    ].map(([id, label]) => ({ id, label, kind: 's3', bucket: id + '-fixture', region: 'us-east-1' })),
+    ...s3Stores.map(([id, label]) => ({ id, label, kind: 's3', bucket: id + '-fixture', region: 'us-east-1' })),
   ];
   const path = join(project, '.issues/stores.json');
   writeFileSync(
@@ -420,7 +421,7 @@ async function checkMergeObservationReference(project, service) {
   return { ref, counted: asset.references.length };
 }
 
-export async function assetStorageBrowserChecks({ page, screenshot, output }) {
+export async function assetStorageBrowserChecks({ page, poll, screenshot, output }) {
   const project = join(output, 'asset-storage-project');
   mkdirSync(join(project, '.issues'), { recursive: true });
   git(project, 'init', '-q', '-b', 'dev');
@@ -441,28 +442,40 @@ export async function assetStorageBrowserChecks({ page, screenshot, output }) {
   const mock = mockS3(fixture);
   try {
     const seeded = await setup({ project, service, output }, fixture);
+    const listingCalls = () => mock.calls.filter((name) => name === 'ListObjectsV2Command').length;
+    const coldListingCalls = listingCalls();
     const publication = retainLocalContent(project, fixture.image.body);
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const origin = 'http://127.0.0.1:' + server.address().port;
+    const refreshUrl = origin + '/api/project-asset-storage?status&refresh=true';
     const releaseListing = mock.holdListing();
-    await page.goto(origin + '/?settings=asset-storage');
     const dialog = page.locator('#project-settings-view');
-    await dialog.locator('[data-settings-page="asset-storage"]').waitFor();
     try {
+      await Promise.all([page.waitForResponse(refreshUrl), page.goto(origin + '/?settings=asset-storage')]);
+      await dialog.locator('[data-settings-page="asset-storage"]').waitFor();
       await dialog.getByText('Listing assets in S3…', { exact: true }).waitFor();
       const status = await page.request.get(origin + '/api/project-asset-storage?status');
       assert.deepEqual(await status.json(), { phase: 'listing' });
+      const before = await poll(
+        listingCalls,
+        (count) => count >= coldListingCalls + s3Stores.length,
+        'The held scan did not request the first page from every configured S3 store.'
+      );
       await dialog.locator('[data-settings-page="git"]').click();
-      await dialog.locator('[data-settings-page="asset-storage"]').click();
-      const before = mock.calls.filter((name) => name === 'ListObjectsV2Command').length;
-      const reused = await page.request.get(origin + '/api/project-asset-storage?status&refresh=true');
+      const [reopened] = await Promise.all([
+        page.waitForResponse(refreshUrl),
+        dialog.locator('[data-settings-page="asset-storage"]').click(),
+      ]);
+      assert.deepEqual(await reopened.json(), { phase: 'listing' });
+      const reused = await page.request.get(refreshUrl);
       assert.deepEqual(await reused.json(), { phase: 'listing' });
-      assert.equal(mock.calls.filter((name) => name === 'ListObjectsV2Command').length, before);
+      assert.equal(listingCalls(), before);
     } finally {
       releaseListing();
     }
     const browsing = await checkControls({ page, dialog, inventory: fixture.inventory });
+    assert.equal(listingCalls() - coldListingCalls, coldListingCalls, 'Both refreshes should share one full scan.');
     await dialog.getByText('5 recorded', { exact: true }).click();
     await screenshot('asset-storage');
     const read = async () => {

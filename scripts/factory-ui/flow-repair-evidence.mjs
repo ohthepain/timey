@@ -80,11 +80,21 @@ function attemptRepairRevisions(root, attempt) {
   return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair));
 }
 
-function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, conversation }) {
+function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }) {
   if (!repairedRevision || repairedRevision.tree === failure.revision.tree) return [];
   const { threadId, turnId } = conversation ?? {};
-  const repairOrigin = { attemptId, round, threadId, turnId };
-  return [{ attemptId, round, before: failure.revision, candidate: repairedRevision, browserProof, repairOrigin }];
+  return [
+    {
+      attemptId,
+      round,
+      repairAttemptId: attemptId + '-repair-' + round,
+      before: failure.revision,
+      candidate: repairedRevision,
+      browserProof,
+      replays,
+      repairOrigin: { attemptId, round, threadId, turnId },
+    },
+  ];
 }
 
 export function pausedMergeRepair(root, attempts = [], head) {
@@ -177,19 +187,46 @@ function recordedFeatureRepairs(data, repairs) {
 }
 
 export function deliveryFeatureProof(root, receipt, repairs = []) {
-  const { workProof, candidate, delivered = candidate, repairBrowserProof } = receipt;
+  const { workProof, candidate, delivered = candidate } = receipt;
   if (!workProof) return;
   const commands = workFocusedCommands(workProof.attempts);
-  if (!requiresFeatureProof(workProof, candidate, delivered, commands, repairs)) return;
+  const outstandingHosted = outstandingHostedChecks(workProof);
+  if (!outstandingHosted.length && !requiresFeatureProof(workProof, candidate, delivered, commands, repairs)) return;
   const replay = { workProof, commands, replays: receiptReplays(receipt) };
   return {
     requested: workProof.requested,
     commands,
+    outstandingHosted,
+    ...featureTimeline(root, receipt, delivered, repairs, replay),
+  };
+}
+
+function outstandingHostedChecks(workProof) {
+  return [
+    ...(workProof.hostedProof ?? []),
+    ...(workProof.requirements ?? []).filter(({ status }) => status !== 'satisfied'),
+  ];
+}
+
+function featureTimeline(root, { candidate, repairBrowserProof }, delivered, repairs, replay) {
+  const replays = [...repairs.flatMap(({ replays = [] }) => replays), ...replay.replays];
+  return {
     repairs: repairs.map((repair) => ({
       ...repair,
-      featureCheck: featureCheck(root, repair.candidate, replay, repair.browserProof),
+      featureCheck: featureCheck(
+        root,
+        repair.candidate,
+        { ...replay, replays: repair.replays ?? replays },
+        repair.browserProof
+      ),
     })),
-    current: featureCheck(root, delivered, replay, repairBrowserProof, deliveryReplayCandidate(candidate, delivered)),
+    current: featureCheck(
+      root,
+      delivered,
+      { ...replay, replays },
+      repairBrowserProof,
+      deliveryReplayCandidate(candidate, delivered)
+    ),
   };
 }
 
@@ -228,7 +265,7 @@ function featureCheck(root, candidate, replay, repair, equivalent = candidate) {
 
 function acceptEquivalentChecks(exact, equivalent) {
   return exact.map((check, index) =>
-    check.status === 'missing' && equivalent[index].status === 'passed' ? equivalent[index] : check
+    check.status === 'missing' && equivalent[index].status !== 'missing' ? equivalent[index] : check
   );
 }
 
@@ -249,12 +286,12 @@ function featureStatus(checks, requested) {
 
 function focusedCheck(root, candidate, replays, repair, command, work) {
   const browser = flowBrowserCommand(command);
-  const replay = replays.findLast((entry) =>
-    browser ? coversFocusedCommands(entry.command, [command]) : sameCommand(entry.command, command)
+  const replay = replays.findLast(
+    (entry) => sameCommand(entry.command, command) || (browser && coveredScenarios(entry, command))
   );
   const check = browser
     ? browserCheck(root, candidate, replay, repair, command)
-    : { command, status: verifiedCommandStatus(root, replay), replay };
+    : { command, status: replayStatus(root, candidate, replay, command), replay };
   if (check.status !== 'missing') return check;
   const workAttempt = work.find(({ focusedTests }) => focusedTests?.some((entry) => sameCommand(entry, command)));
   return workAttempt ? { command, status: 'passed', workAttempt } : check;
@@ -272,20 +309,10 @@ function sameCommand(left, right) {
 }
 
 function browserCheck(root, candidate, replay, repair, command) {
-  const retained =
-    verifiedReplay(root, replay, candidate.commit, candidate.tree) ??
-    passingRepairReplay(root, candidate, command, repair);
-  if (retained) return { command, status: 'passed', replay: retained };
-  return { command, status: incompleteBrowserStatus(replay), replay };
-}
-
-function incompleteBrowserStatus({ exit } = {}) {
-  return exit ? 'failed' : 'missing';
-}
-
-function verifiedCommandStatus(root, { log, exit } = {}) {
-  if (!replayLogRetained(root, log)) return 'missing';
-  return Number.isInteger(exit) ? (exit === 0 ? 'passed' : 'failed') : 'missing';
+  const status = replayStatus(root, candidate, replay, command);
+  if (status !== 'missing') return { command, status, replay };
+  const retained = passingRepairReplay(root, candidate, command, repair);
+  return retained ? { command, status: 'passed', replay: retained } : { command, status, replay };
 }
 
 function passingRepairReplay(root, candidate, required, repair) {
@@ -329,6 +356,39 @@ export function savedDeliveryIdentity(root, checkout, receipt, revision) {
   const local = localDeliveryIdentity(checkout, revision);
   if (local?.tree) return local;
   return receiptDeliveryIdentity(root, receipt, revision) ?? local;
+}
+
+function coveredScenarios(replay, command) {
+  return replay.coverage?.find((entry) => sameCommand(entry.command, command))?.scenarios;
+}
+
+function replayStatus(root, candidate, replay, command) {
+  if (!replayLogRetained(root, replay?.log)) return 'missing';
+  if (!flowBrowserCommand(command)) return commandExitStatus(replay);
+  return browserReplayStatus(readEvidence(root, replay.results), candidate, replay, command);
+}
+
+function browserReplayStatus(result, candidate, replay, command) {
+  if (!result?.candidate) return absentBrowserResult(replay, command);
+  if (!observedCandidateMatches(result.candidate, candidate.commit, candidate.tree)) return 'missing';
+  return browserScenarioStatus(result.results, coveredScenarios(replay, command));
+}
+
+function absentBrowserResult(replay, command) {
+  return commandExitStatus(replay) === 'failed' && sameCommand(replay.command, command) ? 'failed' : 'missing';
+}
+
+function browserScenarioStatus(scenarios = [], names = []) {
+  if (!names.length) return 'missing';
+  const statuses = names.map((name) => scenarios.find((scenario) => scenario.name === name)?.passed);
+  if (statuses.includes(false)) return 'failed';
+  if (statuses.every((passed) => passed === true)) return 'passed';
+  return 'missing';
+}
+
+function commandExitStatus({ exit }) {
+  if (exit === 0) return 'passed';
+  return Number.isInteger(exit) ? 'failed' : 'missing';
 }
 
 export function exactDeliveryReceipt(root, flow, { head, tree, pr, revision }) {
@@ -441,6 +501,7 @@ export function mergeRepairHistory(folder, attemptId, log) {
           record.failure.evidence = outcome.failureEvidence;
           record.failure.checks = outcome.failedChecks;
           record.failure.handoff = outcome.failureHandoff;
+          record.failure.handoffEventId = outcome.handoffEventId;
           record.checkoutFingerprint = outcome.checkoutFingerprint;
           record.candidate = outcome.candidate;
           record.repairedRevision = outcome.repairedRevision;
@@ -454,6 +515,14 @@ export function mergeRepairHistory(folder, attemptId, log) {
           save();
         },
       };
+    },
+    recordReplays(round, replays) {
+      attempts.find((record) => record.round === round).replays = replays;
+      for (const replay of replays) {
+        for (const file of [replay.log, replay.results, ...(replay.files ?? [])].filter(Boolean))
+          attachments.set(file.path, file);
+      }
+      save();
     },
     complete(result) {
       validateAttachments();

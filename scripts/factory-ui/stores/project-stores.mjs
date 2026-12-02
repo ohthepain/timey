@@ -1,3 +1,4 @@
+import { bossRunQueue } from '../boss-run-queue.mjs';
 import { groupChildScopes } from '../issue-group.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
 import { randomUUID } from 'node:crypto';
@@ -902,6 +903,7 @@ export function createProjectStores({
         operationId,
         flow: preparedFlow,
         purpose = 'edit',
+        runSlot,
       }) {
         const state = await this.readIssue(issueId);
         const selected = (preparedFlow || state.flow)?.blocks.find((entry) => entry.id === blockId);
@@ -951,20 +953,53 @@ export function createProjectStores({
         );
         block.attempts.push({ ...cloneRecord(attempt), status: 'running' });
         flow.revision = record.value.revision + 1;
-        await this.commitAdmission({ operationId, record, claimKey, op, flow, owner });
+        await this.commitAdmission({ operationId, record, claimKey, op, flow, owner, runSlot });
         this.openJournal(owner);
         return { owner, flow };
       },
-      async commitAdmission({ operationId, record, claimKey, op, flow, owner }) {
+      async commitAdmission(admission) {
+        for (;;) {
+          try {
+            return await this.saveAdmission(admission);
+          } catch (error) {
+            if (!(await this.retryRunAdmission(admission, error))) {
+              await this.rejectCancelledRun(admission.op, error);
+              throw error;
+            }
+          }
+        }
+      },
+      async rejectCancelledRun(op, error) {
+        if (error.code !== 'BOSS_RUN_CANCELLED') return;
+        await this.coordination.updateOperation(
+          op,
+          {
+            status: 'rejected',
+            errorCode: error.code,
+            error: error.message,
+          },
+          'cancelled'
+        );
+      },
+      async retryRunAdmission({ runSlot, record, claimKey }, error) {
+        if (![runSlot, error.code === 'STORE_CONFLICT'].every(Boolean)) return false;
+        const current = await this.coordination.get(record.key);
+        const claim = await this.coordination.get(claimKey);
+        return [(current?.revision ?? null) === record.revision, !claim].every(Boolean);
+      },
+      async saveAdmission({ operationId, record, claimKey, op, flow, owner, runSlot }) {
         const operation = await this.coordination.get(op.key);
+        const binding = runSlot && (await bossRunQueue(this.coordination).bind(runSlot, owner));
         await this.coordination.commit(
           operationId + '/admit',
           [
             { key: record.key, revision: record.revision },
             { key: claimKey, revision: null },
             { key: op.key, revision: operation.revision },
+            ...(binding ? [binding.expected] : []),
           ],
           [
+            ...(binding ? [binding.write] : []),
             { key: record.key, value: flow },
             { key: claimKey, value: owner },
             { key: op.key, value: { ...operation.value, status: 'confirmed', owner, confirmedAt: now() } },

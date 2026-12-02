@@ -33,8 +33,15 @@ const serverControlUI = (() => {
     dialog.id = 'server-actions-dialog';
     if (document.getElementById('project-actions')) dialog.className = 'modal';
     dialog.setAttribute('aria-labelledby', 'server-actions-title');
-    dialog.innerHTML =
-      '<h2 id="server-actions-title">Action list</h2><p data-actions-empty role="status"></p><p>Stop cancels the current action. Pause lets it finish and prevents later work on that issue. Open the issue for Flow controls.</p><div data-server-action-list></div><button type="button" data-actions-close>Close</button>';
+    dialog.innerHTML = `
+      <div class="modal-heading">
+        <h2 id="server-actions-title">Action list</h2>
+        <button class="icon-button" type="button" data-actions-close aria-label="Close action list">×</button>
+      </div>
+      <p data-actions-empty role="status"></p>
+      <p>Stop cancels the current action. Pause lets it finish and prevents later work on that issue. Open the issue for Flow controls.</p>
+      <div data-server-action-list></div>
+    `;
     document.querySelector('header').append(dialog);
     dialog.querySelector('[data-actions-close]').onclick = () => {
       if (typeof dialog.close === 'function') dialog.close();
@@ -47,8 +54,9 @@ const serverControlUI = (() => {
   }
   function show(value, request) {
     const element = panel();
-    refreshOpenActions(request);
+    refreshOpenActions(value, request);
     state = value;
+    showAutoRestart(value.autoRestart, request);
     const count = element.querySelector('[data-server-count]');
     if (count) count.textContent = counts(state);
     if (count)
@@ -112,17 +120,51 @@ const serverControlUI = (() => {
       new CustomEvent('factory-actions-paused', { detail: requestedPause ?? state.phase !== 'idle' })
     );
   }
-  function refreshOpenActions(request) {
+  function showAutoRestart(restart, request) {
+    const banner = document.getElementById('auto-restart-banner');
+    if (!banner) return;
+    banner.hidden = !restart;
+    if (!restart) return;
+    const { branch, phase, reason } = restart;
+    const messages = {
+      pending: `Factory restart pending. Boss merged a batch into ${branch}. Waiting for Boss to be idle.`,
+      updating: `Updating the Factory checkout from ${branch}.`,
+      blocked: `Factory is still running. Auto-restart is blocked. ${reason}`,
+      restarting: 'Restarting Factory after the Boss batch merge.',
+    };
+    const message = banner.querySelector('[data-auto-restart-message]');
+    if (message.textContent !== messages[phase]) message.textContent = messages[phase];
+    configureAutoRestartRetry(banner, phase === 'blocked', request);
+  }
+  function configureAutoRestartRetry(banner, blocked, request) {
+    const retry = banner.querySelector('[data-auto-restart-retry]');
+    const error = banner.querySelector('[data-auto-restart-error]');
+    retry.hidden = !blocked;
+    retry.disabled = busy;
+    if (retry.hidden) error.textContent = '';
+    retry.onclick = () => {
+      error.textContent = '';
+      void change('server-auto-restart-retry', request, (problem) => {
+        error.textContent = problem;
+      });
+    };
+  }
+  function refreshOpenActions(value, request) {
     const dialog = actionsDialog();
-    if (dialog.open) loadActions(dialog, request);
+    if (!dialog.open) return;
+    if (state && counts(value) !== counts(state)) fetchActions(dialog, request);
+    else loadActions(dialog, request);
   }
   function loadActions(dialog, request) {
     if (actionsPending || Date.now() - actionsRequestedAt < 2000) return;
+    fetchActions(dialog, request);
+  }
+  function fetchActions(dialog, request) {
     actionsPending = true;
     actionsRequestedAt = Date.now();
     const current = ++actionRequest;
     if (renderedActions === null) dialog.querySelector('[data-actions-empty]').textContent = 'Loading current actions…';
-    void request('server-actions')
+    void requestActionList(request)
       .then((items) => {
         if (current === actionRequest) renderActions(Array.isArray(items) ? items : [], request);
       })
@@ -130,8 +172,22 @@ const serverControlUI = (() => {
         if (current === actionRequest) dialog.querySelector('[data-actions-empty]').textContent = error.message;
       })
       .finally(() => {
-        actionsPending = false;
+        if (current === actionRequest) actionsPending = false;
       });
+  }
+  async function requestActionList(request) {
+    try {
+      return await request('server-actions');
+    } catch (error) {
+      if (!error.message.startsWith('This page session expired')) throw error;
+      const response = await fetch('/', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!response.ok) throw error;
+      return request('server-actions');
+    }
   }
   function renderActions(items, request) {
     const dialog = actionsDialog();
@@ -293,7 +349,7 @@ const serverControlUI = (() => {
       ? 'New work is paused. Finishing current actions.'
       : 'Restarting the installed UI…';
   }
-  async function change(path, request) {
+  async function change(path, request, showFailure = showProblem) {
     if (busy) return;
     busy = true;
     let problem = null;
@@ -307,11 +363,11 @@ const serverControlUI = (() => {
       busy = false;
       requestedPause = null;
       show(state, request);
-      showProblem(problem);
+      if (problem) showFailure(problem);
     }
   }
   function showProblem(problem) {
-    if (problem) panel().querySelector('[data-server-message]').textContent = problem;
+    panel().querySelector('[data-server-message]').textContent = problem;
   }
   function counts(value) {
     const action = value.actions === 1 ? 'action' : 'actions';

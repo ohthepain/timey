@@ -45,6 +45,7 @@
       ['boss', boss],
     ]);
     for (const [tab, chat] of chats) chat.setVisible(visible && projectTab === tab);
+    boss.setAdminVisible(visible && projectTab === 'admin');
   }
   window.createProjectHomeUI = ({
     request,
@@ -66,6 +67,7 @@
     const boss = window.createBossChatUI({ request, post });
     const night = window.createProjectNightUI({ request, post, changed, index: nightIndex, composerDock });
     const reports = window.createProjectReportsUI({ request, post });
+    const review = window.createClosureReviewUI({ request, post, navigateIssue, escape });
     window.createProjectAdminUI({ request, post });
     const tabs = [...document.querySelectorAll('[role="tab"][data-project-tab]')];
     const labels = new Map(
@@ -93,6 +95,11 @@
       if (frame && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
     }
 
+    function loadVisiblePanel() {
+      if (state.visible && projectTab === 'review') return void review.refresh();
+      loadIssuesFrame();
+    }
+
     function updateTabSelection() {
       for (const button of tabs)
         button.setAttribute(
@@ -110,6 +117,7 @@
       document.querySelector('.flow-footer')?.classList.toggle('discuss-hidden', ['discuss', 'reports'].includes(tab));
       $('project-home-content').hidden = tab !== 'home';
       $('project-issues').hidden = tab !== 'issues';
+      $('project-review').hidden = tab !== 'review';
       $('project-admin').hidden = tab !== 'admin';
       $('project-metrics').hidden = tab !== 'metrics';
       $('project-tests').hidden = tab !== 'tests';
@@ -117,7 +125,7 @@
       night.setVisible(state.visible && tab === 'night');
       updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
       updateTabSelection();
-      loadIssuesFrame();
+      loadVisiblePanel();
     }
     for (const button of tabs) button.addEventListener('click', () => navigateHome(button.dataset.projectTab));
     selectProjectTab(new URL(location.href).searchParams.get('projectTab'));
@@ -155,17 +163,16 @@
       return state.data?.automateMe?.sessions || [];
     }
 
-    async function refresh(remote = false) {
-      if (remote === true && projectTab === 'issues') {
-        document
-          .querySelector('#project-issues iframe')
-          ?.contentWindow?.postMessage({ type: 'factory-refresh' }, location.origin);
-        return;
-      }
+    function refreshWorkspace() {
+      if (projectTab === 'review') return review.refresh();
+      return refresh();
+    }
+
+    async function refresh() {
       if (state.loading) return;
       state.loading = true;
       try {
-        state.data = await request('/api/project-home' + (remote === true ? '?refresh=true' : ''));
+        state.data = await request('/api/project-home');
         showHomeError(state.data.storeStatus?.warning || '');
         renderHome();
         renderInvestigationPicker();
@@ -550,7 +557,7 @@
           Boolean
         )
       )
-        void refresh();
+        void refreshWorkspace();
     }, 2000);
     return {
       isVisible: () => state.visible,
@@ -576,7 +583,7 @@
         updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
         loadIssuesFrame();
         night.setVisible(value && projectTab === 'night');
-        if (value && !wasVisible) void refresh();
+        if (value && !wasVisible) void refreshWorkspace();
       },
       canAddNightIssue: night.canAdd,
       addNightIssue: night.addIssue,
@@ -587,7 +594,6 @@
       openIssuesTab() {
         navigateHome('issues');
       },
-      refresh,
     };
   };
 })();

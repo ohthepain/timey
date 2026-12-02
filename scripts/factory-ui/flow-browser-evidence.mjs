@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { digest, git, requireThat } from './common.mjs';
 import { upstreamBlocks } from './flow-block-data.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
-import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
+import { applicableFocusedCommands, flowBrowserCommand, focusedEnvironment } from './flow-focused-evidence.mjs';
 import { currentGroupAttempts, retainedGroupAttempt } from './flow-group-proof.mjs';
 
 function browserWorkAttempts(ctx) {
@@ -17,17 +17,17 @@ function browserWorkAttempts(ctx) {
 function browserCommands(ctx, workspace, head) {
   const commands = browserWorkAttempts(ctx)
     .flatMap(({ result }) => result?.focusedTests ?? [])
-    .filter(([command, script]) => command === 'node' && script === 'scripts/flow-browser.mjs');
+    .filter(flowBrowserCommand);
+  const available = applicableFocusedCommands(workspace.checkout, head, commands);
   const folderControls = ['--capture-folder-issue', '--folder-workspace-grouping'];
-  if (commands.some((command) => folderControls.some((flag) => command.includes(flag)))) {
-    commands.push(['node', 'scripts/flow-browser.mjs', ...folderControls]);
+  if (available.some((command) => folderControls.some((flag) => command.includes(flag)))) {
+    available.push(
+      ...folderControls.flatMap((flag) =>
+        applicableFocusedCommands(workspace.checkout, head, [['node', 'scripts/flow-browser.mjs', flag]])
+      )
+    );
   }
-  if (!commands.length) return [];
-  const selectors = [...new Set(commands.flatMap(browserSelections))];
-  return normalizeFocusedTests(
-    [['node', 'scripts/flow-browser.mjs', ...selectors]],
-    candidateBrowserTestPolicy(workspace.checkout, head)
-  );
+  return [...new Set(available.flatMap(browserSelections))];
 }
 
 function retainedFile(path, label) {
@@ -74,6 +74,7 @@ function collectBrowserResult(workspace, folder, candidate, output) {
   copyFileSync(source, path);
   return {
     scenarios: data.results,
+    runner: data.runner,
     failure: data.failure,
     results: retainedFile(path, 'Focused browser results'),
     files: copyBrowserFiles(output, data.files ?? browserFiles(output), folder),
@@ -112,9 +113,9 @@ export async function runFocusedBrowser(ctx, workspace, folder, candidate, [comm
   };
 }
 
-function replayChildCommands(ctx, root, replay) {
+function replayChildCommands(ctx, root, replay, observed) {
   const entries = browserWorkAttempts(ctx).flatMap((attempt) =>
-    replayAttemptCommands(retainedGroupAttempt(root, attempt), attempt.result?.focusedTests ?? [], replay)
+    replayAttemptCommands(retainedGroupAttempt(root, attempt), attempt.result?.focusedTests ?? [], replay, observed)
   );
   return [...new Map(entries.map((entry) => [entry.id, entry])).values()];
 }
@@ -134,8 +135,8 @@ export function coversFocusedCommands(replay, required) {
   return Boolean(required?.length && required.every((command) => replayedCommand(command, replay)));
 }
 
-function replayAttemptCommands({ attemptId, scope, verdicts }, commands, replay) {
-  const available = commands.filter((command) => replayedCommand(command, replay));
+function replayAttemptCommands({ attemptId, scope, verdicts }, commands, replay, observed) {
+  const available = commands.filter((command) => observed(command));
   return verdicts
     .filter(({ id, status }) => scope.includes(id) && status === 'passed')
     .flatMap((verdict) => replayBinding(verdict, { attemptId, scope, available, replay }));
@@ -161,11 +162,29 @@ function sameCommand(left, right) {
 }
 
 export async function runCandidateBrowser(ctx, workspace, folder, candidate, execute, root) {
-  const [command] = browserCommands(ctx, workspace, candidate.head);
-  if (!command) return;
+  const selectors = browserCommands(ctx, workspace, candidate.head);
+  if (!selectors.length) return;
+  const command = ['node', 'scripts/flow-browser.mjs', ...selectors];
   const result = await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute);
-  const children = replayChildCommands(ctx, root, command);
-  return children.length ? { ...result, children } : result;
+  const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
+  const scenarios = new Map((result.scenarios ?? []).map(({ name, passed }) => [name, passed]));
+  const observed = (check) =>
+    replayedCommand(check, command) &&
+    browserSelections(check).every((flag) => scenarios.has(policy.scenarioName(flag)));
+  const coverage = browserWorkAttempts(ctx)
+    .flatMap(({ result }) => result?.focusedTests ?? [])
+    .filter(observed)
+    .map((check) => ({
+      command: check,
+      scenarios: browserSelections(check).map((flag) => policy.scenarioName(flag)),
+    }));
+  const children = replayChildCommands(ctx, root, command, observed);
+  return {
+    ...result,
+    coverage,
+    environment: { ...focusedEnvironment, kind: 'browser-fixture', runner: result.runner },
+    ...(children.length && { children }),
+  };
 }
 
 export function browserFailure(check) {

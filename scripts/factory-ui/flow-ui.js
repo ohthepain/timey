@@ -1,10 +1,20 @@
 import { reorderedBlocks } from './flow-order.mjs';
+import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './merge-timing-ui.mjs';
 
 (() => {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
   const view = window.timeyView;
+  const inboxFiltersKey = 'factory.inbox.filters';
+
+  function readInboxFilters() {
+    try {
+      return JSON.parse(localStorage.getItem(inboxFiltersKey)) ?? {};
+    } catch {
+      return {};
+    }
+  }
   function readFileFolder(root, path) {
     const selector = `[data-file-root="${CSS.escape(root)}"][data-file-path="${CSS.escape(path)}"]`;
     const label = document.querySelector(selector)?.textContent;
@@ -26,6 +36,7 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   const initialDestination = readDestination();
+  const savedInboxFilters = readInboxFilters();
   const state = {
     index: { issues: [], folders: [], catalog: [] },
     view: null,
@@ -42,8 +53,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     inspectorWidth: null,
     tab: 'details',
     search: '',
-    badgeFilter: '',
-    attentionFirst: false,
+    badgeFilter: Object.hasOwn(window.issueGroupUI.badgeLabels, savedInboxFilters.badge) ? savedInboxFilters.badge : '',
+    attentionFirst: savedInboxFilters.attentionFirst === true,
     annotationSaving: false,
     annotationSubmissions: new Map(),
     draggedIssueId: null,
@@ -227,7 +238,24 @@ import { reorderedBlocks } from './flow-order.mjs';
     return attempt?.supersededByPR ? null : attempt || null;
   }
 
+  function observedDeliveryReceipt(block) {
+    if (!['publish', 'merge'].includes(block?.kind)) return;
+    const { issue, flow } = state.view;
+    if (issue.ownership || issue.localOwner) return;
+    return flow.merged;
+  }
+
+  function recoveredDelivery(block) {
+    if (latest(block)?.status === 'completed') return;
+    return observedDeliveryReceipt(block);
+  }
+
+  function displayedAttempt(block) {
+    return recoveredDelivery(block) ? null : latest(block);
+  }
+
   function status(block) {
+    if (recoveredDelivery(block)) return 'completed';
     const attempt = latest(block);
     if (attempt?.invalidatedAt && !runningStatuses.has(attempt.status) && attempt.status !== 'uncertain')
       return 'invalidated';
@@ -254,8 +282,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     const location = issue?.location;
     const closed = location === 'closed' || issue?.status === 'closed';
     const playing = ['playing', 'waiting'].includes(state.view?.autoplay?.mode);
-    if (playing) return 'pause';
-    if (!issue || location === 'archive' || state.view?.grouping?.master) return 'hidden';
+    if (playing || state.view?.runRequest?.state === 'queued') return 'pause';
+    if (!issue || location === 'archive' || issue.batchDeliveryPending || state.view?.grouping?.master) return 'hidden';
     if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
     if (closed || issue.readOnly) return 'hidden';
     return blocks.some(routeWasStarted) ? 'resume' : 'start';
@@ -507,6 +535,11 @@ import { reorderedBlocks } from './flow-order.mjs';
   let discussIssue = null;
   let issueDiscuss = null;
 
+  function fixerConversationFromUrl(url = new URL(location.href)) {
+    const conversation = url.searchParams.get('conversation');
+    return url.searchParams.get('chat') === 'issue' && conversation?.startsWith('fixer-') ? conversation : null;
+  }
+
   function destroyIssueDiscuss() {
     issueDiscuss?.setVisible(false);
     issueDiscuss?.destroy();
@@ -519,17 +552,27 @@ import { reorderedBlocks } from './flow-order.mjs';
 
   async function mountIssueDiscuss(id) {
     const error = $('issue-discuss-error');
+    const fixer = fixerConversationFromUrl();
     error.hidden = true;
     try {
-      const result = await post('issue-discuss-action', { issueId: id, action: 'create' });
+      const conversation = fixer ?? (await post('issue-discuss-action', { issueId: id, action: 'create' })).selected.id;
       if (discussIssue !== id || issueDiscuss) return;
       issueDiscuss = window.createProjectDiscussUI({
         ...window.workspaceDiscussion({ kind: 'issue', ownerId: id }, json, post),
         rootId: 'issue-discuss',
         idPrefix: 'issue-',
-        dock: composerDock,
-        workspaceChat: { kind: 'issue', ownerId: id, context: state.view.issue.title },
-        initialConversation: result.selected.id,
+        dock: fixer ? undefined : composerDock,
+        workspaceChat: fixer ? undefined : { kind: 'issue', ownerId: id, context: state.view.issue.title },
+        initialConversation: conversation,
+        ...(fixer && {
+          exactConversation: fixer,
+          readOnly: true,
+          conversationChanged: ({ title }) => {
+            const heading = $('issue-fixer-title');
+            heading.hidden = false;
+            heading.textContent = title;
+          },
+        }),
       });
       await issueDiscuss.setVisible(true);
     } catch (failure) {
@@ -626,7 +669,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     const expanded = Boolean(id && discussExpanded);
     $('app').toggleAttribute('data-issue-discuss-expanded', expanded);
     $('issue-discuss-panel').hidden = !id;
-    $('reopen-feedback').hidden = !state.view?.flow?.reopen || state.view?.issue?.status === 'closed';
+    $('reopen-feedback').hidden =
+      !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixerConversationFromUrl());
     const toggle = $('issue-discuss-toggle');
     toggle.setAttribute('aria-pressed', String(Boolean(id)));
     toggle.title = id ? 'Show issue flow' : 'Open Issue Discuss';
@@ -636,6 +680,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (id) $('graph-region').hidden = true;
     if (id === discussIssue) return;
     destroyIssueDiscuss();
+    $('issue-fixer-title').hidden = true;
     $('reopen-feedback').open = false;
     $('reopen-feedback-form').reset();
     discussIssue = id;
@@ -643,6 +688,12 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function setIssueDiscuss(open) {
+    const url = new URL(location.href);
+    if (!open && fixerConversationFromUrl(url)) {
+      url.searchParams.delete('chat');
+      url.searchParams.delete('conversation');
+      history.replaceState(history.state, '', url);
+    }
     discussOpen = open;
     render();
   }
@@ -807,6 +858,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     if (result.error) state.error = result.error;
     render();
+    confirmObservedClose(result);
   }
 
   async function readFlowSnapshot(issue, refresh, signal) {
@@ -828,12 +880,9 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
   }
 
-  async function load(force = false, announce = false, remote = false) {
+  async function load(force = false, remote = false) {
     if (serverControlUI.isWaitingForServer()) return;
-    if (!force && (state.pending || state.loading)) {
-      if (announce) toast('Wait for the current action before refreshing.');
-      return;
-    }
+    if (!force && (state.pending || state.loading)) return;
     if (force) state.controller?.abort();
     const controller = new AbortController();
     state.controller = controller;
@@ -842,7 +891,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.loading = true;
     try {
       const { result, issueUnavailable } = await waitForFlowResponse(
-        (signal) => readFlowSnapshot(selected, announce || remote, signal),
+        (signal) => readFlowSnapshot(selected, remote, signal),
         15_000,
         controller.signal
       );
@@ -853,8 +902,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       $('connection-status').innerHTML = '<span class="connection-dot"></span> Live · Watching for changes';
       $('connection-status').title = result.storeStatus?.checkedAt
         ? `Shared data last checked ${date(result.storeStatus.checkedAt)}`
-        : 'Use Refresh to check remote data.';
-      if (announce) state.error = '';
+        : '';
       const { observedAt, remoteObservedAt, remoteAttemptedAt, ...environment } = result.environment || {};
       const { checkedAt, ...storeStatus } = result.storeStatus || {};
       const fingerprint = JSON.stringify({ ...result, environment, storeStatus });
@@ -863,12 +911,6 @@ import { reorderedBlocks } from './flow-order.mjs';
         applyView(result, { issueUnavailable });
         void refreshIssueStore();
       }
-      if (announce)
-        toast(
-          result.environment?.remoteError || result.sharedQueueWarning
-            ? 'Refresh incomplete. Last saved values retained.'
-            : 'Current view refreshed.'
-        );
     } catch (error) {
       if (error.name === 'AbortError' || sequence !== state.sequence || serverControlUI.isWaitingForServer()) return;
       state.connectionError = `Unable to refresh. ${error.message} The last saved view remains visible.`;
@@ -947,7 +989,7 @@ import { reorderedBlocks } from './flow-order.mjs';
         $(options.errorId).textContent = message;
         $(options.errorId).hidden = false;
       }
-      if (!options.global && selected === state.issueId) await load(true, false, timedOut);
+      if (!options.global && selected === state.issueId) await load(true, timedOut);
       if (state.view?.lastBlockingError?.message !== message) showError(message);
       return null;
     } finally {
@@ -1047,6 +1089,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       state.view?.flow?.routeType === 'investigation' ||
       closed ||
       pending ||
+      issue.batchDeliveryPending ||
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
     $('close-with-reason').disabled = busy;
@@ -1336,6 +1379,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       })
       .join('');
     const closed = issues.filter((issue) => issue.status === 'closed');
+    $('inbox-count').textContent = issues.length - closed.length;
     $('migrate-issue-folders').hidden = !(state.index.legacyFolders || []).length;
     const archive = (state.archivedIssues || []).filter(matches);
     const collection = (id, name, content) =>
@@ -1852,7 +1896,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     workspace.closest('.workspace').querySelector('.inspector').hidden = selected;
     $('graph-scroll').hidden = selected;
     $('graph-region').hidden = selected;
-    $('flow-view-title').textContent = 'Issue flow';
     $('issue-folder-content').hidden = !state.folder || missing;
     renderFolderDiscuss();
     renderFolderChat(selected && !missing);
@@ -2580,6 +2623,8 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
 
   function blockDescription(block, style) {
+    const receipt = recoveredDelivery(block);
+    if (receipt) return recoveredDeliveryDescription(block, receipt);
     const attempt = latest(block);
     if (blockHumanInput(block)) return blockHumanInput(block).message;
     if (isRunning(block) && attempt && !block.readOnly && !attempt.inputRequestedAt)
@@ -2587,8 +2632,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     return attempt?.summary || block.prompt || blockContent(block)?.description || style.description;
   }
 
+  function recoveredDeliveryDescription(block, receipt) {
+    return block.kind === 'publish'
+      ? 'GitHub confirms PR #' + receipt.pr + ' was published.'
+      : 'GitHub confirms PR #' + receipt.pr + ' merged into ' + receipt.branch + '.';
+  }
+
   function cardContents(block, style) {
-    const attempt = latest(block);
+    const attempt = displayedAttempt(block);
     const currentStatus = status(block);
     const hasEvidence = attempt?.evidence?.length || 0;
     const description = blockDescription(block, style);
@@ -2702,6 +2753,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       flow.routeType === 'investigation' ||
       issue.status === 'closed' ||
       issue.state === 'needs-approval' ||
+      issue.batchDeliveryPending ||
       ['closed', 'archive'].includes(issue.location) ||
       grouping?.master ||
       closureBusy ||
@@ -3254,12 +3306,15 @@ import { reorderedBlocks } from './flow-order.mjs';
   }
   function blockProgress(block, last, attempts, published) {
     if (last) return attemptCard(last, attempts.length - 1, block.kind === 'merge');
+    const receipt = recoveredDelivery(block);
+    if (receipt)
+      return `<p>${escape(recoveredDeliveryDescription(block, receipt))} ${prLink({ url: receipt.url, number: receipt.pr })}</p>`;
     if (block.historicallyCompleted) return historicalOutputProgress(block);
     return `<p class="inline-empty">${published ? `PR #${escape(published)} has been published. Run Merge to check it.` : 'This block has not run yet. Review its inputs before starting.'}</p>`;
   }
 
   function mergeProofSummary(block, attempt) {
-    if (block.kind !== 'merge') return '';
+    if (block.kind !== 'merge' || recoveredDelivery(block)) return '';
     const count = (state.view.artifacts || []).filter(
       (artifact) => artifact.blockId === block.id && artifact.attemptId === attempt?.id
     ).length;
@@ -3279,7 +3334,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     const changes = draft();
     const values = { ...block, ...changes };
     const attempts = block.attempts || [];
-    const last = latest(block);
+    const last = displayedAttempt(block);
     const previousAttempts = last ? attempts.slice(0, -1) : attempts;
     const published = attempts.at(-1)?.supersededByPR;
     const permissions = (state.view.agentApprovals || []).filter((request) => request.blockId === block.id);
@@ -3565,6 +3620,16 @@ import { reorderedBlocks } from './flow-order.mjs';
     return playing || issueWorking() ? activeSpinner(blocks.find(blockWorking) || { kind: 'issue' }) : '';
   }
 
+  function renderPlaybackStatus(blocks, playback, playing) {
+    const run = state.view?.runRequest;
+    $('stop-queued-run').hidden = run?.state !== 'queued' || Boolean(state.view?.issue?.ownership);
+    const retry = blockerRetryProgress();
+    const status = playback?.userPaused
+      ? 'Paused'
+      : run?.reason || [retry?.label, retry?.text].filter(Boolean).join(' · ');
+    $('playback-status').innerHTML = status ? escape(status) : playbackSpinner(blocks, playback, playing);
+  }
+
   function renderPlayback(blocks) {
     const playback = state.view?.autoplay;
     const playing = playback?.mode === 'playing' || playback?.mode === 'waiting';
@@ -3576,12 +3641,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     waitingButton.textContent = waiting ? waiting.label + ' needs confirmation' : '';
     waitingButton.dataset.block = waiting?.id || '';
     const input = state.view?.agentApprovals?.[0]?.scope ? null : state.view?.humanInput;
-    const retry = blockerRetryProgress();
-    $('playback-status').innerHTML = playback?.userPaused
-      ? 'Paused'
-      : retry
-        ? escape([retry.label, retry.text].filter(Boolean).join(' · '))
-        : playbackSpinner(blocks, playback, playing);
+    renderPlaybackStatus(blocks, playback, playing);
     const blocker = state.view?.lastBlockingError;
     const reason = playback?.reason;
     const result = input?.message || (reason === blocker?.message ? '' : reason) || '';
@@ -3863,13 +3923,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     document.title = title + ' · Factory';
   }
 
-  function renderIssueHeadingActions(issue) {
-    $('flow-heading').hidden = Boolean(issue || state.folder || state.fileFolder);
-    const actions = $('flow-heading-actions');
-    const row = $(issue ? 'issue-flow-meta' : 'flow-heading');
-    if (actions.parentElement !== row) row.append(actions);
-  }
-
   function renderInvestigateWorkspace(issue) {
     const investigating = projectHome.isInvestigating();
     const app = $('app');
@@ -3877,7 +3930,6 @@ import { reorderedBlocks } from './flow-order.mjs';
       app.dataset.investigateView = issue ? 'selected' : 'empty';
       app.setAttribute('role', 'tabpanel');
       app.setAttribute('aria-labelledby', 'project-tab-investigate');
-      $('flow-view-title').textContent = 'Investigate';
     } else {
       delete app.dataset.investigateView;
       app.removeAttribute('role');
@@ -3896,7 +3948,6 @@ import { reorderedBlocks } from './flow-order.mjs';
       $('graph-scroll').hidden = true;
       $('graph-region').hidden = true;
       document.querySelector('.inspector').hidden = true;
-      $('flow-view-title').textContent = 'Project home';
     }
   }
 
@@ -3905,7 +3956,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderFolderWorkspace();
     const issue = state.view?.issue;
     $('issue-heading').hidden = !issue;
-    renderIssueHeadingActions(issue);
     $('issue-type-label').textContent = issue
       ? words(
           state.view.flow.blocks.find((block) => block.kind === 'request')?.data?.fields?.type ||
@@ -3928,13 +3978,14 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderIssueAnnotations(issue);
     renderBlockingError();
     renderMergedIssueNotice(issue);
+    renderBossBatch(issue);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
     const blocks = state.view?.flow?.blocks || [];
     const running = blocks.find((block) => isRunning(block));
     const completed = blocks.filter((block) => ['completed', 'succeeded', 'success'].includes(status(block))).length;
-    const issueStatus = state.view?.humanInput ? 'Needs your input' : words(issue?.status || 'new');
+    const issueStatus = issueHeadingStatus(issue);
     $('issue-subtitle').textContent = issue
       ? `${issueStatus}${closureLabel(issue)} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
       : '';
@@ -3959,10 +4010,34 @@ import { reorderedBlocks } from './flow-order.mjs';
     renderInvestigationPage();
   }
 
+  function issueHeadingStatus(issue) {
+    if (state.view?.humanInput) return 'Needs your input';
+    return issue?.bossBatch?.status || words(issue?.status || 'new');
+  }
+
+  function renderBossBatch(issue) {
+    const batch = issue?.bossBatch;
+    $('rework-boss-contribution').hidden = !issue?.canReworkBossContribution || issue.status === 'closed';
+    const link = $('issue-boss-batch');
+    link.hidden = !batch?.status;
+    if (!batch?.status) return;
+    link.textContent = batch.status + ' · Boss batch';
+    link.href = batch.issueReady
+      ? '/?issue=' + encodeURIComponent(batch.issue)
+      : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
+  }
+
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
-    $('merged-issue-notice').hidden = !awaitingClose;
-    $('merged-issue-notice').textContent = awaitingClose ? 'Merged. This issue is read-only. Close it when ready.' : '';
+    const deferral = issue?.bossBatch?.status === 'Deferred' ? issue.bossBatch.reason : null;
+    $('merged-issue-notice').hidden = !awaitingClose && !deferral;
+    $('merged-issue-notice').textContent =
+      deferral ||
+      (awaitingClose
+        ? issue.batchDeliveryPending
+          ? issue.readOnlyReason
+          : 'Merged. This issue is read-only. Close it when ready.'
+        : '');
   }
 
   function renderInvestigationPage() {
@@ -4536,11 +4611,15 @@ import { reorderedBlocks } from './flow-order.mjs';
     await load(true);
   }
 
-  async function inspectFile(path, artifactId, flowFile = false) {
+  async function inspectFile(path, artifactId, flowFile = false, eventId) {
     const file = { artifactId, issueId: state.issueId, raw: '', restatement: null, request: null };
     inspectedFile = file;
     $('file-title').textContent = path;
     $('file-content').textContent = 'Reading artifact…';
+    $('file-content').hidden = false;
+    $('file-merge-timing').hidden = true;
+    $('file-show-json-control').hidden = true;
+    $('file-show-json').checked = false;
     $('file-restate').checked = false;
     $('file-restate').disabled = true;
     $('file-restate-control').hidden = !artifactId;
@@ -4556,9 +4635,25 @@ import { reorderedBlocks } from './flow-order.mjs';
       file.raw = result.content ?? result.file?.content ?? '';
       $('file-content').textContent = file.raw || 'This artifact is empty.';
       $('file-restate').disabled = !file.raw.trim();
+      inspectMergeTiming(file, eventId);
     } catch (error) {
       if (inspectedFile === file) $('file-content').textContent = error.message;
     }
+  }
+
+  function inspectMergeTiming(file, eventId) {
+    const artifacts = state.view?.artifacts ?? [];
+    const artifact = artifacts.find(({ id }) => id === file.artifactId);
+    if (artifact?.label !== 'Merge timing') return;
+    const report = mergeTimingReport(file.raw, artifact.attemptId);
+    if (!report) return;
+    $('file-merge-timing').innerHTML = renderMergeTiming(report, artifacts, escape);
+    $('file-merge-timing').hidden = false;
+    $('file-title').textContent = artifact.label;
+    $('file-content').hidden = true;
+    $('file-restate-control').hidden = true;
+    $('file-show-json-control').hidden = false;
+    if (eventId) focusMergeTimingEvent(report, eventId, document);
   }
 
   async function restateFile() {
@@ -4856,7 +4951,8 @@ import { reorderedBlocks } from './flow-order.mjs';
     if (button.dataset.closeDialog) return $(button.dataset.closeDialog).close();
     if (button.hasAttribute('data-open-palette')) return openPalette();
     if (button.dataset.addKind) return void addBlock(button.dataset.addKind);
-    if (button.dataset.openFile) return void inspectFile(button.dataset.openFile, button.dataset.artifactId);
+    if (button.dataset.openFile)
+      return void inspectFile(button.dataset.openFile, button.dataset.artifactId, false, button.dataset.timingEvent);
     if (button.dataset.openFlowFile) return void inspectFile(button.dataset.openFlowFile, null, true);
     if (button.dataset.deleteArtifact) return void deleteArtifact(button.dataset.deleteArtifact);
     if (button.hasAttribute('data-add-edit')) {
@@ -4902,6 +4998,15 @@ import { reorderedBlocks } from './flow-order.mjs';
   });
 
   $('file-restate').addEventListener('change', () => void restateFile());
+  $('file-show-json').addEventListener('change', (event) => {
+    $('file-content').hidden = !event.target.checked;
+  });
+  $('file-merge-timing').addEventListener('click', (event) => {
+    const link = event.target.closest('[data-timing-row]');
+    if (!link) return;
+    event.preventDefault();
+    $(link.dataset.timingRow)?.focus();
+  });
   $('file-dialog').addEventListener('close', () => {
     inspectedFile = null;
   });
@@ -5254,6 +5359,10 @@ import { reorderedBlocks } from './flow-order.mjs';
     toast('Issue reopened.');
   }
 
+  $('rework-boss-contribution').addEventListener('click', (event) => {
+    event.stopPropagation();
+    void action('rework-boss-contribution');
+  });
   $('reopen-issue').addEventListener('click', async () => {
     const issueId = state.view?.issue?.id;
     if (!issueId || state.pending) return;
@@ -5339,6 +5448,10 @@ import { reorderedBlocks } from './flow-order.mjs';
   });
 
   function openClosure(suggestedResolution, flowRevision = state.view.flow.revision) {
+    if (state.view.issue.batchDeliveryPending) {
+      showError(state.view.issue.readOnlyReason);
+      return;
+    }
     if (closureFields.inert) {
       toast('Factory is still waiting for the earlier Close request.');
       return;
@@ -5392,6 +5505,7 @@ import { reorderedBlocks } from './flow-order.mjs';
     }
     void load(true);
   });
+  let pendingCloseConfirmation;
   $('issue-closure-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (closureButton.disabled) return;
@@ -5410,6 +5524,7 @@ import { reorderedBlocks } from './flow-order.mjs';
           closureModal.close();
         return;
       }
+      pendingCloseConfirmation = null;
       const result = await post('issue-decision', decision, AbortSignal.timeout(30000));
       if (state.view?.issue.id === decision.issueId) {
         const issue = state.view.issue;
@@ -5429,27 +5544,40 @@ import { reorderedBlocks } from './flow-order.mjs';
       void load(true);
     } catch (error) {
       needsRefresh = error.name === 'TimeoutError';
-      showCloseFailure(error, needsRefresh);
+      if (needsRefresh) followCloseConfirmation(decision);
+      else if (closureModal.open) closureError.textContent = error.message;
+      else showError(error.message);
     } finally {
       closureButton.textContent = 'Close issue';
       closureButton.disabled = needsRefresh;
       closureCancel.disabled = false;
       closureCancel.textContent = 'Cancel';
       closureFields.inert = false;
-      closureStatus.textContent = '';
+      if (!needsRefresh) closureStatus.textContent = '';
     }
   });
-  function showCloseFailure(error, needsRefresh) {
-    const message = needsRefresh
-      ? 'Factory did not confirm the close. Refresh the issue to check its saved status before retrying.'
-      : error.message;
-    if (closureModal.open) closureError.textContent = message;
-    else showError(message);
-    if (needsRefresh) void load(true);
+  function followCloseConfirmation(decision) {
+    pendingCloseConfirmation = decision.issueId;
+    if (confirmObservedClose(state.view)) return;
+    if (closureModal.open) closureStatus.textContent = 'Checking whether Factory saved the closure…';
+    void load(true, true);
+  }
+
+  function confirmObservedClose(view) {
+    if (!pendingCloseConfirmation || view?.issue?.id !== pendingCloseConfirmation) return false;
+    if (view.issue.status !== 'closed' || view.storeStatus?.unavailable) return false;
+    pendingCloseConfirmation = null;
+    closureStatus.textContent = '';
+    closureModal.close();
+    toast('Issue closed.');
+    return true;
   }
   $('discard-work').addEventListener('click', () => {
     if (window.confirm('Discard this paused run and release its retained evidence?'))
       void action('discard-work', { confirmed: true });
+  });
+  $('stop-queued-run').addEventListener('click', () => {
+    void action('stop', { blockId: state.view?.runRequest?.blockId });
   });
   $('issue-playback').addEventListener('click', () => {
     const mode = playbackAction(state.view?.flow?.blocks || []);
@@ -5518,16 +5646,6 @@ import { reorderedBlocks } from './flow-order.mjs';
     selectBlock(block.id);
     void startBlock('continue', block);
   });
-  $('refresh').addEventListener('click', () => {
-    if (projectHome.isVisible()) {
-      void projectHome.refresh(true);
-      return;
-    }
-    if (projectHome.isInvestigating()) void projectHome.refresh(true);
-    void load(true, true);
-    if (state.folder || state.fileFolder)
-      void folderSettingsUI.refresh().catch((failure) => showError(failure.message));
-  });
   $('dismiss-error').addEventListener('click', () => {
     state.error = '';
     state.connectionError = '';
@@ -5546,12 +5664,41 @@ import { reorderedBlocks } from './flow-order.mjs';
     state.collapsedSearchFolders.clear();
     renderSidebar();
   });
-  $('issue-badge-controls').innerHTML = window.issueGroupUI.badgeControls();
-  $('issue-badge-controls').addEventListener('change', (event) => {
+  const inboxFilters = $('issue-badge-controls');
+  const inboxFilterToggle = $('inbox-filter-toggle');
+
+  function showInboxFilters(expanded) {
+    inboxFilterToggle.setAttribute('aria-expanded', String(expanded));
+    inboxFilters.hidden = !expanded;
+  }
+
+  function saveInboxFilters() {
+    try {
+      localStorage.setItem(
+        inboxFiltersKey,
+        JSON.stringify({
+          expanded: !inboxFilters.hidden,
+          badge: state.badgeFilter,
+          attentionFirst: state.attentionFirst,
+        })
+      );
+    } catch {
+      // The Inbox remains usable when browser storage is unavailable.
+    }
+  }
+
+  inboxFilters.innerHTML = window.issueGroupUI.badgeControls(state.badgeFilter, state.attentionFirst);
+  showInboxFilters(savedInboxFilters.expanded === true);
+  inboxFilterToggle.addEventListener('click', () => {
+    showInboxFilters(inboxFilters.hidden);
+    saveInboxFilters();
+  });
+  inboxFilters.addEventListener('change', (event) => {
     if (event.target.hasAttribute('data-issue-badge-filter')) {
       state.badgeFilter = event.target.value;
       state.collapsedSearchFolders.clear();
     } else state.attentionFirst = event.target.checked;
+    saveInboxFilters();
     renderSidebar();
   });
   $('new-folder').addEventListener('click', () => {
@@ -5845,6 +5992,7 @@ import { reorderedBlocks } from './flow-order.mjs';
       if (changes?.readyState === EventSource.CLOSED) queueUpdate();
     });
     changes.addEventListener('flow', () => queueUpdate());
+    changes.addEventListener('actions', () => void updateProjectActions());
     changes.addEventListener('sources', () => window.dispatchEvent(new Event('factory-sources-changed')));
   }
 
