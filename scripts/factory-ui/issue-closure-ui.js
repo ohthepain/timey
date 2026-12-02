@@ -229,12 +229,12 @@
 
   function featureCheckSummary(check) {
     if (!check) return '';
-    if (check.status !== 'passed') return `<p>Feature replay · ${esc(check.reason)}</p>`;
-    const scenarios = (check.scenarios ?? [])
-      .map(({ name }) => name)
-      .filter(Boolean)
-      .join(', ');
-    return `<p>Feature replay passed · ${esc(scenarios)} <code>${esc(check.command.join(' '))}</code></p>`;
+    if (check.status !== 'passed') return `<p>Delivery verification pending · ${esc(check.reason)}</p>`;
+    const commands = (check.checks ?? [check])
+      .filter(({ command }) => command)
+      .map(({ command }) => `<p><code>${esc(command.join(' '))}</code></p>`)
+      .join('');
+    return '<p>Feature replay passed</p>' + commands;
   }
 
   function candidateTree(groupProof) {

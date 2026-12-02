@@ -243,12 +243,17 @@ GitHub CI. GitHub still checks the exact candidate before protected merge.
 Work runs its focused browser checks. Publish pushes the committed issue branch
 and creates or updates the PR. Merge reruns the declared scenarios on the
 candidate before pushing an updated head. If Work declares either folder
-capture or folder grouping, Merge runs both. The Merge delivery receipt links
-the candidate commit and tree, command results,
+capture or folder grouping, Merge runs both. After a repair, Merge carries the
+requested focused commands, including timing checks, through each target
+refresh. Each replay links to the Merge attempt and repair turn that prompted it.
+
+The Merge delivery receipt links the PR candidate and delivered commit and
+tree, command results,
 screenshots with SHA-256 hashes, observation files, and available GitHub job
-identifiers. The receipt also links the original Work proof and records when it
-belongs to an earlier tree. The issue's Artifact store retains the referenced
-files through the Flow evidence manifest.
+identifiers. The receipt and Close name each outstanding requirement when
+Factory lacks matching proof for the delivered tree. The receipt keeps the
+original Work proof and each repair replay linked to the revisions they tested.
+The issue's Artifact store retains these files through the Flow evidence manifest.
 
 Retro includes historical group proof even when a later Merge or Close
 succeeds. It retains the proof turn, candidate tree, child verdicts, and

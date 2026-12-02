@@ -1319,7 +1319,14 @@ class IssueFlows {
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
     if (issue.issue_group) await hydrateProjectEvidence(this.service, issue.id);
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, artifact?.revision);
+    const groupProof = groupClosureProof(
+      this.service.root,
+      issue,
+      flow,
+      checkout,
+      artifact?.revision,
+      artifact?.delivered
+    );
     const unresolved = groupProof?.children.flatMap(({ requirements = [] }) =>
       requirements.filter(({ status }) => status === 'unresolved')
     );

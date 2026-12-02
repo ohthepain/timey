@@ -20,10 +20,13 @@ import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { requireGroupProof } from './flow-group-proof.mjs';
 import {
+  deliveryReplayCandidate,
   exactDeliveryReceipt,
-  receiptBrowserReplay,
+  previousRepairRevisions,
+  receiptDeliveredBrowserReplay,
   receiptFeatureProof,
   receiptRepairBrowserProof,
+  savedDeliveryIdentity,
 } from './flow-repair-evidence.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { evidencePath } from './stores/evidence.mjs';
@@ -621,7 +624,7 @@ export function deliveryWorkProof(ctx, candidate) {
         attemptId: attempt?.id,
         head: attempt?.result?.head,
         tree,
-        focusedTests: attempt?.result?.focusedTests,
+        focusedTests: attempt?.status === 'completed' ? attempt.result?.focusedTests : undefined,
       };
       if (attempt?.status !== 'completed' || !file?.sha256) return { ...record, status: 'missing' };
       try {
@@ -647,7 +650,7 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
   requireThat(pr, 'No PR exists for this issue branch. Publish and merge its PR before closing.');
   const delivered = await provider.inspectExternalDelivery(pr.number, { requiredChecksOnly: true });
   assertMatchingDelivery(ctx.flow, workspace, pr.number, delivered, merged);
-  return recordClosureDelivery(ctx, workspace, folder, delivered);
+  return recordClosureDelivery(ctx, workspace, folder, provider, delivered);
 }
 
 function assertMatchingDelivery(flow, workspace, number, delivered, merged) {
@@ -667,25 +670,33 @@ function assertMatchingDelivery(flow, workspace, number, delivered, merged) {
   );
 }
 
-function recordClosureDelivery(ctx, workspace, folder, delivered) {
+async function recordClosureDelivery(ctx, workspace, folder, provider, delivered) {
   const candidate = {
     head: delivered.head,
     tree: git(workspace.checkout, 'rev-parse', delivered.head + '^{tree}'),
   };
   ctx.signal.throwIfAborted();
   const path = join(folder, 'merged-delivery.json');
-  const workProof = deliveryWorkProof(ctx, candidate);
   const deliveryReceipt = exactDeliveryReceipt(ctx.evidenceRoot, ctx.flow, {
     ...candidate,
     pr: delivered.number,
     revision: delivered.mergeCommit,
   });
-  const browser = receiptBrowserReplay(ctx.evidenceRoot, deliveryReceipt, candidate);
-  const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate);
-  const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, {
-    commit: candidate.head,
-    tree: candidate.tree,
+  const identity = await resolveClosureDelivery(ctx, workspace, provider, delivered.mergeCommit, deliveryReceipt);
+  const workProof = deliveryWorkProof(ctx, identity ?? candidate);
+  const replayCandidate = deliveryReplayCandidate({ commit: candidate.head, tree: candidate.tree }, identity);
+  const browser = receiptDeliveredBrowserReplay(
+    ctx.evidenceRoot,
+    deliveryReceipt,
+    { commit: candidate.head, tree: candidate.tree },
+    identity
+  );
+  const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate, {
+    delivered: identity,
+    workProof,
+    repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
   });
+  const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   writeJson(path, {
     ...delivered,
     candidateTree: candidate.tree,
@@ -694,12 +705,14 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
     verificationRerun: false,
     workProof,
     deliveryReceipt,
+    delivered: identity,
     browser,
     featureProof,
     repairBrowserProof,
   });
   return {
     revision: candidate.head,
+    delivered: identity,
     checkout: workspace.checkout,
     evidence: [
       ...(workProof.requirements ?? [])
@@ -707,13 +720,40 @@ function recordClosureDelivery(ctx, workspace, folder, delivered) {
         .flatMap(({ evidence }) => evidence),
       ...workProof.attempts.flatMap(({ file }) => (file ? [file] : [])),
       ...(deliveryReceipt ? [deliveryReceipt] : []),
-      ...[browser?.log, browser?.results, ...(browser?.files ?? [])].filter(
+      ...[browser?.log, browser?.results, ...(browser?.files ?? []), ...focusedClosureProof(featureProof)].filter(
         (file) => file && retainedClosureProof(ctx.evidenceRoot, file)
       ),
       ...(repairBrowserProof ? [repairBrowserProof.file] : []),
       { path, sha256: digest(readFileSync(path)) },
     ],
   };
+}
+
+export function closureRepairRevisions(root, flow) {
+  const attempts = [...flow.blocks, ...(flow.retiredBlocks ?? [])]
+    .filter(({ kind }) => kind === 'merge')
+    .flatMap(({ attempts }) => attempts);
+  return previousRepairRevisions(root, attempts);
+}
+
+async function resolveClosureDelivery(ctx, workspace, provider, revision, receipt) {
+  const local = savedDeliveryIdentity(ctx.evidenceRoot, workspace.checkout, receipt, revision);
+  if (local?.tree) return local;
+  try {
+    const identity = JSON.parse(
+      await provider.gh(['api', `repos/${provider.config.repository}/git/commits/${revision}`])
+    );
+    if (identity.sha === revision && identity.tree?.sha) return { commit: revision, tree: identity.tree.sha };
+  } catch {
+    ctx.signal.throwIfAborted();
+  }
+  return local;
+}
+
+function focusedClosureProof(featureProof) {
+  return (featureProof?.current.checks ?? [])
+    .filter(({ status, replay }) => status === 'passed' && replay && !replay.results)
+    .flatMap(({ replay }) => [replay.log, replay.file].filter(Boolean));
 }
 
 function retainedClosureProof(root, proof) {

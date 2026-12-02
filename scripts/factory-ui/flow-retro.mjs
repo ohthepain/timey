@@ -10,7 +10,7 @@ import { readQueue } from './data.mjs';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { exportRetroThread, groupVerificationTurns, repairTurns } from './flow-retro-thread.mjs';
-import { receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
+import { deliveryReplayCandidate, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { readFileSync } from 'node:fs';
 import { groupClosureProof } from './flow-group-closure.mjs';
@@ -131,16 +131,17 @@ function exportDeliveryReceipt(root, directory, attemptId, file, position) {
   const prefix = 'delivery-' + position;
   try {
     const bytes = readRepairEvidence(root, file);
-    const { candidate, comparisonTarget, jobs } = JSON.parse(bytes);
+    const { candidate, delivered, comparisonTarget, jobs } = JSON.parse(bytes);
     const receipt = writeDiscussionEvidence(directory, prefix + '-receipt.json', bytes);
     const proof = receiptRepairBrowserProof(root, file, candidate);
     const repairBrowserProof = proof && {
       ...proof,
       file: exportRepairAttachment(root, directory, proof.file, prefix + '-repair-browser.json'),
     };
-    const browser = receiptBrowserReplay(root, file, { head: candidate.commit, tree: candidate.tree });
+    const source = deliveryReplayCandidate(candidate, delivered);
+    const browser = receiptBrowserReplay(root, file, { head: source.commit, tree: source.tree });
     const finalBrowser = browser && exportBrowserReplay(root, directory, browser, prefix);
-    return { attemptId, receipt, candidate, comparisonTarget, jobs, repairBrowserProof, finalBrowser };
+    return { attemptId, receipt, candidate, delivered, comparisonTarget, jobs, repairBrowserProof, finalBrowser };
   } catch (error) {
     return { attemptId, receipt: { sha256: file.sha256, unavailable: error.message } };
   }
@@ -338,16 +339,18 @@ function exportDeliveryReplays(root, directory, attempt, prefix, operations) {
       browser,
       browserReplays = optionalReference(browser),
       candidate,
+      delivered,
       comparisonTarget,
       jobs,
     } = JSON.parse(readRepairEvidence(root, deliveryReceipt));
-    const final = receiptBrowserReplay(root, deliveryReceipt, { head: candidate.commit, tree: candidate.tree });
+    const source = deliveryReplayCandidate(candidate, delivered);
+    const final = receiptBrowserReplay(root, deliveryReceipt, { head: source.commit, tree: source.tree });
     return browserReplays.map((replay, index) => ({
       attemptId: attempt.id,
       operations,
       ...exportBrowserReplay(root, directory, replay, `${prefix}-browser-${index + 1}`),
-      finalCandidate: finalReplay(final, replay, candidate),
-      delivered: { candidate, comparisonTarget, jobs },
+      finalCandidate: finalReplay(final, replay, source),
+      delivered: { candidate, revision: delivered, comparisonTarget, jobs },
     }));
   } catch (error) {
     return [{ attemptId: attempt.id, operations, unavailable: error.message }];

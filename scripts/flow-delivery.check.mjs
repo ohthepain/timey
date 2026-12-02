@@ -440,6 +440,7 @@ test('Close retains browser proof only for the delivered repair commit and tree'
   const repairBrowserProof = { attemptId: 'merge-1', round: 2, sourceCommit: head, sourceTree: tree, file };
   const receipt = join(f.folder, 'receipt.json');
   const result = { pr: 17, head, revision: 'merge-revision' };
+  f.provider.gh = async () => JSON.stringify({ sha: result.revision, tree: { sha: tree } });
   f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ status: 'completed', result }] });
   for (const [proof, qualifies] of [
     [{ ...repairBrowserProof, sourceCommit: f.workspace.base }, false],
@@ -456,6 +457,97 @@ test('Close retains browser proof only for the delivered repair commit and tree'
       qualifies
     );
   }
+});
+
+test('Close keeps earlier Folder Chat replays outstanding until the delivered tree has proof', async (t) => {
+  const f = fixture(t);
+  const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  const command = ['node', 'scripts/flow-browser.mjs', '--folder-chat'];
+  const requested = 'Check the selected folder, initial split, resizing, and working issue filter.';
+  f.ctx.flow.request.requestedProof = requested;
+  const retain = (name, value) => {
+    const path = join(f.folder, name);
+    const bytes = JSON.stringify(value);
+    writeFileSync(path, bytes);
+    return { path, sha256: digest(bytes) };
+  };
+  const work = retain('folder-work.json', { head, tree, command });
+  f.ctx.flow.blocks.push({
+    id: 'folder-work',
+    kind: 'work',
+    attempts: [
+      {
+        id: 'folder-work',
+        status: 'completed',
+        result: { head, tree, focusedTests: [command] },
+        artifacts: { files: { proof: work } },
+      },
+    ],
+  });
+  const revisions = ['First repair', 'Second repair', 'Different delivery'].map((change) => {
+    writeFileSync(join(f.workspace.checkout, 'refresh.txt'), change);
+    f.source.git('add', 'refresh.txt');
+    f.source.git('commit', '-qm', change);
+    return { commit: f.source.git('rev-parse', 'HEAD'), tree: f.source.git('rev-parse', 'HEAD^{tree}') };
+  });
+  const [first, second, delivered] = revisions;
+  const replay = ({ commit, tree }) => {
+    const name = 'Folder chat';
+    const scenarios = [{ name, passed: true }];
+    return {
+      candidate: { head: commit, tree },
+      command,
+      exit: 0,
+      scenarios,
+      coverage: [{ command, scenarios: [name] }],
+      log: retain(commit + '.log', 'Folder Chat scenario passed.'),
+      results: retain(commit + '.json', {
+        passed: true,
+        candidate: { revision: commit, tree, clean: true },
+        results: scenarios,
+      }),
+    };
+  };
+  const earlier = [{ commit: head, tree }, first, second].map(replay);
+  const firstReceipt = {
+    candidate: { commit: head, tree },
+    browser: earlier[0],
+    browserReplays: earlier,
+  };
+  const result = { pr: 17, head, revision: delivered.commit };
+  f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ status: 'completed', result }] });
+  const inspect = f.provider.inspectExternalDelivery;
+  f.provider.inspectExternalDelivery = async (number) => ({
+    ...(await inspect(number)),
+    mergeCommit: delivered.commit,
+  });
+  const artifact = async (receipt) => {
+    result.deliveryReceipt = retain('folder-receipt.json', receipt);
+    return flowClosureArtifact(f.service, f.ctx, f.workspace, f.folder, f.options);
+  };
+  const manifest = () => JSON.parse(readFileSync(join(f.folder, 'merged-delivery.json')));
+  await artifact(firstReceipt);
+  const pending = manifest();
+  assert.deepEqual(pending.delivered, delivered);
+  assert.equal(pending.browser, undefined);
+  assert.equal(pending.workProof.attempts[0].status, 'different-tree');
+  assert.deepEqual(pending.workProof.attempts[0].file, work);
+  assert.equal(pending.featureProof.current.status, 'outstanding');
+  assert.deepEqual(pending.featureProof.current.candidate, delivered);
+  assert.match(pending.featureProof.current.reason, /--folder-chat/);
+  const exact = replay(delivered);
+  const verified = await artifact({
+    ...firstReceipt,
+    delivered,
+    browser: exact,
+    browserReplays: [...earlier, exact],
+  });
+  assert.equal(manifest().featureProof.current.status, 'passed');
+  assert.deepEqual(manifest().browser, exact);
+  assert.ok(verified.evidence.some(({ sha256 }) => sha256 === exact.results.sha256));
+  t.diagnostic(
+    JSON.stringify({ work: { head, tree }, repairs: [first, second], delivered, evidence: exact.results.sha256 })
+  );
 });
 
 test('Inbox Close applies matching repair observations and keeps the narrow Action list replay visible', (t) => {
@@ -587,7 +679,7 @@ function closureReplayFixture(f, children, verdicts, command) {
     result: { head: f.workspace.base, tree: 'earlier-tree' },
     artifacts: { files: { subIssueProof: retain('work.json', verdicts) } },
   };
-  const result = { pr: 17, head, revision: 'merge-revision' };
+  const result = { pr: 17, head, revision: head };
   f.ctx.flow.blocks.push(
     { kind: 'work', attempts: [work] },
     { kind: 'merge', attempts: [{ status: 'completed', result }] }
