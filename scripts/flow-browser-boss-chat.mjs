@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { assertChatHeaderHidden } from './flow-browser-chat-style.mjs';
@@ -211,6 +212,24 @@ async function checkQueueRemoval(page, service) {
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
 }
 
+async function setFixtureRunCapacity(page) {
+  await page.goto('/?settings=run-capacity');
+  const settings = page.locator('#project-settings-view');
+  await settings.getByRole('spinbutton', { name: 'Simultaneous issue runs' }).fill('1');
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await settings.getByRole('status').getByText('Saved', { exact: true }).waitFor();
+}
+
+async function observeRunQueue(page) {
+  const panel = page.locator('#boss-run-queue');
+  await panel.getByText('1 of 1 Run slots granted', { exact: true }).waitFor();
+  const running = panel.locator('li').filter({ hasText: 'Run slot granted' });
+  const queued = panel.getByText('Waiting for Run capacity.', { exact: false });
+  await running.waitFor();
+  await queued.waitFor();
+  return { running: await running.textContent(), queued: await queued.textContent() };
+}
+
 export async function bossQueueMessageBrowserChecks({
   page,
   service,
@@ -220,7 +239,14 @@ export async function bossQueueMessageBrowserChecks({
   sourceEnvironment,
 }) {
   await ensureProjectStores(service);
-  const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', 'boss-queue-proof');
+  await setFixtureRunCapacity(page);
+  const coordination = service.projectStores.coordination;
+  const run = bossRunQueue(coordination);
+  const request = await run.request({ issueId: 'running-issue', title: 'Run fixture with capacity' });
+  const slot = await run.grant(request, service.flows.runCapacity.session);
+  assert.ok(slot);
+  await run.request({ issueId: 'queued-issue', title: 'Run fixture waiting' });
+  const boss = new BossDelivery(coordination, 'test/fixture', 'boss-queue-proof');
   await boss.enable();
   const admitted = { issueId: 'boss-cache', issueNumber: 215, issueTitle: 'Refresh cache & drafts', attempt: 'cache' };
   const queued = { issueId: 'boss-tabs', issueNumber: 216, issueTitle: 'Preserve pinned tabs', attempt: 'tabs' };
@@ -238,12 +264,15 @@ export async function bossQueueMessageBrowserChecks({
       await reply.waitFor({ state: 'visible' });
       replies.push({ status, message: await reply.textContent() });
     }
+    const runQueue = await observeRunQueue(page);
     await screenshot('boss-queue-messages');
     writeFileSync(
       join(output, 'boss-queue-messages.json'),
-      JSON.stringify({ candidate, sourceEnvironment, replies }, null, 2) + '\n'
+      JSON.stringify({ candidate, sourceEnvironment, runQueue, replies }, null, 2) + '\n'
     );
   } finally {
+    await run.cancel('queued-issue');
+    await run.transition(slot);
     await boss.finish(queued.attempt);
     await boss.finish(admitted.attempt);
   }

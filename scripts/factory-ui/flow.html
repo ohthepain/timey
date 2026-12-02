@@ -369,6 +369,11 @@
       </div>
       <small class="project-actions-message" data-server-message role="status"></small>
     </header>
+    <div id="auto-restart-banner" class="auto-restart-banner" hidden>
+      <p data-auto-restart-message role="status"></p>
+      <button class="small-button" type="button" data-auto-restart-retry hidden>Retry checkout update</button>
+      <small data-auto-restart-error role="alert"></small>
+    </div>
     <div id="app" class="workspace">
       <aside class="sidebar" aria-label="Factory sidebar">
         <div class="sidebar-content">
@@ -624,6 +629,15 @@
                 <span class="master-badge" id="issue-master-badge" data-issue-badge="master-issue" hidden>Master</span>
                 <span class="issue-heading-badges" id="issue-heading-badges"></span>
                 <a id="issue-boss-batch" hidden></a>
+                <button
+                  id="rework-boss-contribution"
+                  class="small-button"
+                  type="button"
+                  data-action="rework-boss-contribution"
+                  hidden
+                >
+                  Prepare batch repair
+                </button>
                 <button id="issue-night-run" class="small-button" type="button" hidden>Night Run</button>
                 <span id="issue-type-label"></span>
                 <span id="issue-subtitle"></span>
@@ -675,6 +689,7 @@
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="small-button" id="discard-work" type="button" hidden>Discard work</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
+              <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
                 id="discard-issue-work"
@@ -1238,11 +1253,13 @@
           <section id="project-boss" aria-label="The Boss" hidden>
             <h2>The Boss</h2>
             <p id="boss-status" class="muted" role="status"></p>
+            <h3>Run queue</h3>
+            <div id="boss-run-queue"></div>
+            <p><a href="/?projectTab=boss&amp;settings=run-capacity">Run capacity settings</a></p>
+            <h3>Merge queue</h3>
             <div id="boss-targets"></div>
             <p id="boss-read-error" role="alert" hidden></p>
-            <p>
-              <a href="/?projectTab=admin#boss-settings">Boss coordination settings</a>
-            </p>
+            <p><a href="/?projectTab=admin#boss-settings">Merge coordination settings</a></p>
             <div id="boss-messages" class="discuss-messages" role="log"></div>
           </section>
           <section

@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Update Branch Git metadata publication and failed admission",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Update Branch block(s publish admission and completion in two Git metadata commits| publication failure leaves no local execution or shared claim)$",
+    "scripts/project-stores-flow.check.mjs"
+  ],
+  "expectedTests": [
+    "Update Branch blocks publish admission and completion in two Git metadata commits",
+    "Update Branch block publication failure leaves no local execution or shared claim"
+  ],
+  "source": {
+    "attemptId": "383da7ca-6fbe-4417-bbb9-38bf5ea65e4d",
+    "checkout": "fefd53c2e626dd48fead8a328129cd1e797473ee",
+    "tree": "39f6e76dab654dd2c8828959961f64525919fb6f"
+  }
+}

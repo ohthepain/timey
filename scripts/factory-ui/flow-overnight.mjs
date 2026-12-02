@@ -466,11 +466,14 @@ export class FlowOvernight {
 
   requestStop(run) {
     run.status = 'stopping';
+    run.stopRequestedAt = new Date().toISOString();
     this.save(run);
     const row = run.issues.find(({ status }) => status === 'running');
     if (!row || !this.owns(row.id, run.id)) return;
     const active = this.flows.active.get(row.id);
-    if (active) this.flows.stop({ issueId: row.id }, { blockId: active.blockId });
+    void this.flows.stop({ issueId: row.id }, { blockId: active?.blockId }).catch((error) => {
+      if (active) console.warn('Could not stop Night Run work: ' + redactValue(error.message));
+    });
   }
 
   close() {
@@ -565,14 +568,87 @@ export class FlowOvernight {
     const { issue, flow, entries } = this.readRoute(row.id);
     const block = await this.flows.nextAutoplayBlock(issue, flow, entries);
     await requireBossCheckpoint(this.flows.service, flow, block);
-    if (!this.canAdvance(run) || blockNeedsAttention(row, block)) return;
+    if ([!this.canAdvance(run), blockNeedsAttention(row, block)].some(Boolean)) return;
     this.requireRunAllowed(row.id);
     row.blockId = block.id;
     row.block = block.label;
     this.save(run);
-    await this.runBlock(issue, flow, block, entries);
+    const ticket = {
+      kind: 'night',
+      issueId: issue.id,
+      title: issue.title,
+      blockId: block.id,
+      revision: flow.revision,
+      runId: run.id,
+    };
+    const ran = await this.flows.runCapacity.submit(
+      ticket,
+      async () => {
+        if (!this.canAdvance(run)) return;
+        const current = this.readRoute(row.id);
+        this.flows.requireActionRevision(ticket, current.flow);
+        await requireBossCheckpoint(this.flows.service, current.flow, block);
+        await this.runBlock(current.issue, current.flow, block, current.entries);
+        return true;
+      },
+      { wait: true }
+    );
+    if (!ran) return end(row, 'stopped', 'Queued Run stopped.', 'Resume the saved route when ready.');
     if (this.canAdvance(run)) recordAttempt(row, block, this.flows.read(this.flows.selected(row.id), entries));
     this.saveTiming(run, row);
+  }
+
+  restoreQueuedRun(ticket) {
+    const saved = this.retainedRuns().find(({ id }) => id === ticket.runId);
+    if (!saved) return {};
+    if (
+      ![
+        !saved.stopRequestedAt,
+        ['running', 'interrupted'].includes(saved.status),
+        !this.running.has(runKey(saved)),
+      ].every(Boolean)
+    )
+      return {};
+    const run = interrupted(saved);
+    const row = run.issues.find(({ id, blockId, status }) =>
+      [id === ticket.issueId, blockId === ticket.blockId, status === 'paused'].every(Boolean)
+    );
+    return { run, row };
+  }
+
+  async resumeRunRequest(ticket) {
+    const { run, row } = this.restoreQueuedRun(ticket);
+    if (!row) return;
+    run.status = 'running';
+    delete run.finishedAt;
+    row.status = 'running';
+    delete row.summary;
+    delete row.nextAction;
+    this.running.set(runKey(run), run);
+    this.owners.set(row.id, run);
+    try {
+      this.save(run);
+      await this.resumeQueuedBlock(ticket, run, row);
+    } catch (error) {
+      end(row, 'paused', redactValue(error.message), 'Inspect the issue before continuing.');
+    } finally {
+      if (row.status === 'running') end(row, 'paused', 'The queued block finished.', 'Resume the saved route.');
+      this.release(run, row);
+      this.finish(run);
+      this.running.delete(runKey(run));
+    }
+  }
+
+  async resumeQueuedBlock(ticket, run, row) {
+    const { issue, flow, entries } = this.readRoute(row.id);
+    const block = await this.flows.nextAutoplayBlock(issue, flow, entries);
+    requireThat(block?.id === ticket.blockId, 'The saved Night Run block changed before it could start.');
+    const blocker = await issueDependencyBlocker(this.flows, issue, flow);
+    requireThat(!blocker, blocker);
+    await requireBossCheckpoint(this.flows.service, flow, block);
+    if ([!this.canAdvance(run), blockNeedsAttention(row, block)].some(Boolean)) return;
+    await this.runBlock(issue, flow, block, entries);
+    if (this.canAdvance(run)) recordAttempt(row, block, this.flows.read(this.flows.selected(row.id), entries));
   }
 
   async runBlock(issue, flow, block, catalog) {

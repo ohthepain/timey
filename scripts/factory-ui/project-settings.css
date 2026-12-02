@@ -68,6 +68,17 @@
   width: 100%;
   box-sizing: border-box;
 }
+[data-settings-switch] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin: 8px 0;
+  font-weight: 600;
+}
+[data-settings-switch] input {
+  width: auto;
+}
 [data-coordination-store-choice] select {
   flex: 1;
   min-width: 140px;

@@ -96,6 +96,28 @@
     return button;
   }
 
+  function renderRunQueue(run) {
+    const panel = byId('boss-run-queue');
+    if (!run) return panel.replaceChildren();
+    const active = run.entries.filter(({ state }) => state === 'granted').length;
+    const capacity =
+      run.limit === null ? `${active} running · No limit` : `${active} of ${run.limit} Run slots granted`;
+    const summary = document.createElement('p');
+    summary.textContent = capacity;
+    const list = document.createElement('ul');
+    list.append(...run.entries.map(runQueueItem));
+    panel.replaceChildren(summary, list);
+  }
+
+  function runQueueItem({ issueId, title, state, reason }) {
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '/?issue=' + encodeURIComponent(issueId);
+    link.textContent = title || issueId;
+    item.append(link, ' · ' + (state === 'granted' ? 'Run slot granted' : reason));
+    return item;
+  }
+
   function renderTargets(targets, remove) {
     byId('boss-targets').replaceChildren(...targets.map((target) => renderTarget(target, remove)));
   }
@@ -291,10 +313,16 @@
     const prepareChatRender = followChat(panel);
     const error = byId('boss-read-error');
     let renderedTargets;
-    const render = ({ status, targets, messages }) => {
+    let renderedRun;
+    const render = ({ status, targets, messages, run }) => {
       error.hidden = true;
       byId('boss-status').textContent = status === 'awake' ? 'Awake' : 'Sleeping';
       const renderChat = prepareChatRender();
+      const runSignature = JSON.stringify(run);
+      if (runSignature !== renderedRun) {
+        renderRunQueue(run);
+        renderedRun = runSignature;
+      }
       const signature = JSON.stringify(targets);
       if (signature !== renderedTargets) {
         renderTargets(targets, remove);

@@ -8,6 +8,12 @@ export function batchForIssue(target, issue) {
   return target.batches?.find((batch) => Object.hasOwn(batch.included, issue));
 }
 
+export function deferredContribution(target, issue) {
+  if (batchForIssue(target, issue)) return;
+  const batch = target.batches?.findLast((entry) => Object.hasOwn(entry.deferrals ?? {}, issue));
+  if (batch) return { ...batch.deferrals[issue], batch };
+}
+
 export function assignBatch(target, entry, now) {
   const batch = batchForIssue(target, entry.issue) ?? openBatch(target, now);
   const previous = target.batches.find(({ id }) => id === entry.batch);
@@ -40,7 +46,7 @@ function openBatch(target, now) {
 }
 
 function previousBatchTip(batches) {
-  const previous = batches.findLast(({ tip }) => tip);
+  const previous = batches.findLast(({ tip, included }) => tip && Object.keys(included).length);
   if (previous && !previous.delivery) return previous.tip;
   return null;
 }
@@ -69,7 +75,11 @@ function isOpenBatch(batch) {
 }
 
 function waitingIssues(target) {
-  return target.queue.filter(({ batchFinal }) => !batchFinal).map(({ issue }) => issue);
+  return target.queue
+    .filter(
+      ({ batchFinal, issue, state }) => !batchFinal && (state !== 'paused' || !deferredContribution(target, issue))
+    )
+    .map(({ issue }) => issue);
 }
 
 function canSealBatch(target, batch) {
@@ -88,12 +98,16 @@ export function recordBatchLanding(target, attempt, result) {
   if (batch) addContribution(batch, entry.issue, result);
 }
 
-function addContribution(batch, issue, { pr, revision, head, repaired }) {
+function addContribution(batch, issue, { pr, revision, head, repaired, rejoin }) {
   if (!Object.hasOwn(batch.included, issue)) {
-    batch.included[issue] = { pr, revision, head };
+    batch.included[issue] = contributionRecord({ pr, revision, head }, rejoin);
     batch.tip = revision;
   }
   if (repaired && !batch.repairs.includes(issue)) batch.repairs.push(issue);
+}
+
+function contributionRecord(identity, rejoin) {
+  return rejoin ? { ...identity, rejoin } : identity;
 }
 
 export function assignedBatch(target, entry) {
