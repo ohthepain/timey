@@ -88,9 +88,8 @@ until an explicit refresh or a new confirmed snapshot. Navigation renders saved
 block details without automatic mutation requests. Start and definition updates
 retain their server-side checks.
 
-The current view's Refresh requests current remote data. The project Issues tab
-forwards that explicit request to its queue frame. The UI reports saved check
-times and refresh failures without automatic remote retry.
+Project Issues offers **Refresh queue** for a remote queue check. The UI reports
+saved check times and refresh failures without automatic remote retry.
 
 ## Verification evidence
 

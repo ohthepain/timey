@@ -143,12 +143,24 @@ function recordRevision(record) {
   return record?.revision ?? null;
 }
 
+function requireFlowSaveClaim(issueId, claim, owner) {
+  if (!owner) {
+    assertStoreState(!claim, 'STORE_CLAIMED', 'Another runner or attempt owns this issue.');
+    return;
+  }
+  assertStoreState(
+    owner.issueId === issueId && sameOwner(claim?.value, owner),
+    'STORE_NOT_OWNER',
+    'The exact issue claim is no longer owned by this attempt.'
+  );
+}
+
 function updatedFlow(record, flow, at) {
   return { ...cloneRecord(flow), revision: (record?.value.revision || 0) + 1, updatedAt: at };
 }
 
 function flowSaveTransaction(
-  { catalog, record, gate, unchanged, key, claimKey, operationId },
+  { catalog, record, claim, gate, unchanged, key, claimKey, operationId },
   input,
   inputHash,
   runnerId
@@ -174,7 +186,7 @@ function flowSaveTransaction(
       expected: [
         { key: catalog.key, revision: catalog.revision },
         { key: flowKey(input.issueId), revision: recordRevision(record) },
-        { key: claimKey, revision: null },
+        { key: claimKey, revision: recordRevision(claim) },
         { key: 'project/migration', revision: recordRevision(gate) },
         { key, revision: null },
       ],
@@ -812,7 +824,6 @@ export function createProjectStores({
           });
       },
       async atomicFlowSave({ issueId, flow, expectedRevision, operationId, owner, purpose }) {
-        if (owner) return null;
         flow = cloneRecord(flow);
         const { key, claimKey } = flowSaveKeys(issueId, operationId);
         const state = await this.pinnedRead(async (view) => {
@@ -826,11 +837,11 @@ export function createProjectStores({
           return { catalog, record, operation, claim, gate };
         });
         const { record, operation, claim, gate } = state;
-        const input = { issueId, flow, expectedRevision, owner: null, purpose };
+        const input = { issueId, flow, expectedRevision, owner: owner || null, purpose };
         const inputHash = inputDigest({ kind: 'save-flow', input });
         if (operation) return confirmedFlowSave(this.coordination, operation, record, inputHash);
         const unchanged = validateFlowSave(record, flow, expectedRevision, purpose);
-        assertStoreState(!claim, 'STORE_CLAIMED', 'Another runner or attempt owns this issue.');
+        requireFlowSaveClaim(issueId, claim, owner);
         this.coordination.requireGate(gate);
         const saved = flowSaveTransaction(
           { ...state, unchanged, key, claimKey, operationId },

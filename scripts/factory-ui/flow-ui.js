@@ -666,7 +666,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     const id = discussOpen && state.view?.issue?.id;
     const expanded = Boolean(id && discussExpanded);
     $('app').toggleAttribute('data-issue-discuss-expanded', expanded);
-    $('issue-heading').toggleAttribute('data-issue-discuss', Boolean(id));
     $('issue-discuss-panel').hidden = !id;
     $('reopen-feedback').hidden =
       !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixerConversationFromUrl());
@@ -879,12 +878,9 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     }
   }
 
-  async function load(force = false, announce = false, remote = false) {
+  async function load(force = false, remote = false) {
     if (serverControlUI.isWaitingForServer()) return;
-    if (!force && (state.pending || state.loading)) {
-      if (announce) toast('Wait for the current action before refreshing.');
-      return;
-    }
+    if (!force && (state.pending || state.loading)) return;
     if (force) state.controller?.abort();
     const controller = new AbortController();
     state.controller = controller;
@@ -893,7 +889,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     state.loading = true;
     try {
       const { result, issueUnavailable } = await waitForFlowResponse(
-        (signal) => readFlowSnapshot(selected, announce || remote, signal),
+        (signal) => readFlowSnapshot(selected, remote, signal),
         15_000,
         controller.signal
       );
@@ -904,8 +900,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       $('connection-status').innerHTML = '<span class="connection-dot"></span> Live · Watching for changes';
       $('connection-status').title = result.storeStatus?.checkedAt
         ? `Shared data last checked ${date(result.storeStatus.checkedAt)}`
-        : 'Use Refresh to check remote data.';
-      if (announce) state.error = '';
+        : '';
       const { observedAt, remoteObservedAt, remoteAttemptedAt, ...environment } = result.environment || {};
       const { checkedAt, ...storeStatus } = result.storeStatus || {};
       const fingerprint = JSON.stringify({ ...result, environment, storeStatus });
@@ -914,12 +909,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
         applyView(result, { issueUnavailable });
         void refreshIssueStore();
       }
-      if (announce)
-        toast(
-          result.environment?.remoteError || result.sharedQueueWarning
-            ? 'Refresh incomplete. Last saved values retained.'
-            : 'Current view refreshed.'
-        );
     } catch (error) {
       if (error.name === 'AbortError' || sequence !== state.sequence || serverControlUI.isWaitingForServer()) return;
       state.connectionError = `Unable to refresh. ${error.message} The last saved view remains visible.`;
@@ -998,7 +987,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
         $(options.errorId).textContent = message;
         $(options.errorId).hidden = false;
       }
-      if (!options.global && selected === state.issueId) await load(true, false, timedOut);
+      if (!options.global && selected === state.issueId) await load(true, timedOut);
       if (state.view?.lastBlockingError?.message !== message) showError(message);
       return null;
     } finally {
@@ -1905,7 +1894,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     workspace.closest('.workspace').querySelector('.inspector').hidden = selected;
     $('graph-scroll').hidden = selected;
     $('graph-region').hidden = selected;
-    $('flow-view-title').textContent = 'Issue flow';
     $('issue-folder-content').hidden = !state.folder || missing;
     renderFolderDiscuss();
     renderFolderChat(selected && !missing);
@@ -3569,7 +3557,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   function renderInspector() {
     const block = activeBlock();
-    $('issue-heading').toggleAttribute('data-inspector-conversation', state.tab === 'conversation');
     const style = blockStyle(block?.definition ?? block?.kind);
     $('inspector-title').style.setProperty('--block-color', style.color);
     $('inspector-symbol').textContent = block ? style.icon : '◇';
@@ -3934,13 +3921,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     document.title = title + ' · Factory';
   }
 
-  function renderIssueHeadingActions(issue) {
-    $('flow-heading').hidden = Boolean(issue || state.folder || state.fileFolder);
-    const actions = $('flow-heading-actions');
-    const row = $(issue ? 'issue-flow-meta' : 'flow-heading');
-    if (actions.parentElement !== row) row.append(actions);
-  }
-
   function renderInvestigateWorkspace(issue) {
     const investigating = projectHome.isInvestigating();
     const app = $('app');
@@ -3948,7 +3928,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       app.dataset.investigateView = issue ? 'selected' : 'empty';
       app.setAttribute('role', 'tabpanel');
       app.setAttribute('aria-labelledby', 'project-tab-investigate');
-      $('flow-view-title').textContent = 'Investigate';
     } else {
       delete app.dataset.investigateView;
       app.removeAttribute('role');
@@ -3967,7 +3946,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       $('graph-scroll').hidden = true;
       $('graph-region').hidden = true;
       document.querySelector('.inspector').hidden = true;
-      $('flow-view-title').textContent = 'Project home';
     }
   }
 
@@ -3976,7 +3954,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     renderFolderWorkspace();
     const issue = state.view?.issue;
     $('issue-heading').hidden = !issue;
-    renderIssueHeadingActions(issue);
     $('issue-type-label').textContent = issue
       ? words(
           state.view.flow.blocks.find((block) => block.kind === 'request')?.data?.fields?.type ||
@@ -5581,7 +5558,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     pendingCloseConfirmation = decision.issueId;
     if (confirmObservedClose(state.view)) return;
     if (closureModal.open) closureStatus.textContent = 'Checking whether Factory saved the closure…';
-    void load(true, false, true);
+    void load(true, true);
   }
 
   function confirmObservedClose(view) {
@@ -5666,16 +5643,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     }
     selectBlock(block.id);
     void startBlock('continue', block);
-  });
-  $('refresh').addEventListener('click', () => {
-    if (projectHome.isVisible()) {
-      void projectHome.refresh(true);
-      return;
-    }
-    if (projectHome.isInvestigating()) void projectHome.refresh(true);
-    void load(true, true);
-    if (state.folder || state.fileFolder)
-      void folderSettingsUI.refresh().catch((failure) => showError(failure.message));
   });
   $('dismiss-error').addEventListener('click', () => {
     state.error = '';

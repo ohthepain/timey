@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "a stale attempt save does not block permanent deletion of an archived issue",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^a stale attempt save does not block permanent deletion of an archived issue$",
+    "scripts/store-atomic-flow.check.mjs"
+  ],
+  "expectedTests": ["a stale attempt save does not block permanent deletion of an archived issue"],
+  "source": {
+    "attemptId": "a3eadc05-da2b-4138-850c-35ef14bb307d",
+    "checkout": "e12266688b7a5d322fd0814556467e9b9d6661d5",
+    "tree": "a9ddad7e7b6b87f4b18f7910727a7918e0e9ecfc"
+  }
+}

@@ -7,7 +7,7 @@ import { openIssueStore, openRecordStore } from './factory-ui/stores/providers.m
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 
-async function fixture(t) {
+async function fixture(t, location = 'open') {
   const base = gitFixture(t, 'atomic-flow-');
   writeFileSync(join(base.root, 'source.txt'), 'Source.\n');
   base.git('add', 'source.txt');
@@ -22,6 +22,7 @@ async function fixture(t) {
   await project.importIssue({
     id,
     report: `---\nid: ${id}\ntitle: Flow save\nstate: backlog\n---\nWords.\n`,
+    location,
     storeId: 'shared',
     artifactStoreId: 'artifacts',
     flow: {
@@ -262,6 +263,26 @@ test('owned flow saves preserve exact attempt ownership and reject another owner
   });
   assert.equal((await f.project.saveFlow({ ...f.input, operationId: 'owned', owner })).rebuilt, true);
   assert.deepEqual((await f.records.get('claims/' + f.id)).value, owner);
+});
+
+test('a stale attempt save does not block permanent deletion of an archived issue', async (t) => {
+  const f = await fixture(t, 'archive');
+  const operation = await f.project.coordination.operation('attempt', 'attempt', {});
+  const owner = f.project.coordination.owner(operation, f.id);
+  await f.project.coordination.acquire(owner, 'attempt/claim');
+  await f.project.saveFlow({ ...f.input, owner });
+  await f.project.coordination.finalize(operation, owner);
+
+  await assert.rejects(f.project.saveFlow({ ...f.input, operationId: 'stale-attempt-save', owner }), {
+    code: 'STORE_CONFLICT',
+  });
+  await f.project.deleteIssue({
+    issueId: f.id,
+    expectedRevision: (await f.project.readIssue(f.id)).revision,
+    operationId: 'delete-archived',
+    purpose: 'archive',
+  });
+  assert.equal((await f.records.get('operations/delete-archived')).value.status, 'confirmed');
 });
 
 test('merged flows allow unchanged saves and protected closure changes only', async (t) => {

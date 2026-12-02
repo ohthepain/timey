@@ -2,12 +2,15 @@ import { bossClosureProof } from './boss-batch-proof.mjs';
 import { readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
+import { closureRepairRevisions, deliveryWorkProof } from './flow-delivery.mjs';
 import {
+  deliveryReplayCandidate,
   exactDeliveryReceipt,
   receiptBrowserReplay,
   receiptFeatureProof,
   receiptRepairBrowserProof,
   repairChildObservations,
+  savedDeliveryIdentity,
 } from './flow-repair-evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
@@ -191,19 +194,43 @@ function batchClosureProof(root, flow, checkout, delivery) {
   return bossClosureProof(root, receipt, candidate, delivery.bossContributions ?? flow.bossContributions);
 }
 
-export function groupClosureProof(root, issue, flow, checkout, acceptedHead) {
+export function groupClosureProof(root, issue, flow, checkout, acceptedHead, acceptedDelivery) {
   const delivery = mergedDelivery(flow) ?? {};
   if (flow.bossBatch) return batchClosureProof(root, flow, checkout, delivery);
-  return issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery);
+  return issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery);
 }
 
-function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery) {
+function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery) {
   const children = groupChildren(issue);
   const candidate = closureCandidate(root, delivery, checkout, acceptedHead);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
-  const featureProof = receiptFeatureProof(root, receipt, candidate);
+  const delivered = acceptedDelivery ?? savedDeliveryIdentity(root, checkout || root, receipt, delivery.revision);
+  return closureProof(root, { issue, flow, candidate, receipt, delivered, children });
+}
+
+function closureProof(root, { issue, flow, candidate, receipt, delivered, children }) {
+  const featureProof = closureFeatureProof({ root, issue, flow, candidate, receipt, delivered });
   if (!children.length && !featureProof) return null;
-  return { candidate, featureProof, children: closureChildren(root, issue, flow, candidate, receipt, children) };
+  const { commit: head, tree } = deliveryReplayCandidate({ commit: candidate.head, tree: candidate.tree }, delivered);
+  return {
+    candidate: delivered ? { head: delivered.commit, tree: delivered.tree } : candidate,
+    featureProof,
+    children: closureChildren(root, issue, flow, { head, tree }, receipt, children),
+  };
+}
+
+function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered }) {
+  if (!delivered) return;
+  const block = flow.blocks.find(({ kind }) => kind === 'close') ?? {};
+  return receiptFeatureProof(root, receipt, candidate, {
+    delivered,
+    workProof: deliveryWorkProof(
+      { issue, flow, block, evidenceRoot: root },
+      candidate,
+      delivered.tree ?? candidate.tree
+    ),
+    repairs: closureRepairRevisions(root, flow),
+  });
 }
 
 export function outstandingChildProof(groupProof) {

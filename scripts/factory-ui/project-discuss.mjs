@@ -49,6 +49,18 @@ function assistantIdentity({ skills = [], clarificationSkill } = {}) {
 
 const stamp = () => new Date().toISOString();
 const copy = (value) => structuredClone(value);
+
+function checkedSkills(skills) {
+  requireThat(
+    Array.isArray(skills) &&
+      skills.length <= 8 &&
+      skills.every((name) => typeof name === 'string') &&
+      new Set(skills).size === skills.length,
+    'Choose up to eight distinct skills.'
+  );
+  return skills;
+}
+
 export async function projectDiscussionSkills(discussions, model = discussions.choices().defaults.model, id) {
   const session = id ? discussions.readOwned(id, undefined) : null;
   const noteDiscussion = Boolean(
@@ -300,13 +312,7 @@ export class ProjectDiscuss {
       readClarificationSkills(this.service.root).some(({ name }) => name === result.clarificationSkill),
       'Choose a listed clarification skill.'
     );
-    requireThat(
-      Array.isArray(result.skills) &&
-        result.skills.length <= 8 &&
-        result.skills.every((s) => typeof s === 'string') &&
-        new Set(result.skills).size === result.skills.length,
-      'Choose up to eight distinct skills.'
-    );
+    checkedSkills(result.skills);
     return result;
   }
   attachment(sessionId, id) {
@@ -627,6 +633,18 @@ export class ProjectDiscuss {
     if (['send', 'retry', 'resume', 'steer'].includes(input.action))
       this.service.serverControl?.allow('/api/project-discuss-action', input);
   }
+
+  saveDraft(id, input) {
+    const { text: draftText, attachments, skills } = input ?? {};
+    this.change(id, (session) => {
+      if (skills !== undefined) session.settings.skills = checkedSkills(skills);
+      session.draft = {
+        text: text(draftText ?? '', true),
+        attachments: this.attachments(id, attachments ?? session.draft.attachments),
+      };
+    });
+  }
+
   async action(input, context = {}) {
     const ownership = context.ownership;
     const resultView = (id) => this.coordinationView(this.view(id, ownership));
@@ -664,13 +682,7 @@ export class ProjectDiscuss {
       this.change(id, (s) => {
         s.settings = this.settings(input.settings, s.settings);
       });
-    else if (operation === 'draft')
-      this.change(id, (s) => {
-        s.draft = {
-          text: text(input.draft?.text ?? '', true),
-          attachments: this.attachments(id, input.draft?.attachments ?? s.draft.attachments),
-        };
-      });
+    else if (operation === 'draft') this.saveDraft(id, input.draft);
     else if (operation === 'send') await this.send(session, input, context);
     else if (operation === 'edit-queued') {
       const previous = session.queue.find((m) => m.id === input.messageId);

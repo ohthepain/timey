@@ -355,7 +355,6 @@
     }
 
     function setPlannerVisibility(show) {
-      $('project-home').parentElement.toggleAttribute('data-night-chat', show);
       $('project-home').toggleAttribute('data-planning', show);
       $('project-night').toggleAttribute('data-planning', show);
       $('night-discuss').hidden = !show;

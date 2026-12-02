@@ -165,10 +165,10 @@ export function bossRunQueue(store) {
   }
 
   function retain(entry, session, isActive) {
-    const restarted = [entry.runnerId === store.runnerId, entry.session !== session].every(Boolean);
-    if ([restarted, entry.createdBy].every(Boolean)) return false;
+    const localRunner = entry.runnerId === store.runnerId;
+    if ([localRunner, entry.createdBy, entry.createdBy !== session].every(Boolean)) return false;
     if (!entry.session) return true;
-    return retainReservation(entry, restarted, isActive);
+    return retainReservation(entry, localRunner && entry.session !== session, isActive);
   }
 
   function retainReservation(entry, restarted, isActive) {

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { withQueueConfiguration } from './flow-browser-queue-configuration.mjs';
 import { randomUUID } from 'node:crypto';
 import { collectEvidence } from './factory-ui/stores/evidence.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { git } from './factory-ui/common.mjs';
 import {
   createIssueFolderSettings,
@@ -370,7 +371,7 @@ export async function issueStoresBrowserChecks({ page, project, service, poll, s
     folder: folder.name,
   });
   const navigationPeerId = navigationPeer.issue.id;
-  await page.locator('#refresh').click();
+  service.flowChanges.notify();
   const sourceHead = git(project, 'rev-parse', 'HEAD');
   const sourceBytes = readFileSync(join(project, 'source.txt'));
   const moveIds = [];
@@ -443,7 +444,8 @@ export async function issueStoresBrowserChecks({ page, project, service, poll, s
   };
   Object.assign(records, { get: unavailable, list: unavailable, readSnapshot: unavailable });
   try {
-    await page.locator('#refresh').click();
+    await ensureProjectStores(service, { fresh: true, allowCached: true, issueIds: [issue.id] });
+    service.flowChanges.notify();
     await page
       .getByText(
         'Shared storage is unavailable. Browse cached history and keep local drafts; shared changes and new runs are paused.',
@@ -458,7 +460,8 @@ export async function issueStoresBrowserChecks({ page, project, service, poll, s
     await screenshot('issue-store-cached-outage');
   } finally {
     Object.assign(records, original);
-    await page.locator('#refresh').click();
+    await ensureProjectStores(service, { fresh: true, issueIds: [issue.id] });
+    service.flowChanges.notify();
     await page.locator('#error-banner').waitFor({ state: 'hidden' });
   }
   return { issueId: issue.id, createdStore: storeId, movedStore: 'files', sourceUnchanged: true };

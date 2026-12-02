@@ -1,5 +1,11 @@
 # Verification
 
+`node scripts/flow-browser.mjs --workspace-header` opens all project tabs, a
+published report, an issue folder, and an issue detail in a disposable Factory
+project. It checks where the content starts and observes an issue title update
+through the open page's automatic refresh. It saves `workspace-header-proof.json`
+and screenshots of the rendered views.
+
 `node scripts/flow-browser.mjs --closure-review` exercises the daily Review
 tab in a disposable Factory project. It closes issues on two UTC dates,
 reopens with a comment, checks independent review status, and verifies that the
@@ -27,10 +33,13 @@ checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
 model is used.
 
-`node scripts/flow-browser.mjs --ci-part=1a --project-discuss --pinned-chat-composer`
+`node scripts/flow-browser.mjs --ci-part=1b --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run
-chats. It waits for Night Run tabs to become enabled after the planner opens
-before switching runs by keyboard.
+chats. The pinned composer scenario measures the Project Discuss sidebar at
+default and expanded composer heights, including a narrow viewport, and checks
+the issue layout while the composer stays pinned. It records those bounds in
+`pinned-chat-composer.json`. It waits for Night Run tabs to become enabled after
+the planner opens before switching runs by keyboard.
 The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
@@ -76,7 +85,9 @@ retain beginning, middle and end, matching digests and survive session closure.
 These fixtures start no live model or production retro.
 `node scripts/flow-browser.mjs --ci-part=2 --retro-report` retries a failed
 Retro, checks that Cleanup removes the fixture checkout, and opens each retained
-follow-up from the closed issue report. The opted-in closure test in
+follow-up from the closed issue report. The Boss Run queue check verifies that
+reconciliation keeps a queued internal retry owned by the current session and
+discards it after that runner restarts. The opted-in closure test in
 `scripts/flow.check.mjs` finishes Retro while a view is loading and checks that
 the older view keeps recovery controls unavailable until a fresh view arrives.
 `node scripts/discussion-evidence-provider.mjs` separately checks the configured
@@ -112,8 +123,10 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
-The Verify workflow splits its first Flow browser part into `--ci-part=1a`
-and `--ci-part=1b`. `--ci-part=1` still selects both for local use. The former
+The Verify workflow splits its first Flow browser part before Project Discuss.
+Part `--ci-part=1a` ends with investigation flows. Part `--ci-part=1b` keeps
+Project Discuss, Night Run, and the dependent discussion scenarios in their
+original order. `--ci-part=1` still selects both for local use. The former
 second non-browser job runs its Factory shard and the app tests and build
 in separate jobs. The aggregate `test` check requires all jobs and combines
 evidence for the same candidate.
@@ -287,16 +300,16 @@ Shared-store checks retain fresh mutation admission and coalescing. The fixtures
 use disposable stores and injected GitHub responses, with no production requests.
 `node scripts/flow-browser.mjs --block-inspection` checks that navigation and idle
 polling send no automatic block mutation or explicit remote refresh request.
-Clicking Refresh sends one explicit refresh, preserves the request draft, and
-leaves controls usable. It also checks that the Codex request popup opens below its trigger without
-moving New issue and closes when toggled.
-It saves `github-refresh-on-demand.png`, `codex-requests-popup.png`, and JSON evidence.
+A live update preserves the request draft and keeps controls usable. The check
+also confirms that the Codex request popup opens below its trigger without moving
+New issue and closes when toggled. It saves `automatic-flow-refresh.png`,
+`codex-requests-popup.png`, and `automatic-flow-refresh-proof.json`.
 `node scripts/flow-browser.mjs --master-issues` opens a master with two sub-issues,
-checks their title alignment and the header controls, and uses Tab, Enter, and
-Space to open the nickname editor and refresh the master. It saves
+checks their title alignment and the header controls, and uses Tab and Enter to
+open the nickname editor. It saves
 `master-issue-header.json` with the rendered styles and action results.
 The `--storage-status` browser scenario separately checks unavailable storage,
-explicit recovery, and preserved drafts through injected responses.
+automatic recovery, and preserved drafts through injected responses.
 `node --test scripts/store-records.check.mjs` also traces Git process launches
 while reading several prefixes from one pinned snapshot. It checks one tree
 listing and bounded content batches, Unicode values, sorted results and caller isolation.
@@ -424,8 +437,8 @@ and check evidence, Stop, restart visibility, and bounded provider repair with
 injected model and check responses. It preserves staged and uncommitted edits.
 `node scripts/flow-browser.mjs --branch-repair` drives the real issue-page button,
 red check-failure state, progress after reload, candidate diff, and explicit
-approval in a disposable checkout. It holds an explicit issue refresh and
-checks that repair controls remain available, then releases the refresh before
+approval in a disposable checkout. It holds an automatic issue refresh and
+checks that one click opens Fix Branch, then releases the refresh before
 accepting a repair command. It waits for the injected repair worker to save
 progress before reloading and checks that the reopened dialog shows that output.
 
@@ -842,8 +855,16 @@ delivery manifest, and Retro delivery receipt export link that browser proof
 with its repair round, environment, and digest. The Work proof keeps its own
 candidate identity and focused commands. For tree-changing repairs, the receipt
 records the feature replay or the evidence gap at each repaired candidate.
-Close rechecks the replay attachments for the delivered candidate. Passing CI
-alone does not establish that the requested feature was replayed.
+Close shows retained Work proof with its source attempt, candidate commit and
+tree, and artifact link. It reports Merge replay and outstanding hosted proof
+separately. A replay applies only when its commit and tree match the delivered
+candidate. Passing CI alone does not establish that the requested feature was
+replayed.
+
+`node scripts/flow-browser.mjs --close-feature-proof` opens Close for a saved
+receipt, reads the linked Work log, and checks the hosted proof status. It
+exercises absent replays, including when Work passed on the same candidate,
+replays for another commit or tree, and a passing replay for the delivered candidate.
 
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.
@@ -1448,8 +1469,10 @@ those local files, then Factory verifies, pushes, and waits for fresh checks.
 candidates, multiple blockers, repeated failures, and cycles.
 
 `node scripts/flow-browser.mjs --ci-part=1a --project-app` checks app detection,
-reuse, managed startup, hot reload, and shutdown. The shutdown probe uses a fresh
-HTTP connection to check whether the app still responds while it is stopping.
+reuse, managed startup, hot reload, and shutdown. It verifies Timey's default
+launch settings, then starts the copied app on the fixture's loopback port after
+the sample app has stopped. The shutdown probe uses a fresh HTTP connection to
+check whether the app still responds while it is stopping.
 
 `node scripts/flow-browser.mjs --project-issues` selects disposable closed issues
 in the real Issues iframe, verifies that the editor and resize handle are absent,
