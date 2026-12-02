@@ -80,6 +80,15 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       ).rows[0]
     );
   }
+  async function getMany(target, keys) {
+    if (!keys.length) return [];
+    const { rows } = await target.query(
+      'SELECT key, revision, value FROM factory.store_records WHERE project_id=$1 AND store_id=$2 AND key=ANY($3::text[])',
+      [...scope, keys]
+    );
+    const found = new Map(rows.map((row) => [row.key, record(row)]));
+    return keys.map((key) => found.get(key) ?? null);
+  }
   async function list(target, prefix) {
     return (
       await target.query(
@@ -227,12 +236,14 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       return transaction('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', (client) =>
         read({
           get: (key) => get(client, key),
+          getMany: (keys) => getMany(client, keys),
           list: (prefix) => list(client, prefix),
           visit: (prefix, visit) => visitPrefix(client, prefix, visit),
         })
       );
     },
     get: (key) => get(pool, key),
+    getMany: (keys) => getMany(pool, keys),
     list: (prefix) => list(pool, prefix),
     preparePendingOperations,
     async listPendingOperations() {

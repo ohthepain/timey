@@ -151,17 +151,21 @@ export function bossRunQueue(store) {
     });
   }
 
-  function reconcile(session, isActive) {
-    return update(async (state) => {
-      const keep = [];
-      const previous = JSON.stringify(state.entries);
-      for (const entry of state.entries) {
-        if (await retain(entry, session, isActive)) keep.push(entry);
-      }
-      if (JSON.stringify(keep) === previous) return;
-      state.entries = keep;
-      return {};
-    });
+  async function reconcile(session, isActive, startingSnapshot) {
+    let current = startingSnapshot ?? (await snapshot());
+    while (!(await reconcileSnapshot(current, session, isActive))) current = await snapshot();
+    return current.value;
+  }
+
+  async function reconcileSnapshot(current, session, isActive) {
+    const keep = [];
+    const previous = JSON.stringify(current.value.entries);
+    for (const entry of current.value.entries) {
+      if (await retain(entry, session, isActive)) keep.push(entry);
+    }
+    if (JSON.stringify(keep) === previous) return true;
+    current.value.entries = keep;
+    return save(current);
   }
 
   function retain(entry, session, isActive) {
@@ -191,5 +195,5 @@ export function bossRunQueue(store) {
     const { value } = await claimFor(entry.issueId);
     return sameOwner(value, entry.owner);
   }
-  return { store, read, find, has, configure, request, grant, bind, transition, cancel, reconcile };
+  return { store, read, snapshot, find, has, configure, request, grant, bind, transition, cancel, reconcile };
 }

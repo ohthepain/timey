@@ -462,6 +462,10 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
     );
   };
   const decode = async (record) => record && { ...record, value: await unpackPayload(record.value) };
+  async function decodeBatch(source, keys) {
+    assertStore(Array.isArray(keys) && keys.every(validKey), 'Bounded record keys are required.');
+    return Promise.all((await source.getMany(keys)).map(decode));
+  }
   async function listDecoded(pinned, prefix, select) {
     if (!select) return Promise.all((await pinned.list(prefix)).map(decode));
     const selected = [];
@@ -523,6 +527,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
               return await readScopes.run({ readers, decoding: false }, () =>
                 read({
                   get: async (key) => decode(await pinned.get(key)),
+                  ...(pinned.getMany && { getMany: (keys) => decodeBatch(pinned, keys) }),
                   list: (prefix, select) => listDecoded(pinned, prefix || '', select),
                 })
               );
@@ -539,6 +544,13 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         observeActivity('stores', 'Read record', { store: storeId }, async () => decode(await reader().get(key)))
       );
     },
+    ...(backend.getMany && {
+      getMany(keys) {
+        return readCurrent(() =>
+          observeActivity('stores', 'Read records', { store: storeId }, () => decodeBatch(reader(), keys))
+        );
+      },
+    }),
     async registerArtifactUpload({ bucket, objectKey, sha256, bytes }, { released = false } = {}) {
       assertStore(
         typeof bucket === 'string' &&

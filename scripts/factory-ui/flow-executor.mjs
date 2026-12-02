@@ -128,7 +128,7 @@ export function createFlowExecutor(service, options = {}) {
       const context = {
         ...ctx,
         evidenceRoot: service.root,
-        definition,
+        definition: batchPublicationDefinition(ctx, catalog) ?? definition,
         signal: controller.signal,
         onProgress: (text, step = false) => {
           if (step) onStep(text);
@@ -1457,6 +1457,11 @@ async function runReconciledCommand(service, ctx, options) {
   return result;
 }
 
+function batchPublicationDefinition({ flow, block }, catalog) {
+  if (!flow.bossBatch || block.kind !== 'publish') return;
+  return catalog.read().entries.find(({ id }) => id === 'merge');
+}
+
 async function runCommand(service, ctx, options) {
   ctx.signal.throwIfAborted();
   const kind = ctx.block.kind;
@@ -1495,7 +1500,9 @@ async function runCommand(service, ctx, options) {
     );
   if (kind === 'publish') {
     const workspace = await workspaceFor(service, ctx);
-    const published = await publishFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), options);
+    if (ctx.flow.bossBatch) await reconcileMergeRepair(service, ctx, workspace, options);
+    const publish = ctx.flow.bossBatch ? mergeFlowPR : publishFlowPR;
+    const published = await publish(service, ctx, workspace, evidenceDirectory(service, ctx), options);
     return {
       ...commandResult(service, ctx, published.result, published.summary, published.evidence),
       workspace: published.workspace,

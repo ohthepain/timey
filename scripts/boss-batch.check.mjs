@@ -235,10 +235,11 @@ function mergeContext(
   f,
   pr,
   attemptId,
-  { batch, previous = [], prepareMerge = false, signal = new AbortController().signal, prerequisites } = {}
+  { batch, previous = [], prepareMerge = false, signal = new AbortController().signal, prerequisites, publishOnly } = {}
 ) {
   const attempt = { id: attemptId, startedAt: f.boss.store.now() };
-  const block = { id: 'merge', attempts: [...previous, attempt] };
+  const kind = publishOnly ? 'publish' : 'merge';
+  const block = { id: kind, kind, attempts: [...previous, attempt] };
   const flow = {
     issueId: pr.issue,
     destination: { branch: f.destination, pr: pr.number },
@@ -255,7 +256,7 @@ function mergeContext(
     signal,
     block,
     flow,
-    issue: { id: pr.issue },
+    issue: { id: pr.issue, title: 'Disposable Boss issue' },
     batchPrerequisites: prerequisites && (async (ids) => new Map(ids.map((id) => [id, prerequisites[id] ?? []]))),
     onProgress() {},
     input: { prepareMerge },
@@ -432,7 +433,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.match(delivered.readOnlyReason, /Close it when ready/);
   assert.deepEqual(
     runs.map(({ kind }) => kind),
-    ['focused', 'focused', 'full', 'full']
+    ['focused', 'focused', 'full', 'full', 'full']
   );
   assert.equal(stored.delivery.tested.commit, runs.at(-1).head);
   assert.equal(stored.delivery.merge.tree, runs.at(-1).tree);
@@ -588,9 +589,20 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   const runs = [];
   const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['flaky', 'healthy'], runs);
   const verifySuite = disposableSuite((checkout) => !existsSync(join(checkout, 'repair.txt')));
+  const verified = new Set();
+  const execute = world.execute;
+  world.execute = (input) => {
+    if (input.args[0] === 'push')
+      assert.ok(verified.has(input.args.at(-1).split(':')[0]), 'Factory pushed an unverified protected batch repair.');
+    return execute(input);
+  };
   const result = await runMerge(f, world, finalPR, 'successful-batch-repair', runs, {
     batch,
-    verifySuite,
+    verifySuite(candidate) {
+      const evidence = verifySuite(candidate);
+      verified.add(candidate.head);
+      return evidence;
+    },
     repair() {
       addChange(finalPR.checkout, 'repair.txt');
       return {};
@@ -605,6 +617,110 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   assert.equal(stored.delivery.merge.tree, runs.at(-1).tree);
   assert.equal(stored.delivery.revision, world.refs.get(target));
   t.diagnostic(JSON.stringify({ repair: repair.failure.revision, delivered: stored.delivery }));
+});
+
+test('Final Boss Merge opens its own PR after local verification and reuses the result on the same candidate', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
+  world.prs.delete(finalPR.number);
+  delete finalPR.number;
+  const verified = [];
+  const publish = world.provider.publish;
+  world.provider.publish = function (workspace, head, details) {
+    assert.deepEqual(verified, [head]);
+    return publish.call(this, workspace, head, details);
+  };
+  const result = await runMerge(f, world, finalPR, 'merge-without-published-pr', [], {
+    batch,
+    verifySuite({ head }) {
+      verified.push(head);
+      return [];
+    },
+  });
+  assert.deepEqual(verified, [result.result.head]);
+  assert.equal(result.result.revision, world.refs.get(target));
+  assert.equal((await f.boss.batch(batch.issue)).delivery.pr, result.result.pr);
+});
+
+test('Final Boss publication resolves conflicts and passes the full suite before pushing a repair or opening its PR', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
+  world.prs.delete(finalPR.number);
+  delete finalPR.number;
+  const targetHead = addChange(f.root, 'first.txt', 'Independent target change\n');
+  world.refs.set(target, targetHead);
+  const verified = new Set();
+  const writes = [];
+  const execute = world.execute;
+  world.execute = (input) => {
+    if (input.args[0] === 'push') {
+      const head = input.args.at(-1).split(':')[0];
+      assert.ok(verified.has(head), 'Factory pushed without passing the full local suite.');
+      writes.push('repair push');
+    }
+    return execute(input);
+  };
+  const publish = world.provider.publish;
+  world.provider.publish = function (workspace, head, details) {
+    assert.ok(verified.has(head), 'Factory opened a PR without passing the full local suite.');
+    writes.push(workspace.branch === batch.branch ? 'batch PR' : 'repair PR');
+    return publish.call(this, workspace, head, details);
+  };
+  const result = await runMerge(f, world, finalPR, 'publish-after-local-checks', [], {
+    batch,
+    publishOnly: true,
+    verifySuite({ head, workspace }) {
+      assert.equal(workspace.base, targetHead);
+      assert.equal(git(workspace.checkout, 'merge-base', 'HEAD', targetHead), targetHead);
+      if (!existsSync(join(workspace.checkout, 'test-fix.txt')))
+        throw Object.assign(Error('The full local suite failed.'), { verificationFailure: {} });
+      verified.add(head);
+      return [];
+    },
+    repair(error) {
+      assert.deepEqual(writes, []);
+      if (error.code === 'target-conflict') {
+        writeFileSync(join(finalPR.checkout, 'first.txt'), 'first and independent target change\n');
+        git(finalPR.checkout, 'add', 'first.txt');
+        git(finalPR.checkout, 'commit', '--no-edit');
+      } else {
+        assert.match(error.message, /full local suite failed/);
+        addChange(finalPR.checkout, 'test-fix.txt');
+      }
+      return {};
+    },
+  });
+  assert.deepEqual(writes, ['repair push', 'repair PR', 'batch PR']);
+  assert.equal(world.prs.get(result.result.pr).base.ref, target);
+  assert.ok(verified.has(result.result.head));
+});
+
+test('An unresolved full suite failure leaves the final batch and repair branches unpublished', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
+  world.prs.delete(finalPR.number);
+  delete finalPR.number;
+  const refs = new Map(world.refs);
+  const prs = new Map(world.prs);
+  await assert.rejects(
+    runMerge(f, world, finalPR, 'fail-before-publish', [], {
+      batch,
+      publishOnly: true,
+      verifySuite() {
+        throw Object.assign(Error('The full local suite failed.'), { verificationFailure: {} });
+      },
+      repair() {
+        addChange(finalPR.checkout, 'unsuccessful-repair.txt');
+        return {};
+      },
+    }),
+    /held the batch|repair attempts/
+  );
+  assert.deepEqual(world.refs, refs);
+  assert.deepEqual(world.prs, prs);
 });
 
 test('Boss batch recovery defers an isolated failure and its dependents, then rechecks a replacement PR', async (t) => {
@@ -1237,7 +1353,7 @@ for (const coverage of ['missing', 'matching']) {
     assert.deepEqual(contribution.requirements, conversationChild.requirements);
     assert.deepEqual(
       saved.flow.blocks.map(({ kind }) => kind),
-      ['request', 'publish', 'merge', 'close']
+      ['request', 'merge', 'close']
     );
     assert.equal((await stores.listIssues()).filter(({ id }) => id === batch.issue).length, 1);
     const links = await linksFromBoss(t, [older, batch]);
@@ -1262,8 +1378,6 @@ for (const coverage of ['missing', 'matching']) {
       completedAutoClose.resolve();
     };
     await flows.advanceBossBatch(config, batch);
-    await flows.active.get(batch.issue)?.task;
-    await flows.advanceBossBatch(config, batch);
     await completedAutoClose.promise;
     assertConversationPreview(render, tree, coverage);
     if (coverage === 'missing') {
@@ -1274,7 +1388,7 @@ for (const coverage of ['missing', 'matching']) {
     }
     await waitForClosure(flows, batch.issue);
     assert.equal(flows.selected(conversationChild.id).closed, false);
-    assert.deepEqual(closureRuns, ['publish', 'merge', 'retro', 'cleanup']);
+    assert.deepEqual(closureRuns, ['merge', 'retro', 'cleanup']);
     const closedFlow = flows.read(flows.selected(batch.issue));
     const close = closedFlow.blocks.find(({ kind }) => kind === 'close').attempts.at(-1);
     const proof = close.result.groupProof;
@@ -1295,9 +1409,6 @@ function conversationBatchOptions(result, closureRuns) {
     executor: {
       async run(ctx) {
         closureRuns.push(ctx.block.kind);
-        if (ctx.block.kind === 'publish') {
-          return { summary: 'Published final PR', result: { pr: result.pr, target, head: result.head } };
-        }
         if (ctx.block.kind === 'merge') return { summary: 'Final batch delivered.', result };
         if (ctx.block.kind === 'retro') {
           assert.match(ctx.issue.content, new RegExp('Integrated issues:.*' + conversationChild.id));

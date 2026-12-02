@@ -3793,37 +3793,23 @@ class IssueFlows {
     const runSlot = this.runCapacity.slots.get(issue.id);
     const attempt = block.attempts.at(-1);
     const owner = this.active.get(issue.id)?.storeOwner;
-    let synchronizing = false;
-    const checkpoint = setInterval(() => {
-      try {
-        this.changeAttempt(issue, blockId, attemptId);
-        if (owner && !synchronizing) {
-          synchronizing = true;
-          this.synchronizeAttempt(issue, owner, controller)
-            .catch((error) => {
-              if (!controller.signal.aborted)
-                reportFlowBlocker(
-                  this,
-                  issue,
-                  flow,
-                  block,
-                  attempt,
-                  error,
-                  storeUnavailable(error) ? 'STORE_UNAVAILABLE' : undefined
-                );
-              this.pause(issue.id, 'Waiting for shared storage: ' + redactValue(error.message));
-            })
-            .finally(() => {
-              synchronizing = false;
-            });
-        }
-      } catch (error) {
-        clearInterval(checkpoint);
-        if (!controller.signal.aborted) reportFlowBlocker(this, issue, flow, block, attempt, error);
-        console.warn('Could not save block timing for ' + attemptId + ': ' + error.message);
-      }
-    }, 5000);
-    checkpoint.unref();
+    const stopCheckpoint = this.attemptCheckpoints(issue, owner, controller, {
+      heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
+      onError: (error) => {
+        if (!controller.signal.aborted)
+          reportFlowBlocker(
+            this,
+            issue,
+            flow,
+            block,
+            attempt,
+            error,
+            storeUnavailable(error) ? 'STORE_UNAVAILABLE' : undefined
+          );
+        if (owner) this.pause(issue.id, 'Waiting for shared storage: ' + redactValue(error.message));
+        else console.warn('Could not save block timing for ' + attemptId + ': ' + error.message);
+      },
+    });
     let outcome;
     let claim;
     let providerGuard;
@@ -3986,7 +3972,7 @@ class IssueFlows {
       reportAttemptBlocker(this, issue, flow, block, outcome, error);
     } finally {
       providerGuard?.close();
-      clearInterval(checkpoint);
+      await stopCheckpoint();
       await this.groups.waitForScope(issue.id);
       if (owner && outcome) await this.finalizeAttempt(issue, owner, outcome, block);
       if (claim && outcome && !unresolvedAttempt(outcome)) {
@@ -4037,15 +4023,43 @@ class IssueFlows {
     if (attempt.verificationOrigin) this.pause(issue.id, outcome?.summary);
     else if (block.kind !== 'request') this.autoplayFinished(issue.id, block, outcome);
   }
-  async synchronizeAttempt(issue, owner, controller) {
+  attemptCheckpoints(issue, owner, controller, { heartbeat, onError }) {
+    let publishAt = Date.now() + 30_000;
+    let pending;
+    const timer = setInterval(() => {
+      if (pending) return;
+      const started = Date.now();
+      const publish = started >= publishAt;
+      pending = (async () => {
+        heartbeat?.();
+        if (owner) await this.synchronizeAttempt(issue, owner, controller, { publish });
+        if (publish) publishAt = started + 30_000;
+      })()
+        .catch((error) => {
+          if (!owner) clearInterval(timer);
+          onError(error);
+        })
+        .finally(() => {
+          pending = undefined;
+        });
+    }, 5000);
+    timer.unref();
+    return () => {
+      clearInterval(timer);
+      return pending;
+    };
+  }
+  async synchronizeAttempt(issue, owner, controller, { publish = true } = {}) {
     const stores = this.service.projectStores;
     const commands = await stores.commands(owner);
     if (commands.length) {
       this.service.fixer?.control(issue.id, 'stop');
       controller.abort();
     }
-    await stores.flushProgress(owner);
-    await this.store.flush(issue.id, { drain: false });
+    if (publish) {
+      await stores.flushProgress(owner);
+      await this.store.flush(issue.id, { drain: false });
+    }
   }
   async confirmAttempt(issue, owner, outcome, block) {
     return this.attemptMetadata(block, () => this.confirmAttemptState(issue, owner, outcome, block));

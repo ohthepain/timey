@@ -59,7 +59,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { deliveryTarget, latestCurrentAttempt, missingMergePR, publicationTimes } from './flow-block-data.mjs';
+import {
+  deliveryTarget,
+  latestCurrentAttempt,
+  missingMergePR,
+  publicationTimes,
+  requestData,
+} from './flow-block-data.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
 import {
   assertPublicationIdle,
@@ -698,6 +704,8 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
   };
   const revalidate = async () => {
     await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    if ((await fetchBatchHead(ctx, workspace, invoke, state)) !== base)
+      throw pending('The Boss integration branch advanced during local checks. Preparing the candidate again.');
     authorize();
   };
   const timing = {
@@ -1177,15 +1185,8 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
     includesCommit(workspace, head, pr.head.sha),
     'The PR branch changed independently. Reconcile it before merging.'
   );
-  recordVerificationGate(state, head, target);
-  await checkMergeCandidate(ctx, workspace, options, state, head, target);
-  await checkBossCompatibility(ctx, workspace, options, state);
+  await checkLocalMergeEvidence(service, ctx, workspace, options, state);
   await stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state);
-  await checkCombinedCandidate(ctx, workspace, options, state);
-  await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
-  await prepareBossEvidence(ctx, workspace, options.execute, state);
-  await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
-  requireCleanCandidate(workspace, head);
   pr = await retargetMergeCandidate(service, ctx, workspace, provider, pr, invoke, state);
   await stageMergeCandidate(ctx, workspace, provider, pr, invoke, state);
   acknowledgePRHead(state, pr);
@@ -1200,6 +1201,18 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   await requireObservedChecks(ctx, provider, readinessError, pr, state);
   if (readiness.target !== target) throw pending('GitHub and the fetched target differ. Refreshing both revisions.');
   return mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget);
+}
+
+async function checkLocalMergeEvidence(service, ctx, workspace, options, state) {
+  const { head, target } = state.candidate;
+  recordVerificationGate(state, head, target);
+  await checkMergeCandidate(ctx, workspace, options, state, head, target);
+  await checkBossCompatibility(ctx, workspace, options, state);
+  await checkCombinedCandidate(ctx, workspace, options, state);
+  await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
+  await prepareBossEvidence(ctx, workspace, options.execute, state);
+  await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
+  requireCleanCandidate(workspace, head);
 }
 
 async function retargetMergeCandidate(service, ctx, workspace, provider, pr, invoke, state) {
@@ -1289,6 +1302,49 @@ async function reviewMerge(service, ctx, workspace, provider, pr, invoke, option
   if (outcome) return finishMerge(ctx, state, provider, workspace, outcome);
 }
 
+function batchPublication(ctx, pr) {
+  requireMergeTarget(ctx, pr);
+  return {
+    result: { pr: pr.number, url: pr.html_url, title: pr.title, head: pr.head.sha, target: pr.base.ref },
+    summary: 'Published the Boss batch PR.',
+  };
+}
+
+async function publishVerifiedBatch(service, ctx, workspace, provider, invoke, options, state) {
+  const remoteHead = await fetchBatchHead(ctx, workspace, invoke, state);
+  await adoptBatchHead(ctx, workspace, { head: { sha: remoteHead } }, invoke, state);
+  await installBatchRebuild(workspace, invoke, state.batchFinal);
+  await updateMergeCandidate(ctx, workspace, invoke, state, options.execute);
+  await updateInheritedBatchCandidate(ctx, workspace, invoke, state);
+  await checkLocalMergeEvidence(service, ctx, workspace, options, state);
+  const { head } = state.candidate;
+  if (head !== remoteHead)
+    return updateProtectedBatch(ctx, workspace, provider, { head: { sha: remoteHead } }, invoke, state);
+  const operation = 'GitHub PR creation';
+  return state.connection.reconcile(operation, {
+    resume: resumeDeliveryWrite(ctx, operation),
+    async observe() {
+      const pr = await mergePRLookup(provider, workspace, ctx.flow.destination)();
+      if (!pr) return null;
+      requireMergeTarget(ctx, pr);
+      requireThat(pr.head.sha === head, 'The opened Boss batch PR has a different candidate.');
+      return pr;
+    },
+    async validate() {
+      await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+      if ((await fetchBatchHead(ctx, workspace, invoke, state)) !== head)
+        throw pending('The Boss integration branch advanced during local checks. Preparing the candidate again.');
+      requireCleanCandidate(workspace, head);
+      ctx.signal.throwIfAborted();
+    },
+    write: () =>
+      provider.publish(workspace, head, {
+        title: ctx.issue.title,
+        body: requestData(ctx.flow).wording || ctx.issue.title,
+      }),
+  });
+}
+
 async function updateInheritedBatchCandidate(ctx, workspace, invoke, state) {
   if (!state.batchFinal) return;
   ctx.signal.throwIfAborted();
@@ -1375,7 +1431,11 @@ async function deferFailingContribution(service, ctx, workspace, options, state,
   state.batchFinal = await deferBatchContributions(state.boss, ctx.attempt.id, ctx.issue.id, decision);
   state.bossContributions = await finalBatchContributions(service, state.batchFinal);
   if (!Object.keys(state.batchFinal.included).length)
-    return { result: { pr: state.pr.number, ...failure }, summary: 'Boss deferred every contribution in this batch.' };
+    return {
+      result: { pr: state.pr?.number, ...failure },
+      summary: 'Boss deferred every contribution in this batch.',
+      ...(!state.pr && { status: 'blocked' }),
+    };
 }
 
 async function probeBatchFailure(service, ctx, workspace, options, state, failure) {
@@ -1616,7 +1676,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     ci: mergeCICheckpoint(service.root, provider.config.repository, ctx),
   };
   const evidence = () => mergeEvidence(state, log);
-  const completed = (pr, outcome) => completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log);
+  const completed = (pr, outcome) => finishMergeAttempt(service, ctx, state, provider, workspace, pr, outcome, log);
 
   const lookup = mergePRLookup(provider, workspace, ctx.flow.destination);
   try {
@@ -1638,6 +1698,12 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     if (error.deliveryRecovery) return pauseMergeForConnection(error, state.pr, state.ci.saved());
     throw error;
   }
+}
+
+function finishMergeAttempt(service, ctx, state, provider, workspace, pr, outcome, log) {
+  if (!pr || ctx.block.kind === 'publish')
+    return { ...outcome, evidence: mergeEvidence(state, log), workspace: { ...workspace, pr: pr?.number } };
+  return completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log);
 }
 
 async function inheritedDeferrals(boss, batch) {
@@ -1953,8 +2019,15 @@ async function mergeStep(service, ctx, workspace, provider, lookup, invoke, opti
     await checkMergeCandidate(ctx, workspace, options, state, repair.candidate.commit, state.comparisonTarget);
     await prepareFocusedEvidence(service, ctx, workspace, repair.candidate.commit, options, state);
   }
-  state.pr = await lookup(state.pr?.number);
+  state.pr = await mergeOrPublishPR(service, ctx, workspace, provider, lookup, invoke, options, state);
+  if (ctx.block.kind === 'publish') return batchPublication(ctx, state.pr);
   return reviewMerge(service, ctx, workspace, provider, state.pr, invoke, options, state, state.originalHead);
+}
+
+async function mergeOrPublishPR(service, ctx, workspace, provider, lookup, invoke, options, state) {
+  const pr = await lookup(state.pr?.number);
+  if (pr || !state.batchFinal) return pr;
+  return publishVerifiedBatch(service, ctx, workspace, provider, invoke, options, state);
 }
 
 function pendingRepairReplay(workspace, repair) {

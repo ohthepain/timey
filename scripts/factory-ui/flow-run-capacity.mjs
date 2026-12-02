@@ -56,7 +56,7 @@ export class FlowRunCapacity {
       const slot = await queue.grant(ticket, this.session);
       if (slot) return this.run(slot, work);
       this.notify(ticket.issueId);
-      await delay(500, undefined, { ref: false });
+      await delay(2000, undefined, { ref: false });
     }
   }
 
@@ -103,7 +103,7 @@ export class FlowRunCapacity {
     signal.throwIfAborted();
     await this.moveSlot(queue, slot, 'queued', 'Ready to continue. Waiting for Run capacity.');
     while (!(await queue.grant(slot, this.session))) {
-      await delay(500, undefined, { signal, ref: false });
+      await delay(2000, undefined, { signal, ref: false });
     }
     this.notify(slot.issueId);
   }
@@ -124,11 +124,14 @@ function runnableTicket(capacity, { state, issueId, owner, createdBy, runnerId }
   ].every(Boolean);
 }
 
-export async function pumpRunCapacity(capacity) {
+export async function pumpRunCapacity(capacity, startingSnapshot) {
   const queue = capacity.queue();
   if (!queue || capacity.closed) return;
-  await queue.reconcile(capacity.session, (entry) => capacity.slots.get(entry.issueId)?.id === entry.id);
-  const { entries } = await queue.read();
+  const { entries } = await queue.reconcile(
+    capacity.session,
+    (entry) => capacity.slots.get(entry.issueId)?.id === entry.id,
+    startingSnapshot
+  );
   for (const ticket of entries.filter((entry) => runnableTicket(capacity, entry, queue.store.runnerId))) {
     await dispatchTicket(queue, capacity, ticket);
   }

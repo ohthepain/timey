@@ -194,11 +194,10 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
     dispatch('run-queue', async () => {
       if (service.serverControl.status().phase !== 'idle') return;
       const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
-      const { entries } = await bossRunQueue(coordination).read();
-      if (entries.length) {
-        service.ownServer();
-        await pumpRunCapacity(openFlows().runCapacity);
-      }
+      const current = await bossRunQueue(coordination).snapshot();
+      if (!current.value.entries.length) return;
+      service.ownServer();
+      await pumpRunCapacity(openFlows().runCapacity, current);
     });
   };
   const runner = randomUUID();
@@ -209,7 +208,7 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   };
   const timer = setInterval(run, 15_000);
   timer.unref();
-  const runTimer = setInterval(runQueue, 1000);
+  const runTimer = setInterval(runQueue, 5000);
   runTimer.unref();
   runQueue();
   run();

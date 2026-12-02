@@ -115,6 +115,9 @@ with its own approval.
 
 ## Set Run capacity
 
+Boss checks the shared Run queue every five seconds. Start and Play still check
+for an available slot when you submit them.
+
 Open **Project Settings** and select **Run Capacity**. Set a positive whole
 number to limit simultaneous issue runs across the project's Coordination
 store. Leave the field blank for no limit. Lowering the limit lets running

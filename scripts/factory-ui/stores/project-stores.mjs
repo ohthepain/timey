@@ -36,6 +36,27 @@ const catalogKey = (id) => 'catalog/' + validIdentity(id);
 const storagePair = ({ storeId, artifactStoreId }) => JSON.stringify([storeId, artifactStoreId]);
 const now = () => new Date().toISOString();
 
+function requireActiveCatalog(record) {
+  assertStoreState(Boolean(record), 'STORE_ISSUE_MISSING', 'The issue is not registered in the shared catalog.');
+  assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
+  return record;
+}
+
+function catalogIssue({ value }, issue) {
+  assertStoreState(Boolean(issue), 'STORE_ISSUE_MISSING', 'The authoritative issue report is missing.');
+  return {
+    ...issue,
+    report: reportText(issue.report),
+    id: value.id,
+    issue,
+    number: value.number,
+    storeId: value.storeId,
+    artifactStoreId: value.artifactStoreId,
+    homeEpoch: value.epoch,
+    catalog: value,
+  };
+}
+
 function localRunner(root) {
   const path = join(root, '.issues/store-runtime/runner.json');
   if (existsSync(path)) return validIdentity(JSON.parse(readFileSync(path, 'utf8')).id, 'runner');
@@ -265,41 +286,27 @@ export function createProjectStores({
         });
       },
       async catalog(issueId) {
-        const record = await this.coordination.get(catalogKey(issueId));
-        assertStoreState(Boolean(record), 'STORE_ISSUE_MISSING', 'The issue is not registered in the shared catalog.');
-        assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
-        return record;
+        return requireActiveCatalog(await this.coordination.get(catalogKey(issueId)));
       },
       async readIssue(issueId) {
         const catalog = await this.catalog(issueId);
         return this.readCatalogIssue(catalog, this.issueStore(catalog.value.storeId));
       },
       async readCatalogIssue(catalog, provider) {
-        const issueId = catalog.value.id;
-        const issue = await provider.read(issueId);
-        assertStoreState(Boolean(issue), 'STORE_ISSUE_MISSING', 'The authoritative issue report is missing.');
-        const report = reportText(issue.report);
-        const projection = await this.issueProjection(issueId, report);
-        return {
-          ...issue,
-          report,
-          ...projection,
-          id: issueId,
-          issue,
-          number: catalog.value.number,
-          storeId: catalog.value.storeId,
-          artifactStoreId: catalog.value.artifactStoreId,
-          homeEpoch: catalog.value.epoch,
-          catalog: catalog.value,
-        };
+        const issue = catalogIssue(catalog, await provider.read(catalog.value.id));
+        const [projected] = await this.projectIssueFlows([issue]);
+        return projected;
       },
-      async issueProjection(issueId, report) {
-        const [flow, memberships] = await Promise.all([
-          this.coordination.get(flowKey(issueId)),
-          projectedMemberships(this.coordination, issueId, report),
+      async projectIssueFlows(issues) {
+        if (!issues.length) return [];
+        const [flows, memberships] = await Promise.all([
+          this.coordination.getMany(issues.map(({ id }) => flowKey(id))),
+          projectedMemberships(this.coordination, issues),
         ]);
-        const { value = null, revision = null } = flow ?? {};
-        return { flow: value, flowRevision: revision, memberships };
+        return issues.map((issue, index) => {
+          const { value = null, revision = null } = flows[index] ?? {};
+          return { ...issue, flow: value, flowRevision: revision, memberships: memberships.get(issue.id) };
+        });
       },
       async pinnedRead(action) {
         const read = (records) => {
@@ -311,7 +318,7 @@ export function createProjectStores({
       },
       async displayCatalogs(issueIds) {
         if (!issueIds) return this.coordination.list('catalog/');
-        return (await Promise.all(issueIds.map((id) => this.coordination.get(catalogKey(id))))).filter(Boolean);
+        return (await this.coordination.getMany(issueIds.map(catalogKey))).filter(Boolean);
       },
       async listCatalogIssues({ location, issueIds } = {}, catalogs) {
         const entries = (catalogs ?? (await this.displayCatalogs(issueIds))).filter(
@@ -326,14 +333,14 @@ export function createProjectStores({
         const batches = await Promise.all(
           [...groups].map(async ([storeId, catalogs]) => {
             const provider = this.issueStore(storeId);
-            const read = (pinned) => Promise.all(catalogs.map((catalog) => this.readCatalogIssue(catalog, pinned)));
-            return typeof provider.readSnapshot === 'function' ? provider.readSnapshot(read) : read(provider);
+            const ids = catalogs.map(({ value }) => value.id);
+            const read = (pinned) => pinned.readMany?.(ids) ?? Promise.all(ids.map((id) => pinned.read(id)));
+            const reports = await (provider.readSnapshot ? provider.readSnapshot(read) : read(provider));
+            return catalogs.map((catalog, index) => catalogIssue(catalog, reports[index]));
           })
         );
-        return batches
-          .flat()
-          .filter((issue) => !location || issue.location === location)
-          .sort((a, b) => a.number - b.number);
+        const selected = batches.flat().filter((issue) => !location || issue.location === location);
+        return this.projectIssueFlows(selected.sort((a, b) => a.number - b.number));
       },
       listIssues(options = {}) {
         return this.pinnedRead((view) => view.listCatalogIssues(options));
@@ -343,7 +350,7 @@ export function createProjectStores({
       },
       async displayClaims(scope) {
         const records = scope
-          ? await Promise.all(scope.map((id) => this.coordination.get('claims/' + id)))
+          ? await this.coordination.getMany(scope.map((id) => 'claims/' + id))
           : await this.coordination.list('claims/');
         return records.filter(Boolean).map(({ value }) => value);
       },
@@ -827,13 +834,14 @@ export function createProjectStores({
         flow = cloneRecord(flow);
         const { key, claimKey } = flowSaveKeys(issueId, operationId);
         const state = await this.pinnedRead(async (view) => {
-          const catalog = await view.catalog(issueId);
-          const [record, operation, claim, gate] = await Promise.all([
-            view.coordination.get(flowKey(issueId)),
-            view.coordination.get(key),
-            view.coordination.get(claimKey),
-            view.coordination.get('project/migration'),
+          const [catalog, record, operation, claim, gate] = await view.coordination.getMany([
+            catalogKey(issueId),
+            flowKey(issueId),
+            key,
+            claimKey,
+            'project/migration',
           ]);
+          requireActiveCatalog(catalog);
           return { catalog, record, operation, claim, gate };
         });
         const { record, operation, claim, gate } = state;

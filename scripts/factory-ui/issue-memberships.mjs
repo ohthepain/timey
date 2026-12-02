@@ -1,12 +1,16 @@
 import { annotationPrefix, membershipType } from './issue-annotation-references.mjs';
 import { assertStoreState, inputDigest, validIdentity } from './stores/coordination.mjs';
 
-const membershipKey = (masterId) => annotationPrefix(validIdentity(masterId)) + 'grouping/memberships';
+export const membershipKey = (masterId) => annotationPrefix(validIdentity(masterId)) + 'grouping/memberships';
 const byPosition = (a, b) => a.position - b.position;
 const targetId = ({ targetIssueId }) => targetIssueId;
 
+export function sortedMemberships(record) {
+  return record?.value.memberships?.toSorted(byPosition);
+}
+
 export async function membershipRecords(reader, masterId) {
-  return (await reader.get(membershipKey(masterId)))?.value.memberships?.toSorted(byPosition);
+  return sortedMemberships(await reader.get(membershipKey(masterId)));
 }
 
 export function exactMembershipOrder(currentIds = [], requestedIds) {

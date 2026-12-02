@@ -53,6 +53,7 @@ function issueProvider(records) {
       location: record.value.location,
     };
   }
+  const headKey = (issueId) => prefix(issueId) + 'head';
   function groupWrite({ issueId, report, location, expectedRevision }, operationId) {
     const head = prefix(issueId) + 'head';
     const guard = { key: head, revision: expectedRevision };
@@ -78,12 +79,17 @@ function issueProvider(records) {
       readSnapshot: (read) =>
         records.readSnapshot((pinned) => {
           const view = issueProvider(pinned);
-          return read({ read: view.read, list: view.list, history: view.history });
+          return read({ read: view.read, readMany: view.readMany, list: view.list, history: view.history });
         }),
     }),
     async read(issueId) {
-      return issue(await records.get(prefix(issueId) + 'head'));
+      return issue(await records.get(headKey(issueId)));
     },
+    ...(records.getMany && {
+      async readMany(issueIds) {
+        return (await records.getMany(issueIds.map(headKey))).map(issue);
+      },
+    }),
     async list({ location } = {}) {
       return (await records.list('issues/'))
         .filter((item) => item.key.endsWith('/head') && (!location || item.value.location === location))
