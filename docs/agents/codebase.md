@@ -34,7 +34,9 @@ share the store. See the [local notes design](../plans/local-notes.md).
 | Verification checkpoints | `scripts/verify.mjs`, `scripts/audit-result.mjs`, `.githooks/pre-commit`                                                                                                                                             | Isolated staged/working snapshots, strict audit and step evidence                                                                                                                                                   |
 | Factory controls         | `scripts/factory.mjs`, `scripts/factory-ledger.mjs`, `scripts/factory-interface.mjs`, `scripts/factory-status.mjs`, `scripts/factory-ui/flow.html`, [interface guide](factory.md), [factory UI guide](factory-ui.md) | Issue listing and responsive navigation, ledger CLI, saved progress, timers, manual decisions, explicit strategy verification retries and guarded worker dispatch                                                   |
 
-Boss coordination reads and writes the project's Coordination store through
+The Boss Run queue uses an atomic Coordination store record in
+`boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
+returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
 existing target refresh, focused checks, repair, and protected GitHub merge.
 For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
@@ -563,6 +565,8 @@ bounded retention and failed-recovery lock preservation.
 `factory-ui/server-control.mjs` counts live actions, unfinished saved runs, cleanup
 and temporary chats. It blocks new UI work while paused or draining.
 `restart-process.mjs` hands the installed listener to a replacement process.
+`boss-auto-restart.mjs` queues confirmed Boss target merges, checks and advances
+the installed checkout, and records the Boss announcements around the handoff.
 `server-control-ui.js` owns the header controls
 and reconnects without replacing the page or its draft. Disposable process and
 transport tests live in `factory-server-control.check.mjs`.

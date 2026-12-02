@@ -33,5 +33,13 @@ a new implementation cycle with its own branch and pull request. Issue Discuss
 opens for the follow-up. **Save feedback** appends the agreed wording to **Your
 words**. Select **Start** to authorize the new run.
 
+A contribution that Boss defers has only merged into its integration branch.
+Its issue shows the deferral reason and offers **Prepare batch repair**. This
+keeps the original checkout, PR, and attempt evidence and prepares a fresh work
+cycle for the same issue. Select **Start** to authorize repair. The replacement
+must pass the failed checks on the receiving batch candidate alongside the usual
+contribution checks. The contribution remains pending delivery until that batch
+lands on the managed destination.
+
 See the [implementation plan](../plans/merged-issue-freeze.md) and
 [verification commands](../agents/verification.md).

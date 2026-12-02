@@ -194,17 +194,14 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   const field = page.locator('#local-note-text');
   const quick = page.locator('#local-note-quick');
   const row = page.locator(`[data-note-id="${second.id}"]`);
-  await row.locator('summary').click();
-  await row.locator('[data-note-action="down"]').click();
-  await poll(
-    () => notes.view().notes[1]?.id,
-    (value) => value === second.id,
-    'Manual note order'
-  );
+  const controls = await checkSidebarControls({ page, quick, field, shortcut, poll });
   await row.getByRole('checkbox').check();
   await poll(() => notes.get(second.id).done, Boolean, 'Note completion');
+  await page.reload();
+  await row.waitFor();
+  assert.equal(await row.getByRole('checkbox').isChecked(), true);
   await screenshot('local-notes-sidebar');
-  await row.locator('[data-note-action="discuss"]').click();
+  await row.getByRole('button', { name: 'Discuss note' }).click();
   await page.locator('#discuss-draft').waitFor();
   await poll(
     () => page.locator('#discuss-draft').inputValue(),
@@ -222,11 +219,10 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     'Only explicit Send starts a reply'
   );
   await page.getByText('Let’s discuss this note.', { exact: true }).waitFor();
-  const noteRow = page.locator(`[data-note-id="${second.id}"]`);
-  await noteRow.locator('summary').click();
-  await noteRow.locator('[data-note-action="issue"]').click();
+  await row.getByRole('button', { name: 'Create issue from note' }).click();
   await page.locator('#capture-dialog[open]').waitFor();
-  assert.equal(await page.locator('#capture-description').inputValue(), second.text);
+  const prefilledDescription = await page.locator('#capture-description').inputValue();
+  assert.equal(prefilledDescription, second.text);
   await page.locator('#capture-description').fill('An issue from the quick note');
   await page.locator('#capture-form button[type="submit"]').click();
   await page.locator('[data-discuss-delete-note]').waitFor();
@@ -243,17 +239,20 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   const { issueNumber } = service.flows.selected(issueId);
   assert.ok(Number.isSafeInteger(issueNumber));
   assert.ok(issueNumber > 0);
-  const sidebarLink = page.locator(`[data-note-id="${second.id}"]`).getByRole('link', { name: /^Open issue/ });
+  const sidebarLink = row.getByRole('link', { name: `Open issue #${issueNumber}`, exact: true });
   await sidebarLink.waitFor();
   const conversationUrl = page.url();
   await page.reload();
   await sidebarLink.waitFor();
-  const label = await sidebarLink.textContent();
-  assert.equal(label, `Open issue #${issueNumber}`);
+  const label = await sidebarLink.getAttribute('aria-label');
+  const visibleIssueNumber = (await sidebarLink.innerText()).trim();
+  assert.equal(visibleIssueNumber, `#${issueNumber}`);
+  const linkedIcon = sidebarLink.locator('img');
+  assert.equal(await linkedIcon.isVisible(), true);
   const href = await sidebarLink.getAttribute('href');
   assert.equal(href, '/?issue=' + encodeURIComponent(issueId));
   await screenshot('local-note-issue-number');
-  await sidebarLink.click();
+  await linkedIcon.click();
   await page.locator('#issue-heading:not([hidden])').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
   assert.equal(await page.locator('#issue-number').textContent(), `#${issueNumber}`);
@@ -265,15 +264,22 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
         sourceCommit: candidate.revision,
         candidate,
         observedAt: new Date().toISOString(),
+        ...controls,
+        previewOpenedFullText: second.text,
+        completionCheckedAfterReload: true,
+        discussionUrl: conversationUrl,
+        prefilledDescription,
         noteId: second.id,
         issueId,
         label,
+        visibleIssueNumber,
         href,
         retainedAfterReload: true,
         openedUrl: page.url(),
         openedIssueNumber: await page.locator('#issue-number').textContent(),
         openedIssueTitle: await page.locator('#issue-title').innerText(),
         screenshot: join(output, 'local-note-issue-number.png'),
+        controlsScreenshot: join(output, 'local-notes-sidebar.png'),
       },
       null,
       2
@@ -321,13 +327,61 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     'The hidden inline editor opens and receives focus from + Note and Alt+N',
     'Create, edit in place, cancel, and stale edit protection preserve the intended saved text',
     'An unsaved draft stays visible and can be saved after using the issue sidebar',
-    'Note completion and order are retained',
+    'Always-visible note controls support completion, pointer and keyboard ordering, and immediate deletion',
     'Discuss prepares quietly and only Send starts a reply',
     'Issue creation is prefilled and links back before optional deletion',
-    `The sidebar retains Open issue #${issueNumber} after reload and opens that issue`,
+    `The sidebar issue icon shows #${issueNumber} after reload and opens that issue`,
     'Unsaved capture draft survives reload',
     'Multi-sentence notes show only their first sentence and retain the full text in the editor',
   ];
+}
+
+async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
+  const text = 'Disposable note for the sidebar controls check.';
+  await quick.click();
+  await field.fill(text);
+  await field.press(shortcut);
+  const rows = page.locator('#local-note-list > li');
+  const temporary = rows.filter({ has: page.getByRole('button', { name: text, exact: true }) });
+  await temporary.waitFor();
+  const visibleButtons = ['Discuss note', 'Reorder note', 'Create issue from note', 'Delete note'];
+  for (const row of await rows.all()) {
+    assert.equal(await row.getByRole('checkbox').isVisible(), true);
+    for (const name of visibleButtons)
+      assert.equal(await row.getByRole('button', { name, exact: true }).isVisible(), true);
+  }
+  const previews = () => rows.locator('.local-note-title').allTextContents();
+  const initialOrder = await previews();
+  assert.equal(initialOrder.length, 3);
+  assert.equal(initialOrder[0], text);
+  const [, middle, last] = initialOrder;
+  const handle = temporary.getByRole('button', { name: 'Reorder note', exact: true });
+  const verifyOrder = async (expected, description) => {
+    const matches = (order) => order.join('\n') === expected.join('\n');
+    await poll(previews, matches, description);
+    await page.reload();
+    return poll(previews, matches, description + ' after reload');
+  };
+  await handle.dragTo(rows.last());
+  const pointerOrder = await verifyOrder([middle, last, text], 'Pointer order');
+  await handle.press('Alt+ArrowUp');
+  await poll(
+    () =>
+      handle.evaluate(
+        (element) => document.activeElement === element && element.closest('li').matches(':nth-child(2)')
+      ),
+    Boolean,
+    'Keyboard focus follows the moved note'
+  );
+  const keyboardOrder = await verifyOrder([middle, text, last], 'Keyboard order');
+  await temporary.getByRole('button', { name: text, exact: true }).click();
+  assert.equal(await field.inputValue(), text);
+  await temporary.getByRole('button', { name: 'Delete note', exact: true }).click();
+  await temporary.waitFor({ state: 'detached' });
+  await field.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  const deletionOrder = await verifyOrder([middle, last], 'Single-click deletion');
+  return { visibleButtons, completionVisible: true, initialOrder, pointerOrder, keyboardOrder, deletionOrder };
 }
 
 async function checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate, runner, shortcut }) {
@@ -532,8 +586,7 @@ async function fixtureCreateAndAdvance(service, session, context) {
 
 async function openNoteFromSidebar(page, id) {
   const row = page.locator('[data-note-id="' + id + '"]');
-  await row.locator('summary').click();
-  await row.locator('[data-note-action="discuss"]').click();
+  await row.getByRole('button', { name: 'Discuss note' }).click();
 }
 
 async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, output }) {

@@ -147,6 +147,7 @@ async function observeDockLayout(page, dock) {
     };
     return {
       dock: bounds('#chat-composer-dock'),
+      sidebar: bounds('.sidebar'),
       middle: bounds('.flow-main'),
       inspector: bounds('.inspector'),
       workspace: bounds('#app'),
@@ -196,6 +197,27 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
     headerVisibility: await assertChatHeaderHidden(page),
     unpinnedBounds: await observeDockLayout(page, ui.dock),
   };
+  await ui.draft.fill('First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line');
+  await ui.draft.evaluate((draft) => (draft.style.height = '180px'));
+  evidence.project.expandedBounds = await observeDockLayout(page, ui.dock);
+  assert.ok(evidence.project.expandedBounds.dock.top < evidence.project.unpinnedBounds.dock.top);
+  await screenshot('project-discuss-expanded-composer');
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 800, height: viewport.height });
+  evidence.project.narrowExpandedBounds = await observeDockLayout(page, ui.dock);
+  await page.setViewportSize(viewport);
+  for (const { sidebar, dock } of [
+    evidence.project.unpinnedBounds,
+    evidence.project.expandedBounds,
+    evidence.project.narrowExpandedBounds,
+  ]) {
+    assert.ok(
+      Math.abs(sidebar.bottom - dock.bottom) <= 1,
+      'Project Discuss sidebar ends ' + (dock.bottom - sidebar.bottom) + 'px above the composer bottom.'
+    );
+  }
+  await ui.draft.fill('');
+  await ui.draft.evaluate((draft) => draft.style.removeProperty('height'));
   await issue.press('Enter');
   await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
   await ui.dock.waitFor({ state: 'hidden' });
@@ -219,9 +241,11 @@ async function projectChecks({ page, poll, turns, service, evidence, screenshot 
   await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
   await projectTranscript(page).waitFor({ state: 'hidden' });
   evidence.project.pinnedIssueBounds = await observeDockLayout(page, ui.dock);
-  assert.ok(
-    Math.abs(evidence.project.pinnedIssueBounds.inspector.right - evidence.project.pinnedIssueBounds.dock.right) <= 1
-  );
+  const { sidebar, dock, middle, inspector, workspace } = evidence.project.pinnedIssueBounds;
+  assert.ok(Math.abs(sidebar.bottom - workspace.bottom) <= 1);
+  assert.ok(inspector.top < inspector.bottom && middle.top < middle.bottom);
+  assert.ok(Math.abs(middle.bottom - dock.top) <= 1 && Math.abs(inspector.bottom - dock.top) <= 1);
+  assert.ok(Math.abs(inspector.right - dock.right) <= 1);
   await screenshot('pinned-project-chat-on-issue');
   await openProjectChat(page, second, secondTitle);
   evidence.project.backThenPin = await assertBackThenPin(page, ui);

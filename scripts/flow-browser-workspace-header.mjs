@@ -72,7 +72,14 @@ async function observeAutomaticRefresh(page, capture) {
   return { before: issueTitle, after: updatedTitle, automaticRead: new URL((await request).url()).search, url };
 }
 
-export async function workspaceHeaderBrowserChecks({ page, project, output, candidate, screenshot }) {
+export async function workspaceHeaderBrowserChecks({
+  page,
+  project,
+  output,
+  candidate,
+  screenshot,
+  sourceEnvironment,
+}) {
   const reports = new InvestigationReports(project);
   const path = join(project, '.issues/workspace-header-report.md');
   writeFileSync(path, '# Retained report\n');
@@ -108,7 +115,14 @@ export async function workspaceHeaderBrowserChecks({ page, project, output, cand
     writeFileSync(
       join(output, 'workspace-header-proof.json'),
       JSON.stringify(
-        { sourceCommit: candidate.revision, sourceClean: candidate.clean, pages, automaticRefresh },
+        {
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment,
+          pages,
+          automaticRefresh,
+        },
         null,
         2
       )

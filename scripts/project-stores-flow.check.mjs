@@ -1,7 +1,7 @@
 import { readSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, realpathSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { openIssueStore, openRecordStore } from './factory-ui/stores/providers.mjs';
@@ -11,6 +11,7 @@ import { registerProjectStores } from './factory-ui/stores/report-access.mjs';
 import { FlowStore, newFlow, makeBlock } from './factory-ui/flow-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
+import { hash } from './factory-ui/stores/providers/records.mjs';
 
 async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKind = 'files') {
   const { root, git } = gitFixture(t, 'project-stores-flow-');
@@ -506,6 +507,77 @@ async function managedWorkspace(f) {
   return { checkout, base, branch };
 }
 
+test('branch repair recovery releases only its own retired attempt after the worker stops', async (t) => {
+  const f = await fixture(t);
+  await managedWorkspace(f);
+  const repairs = f.flows.branchRepairs;
+  repairs.run = async () => {
+    throw Object.assign(Error('Provider disconnected during repair'), { uncertain: true });
+  };
+  const action = (name, repairId) =>
+    f.flows.action(
+      { action: name, issueId: f.id, repairId, revision: f.flows.read(f.flows.selected(f.id)).revision },
+      { storesReady: true }
+    );
+  await action('branch-repair-start');
+  await repairs.active.get(f.id)?.task;
+  const original = repairs.read(f.id);
+  const claimKey = 'claims/' + f.id;
+  const owner = (await f.records.get(claimKey)).value;
+  const reconcile = () => action('branch-repair-reconcile', original.id);
+  repairs.reconcileWorker = async () => {
+    throw Error('The saved worker is still active.');
+  };
+  await assert.rejects(reconcile(), /still active/);
+  assert.equal((await f.records.get(claimKey)).value.token, owner.token);
+  await assert.rejects(action('update-worktree'), {
+    code: 'STORE_FLOW_CLAIM_HELD',
+    message: 'Stop or explicitly recover the owning attempt before editing or starting this issue.',
+  });
+
+  repairs.reconcileWorker = async () => {};
+  await reconcile();
+  assert.equal(await f.records.get(claimKey), null);
+  const { flow } = await f.project.readIssue(f.id);
+  const operation = flow.retiredBlocks.find(({ operation }) => operation === 'prepare-branch-repair');
+  assert.equal(operation.attempts[0].id, owner.attemptId);
+  assert.ok(operation.attempts[0].reconciledAt);
+  assert.equal(repairs.view(f.flows.selected(f.id), flow).status, 'retryable');
+});
+
+test('branch repair recovery leaves an unrelated attempt owned', async (t) => {
+  const f = await fixture(t);
+  await managedWorkspace(f);
+  const issue = f.flows.selected(f.id);
+  const { flow } = await f.project.readIssue(f.id);
+  const { owner } = await f.project.beginAttempt({
+    issueId: f.id,
+    blockId: f.blockId,
+    attempt: { id: 'unrelated-attempt' },
+    expectedRevision: flow.revision,
+    operationId: 'admit-unrelated',
+  });
+  await f.project.refresh();
+  const repairs = f.flows.branchRepairs;
+  const folder = join(repairs.directory, f.id);
+  mkdirSync(folder, { recursive: true });
+  repairs.save({ id: 'prior-repair', issueId: f.id, status: 'uncertain', folder });
+  repairs.reconcileWorker = async () => assert.fail('An unrelated operation must not invoke repair recovery.');
+  await assert.rejects(
+    f.flows.action(
+      {
+        action: 'branch-repair-reconcile',
+        issueId: f.id,
+        revision: f.flows.read(issue).revision,
+        repairId: 'prior-repair',
+      },
+      { storesReady: true }
+    ),
+    /another operation or runner/
+  );
+  assert.equal((await f.records.get('claims/' + f.id)).value.token, owner.token);
+});
+
 test('aborting a real merge is admitted before Git changes and retained outside the runnable route', async (t) => {
   const f = await fixture(t);
   const workspace = await managedWorkspace(f);
@@ -875,6 +947,10 @@ test('manual operation coalesces checkpoints and waits for an in-flight save bef
   assert.equal(completed, true);
 });
 
+function gitRecordPath(key) {
+  return `.issues/stores/${hash('fixture')}/${hash('files')}/records/${hash(key)}.json`;
+}
+
 test('Update Branch blocks publish admission and completion in two Git metadata commits', async (t) => {
   const f = await fixture(t, undefined, 'git');
   const issue = f.flows.selected(f.id);
@@ -882,10 +958,13 @@ test('Update Branch blocks publish admission and completion in two Git metadata 
   const block = makeBlock('update-branch', []);
   flow.blocks.push(block);
   flow = await f.flows.store.save(flow, flow.revision);
-  const before = Number(f.git('rev-list', '--count', 'queue'));
+  const range = f.git('rev-parse', 'queue') + '..queue';
   await f.flows.start(issue, flow, { action: 'start', blockId: block.id }, f.flows.catalog.read().entries);
   await f.flows.active.get(f.id).task;
-  assert.equal(Number(f.git('rev-list', '--count', 'queue')) - before, 2);
+  const flowCommits = f.git('rev-list', range, '--', gitRecordPath('flows/' + f.id)).split('\n');
+  const claimCommits = f.git('rev-list', range, '--', gitRecordPath('claims/' + f.id)).split('\n');
+  assert.equal(flowCommits.length, 2);
+  assert.deepEqual(claimCommits, flowCommits);
   const saved = await f.project.readIssue(f.id);
   assert.equal(saved.flow.blocks.find((entry) => entry.id === block.id).attempts.at(-1).status, 'completed');
   assert.equal(await f.records.get('claims/' + f.id), null);
@@ -907,7 +986,17 @@ test('Update Branch block publication failure leaves no local execution or share
   flow.blocks.push(block);
   flow = await f.flows.store.save(flow, flow.revision);
   f.git('config', 'core.hooksPath', join(f.root, '.git/hooks'));
-  writeFileSync(join(f.root, '.git/hooks/pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(
+    join(f.root, '.git/hooks/pre-receive'),
+    `#!/bin/sh
+read -r old new ref
+if git cat-file -e "$new:${gitRecordPath('claims/' + f.id)}"; then
+  exit 1
+fi
+exit 0
+`,
+    { mode: 0o755 }
+  );
   await assert.rejects(
     f.flows.start(issue, flow, { action: 'start', blockId: block.id }, f.flows.catalog.read().entries),
     { code: 'STORE_UNAVAILABLE' }

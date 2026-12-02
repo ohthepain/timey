@@ -58,6 +58,7 @@ export const flowBrowserScenarioNames = {
   '--project-discuss-disposition': 'Discuss closes issues and confirms proposal deletion',
   '--asset-storage': 'Asset Storage lists project S3 artifacts and retained references in Settings',
   '--project-settings': 'Project Settings addressable pages preserve drafts, sources and explicit saves',
+  '--boss-auto-restart': 'Factory settings and the Boss auto-restart banner show pending and blocked updates',
   '--project-settings-initialize': 'Project settings explain missing configuration and initialize it only on request',
   '--workspace-open': 'Opening the workspace starts no work and loads no skills',
   '--sidebar-markdown': 'The sidebar browses system Markdown and saves project Markdown on disk',

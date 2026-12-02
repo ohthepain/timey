@@ -11,9 +11,8 @@
     "scripts/factory-server-control.check.mjs"
   ],
   "source": {
-    "runId": "45905466629",
-    "checkout": "9dd1f7fe2db294d77771138a49209290f61999a0",
-    "tree": "3a9937debc50d402b0eee9c47bd7722386e5505c",
-    "jobId": "140201761433"
+    "attemptId": "12aa99d9-f535-4bb7-bbce-9feac97d1e4f",
+    "checkout": "67570fcb1a119affe8f412398a02311b1ffafd78",
+    "tree": "690ebbaa90dab8e86f9f9616b129f343eb4656a9"
   }
 }
