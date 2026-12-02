@@ -152,6 +152,31 @@ async function fixture(t) {
   };
 }
 
+test('restart replaces a changed installed source using saved evidence and verifies the new PID and hash', async (t) => {
+  const f = await fixture(t);
+  writeFileSync(join(f.source.root, 'restart-marker.js'), 'export const marker = true;\n');
+  f.source.git('add', 'restart-marker.js');
+  f.source.git('commit', '-qm', 'Changed source');
+  f.verify();
+  assert.equal((await readRuntime(f.url)).sourceChanged, true);
+  const result = await restartFactory(f.options);
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(
+    result.readiness.http.filter((entry) => entry.phase === 'queue'),
+    [
+      { phase: 'queue', path: '/api/flow', event: 'request' },
+      { phase: 'queue', path: '/api/flow', event: 'response', status: 200, ok: true },
+    ]
+  );
+  assert.notEqual(result.pid, f.child.pid);
+  const runtime = await readRuntime(f.url);
+  assert.equal(runtime.pid, result.pid);
+  assert.equal(runtime.revision, f.source.git('rev-parse', 'HEAD'));
+  assert.equal(runtime.sourceChanged, false);
+  assert.equal(f.messages.at(-1).startsWith('Ready:'), true);
+  assert.equal(JSON.parse(readFileSync(result.receipt)).status, 'ready');
+});
+
 test('Boss restart drains work and verifies the replacement PID and pinned revision', async (t) => {
   const f = await fixture(t);
   const previous = await readRuntime(f.url);
