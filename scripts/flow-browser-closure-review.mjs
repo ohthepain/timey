@@ -131,7 +131,7 @@ async function reviewObservations(page) {
     }, fixtureIds);
 }
 
-async function exerciseReview({ page, service, output, candidate, poll, screenshot }) {
+async function exerciseReview({ page, service, output, candidate, runner, command, poll, screenshot }) {
   const { flows } = service;
   await page.goto('/');
   await openReview(page);
@@ -183,6 +183,11 @@ async function exerciseReview({ page, service, output, candidate, poll, screensh
     JSON.stringify(
       {
         candidate,
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceClean: candidate.clean,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+        command,
         fixture:
           'Factory in a disposable local project, with saved verification observations and one closure date set to yesterday.',
         historicalExcluded: historical.id,
