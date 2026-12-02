@@ -1200,11 +1200,14 @@ try {
     await palette.locator('button[data-close-dialog="palette-dialog"]').click();
   });
   await check(flowBrowserScenarioNames['--workspace-open'], async () => {
+    const executionCount = logs.execution.length;
+    const modelCallCount = logs.modelCalls.length;
+    const firstRequest = logs.requests.length;
     await page.goto('/');
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
-    assert.equal(logs.execution.length, 0);
-    assert.equal(logs.modelCalls.length, 0);
-    assert.equal(logs.requests.filter((item) => item.path === '/api/flow-skills').length, 0);
+    assert.equal(logs.execution.length, executionCount);
+    assert.equal(logs.modelCalls.length, modelCallCount);
+    assert.equal(logs.requests.slice(firstRequest).filter((item) => item.path === '/api/flow-skills').length, 0);
     assert.equal(await page.locator('#new-issue').count(), 1);
     await screenshot('empty-desktop');
   });
@@ -1289,6 +1292,8 @@ try {
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
   });
   await check(flowBrowserScenarioNames['--project-settings-initialize'], async () => {
+    const executionCount = logs.execution.length;
+    const modelCallCount = logs.modelCalls.length;
     const labels = join(project, '.issues/triage-labels.md');
     rmSync(labels, { force: true });
     await page.locator('#project-settings').click();
@@ -1299,8 +1304,8 @@ try {
     await initialize.waitFor();
     assert.equal(await openFile.isDisabled(), true);
     await screenshot('project-settings-missing');
-    assert.equal(logs.execution.length, 0);
-    assert.equal(logs.modelCalls.length, 0);
+    assert.equal(logs.execution.length, executionCount);
+    assert.equal(logs.modelCalls.length, modelCallCount);
     await page.keyboard.press('Escape');
     assert.throws(() => readFileSync(labels), /ENOENT/);
     await page.locator('#project-settings').click();
@@ -1310,8 +1315,8 @@ try {
     assert.equal(await initialize.count(), 0);
     const saved = readFileSync(labels, 'utf8');
     assert.match(saved, /ready-to-close/);
-    assert.equal(logs.execution.length, 0);
-    assert.equal(logs.modelCalls.length, 0);
+    assert.equal(logs.execution.length, executionCount);
+    assert.equal(logs.modelCalls.length, modelCallCount);
     await page.keyboard.press('Escape');
     await page.reload();
     await page.locator('#project-settings').click();

@@ -51,6 +51,8 @@ async function writeFixtureIssues(project, ids, folderId) {
 
 export async function flowFolderSettingsBrowserChecks({ page, project, service, logs, screenshot, poll }) {
   return withBrowserScenarioFixture({ project, service }, async () => {
+    const executionCount = logs.execution.length;
+    const modelCallCount = logs.modelCalls.length;
     const folder = 'Settings fixture';
     const settingsPath = join(project, 'user', folder, 'folder.md');
     const ids = [
@@ -213,7 +215,7 @@ export async function flowFolderSettingsBrowserChecks({ page, project, service, 
     await page.getByRole('heading', { name: 'Review start', exact: true }).waitFor();
     assert.equal(await page.locator('#folder-bulk-preview li').count(), 2);
     await page.locator('[data-folder-command="cancel-bulk"]').click();
-    assert.equal(logs.execution.length, 0);
+    assert.equal(logs.execution.length, executionCount);
 
     await page.locator('#folder-issue-view').selectOption('closed');
     assert.equal(await page.locator('#folder-member-list input:checked').count(), 0);
@@ -262,7 +264,7 @@ export async function flowFolderSettingsBrowserChecks({ page, project, service, 
     assert.equal(child.branch, 'default');
     assert.equal(child.is_default_folder, false);
 
-    assert.equal(logs.modelCalls.length, 0);
+    assert.equal(logs.modelCalls.length, modelCallCount);
     assert.deepEqual(logs.pageErrors, []);
     const inbox = await api('folder-settings?folder=Inbox');
     await api('folder-settings', {

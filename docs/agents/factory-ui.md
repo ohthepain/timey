@@ -608,6 +608,10 @@ Opening, reopening or switching conversations starts at the latest retained
 message. A conversation that stays open follows new messages at the bottom and
 preserves the reader’s position when they scroll up.
 
+Discuss saves the draft text, attachments, and selected skills together.
+If the saved model is unavailable, the draft still saves. Choose an available
+model to send it.
+
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
 note conversation offers actions based on the saved note and its neighbors.
