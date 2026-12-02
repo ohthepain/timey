@@ -141,7 +141,7 @@ function fixture(t, options = {}) {
   const progress = [];
   let n = 0;
   function run(kind = 'work', changes = {}) {
-    const attempt = { id: 'attempt-' + ++n, details: changes.details ?? [] };
+    const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [] };
     const block = {
       id: 'block-' + kind,
       kind,

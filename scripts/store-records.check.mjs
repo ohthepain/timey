@@ -950,11 +950,19 @@ void test('Postgres prepares its deletion index once and can recover an interrup
   );
   t.after(() => records.close());
   await Promise.all([records.listPendingOperations(), records.listPendingOperations()]);
-  const builds = sql.filter((statement) => statement.startsWith('CREATE INDEX CONCURRENTLY'));
+  const builds = sql.filter((statement) => statement.startsWith('CREATE INDEX CONCURRENTLY store_pending_operations'));
+  assert.ok(
+    sql.includes(
+      'CREATE INDEX CONCURRENTLY store_record_prefix ON factory.store_records (project_id, store_id, key text_pattern_ops)'
+    )
+  );
   const reads = sql.filter((statement) => statement.startsWith('SELECT key, revision, value'));
   assert.equal(builds.length, 1);
   assert.equal(reads.length, 2);
-  assert.equal(sql.filter((statement) => statement.startsWith('DROP INDEX CONCURRENTLY')).length, 1);
+  assert.equal(
+    sql.filter((statement) => statement === 'DROP INDEX CONCURRENTLY factory.store_pending_operations').length,
+    1
+  );
   assert.ok(sql.indexOf(builds[0]) < sql.indexOf(reads[0]));
   const predicate = builds[0].split('WHERE ')[1];
   assert.ok(reads.every((statement) => statement.includes(predicate)));

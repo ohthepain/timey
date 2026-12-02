@@ -11,20 +11,21 @@ import {
 const pendingOperations = `key >= 'operations/' AND key < 'operations0' AND starts_with(key,'operations/')
    AND (value->>'encoding' IS DISTINCT FROM 'json' OR value#>>'{value,status}'='pending')`;
 const pendingIndex = 'store_pending_operations';
+const prefixIndex = 'store_record_prefix';
 
-async function ensurePendingIndex(pool) {
+async function ensureRecordIndex(pool, name, columns, predicate = '') {
   const client = await pool.connect();
-  const lock = "hashtextextended('factory.store_pending_operations', 0)";
+  const lock = `hashtextextended('factory.${name}', 0)`;
   try {
     await client.query(`SELECT pg_advisory_lock(${lock})`);
+    const qualified = 'factory.' + name;
     const { rows } = await client.query('SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)', [
-      'factory.' + pendingIndex,
+      qualified,
     ]);
     if (rows[0]?.indisvalid) return;
-    if (rows.length) await client.query(`DROP INDEX CONCURRENTLY factory.${pendingIndex}`);
+    if (rows.length) await client.query(`DROP INDEX CONCURRENTLY ${qualified}`);
     await client.query(
-      `CREATE INDEX CONCURRENTLY ${pendingIndex} ON factory.store_records (project_id, store_id, key)
-       WHERE ${pendingOperations}`
+      `CREATE INDEX CONCURRENTLY ${name} ON factory.store_records (project_id, store_id, ${columns})${predicate}`
     );
   } finally {
     try {
@@ -38,7 +39,7 @@ async function ensurePendingIndex(pool) {
 export async function openPostgresRecords(config, { root, projectId, readOnly }) {
   const pool = createFactoryPool(config, { root });
   try {
-    if (!readOnly)
+    if (!readOnly) {
       await pool.query(`CREATE SCHEMA IF NOT EXISTS factory;
       CREATE TABLE IF NOT EXISTS factory.store_records (
         project_id text NOT NULL, store_id text NOT NULL, key text NOT NULL,
@@ -50,6 +51,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         project_id text NOT NULL, store_id text NOT NULL, key text NOT NULL, revision text NOT NULL,
         PRIMARY KEY(project_id, store_id, key));
       ${referenceSchema}`);
+      await ensureRecordIndex(pool, prefixIndex, 'key text_pattern_ops');
+    }
   } catch (error) {
     await pool.end();
     throw error;
@@ -58,7 +61,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
   let pendingIndexReady;
   function preparePendingOperations() {
     if (readOnly) return;
-    pendingIndexReady ??= ensurePendingIndex(pool).catch((error) => {
+    pendingIndexReady ??= ensureRecordIndex(pool, pendingIndex, 'key', ' WHERE ' + pendingOperations).catch((error) => {
       pendingIndexReady = undefined;
       throw error;
     });
@@ -124,7 +127,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     return visitPages(
       client,
       `SELECT key AS id,key,revision,value FROM factory.store_records
-       WHERE project_id=$1 AND store_id=$2 AND key>$3 AND starts_with(key,$4) ORDER BY key LIMIT ${readPageSize}`,
+       WHERE project_id=$1 AND store_id=$2 AND key ~>~ $3 AND starts_with(key,$4)
+       ORDER BY key USING ~<~ LIMIT ${readPageSize}`,
       (row) => visit(record(row)),
       [prefix]
     );

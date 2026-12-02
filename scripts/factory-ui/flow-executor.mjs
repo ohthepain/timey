@@ -727,7 +727,12 @@ async function runBranchConflictRepair(service, ctx, owned, options, paths, targ
       id: ctx.attempt.id + '-conflict-' + target + '-' + recovery.attempt,
       branchConflictTarget: target,
     },
-    block: { ...ctx.block, prompt: '', skill: null },
+    block: {
+      ...ctx.block,
+      attempts: ctx.block.attempts?.filter((attempt) => attempt.id !== ctx.attempt.id),
+      prompt: '',
+      skill: null,
+    },
     definition: { ...ctx.definition, prompt: task, artifacts: ctx.definition?.artifacts ?? [] },
   };
   try {

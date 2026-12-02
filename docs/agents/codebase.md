@@ -1044,7 +1044,9 @@ enter `stores/report-access.mjs` for authoritative checks. `stores/evidence.mjs`
 retains and resolves immutable evidence without rewriting hashed proof JSON.
 `stores/postgres-connection.mjs` tests access to an existing target or the
 Postgres maintenance database, then idempotently creates a missing dedicated
-database only through the explicit Postgres settings setup action.
+database only through the explicit Postgres settings setup action. The PostgreSQL
+record provider uses a byte-ordered index for prefix reads and their pagination
+cursors, so narrow reads can skip unrelated records even on locale-sorted databases.
 `stores/asset-claims.mjs` uses the S3 upload registry to coordinate writes,
 reference publication, and deletion for each physical object. The record
 provider includes a bounded reference projection with large records and their
