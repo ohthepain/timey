@@ -3578,7 +3578,7 @@ try {
     retroReportBrowserChecks({ page, project, service, output, root, poll, candidate, runner })
   );
   await check(flowBrowserScenarioNames['--closure-review'], () =>
-    closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, screenshot })
+    closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
   );
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;
