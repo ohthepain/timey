@@ -1457,8 +1457,10 @@ those local files, then Factory verifies, pushes, and waits for fresh checks.
 candidates, multiple blockers, repeated failures, and cycles.
 
 `node scripts/flow-browser.mjs --ci-part=1a --project-app` checks app detection,
-reuse, managed startup, hot reload, and shutdown. The shutdown probe uses a fresh
-HTTP connection to check whether the app still responds while it is stopping.
+reuse, managed startup, hot reload, and shutdown. It verifies Timey's default
+launch settings, then starts the copied app on the fixture's loopback port after
+the sample app has stopped. The shutdown probe uses a fresh HTTP connection to
+check whether the app still responds while it is stopping.
 
 `node scripts/flow-browser.mjs --project-issues` selects disposable closed issues
 in the real Issues iframe, verifies that the editor and resize handle are absent,
