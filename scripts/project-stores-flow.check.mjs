@@ -11,6 +11,7 @@ import { registerProjectStores } from './factory-ui/stores/report-access.mjs';
 import { FlowStore, newFlow, makeBlock } from './factory-ui/flow-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
+import { hash } from './factory-ui/stores/providers/records.mjs';
 
 async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKind = 'files') {
   const { root, git } = gitFixture(t, 'project-stores-flow-');
@@ -875,6 +876,10 @@ test('manual operation coalesces checkpoints and waits for an in-flight save bef
   assert.equal(completed, true);
 });
 
+function gitRecordPath(key) {
+  return `.issues/stores/${hash('fixture')}/${hash('files')}/records/${hash(key)}.json`;
+}
+
 test('Update Branch blocks publish admission and completion in two Git metadata commits', async (t) => {
   const f = await fixture(t, undefined, 'git');
   const issue = f.flows.selected(f.id);
@@ -882,10 +887,13 @@ test('Update Branch blocks publish admission and completion in two Git metadata 
   const block = makeBlock('update-branch', []);
   flow.blocks.push(block);
   flow = await f.flows.store.save(flow, flow.revision);
-  const before = Number(f.git('rev-list', '--count', 'queue'));
+  const range = f.git('rev-parse', 'queue') + '..queue';
   await f.flows.start(issue, flow, { action: 'start', blockId: block.id }, f.flows.catalog.read().entries);
   await f.flows.active.get(f.id).task;
-  assert.equal(Number(f.git('rev-list', '--count', 'queue')) - before, 2);
+  const flowCommits = f.git('rev-list', range, '--', gitRecordPath('flows/' + f.id)).split('\n');
+  const claimCommits = f.git('rev-list', range, '--', gitRecordPath('claims/' + f.id)).split('\n');
+  assert.equal(flowCommits.length, 2);
+  assert.deepEqual(claimCommits, flowCommits);
   const saved = await f.project.readIssue(f.id);
   assert.equal(saved.flow.blocks.find((entry) => entry.id === block.id).attempts.at(-1).status, 'completed');
   assert.equal(await f.records.get('claims/' + f.id), null);
@@ -907,7 +915,17 @@ test('Update Branch block publication failure leaves no local execution or share
   flow.blocks.push(block);
   flow = await f.flows.store.save(flow, flow.revision);
   f.git('config', 'core.hooksPath', join(f.root, '.git/hooks'));
-  writeFileSync(join(f.root, '.git/hooks/pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(
+    join(f.root, '.git/hooks/pre-receive'),
+    `#!/bin/sh
+read -r old new ref
+if git cat-file -e "$new:${gitRecordPath('claims/' + f.id)}"; then
+  exit 1
+fi
+exit 0
+`,
+    { mode: 0o755 }
+  );
   await assert.rejects(
     f.flows.start(issue, flow, { action: 'start', blockId: block.id }, f.flows.catalog.read().entries),
     { code: 'STORE_UNAVAILABLE' }

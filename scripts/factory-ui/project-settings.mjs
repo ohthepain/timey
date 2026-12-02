@@ -1,11 +1,25 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
-import { digest, requireThat } from './common.mjs';
+import { digest, requireThat, writeJson } from './common.mjs';
 import { projectHumanInputPolicy } from './guard.mjs';
 
 const require = createRequire(import.meta.url);
 const lifecycleFile = '.issues/triage-labels.md';
+const autoRestartFile = '.issues/factory-ui/auto-restart-settings.json';
+
+export function readAutoRestartSetting(root) {
+  const file = join(root, autoRestartFile);
+  return existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).autoRestart === true;
+}
+
+export function saveAutoRestartSetting(root, autoRestart) {
+  requireThat(typeof autoRestart === 'boolean', 'Auto-restart must be on or off.');
+  const file = join(root, autoRestartFile);
+  mkdirSync(dirname(file), { recursive: true });
+  writeJson(file, { autoRestart });
+  return { autoRestart };
+}
 
 export function readProjectSettings(root) {
   const present = existsSync(join(root, lifecycleFile));

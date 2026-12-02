@@ -1,3 +1,4 @@
+import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { batchProvider, mergeBatchRepair, prepareBatchPR, publishBatchRepair } from './boss-batch-github.mjs';
 import { isolateBatchFailure, passedBatchChecks, removeInheritedDeferrals } from './boss-batch-isolation.mjs';
@@ -1102,9 +1103,12 @@ async function waitForMergeChecks(ctx, state, error, head, options) {
   }
   ctx.onProgress(error.message + '\n', true);
   const interval = Math.min(state.workflow.pollSeconds * 1000, next.remaining);
-  await state.timing.measure('readiness-wait', { ...timingOf(state.candidate ?? { head }), pr: state.pr?.number }, () =>
-    (options.mergeDelay ?? delay)(interval, undefined, { signal: ctx.signal })
-  );
+  const wait = () =>
+    state.timing.measure('readiness-wait', { ...timingOf(state.candidate ?? { head }), pr: state.pr?.number }, () =>
+      (options.mergeDelay ?? delay)(interval, undefined, { signal: ctx.signal })
+    );
+  if (ctx.waitAtCheckpoint) await ctx.waitAtCheckpoint(error.message, wait);
+  else await wait();
 }
 
 function mergeWait(state, head, now) {
@@ -1519,12 +1523,12 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       publishedAt: firstPublication(ctx.flow, workspace.pr),
       batchFinal: ctx.flow.bossBatch,
     };
-    await waitForBoss(boss, request, ctx.signal, ctx.onProgress);
+    await waitForBoss(boss, request, ctx.signal, ctx.onProgress, ctx.waitAtCheckpoint);
     const finalBatch = await requireFinalBatch(boss, ctx, workspace);
     const contribution = await prepareContribution(service, boss, ctx, provider, workspace, connection, lookup, timing);
     requireRejoinAssignment(ctx.flow, contribution);
     result = await executeBossMerge(ctx, source, execute, contribution, finalBatch);
-    await reportBossMerge(boss, ctx, result);
+    await reportBossMerge(service, boss, ctx, result, source.config.repository);
     return result;
   } finally {
     await boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt));
@@ -1633,10 +1637,12 @@ function firstPublication(flow, workspacePR) {
   if (pr) return publicationTimes(flow.blocks, pr)[0];
 }
 
-async function reportBossMerge(boss, ctx, result) {
+async function reportBossMerge(service, boss, ctx, result, repository) {
   const target = await boss.store.get(boss.key);
   if (!target?.value.managed) return;
   const { issue, block, attempt } = ctx;
+  if (qualifiesForAutoRestart(target.value, result.result))
+    queueBossRestart(service.autoRestart, { ...boss.scope, repository }, ctx, result.result);
   const params = new URLSearchParams({ issue: issue.id, block: block.id });
   await recordDeliveryMessage(boss.store, {
     attempt: attempt.id,
@@ -1644,6 +1650,24 @@ async function reportBossMerge(boss, ctx, result) {
     summary: result.summary,
     operation: '/?' + params,
   });
+}
+
+function qualifiesForAutoRestart(target, { revision, mergeOrigin, batchDelivery }) {
+  if (mergeOrigin !== 'factory-confirmed' || !revision) return false;
+  return Boolean(batchDelivery || !usesBossBatches(target));
+}
+
+function queueBossRestart(autoRestart, scope, ctx, { revision }) {
+  try {
+    autoRestart?.enqueue({
+      ...scope,
+      remote: deliveryTarget(ctx.flow).remote,
+      id: ctx.attempt.id,
+      revision,
+    });
+  } catch (error) {
+    ctx.onProgress('Boss could not queue the Factory restart: ' + error.message + '\n', true);
+  }
 }
 
 function deliveryRelease(result, startedAt) {

@@ -296,6 +296,10 @@ The project's shared authority for execution ownership, flows, attempt history,
 and pending operations. Each project selects one Coordination store across its
 Issue stores.
 
+**Boss Run slot**:
+Capacity for one issue Flow worker. A saved wait can release Run capacity while
+retaining ownership of the attempt and any Merge slot.
+
 **Boss delivery slot**:
 Authority for one Factory Merge attempt to update, verify, repair, and deliver a
 candidate to a managed repository and target branch.
