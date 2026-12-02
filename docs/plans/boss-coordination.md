@@ -45,6 +45,18 @@ its pull request.
 
 ### Recover a failing batch
 
+Once the combined candidate is clean and passes formatting and Fallow, Boss
+runs the Update Branch metadata publication check and the sequence-aware Merge
+browser replay in parallel. The browser runs Full Send before Merge. These
+checks run before any protected batch update and the local full suite. The
+local full suite, contribution proof, GitHub required checks, and Merge approval
+policy still apply to delivery.
+
+The Merge timing report records when each combined commit and tree became
+available and when each focused check ran. For a hosted failure, it also records
+when the failed check finished on GitHub, when Factory collected the evidence,
+and when it handed the evidence to Merge repair.
+
 When the combined suite fails, Boss first uses the guarded Merge repair
 workflow. If repair stops without resolving the failure, Boss reproduces the
 failure on the saved candidate and checks what happens when it removes each

@@ -11,7 +11,12 @@ import {
   waitForBoss,
 } from './boss-delivery.mjs';
 import { stackedMergeBase } from './stacked-master.mjs';
-import { ensureWorkDependencies, runStackVerification, verificationTiming } from './flow-verification.mjs';
+import {
+  ensureWorkDependencies,
+  runBossCompatibility,
+  runStackVerification,
+  verificationTiming,
+} from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import { browserFailure, runCandidateBrowser } from './flow-browser-evidence.mjs';
 import {
@@ -959,6 +964,35 @@ function needsStackVerification(proof, head, target) {
   return proof && (proof.head !== head || proof.target !== target);
 }
 
+async function verifyBossCompatibility(ctx, workspace, folder, options) {
+  const verify = options.verifyBossCompatibility ?? runBossCompatibility;
+  try {
+    return await verify(ctx, workspace, folder, options.execute);
+  } catch (error) {
+    if (!error.verificationFailure) throw error;
+    throw Object.assign(error, { code: 'ci-failure', blockerKey: 'boss-compatibility', bossCompatibility: true });
+  }
+}
+
+async function checkBossCompatibility(ctx, workspace, options, state) {
+  const { head, target } = state.candidate;
+  const key = head + ':' + target;
+  if (!state.batchFinal || state.bossCompatibility === key) return;
+  requireBatchLineage(state.batchFinal, workspace, head);
+  const folder = join(state.folder, 'boss-compatibility-' + head + '-' + target);
+  const evidence = await measureMergeSuite(state, 'boss-compatibility', () =>
+    verifyBossCompatibility(ctx, { ...workspace, base: target }, folder, options)
+  ).catch(markBatchCompatibilityFailure);
+  requireCleanCandidate(workspace, head);
+  state.evidence.push(...evidence);
+  state.bossCompatibility = key;
+}
+
+function markBatchCompatibilityFailure(error) {
+  if (error.bossCompatibility) error.batchSuite = true;
+  throw error;
+}
+
 async function verifyMergeStack(verify, ctx, workspace, folder, execute, focused) {
   try {
     return (await verify(ctx, workspace, folder, execute, focused)) ?? [];
@@ -1015,12 +1049,19 @@ async function checkRejoiningContribution(ctx, workspace, options, state, folder
   const { head, target, tree } = state.candidate;
   requireThat(tree !== commitIdentity(workspace, target).tree, 'The replacement PR has no contribution to integrate.');
   const verificationWorkspace = { ...workspace, base: target };
+  const compatibility = await verifyBossCompatibility(
+    ctx,
+    verificationWorkspace,
+    join(folder, 'rejoin-compatibility'),
+    options
+  );
   const evidence = await measureMergeSuite(state, 'deferred-contribution-suite', () =>
     verifyBatchCandidate(ctx, verificationWorkspace, join(folder, 'rejoin'), options, true)
   );
-  state.evidence.push(...evidence);
+  const proof = [...evidence, ...compatibility];
+  state.evidence.push(...proof);
   requireThat(
-    passedBatchChecks(evidence, state.candidate, state.rejoin.checks),
+    passedBatchChecks(proof, state.candidate, state.rejoin.checks),
     'This contribution remains deferred. The receiving candidate needs a passing result for ' +
       state.rejoin.checks.join(', ') +
       ' on ' +
@@ -1032,7 +1073,7 @@ async function checkRejoiningContribution(ctx, workspace, options, state, folder
     candidate: commitIdentity(workspace, head),
     target,
     checks: state.rejoin.checks,
-    evidence,
+    evidence: proof,
   };
 }
 
@@ -1061,6 +1102,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   );
   recordVerificationGate(state, head, target);
   await checkMergeCandidate(ctx, workspace, options, state, head, target);
+  await checkBossCompatibility(ctx, workspace, options, state);
   await stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state);
   await checkCombinedCandidate(ctx, workspace, options, state);
   await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
@@ -1086,6 +1128,7 @@ function recordVerificationGate(state, head, target) {
   const key = head + ':' + target;
   if (state.verificationGate === key) return;
   state.verificationGate = key;
+  if (state.batchFinal) state.timing.mark('candidate-available', timingOf(state.candidate));
   state.timing.mark('merge-gate', {
     ...timingOf(state.candidate),
     gate: 'candidate-verification',
@@ -1203,7 +1246,13 @@ function batchFailure(error, candidate) {
   const checks = reports.flatMap(({ checks }) =>
     checks.filter(({ passed }) => passed === false).map(({ name }) => name)
   );
-  if (checks.length) return { ...candidate, checks, signature: verificationFailureKey(error) };
+  if (checks.length)
+    return {
+      ...candidate,
+      checks,
+      signature: verificationFailureKey(error),
+      bossCompatibility: error.bossCompatibility,
+    };
 }
 
 async function deferFailingContribution(service, ctx, workspace, options, state, error, stop) {
@@ -1236,8 +1285,12 @@ async function probeBatchFailure(service, ctx, workspace, options, state, failur
     batch,
     failure,
     folder: batchIsolationDirectory(state, failure),
-    verify: (checkout, folder) =>
-      verifyBatchCandidate(ctx, { ...workspace, checkout, base: failure.target }, folder, options, true),
+    verify: (checkout, folder) => {
+      const trial = { ...workspace, checkout, base: failure.target };
+      return failure.bossCompatibility
+        ? verifyBossCompatibility(ctx, trial, folder, options)
+        : verifyBatchCandidate(ctx, trial, folder, options, true);
+    },
     signal: ctx.signal,
     prerequisites,
     authorize,

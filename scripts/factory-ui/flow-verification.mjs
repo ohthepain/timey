@@ -201,6 +201,18 @@ export async function runStackVerification(ctx, workspace, folder, execute, focu
   );
 }
 
+export async function runBossCompatibility(ctx, workspace, folder, execute) {
+  const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
+  return stackCheck(ctx, workspace, log, async () => {
+    const output = await invoke(
+      process.execPath,
+      [workVerificationScript, '--boss-compatibility', '--base', workspace.base],
+      'Running focused Boss compatibility checks.'
+    );
+    return [summaryEvidence(commandSummary(workspace.checkout, output))];
+  });
+}
+
 async function runStackSuite(workspace, invoke) {
   const output = await invoke(
     process.execPath,
