@@ -28,8 +28,8 @@
     "Boss batch Close shows green CI alongside five sealed contributions with mixed proof"
   ],
   "source": {
-    "attemptId": "559c2517-ae05-4d0e-a62b-6b2f2b78145c",
-    "checkout": "acc07009ce5609764787d89176f98b743542ba88",
-    "tree": "c6cfed934cec3fb4e9967fcffa289362d46f4617"
+    "attemptId": "70442e4a-ac36-44bb-9516-32d318bae1d8",
+    "checkout": "1e09c90be4c36bdabbeecb2f0839e85b397dfdea",
+    "tree": "ee7f69b252a7a893881893a8114bb870196fd924"
   }
 }

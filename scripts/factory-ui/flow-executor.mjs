@@ -851,6 +851,11 @@ function modelPrompt(ctx, options) {
       'Reproduce and repair inherited test failures, formatting failures, and new Fallow findings that block delivery. Name the exact failed tests, assertions and errors from the supplied evidence. Reproduce those cases with focused commands before editing, including required predecessor scenarios for order-dependent failures and GitHub environment differences. Repair the demonstrated cause and run those cases first. Add or update a dedicated PR repair check that runs the failed cases before the broad suite and reports each result by name. Preserve assertions and coverage. Record focused commands and actual results, commit the repair and return promptly so Factory can push the candidate and wait for GitHub; do not duplicate full-suite runs inside the repair worker or add unrelated cleanup.',
       'List checkout-local command log files in flow-result repair.logs so Factory copies them into the attempt evidence.',
       ...(ctx.issue.issue_group ? [liveProofHandoff] : []),
+      ...(options.repair.error.conflict
+        ? [
+            'Resolve the pending local Git merge and stage the resolved paths. Commit the merge with git commit --no-edit to retain the Merge-Conflict trailers prepared by Factory.',
+          ]
+        : []),
       'Preserve the issue and target history. Commit the repaired candidate in this checkout. Factory will push the repaired commit and wait for GitHub checks.',
       'Request needed native command permission first. If a product decision, unrelated change, unavailable permission, or denied request blocks repair, stop and end your response with a flow-result fenced JSON object containing a failure string that names the blocker.',
       factoryBugHandoff,
@@ -860,6 +865,7 @@ function modelPrompt(ctx, options) {
     failure: options.repair.error.message,
     resumedFrom: options.repair.error.resumeRepair,
     failedRevision: options.repair.error.failedRevision,
+    conflict: options.repair.error.conflict,
     ciRuns: options.repair.error.githubRuns,
     evidence: options.repair.evidence,
     failedChecks: options.repair.failedChecks,
