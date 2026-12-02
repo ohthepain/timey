@@ -980,6 +980,7 @@ try {
       investigationFlowsBrowserChecks({ page, service, poll, screenshot })
     )
   );
+  part = '--ci-part=1b';
   await check(discussCheck, () => projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output }));
   await check(flowBrowserScenarioNames['--boss-conversation'], () =>
     bossConversationBrowserChecks({ page, service, poll, screenshot, output, sourceCommit: candidate.revision })
@@ -1009,7 +1010,6 @@ try {
   await check(inboxDiscussCheck, () =>
     inboxDiscussBrowserChecks({ page, service, screenshot, output, candidate, runner })
   );
-  part = '--ci-part=1b';
   await check('Factory provider settings save enablement and quota warnings', () =>
     providerSettingsBrowserChecks({ page, project, screenshot, output, candidate })
   );

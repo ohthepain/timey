@@ -33,7 +33,7 @@ checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
 model is used.
 
-`node scripts/flow-browser.mjs --ci-part=1a --project-discuss --pinned-chat-composer`
+`node scripts/flow-browser.mjs --ci-part=1b --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run
 chats. The pinned composer scenario measures the Project Discuss sidebar at
 default and expanded composer heights, including a narrow viewport, and checks
@@ -123,8 +123,10 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
-The Verify workflow splits its first Flow browser part into `--ci-part=1a`
-and `--ci-part=1b`. `--ci-part=1` still selects both for local use. The former
+The Verify workflow splits its first Flow browser part before Project Discuss.
+Part `--ci-part=1a` ends with investigation flows. Part `--ci-part=1b` keeps
+Project Discuss, Night Run, and the dependent discussion scenarios in their
+original order. `--ci-part=1` still selects both for local use. The former
 second non-browser job runs its Factory shard and the app tests and build
 in separate jobs. The aggregate `test` check requires all jobs and combines
 evidence for the same candidate.
