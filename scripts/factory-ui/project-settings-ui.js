@@ -3,6 +3,7 @@
   const pages = [
     ['general', 'General'],
     ['issues', 'Issues'],
+    ['run-capacity', 'Run Capacity'],
     ['app', 'App'],
     ['lifecycle', 'Issue Lifecycle'],
     ['git', 'Git'],
@@ -634,6 +635,8 @@
       providers: () => window.factoryProviderSettings.render(data, esc, saveButton),
       postgres: renderPostgres,
       issues: renderIssues,
+      'run-capacity': () =>
+        `<form data-settings-form><label class="field">Simultaneous issue runs<input type="number" min="1" step="1" name="limit" value="${esc(data.runCapacity.limit)}"></label><p>Leave blank for no limit. This limit applies across runners using this project’s Coordination store.</p>${saveButton}</form>`,
       app: renderApp,
       lifecycle: renderLifecycle,
       git: renderGit,
@@ -719,6 +722,7 @@
       const endpoints = {
         postgres: '/api/issue-stores',
         providers: '/api/ai-providers',
+        'run-capacity': '/api/project-run-capacity',
         app: '/api/project-app',
         issues: '/api/folder-settings?project=true',
         prompts: '/api/project-preferences',
@@ -787,6 +791,11 @@
             }),
           hotkeys: () => post('/api/project-preferences', { revision: data.revision, hotkeys: fields }),
           storage: () => saveStoreSettings(fields),
+          'run-capacity': () =>
+            post('/api/project-settings', {
+              action: 'save-run-capacity',
+              limit: fields.limit === '' ? null : Number(fields.limit),
+            }),
         };
         data = await saves[page]();
         renderSavedSettings();

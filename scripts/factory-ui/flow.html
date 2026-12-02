@@ -686,6 +686,7 @@
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="small-button" id="discard-work" type="button" hidden>Discard work</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
+              <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
                 id="discard-issue-work"
@@ -1249,9 +1250,13 @@
           <section id="project-boss" aria-label="The Boss" hidden>
             <h2>The Boss</h2>
             <p id="boss-status" class="muted" role="status"></p>
+            <h3>Run queue</h3>
+            <div id="boss-run-queue"></div>
+            <p><a href="/?projectTab=boss&amp;settings=run-capacity">Run capacity settings</a></p>
+            <h3>Merge queue</h3>
             <div id="boss-targets"></div>
             <p id="boss-read-error" role="alert" hidden></p>
-            <p><a href="/?projectTab=admin#boss-settings">Boss coordination settings</a></p>
+            <p><a href="/?projectTab=admin#boss-settings">Merge coordination settings</a></p>
             <div id="boss-messages" class="discuss-messages" role="log"></div>
           </section>
           <section

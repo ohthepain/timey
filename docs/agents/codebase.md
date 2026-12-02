@@ -34,7 +34,9 @@ share the store. See the [local notes design](../plans/local-notes.md).
 | Verification checkpoints | `scripts/verify.mjs`, `scripts/audit-result.mjs`, `.githooks/pre-commit`                                                                                                                                             | Isolated staged/working snapshots, strict audit and step evidence                                                                                                                                                   |
 | Factory controls         | `scripts/factory.mjs`, `scripts/factory-ledger.mjs`, `scripts/factory-interface.mjs`, `scripts/factory-status.mjs`, `scripts/factory-ui/flow.html`, [interface guide](factory.md), [factory UI guide](factory-ui.md) | Issue listing and responsive navigation, ledger CLI, saved progress, timers, manual decisions, explicit strategy verification retries and guarded worker dispatch                                                   |
 
-Boss coordination reads and writes the project's Coordination store through
+The Boss Run queue uses an atomic Coordination store record in
+`boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
+returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
 existing target refresh, focused checks, repair, and protected GitHub merge.
 For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
