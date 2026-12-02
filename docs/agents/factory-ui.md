@@ -1,8 +1,21 @@
 # Local factory UI
 
-The gear beside **Flow** opens **Project settings**. It edits tracked execution
-defaults in root `folder.md` and displays the human-input rules from the project
-adapter and the contents of `.issues/triage-labels.md`.
+The Factory settings gear opens **General** first. **Auto-restart** is off by
+default. Switch it on and save to restart this Factory after Boss successfully
+merges a batch, including a one-issue batch, through the existing merge flow.
+Factory displays a pending banner while Boss is busy. Once idle, Factory
+fast-forwards the installed checkout on the target branch to the confirmed
+merge commit. Boss speaks on the Factory host before shutdown and again after
+the replacement is listening. Speech uses `say` on macOS and `espeak` on other
+hosts.
+A blocked update keeps Factory running. The banner explains the blocker and
+offers **Retry checkout update** after it is resolved. If the checkout has
+local changes, save those changes before retrying. If Git has an unfinished
+operation, inspect it in the installed checkout.
+
+The **Issues** category edits tracked execution defaults in root `folder.md`.
+**Issue Lifecycle** displays the human-input rules from the project adapter and
+the contents of `.issues/triage-labels.md`.
 On wider screens, the Settings category pane follows the width of the workspace sidebar.
 There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's

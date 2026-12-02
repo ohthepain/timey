@@ -2540,7 +2540,26 @@ kbd {
 body {
   display: grid;
   height: 100dvh;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.workspace,
+.settings-workspace {
+  grid-row: 3;
+}
+.auto-restart-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  padding: 8px var(--header-padding, 14px);
+  border-bottom: 1px solid #6f5c2e;
+  background: #302819;
+  color: #f0dfb9;
+  overflow-wrap: anywhere;
+}
+.auto-restart-banner > small:empty,
+html[data-project-issue-request-embed='true'] .auto-restart-banner {
+  display: none;
 }
 html[data-project-issue-request-embed='true'] body {
   display: block;
