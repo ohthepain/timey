@@ -1,5 +1,11 @@
 # Verification
 
+`node scripts/flow-browser.mjs --workspace-header` opens all project tabs, a
+published report, an issue folder, and an issue detail in a disposable Factory
+project. It checks where the content starts and observes an issue title update
+through the open page's automatic refresh. It saves `workspace-header-proof.json`
+and screenshots of the rendered views.
+
 `node scripts/flow-browser.mjs --closure-review` exercises the daily Review
 tab in a disposable Factory project. It closes issues on two UTC dates,
 reopens with a comment, checks independent review status, and verifies that the
@@ -287,16 +293,16 @@ Shared-store checks retain fresh mutation admission and coalescing. The fixtures
 use disposable stores and injected GitHub responses, with no production requests.
 `node scripts/flow-browser.mjs --block-inspection` checks that navigation and idle
 polling send no automatic block mutation or explicit remote refresh request.
-Clicking Refresh sends one explicit refresh, preserves the request draft, and
-leaves controls usable. It also checks that the Codex request popup opens below its trigger without
-moving New issue and closes when toggled.
-It saves `github-refresh-on-demand.png`, `codex-requests-popup.png`, and JSON evidence.
+A live update preserves the request draft and keeps controls usable. The check
+also confirms that the Codex request popup opens below its trigger without moving
+New issue and closes when toggled. It saves `automatic-flow-refresh.png`,
+`codex-requests-popup.png`, and `automatic-flow-refresh-proof.json`.
 `node scripts/flow-browser.mjs --master-issues` opens a master with two sub-issues,
-checks their title alignment and the header controls, and uses Tab, Enter, and
-Space to open the nickname editor and refresh the master. It saves
+checks their title alignment and the header controls, and uses Tab and Enter to
+open the nickname editor. It saves
 `master-issue-header.json` with the rendered styles and action results.
 The `--storage-status` browser scenario separately checks unavailable storage,
-explicit recovery, and preserved drafts through injected responses.
+automatic recovery, and preserved drafts through injected responses.
 `node --test scripts/store-records.check.mjs` also traces Git process launches
 while reading several prefixes from one pinned snapshot. It checks one tree
 listing and bounded content batches, Unicode values, sorted results and caller isolation.

@@ -119,13 +119,13 @@ issues. Select the magnifying glass beside the count to show or hide **Badge**
 and **Attention first**. The controls start hidden. The browser remembers their
 visibility and settings, and the filters stay active when the controls are hidden.
 
-The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
-sits on the right of the second header row outside chat. Chat views omit the
-workspace breadcrumbs and Refresh. Find **Inspect UI** and **View index**
-in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
-and resume normal interaction. In Details, click the displayed model name to
-choose a model where selection is available. The **.md** menu and definition
-refresh wand appear on the same row.
+The pen beside the issue title opens **Edit nickname**. Open views update as
+saved data changes. In Project Issues, **Refresh queue** checks remote queue
+data on demand. Find **Inspect UI** and **View index** in the workspace sidebar
+footer. Click **Inspect UI** again to exit inspection and resume normal
+interaction. In Details, click the displayed model name to choose a model
+where selection is available. The **.md** menu and definition refresh wand
+appear on the same row.
 Opening an unattempted issue aligns Starting point with the graph viewport's top.
 Starting point includes a Git branch selector. It lists local and cached remote
 branches by latest commit date, newest first. Branches sharing a commit remain

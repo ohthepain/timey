@@ -139,13 +139,13 @@ async function checkHeaderButton(page, heading, label) {
 async function checkMasterHeader(page, heading) {
   const removedButtons = Object.fromEntries(
     await Promise.all(
-      ['Inspect UI', 'View index'].map(async (label) => [
+      ['Inspect UI', 'View index', 'Refresh'].map(async (label) => [
         label,
         await heading.getByRole('button', { name: label, exact: true }).count(),
       ])
     )
   );
-  assert.deepEqual(removedButtons, { 'Inspect UI': 0, 'View index': 0 });
+  assert.deepEqual(removedButtons, { 'Inspect UI': 0, 'View index': 0, Refresh: 0 });
   const childLinks = await heading
     .getByRole('list', { name: 'Sub-issues', exact: true })
     .getByRole('link')
@@ -163,32 +163,10 @@ async function checkMasterHeader(page, heading) {
   await page.keyboard.press('Enter');
   await heading.getByRole('textbox', { name: 'Issue nickname', exact: true }).waitFor();
   await heading.getByRole('button', { name: 'Cancel', exact: true }).click();
-  const refresh = await checkHeaderButton(page, heading, 'Refresh');
-  const [response] = await Promise.all([
-    page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return (
-        url.pathname === '/api/flow' &&
-        url.searchParams.get('issue') === master &&
-        url.searchParams.get('refresh') === 'true'
-      );
-    }),
-    page.keyboard.press('Space'),
-  ]);
-  assert.equal(response.status(), 200);
-  const refreshMessage = page.getByText('Current view refreshed.', { exact: true });
-  await refreshMessage.waitFor();
   return {
     removedButtons,
     childLinks,
     nickname: { ...nickname, key: 'Enter', editorOpened: true },
-    refresh: {
-      ...refresh,
-      key: 'Space',
-      request: new URL(response.url()).search,
-      status: response.status(),
-      message: await refreshMessage.textContent(),
-    },
   };
 }
 

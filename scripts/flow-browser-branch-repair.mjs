@@ -55,12 +55,13 @@ export async function branchRepairBrowserChecks({ page, service, project, poll, 
     writeFileSync(join(run.checkout, 'branch-fix.txt'), 'Checked repair\n');
     retain({ checks: [{ label: 'Formatting and Fallow passed' }] });
   };
+  let holdNextRead = false;
   let refreshPending = false;
   const refresh = Promise.withResolvers();
   const refreshHandled = Promise.withResolvers();
   const holdRefresh = async (route) => {
     const query = new URL(route.request().url()).searchParams;
-    if (query.get('issue') === id && query.get('refresh') === 'true') {
+    if (holdNextRead && query.get('issue') === id) {
       refreshPending = true;
       await refresh.promise;
       try {
@@ -82,9 +83,11 @@ export async function branchRepairBrowserChecks({ page, service, project, poll, 
       (value) => value === 'broken',
       'Blocking check did not mark Fix Branch red'
     );
-    await page.locator('#refresh').click();
-    await poll(() => refreshPending, Boolean, 'The explicit issue refresh did not start');
+    holdNextRead = true;
+    service.flowChanges.notify();
+    await poll(() => refreshPending, Boolean, 'The automatic issue refresh did not start');
     assert.equal(await button.isEnabled(), true, 'Refreshing issue data must leave Fix Branch available');
+    holdNextRead = false;
     refresh.resolve();
     if (refreshPending) await refreshHandled.promise;
     await removeRefresh();
