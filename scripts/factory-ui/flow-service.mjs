@@ -1,3 +1,4 @@
+import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { batchBranchPrefix } from './boss-batches.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
@@ -1045,6 +1046,9 @@ class IssueFlows {
       }),
       blockModels: issueBlockModels(this.service, issue, savedFlow, issueSettings, resolveFolder),
       ...issueErrors(savedFlow),
+      openBrowserReplayWarnings: unresolvedWorkReplays(savedFlow.blocks, environment.head ?? environment.pr?.head).map(
+        orderedReplayMessage
+      ),
       humanInput: selectedHumanInput(issue, flow, agentApprovals[0], proofWorkspace, this.active.has(id)),
       agentApprovals,
       liveVerificationReviews: liveVerificationReviews(this.service, issue, savedFlow),

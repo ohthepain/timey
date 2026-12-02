@@ -3638,7 +3638,12 @@ import { reorderedBlocks } from './flow-order.mjs';
         : playbackSpinner(blocks, playback, playing);
     const blocker = state.view?.lastBlockingError;
     const reason = playback?.reason;
-    const result = input?.message || (reason === blocker?.message ? '' : reason) || '';
+    const result = [
+      input?.message || (reason === blocker?.message ? '' : reason),
+      ...(state.view?.openBrowserReplayWarnings ?? []),
+    ]
+      .filter(Boolean)
+      .join(' ');
     $('issue-results').hidden = !state.view?.issue || !result;
     $('issue-results-title').textContent = input ? playbackInputTitle(blocks, input) : 'Results';
     $('issue-results').classList.toggle('needs-input', Boolean(input));

@@ -1,3 +1,4 @@
+import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
 import { fixtureRoute, withHealthyBrowserFixture } from './flow-browser-routes.mjs';
@@ -447,6 +448,9 @@ let addedId;
 let workId;
 let passed = false;
 let failure;
+let responseFailure;
+let activeScenario;
+const requestScenarios = new WeakMap();
 function expectedReportConsoleError({ text, location }) {
   return (
     location?.url === 'about:srcdoc' &&
@@ -488,21 +492,23 @@ function consoleErrorsAfterExpectedResponses(expected) {
     );
     if (index >= 0) errors.splice(index, 1);
   }
+  responseFailure = firstUnexpectedResponse(
+    logs.responses.filter((entry) => !responses.includes(entry)),
+    errors
+  );
   return errors;
 }
 
 async function assertCleanSidebarConsole() {
   await Promise.all(pendingResponses);
-  assert.deepEqual(
-    consoleErrorsAfterExpectedResponses([
-      ['/api/issue-decision', 400, 'The test rejected the pending close.'],
-      ['/api/local-notes-action', 400, 'Local notes changed. Refresh before saving this edit.'],
-      ['/api/server-heap', 503, 'The test made the heap reading unavailable.'],
-      ['/api/flow-action', 400, 'Approve this issue before starting work.'],
-      ['/api/flow-action', 400, 'A selected issue changed. Review and save the draft again before starting.'],
-    ]),
-    []
-  );
+  const errors = consoleErrorsAfterExpectedResponses([
+    ['/api/issue-decision', 400, 'The test rejected the pending close.'],
+    ['/api/local-notes-action', 400, 'Local notes changed. Refresh before saving this edit.'],
+    ['/api/server-heap', 503, 'The test made the heap reading unavailable.'],
+    ['/api/flow-action', 400, 'Approve this issue before starting work.'],
+    ['/api/flow-action', 400, 'A selected issue changed. Review and save the draft again before starting.'],
+  ]);
+  assert.deepEqual(errors, []);
 }
 
 function ensureFixtureLifecycle() {
@@ -527,6 +533,7 @@ function checkSelected(name) {
 async function check(name, run) {
   if (!checkSelected(name)) return;
   const startedAt = Date.now();
+  activeScenario = name;
   try {
     await run();
     results.push({ name, passed: true, startedAt, elapsedMs: Date.now() - startedAt });
@@ -535,6 +542,8 @@ async function check(name, run) {
     results.push({ name, passed: false, startedAt, elapsedMs: Date.now() - startedAt, error: error.stack });
     console.error('FAIL ' + name);
     throw error;
+  } finally {
+    activeScenario = undefined;
   }
 }
 async function view() {
@@ -765,11 +774,16 @@ try {
       failure.error?.errorText === 'net::ERR_ABORTED';
     logs[cancelledRead ? 'cancelledReads' : 'failedRequests'].push(failure);
   });
+  page.on('request', (request) => requestScenarios.set(request, activeScenario));
   page.on('response', (response) => {
-    const path = new URL(response.url()).pathname;
+    const request = response.request();
+    const url = response.url();
+    const path = new URL(url).pathname;
     const entry = {
       at: Date.now(),
       path,
+      url,
+      scenario: requestScenarios.get(request),
       status: response.status(),
       ...(path === '/api/flow-action' && { request: response.request().postData() }),
     };
@@ -3237,6 +3251,35 @@ try {
     await page.locator('#issue-title').filter({ hasText: 'Keep results and status visible' }).waitFor();
     assert.equal(await page.locator('#issue-results').isVisible(), false);
     assert.equal(await page.locator('#playback-status').textContent(), '');
+    const flow = service.flows.read(service.flows.selected(resultsIssueId));
+    const work = flow.blocks.find(({ kind }) => kind === 'work');
+    work.attempts.push({
+      id: 'ordered-work-replay',
+      status: 'completed',
+      result: {
+        focusedTests: [['node', 'scripts/flow-browser.mjs', '--local-notes']],
+        orderedBrowserReplay: {
+          candidate: { head: candidate.revision, tree: candidate.tree },
+          command: ['node', 'scripts/flow-browser.mjs', '--local-notes', '--pinned-chat-composer'],
+          exit: 1,
+          firstUnexpectedResponse: {
+            scenario: 'Pinned chat composer retains its conversation across Factory navigation',
+            path: '/api/project-discuss-action',
+            status: 400,
+          },
+        },
+      },
+    });
+    await service.flows.store.save(flow, flow.revision);
+    await page.reload();
+    await page
+      .locator('#issue-results-message')
+      .filter({
+        hasText: /Ordered browser replay failed.*Pinned chat composer.*HTTP 400/,
+      })
+      .waitFor();
+    assert.equal(await page.locator('#playback-status').textContent(), '');
+    await screenshot('issue-results-ordered-browser-replay');
     if (issueId) await page.goto('/?issue=' + issueId);
   });
   await check(humanInputCheck, async () => {
@@ -3595,6 +3638,7 @@ try {
         results,
         passed,
         failure,
+        firstUnexpectedResponse: responseFailure,
         limitations: [
           'Execution is injected and deterministic. This proves real browser, HTTP, service and persistence behavior without running models or external publication.',
         ],

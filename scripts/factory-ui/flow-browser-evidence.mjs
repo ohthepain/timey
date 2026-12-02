@@ -75,6 +75,7 @@ function collectBrowserResult(workspace, folder, candidate, output) {
   return {
     scenarios: data.results,
     failure: data.failure,
+    firstUnexpectedResponse: data.firstUnexpectedResponse,
     results: retainedFile(path, 'Focused browser results'),
     files: copyBrowserFiles(output, data.files ?? browserFiles(output), folder),
   };
@@ -160,15 +161,28 @@ function sameCommand(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-export async function runCandidateBrowser(ctx, workspace, folder, candidate, execute, root) {
+export async function runCandidateBrowser(ctx, workspace, folder, candidate, execute, root, ordered = []) {
   const [command] = browserCommands(ctx, workspace, candidate.head);
   if (!command) return;
-  const result = await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute);
+  const matching = ordered.find(
+    (check) => check.candidate.head === candidate.head && sameCommand(check.command, command)
+  );
+  const result = matching ?? (await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute));
   const children = replayChildCommands(ctx, root, command);
   return children.length ? { ...result, children } : result;
 }
 
 export function browserFailure(check) {
+  const response = check.firstUnexpectedResponse;
+  if (response)
+    return {
+      scenario: response.scenario,
+      assertion: `HTTP ${response.status} ${response.path}`,
+    };
+  return scenarioFailure(check);
+}
+
+function scenarioFailure(check) {
   const scenario = check.scenarios?.find(({ passed }) => !passed);
   const diagnostic = scenario?.error ?? check.failure;
   const assertion = diagnostic?.split(/\n\s+at /)[0]?.trim();

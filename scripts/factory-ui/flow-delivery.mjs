@@ -1,3 +1,4 @@
+import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
@@ -602,11 +603,16 @@ export async function assertPublicationIdle(provider, pr, branch, target = provi
   );
 }
 
-export function deliveryWorkProof(ctx, candidate) {
+export function deliveryWorkProof(ctx, candidate, orderedReplays) {
   const requested = activeGroupRequest(ctx.issue, ctx.flow).fields?.requestedProof;
   const work = upstreamBlocks(ctx.block, ctx.flow.blocks).filter(({ kind }) => kind === 'work');
   return {
     requested,
+    openBrowserReplays: unresolvedWorkReplays(
+      upstreamBlocks(ctx.block, ctx.flow.blocks),
+      candidate.head ?? candidate.commit,
+      orderedReplays
+    ),
     ...(ctx.issue.issue_group && {
       requirements: groupLiveProofSummary(
         ctx.issue,
@@ -630,6 +636,7 @@ export function deliveryWorkProof(ctx, candidate) {
         head: attempt?.result?.head,
         tree,
         focusedTests: attempt?.result?.focusedTests,
+        orderedBrowserReplay: attempt?.result?.orderedBrowserReplay,
       };
       if (attempt?.status !== 'completed' || !file?.sha256) return { ...record, status: 'missing' };
       try {

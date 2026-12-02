@@ -1,3 +1,5 @@
+import { firstUnexpectedResponse } from './browser-response-origin.mjs';
+import { deliveryWorkProof } from './factory-ui/flow-delivery.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
@@ -1140,6 +1142,99 @@ test('Update Branch leaves publication of the updated candidate to Merge', async
   });
   await f.run('merge', { after: ['updated-branch'] });
   assert.ok(f.observations.some(({ operation }) => operation === 'push'));
+});
+
+test('ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery', async (t) => {
+  const emitter = 'Pinned chat composer retains its conversation across Factory navigation';
+  const observer = 'Local notes capture and handoff preserve flow';
+  const command = ['node', 'scripts/flow-browser.mjs', '--local-notes', '--pinned-chat-composer'];
+  const focusedTests = command.slice(2).map((selector) => [...command.slice(0, 2), selector]);
+  const path = '/api/project-discuss-action';
+  const url = 'http://127.0.0.1:4317' + path;
+  const response = firstUnexpectedResponse(
+    [{ scenario: emitter, status: 400, path, url }],
+    [{ location: { url }, text: 'Failed to load resource: the server responded with a status of 400 (Bad Request)' }]
+  );
+  const gitAt = (cwd, ...args) => f.git('-C', cwd, ...args);
+  const identity = (cwd) => ({
+    head: gitAt(cwd, 'rev-parse', 'HEAD'),
+    tree: gitAt(cwd, 'rev-parse', 'HEAD^{tree}'),
+  });
+  const f = mergeFixture(t, {
+    browser(input) {
+      assert.deepEqual(input.args, command.slice(1));
+      writeBrowserEvidenceFixture(input, {
+        ...identity(input.cwd),
+        scenarios: [emitter, observer].map((name) => ({ name, passed: true })),
+      });
+    },
+  });
+  await f.run('understand');
+  const { checkout } = f.flow.workspace;
+  const registry = join(checkout, 'scripts', 'browser-scenario-policy.mjs');
+  mkdirSync(dirname(registry), { recursive: true });
+  writeFileSync(
+    registry,
+    `const flowBrowserScenarioNames = { '--local-notes': '${observer}', '--pinned-chat-composer': '${emitter}' };`
+  );
+  gitAt(checkout, 'add', 'scripts');
+  gitAt(checkout, 'commit', '-qm', 'Commit browser candidate');
+  const failed = identity(checkout);
+  function workReport(passed, comparison) {
+    const { head, tree } = identity(checkout);
+    const results = `.issues/replay-${head}.json`;
+    writeFileSync(
+      join(checkout, results),
+      JSON.stringify({
+        candidate: { revision: head, tree, clean: true },
+        command,
+        results: [
+          { name: emitter, passed: true },
+          { name: observer, passed },
+        ],
+        passed,
+        ...(passed ? {} : { failure: 'Unexpected HTTP 400', firstUnexpectedResponse: response }),
+      })
+    );
+    return (
+      '```flow-result\n' + JSON.stringify({ focusedTests, orderedBrowserReplay: { results, comparison } }) + '\n```'
+    );
+  }
+  f.connection.turn = async () => workReport(false);
+  const work = await f.run('work');
+  const replay = work.result.orderedBrowserReplay;
+  assert.deepEqual(work.result.focusedTests, focusedTests);
+  assert.deepEqual(replay.candidate, failed);
+  assert.deepEqual(replay.firstUnexpectedResponse, { scenario: emitter, status: 400, path });
+  assert.match(work.summary, /Pinned chat composer.*HTTP 400/);
+  const workBlock = {
+    id: 'work',
+    kind: 'work',
+    after: [],
+    attempts: [{ id: 'work-1', status: 'completed', result: work.result }],
+  };
+  f.flow.blocks.push(workBlock);
+  f.publishHead(failed.head);
+  f.advanceTarget();
+  const update = await f.run('update-branch');
+  assert.notEqual(update.result.head, failed.head);
+  assert.deepEqual(update.result.openBrowserReplays, [replay]);
+  const delivery = { id: 'merge', after: ['work'] };
+  const advanced = identity(checkout);
+  assert.deepEqual(deliveryWorkProof({ ...f, block: delivery }, advanced).openBrowserReplays, [replay]);
+  const merged = await f.run('merge', { after: delivery.after });
+  const receipt = JSON.parse(readFileSync(merged.result.deliveryReceipt.path, 'utf8'));
+  assert.deepEqual(receipt.workProof.attempts[0].orderedBrowserReplay, replay);
+  assert.deepEqual(receipt.orderedBrowserReplays[0].candidate, advanced);
+  assert.equal(receipt.orderedBrowserReplays[0].exit, 0);
+  assert.deepEqual(receipt.workProof.openBrowserReplays, []);
+
+  f.connection.turn = async () => workReport(true, `.issues/replay-${failed.head}.json`);
+  const laterWork = await f.run('work');
+  assert.deepEqual(laterWork.result.orderedBrowserReplay.candidate, advanced);
+  assert.equal(laterWork.result.orderedBrowserReplay.exit, 0);
+  assert.deepEqual(laterWork.result.orderedBrowserReplay.comparison.candidate, failed);
+  assert.equal(laterWork.result.orderedBrowserReplay.comparison.exit, 1);
 });
 
 test('Merge retains the final candidate observations and earlier Work proof through the Artifact store', async (t) => {

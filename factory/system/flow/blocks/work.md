@@ -50,6 +50,15 @@ include `["node","--test","scripts/example.check.mjs"]`,
 `pnpm run test:…` script, and `pnpm exec vp test run` with specific test paths.
 Use `"focusedTests": []` when no focused automated tests apply, and explain why.
 
+For changes spanning Factory browser scenarios that share state, also run the
+selected `scripts/flow-browser.mjs` scenarios together on the clean committed
+candidate. Preserve the runner's execution order in its `results.json`.
+Record the checkout-local file as top-level
+`"orderedBrowserReplay": {"results":"path/to/results.json"}` even if it failed.
+If you also replayed the same command on a comparison revision, include that
+run's checkout-local `results.json` path as `comparison` in the same object.
+Continue to list the actual passing focused checks in `focusedTests`.
+
 Keep all work inside the saved issue checkout. Preserve unrelated changes. Report actual evidence and uncertainty. Do not turn advice into execution.
 
 Use Requested Proof to check the current result. In each response, describe what
