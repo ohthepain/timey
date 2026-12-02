@@ -3,6 +3,8 @@ import { assertStoreState, inputDigest } from './stores/coordination.mjs';
 const prefix = 'boss/messages/';
 const lastRecipientKey = 'boss/chat-recipient';
 const sender = { name: 'The Boss', icon: 'chat_king.png' };
+export const fixerIdentity = { name: 'Fixer', icon: 'chat_gangster.png' };
+const announcements = new Set(['delivery-outcome', 'fixer-restart', 'auto-restart']);
 
 const scopeKeys = { project: 'conversation', issue: 'issueId', night: 'runId' };
 
@@ -26,10 +28,16 @@ function greeting({ scope }, projectName) {
   return 'Hello ' + names[scope.kind] + '.\n\n';
 }
 
+function bossReplyText({ id, type, outcome: { summary } }, salutation) {
+  if (type === 'fixer-completion') return summary;
+  const body = type === 'merge-slot-request' ? summary.replace(/[\\`*_~[\]<>&]/g, '\\$&') : summary;
+  return salutation + body + '\n\n[Coordination outcome](' + operationLink(id) + ')';
+}
+
 export function bossExchange(record, projectName = 'project') {
   const { message, greet } = record;
   const salutation = greet ? greeting(record, projectName) : '';
-  if (record.type === 'delivery-outcome') return [{ ...message, text: salutation + message.text }];
+  if (announcements.has(record.type)) return [{ ...message, text: salutation + message.text }];
   const { id, outcome, completedAt } = record;
   if (!outcome) return [message];
   return [
@@ -38,19 +46,87 @@ export function bossExchange(record, projectName = 'project') {
       id: id + '-confirmation',
       role: 'assistant',
       identity: sender,
-      text: salutation + outcome.summary + '\n\n[Coordination outcome](' + operationLink(id) + ')',
+      text: bossReplyText(record, salutation),
       createdAt: completedAt,
       status: 'completed',
     },
   ];
 }
 
+export function fixerIssueName({ issueId, issueNumber, issueTitle }) {
+  const identifier = Number.isSafeInteger(issueNumber) ? '#' + issueNumber : issueId;
+  return 'Issue ' + identifier + ' ' + issueTitle;
+}
+
+async function recordStandaloneMessage(store, type, assignmentId, message, summary) {
+  const id = inputDigest([type, assignmentId]);
+  const key = prefix + id;
+  if (await store.get(key)) return;
+  const value = {
+    id,
+    type,
+    scope: { kind: 'fixer' },
+    message: { ...message, id },
+    completedAt: message.createdAt,
+    outcome: { status: 'reported', summary },
+  };
+  try {
+    await store.commit(key + '/deliver', [{ key, revision: null }], [{ key, value }]);
+  } catch (error) {
+    if (!(await store.get(key))) throw error;
+  }
+}
+
+export function recordFixerCompletion(store, assignment) {
+  return recordStandaloneMessage(
+    store,
+    'fixer-completion',
+    assignment.id,
+    {
+      role: 'user',
+      identity: fixerIdentity,
+      text: '“' + fixerIssueName(assignment) + '” is finished.',
+      createdAt: assignment.completedAt ?? store.now(),
+      status: 'sent',
+    },
+    'Thanks.'
+  );
+}
+
+export function recordFixerRestart(store, { id, assignmentIds, completedAt }) {
+  const count = assignmentIds.length;
+  const text =
+    'Coordinated one Factory restart for ' + count + (count === 1 ? ' Fixer assignment.' : ' Fixer assignments.');
+  return recordStandaloneMessage(
+    store,
+    'fixer-restart',
+    id,
+    { role: 'assistant', identity: sender, text, createdAt: completedAt ?? store.now(), status: 'completed' },
+    text
+  );
+}
+
+export function recordAutoRestartAnnouncement(store, restartId, phase, text) {
+  return recordStandaloneMessage(
+    store,
+    'auto-restart',
+    restartId + '/' + phase,
+    { role: 'assistant', identity: sender, text, createdAt: store.now(), status: 'completed' },
+    text
+  );
+}
+
 export function slotRequestId(scope, attempt) {
   return inputDigest(['merge-slot-request', scope, attempt]);
 }
 
+function slotReply(branch, name, issueTitle, admitted) {
+  const subject = issueTitle ? name + ' (' + issueTitle + ') on ' + branch : branch;
+  return (admitted ? 'You have the merge slot for ' : 'You’re queued for ') + subject + '.';
+}
+
 export function slotRequestMessage(id, target, request, createdAt, admitted) {
-  const { issueId, issueNumber, attempt, blockId, publishedAt, nightRunId = null } = request;
+  const { issueId, issueNumber, issueTitle, attempt, blockId, publishedAt, nightRunId = null } = request;
   const { repository, branch } = target;
   const name = Number.isSafeInteger(issueNumber) ? 'Issue #' + issueNumber : 'Issue ' + issueId;
   const operation = '/?' + new URLSearchParams({ issue: issueId, block: blockId });
@@ -68,7 +144,7 @@ export function slotRequestMessage(id, target, request, createdAt, admitted) {
       completedAt: createdAt,
       outcome: {
         status: admitted ? 'admitted' : 'queued',
-        summary: admitted ? 'You have the merge slot for ' + branch + '.' : 'You’re queued for ' + branch + '.',
+        summary: slotReply(branch, name, issueTitle, admitted),
         operation,
       },
     },
@@ -92,6 +168,7 @@ export async function bossMessages(store, scope) {
 }
 
 export async function mirroredBossMessages(store, session, projectName) {
+  if (session.fixerAssignmentId) return [];
   const scope = session.ownership || { kind: 'project', conversation: session.id };
   const records = await bossMessages(store, scope);
   return records.flatMap((record) => bossExchange(record, projectName));

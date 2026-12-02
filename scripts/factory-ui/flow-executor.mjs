@@ -484,6 +484,17 @@ export async function moveFlowStartingPoint(service, ctx, point) {
   return { ...workspace, base: point.commit };
 }
 
+function deferredWorkInput(flow) {
+  const deferred = flow.reopen?.deferredBatch;
+  if (!deferred) return;
+  const { merged, workspace } = flow.pastDeliveries?.at(-1) ?? {};
+  return {
+    ...deferred,
+    originalContribution: { pr: merged?.pr, head: merged?.head, revision: merged?.revision, branch: workspace?.branch },
+    task: 'Carry the original issue change forward with the repair needed to clear the saved batch failure.',
+  };
+}
+
 function blockInput(ctx, extra = {}) {
   return JSON.stringify(
     {
@@ -493,6 +504,7 @@ function blockInput(ctx, extra = {}) {
       notes: (ctx.block.comments || []).slice(-20).map((comment) => comment.text),
       ...(ctx.sourceEvidence && { sourceIssue: ctx.sourceEvidence }),
       ...(ctx.issue.issue_group && { subIssues: groupProofRequest(ctx.issue, ctx.attempt.groupIssueIds) }),
+      ...(ctx.block.kind === 'work' && { deferredBatch: deferredWorkInput(ctx.flow) }),
       ...extra,
     },
     null,
@@ -585,9 +597,20 @@ export function modelManifest(output) {
 
 function workFocusedResult(kind, output, checkout, head) {
   if (kind !== 'work') return {};
-  const { focusedTests } = modelManifest(output) ?? {};
-  if (focusedTests === undefined) return {};
-  return { focusedTests: normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head)) };
+  const { focusedTests, hostedProof } = modelManifest(output) ?? {};
+  const result = {};
+  if (focusedTests !== undefined)
+    result.focusedTests = normalizeFocusedTests(focusedTests, candidateBrowserTestPolicy(checkout, head));
+  if (hostedProof !== undefined) {
+    requireThat(
+      Array.isArray(hostedProof) &&
+        hostedProof.length <= 20 &&
+        hostedProof.every((check) => typeof check === 'string' && check.trim() && check.length <= 2000),
+      'Record up to 20 outstanding hosted checks as nonempty descriptions in hostedProof.'
+    );
+    result.hostedProof = [...new Set(hostedProof.map((check) => check.trim()))];
+  }
+  return result;
 }
 
 function modelArtifacts(definition, output, workspace, response) {

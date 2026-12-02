@@ -24,6 +24,9 @@
   const field = document.getElementById('local-note-text');
   const cancel = document.getElementById('local-note-edit-cancel');
   const save = editor.querySelector('[type="submit"]');
+  const saveModifier = noteSaveModifier();
+  save.setAttribute('aria-keyshortcuts', saveModifier.label + '+Enter');
+  cancel.setAttribute('aria-keyshortcuts', 'Escape');
   const floatButton = document.getElementById('local-note-float');
   const dockButton = document.getElementById('local-note-dock');
   const floating = document.getElementById('floating-local-note');
@@ -33,13 +36,22 @@
   const status = document.getElementById('local-note-status');
   const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
   const windowMargin = 8;
+  const dragType = 'application/x-timey-local-note';
+  const reorderOffsets = { ArrowUp: -1, ArrowDown: 1 };
   let current = { notes: [], basis: '', issueNumbers: {} };
   let busy = false;
+  let drag;
+  let dropTarget;
   const draftKey = 'timey-local-note-editor-draft:' + location.host;
   const legacyDraftKey = 'timey-local-note-draft:' + location.host;
   let draft = restoreDraft();
   renderEditor();
   placeEditor();
+
+  function noteSaveModifier() {
+    const mac = /^Mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+    return mac ? { label: 'Meta', key: 'metaKey' } : { label: 'Control', key: 'ctrlKey' };
+  }
 
   function newDraft(text = '', originIssueId) {
     return { action: 'create', id: crypto.randomUUID(), text, initialText: '', originIssueId };
@@ -65,10 +77,6 @@
   }
   function renderEditor() {
     field.value = draft ? draft.text : '';
-    const label = draft?.action === 'edit' ? 'Save changes' : 'Save note';
-    save.querySelector('span').textContent = label;
-    save.setAttribute('aria-label', label);
-    save.title = label;
     editor.hidden = !draft;
   }
 
@@ -79,14 +87,10 @@
     dockButton.hidden = !bounds;
     if (bounds) {
       floating.append(editor, status, resizeHandle);
-      cancel.setAttribute('aria-label', 'Cancel note');
-      cancel.title = 'Cancel note';
       setWindowBounds(bounds);
     } else {
       body.insertBefore(editor, list);
       body.append(status);
-      cancel.removeAttribute('aria-label');
-      cancel.removeAttribute('title');
     }
   }
   function setWindowBounds({ x, y, width, height }) {
@@ -153,38 +157,50 @@
     if (!response.ok) throw Error(result.error || 'Could not save local notes.');
     return result;
   }
-  function issueLink(issueId, label) {
+  function originIssueLink(issueId) {
     if (!issueId) return '';
     const number = current.issueNumbers[issueId];
-    const text = number == null ? label : `${label} #${number}`;
-    return `<a class="local-note-issue" href="/?issue=${encodeURIComponent(issueId)}">${escape(text)}</a>`;
+    const text = number == null ? 'Original issue' : `Original issue #${number}`;
+    return `<a data-note-origin-issue href="/?issue=${encodeURIComponent(issueId)}">${escape(text)}</a>`;
+  }
+  function issueControl(note) {
+    const icon = '<img src="/assets/chat-icons/chat_issue.png" alt="" width="24" height="24" draggable="false" />';
+    if (!note.issueId)
+      return `<button type="button" class="icon-button chat-icon-button" data-note-action="issue" aria-label="Create issue from note" title="Create issue from note">${icon}</button>`;
+    const number = current.issueNumbers[note.issueId];
+    const label = number == null ? 'Open issue' : `Open issue #${number}`;
+    return `<a class="icon-button chat-icon-button local-note-linked-issue" data-note-linked-issue href="/?issue=${encodeURIComponent(note.issueId)}" aria-label="${escape(label)}" title="${escape(label)}">${icon}${number == null ? '' : `<span>#${escape(number)}</span>`}</a>`;
   }
   function render(value) {
     if (current.basis === value.basis && JSON.stringify(current.issueNumbers) === JSON.stringify(value.issueNumbers))
       return;
     current = value;
-    const expanded = new Set([...list.querySelectorAll('details[open]')].map((node) => node.dataset.note));
     list.innerHTML = current.notes
       .map(
-        (note, index) => `<li class="local-note${note.done ? ' is-done' : ''}" data-note-id="${note.id}">
-      <div class="local-note-row"><input type="checkbox" data-note-complete="${note.id}" aria-label="Complete note: ${escape(note.text)}"${note.done ? ' checked' : ''}><button type="button" class="local-note-title" data-note-edit="${note.id}">${escape([...sentences.segment(note.text)][0].segment.trim())}</button>
-      <button type="button" class="icon-button chat-icon-button" data-note-action="discuss" data-note="${note.id}" aria-label="Discuss note" title="Discuss note"><img src="/assets/chat-icons/icon_chat_notepad.png" alt="" width="24" height="24" /></button></div>
-      <details data-note="${note.id}"${expanded.has(note.id) ? ' open' : ''}><summary>Actions</summary><div class="local-note-actions">
-      <button type="button" class="small-button" data-note-action="issue" data-note="${note.id}">Turn into issue</button>
-      <button type="button" class="small-button" data-note-action="up" data-note="${note.id}" aria-label="Move note up"${index === 0 ? ' disabled' : ''}>↑</button>
-      <button type="button" class="small-button" data-note-action="down" data-note="${note.id}" aria-label="Move note down"${index === current.notes.length - 1 ? ' disabled' : ''}>↓</button>
-      <button type="button" class="small-button" data-note-action="delete" data-note="${note.id}">Delete</button></div></details>
-      ${issueLink(note.originIssueId, 'Original issue')}${issueLink(note.issueId, 'Open issue')}</li>`
+        (note) => `<li class="local-note" data-note-id="${note.id}"${note.done ? ' data-note-done' : ''}>
+      <div class="local-note-row">
+      <button type="button" class="icon-button" draggable="true" data-note-drag="${note.id}" aria-label="Reorder note" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder or press Alt+Up or Alt+Down"></button>
+      <input type="checkbox" data-note-complete="${note.id}" aria-label="Complete note: ${escape(note.text)}"${note.done ? ' checked' : ''}>
+      <button type="button" class="local-note-title" data-note-action="edit" data-note-edit="${note.id}">${escape([...sentences.segment(note.text)][0].segment.trim())}</button>
+      <div data-note-controls>
+      <button type="button" class="icon-button chat-icon-button" data-note-action="discuss" aria-label="Discuss note" title="Discuss note"><img src="/assets/chat-icons/icon_chat_notepad.png" alt="" width="24" height="24" draggable="false" /></button>
+      ${issueControl(note)}
+      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note">×</button></div></div>
+      ${originIssueLink(note.originIssueId)}</li>`
       )
       .join('');
   }
+  function canRefresh() {
+    return !busy && !drag && !document.hidden;
+  }
   async function refresh() {
-    if (busy || document.hidden) return;
-    try {
-      render(await request('local-notes'));
-    } catch (error) {
-      status.textContent = error.message;
-    }
+    if (!canRefresh()) return;
+    const before = current;
+    await request('local-notes')
+      .then((value) => {
+        if (canRefresh() && current === before) render(value);
+      })
+      .catch((error) => (status.textContent = error.message));
   }
   async function change(input) {
     if (busy) throw Error('Wait for the note to finish saving.');
@@ -278,14 +294,21 @@
     draft.text = field.value;
     persistDraft();
   });
-  field.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  function isSaveShortcut(event) {
+    return event.key === 'Enter' && event[saveModifier.key];
+  }
+  editor.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancel.click();
+    } else if (isSaveShortcut(event)) {
       event.preventDefault();
       editor.requestSubmit();
     }
   });
   cancel.addEventListener('click', () => {
-    if (!canDiscardDraft()) return;
     closeEditor();
     status.textContent = '';
   });
@@ -323,6 +346,78 @@
       openNewNote();
     }
   });
+  async function moveNote(id, targetId, basis = current.basis) {
+    try {
+      await change({ action: 'move', id, targetId, basis });
+      const position = current.notes.findIndex((note) => note.id === id) + 1;
+      status.textContent = `Note moved to position ${position} of ${current.notes.length}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+  function restoreReorderFocus(id) {
+    if (document.activeElement === document.body) list.querySelector(`[data-note-drag="${id}"]`)?.focus();
+  }
+  async function moveWithKeyboard(id, offset) {
+    const index = current.notes.findIndex((note) => note.id === id);
+    const target = current.notes[index + offset];
+    if (busy || drag || !target) return;
+    await moveNote(id, target.id);
+    restoreReorderFocus(id);
+  }
+  list.addEventListener('keydown', (event) => {
+    const id = event.target.dataset.noteDrag;
+    const offset = reorderOffsets[event.key];
+    if (!id || !event.altKey || !offset) return;
+    event.preventDefault();
+    void moveWithKeyboard(id, offset);
+  });
+  function highlightDropTarget(row) {
+    if (dropTarget === row) return;
+    dropTarget?.removeAttribute('data-note-drop-target');
+    dropTarget = row;
+    dropTarget?.setAttribute('data-note-drop-target', '');
+  }
+  function endDrag() {
+    drag = null;
+    highlightDropTarget(null);
+  }
+  function dragDestination(event) {
+    const row = event.target.closest('[data-note-id]');
+    return row?.dataset.noteId !== drag.id ? row : null;
+  }
+  list.addEventListener('dragstart', (event) => {
+    const id = event.target.dataset.noteDrag;
+    if (!id) return;
+    if (busy) {
+      event.preventDefault();
+      return;
+    }
+    drag = { id, basis: current.basis };
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData(dragType, id);
+  });
+  list.addEventListener('dragover', (event) => {
+    if (!drag) return;
+    const target = dragDestination(event);
+    highlightDropTarget(target);
+    if (!target) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  });
+  list.addEventListener('dragleave', (event) => {
+    if (!dropTarget?.contains(event.relatedTarget)) highlightDropTarget(null);
+  });
+  list.addEventListener('drop', (event) => {
+    if (!drag) return;
+    const { id, basis } = drag;
+    const target = dragDestination(event);
+    endDrag();
+    if (!target || event.dataTransfer.getData(dragType) !== id) return;
+    event.preventDefault();
+    void moveNote(id, target.dataset.noteId, basis);
+  });
+  list.addEventListener('dragend', endDrag);
   list.addEventListener('change', async (event) => {
     const id = event.target.dataset.noteComplete;
     if (!id) return;
@@ -333,18 +428,22 @@
       status.textContent = error.message;
     }
   });
+  const noteActions = {
+    edit: openSavedNote,
+    issue: (note) => window.openFlowCaptureFromNote(note),
+    discuss: async (note) => openDiscuss(await change({ action: 'discuss', id: note.id })),
+    delete: async (note) => {
+      await change({ action: 'delete', id: note.id });
+      if (draft?.id === note.id) closeEditor();
+    },
+  };
   list.addEventListener('click', async (event) => {
-    const button = event.target.closest('button');
+    const button = event.target.closest('button[data-note-action]');
     if (!button || busy) return;
-    const note = current.notes.find((entry) => entry.id === (button.dataset.note || button.dataset.noteEdit));
-    if (!note) return;
-    if (button.dataset.noteEdit) return openSavedNote(note);
-    const action = button.dataset.noteAction;
+    const { noteId } = button.closest('[data-note-id]').dataset;
+    const note = current.notes.find((entry) => entry.id === noteId);
     try {
-      if (action === 'issue') return window.openFlowCaptureFromNote(note);
-      if (action === 'discuss') return openDiscuss(await change({ action, id: note.id }));
-      if (action === 'up' || action === 'down') await change({ action: 'move', id: note.id, direction: action });
-      else await change({ action, id: note.id });
+      await noteActions[button.dataset.noteAction](note);
     } catch (error) {
       status.textContent = error.message;
     }

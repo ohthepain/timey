@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { assertChatHeaderHidden } from './flow-browser-chat-style.mjs';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
 
 async function send(page, prefix, text) {
@@ -204,7 +207,75 @@ async function checkQueueRemoval(page, service) {
   assert.equal(await remove.evaluate((node) => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
   await remove.click();
   await queue.getByRole('link', { name: issueId }).waitFor({ state: 'detached' });
+  assert.equal(await request.count(), 1, 'The issue request should remain in the transcript after a refresh.');
+  assert.equal(await reply.count(), 1, 'The Boss reply should remain in the transcript after a refresh.');
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
+}
+
+async function setFixtureRunCapacity(page) {
+  await page.goto('/?settings=run-capacity');
+  const settings = page.locator('#project-settings-view');
+  await settings.getByRole('spinbutton', { name: 'Simultaneous issue runs' }).fill('1');
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await settings.getByRole('status').getByText('Saved', { exact: true }).waitFor();
+}
+
+async function observeRunQueue(page) {
+  const panel = page.locator('#boss-run-queue');
+  await panel.getByText('1 of 1 Run slots granted', { exact: true }).waitFor();
+  const running = panel.locator('li').filter({ hasText: 'Run slot granted' });
+  const queued = panel.getByText('Waiting for Run capacity.', { exact: false });
+  await running.waitFor();
+  await queued.waitFor();
+  return { running: await running.textContent(), queued: await queued.textContent() };
+}
+
+export async function bossQueueMessageBrowserChecks({
+  page,
+  service,
+  output,
+  screenshot,
+  candidate,
+  sourceEnvironment,
+}) {
+  await ensureProjectStores(service);
+  await setFixtureRunCapacity(page);
+  const coordination = service.projectStores.coordination;
+  const run = bossRunQueue(coordination);
+  const request = await run.request({ issueId: 'running-issue', title: 'Run fixture with capacity' });
+  const slot = await run.grant(request, service.flows.runCapacity.session);
+  assert.ok(slot);
+  await run.request({ issueId: 'queued-issue', title: 'Run fixture waiting' });
+  const boss = new BossDelivery(coordination, 'test/fixture', 'boss-queue-proof');
+  await boss.enable();
+  const admitted = { issueId: 'boss-cache', issueNumber: 215, issueTitle: 'Refresh cache & drafts', attempt: 'cache' };
+  const queued = { issueId: 'boss-tabs', issueNumber: 216, issueTitle: 'Preserve pinned tabs', attempt: 'tabs' };
+  try {
+    assert.equal(await boss.requestSlot({ ...admitted, blockId: 'merge' }), true);
+    assert.equal(await boss.requestSlot({ ...queued, blockId: 'merge' }), false);
+    await page.goto('/?projectTab=boss');
+    const chat = page.locator('#boss-messages article.assistant[data-speaker]');
+    const replies = [];
+    for (const [status, message] of [
+      ['admitted', 'You have the merge slot for Issue #215 (Refresh cache & drafts) on boss-queue-proof.'],
+      ['queued', 'You’re queued for Issue #216 (Preserve pinned tabs) on boss-queue-proof.'],
+    ]) {
+      const reply = chat.getByText(message, { exact: true });
+      await reply.waitFor({ state: 'visible' });
+      replies.push({ status, message: await reply.textContent() });
+    }
+    const runQueue = await observeRunQueue(page);
+    await screenshot('boss-queue-messages');
+    writeFileSync(
+      join(output, 'boss-queue-messages.json'),
+      JSON.stringify({ candidate, sourceEnvironment, runQueue, replies }, null, 2) + '\n'
+    );
+  } finally {
+    await run.cancel('queued-issue');
+    await run.transition(slot);
+    await boss.finish(queued.attempt);
+    await boss.finish(admitted.attempt);
+  }
 }
 
 export async function bossChatBrowserChecks({ page, service, poll, output, screenshot, calls }) {
@@ -323,17 +394,19 @@ async function sendStatusExchanges(page, poll, routes, exchanges) {
 }
 
 async function reopenTranscripts(page, poll, routes, exchanges, screenshot) {
-  const observations = {};
+  const transcripts = {};
+  const headerVisibility = {};
   for (const chat of Object.keys(routes)) {
     await page.goto(routes[chat]);
     await page.reload();
-    observations[chat] = [];
+    transcripts[chat] = [];
     for (const exchange of exchanges.filter((exchange) => chat === 'boss' || exchange.chat === chat)) {
-      observations[chat].push(await displayedExchange(page, poll, chat, exchange));
+      transcripts[chat].push(await displayedExchange(page, poll, chat, exchange));
     }
+    headerVisibility[chat] = await assertChatHeaderHidden(page);
     await screenshot('boss-conversation-' + chat);
   }
-  return observations;
+  return { transcripts, headerVisibility };
 }
 
 export async function bossConversationBrowserChecks({ page, service, poll, output, screenshot, sourceCommit }) {
@@ -365,9 +438,9 @@ export async function bossConversationBrowserChecks({ page, service, poll, outpu
     summary: 'You have the merge slot for boss-conversation.',
   });
   await boss.finish('boss-conversation-merge');
-  const transcripts = await reopenTranscripts(page, poll, routes, exchanges, screenshot);
+  const retained = await reopenTranscripts(page, poll, routes, exchanges, screenshot);
   writeFileSync(
     join(output, 'boss-conversation-proof.json'),
-    JSON.stringify({ sourceCommit, transcripts }, null, 2) + '\n'
+    JSON.stringify({ sourceCommit, ...retained }, null, 2) + '\n'
   );
 }

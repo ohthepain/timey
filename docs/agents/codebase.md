@@ -34,13 +34,17 @@ share the store. See the [local notes design](../plans/local-notes.md).
 | Verification checkpoints | `scripts/verify.mjs`, `scripts/audit-result.mjs`, `.githooks/pre-commit`                                                                                                                                             | Isolated staged/working snapshots, strict audit and step evidence                                                                                                                                                   |
 | Factory controls         | `scripts/factory.mjs`, `scripts/factory-ledger.mjs`, `scripts/factory-interface.mjs`, `scripts/factory-status.mjs`, `scripts/factory-ui/flow.html`, [interface guide](factory.md), [factory UI guide](factory-ui.md) | Issue listing and responsive navigation, ledger CLI, saved progress, timers, manual decisions, explicit strategy verification retries and guarded worker dispatch                                                   |
 
-Boss coordination reads and writes the project's Coordination store through
+The Boss Run queue uses an atomic Coordination store record in
+`boss-run-queue.mjs`. `flow-run-capacity.mjs` dispatches saved requests and
+returns capacity at worker checkpoints. Boss Merge coordination reads and writes the project's Coordination store through
 `boss-delivery.mjs`. `flow-merge.mjs` uses that admission state around the
 existing target refresh, focused checks, repair, and protected GitHub merge.
 For managed `number_2`, `boss-batches.mjs` owns the batch lifecycle and contribution
 receipts. `boss-batch-github.mjs` creates integration refs and retargets existing
 PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
-existing Publish, Merge, and closure route.
+existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
+sealed contributions and matches their requested checks to evidence for the final
+PR candidate. The delivery receipt and Close retain those checks and verdicts.
 `boss-handoff.mjs` records the morning goal and result. `boss-runtime.mjs` runs
 the scheduled suite on an isolated checkout of the observed commit.
 `boss-chat.mjs` stores addressed status requests and projects their outcomes into
@@ -449,7 +453,7 @@ snapshot. `stores/runtime.mjs` performs initial synchronization when no snapshot
 exists, explicit refresh, and fresh mutation admission. Single-issue actions and selected bulk actions
 refresh their selected reports, flows, claims, and commands. Scoped snapshots
 retain other issues and their saved coordination state. Queue-wide operations
-and unscoped Refresh still read the complete queue. Local controls and previews
+and unscoped refresh requests still read the complete queue. Local controls and previews
 that use saved context skip snapshot refresh. Cached startup uses saved
 state and does not start a background refresh. Storage status retains its last
 confirmed check time and an explicit null warning after recovery. Failed refreshes
@@ -468,7 +472,7 @@ issues after confirmed publication. Cold startup still builds the initial snapsh
 Completed Flow capture retries refresh their saved issue before checking whether
 another runner deleted or moved it. `FlowService.storageView` consumes that status
 without repeating the project refresh. Selected-issue evidence loads once and
-can reload on explicit Refresh. Explicit file reads await evidence hydration.
+can reload on an explicit refresh request. Explicit file reads await evidence hydration.
 Flow persists
 observed PR changes in the background and shows merged issues read-only immediately.
 Flow actions reuse the fresh admission already performed by the authenticated
@@ -561,6 +565,8 @@ bounded retention and failed-recovery lock preservation.
 `factory-ui/server-control.mjs` counts live actions, unfinished saved runs, cleanup
 and temporary chats. It blocks new UI work while paused or draining.
 `restart-process.mjs` hands the installed listener to a replacement process.
+`boss-auto-restart.mjs` queues confirmed Boss target merges, checks and advances
+the installed checkout, and records the Boss announcements around the handoff.
 `server-control-ui.js` owns the header controls
 and reconnects without replacing the page or its draft. Disposable process and
 transport tests live in `factory-server-control.check.mjs`.
@@ -570,6 +576,11 @@ lifecycle Markdown. `issue-decision.mjs` keeps accepted fixes separate from
 explicit user decisions to stop work; `factory-completion.mjs` preserves the
 closure record without marking unfinished stages complete. `issue-cleanup.mjs`
 retains cleanup previews and partial results under `.issues/factory-ui/cleanup/`.
+
+`factory-ui/closure-review.mjs` stores a report and review status per closure
+under `.issues/closure-review/`. The issue's closure ID confirms the record,
+which survives removal of the issue. `closure-review-ui.js` renders the project
+Review tab and reuses the issue decision endpoint for reopening.
 
 `factory-ui/priorities.mjs` reads the project’s ordered priority definitions and
 projects default Major values without backfilling reports. `issue-priority.mjs`
@@ -1248,8 +1259,8 @@ The shared Flow UI owns the card layout, inspector sections, and controls.
 Selecting a block renders its saved details without an automatic mutation
 request. Start and explicit definition updates retain their server-side freshness
 and ownership checks. `flow-observer.mjs` retains PR observations under the local
-store-runtime directory across navigation and restart. Explicit Refresh updates
-only the current view; missing observations can fetch once. Authentication
+store-runtime directory across navigation and restart. Explicit refresh requests
+update the current view, and missing observations can fetch once. Authentication
 sessions in `github-app.mjs` share token caching and in-flight authentication
 across providers with the same project, repository, and credential identity.
 `factory-ui/view-sources.mjs` exposes the catalog's source locations to

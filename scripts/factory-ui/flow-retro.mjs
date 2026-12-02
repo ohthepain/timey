@@ -10,8 +10,7 @@ import { readQueue } from './data.mjs';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { exportRetroThread, groupVerificationTurns, repairTurns } from './flow-retro-thread.mjs';
-import { receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
-
+import { deliveryReplayCandidate, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
 import { readFileSync } from 'node:fs';
 import { groupClosureProof } from './flow-group-closure.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
@@ -170,15 +169,16 @@ function exportDeliveryReceipt(root, directory, attemptId, file, position) {
   if (!file) return { attemptId, receipt: { unavailable: 'No delivery receipt was linked.' } };
   try {
     const bytes = readRetroEvidence(root, file);
-    const { candidate, comparisonTarget, jobs } = JSON.parse(bytes);
+    const { candidate, delivered, comparisonTarget, jobs } = JSON.parse(bytes);
     const receipt = writeDiscussionEvidence(directory, prefix + '-receipt.json', bytes);
     return {
       attemptId,
       receipt,
       candidate,
+      delivered,
       comparisonTarget,
       jobs: recordedDeliveryJobs(jobs),
-      ...exportReceiptBrowser(root, directory, file, candidate, prefix),
+      ...exportReceiptBrowser(root, directory, file, deliveryReplayCandidate(candidate, delivered), prefix),
     };
   } catch (error) {
     return { attemptId, receipt: { sha256: file.sha256, unavailable: error.message } };
@@ -483,16 +483,18 @@ function exportDeliveryReplays(root, directory, attempt, prefix, operations) {
       browser,
       browserReplays = optionalReference(browser),
       candidate,
+      delivered,
       comparisonTarget,
       jobs,
     } = JSON.parse(readRetroEvidence(root, deliveryReceipt));
-    const final = receiptBrowserReplay(root, deliveryReceipt, { head: candidate.commit, tree: candidate.tree });
+    const source = deliveryReplayCandidate(candidate, delivered);
+    const final = receiptBrowserReplay(root, deliveryReceipt, { head: source.commit, tree: source.tree });
     return browserReplays.map((replay, index) => ({
       attemptId: attempt.id,
       operations,
       ...exportBrowserReplay(root, directory, replay, `${prefix}-browser-${index + 1}`),
-      finalCandidate: finalReplay(final, replay, candidate),
-      delivered: { candidate, comparisonTarget, jobs },
+      finalCandidate: finalReplay(final, replay, source),
+      delivered: { candidate, revision: delivered, comparisonTarget, jobs },
     }));
   } catch (error) {
     return [{ attemptId: attempt.id, operations, unavailable: error.message }];

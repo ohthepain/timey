@@ -244,7 +244,7 @@ export async function projectAppWorkspaceChecks({ page, project, service, output
   const { server, url } = await ephemeralAppServer();
   try {
     await verifyAppWorkspace({ page, project, service, output, server, url, poll });
-    await verifyTimeyApp({ page, project, output, root, service, poll });
+    await verifyTimeyApp({ page, project, output, root, service, url, poll });
   } finally {
     server.close();
     service.projectApp?.close();
@@ -283,24 +283,25 @@ function removeAppFixtures(project) {
   for (const file of files) rmSync(join(project, file), { force: true, recursive: true });
 }
 
-function copyTimeyApp(root, project) {
+function copyTimeyApp(root, project, url) {
   for (const file of timeySources) cpSync(join(root, file), join(project, file), { recursive: true });
   const dependencies = realpathSync(join(root, 'node_modules'));
   symlinkSync(dependencies, join(project, 'node_modules'), 'dir');
   // The verifier links dependencies from outside the exported workspace.
   const config = join(project, 'vite.config.ts');
+  const { hostname, port } = new URL(url);
   renameSync(config, join(project, 'vite.timey.config.ts'));
   writeFileSync(
     config,
     `import config from './vite.timey.config.ts';\n` +
-      `export default { ...config, server: { ...config.server, fs: { ...config.server?.fs, allow: ${JSON.stringify([project, dependencies])} } } };\n`
+      `export default { ...config, server: { ...config.server, host: ${JSON.stringify(hostname)}, port: ${Number(port)}, strictPort: true, fs: { ...config.server?.fs, allow: ${JSON.stringify([project, dependencies])} } } };\n`
   );
   writeFileSync(
     join(project, '.env'),
     [
       'DATABASE_URL=postgresql://fixture@127.0.0.1:1/timey?schema=domain',
       'AUTH_DATABASE_URL=postgresql://fixture@127.0.0.1:1/timey',
-      'BETTER_AUTH_URL=http://localhost:3000',
+      'BETTER_AUTH_URL=' + url,
       'BETTER_AUTH_SECRET=disposable-factory-browser-fixture-123456',
       'SMTP_HOST=127.0.0.1',
       'SMTP_PORT=1',
@@ -311,14 +312,19 @@ function copyTimeyApp(root, project) {
   rmSync(join(project, '.issues/factory-ui/project-app.json'));
 }
 
-async function verifyTimeyApp({ page, project, output, root, service, poll }) {
-  copyTimeyApp(root, project);
+async function verifyTimeyApp({ page, project, output, root, service, url, poll }) {
+  copyTimeyApp(root, project, url);
   const title = 'Your intelligent meter management assistant';
   const changed = 'Timey Factory hot-reload proof';
   const path = join(project, 'src/routes/index.tsx');
   const source = readFileSync(path, 'utf8');
   assert.ok(source.includes(title));
   await page.goto('/');
+  const { settings, revision } = await (await page.request.get('/api/project-app')).json();
+  assert.equal(settings.command, 'pnpm run dev');
+  assert.equal(settings.url, 'http://localhost:3000');
+  await post(page, 'project-app', { action: 'save', revision, settings: { ...settings, url } });
+  const pageUrl = url + '/';
   const button = page.locator('#project-app');
   const launch = page.waitForResponse(
     (response) => response.url().endsWith('/api/project-app') && response.request().method() === 'POST',
@@ -328,20 +334,21 @@ async function verifyTimeyApp({ page, project, output, root, service, poll }) {
   try {
     const response = await launch;
     assert.ok(response.ok(), await response.text());
-    await popup.waitForURL('http://localhost:3000/');
+    await popup.waitForURL(pageUrl);
     await popup.getByText(title, { exact: true }).waitFor();
     writeFileSync(path, source.replace(title, changed));
     await popup.getByText(changed, { exact: true }).waitFor();
     await popup.screenshot({ path: join(output, 'timey-hot-reload.png') });
-    assert.equal(popup.url(), 'http://localhost:3000/');
+    assert.equal(popup.url(), pageUrl);
   } finally {
     await popup.close();
     writeFileSync(path, source);
   }
   service.projectApp.close();
-  await appStops(poll, 'http://localhost:3000');
+  await appStops(poll, url);
   proof(output, 'timey-hot-reload', {
-    url: 'http://localhost:3000/',
+    defaultUrl: settings.url,
+    url: pageUrl,
     before: title,
     after: changed,
     manuallyReloaded: false,
@@ -988,10 +995,8 @@ async function retryInChat(page) {
 }
 
 async function retryInBlock(page) {
-  await page.locator('#refresh').click();
-  await page.getByText('Current view refreshed.', { exact: true }).waitFor();
-  await page.locator('#issue-blocker-open').click();
   await page.locator('#tab-details').click();
+  await page.locator('#issue-blocker-open').click();
   const [response] = await Promise.all([
     page.waitForResponse(
       (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'

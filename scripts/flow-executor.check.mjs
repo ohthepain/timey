@@ -1,4 +1,5 @@
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossMessages } from './factory-ui/boss-chat.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
@@ -10,11 +11,12 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpa
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createFlowExecutor } from './factory-ui/flow-executor.mjs';
+import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { groupProofRows } from './factory-ui/flow-group-proof.mjs';
 import { reportedLiveProofRequirements, saveLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
+import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 import { collectEvidence, hydrateEvidence, registerEvidenceResolver } from './factory-ui/stores/evidence.mjs';
 import { BlockCatalog } from './factory-ui/block-catalog.mjs';
 import { blockDetails, definitionMap } from './factory-ui/flow-block-data.mjs';
@@ -1004,6 +1006,7 @@ function mergeFixture(
     onMerge,
     onInspect,
     github,
+    mergeTree,
     mergeNow,
     respond,
     browser,
@@ -1066,7 +1069,7 @@ function mergeFixture(
           const checkout = f.flow.workspace.checkout;
           return JSON.stringify({
             sha: 'actual-merge',
-            tree: { sha: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}') },
+            tree: { sha: mergeTree ? mergeTree() : f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}') },
             parents: [f.git('rev-parse', 'dev'), publishedHead].map((sha) => ({ sha })),
           });
         }
@@ -1141,10 +1144,179 @@ test('Update Branch leaves publication of the updated candidate to Merge', async
   assert.ok(f.observations.some(({ operation }) => operation === 'push'));
 });
 
-test('Merge retains the final candidate observations and earlier Work proof through the Artifact store', async (t) => {
+test('Merge reports the outstanding Folder Chat proof after external delivery on a different tree', async (t) => {
+  const command = ['node', 'scripts/flow-browser.mjs', '--folder-chat'];
+  const f = mergeFixture(t, {
+    merged: true,
+    mergeTree: () => f.git('rev-parse', 'dev^{tree}'),
+  });
+  await f.run('understand');
+  const { base } = f.flow.workspace;
+  const tree = f.git('rev-parse', base + '^{tree}');
+  f.flow.blocks.push({
+    id: 'work',
+    kind: 'work',
+    attempts: [{ status: 'completed', result: { head: base, tree, focusedTests: [command] } }],
+  });
+  f.advanceTarget();
+  const { result } = await f.run('merge');
+  const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path));
+  assert.equal(receipt.candidate.tree, tree);
+  assert.notEqual(receipt.delivered.tree, tree);
+  assert.equal(receipt.delivered.commit, result.revision);
+  assert.equal(receipt.featureProof.current.status, 'outstanding');
+  assert.deepEqual(result.deliveryVerification, { status: 'pending', reason: receipt.featureProof.current.reason });
+  assert.match(result.deliveryVerification.reason, /--folder-chat/);
+});
+
+test('Merge and Close retain the timing replay and repair turn after a target refresh', async (t) => {
+  const timing = ['node', '--test', 'scripts/verify-ci-timing.check.mjs'];
+  const browser = ['node', 'scripts/flow-browser.mjs', '--folder-chat'];
+  let readiness = 0;
+  const f = mergeFixture(t, {
+    onReady() {
+      readiness++;
+      if (readiness === 1) throw Object.assign(Error('PR #193 timing repair fixture.'), { code: 'ci-failure' });
+      if (readiness === 2) f.advanceTarget();
+    },
+    browser(input) {
+      const { head, tree } = identity();
+      if (input.args[0] === '--test') {
+        assert.deepEqual(input.args, timing.slice(1));
+        writeFileSync(input.log, 'Verify timing fixture passed.\n');
+        return;
+      }
+      assert.deepEqual(input.args, browser.slice(1));
+      writeBrowserEvidenceFixture(input, { head, tree, scenarios: [{ name: 'Folder chat', passed: true }] });
+    },
+  });
+  await f.run('understand');
+  const workspace = f.flow.workspace;
+  const issueGit = (...args) => f.git('-C', workspace.checkout, ...args);
+  const identity = () => ({ head: issueGit('rev-parse', 'HEAD'), tree: issueGit('rev-parse', 'HEAD^{tree}') });
+  const registry = 'scripts/browser-scenario-policy.mjs';
+  mkdirSync(join(workspace.checkout, 'scripts'), { recursive: true });
+  writeFileSync(
+    join(workspace.checkout, registry),
+    "const flowBrowserScenarioNames = { '--folder-chat': 'Folder chat' };"
+  );
+  issueGit('add', registry);
+  issueGit('commit', '-m', 'Register folder chat check');
+  const workCandidate = identity();
+  const proofPath = join(f.root, '.issues', 'work-timing.json');
+  writeFileSync(proofPath, JSON.stringify({ ...workCandidate, command: timing, status: 'passed' }));
+  const proof = { path: proofPath, sha256: digest(readFileSync(proofPath)) };
+  const requested = 'Replay Verify job timing and check Folder Chat.';
+  f.flow.request.requestedProof = requested;
+  f.flow.blocks.push({
+    id: 'work',
+    kind: 'work',
+    attempts: [
+      {
+        id: 'work-193',
+        status: 'completed',
+        result: { ...workCandidate, focusedTests: [timing, browser] },
+        artifacts: { files: { proof } },
+      },
+    ],
+  });
+  f.publishHead(workCandidate.head);
+  const turn = f.connection.turn.bind(f.connection);
+  f.connection.turn = async (...args) => {
+    writeFileSync(join(workspace.checkout, 'source.txt'), 'Timing repair.\n');
+    issueGit('commit', '-am', 'Repair timing check');
+    return turn(...args);
+  };
+  const merged = await f.run('merge');
+  const { result } = merged;
+  const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path));
+  const index = JSON.parse(readFileSync(merged.evidence.find(({ label }) => label === 'Merge repair index').path));
+  const [repair] = index.attempts;
+  const current = receipt.featureProof.current;
+  assert.notEqual(current.candidate.tree, repair.repairedRevision.tree);
+  assert.notEqual(current.candidate.tree, workCandidate.tree);
+  assert.deepEqual(receipt.workProof.attempts[0].file, proof);
+  assert.equal(receipt.workProof.attempts[0].tree, workCandidate.tree);
+  assert.equal(current.status, 'passed');
+  assert.deepEqual(
+    current.checks.map(({ command, status }) => ({ command, status })),
+    [
+      { command: timing, status: 'passed' },
+      { command: browser, status: 'passed' },
+    ]
+  );
+  const timingCheck = current.checks.find(({ command }) => command[1] === '--test');
+  assert.equal(timingCheck.status, 'passed');
+  const { replay } = timingCheck;
+  assert.deepEqual(replay.candidate, identity());
+  assert.deepEqual(replay.repairOrigin, {
+    attemptId: index.attemptId,
+    round: repair.round,
+    threadId: repair.conversation.threadId,
+    turnId: repair.conversation.turnId,
+  });
+  assert.ok(conversationMessages(f.root, f.issue.id).some(({ id }) => id === repair.conversation.requestId));
+  assert.equal(digest(readFileSync(replay.log.path)), replay.log.sha256);
+  f.flow.blocks.push({ kind: 'merge', attempts: [{ status: 'completed', result }] });
+  const provider = {
+    config: { repository: 'test/fixture', target: 'dev' },
+    async inspectExternalDelivery(number) {
+      return {
+        number,
+        head: result.head,
+        branch: workspace.branch,
+        target: 'dev',
+        targetRevision: result.target,
+        mergedAt: '2026-12-01T10:00:00Z',
+        mergeCommit: result.revision,
+      };
+    },
+  };
+  const folder = join(f.root, '.issues');
+  await flowClosureArtifact(
+    f.service,
+    {
+      issue: f.issue,
+      flow: f.flow,
+      block: {},
+      input: { confirmed: true },
+      signal: new AbortController().signal,
+    },
+    workspace,
+    folder,
+    { provider }
+  );
+  const close = JSON.parse(readFileSync(join(folder, 'merged-delivery.json')));
+  assert.deepEqual(close.featureProof.current, current);
+  t.diagnostic(
+    JSON.stringify({
+      work: workCandidate,
+      repair: repair.repairedRevision,
+      refreshed: replay.candidate,
+      origin: replay.repairOrigin,
+    })
+  );
+});
+
+const coordinationCheck = ['node', '--test', 'scripts/boss-delivery.check.mjs'];
+const batchCheck = ['node', '--test', 'scripts/boss-batch.check.mjs'];
+const publicationCheck = [
+  'node',
+  '--test',
+  '--test-name-pattern=publication orders only pending Merge requests',
+  'scripts/boss-delivery.check.mjs',
+];
+const hostedScenario = 'Verify the staged required checks against the intended GitHub protections.';
+const publicationFixture =
+  "import { test } from 'node:test'; test('publication orders only pending Merge requests', () => {});\n";
+
+test('Merge retains repaired check results and earlier Work proof through the Artifact store', async (t) => {
   const observations = { batchOrder: ['large', 'small'], selection: ['small'], bytes: 42 };
   const child = { id: 'asset-storage', title: 'Asset Storage', requestedProof: 'Run the Asset Storage browser check.' };
   const focusedCommand = ['node', 'scripts/flow-browser.mjs', '--asset-storage'];
+  const secondScenario = ['node', 'scripts/flow-browser.mjs', '--project-discuss'];
+  const combinedBrowser = [...focusedCommand, secondScenario.at(-1)];
+  const savedCommands = [focusedCommand, coordinationCheck, batchCheck, publicationCheck, secondScenario];
   const gitAt = (cwd, ...args) => f.git('-C', cwd, ...args);
   let firstReadiness = true;
   const f = mergeFixture(t, {
@@ -1154,7 +1326,9 @@ test('Merge retains the final candidate observations and earlier Work proof thro
       throw Object.assign(Error('Fixture CI failure on the first repair.'), { code: 'ci-failure' });
     },
     browser(input) {
-      assert.deepEqual(input.args, focusedCommand.slice(1));
+      if (input.args[0] === '--test')
+        return executeCommand({ ...input, environment: { NODE_TEST_CONTEXT: undefined } });
+      assert.deepEqual(input.args, combinedBrowser.slice(1));
       writeBrowserEvidenceFixture(input, {
         head: gitAt(input.cwd, 'rev-parse', 'HEAD'),
         tree: gitAt(input.cwd, 'rev-parse', 'HEAD^{tree}'),
@@ -1185,7 +1359,12 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   const { checkout } = f.flow.workspace;
   const registry = join(checkout, 'scripts', 'browser-scenario-policy.mjs');
   mkdirSync(join(registry, '..'), { recursive: true });
-  writeFileSync(registry, "const flowBrowserScenarioNames = { '--asset-storage': 'Asset Storage' };");
+  writeFileSync(
+    registry,
+    "const flowBrowserScenarioNames = { '--asset-storage': 'Asset Storage', '--project-discuss': 'Project Discuss' };"
+  );
+  writeFileSync(join(checkout, coordinationCheck.at(-1)), publicationFixture);
+  writeFileSync(join(checkout, batchCheck.at(-1)), "import 'node:test';\n");
   writeFileSync(join(checkout, 'source.txt'), 'Work source.\n');
   gitAt(checkout, 'add', 'source.txt');
   gitAt(checkout, 'add', 'scripts');
@@ -1193,7 +1372,8 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   const work = {
     head: gitAt(checkout, 'rev-parse', 'HEAD'),
     tree: gitAt(checkout, 'rev-parse', 'HEAD^{tree}'),
-    focusedTests: [focusedCommand],
+    focusedTests: savedCommands,
+    hostedProof: [hostedScenario],
   };
   const path = join(f.root, '.issues', 'original-work.json');
   writeFileSync(path, '{"original":true}');
@@ -1228,6 +1408,7 @@ test('Merge retains the final candidate observations and earlier Work proof thro
     if (!repairHeads.length) assert.match(gitAt(checkout, 'ls-files', '-u'), /source.txt/);
     writeFileSync(join(checkout, 'source.txt'), `Work and target source, repair ${repairHeads.length + 1}.\n`);
     gitAt(checkout, 'add', 'source.txt');
+    if (repairHeads.length) failCoordinationReplay(checkout, gitAt);
     gitAt(checkout, 'commit', '-m', 'Repair candidate');
     repairHeads.push(gitAt(checkout, 'rev-parse', 'HEAD'));
     await repairTurn(...args);
@@ -1260,10 +1441,16 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   assert.equal(receipt.workProof.attempts[0].status, 'different-tree');
   assert.deepEqual(receipt.workProof.attempts[0].file, proof);
   assert.equal(receipt.browser.exit, 0);
-  assert.deepEqual(receipt.browser.command, focusedCommand);
+  assert.deepEqual(receipt.browser.command, combinedBrowser);
   assert.equal(receipt.comparisonTarget, f.git('rev-parse', 'dev'));
   assert.deepEqual(receipt.browser.children, [
-    { id: child.id, attemptId: 'work-1', checks: [focusedCommand], shared: false },
+    {
+      id: child.id,
+      attemptId: 'work-1',
+      checks: [focusedCommand],
+      shared: false,
+      qualification: 'The replay used the saved scenarios in a combined browser command.',
+    },
   ]);
   assert.deepEqual(receipt.workProof.groupAttempts[0].scope, [child.id]);
   assert.equal(receipt.workProof.groupAttempts[0].tree, work.tree);
@@ -1283,10 +1470,13 @@ test('Merge retains the final candidate observations and earlier Work proof thro
     receipt.featureProof.repairs.map(({ candidate }) => candidate.commit),
     repairHeads
   );
-  assert.deepEqual(receipt.featureProof.commands, [focusedCommand]);
-  assert.equal(receipt.featureProof.current.status, 'passed');
+  assert.deepEqual(receipt.featureProof.commands, savedCommands);
+  assert.equal(receipt.featureProof.current.status, 'outstanding');
   assert.equal(receipt.featureProof.current.candidate.tree, receipt.candidate.tree);
   assert.deepEqual(receipt.featureProof.current.scenarios, [{ name: 'Asset Storage', passed: true }]);
+  assert.equal(receipt.workProof.attempts[0].head, work.head);
+  assert.equal(receipt.workProof.attempts[0].tree, work.tree);
+  assertRepairedFocusedChecks(outcome, receipt);
   const artifacts = await openArtifactStore({ id: 'proof', kind: 'files' }, { root: f.root, projectId: 'factory' });
   const manifest = await collectEvidence({ root: f.root, flow: outcome, artifacts });
   assert.deepEqual(manifest.gaps, []);
@@ -1295,16 +1485,82 @@ test('Merge retains the final candidate observations and earlier Work proof thro
   assert.deepEqual(JSON.parse(await artifacts.get(observation.ref)), observations);
   const screenshot = receipt.browser.files.find(({ path }) => path.endsWith('.png'));
   assert.equal(digest(readFileSync(screenshot.path)), screenshot.sha256);
-  await verifyDeliveredBrowserRetrospective(f, outcome, repairBrowserProof);
+  t.diagnostic(JSON.stringify(repairedProofObservations(receipt)));
+  await verifyDeliveredBrowserRetrospective(f, outcome, repairBrowserProof, 'failed');
+  const failedReplay = receipt.featureProof.current.checks.find(({ status }) => status === 'failed').replay;
+  rmSync(failedReplay.log.path);
+  const withMissingCoordination = await verifyDeliveredBrowserRetrospective(f, outcome, repairBrowserProof, 'missing');
+  t.diagnostic(JSON.stringify({ closeWithMissingCoordination: withMissingCoordination }));
   delete receipt.browser;
   receipt.browserReplays = receipt.browserReplays.filter(({ candidate }) => candidate.head !== outcome.result.head);
+  receipt.featureProof.repairs.at(-1).replays = receipt.featureProof.repairs
+    .at(-1)
+    .replays.filter(({ command }) => command[1] !== 'scripts/flow-browser.mjs');
   const withoutReplay = JSON.stringify(receipt);
   writeFileSync(outcome.result.deliveryReceipt.path, withoutReplay);
   outcome.result.deliveryReceipt.sha256 = digest(withoutReplay);
-  await verifyDeliveredBrowserRetrospective(f, outcome, repairBrowserProof, false);
+  await verifyDeliveredBrowserRetrospective(f, outcome, repairBrowserProof, 'missing', false);
 });
 
-async function verifyDeliveredBrowserRetrospective(f, merge, proof, retained = true) {
+function failCoordinationReplay(checkout, gitAt) {
+  const path = coordinationCheck.at(-1);
+  writeFileSync(
+    join(checkout, path),
+    publicationFixture +
+      "test('restart recovery', () => { throw Error('Fixture coordination regression after repair.'); });\n"
+  );
+  gitAt(checkout, 'add', path);
+}
+
+function assertRepairedFocusedChecks(outcome, receipt) {
+  const indexFile = outcome.evidence.find(({ label }) => label === 'Merge repair index');
+  const index = JSON.parse(readFileSync(indexFile.path));
+  assert.deepEqual(
+    receipt.featureProof.repairs.map(({ featureCheck }) => featureCheck.checks.map(({ status }) => status)),
+    [
+      ['passed', 'passed', 'passed', 'passed', 'missing'],
+      ['passed', 'failed', 'passed', 'passed', 'missing'],
+    ]
+  );
+  for (const [position, repair] of receipt.featureProof.repairs.entries()) {
+    const { round, candidate, replays } = repair;
+    for (const replay of replays) {
+      assert.deepEqual(replay.candidate, { head: candidate.commit, tree: candidate.tree });
+      assert.equal(replay.repairAttemptId, `${index.attemptId}-repair-${round}`);
+      assert.equal(replay.environment.node, process.version);
+      assert.equal(digest(readFileSync(replay.log.path)), replay.log.sha256);
+    }
+    assert.deepEqual(index.attempts[position].replays, replays);
+  }
+  const { replay } = receipt.featureProof.current.checks[1];
+  assert.deepEqual(replay.command, coordinationCheck);
+  assert.equal(replay.exit, 1);
+  assert.match(readFileSync(replay.log.path, 'utf8'), /Fixture coordination regression after repair/);
+  assert.deepEqual(
+    receipt.featureProof.outstandingHosted.map(({ check, status }) => ({ check, status })),
+    [{ check: hostedScenario, status: 'missing' }]
+  );
+}
+
+function repairedProofObservations({ workProof, featureProof }) {
+  return {
+    original: workProof.attempts[0],
+    repairs: featureProof.repairs.map(({ before, candidate, replays }) => ({
+      before,
+      candidate,
+      replays: replays.map(({ command, exit, log, repairAttemptId, environment }) => ({
+        command,
+        exit,
+        repairAttemptId,
+        environment,
+        log: readFileSync(log.path, 'utf8'),
+      })),
+    })),
+    outstandingHosted: featureProof.outstandingHosted,
+  };
+}
+
+async function verifyDeliveredBrowserRetrospective(f, merge, proof, coordination, retained = true) {
   f.service.store.directory = join(f.root, '.issues');
   f.service.codex = f.connection;
   const retro = await runRetro(
@@ -1335,7 +1591,15 @@ async function verifyDeliveredBrowserRetrospective(f, merge, proof, retained = t
   const closure = JSON.parse(readFileSync(index.sections.groupClosure.path));
   assert.equal(work.attemptId, 'work-1');
   assert.equal(digest(readFileSync(work.proof.path)), work.proof.sha256);
-  assert.equal(closure.featureProof.current.status, retained ? 'passed' : 'outstanding');
+  assert.equal(closure.featureProof.current.status, 'outstanding');
+  assert.deepEqual(
+    closure.featureProof.current.checks.map(({ status }) => status),
+    [retained ? 'passed' : 'missing', coordination, 'passed', 'passed', 'missing']
+  );
+  assert.deepEqual(
+    closure.featureProof.outstandingHosted.map(({ check, status }) => ({ check, status })),
+    [{ check: hostedScenario, status: 'missing' }]
+  );
   if (retained) {
     const replay = replays.find(({ finalCandidate }) => finalCandidate);
     assert.deepEqual(replay.candidate, { head: delivery.candidate.commit, tree: delivery.candidate.tree });
@@ -1352,6 +1616,12 @@ async function verifyDeliveredBrowserRetrospective(f, merge, proof, retained = t
   assert.equal(delivery.repairBrowserProof.file.sha256, proof.file.sha256);
   assert.equal(digest(readFileSync(delivery.repairBrowserProof.file.path)), proof.file.sha256);
   assert.match(readFileSync(delivery.repairBrowserProof.file.path, 'utf8'), /GitHub responses are simulated/);
+  const { candidate, checks } = closure.featureProof.current;
+  return {
+    candidate,
+    checks: checks.map(({ command, status }) => ({ command, status })),
+    outstandingHosted: closure.featureProof.outstandingHosted,
+  };
 }
 
 test('Merge uses GitHub readiness for a master without starting another verification turn', async (t) => {
@@ -1954,6 +2224,8 @@ test('Merge pushes each new candidate, then expires approval if the target moves
   f.advanceTarget();
   const first = await f.run('merge', humanFirstMerge);
   assert.equal(first.status, 'blocked');
+  const [slotRequest] = await bossMessages(boss.store);
+  assert.equal(slotRequest.outcome.summary, 'You have the merge slot for Issue #4 (Make the flow explicit) on dev.');
   assert.deepEqual(
     f.observations.map(({ operation }) => operation),
     ['push', 'push', 'ready']
@@ -3725,6 +3997,9 @@ test('Merge Retry links the interrupted CI failure and attributes only Retry tim
   const index = JSON.parse(readFileSync(retry.evidence.find(({ label }) => label === 'Merge repair index').path));
   assert.deepEqual(index.attempts[0].failure.handoff, handoffs);
   assert.equal(handoffs[0].collectedAt, checkpoint.retained[0].collectedAt);
+  assert.equal(handoffs[0].collectedAttemptId, 'attempt-2');
+  assert.equal(handoffs[0].evidence[0].sha256, retained.sha256);
+  assert.equal(handoffs[1].collectedAttemptId, timing.attemptId);
   t.diagnostic(
     'Retry reused retained run 77 job 88 output, collected run 78 job 89 output, and recorded both handoffs.'
   );

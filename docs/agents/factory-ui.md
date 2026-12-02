@@ -1,8 +1,21 @@
 # Local factory UI
 
-The gear beside **Flow** opens **Project settings**. It edits tracked execution
-defaults in root `folder.md` and displays the human-input rules from the project
-adapter and the contents of `.issues/triage-labels.md`.
+The Factory settings gear opens **General** first. **Auto-restart** is off by
+default. Switch it on and save to restart this Factory after Boss successfully
+merges a batch, including a one-issue batch, through the existing merge flow.
+Factory displays a pending banner while Boss is busy. Once idle, Factory
+fast-forwards the installed checkout on the target branch to the confirmed
+merge commit. Boss speaks on the Factory host before shutdown and again after
+the replacement is listening. Speech uses `say` on macOS and `espeak` on other
+hosts.
+A blocked update keeps Factory running. The banner explains the blocker and
+offers **Retry checkout update** after it is resolved. If the checkout has
+local changes, save those changes before retrying. If Git has an unfinished
+operation, inspect it in the installed checkout.
+
+The **Issues** category edits tracked execution defaults in root `folder.md`.
+**Issue Lifecycle** displays the human-input rules from the project adapter and
+the contents of `.issues/triage-labels.md`.
 On wider screens, the Settings category pane follows the width of the workspace sidebar.
 There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's
@@ -56,6 +69,12 @@ after the star-shaped Project Chat button in the shared header. Start an investi
 one to open its flow across the workspace. The header and tabs stay available,
 and returning to **Investigate** restores your selection. **Automate me** contains
 the session history and the control to start a conversation.
+
+On wide screens, the tabs sit at the center of the top row, with **Admin**
+immediately after **Automate me**. The Git hash and Factory settings gear sit at
+the right edge. The GitHub and Codex monitors sit together at the start of the
+second row. On narrow screens, the tabs wrap below the header controls.
+
 Investigations always cover the project and use a selected branch, defaulting to
 the branch in Project settings. Optional discussion retains goals and codebase
 questions in the investigation conversation. Its ordinary route is Request,
@@ -107,12 +126,19 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
-The pen beside the issue title opens **Edit nickname**. The **Refresh** icon (↻)
-sits on the right of the second header row. Find **Inspect UI** and **View index**
-in the workspace sidebar footer. Click **Inspect UI** again to exit inspection
-and resume normal interaction. In Details, click the displayed model name to
-choose a model where selection is available. The **.md** menu and definition
-refresh wand appear on the same row.
+
+The sidebar **Inbox** links to Project Issues. Its count shows matching open
+issues. Select the magnifying glass beside the count to show or hide **Badge**
+and **Attention first**. The controls start hidden. The browser remembers their
+visibility and settings, and the filters stay active when the controls are hidden.
+
+The pen beside the issue title opens **Edit nickname**. Open views update as
+saved data changes. In Project Issues, **Refresh queue** checks remote queue
+data on demand. Find **Inspect UI** and **View index** in the workspace sidebar
+footer. Click **Inspect UI** again to exit inspection and resume normal
+interaction. In Details, click the displayed model name to choose a model
+where selection is available. The **.md** menu and definition refresh wand
+appear on the same row.
 Opening an unattempted issue aligns Starting point with the graph viewport's top.
 Starting point includes a Git branch selector. It lists local and cached remote
 branches by latest commit date, newest first. Branches sharing a commit remain
@@ -589,19 +615,25 @@ The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
 In Project Discuss, name an open, approved issue and a configured reason to close
-it. You can include details to save with the reason. Discuss returns the recorded
-reason and the issue link. To remove an issue awaiting approval, ask to delete
+it. You can include details to save with the reason. If required child proof is
+outstanding, Discuss shows the issue, reason, and outstanding checks. Select
+**Close with outstanding child proof** to record the exception, or **Cancel** to
+leave the issue open. If the issue or proof changes, review and confirm the
+updated details. Discuss returns the recorded reason and the issue link. To
+remove an issue awaiting approval, ask to delete
 the proposal, then confirm permanent deletion of the named proposal. If the
 proposal changes before you confirm, resolve it again before deleting it.
 
 ## Project Metrics and Tests
 
-**Metrics** uses one date range for heap use, work in progress, issue openings
-and closures, and GitHub CI test failures. Each running Factory instance has
-its own heap series. Gaps mark periods without a sample. Work totals deduplicate
-action IDs and issue IDs across servers at each sample. Automated readiness
-polling counts as active work. Human, permission, PR review, and shared storage
-waits stay out of these totals.
+**Metrics** applies one date range to three full-width charts. **Work and issue
+activity** shows active actions, active issues, issues opened, and issues closed
+on a shared count axis. Active totals show the peak for each interval after
+deduplicating action and issue IDs across servers at each sample. Automated
+readiness polling counts as active work. Human, permission, PR review, and
+shared storage waits stay out of these totals. **GitHub CI test failures** uses
+its own count axis. **Node.js heap usage** shows a series in MiB for each running
+Factory instance, with gaps where samples are missing.
 
 Collection begins when Factory first connects to the project's PostgreSQL
 telemetry store. Factory can use `FACTORY_METRICS_DB_URL` or an existing
@@ -785,7 +817,9 @@ The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.
 The count opens the **Action list** once Factory has loaded the server status.
 Every action and temporary chat counted in the header has a row, including
-archive deletion and other operations without an issue link. Unlinked rows show
+artifact cleanup, archive deletion, and other operations without an issue link.
+When artifact cleanup starts or finishes, Factory refreshes the header and the
+open Action list. Unlinked rows show
 the action name, target and status and include
 an Action output link when one is available. The list also keeps recent stopped
 work that can be resumed or skipped. Completed and incomplete cleanup results
@@ -1018,3 +1052,23 @@ linking to the master and the removal adds no badge. Work and verification use
 the remaining children. The original Request and earlier attempts remain in
 history. An empty master pauses. Reattach a previously detached child from the
 master to resume work.
+
+## Daily closure review
+
+Open the project's **Review** tab to see filed issue closures grouped by UTC
+date. Newer days and newer closures appear first. Each closure has its own
+report and **Mark reviewed** control, even when the same issue closes twice.
+
+The report uses saved passing observations, verified checklist criteria and
+passing browser scenarios from the accepted result. A report with no recorded
+behavior evidence says so. Factory starts recording at its first new closure
+and skips Boss batch issues.
+
+Choose **Open original issue** to open the saved issue. On the current eligible
+closure, choose **Reopen** and enter a comment to save with the decision. Factory
+keeps closure reports and review status under `.issues/closure-review/` on the
+serving project. Archiving or deleting the issue preserves these records.
+
+Run `node scripts/closure-review-tutorial.mjs` to try the workflow in a guided,
+disposable Factory project. The guide opens in Chrome and uses fixture issues,
+including one you can permanently delete.

@@ -1,0 +1,228 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { gitFixture } from './git-fixture.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
+import { makeBlock, newFlow } from './factory-ui/flow-store.mjs';
+import { requestBlock } from './factory-ui/flow-block-data.mjs';
+import { changeProjectSettings } from './factory-ui/project-settings-overview.mjs';
+import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
+
+async function fixture(t, run) {
+  const { root, git } = gitFixture(t, 'boss-run-');
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
+  git('add', '.');
+  git('commit', '-qm', 'Fixture');
+  git('branch', 'dev');
+  const service = {
+    root,
+    lifecycleRuns: {},
+    lifecycleTasks: new Map(),
+    store: { runs: [], connected: new Set() },
+    issueChats: { active: new Map() },
+    ownServer() {},
+  };
+  const stores = await ensureProjectStores(service, { fresh: true });
+  const queue = bossRunQueue(stores.coordination);
+  const open = () => {
+    const flows = createIssueFlows(service, { executor: { run, close() {} }, observer: { observe: async () => ({}) } });
+    service.flows = flows;
+    return flows;
+  };
+  t.after(async () => {
+    service.flows?.close();
+    await closeProjectStores(service);
+  });
+  const state = await changeProjectSettings(service, { action: 'save-run-capacity', limit: 1 });
+  assert.equal(state.runCapacity.limit, 1);
+  const seed = async (id, status = 'backlog') => {
+    const report = `---\nid: ${id}\ntitle: ${id}\nstate: ${status}\ncreated: 2026-11-22T12:00:00Z\n---\n\n## Original request\n\nExercise Run capacity.\n`;
+    const issue = { id, title: id, content: report, request_type: 'feature' };
+    const flow = newFlow(issue, { remote: 'origin', branch: 'dev', base: null });
+    const request = requestBlock(flow);
+    request.data.fields = { type: 'feature', goal: 'Exercise Run capacity' };
+    flow.blocks = [request, makeBlock('understand', [request.id])];
+    flow.executionSettings = { values: { branch: 'dev' }, sources: {}, basis: 'fixture' };
+    await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
+    return { action: 'play', issueId: id, blockId: flow.blocks.at(-1).id };
+  };
+  return { service, stores, queue, open, seed };
+}
+
+async function until(read, predicate) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const value = await read();
+    if (predicate(value)) return value;
+    await delay(50);
+  }
+  assert.fail('Timed out waiting for the saved Flow state.');
+}
+
+const waitForState = (queue, id, state) =>
+  until(
+    () => queue.find(id),
+    (entry) => entry?.state === state
+  );
+const start = (flows, input) => flows.action(input, { storesReady: true });
+
+test('two runners race for one slot and share one request per issue', async (t) => {
+  const { root } = gitFixture(t, 'boss-run-race-');
+  const open = async (runnerId) => {
+    const backend = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'fixture' });
+    return bossRunQueue(createCoordination(recordStore(backend, null), { runnerId }));
+  };
+  const [queue, other] = await Promise.all([open('runner-a'), open('runner-b')]);
+  await queue.configure(1);
+  const [first, second] = await Promise.all([
+    queue.request({ issueId: 'first' }),
+    other.request({ issueId: 'second' }),
+  ]);
+  const grants = await Promise.all([queue.grant(first, 'session-a'), other.grant(second, 'session-b')]);
+  assert.equal(grants.filter(Boolean).length, 1);
+  const saved = await queue.read();
+  assert.equal(saved.entries.filter(({ state }) => state === 'granted').length, 1);
+  await assert.rejects(other.request({ issueId: 'first' }), { code: 'BOSS_RUN_REQUESTED' });
+});
+
+test('Boss reconciliation keeps queued internal work from the current session and drops it after restart', async (t) => {
+  const { queue } = await fixture(t);
+  const session = 'active-session';
+  const pending = await queue.request({ kind: 'internal', issueId: 'retro-retry', createdBy: session });
+  const orphaned = await queue.request({ kind: 'internal', issueId: 'orphaned-retro', createdBy: 'previous-session' });
+
+  await queue.reconcile(session, () => false);
+  assert.equal(await queue.has(pending), true);
+  assert.equal(await queue.has(orphaned), false);
+
+  const slot = await queue.grant(pending, session);
+  assert.equal(slot?.state, 'granted');
+  await queue.reconcile('replacement-session', () => false);
+  assert.equal(await queue.has(pending), false);
+});
+
+test('Start queues, saved CI checkpoints give up capacity, queued Stop survives restart, and evidence resumes', async (t) => {
+  const entered = Promise.withResolvers();
+  const beginWait = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const finishSecond = Promise.withResolvers();
+  const observed = [];
+  const { service, stores, queue, open, seed } = await fixture(t, async (ctx) => {
+    const { issue, waitAtCheckpoint, onProgress } = ctx;
+    observed.push(issue.id);
+    if (issue.id === 'first') {
+      onProgress('Saved proof before CI.\n', true);
+      entered.resolve();
+      await beginWait.promise;
+      await waitAtCheckpoint('Waiting for fixture CI.', () => ready.promise);
+      onProgress('Continued the same attempt.\n', true);
+    } else if (issue.id === 'second') await finishSecond.promise;
+    return { summary: 'Finished ' + issue.id };
+  });
+  const first = await seed('first');
+  const second = await seed('second');
+  const stopped = await seed('stopped');
+  const afterRestart = await seed('after-restart');
+  const approval = await seed('approval', 'needs-approval');
+  await stores.refresh();
+  let flows = open();
+  await assert.rejects(start(flows, approval), /Approve this issue/);
+  assert.equal(await queue.find('approval'), undefined);
+  await start(flows, first);
+  await entered.promise;
+  const firstClaim = (await stores.coordination.get('claims/first')).value;
+  await start(flows, second);
+  await waitForState(queue, 'second', 'queued');
+  assert.deepEqual(observed, ['first']);
+  beginWait.resolve();
+  const waiting = await waitForState(queue, 'first', 'waiting');
+  assert.equal(waiting.reason, 'Waiting for fixture CI.');
+  assert.equal((await stores.coordination.get('claims/first')).value.token, firstClaim.token);
+  const checkpoint = (await stores.readIssue('first')).flow.blocks.at(-1).attempts.at(-1);
+  assert.match(checkpoint.output, /Saved proof before CI/);
+  await pumpRunCapacity(flows.runCapacity);
+  await until(
+    () => observed,
+    (values) => values.includes('second')
+  );
+  const secondTask = flows.active.get('second').task;
+  ready.resolve();
+  await waitForState(queue, 'first', 'queued');
+  await start(flows, stopped);
+  assert.equal((await start(flows, { ...stopped, action: 'stop' })).queuedStopped, true);
+  assert.equal(await queue.find('stopped'), undefined);
+  finishSecond.resolve();
+  await secondTask;
+  await flows.active.get('first').task;
+  const finished = (await stores.readIssue('first')).flow.blocks.at(-1).attempts;
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0].id, firstClaim.attemptId);
+  assert.match(finished[0].output, /Saved proof before CI.*Continued the same attempt/s);
+
+  const reservation = await queue.request({ issueId: 'stale-claim' });
+  const grant = await queue.grant(reservation, flows.runCapacity.session);
+  const owner = { issueId: 'stale-claim', runnerId: stores.runnerId, attemptId: 'interrupted', token: 'saved-token' };
+  const binding = await queue.bind(grant, owner);
+  await stores.coordination.commit(
+    'interrupted-attempt-fixture',
+    [binding.expected, { key: 'claims/stale-claim', revision: null }],
+    [binding.write, { key: 'claims/stale-claim', value: owner }]
+  );
+  await start(flows, afterRestart);
+  await waitForState(queue, 'after-restart', 'queued');
+  flows.close();
+  assert.equal((await queue.find('stale-claim')).state, 'granted');
+  flows = open();
+  service.serverControl = { status: () => ({ phase: 'idle' }), allow() {} };
+  t.after(startBossRuntime(service, () => flows, true));
+  await until(
+    () => observed,
+    (values) => values.includes('after-restart')
+  );
+  await flows.active.get('after-restart')?.task;
+  assert.deepEqual(observed, ['first', 'second', 'after-restart']);
+  assert.equal((await stores.coordination.get('claims/stale-claim')).value.token, 'saved-token');
+  assert.deepEqual((await queue.read()).entries, []);
+});
+
+test('Pause withdraws a queued Start, and Night Run waits for shared capacity', async (t) => {
+  const started = [];
+  const { queue, stores, open, seed } = await fixture(t, async ({ issue }) => {
+    started.push(issue.id);
+    return { summary: 'Finished ' + issue.id };
+  });
+  const daytime = await seed('daytime');
+  const night = await seed('20261202-night');
+  await stores.refresh();
+  const flows = open();
+  const reservation = await queue.request({ issueId: 'holder' });
+  const holder = await queue.grant(reservation, flows.runCapacity.session);
+  await start(flows, daytime);
+  await waitForState(queue, 'daytime', 'queued');
+  await start(flows, { ...daytime, action: 'pause' });
+  assert.equal(await queue.find('daytime'), undefined);
+
+  const draft = await start(flows, {
+    action: 'project-night-save',
+    issueIds: [night.issueId],
+    strategy: 'different-blast-radii',
+  });
+  const run = await start(flows, { action: 'project-night-start', runId: draft.id, revision: draft.revision });
+  await waitForState(queue, night.issueId, 'queued');
+  assert.deepEqual(started, []);
+  await queue.transition(holder);
+  await until(
+    () => flows.overnight.projectRun(run.id),
+    (report) => report.status === 'finished'
+  );
+  assert.deepEqual(started, [night.issueId]);
+  assert.equal(await queue.find(night.issueId), undefined);
+  assert.equal((await stores.readIssue(night.issueId)).flow.blocks.at(-1).attempts.at(-1).nightRunId, run.id);
+});

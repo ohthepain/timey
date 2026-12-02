@@ -1,3 +1,4 @@
+import { retainClosureReviews } from './closure-review.mjs';
 import { requireUnmergedIssue } from './merged-issue.mjs';
 import {
   linkSync,
@@ -99,7 +100,7 @@ export function moveStoredIssue(root, id, from, to, { expectedContent } = {}) {
   }
 }
 
-function reportMetadata(content) {
+export function reportMetadata(content) {
   const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   return frontmatter ? parse(frontmatter[1]) : null;
 }
@@ -213,6 +214,7 @@ export function deletePendingIssueReport(root, issue, expectedFlowRevision) {
 export function deleteArchivedIssueReport(root, id, expectedContent) {
   if (registeredProjectStores(root)) {
     requireThat(typeof expectedContent === 'string', 'The expected archived report is required.');
+    retainClosureReviews(root, reportMetadata(expectedContent));
     return deleteRegisteredReport(root, { id, content: expectedContent, location: 'archive' }, 'archive');
   }
   const path = storedIssuePath(root, id, 'archive');
@@ -226,6 +228,7 @@ export function deleteArchivedIssueReport(root, id, expectedContent) {
     );
     requireThat(!git(root, 'ls-files', '--cached', '--', path), 'The archived report is tracked by Git.');
     assertExpectedReport(path, id, expectedContent);
+    retainClosureReviews(root, reportMetadata(readFileSync(path, 'utf8')));
     unlinkSync(path);
   } finally {
     rmdirSync(lock);

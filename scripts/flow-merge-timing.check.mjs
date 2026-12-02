@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from './factory-ui/common.mjs';
 import { mergeTiming, summarizeMergeTiming } from './factory-ui/flow-merge-timing.mjs';
+
+function timingFolder(t) {
+  const evidence = join(process.cwd(), '.issues/evidence');
+  mkdirSync(evidence, { recursive: true });
+  const folder = mkdtempSync(join(evidence, 'merge-timing-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
 
 test('PR #146 wall time reconciles with overlapping and missing phase timestamps', () => {
   const { elapsedMs, coveredMs, unclassifiedMs, intervals } = summarizeMergeTiming({
@@ -38,11 +45,12 @@ test('PR #146 wall time reconciles with overlapping and missing phase timestamps
 });
 
 test('Merge retains CI queue and execution by candidate, workflow run and attempt', (t) => {
-  const folder = mkdtempSync(join(tmpdir(), 'merge-timing-'));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const folder = timingFolder(t);
   const timing = mergeTiming(folder, { id: 'merge-attempt', startedAt: '2026-01-01T10:00:00Z' }, 'test/fixture');
   const check = {
     name: 'test',
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
     detailsUrl: 'https://github.com/test/fixture/actions/runs/45999924727/job/88',
     startedAt: '2026-01-01T10:00:10Z',
     completedAt: '2026-01-01T10:00:30Z',
@@ -51,8 +59,10 @@ test('Merge retains CI queue and execution by candidate, workflow run and attemp
       workflowRun: { runAttempt: 1, createdAt: '2026-01-01T10:00:05Z' },
     },
   };
-  timing.checks('candidate-a', [check]);
-  timing.checks('candidate-b', [
+  const first = { revision: 'candidate-a', tree: 'tree-a', pr: 106 };
+  timing.checks(first, [check]);
+  timing.checks(first, [check]);
+  timing.checks({ revision: 'candidate-b', tree: 'tree-b', pr: 110 }, [
     { ...check, checkSuite: { ...check.checkSuite, workflowRun: { ...check.checkSuite.workflowRun, runAttempt: 2 } } },
   ]);
   const { path, sha256 } = timing.evidence();
@@ -60,7 +70,33 @@ test('Merge retains CI queue and execution by candidate, workflow run and attemp
   assert.equal(digest(bytes), sha256);
   const { attemptId, intervals } = JSON.parse(bytes);
   assert.equal(attemptId, 'merge-attempt');
-  const phases = intervals.filter(({ runId }) => runId === '45999924727');
+  const discoveries = intervals.filter(({ phase }) => phase === 'first-ci-discovery');
+  assert.deepEqual(
+    discoveries.map(({ attemptId, revision, tree, pr, runId, runAttempt, jobUrl, elapsedMs }) => ({
+      attemptId,
+      revision,
+      tree,
+      pr,
+      runId,
+      runAttempt,
+      jobUrl,
+      elapsedMs,
+    })),
+    [
+      { attemptId, ...first, runId: '45999924727', runAttempt: 1, jobUrl: check.detailsUrl, elapsedMs: 0 },
+      {
+        attemptId,
+        revision: 'candidate-b',
+        tree: 'tree-b',
+        pr: 110,
+        runId: '45999924727',
+        runAttempt: 2,
+        jobUrl: check.detailsUrl,
+        elapsedMs: 0,
+      },
+    ]
+  );
+  const phases = intervals.filter(({ discoveryId }) => discoveryId);
   assert.deepEqual(
     phases.map(({ phase, revision, runAttempt, elapsedMs }) => [phase, revision, runAttempt, elapsedMs]),
     [
@@ -68,6 +104,91 @@ test('Merge retains CI queue and execution by candidate, workflow run and attemp
       ['ci-queue', 'candidate-a', 1, 5000],
       ['ci-execution', 'candidate-a', 1, 20000],
       ['ci-execution', 'candidate-b', 2, 20000],
+    ]
+  );
+  for (const { discoveryId, revision, tree, pr, runId, runAttempt } of phases) {
+    const discovery = discoveries.find(({ id }) => id === discoveryId);
+    assert.deepEqual(
+      { revision, tree, pr, runId, runAttempt },
+      {
+        revision: discovery.revision,
+        tree: discovery.tree,
+        pr: discovery.pr,
+        runId: discovery.runId,
+        runAttempt: discovery.runAttempt,
+      }
+    );
+  }
+  const execution = phases.find(({ phase }) => phase === 'ci-execution');
+  assert.equal(execution.status, 'COMPLETED');
+  assert.deepEqual(
+    execution.jobs.map(({ jobId, status, conclusion }) => [jobId, status, conclusion]),
+    [['88', 'COMPLETED', 'SUCCESS']]
+  );
+});
+
+test('Merge retains failed local checks and an interrupted handoff as separate observations', async (t) => {
+  const folder = timingFolder(t);
+  const timing = mergeTiming(folder, { id: 'merge-attempt' }, 'test/fixture');
+  const candidate = { revision: 'failed-head', tree: 'failed-tree', target: 'dev-head' };
+  const evidence = [{ label: 'Browser shard output', path: join(folder, 'browser.log') }];
+  const failure = Object.assign(Error('Browser shard failed'), { exitCode: 1, evidence });
+  await assert.rejects(
+    timing.measure('local-suite-verification', candidate, () => {
+      throw failure;
+    }),
+    failure
+  );
+
+  const repair = timing.begin('repair-handoff', { ...candidate, repairAttemptId: 'repair-1', turnId: 'turn-1' });
+  const entry = timing.mark('merge-entry', candidate);
+  const { intervals } = JSON.parse(readFileSync(timing.evidence().path));
+  const [suite, handoff] = ['local-suite-verification', 'repair-handoff'].map((phase) =>
+    intervals.find((interval) => interval.phase === phase)
+  );
+  assert.deepEqual(
+    [suite.attemptId, suite.revision, suite.tree, suite.status, suite.exitCode, suite.evidence],
+    ['merge-attempt', candidate.revision, candidate.tree, 'failed', 1, evidence]
+  );
+  assert.ok(suite.startedAt && suite.finishedAt);
+  assert.equal(handoff.id, repair.id);
+  assert.ok(handoff.startedAt);
+  assert.equal(handoff.finishedAt, null);
+  assert.equal(handoff.elapsedMs, null);
+  assert.equal(handoff.unknown, 'missing start or finish timestamp');
+  assert.deepEqual([handoff.repairAttemptId, handoff.turnId], ['repair-1', 'turn-1']);
+  const savedEntry = intervals.find(({ id }) => id === entry.id);
+  assert.equal(savedEntry.elapsedMs, 0);
+  assert.equal(savedEntry.startedAt, savedEntry.finishedAt);
+});
+
+test('Merge distinguishes a protected push, pending readiness, and an interrupted operation', async (t) => {
+  const folder = timingFolder(t);
+  const timing = mergeTiming(folder, { id: 'merge-attempt' }, 'test/fixture');
+  const candidate = { revision: 'head', tree: 'tree', pr: 128 };
+  const failures = [
+    ['push', { exitCode: 1, commandOutput: 'GH013: protected branch. Private diagnostic.' }],
+    ['repair-pr-readiness', { code: 'STRATEGY_PENDING' }],
+    ['readiness-wait', { name: 'AbortError' }],
+  ];
+  for (const [phase, details] of failures) {
+    const error = Object.assign(Error('Operation stopped'), details);
+    await assert.rejects(
+      timing.measure(phase, candidate, () => {
+        throw error;
+      }),
+      error
+    );
+  }
+  const report = readFileSync(timing.evidence().path, 'utf8');
+  assert.doesNotMatch(report, /Private diagnostic/);
+  const { intervals } = JSON.parse(report);
+  assert.deepEqual(
+    intervals.filter(({ status }) => status).map(({ phase, status, rejection }) => [phase, status, rejection]),
+    [
+      ['push', 'rejected', 'GH013'],
+      ['repair-pr-readiness', 'pending', undefined],
+      ['readiness-wait', 'interrupted', undefined],
     ]
   );
 });

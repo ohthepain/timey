@@ -197,6 +197,92 @@ async function clickSave(dialog) {
   await dialog.locator('[data-settings-status]').filter({ hasText: 'Saved' }).waitFor();
 }
 
+async function checkAutoRestartSetting(page, screenshot) {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Factory settings', exact: true }).click();
+  const dialog = page.locator('#project-settings-view');
+  const toggle = dialog.getByRole('switch', { name: 'Auto-restart' });
+  await toggle.waitFor();
+  assert.equal(await dialog.locator('[data-settings-page]').first().getAttribute('aria-current'), 'page');
+  assert.equal(await toggle.isChecked(), false);
+  const help = await dialog.locator('#auto-restart-help').innerText();
+  assert.match(help, /existing merge flow, including its checks and approvals/);
+  assert.match(help, /running checkout from the merged target branch, and restarts/);
+  await toggle.check();
+  await clickSave(dialog);
+  await page.reload();
+  await dialog.locator('[name="autoRestart"]:checked').waitFor();
+  await screenshot('boss-auto-restart-settings');
+  await dialog.locator('[data-settings-close]').click();
+  return help;
+}
+
+export async function autoRestartBrowserChecks({ page, service, screenshot, output, candidate }) {
+  const help = await checkAutoRestartSetting(page, screenshot);
+  const controller = service.autoRestart;
+  const banner = page.locator('#auto-restart-banner');
+  const message = banner.getByRole('status');
+  const button = banner.getByRole('button', { name: 'Retry checkout update' });
+  const branch = 'dev';
+  const reason = 'The Factory checkout has local changes. Preserve them before retrying.';
+  let state = null;
+  const change = (phase, reason) => {
+    state = { phase, branch, reason };
+    service.flowChanges.notify('actions');
+  };
+  service.autoRestart = {
+    status: () => state,
+    retry() {
+      assert.equal(state.phase, 'blocked');
+      change('pending');
+    },
+  };
+  try {
+    await page.goto('/');
+    await page.locator('#project-actions:not([disabled])').waitFor();
+    const health = await page.request.get('/api/health');
+    const instance = health.headers()['x-factory-instance'];
+    assert.equal(health.status(), 204);
+    assert.ok(instance);
+    assert.equal(await banner.isVisible(), false);
+    change('pending');
+    await message.filter({ hasText: 'Waiting for Boss to be idle.' }).waitFor();
+    assert.equal(await button.isVisible(), false);
+    const pending = await message.innerText();
+    await screenshot('boss-auto-restart-pending');
+    change('blocked', reason);
+    await message.filter({ hasText: reason }).waitFor();
+    await button.waitFor();
+    const blocked = await message.innerText();
+    await screenshot('boss-auto-restart-blocked');
+    const stillHealthy = await page.request.get('/api/health');
+    assert.equal(stillHealthy.status(), 204);
+    assert.equal(stillHealthy.headers()['x-factory-instance'], instance);
+    const reply = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/server-auto-restart-retry'
+    );
+    await button.click();
+    assert.equal((await reply).status(), 200);
+    await message.filter({ hasText: pending }).waitFor();
+    writeFileSync(
+      join(output, 'boss-auto-restart-browser.json'),
+      JSON.stringify(
+        {
+          candidate,
+          setting: { first: true, default: false, persistedAfterReload: true, help },
+          banner: { pending, blocked, healthyInstancePreserved: true, retryReturnedToPending: true },
+          fixture: 'Browser uses the real settings and retry routes with controlled restart status.',
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  } finally {
+    service.autoRestart = controller;
+    service.flowChanges.notify('actions');
+  }
+}
+
 async function saveHotkeys(page, dialog, poll, expected, message) {
   await clickSave(dialog);
   await poll(
@@ -235,7 +321,6 @@ async function checkHotkeyDrafts({ page, logs, poll, observations }) {
   await checkDictationShortcuts(page, observations);
   await checkUnmodifiedHold(page, observations);
   await checkUnmodifiedToggle(page, observations);
-  page.once('dialog', (confirmation) => void confirmation.accept());
   await page.locator('#local-note-edit-cancel').click();
   await page.locator('#local-note-form').waitFor({ state: 'hidden' });
   await page.keyboard.press('Control+Alt+J');

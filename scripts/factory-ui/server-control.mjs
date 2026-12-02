@@ -60,7 +60,16 @@ function allowedWhilePaused(phase, path, input) {
 export function serverControl(service, restart) {
   let phase = 'idle',
     error = null;
-  const timer = setInterval(tick, 300);
+  let tickFailure;
+  const timer = setInterval(() => {
+    void tick().then(
+      () => (tickFailure = undefined),
+      (failure) => {
+        if (tickFailure !== failure.message) console.warn('Factory server control: ' + failure.message);
+        tickFailure = failure.message;
+      }
+    );
+  }, 300);
   timer.unref();
   function activity() {
     const { runs, flow, cleanup, background, chats } = actionInventory(service);
@@ -83,6 +92,7 @@ export function serverControl(service, restart) {
   function status() {
     return {
       ...activity(),
+      autoRestart: service.autoRestart?.status() ?? null,
       phase,
       error,
       supported: Boolean(restart) && service.reviewMode !== 'preview',
@@ -118,8 +128,29 @@ export function serverControl(service, restart) {
     error = null;
     return status();
   }
+  function automaticAvailable() {
+    return restart && !service.deploymentDraining && service.autoRestart;
+  }
+  function bossIdle() {
+    return !service.bossBusy?.() && ready(activity());
+  }
+  async function startAutomatic() {
+    phase = 'restarting';
+    try {
+      if (!(await service.autoRestart.start(restart))) phase = 'idle';
+    } catch (failure) {
+      phase = 'idle';
+      console.warn('Could not start the Boss restart: ' + failure.message);
+    }
+  }
+  function tickAutomatic() {
+    if (automaticAvailable() && service.autoRestart.pending() && bossIdle()) return startAutomatic();
+  }
   async function tick() {
-    if (phase !== 'draining') return;
+    if (phase === 'idle') return tickAutomatic();
+    if (phase === 'draining') return drain();
+  }
+  async function drain() {
     const current = activity();
     if (!ready(current)) return;
     phase = 'restarting';
@@ -134,6 +165,7 @@ export function serverControl(service, restart) {
   }
   return {
     status,
+    phase: () => phase,
     actions: () => actionItems(service),
     request,
     pause,

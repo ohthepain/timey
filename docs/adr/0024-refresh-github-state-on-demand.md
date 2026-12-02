@@ -2,8 +2,8 @@
 
 Display freshness does not justify recurring GitHub requests. Views reuse saved
 observations across navigation and restarts. Missing observations and explicit
-Refresh can read remote state. Refresh updates the current view and shares
-duplicate requests, rather than scanning every issue's PR.
+refresh requests can read remote state. A refresh updates the current view and
+shares duplicate requests without scanning every issue's PR.
 
 Operations check current facts when needed and can refuse an action whose
 displayed availability is stale. Active operations retain bounded checks and
@@ -11,6 +11,6 @@ ownership synchronization. This preserves [merged issue
 guards](0020-freeze-merged-issues.md) and provider-enforced merge protection.
 
 Shared queue display synchronization follows the same policy. Remote changes can
-remain unseen until Refresh or an operation needs current state. Failed refreshes
-retain saved values, show their last successful check time, and require explicit
-retry. See the [agreed design](../plans/github-refresh-on-demand.md).
+remain unseen until a request such as **Refresh queue** in Project Issues or
+an operation that needs current state. Failed refreshes retain saved values and
+their last successful check time. See the [agreed design](../plans/github-refresh-on-demand.md).

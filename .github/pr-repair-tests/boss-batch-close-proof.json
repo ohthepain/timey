@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Boss batch Close retains its child proof through Cleanup",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss batch Close retains its one child with (missing|matching) feature proof$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss batch Close retains its one child with missing feature proof",
+    "Boss batch Close retains its one child with matching feature proof"
+  ],
+  "source": {
+    "attemptId": "3a43256f-1f04-44ca-8c31-df0e576a7761",
+    "checkout": "d61f7552ae9c4b31d7df1e93c2e2032441661abb",
+    "tree": "d86e2b60df816ee40653efb0f9c71f24035cc5c6"
+  }
+}

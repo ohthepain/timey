@@ -57,12 +57,29 @@ export function mergedIssueState(flow, bossBatch) {
   const merged = mergedDelivery(flow);
   const batchDeliveryPending = awaitingBatchDelivery(merged, bossBatch);
   const readOnly = Boolean(merged) || batchDeliveryPending;
+  const canReworkBossContribution = canRework(merged?.batch, bossBatch, flow.reopen);
   return {
     readOnly,
     batchDeliveryPending,
-    readOnlyReason: batchDeliveryPending ? batchDeliveryPendingMessage : readOnly ? mergedIssueMessage : null,
-    readOnlyActions: mergedReadActions,
+    canReworkBossContribution,
+    readOnlyReason: readOnlyReason(readOnly, batchDeliveryPending, bossBatch),
+    readOnlyActions: canReworkBossContribution ? [...mergedReadActions, 'rework-boss-contribution'] : mergedReadActions,
   };
+}
+
+function canRework(receipt = {}, batch = {}, reopen = {}) {
+  return [
+    batch.status === 'Deferred',
+    batch.deferralId,
+    receipt.issue === batch.issue,
+    reopen.from !== batch.deferralId,
+  ].every(Boolean);
+}
+
+function readOnlyReason(readOnly, batchDeliveryPending, bossBatch = {}) {
+  if (!readOnly) return null;
+  if (!batchDeliveryPending) return mergedIssueMessage;
+  return bossBatch.status === 'Deferred' ? bossBatch.reason : batchDeliveryPendingMessage;
 }
 
 function awaitingBatchDelivery(merged, bossBatch = {}) {

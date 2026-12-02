@@ -1,8 +1,10 @@
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
 import assert from 'node:assert/strict';
-import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
-import { writeFileSync } from 'node:fs';
+import { cleanProjectAssetUploads, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { S3Client } from '@aws-sdk/client-s3';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 
 export async function actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output }) {
@@ -87,9 +89,190 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
   }
 }
 
+export async function artifactCleanupActionsBrowserChecks({ page, project, service, poll, screenshot, output }) {
+  initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
+  await ensureProjectStores(service);
+  const id = '20261120-artifact-cleanup-actions';
+  const executing = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const previous = service.flows.executor;
+  service.flows.executor = {
+    async run() {
+      executing.resolve();
+      await finish.promise;
+      return { summary: 'Held action finished.' };
+    },
+    close() {},
+  };
+  try {
+    await importBrowserIssue(
+      project,
+      id,
+      `---\nid: ${id}\ntitle: Run alongside cleanup\nstate: backlog\n---\n\n## Original request\n\nCheck the running count.\n`,
+      'open',
+      320
+    );
+    const flow = service.flows.read(service.flows.selected(id));
+    const block = flow.blocks.find(({ kind }) => kind === 'work');
+    await service.flows.action({ action: 'start', issueId: id, blockId: block.id, revision: flow.revision });
+    await executing.promise;
+    // Saving an issue or attempt with S3 configured schedules automatic reconciliation.
+    const cleanup = await prepareArtifactCleanup(project, service);
+    try {
+      await page.goto('/');
+      await page.getByRole('button', { name: '1 action running', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
+      const runningRow = await checkRunningRow(dialog, service.flows, id);
+      await checkArtifactCleanup({ page, cleanup, poll, screenshot, output, runningRow });
+    } finally {
+      await cleanup.close();
+    }
+  } finally {
+    const task = service.flows.active.get(id)?.task;
+    finish.resolve();
+    await Promise.allSettled([task]);
+    service.flows.executor = previous;
+  }
+}
+
+async function prepareArtifactCleanup(project, service) {
+  const { revision, ...config } = readStoreConfig(project);
+  const path = join(project, '.issues/stores.json');
+  const previous = existsSync(path) ? readFileSync(path) : null;
+  const bucket = 'actions-menu-cleanup-fixture';
+  writeStoreConfig(
+    project,
+    {
+      ...config,
+      stores: [
+        ...config.stores,
+        { id: 'cleanup-s3', label: 'Cleanup fixture', kind: 's3', bucket, region: 'us-east-1' },
+      ],
+    },
+    { expectedRevision: revision }
+  );
+  const release = Promise.withResolvers();
+  const deleting = Promise.withResolvers();
+  const scanning = Promise.withResolvers();
+  const releaseScan = Promise.withResolvers();
+  const sha256 = 'a'.repeat(64);
+  const bytes = 1;
+  const send = S3Client.prototype.send;
+  S3Client.prototype.send = async (command) => {
+    assert.equal(command.input.Bucket, bucket);
+    switch (command.constructor.name) {
+      case 'GetBucketVersioningCommand':
+        return {};
+      case 'HeadObjectCommand':
+        return { ContentLength: bytes, ETag: '"fixture"' };
+      case 'DeleteObjectsCommand':
+        deleting.resolve(command.input.Delete.Objects);
+        await release.promise;
+        return {};
+      default:
+        assert.fail('Unexpected S3 command ' + command.constructor.name);
+    }
+  };
+  let task;
+  let restoreRegistry;
+  async function close() {
+    releaseScan.resolve();
+    release.resolve();
+    await task?.catch(() => {});
+    restoreRegistry?.();
+    S3Client.prototype.send = send;
+    if (previous) writeFileSync(path, previous);
+    else rmSync(path, { force: true });
+    await ensureProjectStores(service, { fresh: true });
+  }
+  try {
+    const stores = await ensureProjectStores(service, { fresh: true });
+    const upload = await stores.artifactStores.get('cleanup-s3').describeUpload({ sha256, bytes });
+    const registry = stores.assetUploadRegistry();
+    await registry.registerArtifactUpload(upload, { released: true });
+    const list = registry.list;
+    registry.list = async (prefix, ...args) => {
+      if (prefix === 'artifact-uploads/') {
+        scanning.resolve();
+        await releaseScan.promise;
+      }
+      return list(prefix, ...args);
+    };
+    restoreRegistry = () => {
+      registry.list = list;
+    };
+    return {
+      start() {
+        task = cleanProjectAssetUploads(service);
+        const premature = task.then(() => assert.fail('Artifact cleanup finished before reaching its hold point.'));
+        return {
+          scanning: Promise.race([scanning.promise, premature]),
+          async deleteObject() {
+            releaseScan.resolve();
+            const deleted = await Promise.race([deleting.promise, premature]);
+            assert.deepEqual(deleted, [{ Key: upload.objectKey, ETag: '"fixture"' }]);
+            return deleted;
+          },
+          async finish() {
+            release.resolve();
+            assert.equal(await task, 1);
+          },
+        };
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function checkArtifactCleanup({ page, cleanup, poll, screenshot, output, runningRow }) {
+  const header = page.locator('#project-actions');
+  const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
+  assert.equal(await header.textContent(), '1 action running');
+  const sweep = cleanup.start();
+  await sweep.scanning;
+  await poll(
+    () => header.textContent(),
+    (text) => text === '2 actions running',
+    'Header counts artifact cleanup',
+    5000
+  );
+  const flow = dialog.getByRole('link', { name: runningRow.summary, exact: true });
+  const artifact = dialog.locator('.server-action-card').filter({ hasText: 'Artifact cleanup' });
+  await flow.waitFor();
+  await artifact.getByText('running · asset-cleanup', { exact: true }).waitFor({ timeout: 5000 });
+  const deleted = await sweep.deleteObject();
+  const during = {
+    header: await header.textContent(),
+    rows: await dialog.locator('.server-action-card').allInnerTexts(),
+  };
+  assert.equal(during.rows.length, 2);
+  await screenshot('actions-menu-artifact-cleanup');
+  await sweep.finish();
+  await poll(
+    () => header.textContent(),
+    (text) => text === '1 action running',
+    'Header drops completed artifact cleanup',
+    5000
+  );
+  const completed = artifact.getByText('completed · asset-cleanup', { exact: true });
+  await completed.waitFor({ timeout: 5000 });
+  writeFileSync(
+    join(output, 'actions-menu-artifact-cleanup.json'),
+    JSON.stringify(
+      { during, after: { header: await header.textContent(), cleanup: await completed.textContent() }, deleted },
+      null,
+      2
+    )
+  );
+}
+
 async function checkRunningRow(dialog, flows, id) {
   const { issueNumber, title } = flows.selected(id);
   const summary = dialog.getByRole('link', { name: `#${issueNumber}: ${title}: Work`, exact: true });
+  await summary.waitFor();
   const card = summary.locator('xpath=ancestor::article');
   assert.equal(await card.count(), 1);
   const issueHref = await summary.getAttribute('href');

@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Folder settings repair confirmations after Project Settings",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--project-settings", "--folder-settings"],
+  "source": {
+    "attemptId": "ab543835-bc39-49e7-849e-32764094f71a",
+    "checkout": "c241720eddcfa059bf1877ae73a65510922aeae9",
+    "tree": "464493dc9b907d9810ae1ae946342a4555bb9e5c"
+  }
+}

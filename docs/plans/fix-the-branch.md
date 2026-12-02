@@ -19,17 +19,19 @@ Use the saved repair run to render its state after navigation or refresh.
 | A required branch check failed              | Red, Fix Branch             | Show the failed check and offer to start repair.                                        |
 | Repair running                              | Spinner, Fixing Branch      | Open live progress, command output, and Stop. Repeated clicks do not start another run. |
 | Checked candidate ready                     | Green, Approve Branch Fix   | Open the candidate diff, passed checks, and approval action.                            |
-| Repair failed or needs input                | Red, Fix Branch             | Open the failure or input request, with an explicit retry or continuation.              |
+| Repair failed or stopped                    | Retry Branch Fix            | Show the previous result and offer an explicit retry.                                   |
+| Worker disconnected                         | Red, Review Branch Fix      | Check that the worker stopped, then offer a retry.                                      |
 | Candidate became stale                      | Neutral, Recheck Branch Fix | Explain what changed and recheck before approval.                                       |
 
 Show text and an accessible status alongside color. Progress includes the current
 step, elapsed time, last activity, branch, and retained logs. A server restart or
-lost worker must show an interrupted run requiring reconciliation, rather than a
-spinner that implies work is continuing. Completion remains visible until the
-person reviews it.
+lost worker shows an interrupted run. **Check Worker and Allow Retry** verifies
+that the worker stopped before recovering its matching shared claim. A failed
+recovery shows the reason in the dialog and retains the run. Completion remains
+visible until the person reviews it.
 
-Only a recorded required-check failure marks the branch broken. Missing visual
-proof alone does not. For issue #161, show the actual Fallow diagnostic first,
+An unresolved merge or a recorded required-check failure marks the branch broken.
+Missing visual proof alone does not. For issue #161, show the actual Fallow diagnostic first,
 then explain that it prevented collection of Discuss-tab proof. Retain the
 revision and whether the finding was inherited or introduced by issue changes.
 
