@@ -218,7 +218,7 @@
 
   function closureProofSummary(subIssues, groupProof, issueId) {
     if (groupProof?.kind === 'boss-batch') return bossProofSummary(groupProof, issueId);
-    return featureCheckSummary(groupProof?.featureProof) + subIssueSummary(subIssues, groupProof);
+    return subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof?.featureProof);
   }
 
   function bossProofSummary(groupProof, issueId) {
@@ -250,7 +250,17 @@
     const hosted = outstandingHosted
       .map(({ check, reason }) => `<li>${esc(check)}${reason ? ` · ${esc(reason)}` : ''}</li>`)
       .join('');
-    return proofSection('Requested feature checks', checks) + proofSection('Outstanding hosted proof', hosted);
+    return (
+      featureReplayStatus(current) +
+      proofSection('Requested feature checks', checks) +
+      proofSection('Outstanding hosted proof', hosted)
+    );
+  }
+
+  function featureReplayStatus(current = {}) {
+    if (current.status === 'passed') return '<p>Feature replay passed</p>';
+    if (current.reason) return `<p>Delivery verification pending · ${esc(current.reason)}</p>`;
+    return '';
   }
 
   function proofSection(title, rows) {
