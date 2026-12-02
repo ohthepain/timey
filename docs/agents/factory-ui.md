@@ -11,7 +11,9 @@ hosts.
 A blocked update keeps Factory running. The banner explains the blocker and
 offers **Retry checkout update** after it is resolved. If the checkout has
 local changes, save those changes before retrying. If Git has an unfinished
-operation, inspect it in the installed checkout.
+operation, inspect it in the installed checkout. If a manual restart starts
+Factory on the same target branch at a revision containing the requested merge,
+Factory clears the saved request and its warning.
 
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and

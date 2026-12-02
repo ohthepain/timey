@@ -48,6 +48,15 @@ function includesCommit(checkout, tip, revision) {
   }
 }
 
+function runningRevisionIncludes(runtime = {}, request) {
+  if (![runtime.branch === request.branch, /^[a-f0-9]{40}$/.test(request.revision)].every(Boolean)) return false;
+  try {
+    return includesCommit(runtime.checkout, runtime.revision, request.revision);
+  } catch {
+    return false;
+  }
+}
+
 async function updateCheckout({ checkout, revision: runningRevision }, { repository, remote, branch, revision }) {
   requireClean(checkout, branch);
   assertFlowRemote({ checkout }, remote, repository, 'fetch');
@@ -154,8 +163,7 @@ export function createBossAutoRestart(service, generation, speak = speakOnHost) 
     return true;
   }
 
-  async function ready() {
-    const [request = {}] = queue;
+  function resumeInterrupted(request = {}) {
     if (request.phase === 'updating') {
       set(request, {
         phase: 'blocked',
@@ -163,6 +171,15 @@ export function createBossAutoRestart(service, generation, speak = speakOnHost) 
       });
     }
     if (request.phase === 'restarting') return finish(request);
+  }
+
+  async function ready() {
+    const [request = {}] = queue;
+    const runtime = service.runtimeIdentity;
+    if ([request.phase === 'restarting', runtime?.revision === request.revision].every(Boolean)) return finish(request);
+    const outstanding = queue.filter((entry) => !runningRevisionIncludes(runtime, entry));
+    if (outstanding.length !== queue.length) save(outstanding);
+    return resumeInterrupted(queue[0]);
   }
 
   async function finish(request) {
