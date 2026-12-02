@@ -1,3 +1,4 @@
+import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
@@ -3343,6 +3344,35 @@ try {
     await page.locator('#issue-title').filter({ hasText: 'Keep results and status visible' }).waitFor();
     assert.equal(await page.locator('#issue-results').isVisible(), false);
     assert.equal(await page.locator('#playback-status').textContent(), '');
+    const flow = service.flows.read(service.flows.selected(resultsIssueId));
+    const work = flow.blocks.find(({ kind }) => kind === 'work');
+    work.attempts.push({
+      id: 'ordered-work-replay',
+      status: 'completed',
+      result: {
+        focusedTests: [['node', 'scripts/flow-browser.mjs', '--local-notes']],
+        orderedBrowserReplay: {
+          candidate: { head: candidate.revision, tree: candidate.tree },
+          command: ['node', 'scripts/flow-browser.mjs', '--local-notes', '--pinned-chat-composer'],
+          exit: 1,
+          firstUnexpectedResponse: {
+            scenario: 'Pinned chat composer retains its conversation across Factory navigation',
+            path: '/api/project-discuss-action',
+            status: 400,
+          },
+        },
+      },
+    });
+    await service.flows.store.save(flow, flow.revision);
+    await page.reload();
+    await page
+      .locator('#issue-results-message')
+      .filter({
+        hasText: /Ordered browser replay failed.*Pinned chat composer.*HTTP 400/,
+      })
+      .waitFor();
+    assert.equal(await page.locator('#playback-status').textContent(), '');
+    await screenshot('issue-results-ordered-browser-replay');
     if (issueId) await page.goto('/?issue=' + issueId);
   });
   await check(humanInputCheck, async () => {
@@ -3701,6 +3731,10 @@ try {
         results,
         passed,
         failure,
+        firstUnexpectedResponse: firstUnexpectedResponse(
+          logs.responses,
+          logs.unexpected.flatMap(({ errors }) => errors)
+        ),
         limitations: [
           'Execution is injected and deterministic. This proves real browser, HTTP, service and persistence behavior without running models or external publication.',
         ],

@@ -905,6 +905,18 @@ reads that declaration and the quoted flags in the candidate's
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.
+For Factory changes spanning scenarios that share browser state, run those
+scenarios together from the clean committed Work candidate. In the Work
+manifest, set `orderedBrowserReplay.results` to the browser runner's
+`results.json` path and optionally set `orderedBrowserReplay.comparison` to the
+results from the same command on a comparison commit. The runner records the
+actual execution order and identifies the request's scenario when a later
+console check detects an unexpected HTTP response. Work retains this evidence
+alongside passing focused checks. An open replay failure appears in Results and
+carries through Update Branch and Publish. Merge reruns the same command on
+the candidate and records that run in the delivery receipt. Only a passing
+matching replay on the current revision clears the warning.
+
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or
 joined with `=`. It stores both forms as the same command.

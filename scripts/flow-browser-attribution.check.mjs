@@ -27,7 +27,9 @@ for (const [fault, scenario, diagnostic] of [
     if (run.error) throw run.error;
     const terminal = run.stdout + run.stderr;
     assert.equal(run.status, 1, terminal);
-    const { candidate, results, failure } = JSON.parse(readFileSync(join(output, 'results.json'), 'utf8'));
+    const { candidate, results, failure, firstUnexpectedResponse } = JSON.parse(
+      readFileSync(join(output, 'results.json'), 'utf8')
+    );
     assert.deepEqual(
       results.map(({ name, passed }) => [name, passed]),
       scenario === discuss
@@ -52,9 +54,11 @@ for (const [fault, scenario, diagnostic] of [
       assert.equal(response?.path, '/api/project-discuss-action');
       assert.equal(response?.status, 400);
       assert.equal(response?.scenario, discuss);
+      assert.deepEqual(firstUnexpectedResponse, { scenario: discuss, path: response.path, status: 400 });
       const recorded = unexpected.find((record) => record.scenario === discuss);
       assert.ok(recorded?.errors.some(({ body }) => body === response.body));
     }
+    if (fault !== 'discuss-response') assert.equal(firstUnexpectedResponse, undefined);
     if (fault === 'notes-console') assert.equal(consoleEntry?.scenario, notes);
     writeFileSync(
       join(directory, fault + '.json'),
@@ -65,6 +69,7 @@ for (const [fault, scenario, diagnostic] of [
           fault,
           results,
           response,
+          firstUnexpectedResponse,
           consoleEntry,
           unexpected,
           terminal,
