@@ -192,10 +192,14 @@ export function deliveryFeatureProof(root, receipt, repairs = []) {
   const commands = workFocusedCommands(workProof.attempts);
   const outstandingHosted = outstandingHostedChecks(workProof);
   if (!outstandingHosted.length && !requiresFeatureProof(workProof, candidate, delivered, commands, repairs)) return;
+  const retainedWork = workProof.attempts.filter(
+    ({ focusedTests, file }) => focusedTests?.length && retainedProofFile(root, file)
+  );
   const replay = { workProof, commands, replays: receiptReplays(receipt) };
   return {
     requested: workProof.requested,
     commands,
+    retainedWork,
     outstandingHosted,
     ...featureTimeline(root, receipt, delivered, repairs, replay),
   };
@@ -300,7 +304,7 @@ function focusedCheck(root, candidate, replays, repair, command, work) {
 function matchesWork(root, candidate, attempt) {
   return (
     receiptMatches({ commit: attempt.head, tree: attempt.tree }, candidate.commit, candidate.tree) &&
-    replayLogRetained(root, attempt.file)
+    retainedProofFile(root, attempt.file)
   );
 }
 
@@ -363,7 +367,7 @@ function coveredScenarios(replay, command) {
 }
 
 function replayStatus(root, candidate, replay, command) {
-  if (!replayLogRetained(root, replay?.log)) return 'missing';
+  if (!retainedProofFile(root, replay?.log)) return 'missing';
   if (!flowBrowserCommand(command)) return commandExitStatus(replay);
   return browserReplayStatus(readEvidence(root, replay.results), candidate, replay, command);
 }
@@ -421,7 +425,7 @@ export function receiptDeliveredBrowserReplay(root, receipt, candidate, delivere
 function verifiedReplay(root, browser, head, tree) {
   if (!replayMatches(browser, head, tree)) return;
   const result = readEvidence(root, browser.results);
-  if (observedReplayMatches(result, head, tree) && replayLogRetained(root, browser.log)) return browser;
+  if (observedReplayMatches(result, head, tree) && retainedProofFile(root, browser.log)) return browser;
 }
 
 function receiptMatches(candidate, head, tree) {
@@ -445,10 +449,10 @@ function observedCandidateMatches(candidate, head, tree) {
   return candidate.clean !== false && candidate.revision === head && candidate.tree === tree;
 }
 
-function replayLogRetained(root, log) {
-  if (!log) return false;
+function retainedProofFile(root, file) {
+  if (!file?.sha256) return false;
   try {
-    return Boolean(retainedEvidencePath(root, log.path, log.sha256));
+    return Boolean(retainedEvidencePath(root, file.path, file.sha256));
   } catch {
     return false;
   }

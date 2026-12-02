@@ -853,8 +853,16 @@ delivery manifest, and Retro delivery receipt export link that browser proof
 with its repair round, environment, and digest. The Work proof keeps its own
 candidate identity and focused commands. For tree-changing repairs, the receipt
 records the feature replay or the evidence gap at each repaired candidate.
-Close rechecks the replay attachments for the delivered candidate. Passing CI
-alone does not establish that the requested feature was replayed.
+Close shows retained Work proof with its source attempt, candidate commit and
+tree, and artifact link. It reports Merge replay and outstanding hosted proof
+separately. A replay applies only when its commit and tree match the delivered
+candidate. Passing CI alone does not establish that the requested feature was
+replayed.
+
+`node scripts/flow-browser.mjs --close-feature-proof` opens Close for a saved
+receipt, reads the linked Work log, and checks the hosted proof status. It
+exercises absent replays, including when Work passed on the same candidate,
+replays for another commit or tree, and a passing replay for the delivered candidate.
 
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.

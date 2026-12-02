@@ -240,9 +240,10 @@ the decision.
 
 Closing a Boss batch shows every integrated issue from the sealed batch. Each
 focused command or named check needs passing retained evidence on the final
-PR candidate commit and tree. Several results can cover different checks. Full
-suite and CI results do not replace the contribution checks. Outstanding checks
-pause automatic Close. An explicit Close can use the existing outstanding-proof
+PR candidate commit and tree. Several results can cover different checks. Close
+shows the retained full-suite and required CI results alongside the contribution
+checks. Outstanding contribution checks still pause automatic Close. An explicit
+Close can use the existing outstanding-proof
 confirmation, and the closure record keeps the checklist and the decision.
 
 ## Verify a live check from Investigate
