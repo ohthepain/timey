@@ -1,25 +1,43 @@
 (() => {
+  const retryLabel = 'Retry Branch Fix';
   const labels = {
     idle: 'Fix Branch',
     broken: 'Fix Branch',
     running: 'Fixing Branch',
     stopping: 'Stopping Branch Fix',
     ready: 'Approve Branch Fix',
-    failed: 'Fix Branch',
-    stopped: 'Fix Branch',
+    failed: retryLabel,
+    stopped: retryLabel,
     interrupted: 'Review Branch Fix',
+    retryable: retryLabel,
     stale: 'Recheck Branch Fix',
     passed: 'Branch Checks Passed',
     applied: 'Branch Fix Applied',
   };
+  const dialogLabels = { ...labels, stale: 'Recheck Branch', passed: 'Recheck Branch', applied: 'Recheck Branch' };
+  const actionProgress = {
+    'update-worktree': 'Fixing the branch…',
+    'branch-repair-reconcile': 'Checking whether the previous worker stopped…',
+  };
+  const recoveryProgress = { retryable: 'The previous worker stopped. Its run is saved and you can retry.' };
+  const hasConflicts = (environment) => Boolean(environment?.merge?.conflicts?.length);
+  const selectedIssue = (view) => view?.issue?.id;
   window.createBranchRepairUI = ({ button, action, isBusy }) => {
     const dialog = document.getElementById('branch-repair-dialog');
+    const actionError = document.getElementById('branch-repair-action-error');
+    const spinner = document.createElement('span');
+    spinner.className = 'status-icon active-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    const buttonLabel = document.createTextNode('');
+    button.replaceChildren(spinner, buttonLabel);
     let view;
     let issueId;
-    let pending = false;
+    let pendingCommand;
+    let updateAttempted = false;
     const find = (name) => dialog.querySelector(`[data-repair-${name}]`);
     const busy = (status) => ['running', 'stopping'].includes(status);
-    const actionIsPending = () => pending || isBusy();
+    const actionIsPending = () => Boolean(pendingCommand) || isBusy();
+    const updateRetryLabel = (status) => (updateAttempted && status === 'broken' ? retryLabel : null);
     function render() {
       const repair = view?.branchRepair || { status: 'idle' };
       const status = repair.status;
@@ -39,26 +57,22 @@
     }
     function renderButton(repair) {
       const status = repair.status;
-      button.replaceChildren();
-      if (busy(status)) {
-        const spinner = document.createElement('span');
-        spinner.className = 'status-icon active-spinner';
-        spinner.setAttribute('aria-hidden', 'true');
-        button.append(spinner, ' ');
-      }
-      button.append(labels[status] || 'Fix Branch');
-      button.title =
-        repair.error ||
-        repair.failure?.summary ||
-        repair.step ||
-        'Repair checks that prevent work on this issue branch.';
+      spinner.hidden = !busy(status);
+      const label = (busy(status) ? ' ' : '') + (updateRetryLabel(status) ?? labels[status]);
+      if (buttonLabel.data !== label) buttonLabel.data = label;
+      button.title = [
+        repair.error,
+        repair.failure?.summary,
+        repair.step,
+        'Repair checks that prevent work on this issue branch.',
+      ].find(Boolean);
     }
     function repairError(repair) {
       if (repair.error) return repair.error;
       if (repair.status === 'stale')
         return 'The issue or repair candidate changed. Start a fresh check before approval.';
       if (repair.status === 'interrupted')
-        return 'The worker is no longer connected. Its candidate and logs are retained. Confirm the old worker has stopped before allowing a retry.';
+        return 'The worker disconnected. Check that it has stopped before retrying. Its candidate and logs are saved.';
       return '';
     }
     function renderDetails(repair) {
@@ -79,49 +93,54 @@
     function renderActions(repair, ineligible, actionPending) {
       const status = repair.status;
       find('command').hidden = busy(status) || status === 'interrupted';
-      find('command').textContent = commandLabel(repair);
+      window.timeyView.text(find('command'), updateRetryLabel(status) ?? dialogLabels[status]);
       find('command').disabled = Boolean(ineligible || actionPending);
-      find('stop').hidden = !busy(status);
-      find('stop').disabled = status === 'stopping' || actionPending;
       find('reconcile').hidden = status !== 'interrupted';
       find('reconcile').disabled = actionPending;
+      renderStop(status, actionPending);
+    }
+    function renderStop(status, actionPending) {
+      const stop = find('stop');
+      stop.hidden = !busy(status);
+      stop.disabled = status === 'stopping' || actionPending;
     }
     function statusMessage(repair) {
       return [
+        actionProgress[pendingCommand],
+        recoveryProgress[repair.status],
         view?.branchUpdateSummary,
         repair.step,
         repair.failure?.summary,
         'Run the blocking checks and prepare a branch repair for review.',
       ].find(Boolean);
     }
-    function commandLabel(repair) {
-      const command = nextCommand(repair);
-      if (command === 'update-worktree') return 'Retry Update Branch';
-      if (command === 'branch-repair-approve') return 'Approve Branch Fix';
-      return ['stale', 'failed', 'stopped', 'passed', 'applied'].includes(repair.status)
-        ? 'Recheck Branch'
-        : 'Fix Branch';
-    }
     function nextCommand(repair) {
       if (repair.failure?.kind === 'merge-conflict') return 'update-worktree';
       return repair.status === 'ready' ? 'branch-repair-approve' : 'branch-repair-start';
     }
     async function perform(command) {
-      if (actionIsPending() || view?.issue?.id !== issueId) return;
-      pending = true;
+      if (actionIsPending()) return;
+      pendingCommand = command;
+      if (command === 'update-worktree') updateAttempted = true;
+      actionError.hidden = true;
       render();
       try {
-        const repair = view.branchRepair;
-        const result = await action(command, { repairId: repair?.id, candidateTree: repair?.candidateTree });
-        if (result?.flow) update(result);
+        const { id: repairId, candidateTree } = view.branchRepair ?? {};
+        await action(command, { repairId, candidateTree }, { errorId: actionError.id });
       } finally {
-        pending = false;
+        pendingCommand = undefined;
         render();
       }
     }
     function update(next) {
-      if (issueId && next?.issue?.id !== issueId) dialog.close();
-      issueId = next?.issue?.id;
+      const nextIssueId = selectedIssue(next);
+      if (nextIssueId !== issueId) {
+        dialog.close();
+        actionError.hidden = true;
+        updateAttempted = false;
+      }
+      if (!hasConflicts(next?.environment)) updateAttempted = false;
+      issueId = nextIssueId;
       view = next;
       render();
     }

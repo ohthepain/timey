@@ -53,6 +53,7 @@ async function recordWork(store) {
     action('store-task', 'y', 'running', 'Shared storage is unavailable.', true),
     action('review', 'z', 'running', 'Waiting for required PR review', true),
   ]);
+  await store.sample({ runner: 'server-1', name: 'Runner 1', at: iso(0), heap: 28_000_000, actions: [] });
   await store.sample({ runner: 'server-1', name: 'Runner 1', at: iso(1), heap: 30_000_000, actions: first });
   await store.sample({ runner: 'server-2', name: 'Runner 2', at: iso(1), heap: 20_000_000, actions: second });
   await store.sample({ runner: 'server-1', name: 'Runner 1', at: iso(9), heap: 33_000_000, actions: [] });
@@ -210,7 +211,7 @@ async function prepare(t, output, store) {
   });
   const browser = await chromium.launch({ headless: true, channel: 'chrome' });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 950 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1080 } });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   return page;
 }
@@ -226,7 +227,7 @@ async function plotDimensions(page) {
   await page.waitForFunction((path) => {
     const plots = [...document.querySelectorAll(path)];
     return (
-      plots.length === 4 &&
+      plots.length === 3 &&
       plots.every(
         (plot) =>
           Math.abs(plot.width - plot.clientWidth * devicePixelRatio) <= 1 &&
@@ -243,18 +244,66 @@ async function plotDimensions(page) {
   );
 }
 
+function chartLayout(view) {
+  return view.evaluate((grid) => {
+    const bounds = grid.getBoundingClientRect();
+    return [...grid.children].map((card) => {
+      const { left, top, width, bottom } = card.getBoundingClientRect();
+      return {
+        title: card.querySelector('h3').textContent,
+        unit: card.querySelector('[data-unit]').textContent,
+        legend: [...card.querySelectorAll('li')].map((entry) => entry.textContent.trim()),
+        fullWidth: left === bounds.left && width === bounds.width,
+        top,
+        bottom,
+      };
+    });
+  });
+}
+
+function renderedSeries(panel) {
+  return panel.locator('.telemetry-card').evaluateAll((cards) =>
+    cards.map((card) => {
+      const canvas = card.querySelector('canvas');
+      const { width, height } = canvas;
+      const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+      const colors = new Set(new Uint32Array(pixels.buffer));
+      const legendColors = [...card.querySelectorAll('[data-series-color]')].map((swatch) => {
+        const rgb = getComputedStyle(swatch).color.match(/\d+/g).map(Number);
+        return new Uint32Array(Uint8Array.of(...rgb, 255).buffer)[0];
+      });
+      return { drawn: legendColors.every((color) => colors.has(color)), bitmap: canvas.toDataURL() };
+    })
+  );
+}
+
 async function verifyCharts(page, output) {
   await page.getByRole('tab', { name: 'Metrics' }).click();
   const panel = page.getByRole('tabpanel', { name: 'Metrics' });
   await customDate(panel);
   await panel.locator('[data-until="2026-09-02T00:00:00.000Z"]').first().waitFor();
-  const labels = await panel.locator('.telemetry-legend li').allTextContents();
-  assert.ok(
-    labels.some((label) => label.includes('Runner 2')),
-    labels.join(' | ')
-  );
   const charts = panel.locator('.telemetry-card');
-  assert.equal(await charts.count(), 4);
+  await plotDimensions(page);
+  const layout = await chartLayout(panel.locator('[data-view]'));
+  assert.deepEqual(
+    layout.map(({ title }) => title),
+    ['Work and issue activity', 'GitHub CI test failures', 'Node.js heap usage']
+  );
+  assert.deepEqual(
+    layout.map(({ unit }) => unit),
+    ['Count', 'Count', 'MiB']
+  );
+  assert.deepEqual(
+    layout.map(({ legend }) => legend),
+    [
+      ['Active actions', 'Active issues', 'Issues opened', 'Issues closed'],
+      ['Failed executions'],
+      ['Runner 1', 'Runner 2'],
+    ]
+  );
+  assert.ok(layout.every(({ fullWidth, top }, index) => fullWidth && top >= (layout[index - 1]?.bottom ?? 0)));
+  const before = await renderedSeries(panel);
+  assert.ok(before.every(({ drawn }) => drawn));
   const original = await charts.evaluateAll((nodes) => nodes.map(({ dataset }) => dataset.until));
   const changed = page.waitForResponse((response) => response.url().includes('/api/project-metrics'));
   await panel.getByLabel('To', { exact: true }).fill('2026-09-02');
@@ -262,11 +311,14 @@ async function verifyCharts(page, output) {
   const expected = '2026-09-03T00:00:00.000Z';
   await panel.locator(`[data-until="${expected}"]`).last().waitFor();
   const updated = await charts.evaluateAll((nodes) => nodes.map(({ dataset }) => dataset.until));
-  assert.deepEqual(original, Array(4).fill('2026-09-02T00:00:00.000Z'));
-  assert.deepEqual(updated, Array(4).fill(expected));
+  assert.deepEqual(original, Array(3).fill('2026-09-02T00:00:00.000Z'));
+  assert.deepEqual(updated, Array(3).fill(expected));
   const dimensions = await plotDimensions(page);
+  const after = await renderedSeries(panel);
+  assert.ok(after.every(({ drawn, bitmap }, index) => drawn && bitmap !== before[index].bitmap));
+  await panel.getByRole('heading', { name: 'Metrics', exact: true }).click();
   await page.screenshot({ path: join(output, 'metrics.png') });
-  return { original, updated, dimensions };
+  return { original, updated, dimensions, layout };
 }
 
 async function verifyTestLayouts(page, output) {
@@ -300,7 +352,43 @@ async function verifyTestLayouts(page, output) {
   }
 }
 
-test('Factory telemetry reads project totals and GitHub attempt results and switches chart ranges and test layouts', async (t) => {
+async function recordChartActivity(store) {
+  const issues = Array.from({ length: 48 }, (_, index) => 'fixture-issue-' + index);
+  await store.issueEvents(
+    issues.flatMap((issue, index) => [
+      { issue, kind: 'opened', at: iso(180 + 240 * (index % 10)) },
+      { issue, kind: 'closed', at: iso(300 + 240 * (index % 10)) },
+    ]),
+    iso(0)
+  );
+  for (const [index, count] of [5, 11, 9, 15, 13, 9, 14, 18, 12, 16].entries()) {
+    const at = iso(180 + 270 * index);
+    await store.sample({
+      runner: 'server-1',
+      name: 'Runner 1',
+      at,
+      heap: (31 + index * 2) * 1024 ** 2,
+      actions: issues.slice(0, count).map((issue, item) => ({ id: 'work-' + item, issues: [issue] })),
+    });
+    await store.sample({
+      runner: 'server-2',
+      name: 'Runner 2',
+      at,
+      heap: (19 + index) * 1024 ** 2,
+      actions: [{ id: 'merge-1', issues: [issues[0]] }],
+    });
+    await store.importAttempt({
+      run: 100 + index,
+      attempt: 1,
+      at,
+      complete: true,
+      tests: Array.from({ length: 1 + (count % 3) }, (_, execution) => ({ execution, status: 'failed' })),
+    });
+  }
+  return issues;
+}
+
+test('Factory Metrics renders three full-width charts with bounded legends and a shared range', async (t) => {
   const parent = join(import.meta.dirname, '../.issues/evidence');
   mkdirSync(parent, { recursive: true });
   const output = mkdtempSync(join(parent, 'factory-telemetry-'));
@@ -309,7 +397,7 @@ test('Factory telemetry reads project totals and GitHub attempt results and swit
   await recordWork(store);
   const ci = await verifyCI(store);
   const metrics = await store.metrics(...range);
-  assert.deepEqual(metrics.heap.map(({ name }) => name).sort(), ['Runner 1', 'Runner 1', 'Runner 2']);
+  assert.deepEqual(metrics.heap.map(({ name }) => name).sort(), ['Runner 1', 'Runner 1', 'Runner 1', 'Runner 2']);
   assert.deepEqual(
     metrics.work.map(({ actions, issues }) => [Number(actions), Number(issues)]),
     [
@@ -325,10 +413,25 @@ test('Factory telemetry reads project totals and GitHub attempt results and swit
     metrics.failures.reduce((count, { count: amount }) => count + Number(amount), 0),
     5
   );
+  const issues = await recordChartActivity(store);
   const page = await prepare(t, output, store);
   const charts = await verifyCharts(page, output);
+  writeFileSync(
+    join(output, 'factory-telemetry.json'),
+    JSON.stringify({ metrics, ci, charts, issues }, null, 2) + '\n'
+  );
+  t.diagnostic('Evidence ' + output);
+});
+
+test('Factory Tests switches layouts with the same date range and filters', async (t) => {
+  const parent = join(import.meta.dirname, '../.issues/evidence');
+  mkdirSync(parent, { recursive: true });
+  const output = mkdtempSync(join(parent, 'factory-telemetry-'));
+  const store = createFactoryTelemetryStore(postgres(t, output), 'example/project');
+  await store.init();
+  await verifyCI(store);
+  const page = await prepare(t, output, store);
   await verifyTestLayouts(page, output);
-  writeFileSync(join(output, 'factory-telemetry.json'), JSON.stringify({ metrics, ci, charts }, null, 2) + '\n');
   t.diagnostic('Evidence ' + output);
 });
 

@@ -11,11 +11,22 @@ import { contributionDelivered, issueContribution } from './flow-issue-contribut
 const activeDependency = ({ type, cleared }) => type === 'dependency' && !cleared;
 const typed = (id) => [id, 'typed'];
 
-function reportDelivered(flows, issue) {
-  return (
-    (issue.closed && ['fixed', 'fixed-by'].includes(issue.closure?.reason)) ||
-    Boolean(mergedDelivery(flows.read(issue)))
-  );
+async function reportDelivered(flows, issue) {
+  if (acceptedAsFixed(issue)) return true;
+  const flow = flows.read(issue);
+  const receipt = mergedDelivery(flow);
+  if (!receipt?.batch) return Boolean(receipt);
+  return deliveredBatchReport(await flows.bossContribution(flow), flow.reopen, receipt.batch.issue);
+}
+
+function deliveredBatchReport({ status, issue: batchIssue } = {}, reopen = {}, issue) {
+  if (status === 'Deferred') return false;
+  if (!reopen.deferredBatch) return true;
+  return [status === 'Delivered', batchIssue === issue].every(Boolean);
+}
+
+function acceptedAsFixed(issue) {
+  return issue.closed && ['fixed', 'fixed-by'].includes(issue.closure?.reason);
 }
 
 class FlowIssueDependencies {
@@ -84,10 +95,11 @@ class FlowIssueDependencies {
     return this.externalBlocker(external, flow, targetRevision);
   }
 
-  externalBlocker(external, flow, targetRevision) {
+  async externalBlocker(external, flow, targetRevision) {
     for (const [id, kind] of external) {
       const source = this.flows.selected(id);
-      if (!this.delivered(source, kind, flow, targetRevision)) return `Blocked by ${source.title} (${source.id}).`;
+      if (!(await this.delivered(source, kind, flow, targetRevision)))
+        return `Blocked by ${source.title} (${source.id}).`;
     }
     return null;
   }
@@ -95,6 +107,22 @@ class FlowIssueDependencies {
 
 export function flowIssueDependencies(flows, proposed = new Map()) {
   return new FlowIssueDependencies(flows, proposed);
+}
+
+export async function bossBatchPrerequisites(flows, ids) {
+  const graph = flowIssueDependencies(flows);
+  const included = ids.map((id) => flows.selected(id));
+  const prerequisites = new Map();
+  for (const issue of included) {
+    const children = groupChildren(issue).map(({ id }) => flows.selected(id));
+    const references = await Promise.all([issue, ...children].map((entry) => graph.references(entry)));
+    const owners = references.flatMap((entries) => [...entries.keys()].map((id) => flows.groups.masterId(id) ?? id));
+    prerequisites.set(
+      issue.id,
+      [...new Set(owners)].filter((id) => id !== issue.id)
+    );
+  }
+  return prerequisites;
 }
 
 export async function issueDependencyBlocker(flows, issue, flow) {

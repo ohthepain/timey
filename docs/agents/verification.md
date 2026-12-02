@@ -29,8 +29,11 @@ model is used.
 
 `node scripts/flow-browser.mjs --ci-part=1a --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run
-chats. It waits for Night Run tabs to become enabled after the planner opens
-before switching runs by keyboard.
+chats. The pinned composer scenario measures the Project Discuss sidebar at
+default and expanded composer heights, including a narrow viewport, and checks
+the issue layout while the composer stays pinned. It records those bounds in
+`pinned-chat-composer.json`. It waits for Night Run tabs to become enabled after
+the planner opens before switching runs by keyboard.
 The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
@@ -1426,8 +1429,11 @@ uses Factory's supplied instructions so it can start with a conflicted skill fil
 `flow-result` blocker of `human-input` or a permission denial stops the loop early.
 Only a fully staged resolution is committed. Failed attempts retain the merge.
 Unresolved conflicts turn Fix Branch red after the operation stops, including
-when an older repair record is stale or passed. The dialog offers Retry Update
-Branch after automatic recovery has failed; it reuses the guarded update path.
+when an older repair record is stale or passed. The dialog offers **Fix Branch**
+on the first attempt and **Retry Branch Fix** if that attempt leaves conflicts.
+Both use the guarded update path. If the repair worker disconnects, **Check
+Worker and Allow Retry** verifies that the worker stopped before allowing a
+retry. Action errors appear inside the dialog.
 `flow-executor.check.mjs` checks recovery on a later attempt, exhaustion, and human
 input. `--branch-repair` checks the red fallback and retry through the real UI.
 `flow.check.mjs` checks that Start and Resume recover a pending branch merge

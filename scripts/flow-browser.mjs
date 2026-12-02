@@ -99,7 +99,7 @@ import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-comp
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
 import { assetStorageBrowserChecks } from './flow-browser-asset-storage.mjs';
-import { projectSettingsBrowserChecks } from './flow-browser-project-settings.mjs';
+import { autoRestartBrowserChecks, projectSettingsBrowserChecks } from './flow-browser-project-settings.mjs';
 import { aiTextBrowserChecks } from './flow-browser-ai-text.mjs';
 import { flowActionTimeoutBrowserChecks, interfaceStateBrowserChecks } from './flow-browser-interface-state.mjs';
 import { inboxChatBrowserChecks } from './flow-browser-inbox-chat.mjs';
@@ -998,6 +998,9 @@ try {
     withQueueConfiguration({ page, project, root }, () =>
       projectSettingsBrowserChecks({ page, project, service, logs, poll, screenshot, output, candidate })
     )
+  );
+  await check(flowBrowserScenarioNames['--boss-auto-restart'], () =>
+    autoRestartBrowserChecks({ page, service, screenshot, output, candidate })
   );
   await check(assetStorageCheck, () => assetStorageBrowserChecks({ page, output, poll, screenshot }));
   await check(storesCheck, () => issueStoresBrowserChecks({ page, project, service, logs, poll, screenshot }));
