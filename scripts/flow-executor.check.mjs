@@ -1408,8 +1408,12 @@ test('Merge retains repaired check results and earlier Work proof through the Ar
     if (!repairHeads.length) assert.match(gitAt(checkout, 'ls-files', '-u'), /source.txt/);
     writeFileSync(join(checkout, 'source.txt'), `Work and target source, repair ${repairHeads.length + 1}.\n`);
     gitAt(checkout, 'add', 'source.txt');
-    if (repairHeads.length) failCoordinationReplay(checkout, gitAt);
-    gitAt(checkout, 'commit', '-m', 'Repair candidate');
+    if (repairHeads.length) {
+      failCoordinationReplay(checkout, gitAt);
+      gitAt(checkout, 'commit', '-m', 'Repair candidate');
+    } else {
+      gitAt(checkout, 'commit', '--no-edit');
+    }
     repairHeads.push(gitAt(checkout, 'rev-parse', 'HEAD'));
     await repairTurn(...args);
     const path = '.issues/merge-target-update.json';
