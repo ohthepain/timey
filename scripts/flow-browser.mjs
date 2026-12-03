@@ -1020,7 +1020,17 @@ try {
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
-  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output, candidate }));
+  await check(masterIssuesCheck, () =>
+    masterIssueBrowserChecks({
+      page,
+      project,
+      root,
+      output,
+      candidate,
+      poll,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(manualSubIssueRemovalCheck, () =>
     manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
   );
@@ -1077,7 +1087,16 @@ try {
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--project-night'], () =>
-    projectNightBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
+    projectNightBrowserChecks({
+      page,
+      project,
+      service,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--discuss-ui-design'], () =>
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
@@ -3149,7 +3168,9 @@ try {
     assert.equal(saved.closure.details, 'Already covered by issue #44');
     assert.equal(saved.accepted_result, undefined);
   });
-  await check('Manual Fixed accepts retained Flow investigation evidence after confirmed delivery', async () => {
+  await check(flowBrowserScenarioNames['--manual-fixed-investigation'], async () => {
+    ensureFixtureLifecycle();
+    installBrowserHumanInput(project, root);
     issueId = '20261116-manual-fixed-fixture';
     await importBrowserIssue(
       project,

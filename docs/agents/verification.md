@@ -42,7 +42,8 @@ screenshots of the review and result.
 draft and a folder toolbar. It uses a fixture provider across two folders,
 checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
-model is used.
+model is used. The report deletion check also returns to Night Run from an
+issue preview while its live snapshot is pending, using the visible header tab.
 
 `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run
@@ -1610,8 +1611,10 @@ to check the sidebar console after the intentional Close and heap errors. Each
 expected failed response accounts for one matching console entry.
 
 `node scripts/flow-browser.mjs --ci-part=1a --master-issues` checks hierarchy,
-badges, and navigation to child issues. The fixture answers health probes in
-the browser to keep restart recovery from interrupting those checks.
+badges, and navigation to child issues. It waits for the full set of fixture
+rows in the sidebar and the Issues tab before measuring their layout. The
+fixture answers health probes in the browser to keep restart recovery from
+interrupting those checks.
 `node --test scripts/flow-startup.check.mjs` checks that rapid issue-stream
 reconnects reuse filesystem watchers and that an idle project releases them.
 

@@ -122,6 +122,7 @@ export const flowBrowserScenarioNames = {
   '--publish-preview': 'Publish previews the exact description and refreshes it before any remote write',
   '--issue-playback': 'Issue Start and Resume respect No new actions and run Update Branch without confirmation',
   '--issue-header-close': 'The issue header closes with a reason and runs only Cleanup by default',
+  '--manual-fixed-investigation': 'Manual Fixed accepts retained Flow investigation evidence after confirmed delivery',
   '--timers': 'Block timers reset for each attempt and stop at the last saved time after disconnect',
   '--proposals': proposalsCheck,
   '--delayed-delete': proposalsCheck,

@@ -658,8 +658,22 @@ function watchSequentialWork(flows, project, candidate) {
   const original = flows.executor;
   flows.executor = {
     ...original,
-    async run({ block, attempt, issue, input }) {
+    async run({ block, attempt, issue, input, flow }) {
       if (block.kind === 'publish') return fixturePublication(issue.id, input, calls);
+      if (block.kind === 'merge') {
+        const { pr, branch, url } = flow.destination;
+        return {
+          summary: 'Fixture Merge confirmed delivery.',
+          result: {
+            pr,
+            branch,
+            url,
+            head: candidate.head,
+            revision: candidate.head,
+            mergedAt: new Date().toISOString(),
+          },
+        };
+      }
       if (block.kind === 'work') {
         await recordFixtureWork(calls, gates, issue.id, attempt);
         return { summary: 'Fixture finished ' + block.label, ...fixtureSequentialProof(project, attempt, candidate) };
