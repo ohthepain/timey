@@ -70,6 +70,7 @@ import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { traceWorkMarkdown } from './work-markdown-warning-proof.mjs';
 import { deliveryTarget, requestData, startingPoint } from './factory-ui/flow-block-data.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -125,12 +126,17 @@ import { issueStoresBrowserChecks } from './flow-browser-stores.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ciPart = process.argv.find((argument) => argument.startsWith('--ci-part='));
-assert.ok(!ciPart || flowBrowserCiParts.has(ciPart), 'Choose Flow browser CI part 1, 1a, 1b or 2.');
+assert.ok(
+  !ciPart || flowBrowserCiParts.has(ciPart),
+  'Choose Flow browser CI part ' + [...flowBrowserCiParts].map((flag) => flag.split('=')[1]).join(', ') + '.'
+);
 const parts = {
   '--ci-part=1': ['--ci-part=1a', '--ci-part=1b'],
   '--ci-part=1a': ['--ci-part=1a'],
   '--ci-part=1b': ['--ci-part=1b'],
-  '--ci-part=2': ['--ci-part=2'],
+  '--ci-part=2': ['--ci-part=2a', '--ci-part=2b'],
+  '--ci-part=2a': ['--ci-part=2a'],
+  '--ci-part=2b': ['--ci-part=2b'],
 };
 const selectedParts = parts[ciPart] ?? Object.keys(parts);
 let part = '--ci-part=1a';
@@ -151,7 +157,7 @@ writeFileSync(join(project, 'source.txt'), 'Original fixture source.\n');
 writeFileSync(join(project, '.gitignore'), '/.issues/\n');
 git(project, 'add', 'source.txt', '.gitignore');
 git(project, 'commit', '-qm', 'Browser fixture base');
-if (ciPart === '--ci-part=2') {
+if (ciPart && selectedParts.some((flag) => flag.startsWith('--ci-part=2'))) {
   const { lifecycle } = readProjectSettings(project);
   writeFileSync(join(project, lifecycle.path), lifecycle.content);
 }
@@ -413,7 +419,10 @@ service.flows = createIssueFlows(service, {
 // Have the override directories in place when the recursive source watcher subscribes.
 const workOverride = join(project, 'user/flow/overrides/blocks/work.md');
 const workExtension = join(project, 'user/flow/extensions/blocks/work.md');
-if (selectedParts.includes('--ci-part=2') && flowBrowserScenarioSelected(flowBrowserScenarioNames['--work-markdown'])) {
+if (
+  selectedParts.includes('--ci-part=2a') &&
+  flowBrowserScenarioSelected(flowBrowserScenarioNames['--work-markdown'])
+) {
   mkdirSync(dirname(workOverride), { recursive: true });
   mkdirSync(dirname(workExtension), { recursive: true });
 }
@@ -589,6 +598,7 @@ async function check(name, run) {
   if (!checkSelected(name)) return;
   const startedAt = Date.now();
   activeScenario = name;
+  console.log('START ' + name);
   try {
     await run();
     results.push({ name, passed: true, startedAt, elapsedMs: Date.now() - startedAt });
@@ -1020,7 +1030,17 @@ try {
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
-  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output, candidate }));
+  await check(masterIssuesCheck, () =>
+    masterIssueBrowserChecks({
+      page,
+      project,
+      root,
+      output,
+      candidate,
+      poll,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(manualSubIssueRemovalCheck, () =>
     manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
   );
@@ -1028,7 +1048,15 @@ try {
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
   await check(issueAnnotationsCheck, () =>
-    issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate })
+    issueAnnotationBrowserChecks({
+      page,
+      project,
+      root,
+      output,
+      poll,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
@@ -1040,7 +1068,18 @@ try {
       projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot })
     )
   );
-  await check(inboxFlowCheck, () => inboxFlowBrowserChecks({ page, service, project, poll, screenshot, output }));
+  await check(inboxFlowCheck, () =>
+    inboxFlowBrowserChecks({
+      page,
+      service,
+      project,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(reportsCheck, () =>
     investigationReportsBrowserChecks({ page, project, service, poll, screenshot, output })
   );
@@ -1077,7 +1116,16 @@ try {
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--project-night'], () =>
-    projectNightBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
+    projectNightBrowserChecks({
+      page,
+      project,
+      service,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--discuss-ui-design'], () =>
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
@@ -1683,7 +1731,7 @@ try {
     }
   });
   // The remaining scenarios share the issue created in this section.
-  part = '--ci-part=2';
+  part = '--ci-part=2a';
   await check(issueNicknamesCheck, async () => {
     ensureFixtureLifecycle();
     const existing = '20261127-browser-existing-nickname';
@@ -3149,7 +3197,9 @@ try {
     assert.equal(saved.closure.details, 'Already covered by issue #44');
     assert.equal(saved.accepted_result, undefined);
   });
-  await check('Manual Fixed accepts retained Flow investigation evidence after confirmed delivery', async () => {
+  await check(flowBrowserScenarioNames['--manual-fixed-investigation'], async () => {
+    ensureFixtureLifecycle();
+    installBrowserHumanInput(project, root);
     issueId = '20261116-manual-fixed-fixture';
     await importBrowserIssue(
       project,
@@ -3276,6 +3326,7 @@ try {
   });
   await check(flowBrowserScenarioNames['--reopen-or-archive'], async () => {
     installBrowserHumanInput(project, root);
+    await ensureProjectStores(service);
     const reopenId = '20261126-reopen-from-flow';
     const archiveId = '20261126-archive-from-flow';
     for (const id of [reopenId, archiveId]) {
@@ -3342,6 +3393,7 @@ try {
     await page.locator(`[data-block="${added.id}"]`).waitFor({ state: 'detached' });
     assert.ok(!(await view()).flow.blocks.some((item) => item.id === added.id));
   });
+  part = '--ci-part=2b';
   await check(issueResultsCheck, async () => {
     const resultsIssueId = '20261118-results-fixture';
     await importBrowserIssue(

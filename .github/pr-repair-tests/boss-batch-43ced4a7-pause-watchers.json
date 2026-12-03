@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "Flow notifies watchers when No new actions pauses a route after Work",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Flow notifies sidebar watchers when an issue is paused$",
+    "--test-name-pattern=^Flow notifies watchers when No new actions pauses a route after Work$",
+    "scripts/flow.check.mjs"
+  ],
+  "expectedTests": [
+    "Flow notifies sidebar watchers when an issue is paused",
+    "Flow notifies watchers when No new actions pauses a route after Work"
+  ],
+  "source": {
+    "runId": "47165265934",
+    "jobId": "144480946185",
+    "checkout": "7e243e8cafdb69dac9a7a2dc2e08c6fa471f1f1b",
+    "tree": "f3df5d0af0c6ab029a6722a543674ea6eccecaef"
+  }
+}
