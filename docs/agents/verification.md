@@ -376,8 +376,9 @@ issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
 resume playback and that No new actions still prevents dispatching the next block.
 It also checks that the open page disables Resume once Work finishes while No new
-actions is on. The focused Flow service test verifies that the pause itself
-notifies watchers after the Work completion notification.
+actions is on. The focused Flow service test waits for Work to start before
+toggling No new actions, then verifies that the pause notifies watchers
+after Work completes.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained report
 reading and discussion. Its draft-restoration regression holds the discussion
