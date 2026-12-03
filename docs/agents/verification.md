@@ -786,6 +786,10 @@ installed Factory server and is also available to the CI runner.
 Before pushing a refreshed candidate, Merge runs a focused CI preflight against
 its fetched destination. Merge selects checks from changes on both sides, the
 last failed CI jobs observed during repair, and retained PR repair records.
+Changes to Boss startup, Run admission, or Flow server controls select the
+retained Pause and Restart outage check. It requires both local controls to
+remain available without any Coordination store reads or writes during startup
+and local control requests.
 Verification changes exercise the Early checks snapshot. Browser checks use the
 saved scenario selections and CI shard, which runs them in the shard's original
 order. A named Node command must report a pass for every expected case.

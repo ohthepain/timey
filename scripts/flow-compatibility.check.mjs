@@ -165,6 +165,32 @@ test('the latest CI job selects an unchanged retained repair case', (t) => {
   assert.deepEqual(selected('56'), []);
 });
 
+test('preflight selects the Pause and Restart outage check for Boss startup, Run admission, and Flow server controls', (t) => {
+  const fixture = gitFixture(t, 'timey-controls-preflight-');
+  const path = directory + '/flow-controls-store-outage.json';
+  const outage = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+  const { command, expectedTests } = JSON.parse(outage);
+  let target = commit(fixture, path, outage);
+  for (const changed of [
+    'scripts/factory-ui/boss-runtime.mjs',
+    'scripts/factory-ui/flow-run-capacity.mjs',
+    'scripts/factory-ui/http.mjs',
+    'scripts/factory-ui/server-control.mjs',
+    'README.md',
+  ]) {
+    const head = commit(fixture, changed, 'changed\n');
+    const checks = compatibilityChecks(fixture.root, head, { head, target }).filter(
+      (check) => check.command[2] === command[2]
+    );
+    assert.deepEqual(
+      checks.map((check) => [check.command, check.expectedCases]),
+      changed === 'README.md' ? [] : [[command, expectedTests]],
+      changed
+    );
+    target = head;
+  }
+});
+
 test('a successful Early checks snapshot needs no named Node test in its output', async (t) => {
   const fixture = gitFixture(t, 'timey-ci-snapshot-');
   const target = commit(fixture, 'README.md', 'base\n');
