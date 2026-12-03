@@ -99,7 +99,7 @@ export async function assertChatCalendar({ page, discuss, conversation, output, 
     .newContext({
       locale,
       timezoneId: timeZoneId,
-      viewport: { width: 1440, height: 1080 },
+      viewport: { width: 1440, height: 1440 },
     });
   try {
     discuss.save({ ...conversation, messages: calendarMessages() });
@@ -112,7 +112,8 @@ export async function assertChatCalendar({ page, discuss, conversation, output, 
     const transcript = await renderedTranscript(log);
     assert.deepEqual(transcript, expectedTranscript(locale, olderDate));
     const placements = await timePlacement(log);
-    await log.evaluate((node) => (node.scrollTop = 0));
+    const entireTranscriptInView = await log.evaluate((node) => node.scrollHeight <= node.clientHeight);
+    assert.equal(entireTranscriptInView, true, 'The evidence screenshot must show the entire transcript.');
     await viewer.screenshot({ path: join(output, name + '.png') });
     const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     writeFileSync(
