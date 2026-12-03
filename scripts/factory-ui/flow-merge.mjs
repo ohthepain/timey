@@ -1,6 +1,7 @@
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
+import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import {
   batchProvider,
   bossBranchRevision,
@@ -644,14 +645,47 @@ function observeReadiness(state, identity, checks) {
 
 async function requireObservedChecks(ctx, provider, error, pr, state) {
   if (!error) return;
-  if (error.code === 'ci-failure') {
-    ctx.onProgress('Reading the failed GitHub check output before repair.\n', true);
-    await state.timing.measure('failure-evidence-collection', { ...timingOf(state.candidate), pr: pr.number }, () =>
-      state.ci.retain(provider, error, state.candidate, pr.number)
-    );
-    state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
-  }
-  throw observedMergeBlocker(error);
+  if (error.code !== 'ci-failure') throw observedMergeBlocker(error);
+  await retainHostedFailure(ctx, provider, pr, state, error);
+  const retry = await retryFailedHostedJobs({
+    provider,
+    branch: state.workspaceBranch,
+    pr,
+    candidate: state.candidate,
+    error,
+    timing: state.timing,
+    attempted: state.hostedReruns,
+  });
+  return resolveHostedRetry(ctx, provider, pr, state, error, retry);
+}
+
+async function retainHostedFailure(ctx, provider, pr, state, error, identity = timingOf(state.candidate)) {
+  const timing = { ...identity, pr: pr.number };
+  ctx.onProgress('Reading the failed GitHub check output before repair.\n', true);
+  await state.timing.measure('failure-evidence-collection', timing, () =>
+    state.ci.retain(provider, error, state.candidate, pr.number)
+  );
+  state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
+}
+
+async function resolveHostedRetry(ctx, provider, pr, state, original, retry) {
+  if (retry.status === 'candidate-changed')
+    throw pending('The PR head changed before the hosted retry. Refreshing the candidate.');
+  if (retry.status === 'passed') return recoveredHostedReadiness(ctx, state, retry);
+  if (retry.status === 'failed') return retainRetryFailure(ctx, provider, pr, state, retry);
+  throw observedMergeBlocker(original);
+}
+
+async function retainRetryFailure(ctx, provider, pr, state, retry) {
+  observeReadiness(state, retry.identity, retry.error.observedChecks ?? retry.error.githubChecks);
+  await retainHostedFailure(ctx, provider, pr, state, retry.error, retry.identity);
+  throw observedMergeBlocker(retry.error);
+}
+
+function recoveredHostedReadiness(ctx, state, retry) {
+  observeReadiness(state, retry.identity, retry.readiness.checks);
+  ctx.onProgress('GitHub failed-job rerun passed the required check gate.\n', true);
+  return retry.readiness;
 }
 
 function observedMergeBlocker(error) {
@@ -893,7 +927,9 @@ function bindReplayOrigin(replay, repair) {
 
 async function prepareCommandEvidence(ctx, workspace, directory, candidate, { execute }, state, repair) {
   if (state.focused.has(candidate.head)) return;
-  const commands = focusedReplayCommands(ctx, workspace, candidate, repair);
+  const { failed, commands } = repairReplayPlan(ctx, workspace, candidate, repair);
+  reportFailedReplayFallback(ctx, repair, failed);
+  reportFailedReplayStart(ctx, failed);
   const replays = [];
   state.focused.set(candidate.head, replays);
   for await (const replay of replayFocusedCommands(ctx, workspace, directory, candidate, commands, execute, {
@@ -904,6 +940,55 @@ async function prepareCommandEvidence(ctx, workspace, directory, candidate, { ex
     bindReplayOrigin(replay, repair);
     replays.push(replay);
     state.evidence.push(replay.log);
+    requireFailedReplayPass(ctx, candidate, failed, replay);
+  }
+}
+
+function repairReplayPlan(ctx, workspace, candidate, repair) {
+  const failed = failedRepairCommands(workspace, candidate, repair);
+  const planned = repair && !failed.length ? [] : focusedReplayCommands(ctx, workspace, candidate, repair);
+  return { failed, commands: combineReplayCommands(failed, planned) };
+}
+
+function reportFailedReplayStart(ctx, failed) {
+  if (failed.length)
+    ctx.onProgress(
+      `Replaying ${failed.length} focused check${failed.length === 1 ? '' : 's'} from the retained failure.\n`,
+      true
+    );
+}
+
+function failedRepairCommands(workspace, candidate, repair) {
+  const commands = (repair?.failedChecks ?? []).map(({ command }) => command).filter(Array.isArray);
+  return applicableFocusedCommands(workspace.checkout, candidate.head, commands);
+}
+
+function combineReplayCommands(failed, planned) {
+  return [...new Map([...failed, ...planned].map((command) => [JSON.stringify(command), command])).values()];
+}
+
+function reportFailedReplayFallback(ctx, repair, failed) {
+  if (repair && !failed.length)
+    ctx.onProgress(
+      'Retained failure evidence does not identify a supported focused command. Replaying full verification before delivery.\n',
+      true
+    );
+}
+
+function requireFailedReplayPass(ctx, candidate, failed, replay) {
+  if (!failed.some((command) => JSON.stringify(command) === JSON.stringify(replay.command))) return;
+  const passed = replay.exit === 0;
+  ctx.onProgress(`Focused repair check ${passed ? 'passed' : 'failed'}: ${replay.command.join(' ')}\n`, true);
+  if (!passed) {
+    const error = repairableBlocker(
+      'ci-failure',
+      `Focused repair check failed on ${candidate.head.slice(0, 12)}: ${replay.command.join(' ')}`,
+      [replay.log]
+    );
+    error.retainedChecks = [
+      { name: 'Focused repair check', command: replay.command, exit: replay.exit, log: replay.log },
+    ];
+    throw error;
   }
 }
 
@@ -1186,6 +1271,7 @@ async function checkBatchCandidate(ctx, workspace, options, state) {
   const { head, target } = state.candidate;
   const identity = head + ':' + target;
   if (!needsBatchVerification(state, identity)) return;
+  ctx.onProgress('Running full local batch verification after focused repair checks.\n', true);
   requireBatchLineage(state.batchFinal, workspace, head);
   const folder = join(state.folder, 'boss-batch-' + identity.replace(':', '-'));
   const evidence = await measureMergeSuite(state, 'local-suite', () =>
@@ -1277,13 +1363,13 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   acknowledgePRHead(state, pr);
   const candidate = state.candidate;
   const refreshTarget = () => fetchTarget(ctx, workspace, invoke, state, candidate);
-  const { readiness, readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, state);
+  let { readiness, readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, state);
   const refreshed = await refreshTarget();
   if (refreshed !== target) {
     state.timing.mark('merge-gate', { ...timingOf(candidate), gate: 'target-changed', nextTarget: refreshed });
     return;
   }
-  await requireObservedChecks(ctx, provider, readinessError, pr, state);
+  readiness = (await requireObservedChecks(ctx, provider, readinessError, pr, state)) ?? readiness;
   if (readiness.target !== target) throw pending('GitHub and the fetched target differ. Refreshing both revisions.');
   return mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget);
 }
@@ -1870,6 +1956,8 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     conflicts: mergeConflictJournal(service.root, folder, ctx),
     timing,
     repository: provider.config.repository,
+    workspaceBranch: workspace.branch,
+    hostedReruns: new Set(),
     repaired: new Map(),
     ci: mergeCICheckpoint(service.root, provider.config.repository, ctx),
   };
@@ -2278,8 +2366,8 @@ async function replayPendingMergeRepair(service, ctx, workspace, options, state)
   if (state.pr?.merged_at) return;
   const repair = state.repairHistory.revisions().at(-1);
   if (!pendingRepairReplay(workspace, repair)) return;
-  await checkMergeCandidate(ctx, workspace, options, state, repair.candidate.commit, state.comparisonTarget);
   await prepareFocusedEvidence(service, ctx, workspace, repair.candidate.commit, options, state);
+  await checkMergeCandidate(ctx, workspace, options, state, repair.candidate.commit, state.comparisonTarget);
 }
 
 function reviewOrPublishResult(service, ctx, workspace, provider, invoke, options, state) {
