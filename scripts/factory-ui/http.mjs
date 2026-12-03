@@ -28,6 +28,7 @@ import { refreshProvider, setupProvider, installProvider } from './provider-setu
 import { flushDiagnosticActivity, readDiagnosticActivity, resetCodexActivity } from './diagnostic-activity.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
+import { readPostgresCalls, resetPostgresCalls } from '../../src/server/postgres-call-history.mjs';
 import { readOwnership, recoverOwnership } from './stores/recovery.mjs';
 import { skillSetup } from './required-skills.mjs';
 import { simplifyAIText } from './ai-text-bro.mjs';
@@ -984,6 +985,7 @@ async function read(service, request, response, owner) {
       return { usedBytes, limitBytes };
     },
     '/api/github-calls': readGitHubCalls,
+    '/api/postgres-calls': readPostgresCalls,
     '/api/project-metrics': () => service.telemetry.metrics(url.searchParams),
     '/api/project-tests': () => service.telemetry.tests(url.searchParams),
     '/api/diagnostic-activity': readDiagnosticActivity,
@@ -1231,6 +1233,7 @@ function readResource(service, request, response, owner) {
     '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
     '/github-calls-ui.js': 'github-calls-ui.js',
+    '/postgres-calls-ui.js': 'postgres-calls-ui.js',
     '/github-calls.css': 'github-calls.css',
     '/diagnostics-ui.js': 'diagnostics-ui.js',
     '/diagnostics.css': 'diagnostics.css',
@@ -1501,6 +1504,7 @@ function deploymentAction(service, path) {
 const standaloneMutations = new Map([
   ['/api/codex-activity-reset', () => resetCodexActivity()],
   ['/api/github-calls-reset', () => resetGitHubCalls()],
+  ['/api/postgres-calls-reset', () => resetPostgresCalls()],
   [
     '/api/issue-annotation',
     async (service, value) => {

@@ -4031,6 +4031,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     renderBlockingError();
     renderMergedIssueNotice(issue);
     renderBossBatch(issue);
+    renderIncludedIssues(issue?.includedIssues);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
@@ -4077,6 +4078,17 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     link.href = batch.issueReady
       ? '/?issue=' + encodeURIComponent(batch.issue)
       : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
+  }
+
+  function renderIncludedIssues(issues) {
+    $('included-issues').hidden = issues === undefined;
+    updateFolderMarkup(
+      $('included-issues-list'),
+      (issues ?? []).map((issue) => `<li>${issueLink(issue)}</li>`).join('')
+    );
+    const status = $('included-issues-status');
+    status.hidden = Boolean(issues?.length);
+    status.textContent = issues === null ? 'Recorded membership is unavailable.' : 'No included issues.';
   }
 
   function renderMergedIssueNotice(issue) {
@@ -4925,6 +4937,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   $('issue-sub-issues').addEventListener('click', handleIssueGroupingClick);
+  $('included-issues-list').addEventListener('click', followFolderLink);
   $('issue-grouping').addEventListener('click', handleIssueGroupingClick);
   $('issue-attach-choice').addEventListener('change', renderAttachChoice);
   $('issue-attach-form').addEventListener('submit', (event) => {

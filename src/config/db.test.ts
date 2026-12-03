@@ -12,6 +12,7 @@ const { client, drizzleMock } = vi.hoisted(() => {
 
 vi.mock('pg', () => ({
   default: {
+    Client: class {},
     Pool: vi.fn(function () {
       return client;
     }),

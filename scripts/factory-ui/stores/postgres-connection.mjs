@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { createMonitoredPostgresPool } from '../../../src/server/postgres-pool.mjs';
 import { readProjectEnv } from '../project-env.mjs';
 import { assertStore, storeError } from './providers/records.mjs';
 
@@ -67,7 +68,7 @@ function connection(config, root) {
 }
 
 function safePool(options) {
-  const pool = new pg.Pool(options);
+  const pool = createMonitoredPostgresPool(options, 'Factory');
   const clientErrors = new WeakMap();
   pool.on('error', (error, client) => {
     if (client) clientErrors.set(client, postgresFailure(error));

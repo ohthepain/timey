@@ -1,5 +1,11 @@
 # Verification
 
+`node --test scripts/factory-postgres-usage.check.mjs` runs the PostgreSQL
+header monitor against a disposable PostgreSQL server. It checks read and write
+increments, automatic Issue Storage refresh queries, and the details shown in
+the recent-call popover. It retains a screenshot and the rendered observations
+in its reported evidence directory.
+
 `node scripts/flow-browser.mjs --workspace-header` opens all project tabs, a
 published report, an issue folder, and an issue detail in a disposable Factory
 project. It checks where the content starts and observes an issue title update
@@ -12,6 +18,11 @@ reopens with a comment, checks independent review status, and verifies that the
 reports survive permanent deletion. It saves `closure-review.json` and
 screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
+
+`node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch
+directly and compares every visible issue link with its saved membership. It
+follows the last link and saves the observations in
+`boss-batch-included-issues.json`.
 
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
@@ -1458,8 +1469,8 @@ pushes a committed Factory change without starting a local test command.
 Queue and settings snapshots must not create tracked Inbox or project settings
 files. Startup and explicit setup own initialization. The source-cleanliness
 regression in `factory-ui.check.mjs` checks repeated snapshots and a stable review
-basis. Deployment and restart fixtures include the installed `factory/system`
-assets alongside scripts, matching the real runtime’s schema dependencies.
+basis. Listener fixtures use `scripts/factory-installation-fixture.mjs` to copy
+the installed scripts, `factory/system` assets, and shared `src/server` modules.
 Browser fixture helpers identify the block created by an add action by its ID;
 they do not assume additions occupy the last position in a flow.
 

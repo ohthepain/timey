@@ -17,6 +17,7 @@ import { createServer } from 'node:net';
 import { createServer as createHTTPServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { retainReadiness } from './factory-deploy-readiness.mjs';
 import { deployFactory } from './factory-deploy.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
@@ -41,9 +42,7 @@ async function deploymentFixture(t, diagnosticFailures = false) {
     if (serverPort) await waitFor(() => portReleased(serverPort), 'fixture cleanup');
   });
   const f = deliveryFixture(t);
-  cpSync(resolve('scripts'), join(f.source.root, 'scripts'), { recursive: true });
-  cpSync(resolve('.github/pr-repair-tests'), join(f.source.root, '.github/pr-repair-tests'), { recursive: true });
-  cpSync(resolve('factory'), join(f.source.root, 'factory'), { recursive: true });
+  copyFactoryInstallation(f.source.root);
   writeFileSync(join(f.source.root, '.gitignore'), '.issues/\nnode_modules\n');
   writeFileSync(join(f.source.root, 'package.json'), '{"type":"module"}\n');
   symlinkSync(resolve('node_modules'), join(f.source.root, 'node_modules'), 'dir');
@@ -65,19 +64,19 @@ async function deploymentFixture(t, diagnosticFailures = false) {
   });
   child.stdout.on('data', (chunk) => log.push(String(chunk)));
   child.stderr.on('data', (chunk) => log.push(String(chunk)));
+  let closed = false;
+  child.once('close', () => (closed = true));
   serverUrl = url;
   serverPort = port;
   initialChild = child;
-  await waitFor(
-    async () => {
-      try {
-        return Boolean(await readRuntime(url));
-      } catch {
-        return false;
-      }
-    },
-    'fixture server: ' + log.join('')
-  );
+  await waitFor(async () => {
+    if (closed) throw Error(`Fixture server exited before readiness: ${child.exitCode}\n${log.join('')}`);
+    try {
+      return Boolean(await readRuntime(url));
+    } catch {
+      return false;
+    }
+  }, 'fixture server');
   return {
     ...f,
     child,

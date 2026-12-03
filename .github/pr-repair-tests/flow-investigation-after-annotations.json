@@ -3,8 +3,8 @@
   "name": "Investigations use ordinary flows and independent retained outputs after issue annotations",
   "command": ["node", "scripts/flow-browser.mjs", "--issue-annotations", "--investigation-flows"],
   "source": {
-    "attemptId": "62f4cf19-68b9-45ca-90a4-a21dbbd5d485",
-    "checkout": "6bcd8208cae25c3bcda34fef119a5a406b0f53e8",
-    "tree": "a9daf6017ea15de300018489cf22696cce63de0f"
+    "attemptId": "e5941460-f7d7-4be2-8ef8-63cd59601dfd",
+    "checkout": "adc148ffc4302fe6afc57eff6581d4534705a1e1",
+    "tree": "e7987dfd69a154dc0c6fa683fd0b2dac6d6c2944"
   }
 }
