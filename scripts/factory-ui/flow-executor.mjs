@@ -344,7 +344,7 @@ async function sharedSourceWorkspace(service, ctx, record) {
       'The restored checkpoint changed. Reconcile its local edits.'
     );
     saved = restored;
-  } else if (ctx.block.kind === 'work' && sourceRunner && !sourceIsLocal) {
+  } else if (ctx.block?.kind === 'work' && sourceRunner && !sourceIsLocal) {
     throw Error(
       'The saved issue checkout belongs to another runner. Retry Work there or synchronize its source first.'
     );

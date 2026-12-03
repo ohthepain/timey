@@ -1106,6 +1106,7 @@ class IssueFlows {
     const resolveFolder = folderSnapshot.resolve;
     const readFlow = (issue) => this.read(issue, catalog, assignableFolders, resolveFolder);
     const observedFlow = issue && readFlow(issue);
+    const closureWasBusy = this.closureBusy(id);
     const [{ records: annotations, incoming, warning: annotationsWarning }, branchView, environment] =
       await Promise.all([
         this.visibleAnnotations(visibleIssues, issue),
@@ -1153,12 +1154,11 @@ class IssueFlows {
     }
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
-    const closureWasBusy = this.closureBusy(id);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
     const savedFlow = delivery.flow;
     const bossBatch = await this.bossContribution(savedFlow);
-    const resolved = await this.issueResolved(issue, this.read(issue, catalog), bossBatch);
+    const resolved = await this.issueResolved(issue, readFlow(issue), bossBatch);
     const membershipFlow = await this.withBossContributions(savedFlow);
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
@@ -1365,7 +1365,8 @@ class IssueFlows {
     );
   }
   async observedDelivery(issue, flow, environment, catalog, { background = false } = {}) {
-    if (environment.pr && environment.pr.branch !== deliveryTarget(flow).branch) return flow;
+    if ((flow.bossBatch || environment.pr?.mergedAt) && environment.pr?.branch !== deliveryTarget(flow).branch)
+      return flow;
     if (await this.observedBatchBase(flow, environment.pr?.branch)) return flow;
     const merged = mergedDelivery(flow) ? null : observedMergeReceipt(environment.pr);
     const visible = merged && !flow.bossBatch ? { ...flow, merged } : flow;
@@ -3715,6 +3716,14 @@ class IssueFlows {
     return started;
   }
 
+  freezeExecutionSettings(issue, flow, block, closureId) {
+    if (flow.executionSettings || (closureId && mergedDelivery(flow))) return;
+    const settings = this.issueSettings(issue, flow);
+    requireValidExecutionSettings(settings, block.model);
+    flow.executionSettings = { values: settings.values, sources: settings.sources, basis: settings.basis };
+    flow.resolvedBranch = settings.values.branch;
+  }
+
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
       const intent = {
@@ -3780,12 +3789,7 @@ class IssueFlows {
     if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
     if (builtInStackWork)
       requireThat(!input.workIssueIds, 'Stacked Master Work runs all eligible attached sub-issues.');
-    if (!flow.executionSettings) {
-      const settings = this.issueSettings(issue, flow);
-      requireValidExecutionSettings(settings, block.model);
-      flow.executionSettings = { values: settings.values, sources: settings.sources, basis: settings.basis };
-      flow.resolvedBranch = settings.values.branch;
-    }
+    this.freezeExecutionSettings(issue, flow, block, input.closureId);
     await prepareInvestigationBlock(this, issue, flow, block, input);
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);

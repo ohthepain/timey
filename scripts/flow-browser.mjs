@@ -3149,7 +3149,9 @@ try {
     assert.equal(saved.closure.details, 'Already covered by issue #44');
     assert.equal(saved.accepted_result, undefined);
   });
-  await check('Manual Fixed accepts retained Flow investigation evidence after confirmed delivery', async () => {
+  await check(flowBrowserScenarioNames['--manual-fixed-investigation'], async () => {
+    ensureFixtureLifecycle();
+    installBrowserHumanInput(project, root);
     issueId = '20261116-manual-fixed-fixture';
     await importBrowserIssue(
       project,
