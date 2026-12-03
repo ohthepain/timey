@@ -453,7 +453,7 @@ async function checkStartedAttachment(page, flows, master, child) {
     await (confirm ? warning.accept() : warning.dismiss());
     if (!confirm) assert.equal(flows.read(flows.selected(child)).revision, saved.revision);
   }
-  await page.getByText('Work discarded. You can try adding the issue to the master again.').waitFor();
+  await page.getByText('Issue rewound. You can try adding it to the master again.', { exact: true }).waitFor();
   assert.equal(flows.groups.masterId(child), null);
   assert.equal(requestBlock(flows.read(flows.selected(child))).attempts.length, 0);
   assert.equal(new URL(page.url()).searchParams.get('issue'), master);
