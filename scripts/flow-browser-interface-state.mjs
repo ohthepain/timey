@@ -267,7 +267,12 @@ async function checkUnconfirmedResume(page, issueId) {
     await resume.click();
     await sent.promise;
     assert.equal(await resume.isDisabled(), true);
-    const refreshed = page.waitForResponse('**/api/flow?**refresh=true');
+    const refreshed = page.waitForResponse((response) => {
+      const { pathname, searchParams } = new URL(response.url());
+      return (
+        pathname === '/api/flow' && searchParams.get('issue') === issueId && searchParams.get('refresh') === 'true'
+      );
+    });
     await page.clock.fastForward(30_000);
     assert.equal((await refreshed).ok(), true);
     await page
