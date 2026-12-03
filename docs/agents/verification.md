@@ -740,6 +740,8 @@ the window through the last retained outcome observation.
 A contribution awaiting batch delivery has an open interval linked by batch
 issue ID to the final batch Merge. Delivery after the contribution attempt
 ends is outside that attempt's elapsed time.
+When a final batch fails local verification before it has a PR, Merge retains
+the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
 reconciles the saved result and releases the interrupted runner's claim.
 `node --test scripts/project-stores-flow.check.mjs` checks both an already

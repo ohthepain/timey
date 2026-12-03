@@ -1705,9 +1705,9 @@ function requireMergeTarget(ctx, pr, target = deliveryTarget(ctx.flow).branch) {
 }
 
 function mergePRLookup(provider, workspace, flow) {
-  const lookup = (number) => lookupFlowPR(provider, workspace.branch, number, { metadataOnly: true });
   const saved = flowPullRequestNumber(flow, workspace);
-  return (number = saved) => lookup(number);
+  return async (number = saved) =>
+    (await lookupFlowPR(provider, workspace.branch, number, { metadataOnly: true })) ?? undefined;
 }
 
 function mergeEvidence(state, log) {

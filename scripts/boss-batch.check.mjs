@@ -1004,21 +1004,27 @@ test('An unresolved full suite failure leaves the final batch and repair branche
   const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
   world.prs.delete(finalPR.number);
   delete finalPR.number;
+  const findIssueBranchPR = world.provider.findIssueBranchPR;
+  world.provider.findIssueBranchPR = async function (branch) {
+    return (await findIssueBranchPR.call(this, branch)) ?? null;
+  };
   const refs = new Map(world.refs);
   const prs = new Map(world.prs);
   await assert.rejects(
     runMerge(f, world, finalPR, 'fail-before-publish', [], {
       batch,
       publishOnly: true,
-      verifySuite() {
-        throw Object.assign(Error('The full local suite failed.'), { verificationFailure: {} });
-      },
+      verifySuite: disposableSuite(() => true),
       repair() {
         addChange(finalPR.checkout, 'unsuccessful-repair.txt');
         return {};
       },
     }),
-    /held the batch|repair attempts/
+    (error) => {
+      assert.match(error.message, /held the batch|repair attempts/);
+      assert.equal(evidenceJson(error, 'Disposable full suite').checks[0].passed, false);
+      return true;
+    }
   );
   assert.deepEqual(world.refs, refs);
   assert.deepEqual(world.prs, prs);
