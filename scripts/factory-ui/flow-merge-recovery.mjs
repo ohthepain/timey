@@ -126,7 +126,7 @@ async function finishMergeConfirmation(flows, owner, outcome) {
   const result = persistedOutcome(pending, owner, outcome);
   if (pending?.value.status !== 'confirmed')
     for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
-  const flow = await stores.finishAttempt(owner, { result, operationId });
+  const flow = await flows.commitAttemptOutcome(owner, result, operationId);
   retireRecoveredPending(flows.store, owner, { reason: 'Confirmed the existing GitHub merge.', operationId });
   await stores.refresh({ issueIds: [owner.issueId] });
   return flow;

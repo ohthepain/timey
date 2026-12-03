@@ -48,3 +48,34 @@ test('Work retains the source issue history without copying the evidence it desc
   assert.deepEqual(manifest.files.map(({ path }) => path).sort(), [currentLog, currentProof, source].sort());
   assert.deepEqual(manifest.gaps, []);
 });
+
+test('Close stores archived attachments without following expired fixture paths again', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'timey-close-evidence-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, '.issues/evidence');
+  await mkdir(directory, { recursive: true });
+  const record = join(directory, 'merged-delivery.json');
+  const expired = {
+    path: join(directory, 'removed', 'fixture.log'),
+    sha256: createHash('sha256').update('log').digest('hex'),
+  };
+  const bytes = JSON.stringify({ log: expired });
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await writeFile(join(directory, 'receipt.json'), bytes);
+  await writeFile(
+    record,
+    JSON.stringify({
+      kind: 'close-delivery',
+      version: 1,
+      evidence: [expired],
+      attachments: [{ path: 'receipt.json', sha256 }],
+    })
+  );
+  const artifacts = await openArtifactStore({ id: 'proofs', kind: 'files' }, { root, projectId: 'close-proof' });
+  const manifest = await collectEvidence({ root, artifacts, flow: { evidence: [{ path: record }] } });
+  assert.deepEqual(
+    manifest.files.map(({ path }) => path),
+    [record, join(directory, 'receipt.json')]
+  );
+  assert.deepEqual(manifest.gaps, []);
+});

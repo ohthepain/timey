@@ -41,6 +41,7 @@ import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
+import { closeDeliveryReference } from './flow-retro-delivery.mjs';
 import {
   ensureProjectStores,
   hydrateProjectEvidence,
@@ -641,6 +642,15 @@ function requestAction(input, flow) {
     ['request', 'run-request'].includes(input.action) ||
     (input.action === 'refresh-definition' && input.blockId === requestBlock(flow).id)
   );
+}
+
+function matchingMergeConfirmation(receipt, owner, event) {
+  if (receipt?.status !== 'confirmed') return false;
+  return [
+    sameOwner(receipt.input.owner, owner),
+    !receipt.mergeConfirmationObservation,
+    event.startedAt <= receipt.confirmedAt,
+  ].every(Boolean);
 }
 
 class IssueFlows {
@@ -1535,7 +1545,7 @@ class IssueFlows {
         input.reason,
         input.resolution,
         null,
-        artifact,
+        artifact && { ...artifact, groupProof: flow.closing.groupProof },
         { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true }
       );
     } catch (error) {
@@ -1780,6 +1790,7 @@ class IssueFlows {
     const { close, retro, cleanup } = closureBlocks(flow, catalog);
     const latestForClosure = (block) => block?.attempts.findLast((attempt) => attempt.closureId === closing.id);
     if (!latestForClosure(close)) {
+      const deliveryRecord = closeDeliveryReference(issue, []);
       close.suggested = false;
       close.attempts.push({
         id: randomUUID(),
@@ -1788,7 +1799,7 @@ class IssueFlows {
         startedAt: closing.startedAt,
         endedAt: issue.closure?.at ?? new Date().toISOString(),
         summary: 'Closure saved.',
-        evidence: [],
+        evidence: deliveryRecord ? [{ ...deliveryRecord, label: 'Close delivery evidence' }] : [],
         ...(closing.groupProof && { result: { groupProof: closing.groupProof } }),
       });
       await this.store.save(flow, flow.revision);
@@ -3702,6 +3713,7 @@ class IssueFlows {
     flow = admitted.flow;
     const owned = admitted.owned;
     this.continuePlayback(issue.id, block.id, input, sequential, originalPlayback);
+    owned.timing?.mark('attempt-dispatch');
     owned.task = this.execute(
       issue,
       flow,
@@ -3825,6 +3837,8 @@ class IssueFlows {
           latestCurrentAttempt(block)
         );
         owned.timing.mark('attempt-entry', { targetBranch: deliveryTarget(flow).branch });
+        const slot = this.runCapacity.slots.get(issue.id);
+        if (slot?.blockId === block.id) owned.timing.runDispatch(slot);
       }
       const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
@@ -4253,6 +4267,10 @@ class IssueFlows {
     try {
       if (unresolvedAttempt(outcome)) {
         await this.saveAttemptEvidence(issue, owner, outcome, block);
+        if (timing)
+          this.changeAttempt(issue, block.id, owner.attemptId, (current) => {
+            current.mergeTimingTail = timing.outcomeIntervals();
+          });
         await this.service.projectStores.flushProgress(owner);
         await this.store.flush(issue.id);
       } else await this.confirmAttempt(issue, owner, outcome, block);
@@ -4309,10 +4327,7 @@ class IssueFlows {
           'The operator paused or stopped this run.'
         );
         for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
-        const confirm = () => stores.finishAttempt(owner, { result: outcome, operationId });
-        const timing = this.active.get(issue.id)?.timing;
-        if (timing) await timing.measure('result-confirmation', undefined, confirm);
-        else await confirm();
+        await this.commitAttemptOutcome(owner, outcome, operationId);
         await stores.refresh({ issueIds: [issue.id] });
         return;
       } catch (error) {
@@ -4327,6 +4342,31 @@ class IssueFlows {
           timer.unref();
         });
       }
+    }
+  }
+  async commitAttemptOutcome(owner, result, operationId) {
+    const stores = this.service.projectStores;
+    const timing = this.active.get(owner.issueId)?.timing;
+    if (!timing) return stores.finishAttempt(owner, { result, operationId });
+    const flow = await timing.measure('result-confirmation', undefined, () =>
+      stores.finishAttempt(owner, { result, operationId, mergeTimingTail: timing.outcomeIntervals() })
+    );
+    const event = timing.outcomeIntervals().findLast(({ phase }) => phase === 'result-confirmation');
+    await this.retainMergeConfirmationObservation(owner, operationId, event);
+    return flow;
+  }
+  async retainMergeConfirmationObservation(owner, operationId, event) {
+    const { coordination } = this.service.projectStores;
+    try {
+      const receipt = await coordination.get('operations/' + encodeURIComponent(operationId));
+      if (!matchingMergeConfirmation(receipt?.value, owner, event)) return;
+      await coordination.updateOperation(
+        receipt,
+        { mergeConfirmationObservation: { eventId: event.id, observedAt: event.finishedAt } },
+        'merge-confirmation-observed'
+      );
+    } catch (error) {
+      console.warn('Could not retain the Merge confirmation observation: ' + redactValue(error.message));
     }
   }
   async stop(flow, input) {

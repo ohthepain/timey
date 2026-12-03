@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gitFixture } from './git-fixture.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { mergeTiming } from './factory-ui/flow-merge-timing.mjs';
 import { bossExchange, bossMessages, resumeBossRequests } from './factory-ui/boss-chat.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -92,6 +93,50 @@ test('two runners race for one slot and share one request per issue', async (t) 
   const saved = await queue.read();
   assert.equal(saved.entries.filter(({ state }) => state === 'granted').length, 1);
   await assert.rejects(other.request({ issueId: 'first' }), { code: 'BOSS_RUN_REQUESTED' });
+});
+
+test('Merge attributes a dispatch wait only with an observed queue boundary', async (t) => {
+  const { root } = gitFixture(t, 'merge-dispatch-');
+  const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'fixture' });
+  let clock = 0;
+  const at = (offset) => new Date(Date.UTC(2026, 0, 1, 0, 0, 0, offset)).toISOString();
+  const queue = bossRunQueue(
+    createCoordination(recordStore(records, null), {
+      runnerId: 'runner-a',
+      now: () => at(clock),
+    })
+  );
+  await queue.configure(1);
+  const immediate = await queue.grant(await queue.request({ issueId: 'immediate' }), 'session');
+  clock = 10;
+  const waiting = await queue.request({ issueId: 'queued' });
+  assert.equal(await queue.grant(waiting, 'session'), undefined);
+  clock = 90;
+  await queue.transition(immediate);
+  const delayed = await queue.grant(waiting, 'session');
+
+  const reportFor = (id, slot) => {
+    const timing = mergeTiming(join(root, '.issues/evidence', id), { id, startedAt: at(100) });
+    timing.runDispatch(slot);
+    const { path } = timing.evidence({ status: 'completed', endedAt: at(200) });
+    return JSON.parse(readFileSync(path));
+  };
+  const reports = [
+    reportFor('immediate', immediate),
+    reportFor('delayed', delayed),
+    reportFor('missing', { ...delayed, waitStartedAt: undefined }),
+  ];
+  const phases = (report, phase) => report.intervals.filter((event) => event.phase === phase);
+  assert.deepEqual(
+    reports.map((report) => phases(report, 'run-slot-dispatch')[0].startedAt),
+    [at(0), at(90), at(90)]
+  );
+  assert.deepEqual(
+    reports.map((report) => phases(report, 'run-dispatch-wait').map(({ elapsedMs }) => elapsedMs)),
+    [[], [80], []]
+  );
+  assert.ok(reports.every(({ elapsedMs, unclassifiedMs }) => elapsedMs === 100 && unclassifiedMs === 100));
+  t.diagnostic(JSON.stringify(reports));
 });
 
 test('Boss Chat retains Run requests, grants and the assigned batch after the queue clears', async (t) => {

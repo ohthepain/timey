@@ -3,6 +3,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { z } from 'zod';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { mergeAttempts } from './flow-block-data.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
 import { flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
@@ -396,10 +397,7 @@ function commandExitStatus({ exit }) {
 }
 
 export function exactDeliveryReceipt(root, flow, { head, tree, pr, revision }) {
-  const attempts = [...flow.blocks, ...(flow.retiredBlocks ?? [])]
-    .filter(({ kind }) => kind === 'merge')
-    .flatMap(({ attempts }) => attempts)
-    .filter(({ status }) => status === 'completed');
+  const attempts = mergeAttempts(flow).filter(({ status }) => status === 'completed');
   const results = [flow.merged, ...attempts.map(({ result }) => result)]
     .filter(Boolean)
     .filter((result) => result.pr === pr && result.head === head && result.revision === revision);
@@ -420,6 +418,26 @@ export function receiptDeliveredBrowserReplay(root, receipt, candidate, delivere
   if (exact) return exact;
   const equivalent = deliveryReplayCandidate(candidate, delivered);
   return receiptBrowserReplay(root, receipt, { head: equivalent.commit, tree: equivalent.tree });
+}
+
+export function receiptBrowserCandidateGap(root, receipt, candidate, delivered) {
+  const { browser } = readEvidence(root, receipt) ?? {};
+  if (!browser?.candidate) return;
+  const expected = deliveryReplayCandidate(candidate, delivered);
+  return browserCandidateGap(browser, expected, delivered);
+}
+
+function browserCandidateGap(browser, expected, delivered) {
+  if (!expected.tree) return;
+  const accepted = [expected, delivered].filter(Boolean);
+  if (accepted.some(({ commit, tree }) => replayCandidateMatches(browser, commit, tree))) return;
+  return {
+    reason: 'different-candidate',
+    revision: expected.commit,
+    tree: expected.tree,
+    source: browser.results?.path,
+    observed: { revision: browser.candidate.head, tree: browser.candidate.tree },
+  };
 }
 
 function verifiedReplay(root, browser, head, tree) {
