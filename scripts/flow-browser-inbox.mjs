@@ -3,7 +3,16 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
 
-export async function inboxFlowBrowserChecks({ page, service, project, poll, screenshot, output }) {
+export async function inboxFlowBrowserChecks({
+  page,
+  service,
+  project,
+  poll,
+  screenshot,
+  output,
+  candidate,
+  sourceEnvironment,
+}) {
   const fixtures = [
     { id: '20261124-inbox-new', title: 'Newest Inbox issue', location: 'open', day: '24' },
     { id: '20261124-inbox-old', title: 'Older Inbox issue', location: 'open', day: '20' },
@@ -30,13 +39,27 @@ export async function inboxFlowBrowserChecks({ page, service, project, poll, scr
   await page.setViewportSize({ width: 1440, height: 1250 });
   await page.goto('/?issue=' + newest.id);
   await page.locator('#issue-title').getByText(newest.title).waitFor();
+  await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
   const layout = await checkIssueLayout(page, newest, oldest);
   const { preview, saved } = await checkDrag({ page, service, issue, flow, first, middle, last, poll, screenshot });
   await checkIssueSymbols({ page, service, issue, first, closed, archived });
   await page.setViewportSize(viewport);
   writeFileSync(
     join(output, 'inbox-flow.json'),
-    JSON.stringify({ ...layout, preview, saved, symbols: ['blocked', 'closed', 'archived'] }, null, 2)
+    JSON.stringify(
+      {
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceClean: candidate.clean,
+        sourceEnvironment,
+        ...layout,
+        preview,
+        saved,
+        symbols: ['blocked', 'closed', 'archived'],
+      },
+      null,
+      2
+    )
   );
 }
 
@@ -49,6 +72,7 @@ async function checkIssueLayout(page, newest, oldest) {
   const folder = page
     .locator('#open-issues .issue-folder')
     .filter({ has: page.locator(`[data-issue="${newest.id}"]`) });
+  await folder.locator(`[data-issue="${oldest.id}"]`).waitFor({ state: 'attached' });
   const ordering = await folder.locator('[data-issue]').evaluateAll((rows) => rows.map((row) => row.dataset.issue));
   assert.ok(ordering.includes(oldest.id) && ordering.indexOf(newest.id) < ordering.indexOf(oldest.id));
   const caret = (locator) =>

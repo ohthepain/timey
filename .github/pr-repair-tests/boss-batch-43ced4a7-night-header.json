@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Night Run saves and runs a reviewed cross-folder plan",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1b",
+    "--project-discuss",
+    "--pinned-chat-composer",
+    "--project-night"
+  ],
+  "source": {
+    "attemptId": "42242507-fdee-49da-a225-7e9ed5d7a9b0",
+    "checkout": "cd0ae78287510a67a5ed494d2ed4fd883aff77dd",
+    "tree": "30f66d08725020b07ad4af047bee57c7e83eeaf7"
+  }
+}

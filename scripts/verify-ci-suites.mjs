@@ -5,7 +5,8 @@ export const ciSuites = {
   'non-browser-app': { name: 'Non-browser tests (2b/2)', checks: ['tests', 'build'] },
   'flow-browser-1': { name: 'Flow browser (1a/2)', checks: ['flow-browser'], flowPart: '1a' },
   'flow-browser-1b': { name: 'Flow browser (1b/2)', checks: ['flow-browser'], flowPart: '1b' },
-  'flow-browser-2': { name: 'Flow browser (2/2)', checks: ['flow-browser'], flowPart: 2 },
+  'flow-browser-2': { name: 'Flow browser (2a/2)', checks: ['flow-browser'], flowPart: '2a' },
+  'flow-browser-2b': { name: 'Flow browser (2b/2)', checks: ['flow-browser'], flowPart: '2b' },
   'timey-browser': { name: 'Timey browser', checks: ['timey-browser'] },
 };
 
@@ -13,6 +14,7 @@ export const ciSuiteNames = new Set([
   ...Object.values(ciSuites).map(({ name }) => name),
   'Non-browser tests (2/2)',
   'Flow browser (1/2)',
+  'Flow browser (2/2)',
   'Classic Factory browser',
   'Non-browser tests',
   'Flow browser',
