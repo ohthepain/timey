@@ -82,7 +82,7 @@ function configure(root, enabled) {
   saveProviderSettings(root, config);
 }
 
-test('Resume retains actionable inherited settings errors before starting any work', async (t) => {
+test('Resume retains actionable inherited settings errors before starting any work', { timeout: 5000 }, async (t) => {
   const { root, id, flows, read, action, calls, controller } = fixture(t);
   const path = join(root, 'folder.md');
   const original = readFileSync(path, 'utf8');
@@ -91,9 +91,16 @@ test('Resume retains actionable inherited settings errors before starting any wo
     original.replace(/effort: .*/, 'effort: impossible').replace(/skill: .*/, 'skill: missing-skill')
   );
   const before = read().blocks;
+  const paused = Promise.withResolvers();
+  flows.service.flowChanges = {
+    checkout() {},
+    notify(topic, issueId) {
+      if (topic === 'flow' && issueId === id && flows.autoplay.get(id)?.mode === 'paused') paused.resolve();
+    },
+  };
   await action('play');
-  await new Promise(setImmediate);
-  assert.equal(flows.autoplay.get(id).mode, 'paused');
+  await paused.promise;
+  assert.equal((await flows.view(id)).autoplay.mode, 'paused');
   assert.deepEqual(read().blocks, before);
   assert.equal(calls.length, 0);
   const view = await controller().view(id);
