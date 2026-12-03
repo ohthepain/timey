@@ -42,7 +42,8 @@ screenshots of the review and result.
 draft and a folder toolbar. It uses a fixture provider across two folders,
 checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
-model is used.
+model is used. The report deletion check also returns to Night Run from an
+issue preview while its live snapshot is pending, using the visible header tab.
 
 `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run

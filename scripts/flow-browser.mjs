@@ -1087,7 +1087,16 @@ try {
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--project-night'], () =>
-    projectNightBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
+    projectNightBrowserChecks({
+      page,
+      project,
+      service,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--discuss-ui-design'], () =>
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
