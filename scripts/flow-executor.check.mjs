@@ -31,6 +31,7 @@ import { runRetro } from './factory-ui/flow-retro.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 import { collectEvidence, hydrateEvidence, registerEvidenceResolver } from './factory-ui/stores/evidence.mjs';
 import { BlockCatalog } from './factory-ui/block-catalog.mjs';
+import { readProjectPreferences, saveProjectPreferences } from './factory-ui/project-preferences.mjs';
 import { blockDetails, definitionMap } from './factory-ui/flow-block-data.mjs';
 import {
   conversationMessages,
@@ -151,9 +152,11 @@ function fixture(t, options = {}) {
     blocks: [],
   };
   const progress = [];
+  const attempts = [];
   let n = 0;
   function run(kind = 'work', changes = {}) {
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [] };
+    attempts.push(attempt);
     const block = {
       id: 'block-' + kind,
       kind,
@@ -191,6 +194,7 @@ function fixture(t, options = {}) {
     executor,
     connection,
     calls,
+    attempts,
     issue,
     flow,
     run,
@@ -4157,13 +4161,41 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
     },
   });
   await f.run('understand');
+  f.flow.executionSettings = {
+    values: { skill: 'sample', model: 'gpt-6.1-sol', effort: 'high' },
+    sources: {},
+    basis: 'merge-repair-settings-fixture',
+  };
+  const preferences = readProjectPreferences(f.root);
+  saveProjectPreferences(f.service, {
+    revision: preferences.revision,
+    mergeRepairs: { skill: 'poteto-mode', model: 'gpt-6-luna', effort: 'low' },
+  });
+  const originalCall = f.connection.call.bind(f.connection);
+  f.connection.call = async (method, params) => {
+    const result = await originalCall(method, params);
+    if (method === 'skills/list')
+      result.data[0].skills.push({ name: 'poteto-mode', path: join(f.root, '.issues/sample-skill.md'), enabled: true });
+    return result;
+  };
   const child = { id: 'dictation', title: 'Dictation', requestedProof: 'Dictate a sentence with the live microphone.' };
   f.issue.issue_group = { children: [child] };
   const declarations = [{ id: child.id, check: child.requestedProof, source: 'live-observation' }];
   const turn = f.connection.turn.bind(f.connection);
+  let workSettings;
   f.connection.turn = async (...args) => {
     const input = JSON.parse(args[2]);
+    if (!input.failure) {
+      workSettings = { settings: args[5] };
+      return turn(...args);
+    }
     assert.match(input.failure, /Failed checks: test/);
+    assert.ok(
+      args[4].some(
+        (skill) => skill.name === 'poteto-mode' || skill.text?.includes('Selected project skill: poteto-mode')
+      )
+    );
+    assert.deepEqual(args[5], { model: 'gpt-6-luna', effort: 'low' });
     const check = input.failedChecks.find((check) => check.name === 'browser');
     assert.match(readFileSync(check.log, 'utf8'), /GitHub-only browser failure/);
     assert.ok(check.log.startsWith(f.flow.workspace.checkout));
@@ -4180,6 +4212,25 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
   const result = await f.run('merge');
   assert.equal(downloads, 1);
   assert.equal(result.result.revision, 'actual-merge');
+  const repairIndex = JSON.parse(
+    readFileSync(result.evidence.find(({ label }) => label === 'Merge repair index').path, 'utf8')
+  );
+  const repairResult = JSON.parse(readFileSync(repairIndex.attempts[0].result.path, 'utf8'));
+  assert.deepEqual(repairResult.workerSettings, {
+    skill: 'poteto-mode',
+    model: 'gpt-6-luna',
+    effort: 'low',
+  });
+  assert.deepEqual(f.attempts.at(-1).details.find(({ key }) => key === 'mergeRepairSettings').value, {
+    round: 1,
+    skill: 'poteto-mode',
+    model: 'gpt-6-luna',
+    effort: 'low',
+  });
+  await f.run('work', { skill: 'poteto-mode', skillExplicit: false });
+  assert.deepEqual(workSettings, {
+    settings: { model: 'gpt-6.1-sol', effort: 'high' },
+  });
   assert.deepEqual(
     result.result.liveProofRequirements.map(({ id, check, source }) => ({ id, check, source })),
     declarations

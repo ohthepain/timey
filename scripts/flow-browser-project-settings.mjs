@@ -58,7 +58,7 @@ async function checkDirectPages({ page, screenshot, observations }) {
   await dialog.waitFor({ state: 'visible' });
   assert.ok((await dialog.boundingBox()).width >= 800, 'Desktop Settings has room for its sidebar and category page.');
   await page.locator('[data-settings-close]').click();
-  for (const name of ['issues', 'lifecycle', 'git', 'storage', 'skills', 'prompts', 'hotkeys']) {
+  for (const name of ['issues', 'lifecycle', 'git', 'storage', 'skills', 'prompts', 'hotkeys', 'merge-repairs']) {
     const dialog = await settingsPage(page, name);
     assert.ok((await dialog.locator('#project-settings-content').innerText()).trim(), name + ' has content');
     await page.reload();
@@ -76,6 +76,47 @@ async function checkDirectPages({ page, screenshot, observations }) {
   await screenshot('project-settings-mobile');
   await page.setViewportSize({ width: 1440, height: 960 });
   observations.push({ check: 'Desktop dialog has sidebar space and mobile dialog fits the viewport', passed: true });
+}
+
+async function checkMergeRepairOverrides({ page, observations }) {
+  const dialog = await settingsPage(page, 'merge-repairs');
+  const selects = Object.fromEntries(
+    ['skill', 'model', 'effort'].map((key) => [key, dialog.locator(`select[name="${key}"]`)])
+  );
+  assert.deepEqual(
+    await Promise.all(Object.values(selects).map((select) => select.inputValue())),
+    ['', '', ''],
+    'Merge repair fields start with inheritance.'
+  );
+  assert.equal(await selects.skill.locator('option[value="poteto-mode"]').count(), 1);
+  await selects.skill.selectOption('poteto-mode');
+  await selects.model.selectOption({ index: 1 });
+  await selects.effort.selectOption({ index: 1 });
+  await dialog.locator('[data-settings-form] button[type="submit"]').click();
+  await dialog.locator('[data-settings-status]').filter({ hasText: 'Saved' }).waitFor();
+  await page.reload();
+  const reloaded = await settingsPage(page, 'merge-repairs');
+  assert.deepEqual(
+    await Promise.all(
+      ['skill', 'model', 'effort'].map((key) => reloaded.locator(`select[name="${key}"]`).inputValue())
+    ),
+    ['poteto-mode', await selects.model.inputValue(), await selects.effort.inputValue()],
+    'Merge repair settings persist after reload.'
+  );
+  await reloaded.locator('select[name="skill"]').selectOption('');
+  await reloaded.locator('[data-settings-form] button[type="submit"]').click();
+  await reloaded.locator('[data-settings-status]').filter({ hasText: 'Saved' }).waitFor();
+  await page.reload();
+  const cleared = await settingsPage(page, 'merge-repairs');
+  assert.deepEqual(
+    await Promise.all(['skill', 'model', 'effort'].map((key) => cleared.locator(`select[name="${key}"]`).inputValue())),
+    ['', await selects.model.inputValue(), await selects.effort.inputValue()],
+    'Clearing one field restores only that field to inheritance.'
+  );
+  observations.push({
+    check: 'Merge Repairs fields inherit by default, persist after reload and clear independently',
+    passed: true,
+  });
 }
 
 async function checkCreateDefaults({ page, project, observations }) {
@@ -580,6 +621,7 @@ export async function projectSettingsBrowserChecks({
   try {
     await checkCreateDefaults(scope);
     await checkDirectPages(scope);
+    await checkMergeRepairOverrides(scope);
     await checkPromptDrafts(scope);
     await checkHotkeyDrafts(scope);
     await checkDefaultsAndSources(scope);
