@@ -103,6 +103,10 @@ provider as Project Discuss. Its conversation owner is the issue ID. Each turn
 receives the configured Issue chat prompt and the selected issue's current
 request and flow status.
 
+`issue-chat-ui.js` renders message times and day dividers for Discuss, Boss
+Chat, the issue Conversation tab, and Automate me. Each transcript uses the
+viewer's browser locale and time zone with the message's saved timestamp.
+
 Follow the pulse/note path through MIDI → timing/capture → feedback before changing
 timestamp semantics. Replay uses these same services; test their interaction, not
 just the display. Services use singleton state, so tests must reset ownership and
@@ -433,11 +437,19 @@ snapshot. Issue-specific readiness facts keep separate reads, and each new snaps
 reads fresh state. Execution guards remain independent. This avoids per-issue
 synchronous helper launches starving the server's GitHub authentication requests.
 
-The Flow sidebar's GitHub counter reads installation-wide metadata from
+The project header's GitHub counter reads installation-wide metadata from
 `github-call-history.mjs`. Its local SQLite store keeps totals and the latest
 30 requests. `github-http.mjs` observes Timey's direct requests, while
 `github-cli.mjs` reads individual attempts from GitHub CLI traces and discards
 the trace content. Saved history excludes headers, bodies, and query strings.
+
+The PostgreSQL monitor follows GitHub in the second header row. The monitored
+pool in `src/server/postgres-pool.mjs` observes queries from Factory, Timey domain
+and Timey authentication, including background jobs and transaction clients.
+The installation's SQLite history retains the latest 30 calls and counts read
+and write calls since the last reset. Transaction and session commands appear
+in the history. Entries contain the command, source, timestamp, duration and
+outcome. SQL text, parameter values and database error messages are excluded.
 
 The Pulse button opens **Codex API requests and usage** in a popup beside the header
 without moving sidebar content. Its count and recent Codex records can be reset

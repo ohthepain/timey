@@ -1091,12 +1091,14 @@ test('Close accepts a merged master through Flow without a separate child proof 
   const queue = readQueue(f.root, { issueId: id });
   const issue = queue.issues[0];
   const flow = flows.read(flows.selected(id));
+  flow.merged = { pr: 17, branch: 'dev', revision: 'merge-revision', mergedAt: new Date().toISOString() };
+  const savedFlow = await flows.store.save(flow, flow.revision);
   const artifact = await flowClosureArtifact(f.service, { ...f.ctx, issue }, f.workspace, f.folder, f.options);
 
   await flows.closeWithReason(
     {
       issueId: id,
-      flowRevision: flow.revision,
+      flowRevision: savedFlow.revision,
       state: issue.state,
       basis: decisionBasis(queue, issue),
       resolution: 'fixed',

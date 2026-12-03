@@ -319,9 +319,9 @@
 .discuss-message-actions {
   display: flex;
   gap: 6px;
-  position: absolute;
-  top: 7px;
-  right: 7px;
+  flex: none;
+  flex-wrap: wrap;
+  max-width: 100%;
   margin: 0;
   opacity: 0;
   pointer-events: none;
@@ -570,7 +570,7 @@
     min-width: 0;
   }
   .discuss-message-heading {
-    flex-direction: column;
+    gap: 8px;
   }
   .discuss-message {
     max-width: 94%;
@@ -809,4 +809,46 @@
 [data-speaker].user [data-speaker-icon] {
   right: -38px;
   left: auto;
+}
+
+.discuss-message-heading {
+  align-items: flex-start;
+}
+[data-chat-sender] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.user [data-chat-sender] {
+  justify-content: flex-end;
+}
+.discuss-message-heading time {
+  flex: none;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.user .discuss-message-heading {
+  flex-direction: row-reverse;
+}
+[data-chat-day-divider] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+[data-chat-day-divider]::before,
+[data-chat-day-divider]::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+[data-chat-history] {
+  padding-inline: 38px;
 }

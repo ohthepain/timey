@@ -2,6 +2,22 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './factory-ui/common.mjs';
 
+export async function withProjectIssuesMode(page, run) {
+  const key = 'factory.project-issues.mode';
+  const saved = await page.evaluate((key) => localStorage.getItem(key), key);
+  try {
+    return await run();
+  } finally {
+    await page.evaluate(
+      ({ key, saved }) => {
+        if (saved === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, saved);
+      },
+      { key, saved }
+    );
+  }
+}
+
 function snapshotObject(object) {
   return { object, descriptors: Object.getOwnPropertyDescriptors(object) };
 }

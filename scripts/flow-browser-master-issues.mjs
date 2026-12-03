@@ -55,24 +55,30 @@ async function createGroup(project, { master, children, titles, detachable, empt
   }
 }
 
-async function checkList(rows, idAttribute, titleSelector, badgeLabel) {
-  const result = await rows.evaluateAll(
-    (elements, { idAttribute, titleSelector, ids }) =>
-      elements
-        .filter((row) => ids.includes(row.getAttribute(idAttribute)))
-        .map((row) => {
-          const badge = row.querySelector('.master-badge');
-          return {
-            id: row.getAttribute(idAttribute),
-            x: row.querySelector(titleSelector).getBoundingClientRect().x,
-            badge: badge && {
-              label: badge.textContent,
-              background: getComputedStyle(badge).backgroundColor,
-              width: badge.getBoundingClientRect().width,
-            },
-          };
-        }),
-    { idAttribute, titleSelector, ids }
+async function checkList(rows, idAttribute, titleSelector, badgeLabel, poll) {
+  const readRows = () =>
+    rows.evaluateAll(
+      (elements, { idAttribute, titleSelector, ids }) =>
+        elements
+          .filter((row) => ids.includes(row.getAttribute(idAttribute)))
+          .map((row) => {
+            const badge = row.querySelector('.master-badge');
+            return {
+              id: row.getAttribute(idAttribute),
+              x: row.querySelector(titleSelector).getBoundingClientRect().x,
+              badge: badge && {
+                label: badge.textContent,
+                background: getComputedStyle(badge).backgroundColor,
+                width: badge.getBoundingClientRect().width,
+              },
+            };
+          }),
+      { idAttribute, titleSelector, ids }
+    );
+  const result = await poll(
+    readRows,
+    (observed) => observed.length === ids.length,
+    'The issue list did not render all four fixture rows.'
   );
   assert.equal(result.length, ids.length);
   const position = result.findIndex(({ id }) => id === master);
@@ -94,12 +100,12 @@ async function checkList(rows, idAttribute, titleSelector, badgeLabel) {
   return result;
 }
 
-async function checkIssuesTab(page, output) {
+async function checkIssuesTab(page, output, poll) {
   await page.goto('/?projectTab=issues');
   const frame = page.frameLocator('#project-issues iframe');
   const rows = frame.locator('[data-issue-row]');
   await rows.filter({ hasText: titles[master] }).waitFor();
-  const issues = await checkList(rows, 'data-issue-row', '.issue-sidebar-link > span', 'Master');
+  const issues = await checkList(rows, 'data-issue-row', '.issue-sidebar-link > span', 'Master', poll);
   await frame
     .getByRole('navigation', { name: 'Issues', exact: true })
     .screenshot({ path: join(output, 'master-issue-list.png') });
@@ -170,11 +176,11 @@ async function checkMasterHeader(page, heading) {
   };
 }
 
-async function checkIssueWorkspace(page, output) {
+async function checkIssueWorkspace(page, output, poll) {
   await page.goto('/?issue=' + master);
   const sidebar = page.locator('#open-issues [data-issue]');
   await sidebar.filter({ hasText: titles[master] }).waitFor();
-  const left = await checkList(sidebar, 'data-issue', '.issue-name', 'm');
+  const left = await checkList(sidebar, 'data-issue', '.issue-name', 'm', poll);
   const heading = page.locator('#issue-heading');
   const center = heading.locator('.master-badge');
   await center.waitFor();
@@ -319,15 +325,24 @@ async function withIssueGroup({ page, project, root }, group, check) {
   });
 }
 
-export async function masterIssueBrowserChecks({ page, project, root, output, candidate }) {
+export async function masterIssueBrowserChecks({ page, project, root, output, candidate, poll, sourceEnvironment }) {
   await withHealthyBrowserFixture(page, async () => {
     await withIssueGroup({ page, project, root }, { master, children, titles }, async () => {
-      const { left, centerWidth, header } = await checkIssueWorkspace(page, output);
-      const issues = await checkIssuesTab(page, output);
+      const { left, centerWidth, header } = await checkIssueWorkspace(page, output, poll);
+      const issues = await checkIssuesTab(page, output, poll);
       const compactWidth = left.find(({ id }) => id === master).badge.width;
       assert.ok(issues.find(({ id }) => id === master).badge.width > compactWidth);
       assert.ok(centerWidth > compactWidth);
-      writeFileSync(join(output, 'master-issues.json'), JSON.stringify({ left, issues, centerWidth }, null, 2) + '\n');
+      const current = {
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceClean: candidate.clean,
+        sourceEnvironment,
+        left,
+        issues,
+        centerWidth,
+      };
+      writeFileSync(join(output, 'master-issues.json'), JSON.stringify(current, null, 2) + '\n');
       writeFileSync(
         join(output, 'master-issue-header.json'),
         JSON.stringify({ sourceCommit: candidate.revision, sourceTree: candidate.tree, ...header }, null, 2) + '\n'

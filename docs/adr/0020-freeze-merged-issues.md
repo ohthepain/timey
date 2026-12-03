@@ -20,12 +20,17 @@ definitions, invalidates successful attempts, or suggests new branch updates.
 Template changes discovered on other issues also preserve the merged history.
 
 Close remains a separate, explicit acceptance operation. Its existing Retro and
-Cleanup sequence can finish or retry, and closed issues can be archived. Fixed
-acceptance validates the original merged candidate and its retained proof, rather
-than demanding new verification of a checkout that has since advanced. GitHub's
-merged delivery, current required checks, evidence digests, group proof and human
-observations still gate acceptance. Existing opt-in automatic closure retains its
-meaning.
+Cleanup sequence can finish or retry, and closed issues can be archived. Factory
+shows **Resolved** on the issue and in the project issue list when it confirms
+future delivery to the issue's target branch. Select **Resolved** in the project
+issue list to see issues awaiting closure. Earlier deliveries keep their
+existing status.
+
+Fixed closure requires Resolved and validates the original merged candidate and
+its retained proof. Current required checks, evidence digests, group proof and
+human observations still gate acceptance. Other configured closure reasons,
+including Duplicate and Won’t Do, remain available without resolution. Existing
+opt-in automatic closure retains its meaning.
 
 After closing the issue, select **Reopen** from its issue page. This also works
 from Archive. Factory retains the previous delivery and attempts, then prepares

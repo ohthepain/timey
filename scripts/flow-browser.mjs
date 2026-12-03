@@ -32,6 +32,7 @@ import {
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
+import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
@@ -69,6 +70,7 @@ import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { traceWorkMarkdown } from './work-markdown-warning-proof.mjs';
 import { deliveryTarget, requestData, startingPoint } from './factory-ui/flow-block-data.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -97,6 +99,7 @@ import {
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
+import { bossBatchQueueBrowserChecks } from './flow-browser-boss-batch-queues.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
@@ -200,6 +203,7 @@ const assets = [
   'project-settings.css',
   'project-asset-storage.css',
   'github-calls-ui.js',
+  'postgres-calls-ui.js',
   'github-calls.css',
   'diagnostics-ui.js',
   'diagnostics.css',
@@ -1026,7 +1030,17 @@ try {
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
-  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output, candidate }));
+  await check(masterIssuesCheck, () =>
+    masterIssueBrowserChecks({
+      page,
+      project,
+      root,
+      output,
+      candidate,
+      poll,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(manualSubIssueRemovalCheck, () =>
     manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
   );
@@ -1034,7 +1048,15 @@ try {
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
   await check(issueAnnotationsCheck, () =>
-    issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate })
+    issueAnnotationBrowserChecks({
+      page,
+      project,
+      root,
+      output,
+      poll,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
@@ -1046,7 +1068,18 @@ try {
       projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot })
     )
   );
-  await check(inboxFlowCheck, () => inboxFlowBrowserChecks({ page, service, project, poll, screenshot, output }));
+  await check(inboxFlowCheck, () =>
+    inboxFlowBrowserChecks({
+      page,
+      service,
+      project,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(reportsCheck, () =>
     investigationReportsBrowserChecks({ page, project, service, poll, screenshot, output })
   );
@@ -1076,11 +1109,23 @@ try {
       sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     })
   );
+  await check(flowBrowserScenarioNames['--boss-batch-queues'], () =>
+    bossBatchQueueBrowserChecks({ page, service, poll, screenshot, output, candidate })
+  );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--project-night'], () =>
-    projectNightBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
+    projectNightBrowserChecks({
+      page,
+      project,
+      service,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--discuss-ui-design'], () =>
     discussUiDesignBrowserChecks({ page, project, service, poll, screenshot, output })
@@ -3152,7 +3197,9 @@ try {
     assert.equal(saved.closure.details, 'Already covered by issue #44');
     assert.equal(saved.accepted_result, undefined);
   });
-  await check('Manual Fixed accepts retained Flow investigation evidence before running Cleanup', async () => {
+  await check(flowBrowserScenarioNames['--manual-fixed-investigation'], async () => {
+    ensureFixtureLifecycle();
+    installBrowserHumanInput(project, root);
     issueId = '20261116-manual-fixed-fixture';
     await importBrowserIssue(
       project,
@@ -3169,6 +3216,7 @@ try {
     const tree = git(checkoutRoot, 'rev-parse', 'HEAD^{tree}');
     flow.workspace = { checkout: checkoutRoot, branch, base };
     flow.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: base };
+    flow.merged = { pr: 91, branch: 'dev', revision: base, mergedAt: new Date().toISOString() };
     flow.blocks[0].data.fields = { type: 'investigation' };
     const inquiry = flow.blocks.find(({ kind }) => kind === 'investigate');
     const path = join(project, '.issues', 'manual-fixed-evidence.txt');
@@ -3278,6 +3326,7 @@ try {
   });
   await check(flowBrowserScenarioNames['--reopen-or-archive'], async () => {
     installBrowserHumanInput(project, root);
+    await ensureProjectStores(service);
     const reopenId = '20261126-reopen-from-flow';
     const archiveId = '20261126-archive-from-flow';
     for (const id of [reopenId, archiveId]) {
@@ -3705,6 +3754,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--closure-review'], () =>
     closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
+  );
+  await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () =>
+    bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot })
   );
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;

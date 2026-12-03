@@ -2,7 +2,8 @@ import { ensureProjectStores, closeProjectStores } from './factory-ui/stores/run
 import { createServer as createHTTPServer } from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, cpSync, symlinkSync, realpathSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync, existsSync } from 'node:fs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { gitFixture } from './git-fixture.mjs';
@@ -211,8 +212,7 @@ test('real restart changes the listener PID and preserves existing chat and prog
   writeFileSync(classicReceipt, oldReceipt);
   const installed = gitFixture(t, 'restart-installed-');
   installed.root = realpathSync(installed.root);
-  cpSync(resolve('scripts'), join(installed.root, 'scripts'), { recursive: true });
-  cpSync(resolve('.github/pr-repair-tests'), join(installed.root, '.github/pr-repair-tests'), { recursive: true });
+  copyFactoryInstallation(installed.root);
   writeFileSync(join(installed.root, 'package.json'), '{"type":"module"}');
   writeFileSync(join(installed.root, '.gitignore'), 'node_modules\n');
   symlinkSync(installedDependencies(), join(installed.root, 'node_modules'), 'dir');

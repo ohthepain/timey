@@ -125,7 +125,7 @@
           attentionFirst: false,
         };
         const selectedProjectIssueIds = new Set();
-        const issueModes = { open: 'Open', closed: 'Closed', archive: 'Archived' };
+        const issueModes = { open: 'Open', resolved: 'Resolved', closed: 'Closed', archive: 'Archived' };
         const savedIssueMode = localStorage.getItem('factory.project-issues.mode');
         let projectIssueMode = Object.hasOwn(issueModes, savedIssueMode) ? savedIssueMode : 'open';
         let archivedProjectIssues = [];
@@ -157,6 +157,7 @@
         function issueRoleSelected(issue) {
           if (projectIssueMode === 'closed') return closedIssueState(issue.state);
           if (closedIssueState(issue.state)) return false;
+          if (projectIssueMode === 'resolved') return issue.status === 'resolved';
           const stage = data.lifecycle.find((item) => item.state === issue.state);
           return !stage || roleSelected(stage);
         }
@@ -322,6 +323,7 @@
         function issueSidebarStatus(issue) {
           if (projectIssueMode === 'archive') return 'Archived';
           if (closedIssueState(issue.state)) return 'Closed';
+          if (issue.status === 'resolved') return 'Resolved';
           return [issue.strategy?.status, issue.stage, 'queued'].find(Boolean);
         }
         function projectIssueModeControls() {
@@ -735,8 +737,14 @@
           const id = esc(item.id);
           const title = esc(item.title || 'Untitled issue');
           const number = esc(item.issueNumber);
-          return `<div class="issue-sidebar-item has-selector" data-issue-row="${id}"${subIssue ? ' data-sub-issue' : ''}${projectIssueMode !== 'archive' && queueFilters.sort === 'implementationOrder' ? ' draggable="true"' : ''}>
-      <input type="checkbox" class="project-issue-select" data-select-issue="${id}" aria-label="Select #${number} ${title}" ${selectedProjectIssueIds.has(item.id) ? 'checked' : ''}>
+          const selection =
+            projectIssueMode === 'resolved'
+              ? ''
+              : `<input type="checkbox" class="project-issue-select" data-select-issue="${id}" aria-label="Select #${number} ${title}" ${selectedProjectIssueIds.has(item.id) ? 'checked' : ''}>`;
+          const draggable =
+            !['archive', 'resolved'].includes(projectIssueMode) && queueFilters.sort === 'implementationOrder';
+          return `<div class="issue-sidebar-item${selection ? ' has-selector' : ''}" data-issue-row="${id}"${subIssue ? ' data-sub-issue' : ''}${draggable ? ' draggable="true"' : ''}>
+      ${selection}
       <a class="issue-sidebar-link" href="/?issue=${encodeURIComponent(item.id)}" target="_top" aria-label="#${number} ${title}${item.isMaster ? ', Master' : ''}" aria-describedby="issue-sidebar-status-${id}">
         <span>#${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
         <small id="issue-sidebar-status-${id}">${esc(issueSidebarStatus(item))}</small>
@@ -750,6 +758,10 @@
             .issueGroups(issues, queueFilters.attentionFirst)
             .flatMap(({ issue, children }) => [{ item: issue }, ...children.map((item) => ({ item, subIssue: true }))]);
           const allSelected = issues.length > 0 && issues.every((issue) => selectedProjectIssueIds.has(issue.id));
+          const selection =
+            projectIssueMode === 'resolved'
+              ? ''
+              : `<label class="project-issue-select-all-row"><input type="checkbox" data-select-visible-issues ${allSelected ? 'checked' : ''}>Select all</label>`;
           return `<aside class="issue-sidebar" aria-label="Issues"><div class="issue-sidebar-heading"><h2>Issues</h2>${queueRefreshButton()}</div>
       ${projectIssueModeControls()}${projectIssueSelectionAction()}${projectIssueArchive.feedback ? `<p role="status">${esc(projectIssueArchive.feedback)}</p>` : ''}
       <div class="issue-sidebar-controls"><form id="queue-search" class="queue-search" role="search">
@@ -757,7 +769,7 @@
       </form><div class="toolbar">${queueSortUI.controls(queueFilters)}</div>
       ${window.issueGroupUI.badgeControls(queueFilters.badge, queueFilters.attentionFirst)}
       ${issueRoleControls()}</div>
-      ${rows.length ? `<nav aria-label="Issues"><label class="project-issue-select-all-row"><input type="checkbox" data-select-visible-issues ${allSelected ? 'checked' : ''}>Select all</label>${rows.map(issueRow).join('')}</nav>` : '<p class="issue-sidebar-empty">No issues yet.</p>'}
+      ${rows.length ? `<nav aria-label="Issues">${selection}${rows.map(issueRow).join('')}</nav>` : '<p class="issue-sidebar-empty">No issues yet.</p>'}
     </aside>`;
         }
 

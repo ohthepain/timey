@@ -4,16 +4,17 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^Boss batch Close retains its one child with (missing|matching) feature proof$",
+    "--test-name-pattern=^Boss batch Close retains its one child with (missing|matching|reused) feature proof$",
     "scripts/boss-batch.check.mjs"
   ],
   "expectedTests": [
     "Boss batch Close retains its one child with missing feature proof",
-    "Boss batch Close retains its one child with matching feature proof"
+    "Boss batch Close retains its one child with matching feature proof",
+    "Boss batch Close retains its one child with reused feature proof"
   ],
   "source": {
-    "attemptId": "3a43256f-1f04-44ca-8c31-df0e576a7761",
-    "checkout": "d61f7552ae9c4b31d7df1e93c2e2032441661abb",
-    "tree": "d86e2b60df816ee40653efb0f9c71f24035cc5c6"
+    "attemptId": "4dba045f-29de-493e-a16d-d14cd1bcd901",
+    "checkout": "7d25280ecf1e0072977019d9d4950f1764e280f1",
+    "tree": "72738369ea68921ae5a752a239846edf022619d1"
   }
 }

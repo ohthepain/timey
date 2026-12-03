@@ -6,6 +6,7 @@ import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
+import { assertChatCalendar } from './flow-browser-chat-calendar.mjs';
 
 export async function projectDiscussBrowserChecks({ page, service, project, poll, screenshot, output }) {
   const requiredSkillSets = readRequiredSkillSets(process.cwd());
@@ -558,6 +559,12 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
 
   await conversationTabOverflowChecks({ page, service, project, screenshot, attachedConversation });
   await checkContextualPrompts({ page, project, screenshot });
+  await assertChatCalendar({
+    page,
+    discuss: service.projectDiscuss,
+    conversation: service.projectDiscuss.read(first.id),
+    output,
+  });
   await bossChatBrowserChecks({ page, service, poll, output, screenshot, calls });
   if (process.env.TIMEY_FLOW_BROWSER_FIXTURE_FAULT === 'discuss-response') {
     const url = new URL('/api/project-discuss-action?fixture=attribution', page.url()).href;

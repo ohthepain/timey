@@ -1342,7 +1342,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   function issueRowStatus(issue) {
     if (issue.status === 'merged') return 'completed';
-    if (issue.status === 'closed') return issue.status;
+    if (['closed', 'resolved'].includes(issue.status)) return issue.status;
     if (issue.paused) return 'paused';
     if (issue.humanInput) return 'needs-input';
     return (issue.waitingForApproval ? null : issue.flowOutcome) || issue.status;
@@ -3454,16 +3454,17 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     excludedWorkChildren.set(key, excluded);
   });
 
-  function conversationMessage(message) {
+  function conversationMessage(message, renderMessage) {
     const producer = state.view.flow.blocks.find((entry) => entry.id === message.blockId);
     const chat = window.timeyChatProgress;
     return (
       chat.milestones(message.progress, message.id) +
-      window.chatMessageMarkup({
+      renderMessage({
         id: message.id,
+        at: message.at,
         user: message.actor === 'human',
         label: message.role || message.actor,
-        meta: [producer?.label, date(message.at)].filter(Boolean).join(' · '),
+        meta: producer?.label,
         content: `<p class="message-body">${escape(message.body)}</p>`,
         aiSource: message.body,
         aiKey: 'flow-conversation-' + message.id,
@@ -3487,7 +3488,8 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   function conversationHistory(messages, activity) {
     if (!messages.length && !activity)
       return '<p class="inline-empty">No conversation entries yet. Starting a block will retain its activity here.</p>';
-    return `<div class="timeline">${messages.map(conversationMessage).join('')}${activity}</div>`;
+    const renderMessage = window.createChatMessageRenderer();
+    return `<div class="timeline" data-chat-history>${messages.map((message) => conversationMessage(message, renderMessage)).join('')}${activity}</div>`;
   }
 
   function renderArtifacts(block, artifacts) {
@@ -4029,6 +4031,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     renderBlockingError();
     renderMergedIssueNotice(issue);
     renderBossBatch(issue);
+    renderIncludedIssues(issue?.includedIssues);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
@@ -4061,6 +4064,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function issueHeadingStatus(issue) {
+    if (issue?.status === 'resolved') return 'Resolved';
     if (state.view?.humanInput) return 'Needs your input';
     return issue?.bossBatch?.status || words(issue?.status || 'new');
   }
@@ -4077,6 +4081,17 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
   }
 
+  function renderIncludedIssues(issues) {
+    $('included-issues').hidden = issues === undefined;
+    updateFolderMarkup(
+      $('included-issues-list'),
+      (issues ?? []).map((issue) => `<li>${issueLink(issue)}</li>`).join('')
+    );
+    const status = $('included-issues-status');
+    status.hidden = Boolean(issues?.length);
+    status.textContent = issues === null ? 'Recorded membership is unavailable.' : 'No included issues.';
+  }
+
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
     const deferral = issue?.bossBatch?.status === 'Deferred' ? issue.bossBatch.reason : null;
@@ -4086,7 +4101,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       (awaitingClose
         ? issue.batchDeliveryPending
           ? issue.readOnlyReason
-          : 'Merged. This issue is read-only. Close it when ready.'
+          : `${issue.status === 'resolved' ? 'Resolved' : 'Merged'}. This issue is read-only. Close it when ready.`
         : '');
   }
 
@@ -4923,6 +4938,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   $('issue-sub-issues').addEventListener('click', handleIssueGroupingClick);
+  $('included-issues-list').addEventListener('click', followFolderLink);
   $('issue-grouping').addEventListener('click', handleIssueGroupingClick);
   $('issue-attach-choice').addEventListener('change', renderAttachChoice);
   $('issue-attach-form').addEventListener('submit', (event) => {

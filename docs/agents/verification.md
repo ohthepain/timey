@@ -1,5 +1,11 @@
 # Verification
 
+`node --test scripts/factory-postgres-usage.check.mjs` runs the PostgreSQL
+header monitor against a disposable PostgreSQL server. It checks read and write
+increments, automatic Issue Storage refresh queries, and the details shown in
+the recent-call popover. It retains a screenshot and the rendered observations
+in its reported evidence directory.
+
 `node scripts/flow-browser.mjs --workspace-header` opens all project tabs, a
 published report, an issue folder, and an issue detail in a disposable Factory
 project. It checks where the content starts and observes an issue title update
@@ -12,6 +18,11 @@ reopens with a comment, checks independent review status, and verifies that the
 reports survive permanent deletion. It saves `closure-review.json` and
 screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
+
+`node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch
+directly and compares every visible issue link with its saved membership. It
+follows the last link and saves the observations in
+`boss-batch-included-issues.json`.
 
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
@@ -31,7 +42,8 @@ screenshots of the review and result.
 draft and a folder toolbar. It uses a fixture provider across two folders,
 checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
-model is used.
+model is used. The report deletion check also returns to Night Run from an
+issue preview while its live snapshot is pending, using the visible header tab.
 
 `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run
@@ -44,12 +56,27 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+`node scripts/flow-browser.mjs --boss-batch-queues` opens The Boss with two
+batches. It checks every visible entry and status in both queues after a join,
+status change, and departure in each queue. The page stays open during the six
+updates. The check saves the observed rows in `boss-batch-queues.json`.
+
+`node scripts/flow-browser.mjs --issue-discuss --project-discuss` checks chat
+times and day dividers across local midnight in Los Angeles. The issue chat uses
+a UK locale and Project Discuss uses a US locale. Both checks verify the first
+divider, Yesterday, Today, a date change in UTC within the same local day, and
+the placement of each time opposite its sender icon. They save
+`issue-discuss-calendar.json`, `project-discuss-calendar.json`, and screenshots.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
-references. It records a version requirement on an old runner, after restarting
-at the same revision, and on a runner at the required revision. The check uses
+references. It waits for the live issue snapshot before counting Blocked badges
+in the issue heading, sidebar, and master’s group. It records a version
+requirement on an old runner, after restarting at the same revision, and on a
+runner at the required revision. The check uses
 disposable Factory processes and retains the observations in
-`issue-dependencies.json`.
+`issue-dependencies.json`. The temporary runner checkout and its installed
+dependencies stay outside the evidence directory.
 
 `node --test --test-name-pattern='late provider output' scripts/flow-executor.check.mjs`
 delivers response fragments during connection shutdown and after completion.
@@ -350,8 +377,9 @@ issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
 resume playback and that No new actions still prevents dispatching the next block.
 It also checks that the open page disables Resume once Work finishes while No new
-actions is on. The focused Flow service test verifies that the pause itself
-notifies watchers after the Work completion notification.
+actions is on. The focused Flow service test waits for Work to start before
+toggling No new actions, then verifies that the pause notifies watchers
+after Work completes.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained report
 reading and discussion. Its draft-restoration regression holds the discussion
@@ -757,6 +785,10 @@ Vitest and the build share a separate job. These jobs run alongside the four
 Flow browser shards and the Timey browser job. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
+An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
+reports failure after recording timings, before downloading or uploading an
+aggregate bundle. Successful suites still contribute to the verified candidate’s
+combined evidence.
 **Re-run failed jobs** reuses passing results and evidence for the same
 candidate. A new commit starts a new verification run.
 
@@ -836,9 +868,11 @@ graph and route execution`, retain the failing shard output and the output of
 the same check alone on that tree. Its test diagnostic records runner versions,
 commit, tree, and elapsed time around Play, target update, and Work.
 `node scripts/flow-browser.mjs --ci-part=1 --inbox-flow` checks Inbox dates,
-statuses, folder ordering and block drag in isolation. It scrolls the target
-block into the graph viewport before measuring the drag, then checks the
-projected order, saved revision and connections after reload.
+statuses, folder ordering and block drag in isolation. It waits for the live
+issue view before reading the footer dates and for both issues before checking
+folder order. It scrolls the target block into the graph viewport before
+measuring the drag, then checks the projected order, saved revision and
+connections after reload.
 Include `--stores` when reproducing browser failures after storage activation;
 an isolated legacy-storage run does not establish that the store-backed case
 passed. `--proposals --delayed-delete` holds a proposal Delete request for 16
@@ -1458,8 +1492,8 @@ pushes a committed Factory change without starting a local test command.
 Queue and settings snapshots must not create tracked Inbox or project settings
 files. Startup and explicit setup own initialization. The source-cleanliness
 regression in `factory-ui.check.mjs` checks repeated snapshots and a stable review
-basis. Deployment and restart fixtures include the installed `factory/system`
-assets alongside scripts, matching the real runtime’s schema dependencies.
+basis. Listener fixtures use `scripts/factory-installation-fixture.mjs` to copy
+the installed scripts, `factory/system` assets, and shared `src/server` modules.
 Browser fixture helpers identify the block created by an add action by its ID;
 they do not assume additions occupy the last position in a flow.
 
@@ -1587,15 +1621,18 @@ screenshots of the live and unavailable readings. It also saves
 and text fit across successive heap updates at each fixed viewport width.
 The layout check uses a separate browser context so its paused clock leaves
 animation frames running for later scenarios. The focused repair check runs
-`--ci-part=1a --server-heap --inbox-flow` to verify the drag after the heap check.
+`--ci-part=1a --server-heap --project-investigate --inbox-flow` to verify the
+Inbox after the heap and investigation checks.
 The scenario configures the
 fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --server-heap --project-navigation --sidebar-labels --local-notes`
 to check the sidebar console after the intentional Close and heap errors. Each
 expected failed response accounts for one matching console entry.
 
 `node scripts/flow-browser.mjs --ci-part=1a --master-issues` checks hierarchy,
-badges, and navigation to child issues. The fixture answers health probes in
-the browser to keep restart recovery from interrupting those checks.
+badges, and navigation to child issues. It waits for the full set of fixture
+rows in the sidebar and the Issues tab before measuring their layout. The
+fixture answers health probes in the browser to keep restart recovery from
+interrupting those checks.
 `node --test scripts/flow-startup.check.mjs` checks that rapid issue-stream
 reconnects reuse filesystem watchers and that an idle project releases them.
 

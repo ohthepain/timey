@@ -61,6 +61,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
     AbortSignal: window.AbortSignal,
     DOMException: window.DOMException,
     $,
+    startup: null,
     serverControlUI: { isWaitingForServer: () => false },
     json: async (path) => {
       requests.push(path);
@@ -103,6 +104,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
       section('  async function action(', '  function updateIssueDecisionControls(') +
       section('  function setIssueInputAvailability(', '  function playbackInputTitle(') +
       section('  function navigateWorkspace(', "  window.addEventListener('popstate'") +
+      section('  function finishInitialPreview(', '  function renderGraph(') +
       '; return { action, setBusy, navigateWorkspace, load };'
   )(...Object.values(scope));
   render();

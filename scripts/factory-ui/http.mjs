@@ -1,4 +1,11 @@
+import {
+  localResolutionActivation,
+  resolutionActivation,
+  resolutionRequired,
+  resolvedStrategyDelivery,
+} from './issue-resolution.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
+import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
@@ -28,6 +35,7 @@ import { refreshProvider, setupProvider, installProvider } from './provider-setu
 import { flushDiagnosticActivity, readDiagnosticActivity, resetCodexActivity } from './diagnostic-activity.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
+import { readPostgresCalls, resetPostgresCalls } from '../../src/server/postgres-call-history.mjs';
 import { readOwnership, recoverOwnership } from './stores/recovery.mjs';
 import { skillSetup } from './required-skills.mjs';
 import { simplifyAIText } from './ai-text-bro.mjs';
@@ -177,11 +185,21 @@ async function decideWithoutFlowClosure(service, value, artifact) {
 
 async function fixedAcceptanceArtifact(service, value) {
   if (value.flowRevision !== undefined) {
-    const artifact = await flows(service).manualClosureArtifact(value.issueId, value.flowRevision);
-    if (artifact) return artifact;
+    const workflow = flows(service);
+    const issue = workflow.selected(value.issueId);
+    if (!(await workflow.issueResolved(issue))) await recoverMergedStrategyDelivery(service, issue);
+    return workflow.manualClosureArtifact(value.issueId, value.flowRevision);
   }
-  const issue = readQueue(service.root).issues.find((entry) => entry.id === value.issueId);
-  if (issue) await recoverMergedStrategyDelivery(service, issue);
+  const issue = readQueue(service.root, { issueId: value.issueId }).issues.find(({ id }) => id === value.issueId);
+  requireThat(issue, 'Choose a saved issue.');
+  const activation = await resolutionActivation(service);
+  await recoverMergedStrategyDelivery(service, issue);
+  if (existsSync(join(service.root, '.issues/flows', issue.id, 'flow.json'))) {
+    await flows(service).requireResolved(issue.id);
+  } else {
+    const work = service.lifecycleRuns[issue.id]?.work;
+    requireThat(work && activation && resolvedStrategyDelivery(work, activation), resolutionRequired);
+  }
   return null;
 }
 
@@ -700,6 +718,7 @@ export function createFactoryServer(service, options = {}) {
   });
   server.instanceId = randomBytes(16).toString('hex');
   if (service.reviewMode !== 'preview') {
+    service.localResolutionActivation = localResolutionActivation(service.root, new Date().toISOString());
     if (options.restart) service.autoRestart = createBossAutoRestart(service, server.instanceId, options.bossSpeech);
     attachFixer(service, server.instanceId, options.fixer);
   }
@@ -984,6 +1003,7 @@ async function read(service, request, response, owner) {
       return { usedBytes, limitBytes };
     },
     '/api/github-calls': readGitHubCalls,
+    '/api/postgres-calls': readPostgresCalls,
     '/api/project-metrics': () => service.telemetry.metrics(url.searchParams),
     '/api/project-tests': () => service.telemetry.tests(url.searchParams),
     '/api/diagnostic-activity': readDiagnosticActivity,
@@ -1073,7 +1093,7 @@ async function closureReviewAction(service, { id, action, comment }) {
     'This closure is no longer eligible to reopen. Refresh the review list.'
   );
   return decideIssueAndCleanup(service, {
-    ...issueClosureContext(service, issueId, true),
+    ...(await issueClosureContext(service, issueId, true)),
     kind: 'reopen',
     flowRevision: workflow.read(issue).revision,
     reason: comment,
@@ -1085,7 +1105,7 @@ function closureReportLocation(root, issueId, reopen) {
   return existsSync(storedIssuePath(root, issueId, 'closed')) ? 'closed' : 'archive';
 }
 
-function issueClosureContext(service, issueId, reopen) {
+async function issueClosureContext(service, issueId, reopen) {
   requireThat(typeof issueId === 'string' && /^[\w-]+$/.test(issueId), 'Choose a valid saved issue ID.');
   const location = closureReportLocation(service.root, issueId, reopen);
   const queue = readQueue(service.root, { location, issueId });
@@ -1095,7 +1115,10 @@ function issueClosureContext(service, issueId, reopen) {
     issue && closed === reopen,
     reopen ? 'This issue is no longer closed.' : 'This issue is no longer open. Refresh to see its saved closure.'
   );
-  return issueClosurePreview(service, issue, queue);
+  return {
+    ...issueClosurePreview(service, issue, queue),
+    resolved: !reopen && (await flows(service).issueResolved(issue)),
+  };
 }
 
 function issueResponse(service, owner, id) {
@@ -1231,6 +1254,7 @@ function readResource(service, request, response, owner) {
     '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
     '/github-calls-ui.js': 'github-calls-ui.js',
+    '/postgres-calls-ui.js': 'postgres-calls-ui.js',
     '/github-calls.css': 'github-calls.css',
     '/diagnostics-ui.js': 'diagnostics-ui.js',
     '/diagnostics.css': 'diagnostics.css',
@@ -1331,12 +1355,13 @@ async function bossView(service) {
   ]);
   const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
   const awake = run.entries.length || pendingChat || targets.some(bossTargetWorking);
+  const runEntries = run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason }));
   return {
-    run: {
-      limit: run.limit,
-      entries: run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason })),
-    },
-    targets: targets.map((target) => bossTargetView(service.root, target)),
+    run: { limit: run.limit, entries: runEntries },
+    targets: withBatchQueues(
+      targets.map((target) => bossTargetView(service.root, target)),
+      runEntries
+    ),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
     status: awake ? 'awake' : 'sleeping',
   };
@@ -1501,6 +1526,7 @@ function deploymentAction(service, path) {
 const standaloneMutations = new Map([
   ['/api/codex-activity-reset', () => resetCodexActivity()],
   ['/api/github-calls-reset', () => resetGitHubCalls()],
+  ['/api/postgres-calls-reset', () => resetPostgresCalls()],
   [
     '/api/issue-annotation',
     async (service, value) => {
