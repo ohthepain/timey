@@ -239,18 +239,18 @@ export async function bossQueueMessageBrowserChecks({
   sourceEnvironment,
 }) {
   await ensureProjectStores(service);
-  await setFixtureRunCapacity(page);
   const coordination = service.projectStores.coordination;
   const run = bossRunQueue(coordination);
-  const request = await run.request({ issueId: 'running-issue', title: 'Run fixture with capacity' });
-  const slot = await run.grant(request, service.flows.runCapacity.session);
-  assert.ok(slot);
-  await run.request({ issueId: 'queued-issue', title: 'Run fixture waiting' });
+  const { limit } = await run.read();
   const boss = new BossDelivery(coordination, 'test/fixture', 'boss-queue-proof');
-  await boss.enable();
   const admitted = { issueId: 'boss-cache', issueNumber: 215, issueTitle: 'Refresh cache & drafts', attempt: 'cache' };
   const queued = { issueId: 'boss-tabs', issueNumber: 216, issueTitle: 'Preserve pinned tabs', attempt: 'tabs' };
   try {
+    await setFixtureRunCapacity(page);
+    const request = await run.request({ issueId: 'running-issue', title: 'Run fixture with capacity' });
+    assert.ok(await run.grant(request, service.flows.runCapacity.session));
+    await run.request({ issueId: 'queued-issue', title: 'Run fixture waiting' });
+    await boss.enable();
     assert.equal(await boss.requestSlot({ ...admitted, blockId: 'merge' }), true);
     assert.equal(await boss.requestSlot({ ...queued, blockId: 'merge' }), false);
     await page.goto('/?projectTab=boss');
@@ -272,7 +272,8 @@ export async function bossQueueMessageBrowserChecks({
     );
   } finally {
     await run.cancel('queued-issue');
-    await run.transition(slot);
+    await run.cancel('running-issue');
+    await run.configure(limit);
     await boss.finish(queued.attempt);
     await boss.finish(admitted.attempt);
   }
