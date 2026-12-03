@@ -816,6 +816,10 @@ pass marker.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+During Merge repair, replay saved focused Work checks on the repaired candidate
+even when the blocker has no reusable focused command. Compatibility checks run
+through the candidate preflight and are not replayed a second time as standalone
+focused checks.
 For a version 2 record that needs a longer browser replay, set `timeoutMs` to
 an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt

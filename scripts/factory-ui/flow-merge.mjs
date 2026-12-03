@@ -946,7 +946,7 @@ async function prepareCommandEvidence(ctx, workspace, directory, candidate, { ex
 
 function repairReplayPlan(ctx, workspace, candidate, repair) {
   const failed = failedRepairCommands(workspace, candidate, repair);
-  const planned = repair && !failed.length ? [] : focusedReplayCommands(ctx, workspace, candidate, repair);
+  const planned = focusedReplayCommands(ctx, workspace, candidate, repair);
   return { failed, commands: combineReplayCommands(failed, planned) };
 }
 
