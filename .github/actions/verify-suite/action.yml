@@ -127,7 +127,9 @@ runs:
       uses: actions/upload-artifact@v4
       with:
         name: verification-suite-${{ inputs.suite }}-${{ github.run_attempt }}
-        path: .issues/evidence/
+        path: |
+          .issues/evidence/
+          !.issues/evidence/**/node_modules/**
         include-hidden-files: true
         if-no-files-found: ignore
 

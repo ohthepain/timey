@@ -11,9 +11,8 @@
     "Publishes timings for completed jobs when a peer fails and compares against prior successful main runs"
   ],
   "source": {
-    "runId": "46585356265",
-    "jobId": "142430230435",
-    "checkout": "14587aa2f7e6f4cf58b21eaa7e458f7b25cd7eed",
-    "tree": "bac44a2d2be11cfafa1602967d32e37bc26aa0b7"
+    "attemptId": "59ee8bc8-0a21-4c3c-95f2-24ee5ccfcb55",
+    "checkout": "164c34b5431c872deedace34dc4bef6b00132a9b",
+    "tree": "ff489b4e6e85dcd78ecbc96861b58c9abd0cd01d"
   }
 }

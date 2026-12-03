@@ -50,6 +50,7 @@ async function createFixtures(project) {
 async function openIssue(page, id) {
   await page.goto('/?issue=' + id);
   await page.locator('#issue-heading').getByRole('heading', { name: titles[id], exact: true }).waitFor();
+  await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
 }
 
 async function mutation(page, click) {
@@ -85,10 +86,14 @@ async function clearAnnotation(page, record) {
 
 async function badgeCounts(page, expected) {
   await openIssue(page, child);
+  const sidebarRow = page.locator(`#open-issues [data-issue="${child}"]`);
+  await sidebarRow.waitFor({ state: 'attached' });
   const detail = await page.locator('#issue-heading').locator(badge('blocked')).count();
-  const sidebar = await page.locator(`#open-issues [data-issue="${child}"]`).locator(badge('blocked')).count();
+  const sidebar = await sidebarRow.locator(badge('blocked')).count();
   await openIssue(page, master);
-  const group = await page.locator(`[data-group-child="${child}"]`).locator(badge('blocked')).count();
+  const groupRow = page.locator(`[data-group-child="${child}"]`);
+  await groupRow.waitFor({ state: 'attached' });
+  const group = await groupRow.locator(badge('blocked')).count();
   const counts = { detail, sidebar, group };
   assert.deepEqual(counts, { detail: expected, sidebar: expected, group: expected });
   return counts;
@@ -391,7 +396,15 @@ async function checkDependencies({ page, project, root, output }) {
   );
 }
 
-export async function issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate }) {
+export async function issueAnnotationBrowserChecks({
+  page,
+  project,
+  root,
+  output,
+  poll,
+  candidate,
+  sourceEnvironment,
+}) {
   installHumanInput(project, root);
   await withQueueConfiguration({ page, project, root }, async () => {
     try {
@@ -421,7 +434,23 @@ export async function issueAnnotationBrowserChecks({ page, project, root, output
       const history = await checkHistory(page, clearedFirst, clearedSecond, comment, output);
       writeFileSync(
         join(output, 'issue-annotations.json'),
-        JSON.stringify({ toggle, both, remaining, neither, list, history, incoming }, null, 2) + '\n'
+        JSON.stringify(
+          {
+            sourceCommit: candidate.revision,
+            sourceTree: candidate.tree,
+            sourceClean: candidate.clean,
+            sourceEnvironment,
+            toggle,
+            both,
+            remaining,
+            neither,
+            list,
+            history,
+            incoming,
+          },
+          null,
+          2
+        ) + '\n'
       );
     } finally {
       await page.goto('about:blank');
