@@ -1,7 +1,7 @@
 import { readSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, existsSync, realpathSync, mkdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, realpathSync, mkdirSync, rmSync, cpSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { openIssueStore, openRecordStore } from './factory-ui/stores/providers.mjs';
@@ -13,6 +13,10 @@ import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { hash } from './factory-ui/stores/providers/records.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { mergeTiming } from './factory-ui/flow-merge-timing.mjs';
+import { runRetro } from './factory-ui/flow-retro.mjs';
+import { hydrateEvidence, registerEvidenceResolver } from './factory-ui/stores/evidence.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKind = 'files', s3Client) {
   const { root, git } = gitFixture(t, 'project-stores-flow-');
@@ -412,6 +416,97 @@ test('Merge confirmation finishes the owner when its outcome already made the is
   const confirmed = await f.project.readIssue(f.id);
   assert.equal(confirmed.flow.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1).summary, outcome.summary);
   f.flows.active.delete(f.id);
+});
+
+test('Retro retains Merge evidence upload and durable shared outcome after the live timeline is removed', async (t) => {
+  const f = await fixture(t);
+  cpSync(new URL('../.issues/triage-labels.md', import.meta.url), join(f.root, '.issues/triage-labels.md'));
+  const { owner, flow } = await admitMergeFixture(f);
+  const block = flow.blocks.find(({ kind }) => kind === 'merge');
+  const outcome = block.attempts.at(-1);
+  const folder = join(f.root, '.issues/factory-ui/flow-evidence', outcome.id);
+  const timing = mergeTiming(folder, outcome);
+  const candidate = { revision: 'candidate', tree: 'tree', pr: 42 };
+  timing.candidate(candidate);
+  const finishReplay = timing.begin('focused-replay', candidate);
+  finishReplay({ status: 'completed' });
+  Object.assign(outcome, { status: 'completed', endedAt: new Date().toISOString() });
+  const retained = timing.evidence(outcome);
+  outcome.evidence = [retained];
+  f.flows.active.set(f.id, { storeOwner: owner, timing });
+
+  const artifacts = f.project.issueArtifacts.bind(f.project);
+  f.project.issueArtifacts = async (id) => {
+    const store = await artifacts(id);
+    return {
+      ...store,
+      async put(input) {
+        await delay(25);
+        return store.put(input);
+      },
+    };
+  };
+  const commit = f.records.commit.bind(f.records);
+  f.records.commit = async (input) => {
+    if (input.operationId === 'finish-' + outcome.id + '/confirm') await delay(25);
+    return commit(input);
+  };
+  const issue = f.flows.selected(f.id);
+  await f.flows.confirmAttemptState(issue, owner, outcome, block);
+  f.flows.active.delete(f.id);
+  const saved = (await f.project.readIssue(f.id)).flow;
+  const live = JSON.parse(readFileSync(join(folder, 'merge-timing-live.json')));
+  const receipt = (await f.project.coordination.get('operations/finish-' + outcome.id)).value;
+  const manifest = (await f.project.coordination.get('evidence/' + f.id)).value;
+  const stored = manifest.files.find(({ sha256 }) => sha256 === retained.sha256);
+  assert.ok(stored, 'The immutable initial export was uploaded.');
+  assert.equal(hash(readFileSync(retained.path)), retained.sha256);
+  rmSync(folder, { recursive: true });
+  const hydrated = await hydrateEvidence({
+    manifest,
+    artifacts: await artifacts(f.id),
+    directory: join(f.root, '.issues/materialized'),
+  });
+  t.after(registerEvidenceResolver(f.root, hydrated));
+  f.service.codex = { async ready() {}, async call() {} };
+  const result = await runRetro(
+    f.service,
+    {
+      issue,
+      flow: saved,
+      definition: { prompt: 'Review delivery.' },
+      signal: new AbortController().signal,
+    },
+    () => ({
+      async begin() {},
+      async ask() {
+        return JSON.stringify({ summary: 'Reviewed delivery.', recommendations: [] });
+      },
+      close() {},
+    })
+  );
+  const { sections } = JSON.parse(readFileSync(result.evidence[0].path));
+  const [{ timing: exported }] = JSON.parse(readFileSync(sections.mergeTimings.path));
+  const report = JSON.parse(readFileSync(exported.path));
+  const phase = (name) => report.intervals.find(({ phase }) => phase === name);
+  assert.equal(report.attemptId, outcome.id);
+  assert.deepEqual(report.candidate, candidate);
+  assert.equal(phase('focused-replay').status, 'completed');
+  assert.ok(phase('result-evidence-saving').elapsedMs >= 20);
+  assert.ok(phase('result-confirmation').elapsedMs >= 20);
+  const confirmation = phase('result-confirmation');
+  const observedAt = live.intervals.find(({ id }) => id === confirmation.id).finishedAt;
+  assert.equal(confirmation.finishedAt, observedAt);
+  assert.ok(Date.parse(observedAt) - Date.parse(receipt.confirmedAt) >= 20);
+  assert.deepEqual(report.confirmedOutcome, {
+    status: 'completed',
+    confirmedAt: receipt.confirmedAt,
+    observation: { eventId: confirmation.id, observedAt },
+  });
+  assert.equal(report.endedAt, outcome.endedAt);
+  assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
+  assert.equal(report.elapsedMs, Date.parse(observedAt) - Date.parse(report.startedAt));
+  t.diagnostic(JSON.stringify(report));
 });
 
 test('FlowStore uses authoritative revisions and keeps staged progress local during outages', async (t) => {

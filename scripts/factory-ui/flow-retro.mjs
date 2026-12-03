@@ -14,6 +14,7 @@ import { deliveryReplayCandidate, receiptBrowserReplay, receiptRepairBrowserProo
 import { readFileSync } from 'node:fs';
 import { groupClosureProof } from './flow-group-closure.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
+import { withMergeOutcome } from './flow-merge-timing.mjs';
 import {
   closeDeliveryReference,
   readRetroEvidence,
@@ -49,7 +50,16 @@ async function retroHistory(service, { issue, flow, signal }) {
     .flatMap((block) => block.attempts.map((attempt) => ({ block: block.label, kind: block.kind, ...attempt })))
     .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
   const contributions = await retroBatchContributions(service, issue.id, flow);
-  const mergeAttempts = [...attempts.filter(isMergeEvidenceAttempt), ...contributions.filter(({ id }) => id)];
+  const mergeAttempts = await Promise.all(
+    [...attempts.filter(isMergeEvidenceAttempt), ...contributions.filter(({ id }) => id)].map(async (attempt) => ({
+      ...attempt,
+      confirmedOutcome: await confirmedMergeOutcome(
+        service.projectStores,
+        attempt.contribution?.issueId ?? issue.id,
+        attempt
+      ),
+    }))
+  );
   const mergeRepairs = mergeAttempts.flatMap((attempt) => optionalReference(retroRepairIndex(service.root, attempt)));
   const threadAttempts = withIndexedRepairTurns(attempts, mergeAttempts, mergeRepairs);
   const threadIds = new Set(
@@ -76,6 +86,23 @@ async function retroHistory(service, { issue, flow, signal }) {
     coverage:
       'The report and histories available to this runner are included. Other runners may have local records this runner cannot see.',
   };
+}
+
+async function confirmedMergeOutcome(stores, issueId, { id, mergeTimingTail }) {
+  if (![stores, mergeTimingTail?.length].every(Boolean)) return;
+  const key = 'operations/' + encodeURIComponent('finish-' + id);
+  const receipt = await stores.coordination.get(key).catch(() => undefined);
+  return mergeConfirmationOutcome(receipt?.value, issueId, id);
+}
+
+function mergeConfirmationOutcome(receipt, issueId, attemptId) {
+  if (receipt?.status !== 'confirmed') return;
+  const {
+    owner,
+    result: { status = 'completed' },
+  } = receipt.input;
+  if ([owner.issueId === issueId, owner.attemptId === attemptId].every(Boolean))
+    return { status, confirmedAt: receipt.confirmedAt, observation: receipt.mergeConfirmationObservation };
 }
 
 function isMergeEvidenceAttempt({ kind, evidence = [] }) {
@@ -142,16 +169,29 @@ function exportRepairEvidence(root, directory, attempts) {
 }
 
 function exportMergeTimings(root, directory, attempts) {
-  return attempts.map(({ id: attemptId, contribution, evidence = [] }, index) => {
-    const file = evidence.find(({ key }) => key === 'mergeTiming');
-    return {
-      attemptId,
-      contribution,
-      timing: file
-        ? exportRepairAttachment(root, directory, file, `merge-timing-${index + 1}.json`)
-        : { unavailable: 'This Merge attempt has no retained timing evidence.' },
-    };
-  });
+  return attempts.map((attempt, index) => ({
+    attemptId: attempt.id,
+    contribution: attempt.contribution,
+    timing: exportMergeTiming(root, directory, attempt, `merge-timing-${index + 1}.json`),
+  }));
+}
+
+function exportMergeTiming(root, directory, { id, evidence = [], mergeTimingTail, confirmedOutcome }, name) {
+  const file = evidence.find(({ key }) => key === 'mergeTiming');
+  if (!file) return { unavailable: 'This Merge attempt has no retained timing evidence.' };
+  if (!mergeTimingTail?.length) return exportRepairAttachment(root, directory, file, name);
+  return exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, confirmedOutcome });
+}
+
+function exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, confirmedOutcome }) {
+  try {
+    const report = JSON.parse(readRetroEvidence(root, file));
+    requireThat(report.attemptId === id, 'The retained timing does not match the saved Merge attempt.');
+    const timing = withMergeOutcome(report, mergeTimingTail, confirmedOutcome);
+    return { ...writeDiscussionEvidence(directory, name, JSON.stringify(timing, null, 2)), label: file.label };
+  } catch (error) {
+    return { sha256: file.sha256, unavailable: error.message };
+  }
 }
 
 function exportDeliveryReceipts(root, directory, attempts) {
