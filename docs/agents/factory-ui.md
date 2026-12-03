@@ -136,7 +136,8 @@ visibility and settings, and the filters stay active when the controls are hidde
 
 The pen beside the issue title opens **Edit nickname**. Open views update as
 saved data changes. In Project Issues, **Refresh queue** checks remote queue
-data on demand. Find **Inspect UI** and **View index** in the workspace sidebar
+data on demand. The search field keeps keyboard focus as the list updates.
+Find **Inspect UI** and **View index** in the workspace sidebar
 footer. Click **Inspect UI** again to exit inspection and resume normal
 interaction. In Details, click the displayed model name to choose a model
 where selection is available. The **.md** menu and definition refresh wand

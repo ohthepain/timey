@@ -148,7 +148,8 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   assert.ok(existsSync(join(project, '.issues', proposals[0] + '.md')));
   await select(proposals[0]).uncheck();
   const search = frame.getByRole('searchbox', { name: 'Search issues' });
-  await search.fill('20261120-bulk-proposal');
+  await search.pressSequentially('20261120-bulk-proposal');
+  assert.equal(await search.inputValue(), '20261120-bulk-proposal');
   await frame.getByRole('combobox', { name: 'Filter by badge' }).selectOption('needs-approval');
   const selectAll = frame.getByRole('checkbox', { name: 'Select all', exact: true });
   await selectAll.check();
