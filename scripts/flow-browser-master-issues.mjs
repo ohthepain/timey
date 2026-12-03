@@ -449,7 +449,7 @@ async function checkStartedAttachment(page, flows, master, child) {
     await attach.click();
     const warning = await dialog;
     assert.match(warning.message(), /already started and cannot join the master/);
-    assert.match(warning.message(), /including uncommitted changes/);
+    assert.match(warning.message(), /Uncommitted changes in those worktrees will be lost\./);
     await (confirm ? warning.accept() : warning.dismiss());
     if (!confirm) assert.equal(flows.read(flows.selected(child)).revision, saved.revision);
   }

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
 import { processBossRestarts } from './factory-ui/boss-restart.mjs';
+import { digest } from './factory-ui/common.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
@@ -77,10 +78,17 @@ Fix the broken save button.
     await flows.active.get(issueId)?.task;
     assert.equal(attempts(flows)[0].status, 'blocked');
     assert.equal(attempts(flows)[0].id, saved.attemptId);
-    assert.deepEqual(attempts(flows)[0].evidence, evidence);
+    const expectedEvidence = [...evidence];
+    if (kind === 'merge') {
+      const timingPath = join(issues, 'factory-ui', 'flow-evidence', saved.attemptId, 'merge-timing.json');
+      const timing = readFileSync(timingPath);
+      assert.equal(JSON.parse(timing).attemptId, saved.attemptId);
+      expectedEvidence.push({ key: 'mergeTiming', label: 'Merge timing', path: timingPath, sha256: digest(timing) });
+    }
+    assert.deepEqual(attempts(flows)[0].evidence, expectedEvidence);
     return saved.attemptId;
   }
-  return { issueId, evidence, calls, block, attempts, openFlows, openCoordination };
+  return { issueId, calls, block, attempts, openFlows, openCoordination };
 }
 
 function externalOperations(request) {
@@ -208,6 +216,7 @@ test('a failed replacement retains the original Merge blocker and startup eviden
   const f = fixture(t, { kind: 'merge' });
   const flows = f.openFlows();
   const attemptId = await f.block(flows);
+  const originalEvidence = f.attempts(flows)[0].evidence;
   const [request] = await flows.pendingBossRestarts();
   const { effect, operations } = externalOperations(request);
   const store = await f.openCoordination();
@@ -228,7 +237,7 @@ test('a failed replacement retains the original Merge blocker and startup eviden
   const [{ id, status, evidence }] = f.attempts(recovered);
   assert.equal(id, attemptId);
   assert.equal(status, 'blocked');
-  assert.deepEqual(evidence, f.evidence);
+  assert.deepEqual(evidence, originalEvidence);
   assert.equal(f.calls.length, 1);
   assert.equal(effect.scheduled.length, 1);
   const chat = await chatText(recoveredStore);

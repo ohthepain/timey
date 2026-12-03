@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Inbox drag and drop attaches, transfers and detaches sub-issues",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--server-heap", "--inbox-group-drag"],
+  "source": {
+    "attemptId": "96f2b196-0601-4fa2-a131-dfe028c32d89",
+    "checkout": "8e5e8feea31ed22fc668d3e03873a5c8fc93e8f2",
+    "tree": "98f80cf197e231b5434fef448cd542d7d0f3002b"
+  }
+}

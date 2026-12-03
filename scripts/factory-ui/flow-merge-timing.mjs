@@ -236,19 +236,19 @@ function failureDetails(phase, error = {}) {
   };
 }
 
-function retryOrigin(folder, previous) {
-  if (!previous || !/^[A-Za-z0-9_-]+$/.test(previous.id)) return;
-  const path = join(dirname(folder), previous.id, 'merge-timing-live.json');
+function retryOrigin(folder, attemptId) {
+  if (typeof attemptId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(attemptId)) return;
+  const path = join(dirname(folder), attemptId, 'merge-timing-live.json');
   try {
     const report = JSON.parse(readFileSync(path, 'utf8'));
     return {
-      attemptId: previous.id,
+      attemptId,
       phase: report.lastObservedPhase,
       candidate: report.candidate,
       observedUntil: report.observedUntil,
     };
   } catch {
-    return { attemptId: previous.id };
+    return { attemptId };
   }
 }
 
@@ -258,7 +258,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
   const intervals = [];
   const runs = new Map();
   const outages = new Map();
-  const resumedFrom = retryOrigin(folder, previous);
+  const resumedFrom = retryOrigin(folder, previous?.id);
   let observedUntil = null;
   let exportedAt = null;
   let endedAt = null;
