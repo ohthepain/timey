@@ -174,7 +174,11 @@ export async function collectEvidence({
     } catch {
       return;
     }
-    tasks.push(...references(nested, reference.path, root));
+    if (nested?.kind === 'close-delivery' && nested.version === 1 && Array.isArray(nested.attachments)) {
+      tasks.push(
+        ...references(nested.attachments, reference.path, root).map((attachment) => ({ ...attachment, leaf: true }))
+      );
+    } else tasks.push(...references(nested, reference.path, root));
   }
   let cursor = 0;
   while (cursor < tasks.length) {

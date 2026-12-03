@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { digest, git, requireThat, cleanEnvironment } from './common.mjs';
 import { recordedDelivery } from './delivery.mjs';
+import { retainCloseDeliveryRecord } from './close-delivery-record.mjs';
 
 export function decisionBasis(queue, issue) {
   return digest(
@@ -86,18 +87,16 @@ function existingFolder(folder) {
   return folder;
 }
 export function validateRecordedEvidence(queue, artifact) {
-  artifact.evidence.forEach((entry) => recordedBytes(queue, artifact, entry));
+  const evidence = artifact.deliveryRecord ? [artifact.deliveryRecord] : artifact.evidence;
+  evidence.forEach((entry) => recordedBytes(queue, artifact, entry));
 }
-export function retainAcceptedResult(service, queue, issue, savedArtifact) {
+export function retainAcceptedResult(service, queue, issue, savedArtifact, closure) {
   const artifact = savedArtifact || recordedResult(queue, issue),
     directory = join(service.store.directory, 'accepted-' + randomUUID());
-  const files = artifact.evidence.map((entry) => ({ entry, bytes: recordedBytes(queue, artifact, entry) }));
   mkdirSync(directory, { recursive: true });
-  const evidence = files.map(({ entry, bytes }, index) => {
-    const path = join(directory, String(index));
-    writeFileSync(path, bytes, { mode: 0o600 });
-    return { path, sha256: digest(bytes), source: entry.path, recorded_sha256: entry.sha256 };
-  });
+  const evidence = artifact.deliveryRecord
+    ? retainCloseDeliveryRecord(queue.root, directory, artifact, closure)
+    : retainAcceptedFiles(queue, directory, artifact);
   return {
     revision: artifact.revision,
     checkout: artifact.checkout,
@@ -106,6 +105,15 @@ export function retainAcceptedResult(service, queue, issue, savedArtifact) {
     observed_project_revision: queue.head,
     at: new Date().toISOString(),
   };
+}
+
+function retainAcceptedFiles(queue, directory, artifact) {
+  return artifact.evidence.map((entry, index) => {
+    const bytes = recordedBytes(queue, artifact, entry);
+    const path = join(directory, String(index));
+    writeFileSync(path, bytes, { mode: 0o600 });
+    return { path, sha256: digest(bytes), source: entry.path, recorded_sha256: entry.sha256 };
+  });
 }
 
 function mutableContext(queue, entry) {
