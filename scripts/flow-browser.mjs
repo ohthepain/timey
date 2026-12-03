@@ -70,6 +70,7 @@ import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { traceWorkMarkdown } from './work-markdown-warning-proof.mjs';
 import { deliveryTarget, requestData, startingPoint } from './factory-ui/flow-block-data.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -3325,6 +3326,7 @@ try {
   });
   await check(flowBrowserScenarioNames['--reopen-or-archive'], async () => {
     installBrowserHumanInput(project, root);
+    await ensureProjectStores(service);
     const reopenId = '20261126-reopen-from-flow';
     const archiveId = '20261126-archive-from-flow';
     for (const id of [reopenId, archiveId]) {

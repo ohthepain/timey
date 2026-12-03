@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "Daily closure review retains independent reports through reopen and deletion",
+  "name": "Closed issues can be reopened or archived from Flow before daily closure review",
   "command": [
     "node",
     "scripts/flow-browser.mjs",
@@ -11,8 +11,9 @@
     "--closure-review"
   ],
   "source": {
-    "attemptId": "42242507-fdee-49da-a225-7e9ed5d7a9b0",
-    "checkout": "a18c2d144273dec1b891b81410b0d518fd40d59f",
-    "tree": "3d973570c67fd2056dee5bb07c75e1aec2991338"
+    "runId": "47189288271",
+    "jobId": "144549964206",
+    "checkout": "3cf6c0959a706439a00af38b6810bed46f1e751e",
+    "tree": "b3731f3fd898244272407ecc046455f19a4a1d09"
   }
 }
