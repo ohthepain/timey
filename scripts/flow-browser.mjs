@@ -1047,7 +1047,15 @@ try {
     investigativeGroupingBrowserChecks({ page, project, output, candidate, clickAction, poll })
   );
   await check(issueAnnotationsCheck, () =>
-    issueAnnotationBrowserChecks({ page, project, root, output, poll, candidate })
+    issueAnnotationBrowserChecks({
+      page,
+      project,
+      root,
+      output,
+      poll,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(navigationCheck, () =>
     withQueueConfiguration({ page, project, root }, () =>
