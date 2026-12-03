@@ -1,5 +1,11 @@
 # Verification
 
+`node --test scripts/factory-postgres-usage.check.mjs` runs the PostgreSQL
+header monitor against a disposable PostgreSQL server. It checks read and write
+increments, automatic Issue Storage refresh queries, and the details shown in
+the recent-call popover. It retains a screenshot and the rendered observations
+in its reported evidence directory.
+
 `node scripts/flow-browser.mjs --workspace-header` opens all project tabs, a
 published report, an issue folder, and an issue detail in a disposable Factory
 project. It checks where the content starts and observes an issue title update
