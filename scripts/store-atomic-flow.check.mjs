@@ -6,6 +6,7 @@ import { gitFixture } from './git-fixture.mjs';
 import { openIssueStore, openRecordStore } from './factory-ui/stores/providers.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
+import { inputDigest } from './factory-ui/stores/coordination.mjs';
 
 async function fixture(t, location = 'open') {
   const base = gitFixture(t, 'atomic-flow-');
@@ -88,6 +89,13 @@ test('no-op saves preserve flow bytes and confirmed retries return fresh peer da
 
 test('a flow save retains its input while awaiting the authoritative snapshot', async (t) => {
   const f = await fixture(t);
+  const original = {
+    issueId: f.id,
+    flow: structuredClone(f.input.flow),
+    expectedRevision: f.input.expectedRevision,
+    owner: null,
+    purpose: 'edit',
+  };
   const pinnedRead = f.project.pinnedRead.bind(f.project);
   f.project.pinnedRead = async (read) => {
     f.input.flow.rebuilt = 'mutated';
@@ -95,7 +103,9 @@ test('a flow save retains its input while awaiting the authoritative snapshot', 
   };
   const saved = await f.project.saveFlow(f.input);
   assert.equal(saved.rebuilt, true);
-  assert.equal((await f.records.get('operations/save')).value.input.flow.rebuilt, true);
+  const receipt = (await f.records.get('operations/save')).value;
+  assert.equal(receipt.inputHash, inputDigest({ kind: 'save-flow', input: original }));
+  assert.deepEqual(receipt.input.flow, { blocks: [{ attempts: [] }, { attempts: [] }], retiredBlocks: [] });
 });
 
 test('first flow publication and exact storage revisions retain authoritative version checks', async (t) => {

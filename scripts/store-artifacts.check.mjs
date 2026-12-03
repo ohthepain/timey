@@ -5,12 +5,86 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { readDiagnosticActivity, withDiagnosticContext } from './factory-ui/diagnostic-activity.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import { closeProjectStores, testStoreConnection } from './factory-ui/stores/runtime.mjs';
 
 const live = process.env.FACTORY_STORES_LIVE === '1';
 const sourceRoot = process.env.FACTORY_STORES_ENV_ROOT || process.cwd();
+const diagnosticHome = await mkdtemp(join(tmpdir(), 'timey-artifact-diagnostics-'));
+process.env.XDG_STATE_HOME = diagnosticHome;
+test.after(() => rm(diagnosticHome, { recursive: true, force: true }));
+
+test('S3 diagnostics count commands and completed object bytes without retaining object locations', async () => {
+  const body = Buffer.from('retained bytes');
+  const objectAddress = 'private-test-object-name';
+  const readFailure = Error('private-test-provider-response');
+  const responses = [
+    { $metadata: { attempts: 2 } },
+    { Body: { transformToByteArray: async () => body } },
+    { Contents: [{ Key: objectAddress }] },
+    { ContentLength: 900_000 },
+    {
+      $metadata: { attempts: 3 },
+      Body: {
+        async transformToByteArray() {
+          throw readFailure;
+        },
+      },
+    },
+    Error('private-test-credential-chain-error'),
+  ];
+  const root = process.cwd();
+  const store = await openArtifactStore(
+    { id: 's3-requests', kind: 's3', bucket: 'private-test-bucket', region: 'us-east-1' },
+    {
+      root,
+      projectId: 's3-diagnostic-project',
+      s3Client: {
+        async send() {
+          const response = responses.shift();
+          if (response instanceof Error) throw response;
+          return response;
+        },
+      },
+    }
+  );
+  await withDiagnosticContext(root, { issueId: 'diagnostic-issue' }, async () => {
+    const ref = await store.put({ body });
+    assert.deepEqual(await store.get(ref), body);
+    await store.probe();
+    await assert.rejects(store.get(ref), { code: 'STORE_UNAVAILABLE' });
+    await assert.rejects(store.put({ body }), { code: 'STORE_UNAVAILABLE' });
+  });
+  assert.equal(responses.length, 0);
+  const rows = readDiagnosticActivity().rows.filter(
+    ({ category, store }) => category === 's3' && store === 's3-requests'
+  );
+  assert.equal(JSON.stringify(rows).includes('private-test-'), false);
+  assert.ok(
+    rows.every(({ project, issueId }) => project === 's3-diagnostic-project' && issueId === 'diagnostic-issue')
+  );
+  assert.deepEqual(
+    rows
+      .toReversed()
+      .map(({ operation, attempts, bytesRead, bytesWritten, status }) => [
+        operation,
+        attempts,
+        bytesRead,
+        bytesWritten,
+        status,
+      ]),
+    [
+      ['PutObject', 2, 0, body.length, 'Completed'],
+      ['GetObject', 1, body.length, 0, 'Completed'],
+      ['ListObjectsV2', 1, 0, 0, 'Completed'],
+      ['HeadObject', 1, 0, 0, 'Completed'],
+      ['GetObject', 3, 0, 0, 'Failed'],
+      ['PutObject', 0, 0, 0, 'Failed'],
+    ]
+  );
+});
 
 test('S3 cleanup removes versions and delete markers only for the registered key', async () => {
   const versions = [];

@@ -442,7 +442,7 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     titles.push(await page.locator('#issue-title').innerText());
   }
   await screenshot('local-notes-draft-after-navigation');
-  await field.press(shortcut);
+  await checkNoteSaveTimeout(page, notes, save, field, newText);
   const preview = page.getByRole('button', { name: 'Second thought.', exact: true });
   await preview.waitFor();
   const created = notes.view().notes.find(({ text }) => text === newText);
@@ -505,6 +505,30 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     ) + '\n'
   );
   return saved;
+}
+
+async function checkNoteSaveTimeout(page, notes, save, field, text) {
+  const intercepted = Promise.withResolvers();
+  await page.route('**/api/local-notes-action', intercepted.resolve, { times: 1 });
+  await save.click();
+  const submitted = await intercepted.promise;
+  try {
+    const response = await submitted.fetch();
+    assert.ok(response.ok());
+    assert.equal(await save.isDisabled(), true);
+    await page
+      .getByText('Factory did not confirm the save. Your draft is still here. Try saving again.', {
+        exact: true,
+      })
+      .waitFor({ timeout: 12_000 });
+    assert.equal(await field.inputValue(), text);
+    assert.equal(await save.isEnabled(), true);
+  } finally {
+    await submitted.abort('aborted').catch(() => {});
+  }
+  await save.click();
+  await field.waitFor({ state: 'hidden' });
+  assert.equal(notes.view().notes.filter((note) => note.text === text).length, 1);
 }
 
 async function checkCancelEdit({ edited, field, cancel, notes, saved }) {

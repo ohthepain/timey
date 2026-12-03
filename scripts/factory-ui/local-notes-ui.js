@@ -142,7 +142,7 @@
     });
   }
 
-  async function request(path, input) {
+  async function request(path, input, signal) {
     const response = await fetch(
       '/api/' + path,
       input
@@ -150,6 +150,7 @@
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-Factory-Action': 'manual' },
             body: JSON.stringify(input),
+            signal,
           }
         : { cache: 'no-store' }
     );
@@ -202,16 +203,20 @@
       })
       .catch((error) => (status.textContent = error.message));
   }
-  async function change(input) {
+  async function change(input, signal) {
     if (busy) throw Error('Wait for the note to finish saving.');
     busy = true;
     root.setAttribute('aria-busy', 'true');
-    status.textContent = '';
+    status.textContent = signal ? 'Saving note…' : '';
     try {
-      const result = await request('local-notes-action', {
-        ...(input.action === 'create' ? {} : { basis: current.basis }),
-        ...input,
-      });
+      const result = await request(
+        'local-notes-action',
+        {
+          ...(input.action === 'create' ? {} : { basis: current.basis }),
+          ...input,
+        },
+        signal
+      );
       render(result);
       return result;
     } finally {
@@ -272,18 +277,24 @@
     url.searchParams.set('conversation', result.conversationId);
     location.assign(url);
   }
+  function saveFailure(error, deadline) {
+    return deadline.aborted
+      ? 'Factory did not confirm the save. Your draft is still here. Try saving again.'
+      : error.message;
+  }
   editor.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy || !field.value.trim()) return;
     field.readOnly = true;
     save.disabled = cancel.disabled = floatButton.disabled = dockButton.disabled = true;
+    const deadline = AbortSignal.timeout(10_000);
     try {
       const { action, id, text, basis, originIssueId } = draft;
-      await change({ action, id, text, basis, originIssueId });
+      await change({ action, id, text, basis, originIssueId }, deadline);
       closeEditor();
       status.textContent = 'Note saved.';
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = saveFailure(error, deadline);
     } finally {
       field.readOnly = false;
       save.disabled = cancel.disabled = floatButton.disabled = dockButton.disabled = false;

@@ -671,31 +671,18 @@
                 </svg>
               </button>
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
-              <button class="small-button" id="discard-work" type="button" hidden>Discard work</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
               <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
               <button
                 class="small-button"
                 id="discard-issue-work"
                 type="button"
-                aria-label="Discard work"
-                title="Discard work"
+                aria-label="Rewind"
+                title="Rewind"
                 hidden
               >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 5 2 12l10 7V5Z M22 5l-10 7 10 7V5Z" />
                 </svg>
               </button>
               <span
@@ -1915,7 +1902,7 @@
     </dialog>
     <section popover id="diagnostics-panel" aria-labelledby="diagnostics-title">
       <div class="diagnostics-heading">
-        <h2 id="diagnostics-title">Codex API requests and usage</h2>
+        <h2 id="diagnostics-title">Diagnostics</h2>
         <button type="button" id="diagnostics-refresh">Refresh</button>
         <button type="button" id="diagnostics-reset" disabled>Reset history and count</button>
       </div>
@@ -1926,6 +1913,7 @@
           <option value="issues">Codex by issue</option>
           <option value="repeats">Repeated work</option>
           <option value="stores">Shared stores</option>
+          <option value="s3">S3 requests and bytes</option>
           <option value="git">Git and verification</option>
         </select>
       </div>

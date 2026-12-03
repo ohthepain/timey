@@ -67,6 +67,12 @@ Select **Refresh** on a destination to read its current sizes again.
 Factory uses the AWS SDK credential chain. Use the existing AWS role, SSO session,
 or profile; no Factory-specific AWS access-key secret is required.
 
+Open **Diagnostics → S3 requests and bytes** for cumulative counts by
+project, Artifact store, and S3 command. Totals persist on the Factory runner
+across restarts. Counts include failed calls and SDK attempts. Byte totals
+cover complete object downloads and accepted uploads. Requests such as HEAD
+and LIST count as calls and contribute zero object bytes.
+
 ## Prepare DynamoDB when selected
 
 1. Create a table with string partition key `PK` and string sort key `SK` in the
@@ -131,13 +137,17 @@ fetches only the chunks for that log. Execution paths that
 verify multiple pieces of evidence can still hydrate them in bulk.
 Work retains its source issue snapshot as a single evidence file. The
 snapshot's historical file references remain with their original issues.
+When an evidence file matches the path, digest, and size already recorded for
+the same S3 store, Factory keeps its existing reference.
 
 Rebuilding an idle flow saves its changed structure and confirmed operation in
 one Coordination transaction. The transaction checks the catalog, original flow,
 absent claim, migration gate, and operation revisions together. It does not
 publish a temporary claim before saving. New saves belonging to a running attempt
 also record the flow and confirmed operation together, checking the exact claim
-revision without releasing it. Older pending operations retain their recovery protocol.
+revision without releasing it. Confirmed saves retain the input digest and
+attempt identities for replay and discard. The transaction retains the full Flow
+in its Flow record. Older pending operations retain their recovery protocol.
 
 ## Move existing issues
 
@@ -248,10 +258,12 @@ still cancels the owning runner. Remote Stop remains a request until its owner
 acknowledges it, and neither a lost connection nor elapsed time releases a claim.
 
 Active attempts retain progress on the owning runner as it arrives. The runner
-checks shared ownership and remote Stop requests every five seconds. It publishes
-periodic shared progress and Flow updates about every 30 seconds. When an
-attempt enters a checkpoint wait or finishes, the runner flushes pending
-progress before yielding capacity or confirming the result.
+checks shared ownership and remote Stop requests every five seconds. Other
+runners receive periodic progress and Flow updates about every three minutes
+when the issue or Coordination artifact store uses S3, or about every 30 seconds
+for other stores. When an attempt enters a checkpoint wait or finishes, the
+runner flushes pending progress before yielding capacity or confirming the
+result.
 
 ## Finish an interrupted deletion
 
@@ -301,8 +313,8 @@ Artifact inventory, the scan verifies potential self-inventory against its body.
 The upload catalog records physical locations. Current records and retained
 receipts supply recorded ownership.
 Reference reconciliation stores one record per owner and S3 object identity.
-Shared writes schedule reconciliation. The idle sweep also reconciles changes
-from background work and runner-local files.
+The periodic sweep reconciles shared writes, background work, and runner-local
+files when the Factory runner has no active actions or conversation operations.
 Records and receipts keep their logical identities across storage moves. Move
 receipts that record copies and routing aliases have no ownership of their own.
 Deleting an individual issue artifact releases that evidence path and digest,
@@ -389,17 +401,16 @@ deletion and retention with two disposable runner roots. Set
 The check writes to a unique prefix, reads back the exact versions from the
 retaining runner, and removes only the versions under its test prefix.
 
-## Discard paused work
+## Rewind paused work
 
-Choose **Discard work** beside **Resume** and confirm the paused run. Factory
-releases that run's references and queues unreferenced S3 objects before the
-issue returns to **Start**. The issue report, final discard receipt, and
-artifacts referenced by other retained work remain available. Retry **Discard
-work** on the same runner if storage fails before confirmation.
+Choose **Rewind** beside **Resume** and confirm the paused run. Factory removes
+the run's worktrees and local and remote branches before the issue returns to
+**Start**. Retry on the original runner if cleanup is interrupted. See
+[paused issue runs](../adr/0013-explicit-issue-flows.md) for the reset behavior.
 
-The background artifact cleanup action removes queued objects. You can start
-other issues or save progress while S3 handles the deletion. Source branches
-and worktrees remain available for the existing cleanup controls.
+When a stored run's evidence references are released, the background artifact
+cleanup action removes queued S3 objects. The issue report, final discard
+receipt, and artifacts referenced by other retained work remain available.
 Investigation report entries that never retained an evidence copy do not block
 cleanup. If a retained copy is missing or fails verification, cleanup stops
 before deleting any objects that could still be referenced.

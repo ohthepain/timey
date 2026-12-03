@@ -38,7 +38,7 @@ function flush() {
   }
 }
 
-function flushStoreActivity() {
+export function flushDiagnosticActivity() {
   try {
     flush();
   } catch {
@@ -47,7 +47,7 @@ function flushStoreActivity() {
 }
 
 function writeActivity(category, details) {
-  if (category !== 'stores') {
+  if (!['stores', 's3'].includes(category)) {
     activityStore()
       .prepare(`
       INSERT INTO diagnostic_activity (category, details)
@@ -58,8 +58,8 @@ function writeActivity(category, details) {
     return;
   }
   pending.push([category, details]);
-  if (pending.length >= retained) return flushStoreActivity();
-  flushTimer ??= setTimeout(flushStoreActivity, 300).unref();
+  if (pending.length >= retained) return flushDiagnosticActivity();
+  flushTimer ??= setTimeout(flushDiagnosticActivity, 300).unref();
 }
 
 function activityStore() {
@@ -83,6 +83,36 @@ function activityStore() {
     CREATE TRIGGER IF NOT EXISTS count_codex_activity AFTER INSERT ON diagnostic_activity
       WHEN NEW.category = 'codex' BEGIN
         UPDATE codex_activity_totals SET total = total + 1 WHERE id = 1;
+      END;
+    CREATE TABLE IF NOT EXISTS s3_activity_totals (
+      project TEXT NOT NULL,
+      store TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      calls INTEGER NOT NULL,
+      attempts INTEGER NOT NULL,
+      failures INTEGER NOT NULL,
+      bytes_read INTEGER NOT NULL,
+      bytes_written INTEGER NOT NULL,
+      PRIMARY KEY (project, store, operation)
+    );
+    CREATE TRIGGER IF NOT EXISTS count_s3_activity AFTER INSERT ON diagnostic_activity
+      WHEN NEW.category = 's3' BEGIN
+        INSERT INTO s3_activity_totals VALUES (
+          json_extract(NEW.details, '$.project'),
+          json_extract(NEW.details, '$.store'),
+          json_extract(NEW.details, '$.operation'),
+          1,
+          json_extract(NEW.details, '$.attempts'),
+          json_extract(NEW.details, '$.status') = 'Failed',
+          json_extract(NEW.details, '$.bytesRead'),
+          json_extract(NEW.details, '$.bytesWritten')
+        )
+        ON CONFLICT (project, store, operation) DO UPDATE SET
+          calls = calls + excluded.calls,
+          attempts = attempts + excluded.attempts,
+          failures = failures + excluded.failures,
+          bytes_read = bytes_read + excluded.bytes_read,
+          bytes_written = bytes_written + excluded.bytes_written;
       END;
     CREATE INDEX IF NOT EXISTS diagnostic_category ON diagnostic_activity (category, id DESC);
     CREATE TRIGGER IF NOT EXISTS prune_diagnostic_activity AFTER INSERT ON diagnostic_activity BEGIN
@@ -150,6 +180,11 @@ export function readDiagnosticActivity() {
       retained,
       codexTotal: activityStore().prepare('SELECT total FROM codex_activity_totals WHERE id = 1').get().total,
       stores: Object.fromEntries(storeCounters),
+      s3: activityStore()
+        .prepare(`SELECT project, store, operation, calls, attempts, failures,
+          bytes_read AS bytesRead, bytes_written AS bytesWritten
+          FROM s3_activity_totals ORDER BY project, store, operation`)
+        .all(),
       rows: activityStore()
         .prepare('SELECT id, category, details FROM diagnostic_activity ORDER BY id DESC')
         .all()

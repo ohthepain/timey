@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { readCodexQuota } from './factory-ui/codex-quota.mjs';
@@ -142,4 +143,55 @@ test('Codex quota uses the active login and only returns reported allowance wind
     }),
   });
   assert.equal(keyed.status, 'api-key');
+});
+
+test('S3 counts survive a Factory restart and outlive recent request history', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'timey-s3-diagnostics-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const diagnostics = new URL('./factory-ui/diagnostic-activity.mjs', import.meta.url).href;
+  const run = (script) =>
+    execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env: { ...process.env, XDG_STATE_HOME: directory },
+      encoding: 'utf8',
+    });
+  run(`
+    import { beginActivity, flushDiagnosticActivity } from ${JSON.stringify(diagnostics)};
+    const scope = { project: 'fixture', store: 'artifacts' };
+    for (let index = 0; index < 125; index++)
+      beginActivity('s3', 'GetObject', scope)('Completed', { attempts: 2, bytesRead: 42, bytesWritten: 0 });
+    beginActivity('s3', 'PutObject', scope)('Failed', { attempts: 1, bytesRead: 0, bytesWritten: 0 });
+    flushDiagnosticActivity();
+  `);
+  const { s3, recent } = JSON.parse(
+    run(`
+    import { beginActivity, resetCodexActivity } from ${JSON.stringify(diagnostics)};
+    const scope = { project: 'fixture', store: 'artifacts' };
+    beginActivity('s3', 'PutObject', scope)('Completed', { attempts: 1, bytesRead: 0, bytesWritten: 64 });
+    const diagnostics = resetCodexActivity();
+    console.log(JSON.stringify({ s3: diagnostics.s3, recent: diagnostics.rows.filter(row => row.category === 's3').length }));
+  `)
+  );
+  assert.equal(recent, 120);
+  assert.deepEqual(s3, [
+    {
+      project: 'fixture',
+      store: 'artifacts',
+      operation: 'GetObject',
+      calls: 125,
+      attempts: 250,
+      failures: 0,
+      bytesRead: 5250,
+      bytesWritten: 0,
+    },
+    {
+      project: 'fixture',
+      store: 'artifacts',
+      operation: 'PutObject',
+      calls: 2,
+      attempts: 2,
+      failures: 1,
+      bytesRead: 0,
+      bytesWritten: 64,
+    },
+  ]);
 });

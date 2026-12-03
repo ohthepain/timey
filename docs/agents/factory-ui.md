@@ -362,6 +362,9 @@ Unmatched assignment kinds stay visible under Other work.
 
 Local notes, Files, and Issues scroll together in the left column. The resize
 handle stays at the column edge, and the shared header stays above the column.
+If Factory does not confirm a note save within ten seconds, the editor keeps
+the draft and enables Save again. Retrying a new note uses the same note ID,
+so a lost response after a successful save does not create a duplicate.
 
 The sidebar shows the installation's flow and skill folders and the
 project's `user/` directory. Use the plus icon on a writable folder row to

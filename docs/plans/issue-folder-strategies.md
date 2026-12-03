@@ -28,7 +28,7 @@ candidate against each sub-issue’s requested proof before the shared delivery.
 
 Select open issues that have yet to start. Issues waiting for approval can join a
 master. Starting an issue makes it ineligible even if its work has stopped.
-Factory warns when you try to add it, and offers **Discard work** when the run
+Factory warns when you try to add it, and offers **Rewind** when the run
 can be reset. Confirming returns the issue to Start so you can try adding it again.
 Merged issues and issues already attached to a master remain ineligible.
 The **Create master issue** button sits immediately to the right of **Start all**

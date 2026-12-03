@@ -576,6 +576,7 @@ export class FlowOvernight {
     const ticket = {
       kind: 'night',
       issueId: issue.id,
+      issueNumber: issue.issueNumber,
       title: issue.title,
       blockId: block.id,
       revision: flow.revision,

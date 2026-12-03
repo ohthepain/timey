@@ -12,19 +12,23 @@ function unique(values, identity) {
 }
 
 export async function retainFlowEvidence(stores, issueId, flow, operationId, owner, journal) {
-  const released = await stores.coordination.list('artifact-releases/' + issueId + '/');
+  const key = 'evidence/' + issueId;
+  const [released, previous, artifacts] = await Promise.all([
+    stores.coordination.list('artifact-releases/' + issueId + '/'),
+    stores.coordination.get(key),
+    stores.issueArtifacts(issueId),
+  ]);
   const retired = new Set(released.map(({ value }) => JSON.stringify([value.path, value.sha256])));
   const incoming = await collectEvidence({
     root: stores.root,
     flow,
-    artifacts: await stores.issueArtifacts(issueId),
+    artifacts,
     originId: issueId,
     allowedRoots: [join(stores.root, '.issues')],
     released: retired,
+    previousFiles: (artifacts.physical ?? artifacts).kind === 's3' ? previous?.value.files : undefined,
     journal,
   });
-  const key = 'evidence/' + issueId;
-  const previous = await stores.coordination.get(key);
   const manifest = mergeEvidenceManifests(previous?.value, incoming, owner?.attemptId);
   if (sameEvidenceManifest(previous, manifest)) return incoming.gaps;
   await publishEvidenceManifest(stores, issueId, owner, operationId, key, previous, manifest);

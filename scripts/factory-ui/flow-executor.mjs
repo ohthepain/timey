@@ -386,8 +386,8 @@ async function workspaceFor(service, ctx, prepare = true) {
   if (!saved?.checkout) {
     requireThat(!existsSync(path), 'An existing issue folder needs reconciliation. It was not replaced.');
     mkdirSync(join(service.root, '.issues/issue-work'), { recursive: true });
-    saveLifecycle(service, record, { chatCheckout: { ...workspace } });
     git(service.root, 'worktree', 'add', '-b', workspace.branch, path, workspace.base);
+    saveLifecycle(service, record, { chatCheckout: { ...workspace } });
   }
   if (prepare && !existsSync(path)) restoreDetachedWorktree(service.root, ctx.issue.id, workspace);
   requireThat(

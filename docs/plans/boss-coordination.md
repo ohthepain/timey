@@ -125,7 +125,10 @@ store. Leave the field blank for no limit. Lowering the limit lets running
 blocks finish and holds new grants until capacity is available.
 
 **The Boss** shows the Run queue, grants, and wait reasons above the Merge
-queue. Start, Resume, and Night Run use the Run queue after their existing
+queue. Boss Chat keeps each issue's request and the reply when Boss grants
+the slot. The Work reply includes the assigned batch branch when available.
+Releasing the slot leaves the conversation in history. Start, Resume, and
+Night Run use the Run queue after their existing
 eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
 request. The existing controls still apply once the Flow starts.
 

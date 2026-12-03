@@ -169,38 +169,59 @@
     );
   }
 
+  function s3Summary(totals = []) {
+    return totals.map(({ project, store, operation, calls, attempts, failures, bytesRead, bytesWritten }) =>
+      row(
+        [project, store, operation].join(' · '),
+        number.format(calls) +
+          ' calls · ' +
+          number.format(attempts) +
+          ' SDK attempts · ' +
+          number.format(failures) +
+          ' failed calls',
+        number.format(bytesRead) + ' object bytes read · ' + number.format(bytesWritten) + ' object bytes written'
+      )
+    );
+  }
+
+  const views = {
+    codex: ({ turns, retained }) => renderRows(turns.map(turnRow), 'No Codex turns recorded yet.', retained),
+    issues: ({ turns, retained }) => renderRows(issueRows(turns), 'No Codex turns recorded yet.', retained),
+    repeats: ({ turns, rows }) =>
+      renderRows(
+        [...attemptRows(turns), ...repeatedInputs(turns), ...repeatedChecks(rows)],
+        'No repeated work found in this history.',
+        'Repeated work can be necessary. Cached input is shown separately where reported.'
+      ),
+    stores: ({ stores, rows, retained }) =>
+      renderRows(
+        [...storeSummary(stores), ...rows.filter((entry) => entry.category === 'stores').map(operationRow)],
+        'No shared-store activity recorded yet.',
+        retained
+      ),
+    s3: ({ s3 }) =>
+      renderRows(
+        s3Summary(s3),
+        'No S3 requests recorded yet.',
+        'Totals persist across Factory restarts on this machine.'
+      ),
+    git: ({ rows, retained }) =>
+      renderRows(
+        rows.filter((entry) => ['git', 'verification'].includes(entry.category)).map(operationRow),
+        'No Git or verification activity recorded yet.',
+        retained
+      ),
+  };
+
   function display() {
     if (!activity) return;
     if (activity.unavailable) return content.replaceChildren(node('p', 'Activity history is unavailable.'));
-    const turns = activity.rows.filter((entry) => entry.category === 'codex');
-    const retained = 'Up to ' + activity.retained + ' records per activity type.';
-    switch (view.value) {
-      case 'issues':
-        return renderRows(issueRows(turns), 'No Codex turns recorded yet.', retained);
-      case 'repeats':
-        return renderRows(
-          [...attemptRows(turns), ...repeatedInputs(turns), ...repeatedChecks(activity.rows)],
-          'No repeated work found in this history.',
-          'Repeated work can be necessary. Cached input is shown separately where reported.'
-        );
-      case 'stores':
-        return renderRows(
-          [
-            ...storeSummary(activity.stores),
-            ...activity.rows.filter((entry) => entry.category === 'stores').map(operationRow),
-          ],
-          'No shared-store activity recorded yet.',
-          retained
-        );
-      case 'git':
-        return renderRows(
-          activity.rows.filter((entry) => ['git', 'verification'].includes(entry.category)).map(operationRow),
-          'No Git or verification activity recorded yet.',
-          retained
-        );
-      default:
-        return renderRows(turns.map(turnRow), 'No Codex turns recorded yet.', retained);
-    }
+    const render = Object.hasOwn(views, view.value) ? views[view.value] : views.codex;
+    render({
+      ...activity,
+      turns: activity.rows.filter((entry) => entry.category === 'codex'),
+      retained: 'Up to ' + activity.retained + ' records per activity type.',
+    });
   }
 
   const quotaMessages = {

@@ -31,7 +31,7 @@ async function main() {
   });
   const stopProviderMonitoring = monitorProviders(service.root);
   const assetCleanup = setInterval(() => {
-    if (service.reviewMode === 'live') void cleanProjectAssetUploads(service).catch(() => {});
+    if (service.reviewMode === 'live') void cleanProjectAssetUploads(service, { idleOnly: true }).catch(() => {});
   }, 60_000);
   assetCleanup.unref();
   const close = () => {

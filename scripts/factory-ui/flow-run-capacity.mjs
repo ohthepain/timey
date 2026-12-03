@@ -84,6 +84,15 @@ export class FlowRunCapacity {
     this.flows.service.flowChanges?.notify('flow', issueId);
   }
 
+  async noteWorkBatch(slot, branch) {
+    if (!slot || !branch) return;
+    try {
+      await this.queue()?.noteWorkBatch(slot, branch);
+    } catch (error) {
+      console.warn('Could not record the Boss batch in Run chat: ' + redactValue(error.message));
+    }
+  }
+
   async cancel(issueId) {
     const queue = this.queue();
     if (!queue) return false;

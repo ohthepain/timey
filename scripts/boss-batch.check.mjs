@@ -244,6 +244,7 @@ function mergeContext(
     signal = new AbortController().signal,
     prerequisites,
     publishOnly,
+    onMergePullRequest,
   } = {}
 ) {
   const attempt = { id: attemptId, startedAt: f.boss.store.now() };
@@ -268,6 +269,7 @@ function mergeContext(
     flow,
     issue: { id: pr.issue, title: 'Disposable Boss issue' },
     batchPrerequisites: prerequisites && (async (ids) => new Map(ids.map((id) => [id, prerequisites[id] ?? []]))),
+    onMergePullRequest,
     onProgress() {},
     input: { prepareMerge },
     definition: { mergeWorkflow: { policy: 'automatic', pollSeconds: 1, checkTimeoutSeconds: 5, repairAttempts: 1 } },
@@ -824,6 +826,17 @@ test('Final Boss Merge opens its own PR after local verification and reuses the 
   world.prs.delete(finalPR.number);
   delete finalPR.number;
   const verified = [];
+  const links = [];
+  const ready = world.provider.ready;
+  let polls = 0;
+  world.provider.ready = function (pr, branch, head, options) {
+    if (options?.waitForChecks) {
+      assert.deepEqual(links, [{ number: pr.number, url: pr.html_url, title: pr.title }]);
+      if (polls++ === 0)
+        throw Object.assign(Error('Waiting for required GitHub checks to appear.'), { code: 'STRATEGY_PENDING' });
+    }
+    return ready.call(this, pr, branch, head, options);
+  };
   const publish = world.provider.publish;
   world.provider.publish = function (workspace, head, details) {
     assert.deepEqual(verified, [head]);
@@ -831,12 +844,14 @@ test('Final Boss Merge opens its own PR after local verification and reuses the 
   };
   const result = await runMerge(f, world, finalPR, 'merge-without-published-pr', [], {
     batch,
+    onMergePullRequest: (pr) => links.push(pr),
     verifySuite({ head }) {
       verified.push(head);
       return [];
     },
   });
   assert.deepEqual(verified, [result.result.head]);
+  assert.equal(polls, 2);
   assert.equal(result.result.revision, world.refs.get(target));
   assert.equal((await f.boss.batch(batch.issue)).delivery.pr, result.result.pr);
 });
