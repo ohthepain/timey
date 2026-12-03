@@ -1262,8 +1262,8 @@ function mergeFixture(
         return JSON.stringify({ data: { repository: { pullRequest: {} } } });
       },
       async findIssueBranchPR(branch) {
-        await onLookup?.();
-        return pullRequest(branch);
+        const result = await onLookup?.(pullRequest(branch));
+        return result === undefined ? pullRequest(branch) : result;
       },
       async ready(pr, branch, head, settings) {
         assert.equal(head, pr.head.sha);
@@ -2499,6 +2499,32 @@ test('Automatic Merge can continue from a previously saved approval handoff', as
 
   assert.equal(merged.result.revision, 'actual-merge');
   assert.equal(merged.result.mergeConfirmation, undefined);
+});
+
+test('Merge retry reports an actionable result when the saved PR lookup returns null', async (t) => {
+  let prMissing = false;
+  const f = mergeFixture(t, {
+    onLookup(pr) {
+      return prMissing ? null : pr;
+    },
+  });
+  await f.run('understand');
+  const prepared = await f.run('merge', humanFirstMerge);
+  assert.equal(prepared.status, 'blocked');
+
+  prMissing = true;
+  await assert.rejects(
+    f.run('merge', {
+      attempts: [approvalAttempt(prepared)],
+      continuing: true,
+    }),
+    (error) => {
+      assert.match(error.message, /No PR exists for .* Publish the issue PR first\./);
+      assert.notEqual(error.code, 'FACTORY_BUG');
+      assert.doesNotMatch(error.message, /Cannot destructure property 'html_url'/);
+      return true;
+    }
+  );
 });
 
 test('Merge pushes each new candidate, then expires approval if the target moves again', async (t) => {
