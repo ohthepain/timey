@@ -11,6 +11,7 @@ import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { batchProvider } from './factory-ui/boss-batch-github.mjs';
+import { withBatchQueues } from './factory-ui/boss-batches.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
@@ -2001,6 +2002,7 @@ async function linksFromBoss(t, batches) {
   t.after(() => dom.window.close());
   const { window } = dom;
   window.timeyView = { render() {}, read() {}, write() {} };
+  window.eval(readFileSync('scripts/factory-ui/issue-chat-ui.js', 'utf8'));
   window.eval(readFileSync('scripts/factory-ui/boss-chat-ui.js', 'utf8'));
   const ready = Promise.withResolvers();
   window
@@ -2011,13 +2013,15 @@ async function linksFromBoss(t, batches) {
         return {
           status: 'sleeping',
           messages: [],
-          targets: [{ repository, branch: target, active: [], queue: [], batches }],
+          targets: withBatchQueues([{ repository, branch: target, active: [], queue: [], batches }], []),
         };
       },
     })
     .setVisible(true);
   await ready.promise;
   await new Promise((resolve) => setImmediate(resolve));
+  const error = window.document.querySelector('#boss-read-error');
+  assert.ok(error.hidden, error.textContent);
   return [...window.document.querySelectorAll('#boss-targets a')].map((link) => link.getAttribute('href'));
 }
 
