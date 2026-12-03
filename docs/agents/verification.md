@@ -75,7 +75,8 @@ in the issue heading, sidebar, and master’s group. It records a version
 requirement on an old runner, after restarting at the same revision, and on a
 runner at the required revision. The check uses
 disposable Factory processes and retains the observations in
-`issue-dependencies.json`.
+`issue-dependencies.json`. The temporary runner checkout and its installed
+dependencies stay outside the evidence directory.
 
 `node --test --test-name-pattern='late provider output' scripts/flow-executor.check.mjs`
 delivers response fragments during connection shutdown and after completion.
@@ -376,8 +377,9 @@ issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
 resume playback and that No new actions still prevents dispatching the next block.
 It also checks that the open page disables Resume once Work finishes while No new
-actions is on. The focused Flow service test verifies that the pause itself
-notifies watchers after the Work completion notification.
+actions is on. The focused Flow service test waits for Work to start before
+toggling No new actions, then verifies that the pause notifies watchers
+after Work completes.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained report
 reading and discussion. Its draft-restoration regression holds the discussion
@@ -783,6 +785,10 @@ Vitest and the build share a separate job. These jobs run alongside the four
 Flow browser shards and the Timey browser job. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
+An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
+reports failure after recording timings, before downloading or uploading an
+aggregate bundle. Successful suites still contribute to the verified candidate’s
+combined evidence.
 **Re-run failed jobs** reuses passing results and evidence for the same
 candidate. A new commit starts a new verification run.
 
