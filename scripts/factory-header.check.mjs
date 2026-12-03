@@ -45,7 +45,16 @@ async function readHeader(page, url, revision) {
   const bounds = await button.boundingBox();
   assert.ok(bounds);
   const headerBounds = await header.boundingBox();
-  assert.ok(headerBounds.x + headerBounds.width - bounds.x - bounds.width <= 16, 'Revision is at the far right');
+  const settings = await header.getByRole('button', { name: 'Factory settings', exact: true }).boundingBox();
+  assert.ok(settings);
+  const gap = settings.x - (bounds.x + bounds.width);
+  assert.ok(gap >= 0 && gap < 10, 'The revision is immediately to the left of Factory settings');
+  assert.ok(Math.abs(bounds.y + bounds.height / 2 - settings.y - settings.height / 2) <= 1, 'They share a row');
+  const rightPadding = await header.evaluate((element) => parseFloat(getComputedStyle(element).paddingRight));
+  assert.ok(
+    Math.abs(settings.x + settings.width + rightPadding - headerBounds.x - headerBounds.width) <= 1,
+    'Factory settings is at the right edge'
+  );
   assert.equal(await header.getByText(/^flow$/i).count(), 0);
   assert.equal(await page.locator('#issue-flow-menu').count(), 1);
   const displayed = await button.innerText();
