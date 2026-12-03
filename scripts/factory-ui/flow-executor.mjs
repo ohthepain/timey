@@ -1566,7 +1566,13 @@ async function runCommand(service, ctx, options) {
     const workspace = await workspaceFor(service, ctx);
     await reconcileMergeRepair(service, ctx, workspace, options);
     const outcome = await mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), options);
-    return { ...outcome, ...commandResult(service, ctx, outcome.result, outcome.summary, outcome.evidence) };
+    const recordResult = () => commandResult(service, ctx, outcome.result, outcome.summary, outcome.evidence);
+    return {
+      ...outcome,
+      ...(ctx.mergeTiming
+        ? await ctx.mergeTiming.measure('result-recording', undefined, recordResult)
+        : recordResult()),
+    };
   }
   if (kind === 'close') {
     const queue = readQueue(service.root);

@@ -192,3 +192,84 @@ test('Merge distinguishes a protected push, pending readiness, and an interrupte
     ]
   );
 });
+
+test('A completed CI job stays measurable while its workflow and other jobs have missing boundaries', (t) => {
+  const timing = mergeTiming(timingFolder(t), { id: 'open-workflow' }, 'test/fixture');
+  const identity = { revision: 'checked-head', tree: 'checked-tree', pr: 156 };
+  const job = {
+    name: 'test',
+    status: 'COMPLETED',
+    detailsUrl: 'https://github.com/test/fixture/actions/runs/50/job/1',
+    startedAt: '2026-01-01T10:00:10Z',
+    completedAt: '2026-01-01T10:00:30Z',
+    checkSuite: { status: 'IN_PROGRESS', workflowRun: { runAttempt: 2 } },
+  };
+  timing.checks(identity, [job]);
+  timing.checks(identity, [{ ...job, detailsUrl: job.detailsUrl.replace('/1', '/2'), completedAt: null }]);
+  const { intervals } = JSON.parse(readFileSync(timing.evidence().path));
+  const workflow = intervals.find(({ phase }) => phase === 'ci-execution');
+  assert.equal(workflow.elapsedMs, null);
+  assert.equal(workflow.finishedAt, null);
+  const jobs = intervals.filter(({ phase }) => phase === 'ci-job');
+  assert.deepEqual(
+    jobs.map(({ jobId, elapsedMs }) => [jobId, elapsedMs]),
+    [
+      ['1', 20000],
+      ['2', null],
+    ]
+  );
+  for (const { revision, tree, runId, runAttempt, sourceEventId } of jobs)
+    assert.deepEqual(
+      [revision, tree, runId, runAttempt, sourceEventId],
+      [identity.revision, identity.tree, '50', 2, workflow.discoveryId]
+    );
+});
+
+test('Merge restart preserves the interrupted phase and terminal store error on the original candidate', async (t) => {
+  const folder = timingFolder(t);
+  const originalFolder = join(folder, 'original');
+  const originalPath = join(originalFolder, 'merge-timing-live.json');
+  const first = mergeTiming(originalFolder, { id: 'original' });
+  const original = { revision: 'a', tree: 'tree-a', target: 'base-a' };
+  first.candidate(original);
+  const grant = first.begin('boss-slot-wait');
+  grant({ status: 'granted' });
+  first.begin('focused-replay');
+  const outage = Object.assign(Error('Coordination offline'), { code: 'STORE_UNAVAILABLE' });
+  first.storeFailure('coordination-checkpoint', outage);
+  const checkpoint = readFileSync(originalPath, 'utf8');
+  const prior = JSON.parse(checkpoint);
+  assert.match(prior.runnerRevision, /^[0-9a-f]{40}$/);
+  assert.equal(prior.endedAt, null);
+  const browser = prior.intervals.find(({ phase }) => phase === 'focused-replay');
+  assert.equal(browser.finishedAt, null);
+  assert.equal(browser.elapsedMs, null);
+  const error = prior.intervals.find(({ phase }) => phase === 'store-error');
+  assert.deepEqual(error.storeError, { phase: 'coordination-checkpoint', code: 'STORE_UNAVAILABLE' });
+  assert.deepEqual(
+    [error.observedPhase, error.revision, error.tree, error.target],
+    ['focused-replay', original.revision, original.tree, original.target]
+  );
+  const retry = mergeTiming(join(folder, 'retry'), { id: 'retry' }, 'test/fixture', {
+    id: 'original',
+    status: 'stopped',
+  });
+  retry.candidate({ revision: 'b', tree: 'tree-b', target: 'base-b' });
+  await retry.measure('result-recording', undefined, () => {});
+  const endedAt = new Date().toISOString();
+  const { path, sha256 } = retry.evidence({ status: 'completed', endedAt });
+  const exportBytes = readFileSync(path, 'utf8');
+  await retry.measure('result-evidence-saving', undefined, () => {});
+  const saved = JSON.parse(exportBytes);
+  assert.deepEqual(saved.resumedFrom, {
+    attemptId: 'original',
+    phase: 'focused-replay',
+    candidate: original,
+    observedUntil: prior.observedUntil,
+  });
+  assert.equal(saved.endedAt, endedAt);
+  assert.ok(saved.exportedAt >= endedAt);
+  assert.equal(saved.intervals.find(({ phase }) => phase === 'attempt-end').revision, 'b');
+  assert.equal(digest(readFileSync(path, 'utf8')), sha256);
+  assert.equal(readFileSync(originalPath, 'utf8'), checkpoint);
+});
