@@ -9,7 +9,8 @@ import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -1288,6 +1289,16 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   assert.deepEqual(receipt.orderedBrowserReplays[0].candidate, advanced);
   assert.equal(receipt.orderedBrowserReplays[0].exit, 0);
   assert.deepEqual(receipt.workProof.openBrowserReplays, []);
+  const { intervals } = retainedMergeTiming(merged);
+  const replayTiming = intervals.find((entry) => entry.phase === 'focused-replay' && entry.command);
+  assert.deepEqual(replayTiming.command, command);
+  assert.equal(replayTiming.revision, advanced.head);
+  assert.equal(replayTiming.tree, advanced.tree);
+  assert.equal(replayTiming.status, 'passed');
+  assert.ok(replayTiming.finishedAt <= intervals.find(({ phase }) => phase === 'merge-confirmation').startedAt);
+  t.diagnostic(
+    JSON.stringify({ replayTiming, confirmation: intervals.find(({ phase }) => phase === 'merge-confirmation') })
+  );
 
   f.connection.turn = async () => workReport(true, `.issues/replay-${failed.head}.json`);
   const laterWork = await f.run('work');
@@ -4332,8 +4343,14 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
     let original;
     let repairCalls = 0;
     let first;
+    let firstLookup = true;
     const runUrl = 'https://github.com/test/fixture/actions/runs/90/job/91';
     const f = mergeFixture(t, {
+      onLookup() {
+        if (!firstLookup) return;
+        firstLookup = false;
+        t.mock.timers.tick(100);
+      },
       onReady(_pr, _branch, head) {
         if (repairCalls) return;
         original = head;
@@ -4407,11 +4424,19 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
       f.git('-C', checkout, 'commit', '-am', 'Finish the paused repair');
       return 'Repaired the failed CI check.';
     };
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     await assert.rejects(f.run('merge', { signal: controller.signal }), (error) => {
       first = { id: 'attempt-2', status: controller.signal.aborted ? 'stopped' : 'blocked', evidence: error.evidence };
       assert.match(error.message, change === 'manual Stop' ? /was interrupted/ : /Allowance exhausted/);
       return true;
     });
+
+    const originalTiming = first.evidence.find(({ key }) => key === 'mergeTiming');
+    const originalBytes = readFileSync(originalTiming.path);
+    const originalReport = JSON.parse(originalBytes);
+    assert.ok(originalReport.intervals.some(({ phase, elapsedMs }) => phase === 'unattributed' && elapsedMs >= 100));
+    assert.ok(originalReport.intervals.some(({ phase, finishedAt }) => phase === 'repair' && finishedAt));
+    t.mock.timers.tick(5000);
 
     if (change === 'unrelated edit') writeFileSync(file, 'Repair in progress. Unrelated edit.\n');
     if (change === 'PR head') f.publishHead('moved PR head');
@@ -4420,6 +4445,11 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
     f.observations.length = 0;
     if (change === 'none' || change === 'manual Stop') {
       const result = await retry();
+      const retryReport = retainedMergeTiming(result);
+      assert.equal(retryReport.resumedFromAttemptId, originalReport.attemptId);
+      assert.ok(Date.parse(retryReport.startedAt) - Date.parse(originalReport.finishedAt) >= 5000);
+      assert.deepEqual(readFileSync(originalTiming.path), originalBytes);
+      if (change === 'none') t.diagnostic(JSON.stringify({ original: originalReport, retry: retryReport }));
       const index = result.evidence.find(({ label }) => label === 'Merge repair index');
       const [record] = JSON.parse(readFileSync(index.path)).attempts;
       assert.equal(record.failure.resumedFrom.turnId, recordedTurn);
@@ -4459,6 +4489,130 @@ test('Merge Continue checks GitHub again before merging', async (t) => {
     f.observations.map(({ operation }) => operation),
     ['push', 'ready', 'ready', 'merge']
   );
+  const resume = retainedMergeTiming(result).intervals.find(({ phase }) => phase === 'confirmation-resume');
+  assert.equal(resume.reason, 'approval');
+  assert.equal(resume.fromAttemptId, 'approval-attempt');
+  assert.equal(resume.revision, result.result.head);
+});
+
+function retainedMergeTiming(result) {
+  const { path, sha256 } = result.evidence.find(({ key }) => key === 'mergeTiming');
+  const bytes = readFileSync(path);
+  assert.equal(digest(bytes), sha256);
+  return JSON.parse(bytes);
+}
+
+test('Merge records completed CI separately from readiness, confirmation resume and delayed receipt persistence', async (t) => {
+  const epoch = Date.parse('2026-01-02T00:00:00Z');
+  const at = (offset) => new Date(epoch + offset).toISOString();
+  const completed = {
+    name: 'Verify',
+    detailsUrl: 'https://github.com/test/fixture/actions/runs/90/job/91',
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
+    startedAt: at(20),
+    completedAt: at(25),
+    checkSuite: { status: 'COMPLETED', workflowRun: { runAttempt: 1, createdAt: at(19) } },
+  };
+  let firstLookup = true;
+  let firstPoll = true;
+  let waits = 0;
+  const f = mergeFixture(t, {
+    onLookup() {
+      if (!firstLookup) return;
+      firstLookup = false;
+      t.mock.timers.tick(13);
+    },
+    onReady() {
+      if (!firstPoll) return;
+      firstPoll = false;
+      t.mock.timers.tick(40);
+      throw Object.assign(Error('Review status is still updating.'), {
+        code: 'STRATEGY_PENDING',
+        observedChecks: [completed],
+      });
+    },
+    onWait() {
+      t.mock.timers.tick(++waits === 1 ? 23 : 11);
+    },
+    onMerge(markMerged) {
+      markMerged();
+      throw Object.assign(Error('HTTP 502 after merge'), { transient: true });
+    },
+    mergeTree() {
+      t.mock.timers.tick(17);
+      return f.git('-C', f.flow.workspace.checkout, 'rev-parse', 'HEAD^{tree}');
+    },
+  });
+  await f.run('understand');
+  t.mock.timers.enable({ apis: ['Date'], now: epoch });
+  const rename = fs.renameSync;
+  fs.renameSync = (source, destination) => {
+    if (destination.startsWith(f.root) && destination.endsWith('/delivery-receipt.json')) t.mock.timers.tick(37);
+    return rename(source, destination);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.renameSync = rename;
+    syncBuiltinESMExports();
+  });
+
+  const result = await f.run('merge');
+  assert.equal(result.result.revision, 'actual-merge');
+  const original = retainedMergeTiming(result);
+  f.service.codex = f.connection;
+  f.flow.blocks.push({ kind: 'merge', label: 'Merge', attempts: [{ ...result, id: original.attemptId }] });
+  const retro = await runRetro(
+    f.service,
+    {
+      issue: f.issue,
+      flow: f.flow,
+      definition: { prompt: 'Review the fixture.' },
+      signal: new AbortController().signal,
+    },
+    () => ({
+      async begin() {},
+      async ask() {
+        return JSON.stringify({ summary: 'Reviewed fixture evidence.', recommendations: [] });
+      },
+      close() {},
+    })
+  );
+  const { sections } = JSON.parse(readFileSync(retro.evidence[0].path));
+  const [{ timing }] = JSON.parse(readFileSync(sections.mergeTimings.path));
+  const report = JSON.parse(readFileSync(timing.path));
+  assert.deepEqual(report, original);
+  const interval = (phase) => report.intervals.find((entry) => entry.phase === phase);
+  const firstCommand = interval('first-command-start');
+  assert.equal(firstCommand.startedAt, at(13));
+  assert.equal(report.intervals.filter(({ phase }) => phase === 'first-command-start').length, 1);
+  assert.equal(interval('unattributed').elapsedMs, 13);
+  const ci = interval('first-ci-completion-observed');
+  assert.equal(ci.revision, result.result.head);
+  assert.equal(ci.runId, '90');
+  assert.equal(ci.runAttempt, 1);
+  assert.equal(ci.providerCompletedAt, at(25));
+  assert.equal(ci.startedAt, at(53));
+  assert.equal(ci.finishedAt, ci.startedAt);
+  const wait = interval('readiness-wait');
+  assert.equal(wait.startedAt, ci.finishedAt);
+  assert.equal(wait.elapsedMs, 23);
+  const confirmation = interval('merge-confirmation');
+  const resume = interval('confirmation-resume');
+  assert.equal(confirmation.startedAt, wait.finishedAt);
+  assert.equal(resume.startedAt, at(87));
+  assert.equal(resume.finishedAt, confirmation.finishedAt);
+  const construction = interval('delivery-receipt-construction');
+  const persistence = interval('delivery-receipt-persistence');
+  assert.equal(construction.startedAt, confirmation.finishedAt);
+  assert.equal(construction.elapsedMs, 17);
+  assert.equal(persistence.startedAt, construction.finishedAt);
+  assert.equal(persistence.elapsedMs, 37);
+  assert.equal(persistence.revision, firstCommand.revision);
+  assert.equal(persistence.mergedRevision, result.result.revision);
+  assert.equal(digest(readFileSync(result.result.deliveryReceipt.path)), result.result.deliveryReceipt.sha256);
+  assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
+  t.diagnostic(JSON.stringify(report));
 });
 
 test('Merge retries an uncertain successful merge by inspecting GitHub without another merge request', async (t) => {

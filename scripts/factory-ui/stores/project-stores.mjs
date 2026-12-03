@@ -1091,7 +1091,7 @@ export function createProjectStores({
         );
         return value;
       },
-      async finishAttempt(owner, { result, operationId }) {
+      async finishAttempt(owner, { result, operationId, mergeTimingTail }) {
         const op = await this.coordination.operation(operationId, 'finish-attempt', { owner, result });
         if (op.value.status === 'confirmed') return (await this.readIssue(owner.issueId)).flow;
         await this.flushProgress(owner);
@@ -1101,7 +1101,15 @@ export function createProjectStores({
           .flatMap((block) => block.attempts)
           .find((entry) => entry.id === owner.attemptId);
         assertStoreState(Boolean(attempt), 'STORE_ATTEMPT_MISSING', 'The owned attempt record is missing.');
-        Object.assign(attempt, cloneRecord(result), { status: result.status || 'completed', endedAt: now() });
+        Object.assign(
+          attempt,
+          cloneRecord(result),
+          cloneRecord({
+            status: result.status || 'completed',
+            endedAt: now(),
+            mergeTimingTail,
+          })
+        );
         flow.revision++;
         await this.coordination.finalize(
           op,

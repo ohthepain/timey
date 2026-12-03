@@ -77,15 +77,16 @@ export function decideIssue(
   const action = { issues: [id] };
   const shared = acquireDecisionClaim(service.sharedIssues, issue, groupClosure);
   const prepared = prepareDecision(service, queue, issue, action, { kind, dismissed, target }, artifact);
-  return afterReportWrite(prepared, (prepared) => {
-    queue = prepared.queue;
-    issue = prepared.issue;
+  return afterReportWrite(prepared, ({ queue: selectedQueue, issue: selectedIssue, accept = () => undefined }) => {
+    queue = selectedQueue;
+    issue = selectedIssue;
     basis = decisionBasis(queue, issue);
-    const run = service.store.add({ id }, 'decision', queue.head);
     const summary = decisionSummary(kind, choice, dismissed, automatic);
-    const result = { ...decisionResult(issue, target, kind, summary, reason), accepted_result: prepared.accepted };
+    const result = decisionResult(issue, target, kind, summary, reason);
     applyClosure(result, choice, reason, target, dismissed);
     if (automatic && result.closure) result.closure.source = 'auto-close-opt-in';
+    result.accepted_result = accept(result.closure);
+    const run = service.store.add({ id }, 'decision', queue.head);
     const evidence = [{ path: storedIssuePath(service.root, id, location), sha256: digest(issue.content) }];
     const destination = kind === 'close' ? 'closed' : 'open';
     const moveTo = !shared && location !== destination ? destination : null;
@@ -208,7 +209,8 @@ function prepareDecision(service, queue, issue, action, decision, suppliedArtifa
   );
   return afterReportWrite(recordClosingApproval(service, queue, issue, artifact), (queue) => {
     issue = progressIssue(queue, issue.id, issue.state);
-    return { queue, issue, accepted: checkClosure(service, queue, issue, action, artifact) };
+    checkClosure(service, queue, issue, action);
+    return { queue, issue, accept: (closure) => retainAcceptedResult(service, queue, issue, artifact, closure) };
   });
 }
 function decisionSummary(kind, choice, dismissed, automatic) {
@@ -312,12 +314,11 @@ function decisionTarget(queue, role, kind, dismissed) {
   requireThat(matches.length === 1, 'The lifecycle needs one valid destination for this action.');
   return matches[0].state;
 }
-function checkClosure(service, queue, issue, action, artifact) {
+function checkClosure(service, queue, issue, action) {
   checkManualResults(issue);
   requireAcceptedChecklist(issue);
   service.guard(service.root, action, 'accept', queue.head);
   service.guard(service.root, action, 'close', queue.head);
-  return retainAcceptedResult(service, queue, issue, artifact);
 }
 function checkManualResults(issue) {
   requireThat(

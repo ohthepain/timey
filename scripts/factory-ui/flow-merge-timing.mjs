@@ -84,6 +84,30 @@ export function summarizeMergeTiming({ attemptId, startedAt, finishedAt, interva
   };
 }
 
+export function withMergeOutcome(report, tail, confirmedOutcome) {
+  const { confirmedAt, observation } = confirmedOutcome ?? {};
+  const intervals = tail.map((event) => closeConfirmation(event, observation));
+  const observations = intervals.flatMap(({ startedAt, finishedAt }) => [startedAt, finishedAt]);
+  const observedUntil = [report.observedUntil, confirmedAt, ...observations].filter(Boolean).sort().at(-1);
+  return summarizeMergeTiming({
+    ...report,
+    observedUntil,
+    finishedAt: observedUntil ?? report.finishedAt,
+    confirmedOutcome,
+    lastObservedPhase: tailPhase(intervals, report.lastObservedPhase),
+    intervals: [...report.intervals.filter(({ phase }) => phase !== 'unattributed'), ...intervals],
+  });
+}
+
+function tailPhase(intervals, previous) {
+  return intervals.findLast(({ phase }) => phase !== 'store-error')?.phase ?? previous;
+}
+
+function closeConfirmation(event, observation) {
+  if (event.id !== observation?.eventId) return event;
+  return { ...event, finishedAt: observation.observedAt, status: 'completed' };
+}
+
 function observedJob(repository, check) {
   const { status: suiteStatus, workflowRun = {} } = check.checkSuite ?? {};
   const [github = {}] = githubCheckRuns(repository, [check]);
@@ -103,16 +127,20 @@ function observedJob(repository, check) {
   };
 }
 
-function ciIntervals({ jobs, queuedAt, status, discoveryId, ...identity }) {
-  const startedAt = jobs
-    .map(({ startedAt }) => startedAt)
-    .filter(Boolean)
-    .sort()[0];
+function completedJobsAt(jobs) {
   const completions = jobs
     .map(({ finishedAt }) => finishedAt)
     .filter(Boolean)
     .sort();
-  const finishedAt = status === 'COMPLETED' && completions.length === jobs.length ? completions.at(-1) : null;
+  return completions.length === jobs.length ? completions.at(-1) : null;
+}
+
+function ciIntervals({ jobs, queuedAt, status, discoveryId, completion, ...identity }) {
+  const startedAt = jobs
+    .map(({ startedAt }) => startedAt)
+    .filter(Boolean)
+    .sort()[0];
+  const finishedAt = status === 'COMPLETED' ? completedJobsAt(jobs) : null;
   return [
     {
       ...identity,
@@ -163,15 +191,33 @@ function observeRuns(repository, runs, mark, candidate, checks) {
   for (const [key, jobs] of current) {
     const { runId, runAttempt, jobUrl, queuedAt, suiteStatus: status } = jobs[0];
     const run = runs.get(key) ?? discoverRun(mark, { ...identity, runId, runAttempt, jobUrl });
-    updateRun(run, queuedAt, status, jobs);
+    recordRunObservation(run, mark, queuedAt, status, jobs);
     runs.set(key, run);
   }
 }
 
-function updateRun(run, queuedAt, status, jobs) {
+function recordRunObservation(run, mark, queuedAt, status, jobs) {
   run.queuedAt = queuedAt ?? run.queuedAt;
-  if (run.status !== 'COMPLETED') run.status = status ?? run.status;
+  run.status = observedRunStatus(run.status, status);
   run.jobs = retainJobs(run.jobs, jobs);
+  if (run.status === 'COMPLETED') retainRunCompletion(run, mark);
+}
+
+function observedRunStatus(previous, status) {
+  return previous === 'COMPLETED' ? previous : (status ?? previous);
+}
+
+function retainRunCompletion(run, mark) {
+  const { jobs, queuedAt, status, discoveryId, completion, ...identity } = run;
+  const providerCompletedAt = completedJobsAt(jobs);
+  run.completion =
+    completion ??
+    mark('first-ci-completion-observed', {
+      ...identity,
+      sourceEventId: discoveryId,
+      providerCompletedAt,
+    });
+  run.completion.providerCompletedAt ??= providerCompletedAt;
 }
 
 function jobKey(job) {
@@ -259,6 +305,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
   const runs = new Map();
   const outages = new Map();
   const resumedFrom = retryOrigin(folder, previous?.id);
+  let exportedIntervals = 0;
   let observedUntil = null;
   let exportedAt = null;
   let endedAt = null;
@@ -267,7 +314,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
   let lastObservedPhase;
   mkdirSync(folder, { recursive: true });
 
-  function summary() {
+  function summary(finishedAt = observedUntil) {
     return summarizeMergeTiming({
       attemptId: attempt.id,
       runnerRevision,
@@ -281,7 +328,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
       terminalStatus,
       candidate,
       lastObservedPhase,
-      finishedAt: endedAt ?? observedUntil,
+      finishedAt,
       intervals: [...intervals, ...[...runs.values()].flatMap(ciIntervals)],
     });
   }
@@ -316,6 +363,12 @@ export function mergeTiming(folder, attempt, repository, previous) {
   }
   return {
     record,
+    runDispatch({ id: runRequestId, waitStartedAt, dispatchedAt }) {
+      if (elapsed(waitStartedAt, dispatchedAt) > 0)
+        record('run-dispatch-wait', { runRequestId, startedAt: waitStartedAt, finishedAt: dispatchedAt });
+      if (Number.isFinite(Date.parse(dispatchedAt)))
+        record('run-slot-dispatch', { runRequestId, startedAt: dispatchedAt, finishedAt: dispatchedAt });
+    },
     begin,
     mark,
     candidate(identity) {
@@ -357,6 +410,9 @@ export function mergeTiming(folder, attempt, repository, previous) {
       observeRuns(sourceRepository, runs, mark, identity, checks);
       checkpoint();
     },
+    outcomeIntervals() {
+      return intervals.slice(exportedIntervals);
+    },
     evidence(terminal) {
       if (terminal) {
         endedAt = terminal.endedAt;
@@ -369,9 +425,11 @@ export function mergeTiming(folder, attempt, repository, previous) {
         });
       }
       exportedAt = now();
+      exportedIntervals = intervals.length;
       const path = join(folder, 'merge-timing.json');
-      writeJson(path, summary());
-      writeJson(livePath, summary());
+      const report = summary(endedAt ?? observedUntil);
+      writeJson(path, report);
+      writeJson(livePath, report);
       return { key: 'mergeTiming', label: 'Merge timing', path, sha256: digest(readFileSync(path)) };
     },
   };

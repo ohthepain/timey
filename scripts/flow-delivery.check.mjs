@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import YAML from 'yaml';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
@@ -128,7 +129,7 @@ function fixture(t, { sourceChange = true } = {}) {
       writeFileSync(input.log, 'Fixture publication output.\n');
     },
   };
-  const close = async () => {
+  const close = async (decisionOptions) => {
     const artifact = await flowClosureArtifact(service, ctx, workspace, folder, options);
     const queue = readQueue(root),
       issue = queue.issues[0];
@@ -141,7 +142,8 @@ function fixture(t, { sourceChange = true } = {}) {
       '',
       'fixed',
       null,
-      artifact
+      artifact,
+      decisionOptions
     );
   };
   const edit = (change) => {
@@ -809,6 +811,131 @@ test('Close retains exact delivery evidence when the local target checkout lags'
   );
 });
 
+test('Close delivery record opens offline after checkout and browser fixture cleanup', async (t) => {
+  const f = fixture(t);
+  const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  f.ctx.flow.autoClose = true;
+  const browserOutput = join(f.workspace.checkout, '.issues', 'browser-proof');
+  mkdirSync(browserOutput, { recursive: true });
+  const keep = (folder, name, data) => {
+    const path = join(folder, name);
+    const bytes = typeof data === 'string' ? data : JSON.stringify(data);
+    writeFileSync(path, bytes);
+    return { path, sha256: digest(bytes) };
+  };
+  const deliveredTree = f.queue.git('rev-parse', 'HEAD^{tree}');
+  assert.notEqual(tree, deliveredTree);
+  const delivered = f.queue.git('commit-tree', deliveredTree, '-m', 'GitHub delivery fixture');
+  const remoteListing = f.queue.git('ls-tree', '-r', '-t', deliveredTree);
+  assert.notEqual(spawnSync('git', ['-C', f.source.root, 'cat-file', '-e', delivered]).status, 0);
+  f.provider.gh = async ([, endpoint]) => {
+    if (endpoint.endsWith('/git/commits/' + delivered)) {
+      return JSON.stringify({ sha: delivered, tree: { sha: deliveredTree } });
+    }
+    assert.ok(endpoint.endsWith('/git/trees/' + deliveredTree + '?recursive=1'));
+    return JSON.stringify({
+      sha: deliveredTree,
+      tree: remoteListing.split('\n').map((line) => {
+        const [object, path] = line.split('\t');
+        const [mode, type, sha] = object.split(' ');
+        return { mode, type, sha, path };
+      }),
+    });
+  };
+  const hosted = [{ name: 'Hosted browser CI', conclusion: 'SUCCESS' }];
+  const inspect = f.provider.inspectExternalDelivery;
+  f.provider.inspectExternalDelivery = async (number) => ({
+    ...(await inspect(number)),
+    checks: hosted,
+    mergeCommit: delivered,
+    targetRevision: delivered,
+  });
+  const merge = keep(browserOutput, 'merge.log', 'Logs from the delivery fixture.');
+  const missing = { path: join(browserOutput, 'missing.png'), sha256: digest('Missing screenshot') };
+  const changed = keep(browserOutput, 'changed.png', 'Original screenshot');
+  writeFileSync(changed.path, 'Changed screenshot');
+  const deliveryFixtureFile = keep(browserOutput, 'delivery-fixture.json', {
+    mergeLog: { ...merge, path: 'merge.log' },
+    files: [missing, changed],
+  });
+  const log = keep(f.folder, 'replay.log', 'Browser results are ready.');
+  const results = keep(f.folder, 'results.json', {
+    passed: true,
+    output: browserOutput,
+    candidate: { revision: head, tree, clean: true },
+    files: [{ name: 'delivery-fixture.json', sha256: deliveryFixtureFile.sha256 }],
+  });
+  const replayCandidate = { head: delivered, tree: deliveredTree };
+  const browser = { candidate: replayCandidate, exit: 0, log, results };
+  const otherResults = keep(f.folder, 'other-results.json', {
+    passed: true,
+    candidate: { revision: head, tree, clean: true },
+  });
+  const receipt = keep(f.folder, 'receipt.json', {
+    candidate: { commit: head, tree },
+    delivered: { commit: delivered, tree: deliveredTree },
+    browser: { ...browser, candidate: { head, tree }, results: otherResults },
+    browserReplays: [browser],
+  });
+  const result = { pr: 17, head, revision: delivered, deliveryReceipt: receipt };
+  f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ status: 'completed', result }] });
+  await f.close({ automatic: true });
+  const [issue] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  const saved = issue.accepted_result.evidence.find(({ source }) => source === join(f.folder, 'merged-delivery.json'));
+  rmSync(f.workspace.checkout, { recursive: true });
+  rmSync(f.folder, { recursive: true });
+  assert.ok(!existsSync(deliveryFixtureFile.path) && !existsSync(receipt.path));
+  assert.equal(digest(readFileSync(saved.path)), saved.sha256);
+  const open = () => {
+    const result = spawnSync(process.execPath, ['scripts/close-delivery-record.mjs', saved.path], { encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const record = open();
+  assert.deepEqual(record.trees.candidate, {
+    commit: head,
+    tree,
+    source: 'git',
+    listing: record.trees.candidate.listing,
+  });
+  assert.match(record.trees.candidate.listing, /code\.js/);
+  assert.doesNotMatch(record.trees.candidate.listing, /human-input\.mjs/);
+  assert.equal(record.trees.delivered.commit, delivered);
+  assert.equal(record.trees.delivered.tree, deliveredTree);
+  assert.match(record.trees.delivered.listing, /human-input\.mjs/);
+  assert.equal(record.trees.delivered.source, 'github');
+  assert.equal(record.observedCheckoutRevision, f.queue.git('rev-parse', 'HEAD'));
+  assert.equal(record.closure.source, 'auto-close-opt-in');
+  assert.equal(record.closure.autoCloseOptIn, true);
+  assert.deepEqual(record.issueCI.checks, hosted);
+  assert.equal(record.browser, undefined);
+  for (const [file, reason, revision] of [
+    [missing, 'missing', head],
+    [changed, 'digest-mismatch', head],
+    [results, 'different-candidate', delivered],
+    [otherResults, 'different-candidate', delivered],
+  ]) {
+    const gap = record.gaps.find(({ source }) => source === file.path);
+    assert.equal(gap?.reason, reason, JSON.stringify(record.gaps));
+    assert.equal(gap.revision, revision);
+  }
+  assert.deepEqual(record.gaps.find(({ reason }) => reason === 'different-candidate').observed, {
+    revision: head,
+    tree,
+  });
+  assert.ok(record.attachments.every(({ status }) => status === 'verified'));
+  for (const file of [receipt, results, otherResults, log, deliveryFixtureFile, merge])
+    assert.ok(record.attachments.some(({ sha256 }) => sha256 === file.sha256));
+  if (process.env.TIMEY_CLOSE_RECORD_PROOF)
+    cpSync(dirname(saved.path), process.env.TIMEY_CLOSE_RECORD_PROOF, { recursive: true });
+  const copy = record.attachments.find(({ sha256 }) => sha256 === merge.sha256);
+  writeFileSync(join(dirname(saved.path), copy.path), 'Tampering after close.');
+  const corrupted = open().attachments.find(({ sha256 }) => sha256 === merge.sha256);
+  assert.equal(corrupted.status, 'digest-mismatch');
+  assert.equal(corrupted.revision, head);
+  t.diagnostic(JSON.stringify({ ...record, postCloseCorruption: corrupted }));
+});
+
 function batchClosureFixture(f, head, deliveredMergeRevision, tested) {
   const issue = f.ctx.issue.id;
   const included = { pr: 216, revision: tested.parents[0], head };
@@ -982,6 +1109,16 @@ test('Close accepts a merged master through Flow without a separate child proof 
   assert.equal(flows.selected(id).closed, true);
   assert.equal(flows.selected(child.id).closure.fixed_by, id);
   assert.equal(flows.selected(child.id).closure.reason, 'fixed-by');
+  const saved = readQueue(f.root, { location: 'closed', issueId: id }).issues[0];
+  const manifest = saved.accepted_result.evidence.find(
+    ({ source }) => source === join(f.folder, 'merged-delivery.json')
+  );
+  const record = JSON.parse(readFileSync(manifest.path));
+  assert.equal(record.closure.source, 'manual');
+  assert.equal(record.closure.autoCloseOptIn, false);
+  assert.equal(record.childProof.children[0].id, child.id);
+  const close = flows.read(flows.selected(id)).blocks.find(({ kind }) => kind === 'close');
+  assert.ok(close.attempts.at(-1).evidence.some(({ sha256 }) => sha256 === manifest.sha256));
 });
 
 for (const [label, checks] of [

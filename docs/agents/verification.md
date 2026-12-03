@@ -719,9 +719,21 @@ failure even if Coordination is unavailable. Retry starts a new timing record
 and references the previous attempt. It leaves the original phase boundaries
 intact, including operations with no observed finish.
 
-The retained Merge timing artifact distinguishes the last observation, export,
-and Flow attempt end. The local timing file can continue recording evidence
-upload and shared result confirmation after the immutable artifact is exported.
+The retained Merge timing artifact records dispatch, the first Merge command,
+and any observed Run queue wait. A Run wait before attempt entry is outside the
+attempt's elapsed time. The first runner observation of a completed CI workflow
+records the provider's latest observed job completion when available. It is
+separate from readiness polling, readiness waits, and resumed merge
+confirmation. Delivery receipt construction and persistence have their own
+intervals.
+
+The timing artifact distinguishes the last observation, export, and Flow
+attempt end. Retro extends the original artifact with the evidence upload and
+shared outcome confirmation retained with the attempt. The shared operation
+receipt gives the confirmed outcome and timestamp. A separate runner observation
+closes the confirmation interval when the runner receives the response. Open
+or missing boundaries remain unknown. The observed and unknown totals cover
+the window through the last retained outcome observation.
 A contribution awaiting batch delivery has an open interval linked by batch
 issue ID to the final batch Merge. Delivery after the contribution attempt
 ends is outside that attempt's elapsed time.
