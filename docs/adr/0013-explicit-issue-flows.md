@@ -241,6 +241,8 @@ with zero required checks or unsuccessful optional checks. Merge checks
 Destination again before merging and prepares the PR again if the branch
 advances. The Merge block Markdown sets the polling interval, check timeout,
 repair limit, and Factory's approval policy. It defaults to automatic.
+When final Boss Merge opens its own PR, the issue shows the PR link during the
+readiness wait.
 Human-first policy asks for consent to merge the exact current issue commit
 and target revision. GitHub App publication and GitHub protection apply.
 Merge can repair conflicts and failures reported by GitHub. It commits the
@@ -356,20 +358,24 @@ the files that need attention, and pauses the route.
 
 Issues with no saved block attempts show **Start**. Any saved attempt, including a
 failed or stopped attempt, means the issue has started. The control shows **Resume**
-while paused, including after a server restart. It shows
-**Pause** while running or waiting for confirmation. Tabs can switch issues,
+while paused or blocked, including after a server restart. It shows
+**Pause** while running, even when a block was started directly, or while
+waiting for confirmation. Tabs can switch issues,
 refresh, or close while the route is running. Start or Resume waits for any current
 block, then starts the next incomplete block in route order. Dotted blocks on the
 saved route are included. A dependency must be complete before its successor starts.
 
 Pause lets the active block finish. Stop interrupts it and pauses the issue.
-**Discard work** appears beside **Resume** on a paused issue. After confirmation,
+**Rewind** appears beside **Resume** on a paused issue. After confirmation,
 Factory stops active work and checks that it has stopped. It removes the run's
 managed local worktrees and branches, closes its draft PRs, and checks that its
-remote branches are gone. Stacked masters also discard run-owned child
-checkouts and branches. If a resource changes or cleanup is interrupted, the
-issue keeps the discard plan and can retry it. After cleanup succeeds, **Start**
-runs Request again with the saved wording and starts from a fresh checkout.
+remote branches are gone. Stacked masters also discard the run's child, repair,
+and trial checkouts and branches. If Git never created the run's requested checkout because
+its branch was already checked out elsewhere, Rewind clears the failed run and
+leaves the existing checkout and branch intact. If a resource changes or cleanup
+is interrupted, the issue keeps the discard plan and can retry it. After cleanup
+succeeds, **Start** runs Request again with the saved wording and starts from a
+fresh checkout.
 Historical storage receipts can retain references to discarded evidence in S3.
 
 Failure, blockers, invalidating edits, and route edits pause the route. Pressing

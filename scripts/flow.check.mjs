@@ -782,7 +782,7 @@ test('issue route Resume pauses on failure and Stop, retries once, and does not 
   await lastRun;
 });
 
-test('Discard work removes a paused run checkout and branch, then starts with a fresh Request', async (t) => {
+test('Rewind removes a paused run checkout and branch, then starts with a fresh Request', async (t) => {
   const { id, root, service, git } = fixture(t);
   const enteringWork = Promise.withResolvers();
   const restarted = Promise.withResolvers();
@@ -841,16 +841,62 @@ test('Discard work removes a paused run checkout and branch, then starts with a 
   await flows.active.get(id)?.task;
 });
 
-test('Discard work closes the stack draft before deleting its checked remote branches and can resume a partial removal', async (t) => {
+test('Rewind clears a failed checkout reservation and preserves the branch already in use', async (t) => {
+  const { id, root, service, git } = fixture(t);
+  const branch = 'codex/issue-' + id;
+  const checkout = join(root, '.issues/issue-work', id);
+  const existing = join(root, '.issues/issue-work/older-issue');
+  const base = git('rev-parse', 'HEAD');
+  git('worktree', 'add', '-b', branch, existing, base);
+  const reserved = { checkout, branch, base };
+  service.lifecycleRuns[id] = { issueId: id, chatCheckout: reserved };
+  const flows = createIssueFlows(service);
+  t.after(() => flows.close());
+  const issue = flows.selected(id);
+  const flow = flows.read(issue);
+  const request = flow.blocks.find(({ kind }) => kind === 'request');
+  request.data.fields = { type: 'bug', goal: 'Already clarified' };
+  const work = flow.blocks.find(({ kind }) => kind === 'work');
+  work.attempts = [{ id: 'failed-checkout', status: 'blocked', summary: 'Work was interrupted.' }];
+  const rewind = () =>
+    flows.action({ action: 'discard-work', issueId: id, revision: flows.read(issue).revision, confirmed: true });
+
+  await flows.store.save(flow, flow.revision);
+  await assert.rejects(rewind(), /checked out at a different path/);
+  work.attempts[0].summary = `Command failed: git -C ${root} worktree add -b ${branch} ${checkout} ${base}\nfatal: a branch named '${branch}' already exists\n`;
+  await flows.store.save({ ...flow, workspace: reserved }, flows.read(issue).revision);
+  await assert.rejects(rewind(), /checked out at a different path/);
+  await flows.store.save(flow, flows.read(issue).revision);
+  await rewind();
+
+  const reset = flows.read(issue);
+  assert.ok(reset.blocks.every(({ attempts }) => attempts.length === 0));
+  assert.equal((await flows.view(id)).environment.branch, null);
+  assert.equal(git('rev-parse', branch), base);
+  assert.ok(
+    git('worktree', 'list', '--porcelain')
+      .split('\n')
+      .includes('worktree ' + realpathSync(existing))
+  );
+});
+
+test('Rewind closes the stack draft before deleting its checked remote branches and can resume a partial removal', async (t) => {
   const { id, root, service, git } = fixture(t);
   git('remote', 'add', 'origin', 'https://github.com/test/fixture.git');
   const repository = { full_name: 'test/fixture' };
   const head = git('rev-parse', 'HEAD');
   const stack = 'codex/stack-master-attempt';
   const child = 'codex/stack-child-master-attempt-child-issue';
+  const repair = 'codex/stack-repair-master-attempt';
+  const trial = 'codex/stack-trial-master-attempt-1';
   const unrelated = 'codex/issue-child-issue';
-  const live = new Set([stack, child, unrelated]);
-  for (const branch of live) git('branch', branch);
+  const remote = join(root, '.issues', 'discard-remote.git');
+  git('init', '--bare', remote);
+  for (const branch of [stack, child, unrelated]) git('branch', branch);
+  git('push', remote, stack, child, unrelated);
+  for (const branch of [repair, trial])
+    git('worktree', 'add', '-b', branch, join(root, '.issues/issue-work', branch.slice('codex/'.length)), head);
+  git('push', remote, repair);
   const pr = {
     number: 17,
     state: 'open',
@@ -864,17 +910,8 @@ test('Discard work closes the stack draft before deleting its checked remote bra
     service,
     deliveryOptions: {
       discardGit(_root, cmd, ...args) {
-        if (cmd === 'ls-remote')
-          return [...live]
-            .filter((branch) =>
-              args.some((arg) =>
-                arg.endsWith('*')
-                  ? ('refs/heads/' + branch).startsWith(arg.slice(0, -1))
-                  : arg === 'refs/heads/' + branch
-              )
-            )
-            .map((branch) => head + '\trefs/heads/' + branch)
-            .join('\n');
+        const redirected = args.map((arg) => (arg === 'origin' ? remote : arg));
+        if (cmd === 'ls-remote') return git(cmd, ...redirected);
         assert.equal(cmd, 'push');
         const branch = args.at(-1).slice(':refs/heads/'.length);
         assert.ok(args.includes('--force-with-lease=refs/heads/' + branch + ':' + head));
@@ -882,9 +919,9 @@ test('Discard work closes the stack draft before deleting its checked remote bra
           interrupted = false;
           throw Error('Interrupted after closing the draft.');
         }
-        live.delete(branch);
+        const output = git(cmd, ...redirected);
         calls.push(branch);
-        return '';
+        return output;
       },
     },
     deliveryProvider() {
@@ -912,9 +949,10 @@ test('Discard work closes the stack draft before deleting its checked remote bra
   await assert.rejects(discardResources(flows, issue, flow, plan), /Interrupted after closing the draft/);
   assert.deepEqual(calls, [child, 'closed draft']);
   await discardResources(flows, issue, flow, plan);
-  assert.deepEqual(calls, [child, 'closed draft', stack]);
-  assert.deepEqual([...live], [unrelated]);
-  assert.equal(git('branch', '--list', stack, child), '');
+  assert.deepEqual(calls, [child, 'closed draft', stack, repair]);
+  assert.equal(git('--git-dir=' + remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'), unrelated);
+  assert.equal(git('branch', '--list', stack, child, repair, trial), '');
+  assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /stack-(repair|trial)-master-attempt/);
   assert.equal(git('rev-parse', unrelated), head);
 });
 

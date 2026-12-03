@@ -180,6 +180,15 @@ function updatedFlow(record, flow, at) {
   return { ...cloneRecord(flow), revision: (record?.value.revision || 0) + 1, updatedAt: at };
 }
 
+function flowSaveReceiptInput({ flow, ...input }) {
+  const attemptIdentities = (blocks = []) =>
+    blocks.map(({ attempts = [] }) => ({ attempts: attempts.map(({ id }) => ({ id })) }));
+  return {
+    ...input,
+    flow: { blocks: attemptIdentities(flow.blocks), retiredBlocks: attemptIdentities(flow.retiredBlocks) },
+  };
+}
+
 function flowSaveTransaction(
   { catalog, record, claim, gate, unchanged, key, claimKey, operationId },
   input,
@@ -191,7 +200,7 @@ function flowSaveTransaction(
   const value = {
     id: operationId,
     kind: 'save-flow',
-    input,
+    input: flowSaveReceiptInput(input),
     inputHash,
     status: 'confirmed',
     createdAt: at,

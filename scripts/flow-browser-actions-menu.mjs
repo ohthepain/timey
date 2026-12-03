@@ -116,7 +116,6 @@ export async function artifactCleanupActionsBrowserChecks({ page, project, servi
     const block = flow.blocks.find(({ kind }) => kind === 'work');
     await service.flows.action({ action: 'start', issueId: id, blockId: block.id, revision: flow.revision });
     await executing.promise;
-    // Saving an issue or attempt with S3 configured schedules automatic reconciliation.
     const cleanup = await prepareArtifactCleanup(project, service);
     try {
       await page.goto('/');

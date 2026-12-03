@@ -28,10 +28,11 @@ function greeting({ scope }, projectName) {
   return 'Hello ' + names[scope.kind] + '.\n\n';
 }
 
-function bossReplyText({ id, type, outcome: { summary } }, salutation) {
+function bossReplyText({ id, type, outcome: { summary, batchBranch } }, salutation) {
   if (type === 'fixer-completion') return summary;
   const body = type === 'merge-slot-request' ? summary.replace(/[\\`*_~[\]<>&]/g, '\\$&') : summary;
-  return salutation + body + '\n\n[Coordination outcome](' + operationLink(id) + ')';
+  const batch = batchBranch ? '\n\nAssigned Boss batch `' + batchBranch + '`.' : '';
+  return salutation + body + batch + '\n\n[Coordination outcome](' + operationLink(id) + ')';
 }
 
 export function bossExchange(record, projectName = 'project') {
@@ -118,6 +119,39 @@ export function recordAutoRestartAnnouncement(store, restartId, phase, text) {
 
 export function slotRequestId(scope, attempt) {
   return inputDigest(['merge-slot-request', scope, attempt]);
+}
+
+export function runRequestKey(ticket) {
+  return prefix + inputDigest(['run-slot-request', ticket.id]);
+}
+
+export function runRequestMessage(ticket, createdAt) {
+  const { issueId, issueNumber, blockId, kind, runId } = ticket;
+  const params = new URLSearchParams({ issue: issueId });
+  if (blockId) params.set('block', blockId);
+  const key = runRequestKey(ticket);
+  const id = key.slice(prefix.length);
+  return {
+    key,
+    value: {
+      id,
+      type: 'run-slot-request',
+      scope: { kind: 'issue', issueId, issueNumber, ...(kind === 'night' && { runId }) },
+      message: {
+        id,
+        role: 'user',
+        identity: runIssueIdentity(ticket),
+        text: 'May I start?\n\n[Issue flow](/?' + params + ')',
+        createdAt,
+        status: 'sent',
+      },
+    },
+  };
+}
+
+function runIssueIdentity({ issueId, issueNumber, title }) {
+  const name = Number.isSafeInteger(issueNumber) ? 'Issue #' + issueNumber : title || 'Issue ' + issueId;
+  return { name, icon: 'chat_issue.png' };
 }
 
 function slotReply(branch, name, issueTitle, admitted) {
@@ -260,7 +294,9 @@ async function recordBossMessage(store, write) {
 }
 
 export async function resumeBossRequests(store) {
-  const pending = await store.list(prefix, (record) => (record.value.outcome ? undefined : record));
+  const pending = await store.list(prefix, (record) =>
+    record.value.type === 'status-request' && !record.value.outcome ? record : undefined
+  );
   for (const record of pending) await reportStatus(store, record.key, record);
 }
 

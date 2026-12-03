@@ -5,15 +5,23 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { ensureIssueNumbers } from './factory-ui/issue-numbers.mjs';
-import { ensureProjectStores, closeProjectStores, hydrateProjectEvidence } from './factory-ui/stores/runtime.mjs';
+import {
+  cleanProjectAssetUploads,
+  ensureProjectStores,
+  closeProjectStores,
+  hydrateProjectEvidence,
+} from './factory-ui/stores/runtime.mjs';
 import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { readSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { evidencePath } from './factory-ui/stores/evidence.mjs';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { newFlow } from './factory-ui/flow-store.mjs';
 import { digest } from './factory-ui/common.mjs';
+import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
+import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
+import { recordStore } from './factory-ui/stores/providers/records.mjs';
 
 function fixture(t, flow = null) {
   const f = gitFixture(t, 'store-runtime-');
@@ -428,6 +436,80 @@ void test('unused configured remote stores are lazy, while local edits become re
   assert.equal(readFileSync(join(f.root, '.issues/20261122-runtime.md'), 'utf8'), f.report);
   const drafts = join(f.root, '.issues/store-runtime/drafts/20261122-runtime');
   assert.match(readFileSync(join(drafts, readdirSync(drafts)[0]), 'utf8'), /Local draft/);
+});
+
+void test('routine Flow checkpoints avoid S3 scans of retained history', async (t) => {
+  const f = fixture(t);
+  const { revision, ...config } = readStoreConfig(f.root);
+  const s3 = { id: 'assets', label: 'S3 fixture', kind: 's3', bucket: 's3-fixture', region: 'us-east-1' };
+  writeStoreConfig(f.root, { ...config, stores: [...config.stores, s3] }, { expectedRevision: revision });
+  const stores = await ensureProjectStores(f.service, { fresh: true });
+  const registry = stores.assetUploadRegistry();
+  const objects = new Map();
+  const reads = [];
+  const artifacts = await openArtifactStore(s3, {
+    root: f.root,
+    projectId: config.projectId,
+    registerUpload: (upload) => registry.registerArtifactUpload(upload),
+    s3Client: {
+      async send(command) {
+        const { Key, Body } = command.input;
+        if (command.constructor.name === 'PutObjectCommand') {
+          objects.set(Key, Buffer.from(Body));
+          return {};
+        }
+        assert.equal(command.constructor.name, 'GetObjectCommand');
+        const body = objects.get(Key);
+        assert.ok(body);
+        reads.push(body.length);
+        return { Body: { transformToByteArray: async () => body } };
+      },
+    },
+  });
+  stores.artifactStores.set(s3.id, artifacts);
+  const raw = await openFilesRecords(config.stores[0], { root: f.root, projectId: config.projectId });
+  const legacy = recordStore(
+    {
+      ...raw,
+      commit(request) {
+        const { inputDigest, result } = request.receipt;
+        return raw.commit({ ...request, receipt: { inputDigest, result } });
+      },
+    },
+    artifacts
+  );
+  stores.records.retainedPayloads = (options) => legacy.retainedPayloads(options);
+  for (let index = 0; index < 3; index++) {
+    const key = 'private/history/' + index;
+    await legacy.commit({
+      operationId: 'legacy-' + index,
+      expected: [{ key, revision: null }],
+      writes: [{ key, value: { text: String(index).repeat(256 * 1024) } }],
+    });
+  }
+  reads.length = 0;
+  await cleanProjectAssetUploads(f.service);
+  const scanReads = reads.length;
+  assert.ok(scanReads > 0, 'Legacy receipts still require verification during a sweep.');
+  reads.length = 0;
+  f.service.reviewMode = 'live';
+  f.service.serverControl = { status: () => ({ phase: 'idle', actions: 2, operations: 0 }) };
+  for (const id of ['one', 'two']) {
+    const key = 'flows/' + id;
+    await stores.records.commit({
+      operationId: 'checkpoint-' + id,
+      expected: [{ key, revision: null }],
+      writes: [{ key, value: { revision: 1 } }],
+    });
+    await delay(1200);
+  }
+  t.diagnostic(JSON.stringify({ retainedBodyReads: reads.length, bytes: reads.reduce((a, b) => a + b, 0) }));
+  assert.equal(reads.length, 0, 'Saving progress must not trigger an artifact sweep.');
+  await cleanProjectAssetUploads(f.service, { idleOnly: true });
+  assert.equal(reads.length, 0, 'The periodic sweep should wait through active work.');
+  f.service.serverControl = { status: () => ({ phase: 'idle', actions: 0, operations: 0 }) };
+  await cleanProjectAssetUploads(f.service, { idleOnly: true });
+  assert.equal(reads.length, scanReads, 'The same retained history is checked at the next idle sweep.');
 });
 
 void test('runtime preserves a legacy number assigned during bootstrap', async (t) => {

@@ -1350,10 +1350,17 @@ async function finishMerge(ctx, state, provider, workspace, outcome, observed = 
   return outcome;
 }
 
+function reportBatchPullRequest(ctx, state, pr) {
+  if (!state.batchFinal || state.reportedBatchPR === pr.number) return;
+  ctx.onMergePullRequest?.({ number: pr.number, url: pr.html_url, title: pr.title });
+  state.reportedBatchPR = pr.number;
+}
+
 async function reviewMerge(service, ctx, workspace, provider, pr, invoke, options, state, originalHead) {
   requireThat(pr, missingMergePR(workspace.branch));
   const sourceBase = authorizedBatchSource(pr, state.sourcePR);
   requireMergeTarget(ctx, pr, sourceBase);
+  reportBatchPullRequest(ctx, state, pr);
   if (pr.merged_at) return observeMergedPR(ctx, state, provider, workspace, pr, originalHead);
   await requireOpenMergePR(workspace, provider, pr, sourceBase);
   if (state.batchFinal) await adoptBatchHead(ctx, workspace, pr, invoke, state);

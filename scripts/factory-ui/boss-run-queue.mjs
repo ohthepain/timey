@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { runRequestKey, runRequestMessage } from './boss-chat.mjs';
 import { assertStoreState, sameOwner, validIdentity } from './stores/coordination.mjs';
 
 const key = 'boss/run';
@@ -28,13 +29,13 @@ export function bossRunQueue(store) {
       const current = await snapshot();
       const effect = await change(current.value);
       if (!effect) return;
-      if (await save(current, effect.expected)) return effect.result;
+      if (await save(current, effect.expected, effect.writes)) return effect.result;
     }
   }
 
-  async function save({ revision, value }, expected = []) {
+  async function save({ revision, value }, expected = [], writes = []) {
     try {
-      await store.commit('boss-run/' + randomUUID(), [{ key, revision }, ...expected], [{ key, value }]);
+      await store.commit('boss-run/' + randomUUID(), [{ key, revision }, ...expected], [{ key, value }, ...writes]);
       return true;
     } catch (error) {
       if (error.code !== 'STORE_CONFLICT') throw error;
@@ -70,7 +71,8 @@ export function bossRunQueue(store) {
         reason: 'Waiting for Run capacity.',
       };
       state.entries.push(ticket);
-      return { result: ticket };
+      const message = runRequestMessage(ticket, store.now());
+      return { result: ticket, expected: [{ key: message.key, revision: null }], writes: [message] };
     });
   }
 
@@ -107,9 +109,50 @@ export function bossRunQueue(store) {
       if (!canGrant(entry, session)) return;
       const { key: claimKey, value, revision } = await claimFor(entry.issueId);
       if (!matchesClaim(value, entry.owner)) return;
+      const { expected, writes } = await grantReply(entry);
       reserve(entry, session);
-      return { result: entry, expected: [{ key: claimKey, revision }] };
+      return {
+        result: entry,
+        expected: [{ key: claimKey, revision }, ...expected],
+        writes,
+      };
     });
+  }
+
+  async function grantReply(entry) {
+    const record = entry.owner ? undefined : await store.get(runRequestKey(entry));
+    if (!record || record.value.outcome) return { expected: [], writes: [] };
+    return {
+      expected: [{ key: record.key, revision: record.revision }],
+      writes: [
+        {
+          key: record.key,
+          value: {
+            ...record.value,
+            completedAt: store.now(),
+            outcome: { status: 'granted', summary: 'I granted you a Run slot.' },
+          },
+        },
+      ],
+    };
+  }
+
+  async function noteWorkBatch(ticket, batchBranch) {
+    const record = await store.get(runRequestKey(ticket));
+    const outcome = record?.value.outcome;
+    if (!outcome || outcome.batchBranch === batchBranch) return;
+    const value = { ...record.value, outcome: { ...outcome, batchBranch } };
+    if (!(await saveBatchNote(record, value))) return noteWorkBatch(ticket, batchBranch);
+  }
+
+  async function saveBatchNote({ key, revision }, value) {
+    try {
+      await store.commit(key + '/batch', [{ key, revision }], [{ key, value }]);
+      return true;
+    } catch (error) {
+      if (error.code !== 'STORE_CONFLICT') throw error;
+      return false;
+    }
   }
 
   // Include this condition and write in the same commit that saves the Flow attempt and claim.
@@ -195,5 +238,19 @@ export function bossRunQueue(store) {
     const { value } = await claimFor(entry.issueId);
     return sameOwner(value, entry.owner);
   }
-  return { store, read, snapshot, find, has, configure, request, grant, bind, transition, cancel, reconcile };
+  return {
+    store,
+    read,
+    snapshot,
+    find,
+    has,
+    configure,
+    request,
+    grant,
+    noteWorkBatch,
+    bind,
+    transition,
+    cancel,
+    reconcile,
+  };
 }

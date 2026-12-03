@@ -154,32 +154,10 @@ function lazyProvider(runtime, kind, config) {
           await Promise.all([...held.values()].map((release) => release()));
         }
       }
-      const result = await provider[name](...args);
-      if (
-        kind !== 'artifact' &&
-        ['commit', 'commitGroup', 'removeRecords', 'retireReceipts'].includes(name) &&
-        !config.id.startsWith('artifact-uploads:')
-      )
-        scheduleAssetReconciliation(runtime);
-      return result;
+      return provider[name](...args);
     };
   runtime.providers.set(key, proxy);
   return proxy;
-}
-
-function scheduleAssetReconciliation(runtime) {
-  if (
-    runtime.service.reviewMode !== 'live' ||
-    runtime.assetCleanup ||
-    runtime.assetReconcileTimer ||
-    !runtime.config.stores.some((store) => store.kind === 's3')
-  )
-    return;
-  runtime.assetReconcileTimer = setTimeout(() => {
-    runtime.assetReconcileTimer = null;
-    void cleanProjectAssetUploads(runtime.service).catch(() => {});
-  }, 1000);
-  runtime.assetReconcileTimer.unref();
 }
 
 function artifactUploadRegistry(runtime) {
@@ -219,9 +197,14 @@ export async function s3ReferenceStatus(service, { sha256, bytes }) {
   });
 }
 
-export async function cleanProjectAssetUploads(service, { only, authorize } = {}) {
-  const state = service.serverControl?.status();
-  if (state && state.phase !== 'idle') return only ? null : 0;
+function cleanupCanRun(state, idleOnly) {
+  if (!state) return true;
+  if (state.phase !== 'idle') return false;
+  return !idleOnly || [state.actions, state.operations].every((count) => count === 0);
+}
+
+export async function cleanProjectAssetUploads(service, { only, authorize, idleOnly = false } = {}) {
+  if (!cleanupCanRun(service.serverControl?.status(), idleOnly)) return only ? null : 0;
   let runtime = runtimes.get(service);
   if (!runtime?.ready) {
     if (runtime?.pending || !readStoreConfig(service.root).stores.some((store) => store.kind === 's3')) return 0;
@@ -755,7 +738,6 @@ function closeProviders(runtime) {
 export async function closeProjectStores(service) {
   const runtime = runtimes.get(service);
   if (!runtime) return;
-  clearTimeout(runtime.assetReconcileTimer);
   await runtime.assetCleanup?.catch(() => {});
   runtime.unregister?.();
   await closeProviders(runtime);

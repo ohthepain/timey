@@ -103,6 +103,8 @@ export function evidenceArtifactRefs(file) {
   return file.chunks ? file.chunks.map(({ artifact }) => artifact) : [file.ref].filter(Boolean);
 }
 
+const fileIdentity = ({ path, sha256 }) => JSON.stringify([path, sha256]);
+
 function coversJournal(body, progress) {
   const { bytes, chunks } = progress ?? {};
   if (bytes !== body.length || !Array.isArray(chunks) || !chunks.length) return false;
@@ -115,9 +117,14 @@ function coversJournal(body, progress) {
   return offset === bytes;
 }
 
-async function retainReference(artifacts, file, body, journal) {
+function sameStoredFile(file, storeId, ref = {}) {
+  return ref.storeId === storeId && ref.sha256 === file.sha256 && ref.bytes === file.bytes;
+}
+
+async function retainReference(artifacts, file, body, journal, previous) {
   if (journal?.path === file.path && coversJournal(body, journal.progress))
     return { ...file, chunks: journal.progress.chunks };
+  if (sameStoredFile(file, artifacts.id, previous)) return { ...file, ref: previous };
   const ref = await artifacts.put({ body, mediaType: media[extname(file.path)] || 'application/octet-stream' });
   return { ...file, ref };
 }
@@ -130,12 +137,14 @@ export async function collectEvidence({
   originId = 'legacy',
   allowedRoots = [join(root, '.issues')],
   journal,
+  previousFiles = [],
 }) {
   const roots = await Promise.all(allowedRoots.map((path) => realpath(path)));
   const locatorRoots = [...roots, ...allowedRoots.map((path) => resolve(path))];
   const manifest = { version: 1, originId, root: resolve(root), files: [], gaps: [] };
   const tasks = references(flow, null, root);
   const seen = new Set();
+  const retained = new Map(previousFiles.filter(({ ref }) => ref).map((file) => [fileIdentity(file), file.ref]));
   async function collect(reference) {
     const identity = reference.path + '\0' + (reference.sha256 || '');
     if (seen.has(identity)) return;
@@ -154,10 +163,10 @@ export async function collectEvidence({
       manifest.gaps.push({ ...reference, actualSha256: sha256, reason: 'digest-mismatch' });
       return;
     }
-    const existing = manifest.files.find((file) => file.path === reference.path && file.sha256 === sha256);
-    if (existing) return;
     const file = { path: reference.path, sha256, bytes: bytes.length };
-    manifest.files.push(await retainReference(artifacts, file, bytes, journal));
+    const existing = manifest.files.find((entry) => entry.path === reference.path && entry.sha256 === sha256);
+    if (existing) return;
+    manifest.files.push(await retainReference(artifacts, file, bytes, journal, retained.get(fileIdentity(file))));
     if (reference.leaf || extname(reference.path) !== '.json') return;
     let nested;
     try {
@@ -173,7 +182,7 @@ export async function collectEvidence({
     cursor += batch.length;
     await Promise.all(batch.map(collect));
   }
-  manifest.files = [...new Map(manifest.files.map((file) => [file.path + '\0' + file.sha256, file])).values()];
+  manifest.files = [...new Map(manifest.files.map((file) => [fileIdentity(file), file])).values()];
   manifest.files.sort((left, right) => left.path.localeCompare(right.path) || left.sha256.localeCompare(right.sha256));
   manifest.gaps.sort((left, right) => left.path.localeCompare(right.path));
   return manifest;

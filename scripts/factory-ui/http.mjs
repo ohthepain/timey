@@ -25,7 +25,7 @@ import {
   saveProviderSettings,
 } from './provider-runtime.mjs';
 import { refreshProvider, setupProvider, installProvider } from './provider-setup.mjs';
-import { readDiagnosticActivity, resetCodexActivity } from './diagnostic-activity.mjs';
+import { flushDiagnosticActivity, readDiagnosticActivity, resetCodexActivity } from './diagnostic-activity.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
 import { readOwnership, recoverOwnership } from './stores/recovery.mjs';
@@ -712,6 +712,7 @@ export function createFactoryServer(service, options = {}) {
     stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual, url);
   });
   server.once('close', () => {
+    flushDiagnosticActivity();
     service.fixer?.close();
     stopBoss?.();
     void service.telemetry.close();
@@ -1308,7 +1309,8 @@ async function bossView(service) {
     bossMessages(store),
     bossRunQueue(store).read(),
   ]);
-  const awake = run.entries.length || messages.some(({ outcome }) => !outcome) || targets.some(bossTargetWorking);
+  const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
+  const awake = run.entries.length || pendingChat || targets.some(bossTargetWorking);
   return {
     run: {
       limit: run.limit,

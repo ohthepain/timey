@@ -14,7 +14,7 @@ import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { hash } from './factory-ui/stores/providers/records.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 
-async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKind = 'files') {
+async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKind = 'files', s3Client) {
   const { root, git } = gitFixture(t, 'project-stores-flow-');
   writeFileSync(join(root, '.gitignore'), '.issues/\n');
   writeFileSync(join(root, 'source.txt'), 'Source\n');
@@ -22,7 +22,10 @@ async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKi
   git('commit', '-qm', 'Initial source');
   git('branch', 'dev');
   const options = { root, projectId: 'fixture' };
-  const artifacts = await openArtifactStore({ id: 'files', kind: 'files' }, options);
+  const config = s3Client
+    ? { id: 'files', kind: 's3', bucket: 'checkpoint-fixture', region: 'us-east-1' }
+    : { id: 'files', kind: 'files' };
+  const artifacts = await openArtifactStore(config, { ...options, s3Client });
   if (recordKind === 'git') git('remote', 'add', 'origin', root);
   const records = await openRecordStore({ id: 'files', kind: recordKind, branch: 'queue' }, { ...options, artifacts });
   const issues = await openIssueStore({ id: 'files', kind: 'files' }, { ...options, artifacts });
@@ -1043,6 +1046,74 @@ test('active work checks ownership between shared checkpoints and flushes before
     assert.ok((await f.records.get(progressKey)).value.sequence > progress.value.sequence);
     assert.equal(await f.records.get('claims/' + f.id), null);
     assert.match((await f.project.readIssue(f.id)).flow.blocks.at(-1).attempts.at(-1).output, /Final output/);
+  } finally {
+    finish.resolve();
+    await active.task;
+  }
+});
+
+test('active S3-backed work combines periodic uploads and flushes pending output on completion', async (t) => {
+  const objects = new Map();
+  const requests = [];
+  const s3Client = {
+    async send({ constructor: { name }, input: { Key, Body } }) {
+      requests.push(name);
+      if (name === 'PutObjectCommand') {
+        if (objects.has(Key)) throw Object.assign(Error('Object exists'), { $metadata: { httpStatusCode: 412 } });
+        objects.set(Key, Body);
+        return {};
+      }
+      assert.equal(name, 'GetObjectCommand');
+      assert.ok(objects.has(Key));
+      return { Body: { transformToByteArray: async () => objects.get(Key) } };
+    },
+  };
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const f = await fixture(
+    t,
+    async ({ onProgress }) => {
+      entered.resolve(onProgress);
+      await finish.promise;
+      return { summary: 'Finished' };
+    },
+    'files',
+    s3Client
+  );
+  const issue = f.flows.selected(f.id);
+  const flow = f.flows.read(issue);
+  flow.blocks[0].data.retainedDetails = 'x'.repeat(48000);
+  const saved = await f.flows.store.save(flow, flow.revision);
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  await f.flows.start(issue, saved, { blockId: f.blockId, action: 'start' }, f.flows.catalog.read().entries);
+  const active = f.flows.active.get(f.id);
+  const onProgress = await entered.promise;
+  const sync = f.flows.synchronizeAttempt.bind(f.flows);
+  let checkpoint;
+  f.flows.synchronizeAttempt = (...args) => (checkpoint = sync(...args));
+  requests.length = 0;
+  try {
+    for (let tick = 1; tick <= 36; tick++) {
+      onProgress('Output at tick ' + tick + '\n');
+      t.mock.timers.tick(5000);
+      await checkpoint;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const uploads = requests.filter((name) => name === 'PutObjectCommand').length;
+    const downloads = requests.filter((name) => name === 'GetObjectCommand').length;
+    t.diagnostic('S3 PUT requests during 180 seconds of running Work: ' + uploads);
+    t.diagnostic('S3 GET requests during 180 seconds of running Work: ' + downloads);
+    assert.equal(uploads, 2, 'One journal chunk and one changed Flow are uploaded.');
+    assert.equal(downloads, 1, 'Only the current Flow is downloaded during the shared checkpoint.');
+    const progressKey = 'progress/' + f.id + '/' + active.attemptId;
+    assert.equal((await f.records.get(progressKey)).value.chunks.length, 1);
+    onProgress('Final output.\n');
+    finish.resolve();
+    await active.task;
+    const progress = (await f.records.get(progressKey)).value;
+    const finalChunk = await f.project.artifacts.get(progress.chunks.at(-1).artifact);
+    assert.match(finalChunk.toString(), /Final output/);
+    assert.equal(await f.records.get('claims/' + f.id), null);
   } finally {
     finish.resolve();
     await active.task;

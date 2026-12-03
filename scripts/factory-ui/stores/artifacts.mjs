@@ -14,6 +14,7 @@ import {
   ListObjectVersionsCommand,
 } from '@aws-sdk/client-s3';
 import { readProjectEnv } from '../project-env.mjs';
+import { beginActivity } from '../diagnostic-activity.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const validDigest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -217,6 +218,10 @@ function deletionFailure(providerCode) {
   });
 }
 
+function s3Transfer(attempts, bytesRead = 0, bytesWritten = 0) {
+  return { attempts, bytesRead, bytesWritten };
+}
+
 class S3Artifacts extends ArtifactStore {
   constructor(config, options) {
     super(config, options);
@@ -228,6 +233,22 @@ class S3Artifacts extends ArtifactStore {
     this.client = options.s3Client || new S3Client({ region: this.region });
     this.registerUpload = options.registerUpload;
     this.withUpload = options.withUpload;
+  }
+  async send(command) {
+    const operation = command.constructor.name.replace(/Command$/, '');
+    const record = beginActivity('s3', operation, { project: this.projectId, store: this.id });
+    let metadata;
+    try {
+      const result = await this.client.send(command);
+      metadata = result?.$metadata;
+      const body = operation === 'GetObject' ? Buffer.from(await result.Body.transformToByteArray()) : null;
+      record('Completed', s3Transfer(metadata?.attempts ?? 1, body?.byteLength, command.input.ContentLength));
+      return body ?? result;
+    } catch (error) {
+      const attempts = (metadata ?? error.$metadata)?.attempts ?? 0;
+      record('Failed', s3Transfer(attempts));
+      throw error;
+    }
   }
   objectKey({ key, purpose }) {
     const prefix = purpose === 'coordination' ? 'factory/coordination-artifacts' : this.prefix;
@@ -256,23 +277,21 @@ class S3Artifacts extends ArtifactStore {
     );
   }
   async headUpload(upload) {
-    const head = await this.client
-      .send(new HeadObjectCommand({ Bucket: this.bucket, Key: upload.objectKey }))
-      .catch(skipMissingS3);
+    const head = await this.send(new HeadObjectCommand({ Bucket: this.bucket, Key: upload.objectKey })).catch(
+      skipMissingS3
+    );
     if (head) requireArtifact(Number(head.ContentLength) === upload.bytes, 'The S3 artifact size changed.');
     return head;
   }
   bucketVersioning() {
-    this.versioning ??= this.client.send(new GetBucketVersioningCommand({ Bucket: this.bucket })).catch((error) => {
+    this.versioning ??= this.send(new GetBucketVersioningCommand({ Bucket: this.bucket })).catch((error) => {
       this.versioning = null;
       throw error;
     });
     return this.versioning;
   }
   async versionPage(key) {
-    const page = await this.client.send(
-      new ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: key, MaxKeys: 1000 })
-    );
+    const page = await this.send(new ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: key, MaxKeys: 1000 }));
     const objects = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
       .filter(({ Key }) => Key === key)
       .map(({ Key, VersionId }) => ({ Key, VersionId }));
@@ -289,7 +308,7 @@ class S3Artifacts extends ArtifactStore {
     if ((await this.bucketVersioning()).Status) {
       await this.removeVersions(key);
     } else if (head) {
-      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: head.ETag }));
+      await this.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: head.ETag }));
     }
     return true;
   }
@@ -302,9 +321,7 @@ class S3Artifacts extends ArtifactStore {
     }
   }
   deleteObjectEntries(objects) {
-    return this.client.send(
-      new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: objects, Quiet: true } })
-    );
+    return this.send(new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: objects, Quiet: true } }));
   }
   async deletionObjects(upload, versioned, firstPage) {
     const Key = upload.objectKey;
@@ -387,7 +404,7 @@ class S3Artifacts extends ArtifactStore {
   }
   async writeObject(ref, bytes, objectKey, verify) {
     try {
-      await this.client.send(
+      await this.send(
         new PutObjectCommand({
           Bucket: this.bucket,
           Key: objectKey,
@@ -407,8 +424,7 @@ class S3Artifacts extends ArtifactStore {
   }
   async read(ref) {
     try {
-      const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: this.objectKey(ref) }));
-      return Buffer.from(await result.Body.transformToByteArray());
+      return await this.send(new GetObjectCommand({ Bucket: this.bucket, Key: this.objectKey(ref) }));
     } catch (error) {
       if (missingS3(error))
         throw Object.assign(Error('The retained artifact is missing.'), { code: 'ARTIFACT_MISSING' });
@@ -420,7 +436,7 @@ class S3Artifacts extends ArtifactStore {
   }
   async probe() {
     try {
-      const page = await this.client.send(
+      const page = await this.send(
         new ListObjectsV2Command({
           Bucket: this.bucket,
           Prefix: `${this.prefix}/${this.projectId}/sha256/`,
@@ -428,14 +444,14 @@ class S3Artifacts extends ArtifactStore {
         })
       );
       const key = page.Contents?.[0]?.Key;
-      if (key) await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
+      if (key) await this.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }));
       return { ok: true };
     } catch (error) {
       throw storageFailure(error, 'connection test');
     }
   }
   async listedReference(object, hash, { withDetails, purpose }) {
-    const head = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: object.Key }));
+    const head = await this.send(new HeadObjectCommand({ Bucket: this.bucket, Key: object.Key }));
     const ref = reference(
       this,
       hash,
@@ -466,7 +482,7 @@ class S3Artifacts extends ArtifactStore {
     const keyPrefix = this.objectKey({ key: `${this.projectId}/sha256/`, purpose });
     let token;
     do {
-      const page = await this.client.send(
+      const page = await this.send(
         new ListObjectsV2Command({ Bucket: this.bucket, Prefix: keyPrefix, ContinuationToken: token })
       );
       refs.push(...(await this.listPage(page, keyPrefix, { purpose, withDetails })));
