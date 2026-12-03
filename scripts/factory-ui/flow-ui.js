@@ -3454,16 +3454,17 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     excludedWorkChildren.set(key, excluded);
   });
 
-  function conversationMessage(message) {
+  function conversationMessage(message, renderMessage) {
     const producer = state.view.flow.blocks.find((entry) => entry.id === message.blockId);
     const chat = window.timeyChatProgress;
     return (
       chat.milestones(message.progress, message.id) +
-      window.chatMessageMarkup({
+      renderMessage({
         id: message.id,
+        at: message.at,
         user: message.actor === 'human',
         label: message.role || message.actor,
-        meta: [producer?.label, date(message.at)].filter(Boolean).join(' · '),
+        meta: producer?.label,
         content: `<p class="message-body">${escape(message.body)}</p>`,
         aiSource: message.body,
         aiKey: 'flow-conversation-' + message.id,
@@ -3487,7 +3488,8 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   function conversationHistory(messages, activity) {
     if (!messages.length && !activity)
       return '<p class="inline-empty">No conversation entries yet. Starting a block will retain its activity here.</p>';
-    return `<div class="timeline">${messages.map(conversationMessage).join('')}${activity}</div>`;
+    const renderMessage = window.createChatMessageRenderer();
+    return `<div class="timeline" data-chat-history>${messages.map((message) => conversationMessage(message, renderMessage)).join('')}${activity}</div>`;
   }
 
   function renderArtifacts(block, artifacts) {

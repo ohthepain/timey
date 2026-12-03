@@ -7,21 +7,22 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
   const busy = (session) => ['running', 'starting', 'stopping'].includes(session?.status);
-  function homeMessageAttributes(user, text, key) {
-    if (user) return '';
-    return ` data-ai-text data-ai-key="${escape(key)}" data-ai-source="${escape(text)}"`;
-  }
-  function homeMessage(message, index, id, sessionId) {
+  function homeMessage(message, key, renderMessage) {
     const text = message.text || message.content;
-    const key = `home-${id}-${sessionId}-${index}`;
-    const user = message.role === 'user';
-    const attributes = homeMessageAttributes(user, text, key);
-    return `<article data-home-message${user ? ' class="discuss-message user"' : ''}><strong>${user ? 'You' : 'Assistant'}</strong><div${attributes}>${escape(text)}</div></article>`;
+    return renderMessage({
+      id: key,
+      at: message.at,
+      user: message.role === 'user',
+      content: escape(text),
+      aiSource: text,
+    });
   }
   function renderMessages(id, messages, sessionId, working) {
+    const renderMessage = window.createChatMessageRenderer();
     const markup =
-      (messages || []).map((message, index) => homeMessage(message, index, id, sessionId)).join('') +
-      window.timeyChatProgress.live(undefined, working);
+      (messages || [])
+        .map((message, index) => homeMessage(message, `home-${id}-${sessionId}-${index}`, renderMessage))
+        .join('') + window.timeyChatProgress.live(undefined, working);
     const scope = 'home-messages:' + id + ':' + sessionId;
     const log = $(id);
     const first = log.dataset.chatScope !== scope;

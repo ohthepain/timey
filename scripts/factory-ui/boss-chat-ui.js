@@ -211,11 +211,13 @@
 
   function renderMessages(messages) {
     const escape = window.timeyEscapeHTML;
+    const renderMessage = window.createChatMessageRenderer();
     const markup = messages
       .map(({ id, entries }) => {
         const messages = entries.map((message) =>
-          window.chatMessageMarkup({
+          renderMessage({
             id: message.id,
+            at: message.createdAt,
             user: message.role === 'user',
             label: message.identity.name,
             icon: message.identity.icon,

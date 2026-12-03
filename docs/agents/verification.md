@@ -55,6 +55,13 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+`node scripts/flow-browser.mjs --issue-discuss --project-discuss` checks chat
+times and day dividers across local midnight in Los Angeles. The issue chat uses
+a UK locale and Project Discuss uses a US locale. Both checks verify the first
+divider, Yesterday, Today, a date change in UTC within the same local day, and
+the placement of each time opposite its sender icon. They save
+`issue-discuss-calendar.json`, `project-discuss-calendar.json`, and screenshots.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting
