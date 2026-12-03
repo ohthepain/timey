@@ -230,6 +230,15 @@ function issueErrors(flow) {
   return { lastBlockingError: blocker, issueErrorHistory: issueErrorHistory(flow, blocker) };
 }
 
+function displayedPullRequest(flow, observed) {
+  if (observed) return observed;
+  const { pr, url, title } = flow.destination ?? {};
+  if (pr) return { number: pr, url, title };
+  if (!flow.bossBatch) return null;
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  return (merge && latestCurrentAttempt(merge)?.mergePullRequest) ?? null;
+}
+
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
 const confirmationBlocks = new Set(['close', 'delete-worktree']);
 
@@ -723,6 +732,7 @@ class IssueFlows {
           closed: location !== 'open' || metadata.state === closedState,
           issueNumber: numbers?.[basename(path, '.md')],
           storeId: homes?.get(basename(path, '.md'))?.storeId,
+          artifactStoreId: homes?.get(basename(path, '.md'))?.artifactStoreId,
           memberships: homes?.get(basename(path, '.md'))?.memberships,
           membership: homes?.get(basename(path, '.md'))?.catalog.membership,
         });
@@ -1134,11 +1144,7 @@ class IssueFlows {
         branch: deliveryTarget(flow).branch,
         follows: !flow.destination?.branch,
         locked: Boolean(flow.destination?.pr || flowWorkspace(this.service, flow)?.pr || environment.pr),
-        pr:
-          environment.pr ||
-          (flow.destination?.pr
-            ? { number: flow.destination.pr, url: flow.destination.url, title: flow.destination.title }
-            : null),
+        pr: displayedPullRequest(flow, environment.pr),
         proposedBranch: proposedDestination(flow, environment, bossBatch),
       },
       flowDefinitions,
@@ -1910,6 +1916,7 @@ class IssueFlows {
         const ticket = {
           kind: 'route',
           issueId,
+          issueNumber: issue.issueNumber,
           title: issue.title,
           blockId: next.id,
           revision: flow.revision,
@@ -2340,6 +2347,7 @@ class IssueFlows {
     const ticket = {
       kind: 'action',
       issueId: issue.id,
+      issueNumber: issue.issueNumber,
       title: issue.title,
       blockId: input.blockId,
       revision: flow.revision,
@@ -3579,7 +3587,13 @@ class IssueFlows {
 
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
-      const intent = { kind: 'internal', issueId: issue.id, title: issue.title, blockId: input.blockId };
+      const intent = {
+        kind: 'internal',
+        issueId: issue.id,
+        issueNumber: issue.issueNumber,
+        title: issue.title,
+        blockId: input.blockId,
+      };
       return this.runCapacity.submit(
         intent,
         () => {
@@ -3955,6 +3969,7 @@ class IssueFlows {
       );
       await hydrateExecutionEvidence(this.service, issue, block);
       flow = await this.assignBatchBeforeWork(issue, flow, block, attempt, owner, controller.signal);
+      if (block.kind === 'work') await this.runCapacity.noteWorkBatch(runSlot, flow.bossContribution?.branch);
       const result =
         block.kind === 'request'
           ? await this.clarify(
@@ -4032,6 +4047,10 @@ class IssueFlows {
                 });
               },
               onStep: (step) => this.changeAttemptStep(issue, blockId, attemptId, step),
+              onMergePullRequest: (pr) =>
+                this.changeAttempt(issue, blockId, attemptId, (current) => {
+                  current.mergePullRequest = pr;
+                }),
               onInputRequired: () =>
                 this.changeAttempt(issue, blockId, attemptId, (current) => {
                   current.inputRequestedAt ??= new Date().toISOString();
@@ -4160,8 +4179,16 @@ class IssueFlows {
     if (attempt.verificationOrigin) this.pause(issue.id, outcome?.summary);
     else if (block.kind !== 'request') this.autoplayFinished(issue.id, block, outcome);
   }
+  checkpointInterval(issue, owner) {
+    if (!owner) return 30_000;
+    const stores = this.service.projectStores;
+    const coordinationArtifacts = stores.artifacts.physical ?? stores.artifacts;
+    const issueArtifacts = stores.artifactStores.get(issue.artifactStoreId);
+    return [coordinationArtifacts, issueArtifacts].some((store) => store?.kind === 's3') ? 180_000 : 30_000;
+  }
   attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess }) {
-    let publishAt = Date.now() + 30_000;
+    const interval = this.checkpointInterval(issue, owner);
+    let publishAt = Date.now() + interval;
     let pending;
     const timer = setInterval(() => {
       if (pending) return;
@@ -4171,7 +4198,7 @@ class IssueFlows {
         heartbeat?.();
         if (owner) await this.synchronizeAttempt(issue, owner, controller, { publish });
         onSuccess?.();
-        if (publish) publishAt = started + 30_000;
+        if (publish) publishAt = started + interval;
       })()
         .catch((error) => {
           if (!owner) clearInterval(timer);

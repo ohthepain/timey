@@ -8,7 +8,7 @@ import { conversationState, saveConversationState } from './conversation-store.m
 import { deliveryTarget, requestBlock } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR } from './flow-delivery.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
-import { heads, refs, worktrees } from './project-branch-resources.mjs';
+import { heads, isMissing, refs, worktrees } from './project-branch-resources.mjs';
 import { assertWorktreeIdle } from './issue-cleanup.mjs';
 import { stackedMaster } from './stacked-master.mjs';
 
@@ -68,7 +68,7 @@ function ordinaryWorkspace(root, originalRoot, issue, flow, workspace) {
 }
 
 function stackAttempts(flow) {
-  return flow.blocks
+  return [...flow.blocks, ...(flow.retiredBlocks ?? [])]
     .filter(({ kind }) => kind === 'work')
     .flatMap(({ attempts }) => attempts)
     .filter(({ reopenId }) => !flow.reopen || reopenId === flow.reopen.id)
@@ -82,8 +82,17 @@ function stackChildId(candidate, id) {
   return candidate.slice(prefix.length);
 }
 
+function stackWorkspaceName(candidate, id) {
+  const trial = 'stack-trial-' + id + '-';
+  return (
+    candidate === 'stack-' + id ||
+    candidate === 'stack-repair-' + id ||
+    (candidate.startsWith(trial) && /^[1-9]\d*$/.test(candidate.slice(trial.length)))
+  );
+}
+
 function stackCandidate(candidate, id) {
-  if (candidate === 'stack-' + id) return { childId: '' };
+  if (stackWorkspaceName(candidate, id)) return { childId: '' };
   const childId = stackChildId(candidate, id);
   if (childId && identifier.test(childId)) return { childId };
   return null;
@@ -282,12 +291,47 @@ function stackAttemptIds(issue, flow) {
 }
 
 function stackPatterns(attempts) {
-  return attempts.flatMap((id) => ['codex/stack-' + id, 'codex/stack-child-' + id + '-*']);
+  return attempts.flatMap((id) => [
+    'codex/stack-' + id,
+    'codex/stack-child-' + id + '-*',
+    'codex/stack-repair-' + id,
+    'codex/stack-trial-' + id + '-*',
+  ]);
 }
 
 function ownedResources(stack, workspace, ordinary) {
   if (!workspace || stack.some(({ branch }) => branch === workspace.branch)) return stack;
   return [...stack, ...ordinary()];
+}
+
+function branchCreationFailed(flow, branch, checkout) {
+  const command = 'worktree add -b ' + branch + ' ' + checkout + ' ';
+  const collision = "fatal: a branch named '" + branch + "' already exists";
+  return flow.blocks
+    .filter(({ kind }) => kind === 'work')
+    .some(({ attempts }) =>
+      attempts.some(
+        ({ status, summary = '' }) => status === 'blocked' && summary.includes(command) && summary.includes(collision)
+      )
+    );
+}
+
+function checkoutRegisteredElsewhere({ checkout, branch }, attached) {
+  return (
+    isMissing(checkout) &&
+    !attached.some(({ path }) => path === checkout) &&
+    attached.some((row) => row.branch === heads + branch && !row.prunable)
+  );
+}
+
+function unusedCheckoutReservation(service, flow, resource, attached) {
+  if ([flow.workspace, flow.sourceCheckpoint, flow.sourceUnavailable].some(Boolean)) return false;
+  const { work, chatCheckout } = service.lifecycleRuns[flow.issueId];
+  return (
+    !work &&
+    checkoutRegisteredElsewhere(resource, attached) &&
+    branchCreationFailed(flow, resource.branch, chatCheckout.checkout)
+  );
 }
 
 function activeRunner(service) {
@@ -330,7 +374,11 @@ export async function planDiscard(flows, issue, flow) {
   const stackHeads = await remoteHeads(flows, remote, stackPatterns(attempts));
   includeRemoteNames(names, stackHeads);
   const stack = stackWorkspaces(root, issue, attempts, names);
-  const owned = ownedResources(stack, workspace, () => ordinaryWorkspace(root, service.root, issue, flow, workspace));
+  const owned = ownedResources(stack, workspace, () =>
+    ordinaryWorkspace(root, service.root, issue, flow, workspace).filter(
+      (resource) => !unusedCheckoutReservation(service, flow, resource, attached)
+    )
+  );
   requireThat(!foreignRunner(flow, activeRunner(service)), 'Discard this run from the runner that owns its worktree.');
   await assertOwned(service, issue, flow, owned);
   const live = await remoteHeads(

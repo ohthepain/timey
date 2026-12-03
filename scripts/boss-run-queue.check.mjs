@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gitFixture } from './git-fixture.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { bossExchange, bossMessages, resumeBossRequests } from './factory-ui/boss-chat.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
@@ -43,13 +44,14 @@ async function fixture(t, run) {
   });
   const state = await changeProjectSettings(service, { action: 'save-run-capacity', limit: 1 });
   assert.equal(state.runCapacity.limit, 1);
-  const seed = async (id, status = 'backlog') => {
+  const seed = async (id, status = 'backlog', bossContribution) => {
     const report = `---\nid: ${id}\ntitle: ${id}\nstate: ${status}\ncreated: 2026-11-22T12:00:00Z\n---\n\n## Original request\n\nExercise Run capacity.\n`;
     const issue = { id, title: id, content: report, request_type: 'feature' };
     const flow = newFlow(issue, { remote: 'origin', branch: 'dev', base: null });
     const request = requestBlock(flow);
     request.data.fields = { type: 'feature', goal: 'Exercise Run capacity' };
-    flow.blocks = [request, makeBlock('understand', [request.id])];
+    flow.blocks = [request, makeBlock(bossContribution ? 'work' : 'understand', [request.id])];
+    if (bossContribution) flow.bossContribution = bossContribution;
     flow.executionSettings = { values: { branch: 'dev' }, sources: {}, basis: 'fixture' };
     await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
     return { action: 'play', issueId: id, blockId: flow.blocks.at(-1).id };
@@ -90,6 +92,60 @@ test('two runners race for one slot and share one request per issue', async (t) 
   const saved = await queue.read();
   assert.equal(saved.entries.filter(({ state }) => state === 'granted').length, 1);
   await assert.rejects(other.request({ issueId: 'first' }), { code: 'BOSS_RUN_REQUESTED' });
+});
+
+test('Boss Chat retains Run requests, grants and the assigned batch after the queue clears', async (t) => {
+  const { queue } = await fixture(t);
+  const chat = () => bossMessages(queue.store);
+  const ticket = await queue.request({ kind: 'action', issueId: 'first', issueNumber: 42, blockId: 'work' });
+  const cancelled = await queue.request({ kind: 'action', issueId: 'cancelled', blockId: 'work' });
+
+  await resumeBossRequests(queue.store);
+  assert.deepEqual(
+    (await chat()).map((record) => bossExchange(record).length),
+    [1, 1]
+  );
+  assert.equal(await queue.cancel(cancelled.issueId), true);
+
+  const slot = await queue.grant(ticket, 'session');
+  const granted = (await chat()).find(({ scope }) => scope.issueId === ticket.issueId);
+  assert.equal(bossExchange(granted)[0].identity.name, 'Issue #42');
+  assert.match(bossExchange(granted)[1].text, /granted you a Run slot/);
+  const branch = 'boss/batch/example';
+  await queue.noteWorkBatch(slot, branch);
+  await queue.noteWorkBatch(slot, branch);
+  await queue.transition(slot);
+
+  assert.deepEqual((await queue.read()).entries, []);
+  const history = await chat();
+  assert.equal(history.length, 2);
+  const exchange = bossExchange(history.find(({ id }) => id === granted.id));
+  assert.equal(exchange.length, 2);
+  assert.equal(exchange[1].id, bossExchange(granted)[1].id);
+  assert.match(exchange[1].text, /boss\/batch\/example/);
+  assert.equal(bossExchange(history.find(({ scope }) => scope.issueId === cancelled.issueId)).length, 1);
+});
+
+test('a Work start displays the saved batch on its grant in Boss Chat', async (t) => {
+  const entered = Promise.withResolvers();
+  const { queue, stores, open, seed } = await fixture(t, () => {
+    entered.resolve();
+    return { summary: 'Work complete.' };
+  });
+  const branch = 'boss/batch/example';
+  const input = await seed('contribution', 'backlog', { batchId: 'example', branch, base: 'saved' });
+  await stores.refresh();
+  const flows = open();
+  const { flow } = await stores.readIssue(input.issueId);
+  await start(flows, { ...input, action: 'start', revision: flow.revision });
+  const task = flows.active.get(input.issueId)?.task;
+  assert.ok(task);
+  await Promise.race([entered.promise, task.then(() => assert.fail('Work did not start.'))]);
+  const records = await bossMessages(queue.store);
+  const exchange = bossExchange(records.find(({ scope }) => scope.issueId === input.issueId));
+  assert.equal(exchange.length, 2);
+  assert.match(exchange[1].text, /Assigned Boss batch `boss\/batch\/example`/);
+  await task;
 });
 
 test('Boss reconciliation keeps queued internal work from the current session and drops it after restart', async (t) => {

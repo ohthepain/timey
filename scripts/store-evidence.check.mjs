@@ -7,6 +7,9 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { retainFlowEvidence } from './factory-ui/stores/flow-evidence.mjs';
+import { openRecordStore } from './factory-ui/stores/providers.mjs';
 import {
   collectEvidence,
   hydrateEvidence,
@@ -121,6 +124,79 @@ test('missing or corrupt remote artifact remains a visible gap with no local-pat
     () => hydrated.resolve(proof, file.sha256),
     (error) => error.code === 'STORE_EVIDENCE_GAP'
   );
+});
+
+test('republishing retained nested S3 evidence writes only newly changed content', async (t) => {
+  const { root, issueRoot } = await fixture(t);
+  const objects = new Map();
+  const traffic = { puts: 0, gets: 0, sent: 0, received: 0 };
+  const options = { root, projectId: 's3-evidence-before-after' };
+  const artifacts = await openArtifactStore(
+    { id: 's3', kind: 's3', bucket: 'disposable-fixture', region: 'us-east-1' },
+    {
+      ...options,
+      s3Client: {
+        async send({ constructor, input }) {
+          if (constructor.name === 'PutObjectCommand') {
+            traffic.puts++;
+            traffic.sent += input.Body.length;
+            if (objects.has(input.Key))
+              throw Object.assign(Error('Object exists'), { $metadata: { httpStatusCode: 412 } });
+            objects.set(input.Key, input.Body);
+            return {};
+          }
+          assert.equal(constructor.name, 'GetObjectCommand');
+          const bytes = objects.get(input.Key);
+          assert.ok(bytes);
+          traffic.gets++;
+          traffic.received += bytes.length;
+          return { Body: { transformToByteArray: async () => bytes } };
+        },
+      },
+    }
+  );
+  const records = await openRecordStore({ id: 'metadata', kind: 'files' }, options);
+  const coordination = createCoordination(records);
+  const stores = { root, coordination, issueArtifacts: async () => artifacts };
+  const ref = join(issueRoot, 'proof.json');
+  const logs = [join(issueRoot, 'transcript.log'), join(issueRoot, 'commands.log')];
+  const bodies = [Buffer.alloc(8 * 1024 * 1024, 97), Buffer.alloc(16 * 1024 * 1024, 98)];
+  await Promise.all(logs.map((log, index) => writeFile(log, bodies[index])));
+  await writeFile(ref, JSON.stringify({ files: logs }));
+  const flow = { evidence: [{ path: ref, sha256: sha(await readFile(ref)) }] };
+  const retain = (attempt) => retainFlowEvidence(stores, 's3-evidence', flow, attempt);
+  assert.deepEqual(await retain('initial'), []);
+  const key = 'evidence/s3-evidence';
+  const initial = await coordination.get(key);
+  assert.equal(initial.value.files.length, 3);
+  assert.equal(traffic.puts, 3);
+  assert.equal(traffic.gets, 0);
+  const baseline = { ...traffic };
+
+  for (let attempt = 0; attempt < 5; attempt++) assert.deepEqual(await retain('replay-' + attempt), []);
+  assert.deepEqual(await coordination.get(key), initial);
+  const repeats = Object.fromEntries(Object.entries(traffic).map(([field, value]) => [field, value - baseline[field]]));
+  t.diagnostic('Repeated evidence S3 traffic ' + JSON.stringify(repeats));
+  assert.deepEqual(repeats, { puts: 0, gets: 0, sent: 0, received: 0 });
+
+  const changed = Buffer.from('new proof');
+  await writeFile(logs[0], changed);
+  assert.deepEqual(await retain('changed'), []);
+  const updated = (await coordination.get(key)).value;
+  assert.equal(updated.files.length, 4);
+  assert.equal(traffic.puts, 4);
+  assert.equal(traffic.gets, 0);
+  assert.equal(traffic.sent - baseline.sent, changed.length);
+
+  await rm(logs[1]);
+  const gaps = await retain('missing');
+  assert.equal(gaps[0].reason, 'missing');
+  assert.equal(gaps[0].path, logs[1]);
+  assert.equal(traffic.puts, 4);
+  const readback = await hydrateEvidence({ manifest: updated, artifacts, directory: join(root, 'receiving') });
+  assert.deepEqual(readback.gaps, []);
+  assert.deepEqual(readback.read(logs[0], sha(changed)), changed);
+  assert.deepEqual(readback.read(logs[1], sha(bodies[1])), bodies[1]);
 });
 
 function mainProject() {

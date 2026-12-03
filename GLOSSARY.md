@@ -411,6 +411,10 @@ branches. Incomplete cleanup can be retried while the issue stays closed.
 Removal of an issue's local checkout, independent of its status or closure sequence.
 It discards uncommitted files and preserves the issue, branches, conversations, and retained evidence.
 
+**Rewind**:
+Reset of a paused issue run to Start. Factory removes its managed worktrees and
+local and remote branches and closes its draft PRs.
+
 **Issue archive**:
 A retained collection of issues outside the active views. Archiving preserves
 identity and history. Investigations can be archived without being closed.

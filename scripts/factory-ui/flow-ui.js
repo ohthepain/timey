@@ -278,14 +278,16 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function playbackAction(blocks) {
-    const issue = state.view?.issue;
+    const { issue, autoplay, runRequest, grouping } = state.view ?? {};
     const location = issue?.location;
     const closed = location === 'closed' || issue?.status === 'closed';
-    const playing = ['playing', 'waiting'].includes(state.view?.autoplay?.mode);
-    if (playing || state.view?.runRequest?.state === 'queued') return 'pause';
-    if (!issue || location === 'archive' || issue.batchDeliveryPending || state.view?.grouping?.master) return 'hidden';
+    const playing = ['playing', 'waiting'].includes(autoplay?.mode);
+    if (playing || runRequest?.state === 'queued') return 'pause';
+    if (!issue || location === 'archive' || issue.batchDeliveryPending || grouping?.master) return 'hidden';
+    const canPlay = !closed && !issue.readOnly;
+    if (canPlay && !autoplay?.userPaused && blocks.some(isRunning)) return 'pause';
     if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
-    if (closed || issue.readOnly) return 'hidden';
+    if (!canPlay) return 'hidden';
     return blocks.some(routeWasStarted) ? 'resume' : 'start';
   }
 
@@ -1121,18 +1123,11 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     return closing.retro && !closing.filedRetro && !closing.skipRetro;
   }
 
-  function updateDiscardAvailability(busy) {
-    const discard = $('discard-work');
-    discard.hidden = !state.view?.canDiscardWork;
-    discard.disabled = busy || storeUnavailable() || state.newActionsPaused;
-  }
-
   function playbackNeedsApproval(issue) {
     return issue?.state === 'needs-approval' || issue?.ownership?.attemptId?.startsWith('discard-work:');
   }
 
   function updatePlaybackAvailability(busy) {
-    updateDiscardAvailability(busy);
     const button = $('issue-playback');
     const playback = state.view?.autoplay;
     const mode = playbackAction(state.view?.flow?.blocks || []);
@@ -1160,15 +1155,15 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       : ['start', 'resume'].includes(mode) && state.newActionsPaused
         ? 'Turn off No new actions to start or resume this issue'
         : '';
-    updateDiscardAvailability(mode, busy);
+    updateRewindAvailability(mode, busy);
   }
 
-  function updateDiscardAvailability(mode, busy) {
+  function updateRewindAvailability(mode, busy) {
     const { autoplay, issue, flow } = state.view ?? {};
     const discard = $('discard-issue-work');
     discard.hidden = mode !== 'resume' || autoplay?.mode !== 'paused' || issue?.state === 'needs-approval';
     discard.disabled = busy || state.newActionsPaused || storeUnavailable();
-    discard.title = flow?.discarding ? 'Finish discarding work' : 'Discard work';
+    discard.title = flow?.discarding ? 'Finish rewind' : 'Rewind';
     if (flow?.discarding) $('issue-playback').disabled = true;
   }
 
@@ -5586,10 +5581,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     toast('Issue closed.');
     return true;
   }
-  $('discard-work').addEventListener('click', () => {
-    if (window.confirm('Discard this paused run and release its retained evidence?'))
-      void action('discard-work', { confirmed: true });
-  });
   $('stop-queued-run').addEventListener('click', () => {
     void action('stop', { blockId: state.view?.runRequest?.blockId });
   });
@@ -5607,26 +5598,26 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     if (hasDraft) return showError('Save your block settings before starting or resuming. Your drafts are still here.');
     void action('play');
   });
-  function confirmDiscardWork(title, warning = '') {
+  function confirmRewind(title, warning = '') {
     return window.confirm(
       warning +
-        'Discard work for ' +
+        'Rewind ' +
         title +
         '?\n\n' +
-        'Factory will stop active work, close the run’s draft PRs, and delete its worktrees and branches, including uncommitted changes. The issue will return to Start.'
+        'Factory will stop active work, close the run’s draft PRs, and delete its local worktrees and its local and remote branches. Uncommitted changes in those worktrees will be lost. The issue will return to Start.'
     );
   }
 
   async function offerGroupingReset({ issueId, revision, title }) {
-    if (!confirmDiscardWork(title, 'This issue has already started and cannot join the master.\n\n')) return;
+    if (!confirmRewind(title, 'This issue has already started and cannot join the master.\n\n')) return;
     const result = await action('discard-work', { issueId, revision, confirmed: true }, { global: true });
     if (!result) return;
     await load(true);
-    toast('Work discarded. You can try adding the issue to the master again.');
+    toast('Issue rewound. You can try adding it to the master again.');
   }
 
   $('discard-issue-work').addEventListener('click', () => {
-    if (confirmDiscardWork(state.view.issue.title)) void action('discard-work', { confirmed: true });
+    if (confirmRewind(state.view.issue.title)) void action('discard-work', { confirmed: true });
   });
   document.addEventListener('factory-actions-paused', ({ detail }) => {
     state.newActionsPaused = detail;

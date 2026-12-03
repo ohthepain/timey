@@ -519,8 +519,18 @@ function expectedConsoleError(entry) {
   );
 }
 
-function failedBrowserRequest({ url, error }) {
-  return url !== 'https://example.invalid/report-tracker.png' || error?.errorText !== 'csp';
+function timedOutNoteSave({ scenario, method, url, error }) {
+  const action = method + ' ' + new URL(url).pathname;
+  return (
+    scenario === 'Local notes capture and handoff preserve flow' &&
+    action === 'POST /api/local-notes-action' &&
+    error?.errorText === 'net::ERR_ABORTED'
+  );
+}
+
+function failedBrowserRequest(failure) {
+  if (timedOutNoteSave(failure)) return false;
+  return failure.url !== 'https://example.invalid/report-tracker.png' || failure.error?.errorText !== 'csp';
 }
 
 function browserErrors(scenario, expected, shard) {
@@ -631,7 +641,7 @@ function clickAction(locator) {
   return observeAction(() => locator.click());
 }
 async function checkDiscardPlayback() {
-  const discard = page.getByRole('button', { name: 'Discard work', exact: true });
+  const discard = page.getByRole('button', { name: 'Rewind', exact: true });
   await discard.waitFor();
   page.once('dialog', (dialog) => void dialog.accept());
   const discarded = await clickAction(discard);
@@ -3016,19 +3026,25 @@ try {
     });
     const sync = withUpdate.flow.blocks.find(({ kind }) => kind === 'update-branch');
     await page.goto(new URL('/?issue=' + issueId, page.url()).href);
-    await page.locator('#issue-playback[data-playback-mode="start"]').click();
+    await page.getByRole('button', { name: 'Start issue' }).waitFor();
+    await block('work');
+    await clickAction(page.locator('#run-block'));
     await poll(
       view,
       (data) => data.flow.blocks.find(({ id }) => id === 'work').attempts.at(-1)?.status === 'running',
       'Work did not start.'
     );
+    assert.equal((await view()).autoplay.mode, 'paused');
+    await page.getByRole('button', { name: 'Pause issue' }).waitFor({ timeout: 3000 });
+    await clickAction(page.getByRole('button', { name: 'Pause issue' }));
+    await clickAction(page.getByRole('button', { name: 'Resume issue' }));
     await page.locator(`#open-issues [data-issue="${previousIssueId}"]`).click();
     await page.locator('#issue-title').filter({ hasText: previousTitle }).waitFor();
     assert.equal((await view()).autoplay.mode, 'playing');
     await page.locator(`#open-issues [data-issue="${issueId}"]`).click();
     await page.locator('#issue-playback[data-playback-mode="pause"]').click();
     await poll(view, (data) => data.autoplay.mode === 'paused', 'Pause was not applied.');
-    const discard = page.getByRole('button', { name: 'Discard work', exact: true });
+    const discard = page.getByRole('button', { name: 'Rewind', exact: true });
     await discard.waitFor();
     page.once('dialog', (dialog) => dialog.dismiss());
     await discard.click();
@@ -3078,6 +3094,7 @@ try {
     interrupted.blocks.find(({ id }) => id === 'work').attempts.at(-1).status = 'blocked';
     await service.flows.store.save(interrupted, interrupted.revision);
     await page.reload();
+    await page.getByRole('button', { name: 'Resume issue' }).waitFor();
     await checkDiscardPlayback();
     await page.reload();
     await page.locator('#issue-playback[data-playback-mode="start"]').waitFor();
