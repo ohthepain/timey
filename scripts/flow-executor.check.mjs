@@ -497,6 +497,26 @@ test('first Work fetches the selected remote branch before creating its checkout
   assert.equal(f.git('rev-parse', 'dev'), captured);
 });
 
+test('first Work creates its issue checkout from the saved Boss batch commit', async (t) => {
+  const f = fixture(t);
+  const target = f.git('rev-parse', 'dev');
+  f.git('checkout', '-b', 'boss/batch/test');
+  writeFileSync(join(f.root, 'source.txt'), 'A contribution already on the batch branch.\n');
+  f.git('commit', '-am', 'Integrate the earlier contribution');
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('checkout', 'dev');
+  f.flow.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: target };
+  f.flow.bossContribution = { batchId: 'test', branch: 'boss/batch/test', base };
+
+  const work = await f.run('work');
+
+  assert.equal(work.workspace.branch, 'codex/issue-4');
+  assert.equal(work.workspace.base, base);
+  assert.equal(f.git('-C', work.workspace.checkout, 'rev-parse', 'HEAD'), base);
+  assert.equal(f.git('rev-parse', 'dev'), target);
+  await assert.rejects(f.run('publish'), /Use Merge.*Boss batch/);
+});
+
 test('Work repairs formatting and Fallow in its own chat and standalone Verify cannot run', async (t) => {
   const checks = [];
   const f = fixture(t, {

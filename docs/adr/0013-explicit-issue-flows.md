@@ -34,6 +34,11 @@ the worktree. If the replay conflicts, the original checkout retains the saved
 work. Request stays current and prior runs remain in history. An explicitly
 chosen Destination remains selected.
 
+For a [Boss batch contribution](../agents/issue-delivery.md), Factory saves
+the batch's Work starting commit before creating the checkout. The Starting
+point shows that commit and its batch branch. Merge refreshes the contribution
+against the current batch before publishing its PR.
+
 Update Branch fetches the upstream of Starting point and
 keeps the checkout's original base. The **Starting branch ahead** menu can run **Update
 Branch** immediately with a progress indicator, or add an **Update Branch**

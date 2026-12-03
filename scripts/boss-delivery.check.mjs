@@ -83,6 +83,35 @@ test('publication orders only pending Merge requests and preserves the current s
   assert.equal(await boss.admission('later', 'later-attempt', later), true);
 });
 
+test('Work reserves a stable Boss batch without holding Merge or delaying delivery', async (t) => {
+  const open = await fixture(t);
+  const first = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  const second = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  assert.equal(await first.reserveWorkBatch('first-issue', 'first-generation'), null);
+  await first.enable();
+  const batch = await first.reserveWorkBatch('first-issue', 'first-generation');
+  assert.match(batch.branch, /^boss\/batch\//);
+  await second.checkpoint();
+  assert.deepEqual(await second.reserveWorkBatch('first-issue', 'first-generation'), batch);
+  assert.deepEqual(await second.reserveWorkBatch('second-issue', 'second-generation'), batch);
+  await second.requireWorkBatch('second-issue', 'second-generation', batch.id);
+  const { queue, active } = (await second.store.get(second.key)).value;
+  assert.deepEqual(queue, []);
+  assert.deepEqual(active, []);
+
+  assert.equal(await first.admission('first-issue', 'first-merge'), true);
+  const landing = { pr: 1, revision: 'landed-revision', head: 'landed-head' };
+  await first.finish('first-merge', { result: landing });
+  assert.ok((await first.store.get(first.key)).value.batches[0].sealedAt);
+  await assert.rejects(
+    second.requireWorkBatch('second-issue', 'second-generation', batch.id),
+    /assigned Boss batch changed/
+  );
+  const successor = await second.reserveWorkBatch('second-issue', 'second-generation');
+  assert.notEqual(successor.id, batch.id);
+  assert.equal(successor.base, landing.revision);
+});
+
 test('removing a waiting attempt prevents it from rejoining and preserves the current holder', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');

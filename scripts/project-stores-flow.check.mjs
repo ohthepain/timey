@@ -12,6 +12,7 @@ import { FlowStore, newFlow, makeBlock } from './factory-ui/flow-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { hash } from './factory-ui/stores/providers/records.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 
 async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKind = 'files') {
   const { root, git } = gitFixture(t, 'project-stores-flow-');
@@ -78,6 +79,93 @@ test('saving Your words after a Request definition refresh admits clarification 
   assert.equal(request.data.wording, wording);
   assert.notEqual(request.definitionChecksum, 'earlier-definition');
   assert.equal(request.attempts.at(-1)?.status, 'completed');
+});
+
+test('managed first Work receives its durable Boss batch and fetched commit before checkout creation', async (t) => {
+  const entered = Promise.withResolvers();
+  const f = await fixture(t, async (context) => {
+    const shared = (await f.project.readIssue(f.id)).flow;
+    entered.resolve({ flow: context.flow, shared });
+    return { summary: 'Work completed.' };
+  });
+  const repository = 'fixture/timey';
+  const branch = 'number_2';
+  const head = f.git('rev-parse', 'HEAD');
+  f.git('remote', 'add', 'origin', 'https://github.com/' + repository);
+  writeFileSync(
+    join(f.root, '.issues/issue-delivery-config.json'),
+    JSON.stringify({ provider: 'github', repository, remote: 'origin', target: branch })
+  );
+  const boss = new BossDelivery(f.project.coordination, repository, branch);
+  await boss.enable();
+  const refs = new Map([[branch, head]]);
+  f.flows.deliveryOptions = {
+    provider: {
+      config: { repository, remote: 'origin', target: branch },
+      credentials: {},
+      async gh(args) {
+        const path = args[1];
+        if (path.endsWith('/git/refs')) {
+          refs.set(args.at(-3).slice('ref=refs/heads/'.length), args.at(-1).slice('sha='.length));
+          return '';
+        }
+        const name = path.split('/git/ref/heads/')[1];
+        if (!refs.has(name)) throw Object.assign(Error('Missing branch'), { githubStatus: 404 });
+        return JSON.stringify({ ref: 'refs/heads/' + name, object: { sha: refs.get(name) } });
+      },
+      async targetFreshnessProtection() {
+        assert.match(this.config.target, /^boss\/batch\//);
+      },
+    },
+    execute: async ({ args }) => {
+      const [source, tracking] = args.at(-1).split(':');
+      f.git('update-ref', tracking, refs.get(source.slice('+refs/heads/'.length)));
+    },
+  };
+  const issue = f.flows.selected(f.id);
+  const flow = f.flows.read(issue);
+  flow.target.branch = branch;
+  flow.destination = { branch };
+  flow.executionSettings.values.branch = branch;
+  flow.blocks = flow.blocks.filter(({ kind }) => kind !== 'understand');
+  requestBlock(flow).data.fields = { type: 'feature', goal: 'Implement fixture' };
+  const saved = await f.flows.store.save(flow, flow.revision);
+  await f.flows.action(
+    { action: 'start', issueId: f.id, blockId: 'work', revision: saved.revision },
+    { storesReady: true }
+  );
+  const active = f.flows.active.get(f.id)?.task;
+  assert.ok(active);
+  const { flow: workFlow, shared } = await Promise.race([
+    entered.promise,
+    active.then(() =>
+      assert.fail(
+        f.flows
+          .read(issue)
+          .blocks.find(({ kind }) => kind === 'work')
+          .attempts.at(-1)?.summary
+      )
+    ),
+  ]);
+  assert.equal(workFlow.workspace, null);
+  assert.ok(workFlow.bossContribution);
+  assert.equal(workFlow.bossContribution.base, head);
+  const branchRef = workFlow.bossContribution.branch;
+  assert.equal(f.git('rev-parse', 'origin/' + branchRef), head);
+  assert.deepEqual(shared.bossContribution, workFlow.bossContribution);
+  assert.deepEqual(
+    f.flows.visibleFlow(workFlow).blocks.map(({ kind }) => kind),
+    ['request', 'work', 'merge', 'close']
+  );
+  await active;
+  const current = f.flows.read(issue);
+  await assert.rejects(
+    f.flows.action(
+      { action: 'preview-publish', issueId: f.id, blockId: 'publish', revision: current.revision },
+      { storesReady: true }
+    ),
+    /run Merge to publish this contribution/i
+  );
 });
 
 for (const status of ['completed', 'uncertain'])

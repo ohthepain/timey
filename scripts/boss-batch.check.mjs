@@ -97,6 +97,7 @@ function repositoryWorld(root, destination = target) {
   let afterMerge;
   const provider = {
     config: { repository, target: destination },
+    credentials: {},
     async inspect(number) {
       return structuredClone(prs.get(number));
     },
@@ -235,7 +236,15 @@ function mergeContext(
   f,
   pr,
   attemptId,
-  { batch, previous = [], prepareMerge = false, signal = new AbortController().signal, prerequisites, publishOnly } = {}
+  {
+    batch,
+    contribution,
+    previous = [],
+    prepareMerge = false,
+    signal = new AbortController().signal,
+    prerequisites,
+    publishOnly,
+  } = {}
 ) {
   const attempt = { id: attemptId, startedAt: f.boss.store.now() };
   const kind = publishOnly ? 'publish' : 'merge';
@@ -245,6 +254,7 @@ function mergeContext(
     destination: { branch: f.destination, pr: pr.number },
     target: { remote: 'origin', branch: f.destination },
     ...(batch && { bossBatch: batch.id }),
+    ...(contribution && { bossContribution: contribution }),
     blocks: [
       { kind: 'publish', attempts: [{ status: 'completed', endedAt: pr.at, result: { pr: pr.number } }] },
       { kind: 'work', attempts: [{ status: 'completed', result: { focusedTests: [testCommand] } }] },
@@ -269,6 +279,7 @@ function runMerge(f, world, pr, id, runs, setup) {
   const service = {
     root: f.root,
     autoRestart: setup?.autoRestart,
+    sharedIssues: setup?.sharedIssues,
     guard() {},
     projectStores: {
       coordination: f.boss.store,
@@ -301,6 +312,193 @@ function runMerge(f, world, pr, id, runs, setup) {
     },
   });
 }
+
+test('Boss only publishes verified contributions, directly to the batch after earlier issues land', async (t) => {
+  const f = await fixture(t);
+  const base = addChange(f.root, 'shared.txt', 'original\n');
+  const world = repositoryWorld(f.root);
+  const firstBatch = await f.boss.reserveWorkBatch('first', 'first-work');
+  const secondBatch = await f.boss.reserveWorkBatch('second', 'second-work');
+  assert.equal(firstBatch.id, secondBatch.id);
+  const contribution = { batchId: firstBatch.id, branch: firstBatch.branch, base };
+  const work = (issue) => {
+    const checkout = join(f.root, '.issues', issue);
+    const branch = 'issue/' + issue;
+    git(f.root, 'worktree', 'add', '-b', branch, checkout, base);
+    addChange(checkout, 'shared.txt', issue + '\n');
+    return { checkout, branch, issue, base };
+  };
+  const first = work('first');
+  const second = work('second');
+  const writes = [];
+  const verified = new Set();
+  const execute = world.execute;
+  world.execute = (input) => {
+    if (input.args[0] === 'push') {
+      const [head, ref] = input.args.at(-1).split(':');
+      assert.ok(verified.has(head), 'Factory pushed before the local checks passed.');
+      writes.push(ref.slice('refs/heads/'.length));
+    }
+    return execute(input);
+  };
+  const publish = world.provider.publish;
+  world.provider.publish = async function (workspace, head, details) {
+    assert.ok(verified.has(head), 'Factory opened a PR before the local checks passed.');
+    assert.equal(this.config.target, firstBatch.branch);
+    return publish.call(this, workspace, head, details);
+  };
+  const ready = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  world.onReady(async ({ head }) => {
+    if (head.ref !== first.branch) return;
+    ready.resolve();
+    await release.promise;
+  });
+  const runs = [];
+  const firstMerge = runMerge(f, world, first, 'direct-first', runs, {
+    contribution,
+    verifySuite({ head }) {
+      verified.add(head);
+      return [];
+    },
+  });
+  await Promise.race([firstMerge, ready.promise]);
+  const secondMerge = runMerge(f, world, second, 'direct-second', runs, {
+    contribution,
+    verifySuite({ head, workspace }) {
+      assert.notEqual(workspace.base, base, 'The second contribution must contain the first.');
+      assert.equal(git(workspace.checkout, 'merge-base', 'HEAD', workspace.base), workspace.base);
+      if (!existsSync(join(workspace.checkout, 'test-fix.txt')))
+        throw Object.assign(Error('The combined focused check failed.'), { verificationFailure: {} });
+      verified.add(head);
+      return [];
+    },
+    repair(error) {
+      assert.deepEqual(writes, [first.branch]);
+      assert.equal(world.prs.size, 1);
+      if (error.code === 'target-conflict') {
+        writeFileSync(join(second.checkout, 'shared.txt'), 'first and second\n');
+        git(second.checkout, 'add', 'shared.txt');
+        git(second.checkout, 'commit', '--no-edit');
+      } else {
+        assert.match(error.message, /combined focused check failed/);
+        addChange(second.checkout, 'test-fix.txt');
+      }
+      return {};
+    },
+  });
+  try {
+    await waitForQueue(f, second.issue);
+  } finally {
+    release.resolve();
+  }
+  const [a, b] = await Promise.all([firstMerge, secondMerge]);
+  assert.equal(a.result.batch.branch, firstBatch.branch);
+  assert.equal(b.result.batch.branch, firstBatch.branch);
+  assert.equal(b.result.target, a.result.revision);
+  assert.deepEqual(writes, [first.branch, second.branch]);
+  assert.deepEqual(world.retargeted, []);
+  assert.deepEqual(
+    [...world.prs.values()].map(({ base }) => base.ref),
+    [firstBatch.branch, firstBatch.branch]
+  );
+  assert.equal(world.refs.get(target), base);
+});
+
+test('a direct Boss contribution leaves GitHub unchanged on a failed local check and reconciles a lost PR response', async (t) => {
+  const f = await fixture(t);
+  const base = git(f.root, 'rev-parse', target);
+  const world = repositoryWorld(f.root);
+  const batch = await f.boss.reserveWorkBatch('first', 'first-work');
+  const contribution = { batchId: batch.id, branch: batch.branch, base };
+  const checkout = join(f.root, '.issues', 'first');
+  const branch = 'issue/first';
+  git(f.root, 'worktree', 'add', '-b', branch, checkout, base);
+  addChange(checkout, 'shared.txt', 'contribution\n');
+  const work = { checkout, branch, issue: 'first', base };
+  const runs = [];
+  await assert.rejects(
+    runMerge(f, world, work, 'failed-local-check', runs, {
+      contribution,
+      verifySuite() {
+        throw Object.assign(Error('The local check failed.'), { verificationFailure: {} });
+      },
+      repair(error) {
+        throw error;
+      },
+    }),
+    /local check failed/
+  );
+  assert.equal(world.prs.size, 0);
+  assert.equal(world.refs.has(branch), false);
+
+  const publish = world.provider.publish;
+  world.provider.publish = async function (...args) {
+    assert.equal(world.prs.size, 0, 'Factory attempted to open a second contribution PR.');
+    await publish.apply(this, args);
+    throw Object.assign(Error('Connection reset after PR creation'), { code: 'ECONNRESET' });
+  };
+  const result = await runMerge(f, world, work, 'retried-first-publication', runs, {
+    contribution,
+    previous: [{ id: 'failed-local-check', status: 'blocked' }],
+  });
+  assert.equal(world.prs.size, 1);
+  assert.equal(world.prs.get(result.result.pr).base.ref, batch.branch);
+  assert.equal(result.result.batch.branch, batch.branch);
+});
+
+test('direct Boss publication blocks empty changes, queue reports, and a batch that lost the Work base', async (t) => {
+  const f = await fixture(t);
+  const original = git(f.root, 'rev-parse', target);
+  const base = addChange(f.root, 'previous.txt');
+  const world = repositoryWorld(f.root);
+  const batch = await f.boss.reserveWorkBatch('first', 'first-work');
+  const contribution = { batchId: batch.id, branch: batch.branch, base };
+  const checkout = join(f.root, '.issues', 'first');
+  const branch = 'issue/first';
+  git(f.root, 'worktree', 'add', '-b', branch, checkout, base);
+  const work = { checkout, branch, issue: 'first', base };
+  const runs = [];
+  const credentials = world.provider.credentials;
+  delete world.provider.credentials;
+  await assert.rejects(
+    runMerge(f, world, work, 'missing-contribution-app', runs, { contribution }),
+    /requires configured GitHub App credentials/
+  );
+  assert.equal(world.refs.has(batch.branch), false);
+  world.provider.credentials = credentials;
+  await assert.rejects(
+    runMerge(f, world, work, 'empty-contribution', runs, {
+      contribution,
+      previous: [{ id: 'missing-contribution-app', status: 'blocked' }],
+    }),
+    /No changes to publish/
+  );
+  const report = '.issues/20261201-report.md';
+  mkdirSync(join(checkout, '.issues'));
+  writeFileSync(join(checkout, report), 'Only the issue queue can publish this report.\n');
+  git(checkout, 'add', '-f', report);
+  git(checkout, 'commit', '-m', 'Change shared issue report');
+  await assert.rejects(
+    runMerge(f, world, work, 'queue-report-contribution', runs, {
+      contribution,
+      sharedIssues: { branch: 'issue-queue' },
+      previous: [{ id: 'empty-contribution', status: 'blocked' }],
+    }),
+    /Shared issue reports require a separate queue PR/
+  );
+  world.refs.set(batch.branch, original);
+  await assert.rejects(
+    runMerge(f, world, work, 'missing-original-base', runs, {
+      contribution,
+      previous: [{ id: 'queue-report-contribution', status: 'blocked' }],
+    }),
+    /no longer contains the original Work base/
+  );
+  assert.equal(world.refs.has(branch), false);
+  assert.equal(world.prs.size, 0);
+  assert.equal(runs.length, 0);
+});
 
 async function current(f) {
   return (await f.boss.store.get(f.boss.key)).value;

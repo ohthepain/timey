@@ -116,20 +116,34 @@ async function recordRepairReadiness(provider, pr, base, recorder, identity) {
 
 export async function prepareBatchPR(provider, ctx, connection, assignment, target, pr, authorize) {
   const { batch, previousBranches } = assignment;
-  requireThat(pr, 'Publish the issue PR before requesting batch integration.');
+  if (!pr) {
+    requireThat(ctx.flow.bossContribution, 'Publish the issue PR before requesting batch integration.');
+    requireThat(provider.credentials, 'PR publication requires configured GitHub App credentials.');
+    await prepareBatchBranch(provider, ctx, connection, batch, target, authorize);
+    return { batch };
+  }
   if (landedDirectly(pr, target)) return;
   if (pr.base.ref === batch.branch) return { batch };
+  requireContributionSource(pr, target, previousBranches);
+  await prepareBatchBranch(provider, ctx, connection, batch, target, authorize);
+  return { batch, sourcePR: pr };
+}
+
+function requireContributionSource(pr, target, previousBranches) {
   requireThat(
     [target, ...previousBranches].includes(pr.base.ref),
     'The published PR points to a different target. Reconcile it before batch integration.'
   );
   requireThat(pr.state === 'open' && !pr.draft, 'The issue PR must be open and ready for review.');
+}
+
+export async function prepareBatchBranch(provider, ctx, connection, batch, target, authorize) {
   await authorize();
-  await ensureBatchBranch(provider, ctx, connection, batch, target, authorize);
+  const head = await ensureBatchBranch(provider, ctx, connection, batch, target, authorize);
   await connection.read('Batch branch protection', () =>
     batchProvider(provider, batch.branch).targetFreshnessProtection()
   );
-  return { batch, sourcePR: pr };
+  return head;
 }
 
 function landedDirectly(pr, target) {
@@ -146,7 +160,7 @@ function branchMissing(error) {
   return error.githubStatus === 404 || /HTTP 404/.test(error.message);
 }
 
-async function branchRevision(provider, branch) {
+export async function bossBranchRevision(provider, branch) {
   const path = `repos/${provider.config.repository}/git/ref/heads/${branch}`;
   try {
     return readBranchRef(await provider.gh(['api', path]), branch);
@@ -157,25 +171,36 @@ async function branchRevision(provider, branch) {
 }
 
 async function ensureBatchBranch(provider, ctx, connection, { branch, base }, target, authorize) {
-  if (await branchRevision(provider, branch)) return;
-  const sha = base ?? (await branchRevision(provider, target));
+  const observe = () => bossBranchRevision(provider, branch);
+  const current = await connection.read('Find Boss batch branch', observe);
+  if (current) return current;
+  const sha =
+    base ?? (await connection.read('Find managed batch destination', () => bossBranchRevision(provider, target)));
   requireThat(sha, 'The managed batch destination no longer exists.');
   const operation = 'Create Boss batch branch';
-  await connection.reconcile(operation, {
+  return connection.reconcile(operation, {
     resume: resumeDeliveryWrite(ctx, operation),
-    observe: () => branchRevision(provider, branch),
+    observe,
     validate: authorize,
-    write: () =>
-      provider.gh([
-        'api',
-        `repos/${provider.config.repository}/git/refs`,
-        '--method',
-        'POST',
-        '-f',
-        'ref=refs/heads/' + branch,
-        '-f',
-        'sha=' + sha,
-      ]),
+    async write() {
+      await provider
+        .gh([
+          'api',
+          `repos/${provider.config.repository}/git/refs`,
+          '--method',
+          'POST',
+          '-f',
+          'ref=refs/heads/' + branch,
+          '-f',
+          'sha=' + sha,
+        ])
+        .catch((error) => {
+          if (error.githubStatus !== 422 && !/HTTP 422/.test(error.message)) throw error;
+        });
+      const observed = await observe();
+      requireThat(observed, 'GitHub did not confirm the Boss batch branch.');
+      return observed;
+    },
   });
 }
 

@@ -54,7 +54,10 @@ function stringReference(value, parent, root, field) {
 function declaredReference(value, parent, root, field) {
   if (typeof value.path !== 'string') return null;
   if (!validDigest(value.sha256) && !locators.has(field)) return null;
-  return locator(value.path, parent, root, value.sha256);
+  const entry = locator(value.path, parent, root, value.sha256);
+  // Source issue snapshots cite earlier attempts whose artifacts belong to their original issue.
+  if (value.key === 'sourceIssue') entry.leaf = true;
+  return entry;
 }
 
 function references(value, parent, root, found = [], field = '') {
@@ -155,7 +158,7 @@ export async function collectEvidence({
     if (existing) return;
     const file = { path: reference.path, sha256, bytes: bytes.length };
     manifest.files.push(await retainReference(artifacts, file, bytes, journal));
-    if (extname(reference.path) !== '.json') return;
+    if (reference.leaf || extname(reference.path) !== '.json') return;
     let nested;
     try {
       nested = JSON.parse(bytes.toString('utf8'));

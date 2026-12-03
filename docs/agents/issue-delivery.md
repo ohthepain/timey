@@ -11,6 +11,13 @@ no explicit take/skip decision exists. These skips end factory responsibility;
 they never advance the report to Closed or record acceptance. Existing explicit
 routes, PRs and running worker assignments retain their recorded meaning.
 
+For a new Boss batch contribution, Factory saves the protected batch branch
+and its exact Work starting commit before creating the issue checkout. Merge
+waits for the Boss slot and verifies the issue against the current batch tip
+before its first push and PR. The contribution PR opens against the
+integration branch. The final batch PR delivers the combined work to the
+configured destination.
+
 For a sealed Boss batch, Merge fetches the destination and prepares the combined
 candidate locally before opening the final pull request. It resolves conflicts
 and runs the full local suite and compatibility checks on that candidate. A

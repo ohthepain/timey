@@ -1064,7 +1064,8 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       startingBranch.disabled = busy || !state.view?.startingPointEditable || !state.view.branches?.length;
     const branchBusy = busy || frozen || Boolean(state.view?.flow?.blocks.some(isRunning));
     $('target-update-menu').disabled = branchBusy;
-    $('worktree-menu').querySelector('option[value="update"]').disabled = branchBusy;
+    $('worktree-menu').querySelector('option[value="update"]').disabled =
+      branchBusy || Boolean(state.view?.flow?.bossContribution);
     $('worktree-menu').disabled = busy || state.view?.environment?.worktreeExists !== true;
     $('merge-state-menu').disabled = busy || frozen || Boolean(state.view?.flow?.blocks.some(isRunning));
     updateIssueDecisionControls(busy);
@@ -2809,6 +2810,16 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function startingPointNode(flow) {
+    if (flow.bossContribution) {
+      const { branch, base } = flow.bossContribution;
+      return `<div class="graph-terminal base" data-node="__base">
+        <span class="terminal-label">Starting point</span>
+        <span class="starting-branch-label">Boss batch</span>
+        <span class="terminal-branch">${escape(branch)}</span>
+        <span class="terminal-note starting-commit" title="${escape(base)}">Base ${escape(base.slice(0, 12))}</span>
+        ${flow.workspace?.branch ? `<span class="terminal-note">${escape(flow.workspace.branch)}</span>` : ''}
+      </div>`;
+    }
     const target = flow.target || {};
     const branch = target.branch || 'Target branch';
     const branches = state.view.branches || [];

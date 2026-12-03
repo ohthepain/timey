@@ -173,7 +173,7 @@ function observedPRValue(root, repository, pr) {
 }
 
 async function observeStartingBranch(root, flow, result) {
-  if (!result.worktreeExists) return;
+  if (!result.worktreeExists || flow.bossContribution) return;
   const readGit = (...args) => flowGit(root, ...args);
   const upstream = await startingBranchUpstream(flow, readGit);
   const revision = await readGit('rev-parse', '--verify', upstream.tracking + '^{commit}');

@@ -498,6 +498,7 @@ function clearFlowFields(flow) {
     'discarding',
     'workspace',
     'workspaceRunnerId',
+    'bossContribution',
     'sourceCheckpoint',
     'sourceUnavailable',
     'sourceUnavailableRunnerId',

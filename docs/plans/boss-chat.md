@@ -174,22 +174,33 @@ Per-PR checks continue through the existing Merge flow.
 Implement batch support directly in Factory. Once the feature is running,
 each sealed batch gets its own generated issue to carry the delivery flow.
 
-For `number_2`, give each batch its own temporary integration branch. Keep
-the existing issue work-branch assignment and request a slot only when the
-issue's Merge block starts. Among waiting requests, keep publication priority.
-Run focused checks on each issue PR against the temporary branch. Report
+For `number_2`, give each batch its own temporary integration branch. When
+Boss admits the first Work block for a contribution, save its batch assignment
+and fetch the protected integration branch before creating the issue's own
+branch and worktree from that commit. Work can run concurrently in separate
+checkouts. The assignment reserves no Merge slot.
+
+Ready contributions request a Merge slot before their first publication.
+Queue them by the time they request the slot and retain publication priority
+for already-published PRs. Under the slot, fetch the current integration tip,
+resolve conflicts, and pass the local contribution checks before pushing the
+candidate and opening the issue PR directly against the integration branch.
+Report
 **Integrated** after the issue PR lands on that branch. Keep the issue read-only
 and hide Close while it awaits delivery. Restore Close once the batch is
 **Delivered**.
 
 The Boss seals the batch when its queue is empty and no merge holds its slot,
 or when a configured cutoff arrives. At cutoff the active merge may finish.
-Subsequent slots go to the next batch. Retarget an already-published PR that
-rolls over only after merging the next temporary branch into the issue checkout,
-resolving conflicts, and running the focused checks against that branch.
+Work without a ready contribution does not keep a batch open. Subsequent
+slots go to the next batch. Keep the issue checkout and run local checks
+against the successor before publishing or retargeting its PR. If the
+successor lacks the original batch commit used to start Work, reconcile the
+issue's changes before publishing so removed contributions stay out.
 
 Create or resume one Factory-owned issue per sealed batch in the **Boss**
-folder. It owns the temporary branch, final PR, and **Publish PR → Merge** flow.
+folder. It owns the temporary branch and final PR, which Merge opens after local
+verification.
 The final Merge updates the candidate against the current target, runs the
 full suite on the exact combined candidate, and uses the existing conflict,
 test failure, and approval handling. When the candidate changes, a repair PR

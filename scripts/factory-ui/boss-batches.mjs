@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { atMorningCutoff } from './boss-handoff.mjs';
 
 export const batchBranchPrefix = 'boss/batch/';
-export const usesBossBatches = (target) => target.managed && target.branch === 'number_2';
+export const bossBatchTarget = 'number_2';
+export const usesBossBatches = (target) => target.managed && target.branch === bossBatchTarget;
 
 export function batchForIssue(target, issue) {
   return target.batches?.find((batch) => Object.hasOwn(batch.included, issue));
@@ -45,6 +46,14 @@ function openBatch(target, now) {
   return batch;
 }
 
+export function reserveBatchWork(target, issueId, generation, now) {
+  if (!usesBossBatches(target)) return null;
+  sealBatch(target, now);
+  const batch = openBatch(target, now);
+  (batch.workReservations ??= {})[issueId] = generation;
+  return { id: batch.id, branch: batch.branch, base: batch.base };
+}
+
 function previousBatchTip(batches) {
   const previous = batches.findLast(({ tip, included }) => tip && Object.keys(included).length);
   if (previous && !previous.delivery) return previous.tip;
@@ -85,10 +94,16 @@ function waitingIssues(target) {
 function canSealBatch(target, batch) {
   return [
     isOpenBatch(batch),
-    batch?.closing ?? waitingIssues(target).length === 0,
+    readyToSeal(target, batch),
     target.active.length === 0,
     Object.keys(target.writes).length === 0,
   ].every(Boolean);
+}
+
+function readyToSeal(target, batch = {}) {
+  const { included = {}, closing, workReservations } = batch;
+  const canDrain = !workReservations || Object.keys(included).length > 0;
+  return closing || [canDrain, waitingIssues(target).length === 0].every(Boolean);
 }
 
 export function recordBatchLanding(target, attempt, result) {

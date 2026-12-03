@@ -1,7 +1,9 @@
 import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
-import { batchBranchPrefix } from './boss-batches.mjs';
+import { batchBranchPrefix, bossBatchTarget } from './boss-batches.mjs';
+import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
+import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { prepareBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
 import { factoryRestartRequest, recordFactoryBlocker } from './flow-factory-blocker.mjs';
@@ -177,6 +179,7 @@ import {
   requestBlock,
   requestData,
   upstreamBlocks,
+  withoutBlock,
 } from './flow-block-data.mjs';
 import { clarifyRequest, requestGroupDetails } from './flow-request.mjs';
 import {
@@ -190,8 +193,14 @@ import {
 import { buildFlowStructure } from './flow-builder.mjs';
 import { createFlowObserver, flowTarget, flowWorkspace } from './flow-observer.mjs';
 import { discardResources, planDiscard, resetDiscardedFlow } from './flow-discard.mjs';
-import { createFlowExecutor, manualFlowClosureArtifact, moveFlowStartingPoint } from './flow-executor.mjs';
 import {
+  createFlowExecutor,
+  executeCommand,
+  manualFlowClosureArtifact,
+  moveFlowStartingPoint,
+} from './flow-executor.mjs';
+import {
+  assertFlowRemote,
   flowDeliveryProvider,
   flowPRLink,
   flowRemoteBranches,
@@ -200,6 +209,7 @@ import {
   observePublicationPR,
   prepareFlowPublication,
 } from './flow-delivery.mjs';
+import { fetchIssueTarget } from './flow-update-branch.mjs';
 import { openWorkFolder } from './open-issue-work-folder.mjs';
 import { readShownFile } from './shown-file.mjs';
 import {
@@ -388,10 +398,37 @@ const completedBlock = (block, flow) =>
   (block.kind === 'request' && Boolean(block.data.fields) && !latestCurrentAttempt(block));
 
 function routeBlockComplete(issue, flow, block) {
+  if (delegatedBatchPublish(flow, block)) return true;
   const sequential = sequentialWork(issue, flow, block);
   if (sequential) return sequential.finished;
   if (latestCurrentAttempt(block)?.stackedChildOf) return false;
   return completedBlock(block, flow);
+}
+
+function delegatedBatchPublish(flow, block) {
+  return Boolean(flow.bossContribution && block.kind === 'publish' && !latestCurrentAttempt(block));
+}
+
+function batchWorkEligible(service, issue, flow, block) {
+  const publish = flow.blocks.find(({ kind }) => kind === 'publish');
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  return [
+    block.kind === 'work',
+    deliveryTarget(flow).branch === bossBatchTarget,
+    flow.definition?.id === 'delivery',
+    merge?.after.includes(publish?.id),
+    publish?.after.includes(block.id),
+    !publish?.attempts.length,
+    !flow.blocks.some(({ kind }) => kind === 'update-branch'),
+    !flow.bossBatch,
+    !flow.bossRepair,
+    !flow.bossContribution,
+    !flow.destination?.pr,
+    !flow.sourceCheckpoint,
+    !flow.sourceUnavailable,
+    !flowWorkspace(service, flow),
+    !stackedMaster(issue),
+  ].every(Boolean);
 }
 
 function bindStackChildAttempt(attempt, { failure, masterId }) {
@@ -1176,7 +1213,7 @@ class IssueFlows {
     }
   }
   suggestTargetUpdate(flow, environment, catalog) {
-    if (!mergedDelivery(flow)) suggestTargetUpdate(flow, environment, catalog);
+    if (!mergedDelivery(flow) && !flow.bossContribution) suggestTargetUpdate(flow, environment, catalog);
   }
   async viewDelivery(issue, flow, environment, catalog, ownership) {
     const recovered = await recoverDisconnectedMerge(this, flow, ownership, environment).catch(() => null);
@@ -1195,7 +1232,10 @@ class IssueFlows {
       return new BossDelivery(projectStores.coordination, config.repository, 'number_2').contribution(flow.issueId);
   }
   async observedBatchBase(flow, branch) {
-    return branch?.startsWith(batchBranchPrefix) && (await this.bossContribution(flow))?.branches?.includes(branch);
+    return (
+      branch?.startsWith(batchBranchPrefix) &&
+      (branch === flow.bossContribution?.branch || (await this.bossContribution(flow))?.branches?.includes(branch))
+    );
   }
   async observedDelivery(issue, flow, environment, catalog, { background = false } = {}) {
     if (flow.bossBatch || (await this.observedBatchBase(flow, environment.pr?.branch))) return flow;
@@ -1280,6 +1320,8 @@ class IssueFlows {
   }
   visibleFlow(flow) {
     const view = structuredClone(flow);
+    for (const block of view.blocks.filter((item) => delegatedBatchPublish(view, item)))
+      view.blocks = withoutBlock(view.blocks, block);
     const snapshot = this.service.projectStores && readSnapshot(this.service.root);
     const claim = snapshot?.claims?.find((owner) => owner.issueId === flow.issueId);
     const command = snapshot?.commands?.find(
@@ -1523,6 +1565,7 @@ class IssueFlows {
     delete flow.closing;
     delete flow.autoClose;
     delete flow.destination;
+    delete flow.bossContribution;
     delete flow.workspace;
     delete flow.sourceCheckpoint;
     delete flow.sourceUnavailable;
@@ -1886,7 +1929,7 @@ class IssueFlows {
     return (await this.checkSuggestedWorkUpdate(flow, next, catalog, { recoverBeforePublish: true })) || next;
   }
   async checkSuggestedWorkUpdate(flow, block, catalog, { recoverBeforePublish = false } = {}) {
-    if (!block || !flowWorkspace(this.service, flow)) return null;
+    if (!block || flow.bossContribution || !flowWorkspace(this.service, flow)) return null;
     const work = isWorkBlock(block);
     if (!work && !(recoverBeforePublish && block.kind === 'publish' && flow.blocks.some(isWorkBlock))) return null;
     const environment = await this.observer.observe(flow);
@@ -2703,7 +2746,7 @@ class IssueFlows {
             { metadataOnly: true }
           );
           requireThat(this.read(issue).revision === flow.revision, 'The issue changed. Review Merge again.');
-          if (pr && !flow.destination?.pr) {
+          if (pr && !flow.destination?.pr && !(await this.observedBatchBase(flow, pr.base.ref))) {
             flow.destination = this.lockedDestination(flowPRLink(pr));
             await this.store.save(flow, flow.revision);
             return this.view(issue.id);
@@ -2815,6 +2858,7 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async updateWorktree(issue, flow, catalog, input) {
+    requireThat(!flow.bossContribution, 'Merge updates this worktree from the Boss batch branch.');
     const checkout = flowWorkspace(this.service, flow)?.checkout;
     requireThat(checkout && existsSync(checkout), 'This issue has no available worktree.');
     const scoped = Object.assign(Object.create(this.service), { flowOperationIssueId: issue.id });
@@ -3185,6 +3229,7 @@ class IssueFlows {
   }
   async setDestination(issue, flow, input) {
     requireThat(!this.active.has(issue.id), 'Wait for the running block before changing Destination.');
+    requireThat(!flow.bossContribution, 'Boss manages Destination for this batch contribution.');
     const workspace = flowWorkspace(this.service, flow);
     const provider = this.deliveryProvider(flow, workspace);
     const pr = await lookupFlowPR(provider, workspace?.branch, flow.destination?.pr ?? workspace?.pr);
@@ -3234,6 +3279,7 @@ class IssueFlows {
     await this.checkDefinition(issue, flow, input.blockId, catalog);
     const block = flow.blocks.find((item) => item.id === input.blockId);
     requireThat(block?.kind === 'publish', 'Choose a saved Publish block.');
+    requireThat(!delegatedBatchPublish(flow, block), 'Run Merge to publish this contribution to the Boss batch.');
     requireRevisedRequestPrerequisites(flow, block);
     const workspace = flowWorkspace(this.service, flow);
     requireThat(
@@ -3348,6 +3394,7 @@ class IssueFlows {
     const workspace = flowWorkspace(this.service, flow);
     if (
       issue.closed ||
+      flow.bossContribution ||
       issue.state === 'needs-approval' ||
       this.flowBuilds.has(issue.id) ||
       this.closureTasks.has(issue.id) ||
@@ -3468,6 +3515,16 @@ class IssueFlows {
     requireThat(!issue.closed, 'Reopen this issue before starting or resuming the route.');
   }
   requireBlockAdmission(issue, flow, block, input, publication) {
+    if (flow.bossContribution) {
+      requireThat(block.kind !== 'update-branch', 'Merge updates this worktree from the Boss batch branch.');
+      if (block.kind === 'merge')
+        requireThat(
+          upstreamBlocks(block, flow.blocks)
+            .filter(isWorkBlock)
+            .every((work) => completedBlock(work, flow)),
+          'Complete Work before publishing this contribution to the Boss batch.'
+        );
+    }
     if (input.action === 'continue') {
       const binding = conversationState(this.service.root, issue.id).flowBlocks?.[block.id];
       if (binding?.threadId) recoverAgentSession(this.service.root, binding.threadId, input.confirmedAgentRecovery);
@@ -3486,6 +3543,7 @@ class IssueFlows {
       requireThat(input.action === 'continue', 'The previous attempt is uncertain. Inspect it before Continue.');
     requireThat(block.kind !== 'request', 'Edit Request in Details.');
     if (block.kind === 'publish') {
+      requireThat(!delegatedBatchPublish(flow, block), 'Run Merge to publish this contribution to the Boss batch.');
       requireThat(publication, 'Review Publish or resume the route to publish the branch.');
       const request = requestBlock(flow);
       requireThat(
@@ -3788,6 +3846,50 @@ class IssueFlows {
       this.executeBlock(issue, flow, block, attemptId, controller, input, definition)
     );
   }
+  async assignBatchBeforeWork(issue, flow, block, attempt, owner, signal) {
+    if (!owner || !batchWorkEligible(this.service, issue, flow, block)) return flow;
+    const config = bossDeliveryConfig(this.service.root);
+    if (!config) return flow;
+    const { branch: target, remote } = deliveryTarget(flow);
+    const { coordination } = this.service.projectStores;
+    const boss = new BossDelivery(coordination, config.repository, target);
+    const generation = flow.discardedWork?.id ?? flow.discarded?.id ?? flow.reopen?.id ?? issue.id;
+    const batch = await boss.reserveWorkBatch(issue.id, generation);
+    if (!batch) return flow;
+    const authorize = async () => {
+      signal.throwIfAborted();
+      await coordination.owned(owner);
+      await boss.requireWorkBatch(issue.id, generation, batch.id);
+    };
+    const workspace = { checkout: this.service.root };
+    const ctx = { issue, flow, block, attempt, signal };
+    const provider = flowDeliveryProvider(this.service, ctx, workspace, this.deliveryOptions);
+    requireThat(
+      provider.credentials,
+      'Creating a protected Boss batch branch requires configured GitHub App credentials.'
+    );
+    assertFlowRemote(workspace, remote, provider.config.repository, 'fetch');
+    this.changeAttemptStep(issue, block.id, attempt.id, 'Preparing the Boss batch branch for Work.');
+    await prepareBatchBranch(provider, ctx, deliveryConnection(ctx), batch, target, authorize);
+    const folder = join(this.service.root, '.issues/factory-ui/flow-evidence', attempt.id);
+    mkdirSync(folder, { recursive: true });
+    const base = await fetchIssueTarget(workspace.checkout, { remote, branch: batch.branch }, (command, args) =>
+      (this.deliveryOptions.execute ?? executeCommand)({
+        command,
+        args,
+        cwd: workspace.checkout,
+        log: join(folder, 'work-batch.log'),
+        signal,
+        onProgress: () => {},
+      })
+    );
+    await authorize();
+    this.changeAttempt(issue, block.id, attempt.id, (_, saved) => {
+      saved.bossContribution = { batchId: batch.id, branch: batch.branch, base };
+    });
+    await this.store.flush(issue.id);
+    return this.read(issue);
+  }
   async executeBlock(issue, flow, block, attemptId, controller, input, definition) {
     const blockId = block.id;
     const runSlot = this.runCapacity.slots.get(issue.id);
@@ -3830,6 +3932,7 @@ class IssueFlows {
           }
       );
       await hydrateExecutionEvidence(this.service, issue, block);
+      flow = await this.assignBatchBeforeWork(issue, flow, block, attempt, owner, controller.signal);
       const result =
         block.kind === 'request'
           ? await this.clarify(
@@ -4002,6 +4105,15 @@ class IssueFlows {
     }
   }
   recordAttemptDestination(flow, block, result = {}) {
+    if (flow.bossContribution && block.kind === 'merge' && result.pr && !flow.destination?.pr) {
+      flow.destination = this.lockedDestination({
+        branch: deliveryTarget(flow).branch,
+        number: result.pr,
+        url: result.url,
+        title: result.title,
+      });
+      return;
+    }
     const pr = block.kind === 'publish' ? result : result.stackedDraft;
     if (!pr?.pr || !pr.target || flow.destination?.pr) return;
     flow.destination = this.lockedDestination({

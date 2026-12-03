@@ -21,7 +21,8 @@ the first queued attempt acquires the slot.
 
 When a Merge block starts, it sends a slot request to the Boss. The issue's
 request and the Boss's reply appear in chat. Factory saves the request and its
-queue entry together, using publication order for waiting requests. The active attempt keeps the slot
+queue entry together. New batch contributions enter in request order. Existing
+PRs keep their publication priority. The active attempt keeps the slot
 while it updates its candidate, waits for focused checks, or repairs a blocker.
 When a Merge pauses, its queue entry keeps its original position. Another attempt
 can use the slot while it waits. A retry returns to its saved position and waits
@@ -128,11 +129,13 @@ queue. Start, Resume, and Night Run use the Run queue after their existing
 eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
 request. The existing controls still apply once the Flow starts.
 
-A Flow returns its Run slot when its worker finishes a block or saves a
+A managed batch contribution receives its batch assignment before first Work
+creates its checkout. Its later Merge request controls when it may update the
+integration branch. A Flow returns its Run slot when its worker finishes a block or saves a
 checkpoint before waiting for GitHub checks or a Merge slot. When the wait
 ends, the worker requests capacity again before continuing. Its saved Flow,
-evidence, and execution claim are retained. Run capacity does not change
-the Merge queue's publication order, approval requirements, or delivery rules.
+evidence, and execution claim are retained. The protected Merge approval and
+verification rules still apply.
 
 Queued work stays with the runner that accepted it. This preserves that
 runner's checkout and provider context. On restart, that runner reads its

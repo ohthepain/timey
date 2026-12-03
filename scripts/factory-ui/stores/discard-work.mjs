@@ -49,6 +49,7 @@ export function resetDiscardedWork(flow, id) {
   for (const key of [
     'workspace',
     'workspaceRunnerId',
+    'bossContribution',
     'sourceCheckpoint',
     'sourceUnavailable',
     'sourceUnavailableRunnerId',

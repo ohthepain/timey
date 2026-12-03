@@ -129,6 +129,8 @@ manifest metadata. Opening a file or command log verifies the requested bytes
 against the saved digest and reuses a valid local copy. A log stored in chunks
 fetches only the chunks for that log. Execution paths that
 verify multiple pieces of evidence can still hydrate them in bulk.
+Work retains its source issue snapshot as a single evidence file. The
+snapshot's historical file references remain with their original issues.
 
 Rebuilding an idle flow saves its changed structure and confirmed operation in
 one Coordination transaction. The transaction checks the catalog, original flow,

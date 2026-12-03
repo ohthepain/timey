@@ -440,16 +440,7 @@ export async function manualFlowClosureArtifact(service, issue, flow, options) {
 
 function startingRevision(root, flow) {
   const point = startingPoint(flow);
-  if (point) {
-    const commit = point.commit;
-    requireThat(
-      typeof commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit),
-      'The saved starting commit needs reconciliation before creating its workspace.'
-    );
-    const resolved = git(root, 'rev-parse', '--verify', `${commit}^{commit}`);
-    requireThat(resolved === commit, 'The saved starting commit could not be verified exactly.');
-    return commit;
-  }
+  if (point) return exactWorkspaceBase(root, point.commit);
   const target = flow.target;
   if (target.base) return git(root, 'rev-parse', '--verify', target.base);
   try {
@@ -459,8 +450,20 @@ function startingRevision(root, flow) {
   }
 }
 
+function exactWorkspaceBase(root, commit) {
+  requireThat(
+    typeof commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit),
+    'The saved starting commit needs reconciliation before creating its workspace.'
+  );
+  const resolved = git(root, 'rev-parse', '--verify', `${commit}^{commit}`);
+  requireThat(resolved === commit, 'The saved starting commit could not be verified exactly.');
+  return commit;
+}
+
 async function newWorkspaceBase(service, ctx) {
   const { root } = service;
+  const contribution = ctx.flow.bossContribution;
+  if (ctx.block.kind === 'work' && contribution) return exactWorkspaceBase(root, contribution.base);
   const point = startingPoint(ctx.flow);
   if (ctx.block.kind !== 'work' || !point) return startingRevision(root, ctx.flow);
   const readGit = (...args) => git(root, ...args);
@@ -1515,6 +1518,10 @@ async function runCommand(service, ctx, options) {
       'Confirm this protected lifecycle operation explicitly before running the block.'
     );
   if (kind === 'publish') {
+    requireThat(
+      !ctx.flow.bossContribution,
+      'Use Merge to verify this contribution and publish its PR against the Boss batch.'
+    );
     const workspace = await workspaceFor(service, ctx);
     if (ctx.flow.bossBatch) await reconcileMergeRepair(service, ctx, workspace, options);
     const publish = ctx.flow.bossBatch ? mergeFlowPR : publishFlowPR;

@@ -4,6 +4,7 @@ import {
   batchForIssue,
   deferredContribution,
   recordBatchLanding,
+  reserveBatchWork,
   sealBatch,
   usesBossBatches,
 } from './boss-batches.mjs';
@@ -299,6 +300,20 @@ export class BossDelivery {
       target.managed = true;
       return target;
     });
+  }
+
+  reserveWorkBatch(issueId, generation) {
+    return this.update((target) => reserveBatchWork(target, issueId, generation, this.store.now()));
+  }
+
+  async requireWorkBatch(issueId, generation, batchId) {
+    const { value: { batches = [] } = {} } = (await this.store.get(this.key)) ?? {};
+    const { id, sealedAt, workReservations = {} } = batches.at(-1) ?? {};
+    assertStoreState(
+      [id === batchId, !sealedAt, workReservations[issueId] === generation].every(Boolean),
+      'BOSS_BATCH_CLOSED',
+      'The assigned Boss batch changed before Work started. Retry to pick up the current batch.'
+    );
   }
 
   admission(issue, attempt, publishedAt, batchFinal) {
