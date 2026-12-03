@@ -208,6 +208,9 @@ async function mergeReadyIssue(f) {
 
 test('Full Stop uses one chat/branch, checks once and hands off without merge or stage transitions', async (t) => {
   const f = fixture(t);
+  const olderBranch = 'codex/issue-' + f.issue.issueNumber;
+  const olderHead = f.queue.git('rev-parse', 'HEAD');
+  f.queue.git('branch', olderBranch, olderHead);
   const state = f.issue.state;
   const started = startIssueStrategy(f.service, f.input());
   assert.equal(started.accepted, true);
@@ -216,7 +219,8 @@ test('Full Stop uses one chat/branch, checks once and hands off without merge or
   const record = f.service.lifecycleRuns[f.issue.id];
   assert.equal(record.status, 'handed-off', record.summary);
   assert.equal(record.workThreadId, 'owning-chat');
-  assert.equal(record.work.branch, 'codex/issue-' + f.issue.issueNumber);
+  assert.equal(record.work.branch, 'codex/issue-' + f.issue.id);
+  assert.equal(f.queue.git('rev-parse', olderBranch), olderHead);
   assert.equal(readQueue(f.queue.root).issues[0].state, state);
   assert.deepEqual(f.counts(), { calls: 1, merges: 0, checks: 1 });
   assert.equal(readQueue(f.queue.root).actions.length, 0);
@@ -2030,7 +2034,7 @@ test('editable chat prepares the normal issue checkout without starting a delive
   const record = f.service.lifecycleRuns[f.issue.id];
   assert.equal(record.work, undefined);
   assert.equal(record.chatCheckout.checkout, cwd);
-  assert.equal(git(cwd, 'branch', '--show-current'), 'codex/issue-' + f.issue.issueNumber);
+  assert.equal(git(cwd, 'branch', '--show-current'), 'codex/issue-' + f.issue.id);
   assert.deepEqual(f.counts(), { calls: 0, merges: 0, checks: 0 });
   assert.equal(await f.service.prepareIssueChatCheckout(f.issue.id), cwd);
   startIssueStrategy(f.service, f.input());

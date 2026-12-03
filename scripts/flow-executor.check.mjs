@@ -281,7 +281,7 @@ test('an explicit work block makes one model turn and records its managed checko
   assert.match(system, /Keep all work inside the saved issue checkout/);
   assert.match(system, /Use Requested Proof to check the current result/);
   assert.doesNotMatch(system, /Do not continue to another block/);
-  assert.equal(result.workspace.branch, 'codex/issue-4');
+  assert.equal(result.workspace.branch, 'codex/issue-' + f.issue.id);
   assert.equal(f.service.lifecycleRuns[f.issue.id].chatCheckout.checkout, result.workspace.checkout);
   assert.match(conversationFiles(f.root, f.issue.id).directory, /issue-work.*fixture-issue.*conversations/);
   assert.equal(readFileSync(result.evidence[0].path, 'utf8'), result.output);
@@ -294,6 +294,22 @@ test('an explicit work block makes one model turn and records its managed checko
   );
   assert.equal(conversationState(f.root, f.issue.id).flowBlocks['block-work'].status, 'idle');
   assert.ok(f.progress.includes('Observed progress.'));
+});
+
+test('Work starts when an older checkout still owns the display-number branch', async (t) => {
+  const f = fixture(t);
+  const olderBranch = 'codex/issue-' + f.issue.issueNumber;
+  const olderCheckout = join(f.root, '.issues/issue-work/older-issue');
+  f.git('worktree', 'add', '-b', olderBranch, olderCheckout, 'HEAD');
+  writeFileSync(join(olderCheckout, 'source.txt'), 'Older issue edits.\n');
+
+  const first = await f.run();
+  const retried = await f.run();
+
+  assert.notEqual(first.workspace.branch, olderBranch);
+  assert.deepEqual(retried.workspace, first.workspace);
+  assert.equal(f.git('-C', olderCheckout, 'branch', '--show-current'), olderBranch);
+  assert.equal(readFileSync(join(olderCheckout, 'source.txt'), 'utf8'), 'Older issue edits.\n');
 });
 
 test('Work retains passing Flow scenarios and Node test name filters', async (t) => {
@@ -513,7 +529,7 @@ test('first Work creates its issue checkout from the saved Boss batch commit', a
 
   const work = await f.run('work');
 
-  assert.equal(work.workspace.branch, 'codex/issue-4');
+  assert.equal(work.workspace.branch, 'codex/issue-' + f.issue.id);
   assert.equal(work.workspace.base, base);
   assert.equal(f.git('-C', work.workspace.checkout, 'rev-parse', 'HEAD'), base);
   assert.equal(f.git('rev-parse', 'dev'), target);

@@ -138,6 +138,26 @@ test('creation retries preserve stable numbers and reject changed operation inpu
   );
 });
 
+test('new display numbers advance past surviving issue branches after a registry reset', async (t) => {
+  const f = await fixture(t);
+  const legacy = 'codex/issue-267';
+  f.git('branch', legacy);
+  const id = '20261203-new';
+  const created = await f.project.importIssue({ id, report: report(id), storeId: 'first', operationId: id });
+  assert.equal(created.number, 268);
+  assert.equal((await f.project.readIssue(f.id)).number, 193);
+
+  f.git('branch', '-d', legacy);
+  const nextId = '20261203-next';
+  const next = await f.project.importIssue({
+    id: nextId,
+    report: report(nextId),
+    storeId: 'first',
+    operationId: nextId,
+  });
+  assert.equal(next.number, 269);
+});
+
 test('ownership admission creates one shared attempt before work can run', async (t) => {
   const f = await fixture(t);
   const input = {

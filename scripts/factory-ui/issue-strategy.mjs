@@ -704,7 +704,7 @@ function adoptExistingCheckout(work, checkout, legacy, delivery, run) {
 
 function createIssueCheckout(service, record, run, issue, work) {
   work.checkout = join(service.root, '.issues/issue-work', issue.id);
-  work.branch = `codex/issue-${issue.issueNumber ?? issue.id}`;
+  work.branch = `codex/issue-${issue.id}`;
   work.base = run.base;
   mkdirSync(join(service.root, '.issues/issue-work'), { recursive: true });
   requireThat(!existsSync(work.checkout), 'An existing issue checkout needs manual reconciliation.');

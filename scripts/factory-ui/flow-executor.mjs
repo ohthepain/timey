@@ -369,7 +369,7 @@ async function workspaceFor(service, ctx, prepare = true) {
     ? { checkout: saved.checkout, branch: saved.branch, base: saved.base }
     : {
         checkout: join(service.root, '.issues/issue-work', ctx.issue.id + suffix),
-        branch: `codex/issue-${ctx.issue.issueNumber ?? ctx.issue.id}${suffix}`,
+        branch: `codex/issue-${ctx.issue.id}${suffix}`,
         base: await newWorkspaceBase(service, ctx),
       };
   const managed = realpathSync(join(service.root, '.issues'));
