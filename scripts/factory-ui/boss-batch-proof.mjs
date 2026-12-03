@@ -276,15 +276,25 @@ async function replayBossCheck(ctx, workspace, directory, candidate, command, ex
   return record;
 }
 
-export async function replayBossContributions(ctx, workspace, folder, candidate, contributions, execute) {
+export async function replayBossContributions(ctx, workspace, folder, candidate, contributions, execute, timing) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const records = [];
   for (const command of contributionCommands(contributions)) {
     if (!supportedCommand(command, policy)) continue;
     const directory = join(folder, 'boss-focused-' + candidate.head + '-' + records.length);
-    records.push(await replayBossCheck(ctx, workspace, directory, candidate, command, execute));
+    const phase = command[1] === 'scripts/flow-browser.mjs' ? 'focused-replay' : 'focused-command';
+    const replay = () => replayBossCheck(ctx, workspace, directory, candidate, command, execute);
+    records.push(
+      await timing.measure(phase, { revision: candidate.head, tree: candidate.tree, command }, replay, replayTiming)
+    );
   }
   return records;
+}
+
+function replayTiming({ browser, check }) {
+  const replay = browser ?? check;
+  const evidence = [replay.log, browser?.results].filter(Boolean);
+  return { status: replay.exit === 0 ? 'passed' : 'failed', evidence };
 }
 
 function supportedCommand(command, policy) {

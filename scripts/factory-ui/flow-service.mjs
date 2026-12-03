@@ -57,6 +57,7 @@ import {
   observedMergeReceipt,
 } from './merged-issue.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
+import { mergeTiming } from './flow-merge-timing.mjs';
 import { finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
 import { abortPendingMerge, pendingBranchDecision } from './flow-update-branch.mjs';
 import { BranchRepairs } from './branch-repair.mjs';
@@ -3797,6 +3798,16 @@ class IssueFlows {
     const owned = { blockId: block.id, attemptId: attempt.id, controller };
     this.active.set(issue.id, owned);
     try {
+      if (block.kind === 'merge') {
+        owned.timing = mergeTiming(
+          join(this.service.root, '.issues/factory-ui/flow-evidence', attempt.id),
+          attempt,
+          undefined,
+          latestCurrentAttempt(block)
+        );
+        owned.timing.mark('attempt-entry', { targetBranch: deliveryTarget(flow).branch });
+      }
+      const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
       if (blocker) attempt.retryingBlocker = blocker;
       resolveRetryErrors(flow, block.id, route);
@@ -3820,9 +3831,11 @@ class IssueFlows {
         block.attempts.push(attempt);
         flow = await this.store.save(flow, flow.revision);
       }
+      admit?.({ status: 'completed' });
       this.service.flowChanges?.notify();
       return { flow, owned };
     } catch (error) {
+      owned.timing?.storeFailure('flow-admission', error);
       if (owned.storeOwner && storeUnavailable(error) && this.service.fixer) {
         const savedBlock = flow.blocks.find(({ id }) => id === block.id);
         const savedAttempt = savedBlock.attempts.find(({ id }) => id === attempt.id);
@@ -3832,6 +3845,8 @@ class IssueFlows {
           operationalBlocker: 'STORE_UNAVAILABLE',
           endedAt: new Date().toISOString(),
         });
+        if (owned.timing)
+          savedAttempt.evidence = [...(savedAttempt.evidence ?? []), owned.timing.evidence(savedAttempt)];
         this.store.stage(flow, flow.revision);
         reportFlowBlocker(this, issue, flow, savedBlock, savedAttempt, error, 'STORE_UNAVAILABLE');
       }
@@ -3913,9 +3928,12 @@ class IssueFlows {
     const runSlot = this.runCapacity.slots.get(issue.id);
     const attempt = block.attempts.at(-1);
     const owner = this.active.get(issue.id)?.storeOwner;
+    const timing = this.active.get(issue.id)?.timing;
     const stopCheckpoint = this.attemptCheckpoints(issue, owner, controller, {
       heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
+      onSuccess: () => timing?.recoverStore('coordination-checkpoint'),
       onError: (error) => {
+        timing?.storeFailure('coordination-checkpoint', error);
         if (!controller.signal.aborted)
           reportFlowBlocker(
             this,
@@ -3980,6 +3998,7 @@ class IssueFlows {
               batchPrerequisites: (ids) => bossBatchPrerequisites(this, ids),
               block,
               attempt,
+              mergeTiming: timing,
               signal: controller.signal,
               continuing: input.action === 'continue',
               waitAtCheckpoint: (reason, wait) => this.runCapacity.checkpoint(runSlot, controller.signal, reason, wait),
@@ -4045,6 +4064,7 @@ class IssueFlows {
         );
       this.changeAttempt(issue, blockId, attemptId, (current, saved) => {
         Object.assign(current, result, { status: result.status || 'completed', endedAt: new Date().toISOString() });
+        if (timing) current.evidence = [...(current.evidence ?? []), timing.evidence(current)];
         recordFactoryBlocker(issue, saved, block, current, result, owner?.runnerId);
         const operational = operationalFlowResult(result);
         if (operational) current.operationalBlocker = operational;
@@ -4089,6 +4109,7 @@ class IssueFlows {
         current.endedAt = new Date().toISOString();
         if (error.partialText) current.output += error.partialText;
         current.evidence = this.failureEvidence(error.evidence || current.evidence);
+        if (timing) current.evidence = [...current.evidence, timing.evidence(current)];
         retainExecutionFailure(current, error);
         recordFactoryBlocker(issue, saved, block, current, error, owner?.runnerId);
         const operational = !controller.signal.aborted && operationalFlowFailure(error);
@@ -4165,7 +4186,7 @@ class IssueFlows {
     const issueArtifacts = stores.artifactStores.get(issue.artifactStoreId);
     return [coordinationArtifacts, issueArtifacts].some((store) => store?.kind === 's3') ? 180_000 : 30_000;
   }
-  attemptCheckpoints(issue, owner, controller, { heartbeat, onError }) {
+  attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess }) {
     const interval = this.checkpointInterval(issue, owner);
     let publishAt = Date.now() + interval;
     let pending;
@@ -4176,6 +4197,7 @@ class IssueFlows {
       pending = (async () => {
         heartbeat?.();
         if (owner) await this.synchronizeAttempt(issue, owner, controller, { publish });
+        onSuccess?.();
         if (publish) publishAt = started + interval;
       })()
         .catch((error) => {
@@ -4208,13 +4230,15 @@ class IssueFlows {
     return this.attemptMetadata(block, () => this.confirmAttemptState(issue, owner, outcome, block));
   }
   async finalizeAttempt(issue, owner, outcome, block) {
+    const timing = this.active.get(issue.id)?.timing;
     try {
       if (unresolvedAttempt(outcome)) {
-        await prepareAttemptCommit(this, issue, owner, outcome, block);
+        await this.saveAttemptEvidence(issue, owner, outcome, block);
         await this.service.projectStores.flushProgress(owner);
         await this.store.flush(issue.id);
       } else await this.confirmAttempt(issue, owner, outcome, block);
     } catch (error) {
+      timing?.storeFailure('result-confirmation', error);
       reportFlowBlocker(
         this,
         issue,
@@ -4235,6 +4259,11 @@ class IssueFlows {
       this.pause(issue.id, failed.summary);
     }
   }
+  saveAttemptEvidence(issue, owner, outcome, block) {
+    const save = () => prepareAttemptCommit(this, issue, owner, outcome, block);
+    const timing = this.active.get(issue.id)?.timing;
+    return timing ? timing.measure('result-evidence-saving', undefined, save) : save();
+  }
   async confirmAttemptState(issue, owner, outcome, block, assignment) {
     const stores = this.service.projectStores;
     const operationId = 'finish-' + owner.attemptId;
@@ -4253,7 +4282,7 @@ class IssueFlows {
           !assignment || !this.service.fixer?.isHeld(assignment.id),
           'The operator paused or stopped this run.'
         );
-        await prepareAttemptCommit(this, issue, owner, outcome, block);
+        await this.saveAttemptEvidence(issue, owner, outcome, block);
         await stores.flushProgress(owner);
         await this.store.flush(issue.id);
         requireThat(
@@ -4261,7 +4290,10 @@ class IssueFlows {
           'The operator paused or stopped this run.'
         );
         for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
-        await stores.finishAttempt(owner, { result: outcome, operationId });
+        const confirm = () => stores.finishAttempt(owner, { result: outcome, operationId });
+        const timing = this.active.get(issue.id)?.timing;
+        if (timing) await timing.measure('result-confirmation', undefined, confirm);
+        else await confirm();
         await stores.refresh({ issueIds: [issue.id] });
         return;
       } catch (error) {

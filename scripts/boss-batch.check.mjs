@@ -244,6 +244,7 @@ function mergeContext(
     signal = new AbortController().signal,
     prerequisites,
     publishOnly,
+    onProgress = () => {},
     onMergePullRequest,
   } = {}
 ) {
@@ -269,8 +270,8 @@ function mergeContext(
     flow,
     issue: { id: pr.issue, title: 'Disposable Boss issue' },
     batchPrerequisites: prerequisites && (async (ids) => new Map(ids.map((id) => [id, prerequisites[id] ?? []]))),
+    onProgress,
     onMergePullRequest,
-    onProgress() {},
     input: { prepareMerge },
     definition: { mergeWorkflow: { policy: 'automatic', pollSeconds: 1, checkTimeoutSeconds: 5, repairAttempts: 1 } },
   };
@@ -1159,6 +1160,64 @@ test('Boss Merge records a failed local browser shard, its repair handoff and CI
   assert.deepEqual([ci.revision, ci.runId, ci.runAttempt], [repairs[0], '50', 2]);
   assert.equal(interval('ci-queue').elapsedMs, null);
   assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
+});
+
+test('Boss Merge retains a slot outage and a later check outage across separate retries', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const pr = pullRequest(f, world, 'store-retry', 1, published[1]);
+  await f.boss.admission('other-issue', 'holder', published[0]);
+  const outage = Object.assign(Error('Coordination offline'), { code: 'STORE_UNAVAILABLE' });
+  let offline = false;
+  const get = f.boss.store.get.bind(f.boss.store);
+  t.mock.method(f.boss.store, 'get', (key) => {
+    if (offline) throw outage;
+    return get(key);
+  });
+  await assert.rejects(
+    runMerge(f, world, pr, 'slot-outage', [], {
+      onProgress(message) {
+        if (message.includes('Waiting for the Boss delivery slot')) offline = true;
+      },
+    }),
+    outage
+  );
+  const timingPath = (attempt, name = 'merge-timing.json') => join(f.root, '.issues', 'evidence', attempt, name);
+  const readTiming = (attempt) => JSON.parse(readFileSync(timingPath(attempt), 'utf8'));
+  const request = readTiming('slot-outage').intervals.filter(({ phase }) => phase === 'boss-slot-request');
+  assert.deepEqual(
+    request.map(({ status }) => status),
+    ['queued', 'failed']
+  );
+  assert.deepEqual(request[1].storeError, { phase: 'boss-slot-request', code: 'STORE_UNAVAILABLE' });
+  assert.ok(request[1].revision && request[1].tree);
+  offline = false;
+  await f.boss.finish('slot-outage');
+  await f.boss.finish('holder');
+  await assert.rejects(
+    runMerge(f, world, pr, 'audit-outage', [], {
+      previous: [{ id: 'slot-outage', status: 'blocked' }],
+      verifyLocal() {
+        throw outage;
+      },
+    }),
+    outage
+  );
+  const original = readFileSync(timingPath('audit-outage', 'merge-timing-live.json'), 'utf8');
+  const audit = readTiming('audit-outage');
+  const failed = audit.intervals.find(({ phase }) => phase === 'local-preflight');
+  assert.equal(audit.resumedFrom.attemptId, 'slot-outage');
+  assert.deepEqual(failed.storeError, { phase: 'local-preflight', code: 'STORE_UNAVAILABLE' });
+  assert.ok(failed.revision && failed.tree && failed.target);
+  await runMerge(f, world, pr, 'store-recovered', [], {
+    previous: [{ id: 'audit-outage', status: 'blocked' }],
+  });
+  const retry = readTiming('store-recovered');
+  assert.equal(retry.resumedFrom.attemptId, 'audit-outage');
+  assert.ok(retry.intervals.some(({ phase, status }) => phase === 'boss-slot-request' && status === 'granted'));
+  assert.ok(retry.intervals.some(({ phase, status }) => phase === 'merge-confirmation' && status === 'completed'));
+  assert.equal(readFileSync(timingPath('audit-outage', 'merge-timing-live.json'), 'utf8'), original);
+  t.diagnostic(JSON.stringify({ queuedAndFailed: request, laterFailure: failed, retryOf: retry.resumedFrom }));
 });
 
 async function waitForQueue(f, issue) {

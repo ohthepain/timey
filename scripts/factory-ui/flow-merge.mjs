@@ -171,7 +171,7 @@ function fetchTarget(ctx, workspace, invoke, state, candidate) {
     timingOf(candidate),
     () =>
       state.connection.read('Git fetch', () => fetchIssueTarget(workspace.checkout, deliveryTarget(ctx.flow), invoke)),
-    (target) => ({ target })
+    (target) => ({ target, previousTarget: candidate.target })
   );
 }
 
@@ -280,6 +280,7 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
       outcome.failureEvidence = failure.copies;
       outcome.failedChecks = failure.recordedChecks;
       outcome.failureHandoff = state.timing.failureHandoff(error.ciFailure, identity);
+      state.timing.mark('repair-request', { ...identity, sourceEventId: failure.handoffEventId });
       const repair = await options.repair(error, state.repairs, {
         evidence: failure.evidence,
         failedChecks: failure.failedChecks,
@@ -626,7 +627,7 @@ async function readMergeReadiness(ctx, workspace, provider, pr, state) {
 }
 
 function observeReadiness(state, identity, checks) {
-  state.timing.checks(identity, checks);
+  state.timing.checks(identity, checks, state.repository);
   state.ci.observe(state.candidate, identity.pr, checks);
 }
 
@@ -825,7 +826,8 @@ async function prepareBossEvidence(ctx, workspace, execute, state) {
     state.folder,
     candidate,
     state.bossContributions,
-    execute
+    execute,
+    state.timing
   );
   state.bossReplays.set(head, records);
   state.evidence.push(...records.flatMap(bossReplayEvidence));
@@ -872,15 +874,11 @@ async function prepareCommandEvidence(ctx, workspace, directory, candidate, { ex
   const commands = focusedReplayCommands(ctx, workspace, candidate, repair);
   const replays = [];
   state.focused.set(candidate.head, replays);
-  for await (const replay of replayFocusedCommands(
-    ctx,
-    workspace,
-    directory,
-    candidate,
-    commands,
-    execute,
-    repair?.repairAttemptId
-  )) {
+  for await (const replay of replayFocusedCommands(ctx, workspace, directory, candidate, commands, execute, {
+    repair,
+    timing: state.timing,
+    target: state.comparisonTarget,
+  })) {
     bindReplayOrigin(replay, repair);
     replays.push(replay);
     state.evidence.push(replay.log);
@@ -904,12 +902,24 @@ async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, sta
   for (const { command } of open) {
     const directory = join(state.folder, 'ordered-browser-' + prior.length);
     mkdirSync(directory, { recursive: true });
-    const check = await runFocusedBrowser(ctx, workspace, directory, candidate, command, options.execute);
-    check.comparisonTarget = state.comparisonTarget;
-    prior.push(check);
-    state.evidence.push(...[check.log, check.results, ...check.files].filter(Boolean));
-    if (check.exit)
-      throw repairableBlocker('ci-failure', orderedReplayMessage(check), [check.log, check.results].filter(Boolean));
+    await state.timing.measure(
+      'focused-replay',
+      { ...timingOf({ ...candidate, target: state.comparisonTarget }), command },
+      async () => {
+        const check = await runFocusedBrowser(ctx, workspace, directory, candidate, command, options.execute);
+        check.comparisonTarget = state.comparisonTarget;
+        prior.push(check);
+        state.evidence.push(...[check.log, check.results, ...check.files].filter(Boolean));
+        if (check.exit)
+          throw repairableBlocker(
+            'ci-failure',
+            orderedReplayMessage(check),
+            [check.log, check.results].filter(Boolean)
+          );
+        return check;
+      },
+      ({ results }) => ({ status: 'passed', evidence: [results].filter(Boolean) })
+    );
   }
 }
 
@@ -997,10 +1007,16 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
       'The assigned batch no longer contains the original Work base. Reconcile the contribution before publishing.'
     );
   state.comparisonTarget = target;
-  await synchronize(workspace, target, invoke, () => prepareBatchSync(ctx, workspace, state, execute), state);
-  const head = headOf(workspace);
-  requireCleanCandidate(workspace, head);
-  return (state.candidate = { head, tree: treeOf(workspace), target });
+  const prepare = async () => {
+    await synchronize(workspace, target, invoke, () => prepareBatchSync(ctx, workspace, state, execute), state);
+    const head = headOf(workspace);
+    requireCleanCandidate(workspace, head);
+    return { head, tree: treeOf(workspace), target };
+  };
+  const basis = timingOf({ head: headOf(workspace), tree: treeOf(workspace), target });
+  state.candidate = await state.timing.measure('candidate-preparation', basis, prepare);
+  state.timing.candidate(timingOf(state.candidate));
+  return state.candidate;
 }
 
 async function prepareBatchSync(ctx, { checkout }, state, execute) {
@@ -1084,6 +1100,8 @@ function measureMergeSuite(state, phase, run) {
         return evidence;
       } catch (error) {
         collect(error.evidence);
+        if (error.evidence?.length)
+          state.timing.mark('local-failure-evidence-available', { ...identity, evidence: error.evidence });
         throw error;
       }
     },
@@ -1288,7 +1306,6 @@ function recordVerificationGate(state, head, target) {
   const key = head + ':' + target;
   if (state.verificationGate === key) return;
   state.verificationGate = key;
-  if (state.batchFinal) state.timing.mark('candidate-available', timingOf(state.candidate));
   state.timing.mark('merge-gate', {
     ...timingOf(state.candidate),
     gate: 'candidate-verification',
@@ -1460,6 +1477,7 @@ async function updateInheritedBatchCandidate(ctx, workspace, invoke, state) {
   if (head === candidate.head) return;
   await invoke('git', ['merge', '--ff-only', head]);
   state.candidate = { ...candidate, head, tree: treeOf(workspace) };
+  state.timing.candidate(timingOf(state.candidate));
 }
 
 function inheritsDeferral(workspace, batch, id, { contribution }) {
@@ -1591,14 +1609,20 @@ function retainBatchIsolation(state, failure, isolation, error, stop) {
 
 async function observeMergedPR(ctx, state, provider, workspace, pr, head) {
   requireThat(!state.rejoin, 'The replacement PR merged before Boss could qualify it. Reconcile that merge first.');
-  const identity = { revision: head, tree: commitIdentity(workspace, head).tree, pr: pr.number };
+  const identity = {
+    revision: head,
+    tree: commitIdentity(workspace, head).tree,
+    pr: pr.number,
+    targetBranch: pr.base.ref,
+  };
+  state.timing.candidate(identity);
   const ready = await state.timing.measure(
     'merge-confirmation',
     identity,
     () => provider.ready(pr, workspace.branch, head),
     ({ merge }) => ({ mergedRevision: merge.revision, mergedAt: pr.merged_at })
   );
-  state.timing.checks(identity, ready.checks);
+  state.timing.checks(identity, ready.checks, state.repository);
   const result = { ...ready.merge, pr: pr.number, head: pr.head.sha, checks: ready.checks, alreadyMerged: true };
   const outcome = { result, summary: 'GitHub confirms the PR was already merged. Acceptance remains separate.' };
   return finishMerge(ctx, state, provider, workspace, outcome, { ...ready, ...result });
@@ -1689,14 +1713,18 @@ function requireStackMergeLineage(ctx, workspace, head) {
 }
 
 export async function mergeFlowPR(service, ctx, workspace, folder, options) {
-  const workflow = ctx.definition?.mergeWorkflow;
-  requireThat(workflow, 'The Merge block needs workflow settings in its Markdown definition.');
-  requireThat(workspace.branch !== deliveryTarget(ctx.flow).branch, 'Merge must use the saved issue branch.');
-  const connection = deliveryConnection(ctx, options.mergeDelay);
-  const provider = flowDeliveryProvider(service, ctx, workspace, options);
-  const timing = mergeTiming(folder, ctx.attempt, provider.config.repository);
-  return retainMergeTiming(timing, async () => {
-    timing.mark('merge-entry', { revision: headOf(workspace), tree: treeOf(workspace) });
+  const previous = ctx.block.attempts?.findLast(({ id, invalidatedAt }) => id !== ctx.attempt.id && !invalidatedAt);
+  const timing = ctx.mergeTiming ?? mergeTiming(folder, ctx.attempt, undefined, previous);
+  const execute = async () => {
+    const targetBranch = deliveryTarget(ctx.flow).branch;
+    const entry = { revision: headOf(workspace), tree: treeOf(workspace), targetBranch };
+    timing.candidate(entry);
+    timing.mark('merge-entry', entry);
+    const workflow = ctx.definition?.mergeWorkflow;
+    requireThat(workflow, 'The Merge block needs workflow settings in its Markdown definition.');
+    requireThat(workspace.branch !== targetBranch, 'Merge must use the saved issue branch.');
+    const connection = deliveryConnection(ctx, options.mergeDelay);
+    const provider = flowDeliveryProvider(service, ctx, workspace, options);
     const repair = await authorizeBossRepairMerge(service, ctx, provider);
     const boss = repair ? undefined : mergeCoordinator(service, provider.config.repository, ctx.flow);
     requireThat(!ctx.flow.bossContribution || boss, 'The saved contribution must merge through Boss.');
@@ -1708,6 +1736,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
       provider,
       workspace,
       connection,
+      timing,
       (deliveryCtx, effectiveProvider, contribution, finalBatch) =>
         executeMergeFlow(service, deliveryCtx, workspace, folder, options, effectiveProvider, {
           workflow: repair ? { ...workflow, policy: 'automatic' } : workflow,
@@ -1718,7 +1747,8 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
           timing,
         })
     );
-  });
+  };
+  return ctx.mergeTiming ? execute() : retainMergeTiming(timing, execute);
 }
 
 function requireRejoinCoordinator(flow, boss) {
@@ -1779,6 +1809,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     repairHistory: mergeRepairHistory(folder, ctx.attempt.id, log),
     conflicts: mergeConflictJournal(service.root, folder, ctx),
     timing,
+    repository: provider.config.repository,
     repaired: new Map(),
     ci: mergeCICheckpoint(service.root, provider.config.repository, ctx),
   };
@@ -1829,16 +1860,31 @@ async function completeBatchMerge(state, ctx, workspace, provider, completed, ou
   const { batch } = state;
   if (!outcome.result.revision) return completed(state.pr, outcome);
   if (state.batchFinal) {
-    await recordFinalBatch(state, ctx, workspace, provider, outcome.result);
+    await recordBatchDelivery(state, ctx, workspace, provider, outcome.result);
     outcome.result.bossContributions = state.bossContributions;
   }
   await recordRejoinedContribution(provider, state.rejoinProof, outcome.result);
   if (batch) {
     outcome.result.batch = { issue: batch.issue, branch: batch.branch };
+    state.timing.begin('batch-delivery-wait', {
+      revision: outcome.result.head,
+      tree: commitIdentity(workspace, outcome.result.head).tree,
+      target: outcome.result.target,
+      batchIssueId: batch.issue,
+    });
     outcome.result.repaired = state.repairHistory.hasRepairs;
     outcome.summary = 'Integrated into the Boss batch.';
   }
   return completed(state.pr, outcome);
+}
+
+function recordBatchDelivery(state, ctx, workspace, provider, result) {
+  const candidate = state.candidate ?? { head: result.head, target: result.target };
+  return state.timing.measure(
+    'batch-delivery-confirmation',
+    { ...timingOf(candidate), batchIssueId: ctx.issue.id },
+    () => recordFinalBatch(state, ctx, workspace, provider, result)
+  );
 }
 
 async function recordRejoinedContribution(provider, proof, result) {
@@ -1856,15 +1902,18 @@ function mergeCoordinator(service, repository, flow) {
   if (store) return new BossDelivery(store, repository, deliveryTarget(flow).branch);
 }
 
-async function withBossAdmission(service, boss, ctx, source, workspace, connection, execute) {
+async function withBossAdmission(service, boss, ctx, source, workspace, connection, timing, execute) {
   if (!boss) return execute(ctx, source, {});
   const provider = mergeGitHubProvider(source, ctx, connection);
   const lookup = mergePRLookup(provider, workspace, ctx.flow.destination);
   const attempt = ctx.attempt.id;
   let result;
+  let failure;
   try {
-    await reconcileBossAdmission(boss, ctx, source, workspace, lookup);
-    await requireFinalBatch(boss, ctx, workspace);
+    await timing.measure('boss-reconciliation', undefined, async () => {
+      await reconcileBossAdmission(boss, ctx, source, workspace, lookup);
+      await requireFinalBatch(boss, ctx, workspace);
+    });
     const request = {
       issueId: ctx.issue.id,
       issueNumber: ctx.issue.issueNumber,
@@ -1875,15 +1924,31 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       publishedAt: firstPublication(ctx.flow, workspace.pr),
       batchFinal: ctx.flow.bossBatch,
     };
-    await waitForBoss(boss, request, ctx.signal, ctx.onProgress, ctx.waitAtCheckpoint);
-    const finalBatch = await requireFinalBatch(boss, ctx, workspace);
-    const contribution = await prepareContribution(service, boss, ctx, provider, workspace, connection, lookup);
+    await timing.measure('boss-slot-wait', undefined, async () => {
+      await waitForBoss(boss, request, ctx.signal, ctx.onProgress, ctx.waitAtCheckpoint, timing);
+      timing.mark('boss-slot-granted');
+    });
+    const [finalBatch, contribution] = await timing.measure('boss-assignment', undefined, async () => [
+      await requireFinalBatch(boss, ctx, workspace),
+      await prepareContribution(service, boss, ctx, provider, workspace, connection, lookup),
+    ]);
     requireContributionAssignment(ctx.flow, contribution);
     result = await executeBossMerge(ctx, source, execute, contribution, finalBatch);
-    await reportBossMerge(service, boss, ctx, result, source.config.repository);
+    await timing.measure('boss-result-recording', undefined, () =>
+      reportBossMerge(service, boss, ctx, result, source.config.repository)
+    );
     return result;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt));
+    await timing
+      .measure('boss-slot-release', undefined, () =>
+        boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt))
+      )
+      .catch((error) => {
+        if (!failure) throw error;
+      });
   }
 }
 
