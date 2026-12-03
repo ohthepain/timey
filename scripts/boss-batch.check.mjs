@@ -633,12 +633,13 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.match(delivered.readOnlyReason, /Close it when ready/);
   assert.deepEqual(
     runs.map(({ kind }) => kind),
-    ['focused', 'focused', 'full', 'full', 'full']
+    ['focused', 'focused', 'full', 'full']
   );
-  assert.equal(stored.delivery.tested.commit, runs.at(-1).head);
+  assert.equal(stored.delivery.tested.commit, final.result.head);
+  assert.equal(stored.delivery.tested.verificationCommit, runs.at(-1).head);
   assert.equal(stored.delivery.merge.tree, runs.at(-1).tree);
   assert.equal(stored.delivery.revision, world.refs.get(target));
-  assert.deepEqual(stored.delivery.merge.parents, [runs.at(-1).base, runs.at(-1).head]);
+  assert.deepEqual(stored.delivery.merge.parents, [runs.at(-1).base, final.result.head]);
   assert.deepEqual(final.result.batchDelivery, stored.delivery);
   t.diagnostic(
     JSON.stringify({
@@ -840,7 +841,8 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   assert.deepEqual(stored.included, batch.included);
   assert.equal(stored.deferrals, undefined);
   assert.equal(repair.failure.revision.commit, runs.filter(({ kind }) => kind === 'full')[0].head);
-  assert.equal(stored.delivery.tested.commit, runs.at(-1).head);
+  assert.equal(stored.delivery.tested.commit, result.result.head);
+  assert.equal(stored.delivery.tested.verificationCommit, runs.at(-1).head);
   assert.equal(stored.delivery.merge.tree, runs.at(-1).tree);
   assert.equal(stored.delivery.revision, world.refs.get(target));
   t.diagnostic(JSON.stringify({ repair: repair.failure.revision, delivered: stored.delivery }));
@@ -904,7 +906,13 @@ test('Final Boss publication resolves conflicts and passes the full suite before
   };
   const publish = world.provider.publish;
   world.provider.publish = function (workspace, head, details) {
-    assert.ok(verified.has(head), 'Factory opened a PR without passing the full local suite.');
+    const tested = [...verified];
+    assert.equal(tested.length, 1, 'A verified, unchanged tree must not run the full suite again.');
+    assert.equal(
+      git(f.root, 'rev-parse', head + '^{tree}'),
+      git(f.root, 'rev-parse', tested[0] + '^{tree}'),
+      'Factory opened a PR with a different tree than the tested candidate.'
+    );
     writes.push(workspace.branch === batch.branch ? 'batch PR' : 'repair PR');
     return publish.call(this, workspace, head, details);
   };
@@ -934,7 +942,7 @@ test('Final Boss publication resolves conflicts and passes the full suite before
   });
   assert.deepEqual(writes, ['repair push', 'repair PR', 'batch PR']);
   assert.equal(world.prs.get(result.result.pr).base.ref, target);
-  assert.ok(verified.has(result.result.head));
+  assert.notEqual(result.result.head, [...verified][0]);
 });
 
 test('An unresolved full suite failure leaves the final batch and repair branches unpublished', async (t) => {
@@ -1001,7 +1009,8 @@ test('Boss batch recovery defers an isolated failure and its dependents, then re
   assert.match((await restarted.boss.contribution('dependent')).reason, /requires fault/);
   assert.equal(git(fault.checkout, 'rev-parse', 'HEAD'), batch.included.fault.head);
   assert.ok(world.prs.get(fault.number).merged_at);
-  assert.equal(stored.delivery.tested.commit, runs.at(-1).head);
+  assert.equal(stored.delivery.tested.commit, world.prs.get(finalPR.number).head.sha);
+  assert.equal(stored.delivery.tested.verificationCommit, runs.at(-1).head);
   assert.equal(stored.delivery.merge.tree, runs.at(-1).tree);
   assert.equal(stored.delivery.revision, world.refs.get(target));
   assert.deepEqual(git(f.root, 'ls-tree', '--name-only', world.refs.get(target)).split('\n'), [
@@ -1544,12 +1553,16 @@ const conversationChild = {
   ].map(({ command }) => ({ check: command.join(' '), command })),
 };
 
-for (const coverage of ['missing', 'matching']) {
+for (const coverage of ['missing', 'matching', 'reused']) {
   test(`Boss batch Close retains its one child with ${coverage} feature proof`, { timeout: 15_000 }, async (t) => {
     const { root, service } = captureFixture(t);
     const targetRevision = git(root, 'rev-parse', 'HEAD');
-    const checkoutRevision = addChange(root, 'boss-conversation.txt');
+    const verificationCommit = addChange(root, 'boss-conversation.txt');
     const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+    const checkoutRevision =
+      coverage === 'reused'
+        ? git(root, 'commit-tree', tree, '-p', targetRevision, '-p', verificationCommit, '-m', 'Protected batch repair')
+        : verificationCommit;
     const revision = git(
       root,
       'commit-tree',
@@ -1563,7 +1576,8 @@ for (const coverage of ['missing', 'matching']) {
     );
     git(root, 'branch', 'dev');
     git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
-    const result = conversationDelivery(root, { commit: checkoutRevision, tree }, revision, targetRevision, coverage);
+    const candidate = { commit: checkoutRevision, tree, ...(coverage === 'reused' && { verificationCommit }) };
+    const result = conversationDelivery(root, candidate, revision, targetRevision, coverage);
     const closureRuns = [];
     const opts = conversationBatchOptions(result, closureRuns);
     const config = { repository, target, remote: 'origin' };
@@ -1573,7 +1587,7 @@ for (const coverage of ['missing', 'matching']) {
     const older = generateBatch('previous', { delivery: { pr: 10 }, issueReady: true });
     const batch = generateBatch('current', {
       issueReady: true,
-      included: { [conversationChild.id]: { pr: 1, revision: checkoutRevision, head: checkoutRevision } },
+      included: { [conversationChild.id]: { pr: 1, revision: verificationCommit, head: verificationCommit } },
     });
     git(root, 'branch', batch.branch, checkoutRevision);
     await flows.prepareBossBatch(config, older);
@@ -1789,7 +1803,7 @@ function retainFixture(root, name, data) {
 }
 
 function conversationDelivery(root, candidate, revision, targetRevision, coverage) {
-  const { commit: head, tree } = candidate;
+  const { commit: head, tree, verificationCommit = head } = candidate;
   const checks = [{ name: 'test', conclusion: 'SUCCESS', isRequired: true }];
   const batchDelivery = {
     pr: 200,
@@ -1799,22 +1813,27 @@ function conversationDelivery(root, candidate, revision, targetRevision, coverag
     merge: { commit: revision, tree, parents: [targetRevision, head] },
   };
   const receipt = { candidate, checks, fullSuite: batchDelivery };
-  if (coverage === 'matching') {
+  if (coverage !== 'missing') {
     receipt.bossContributions = [conversationChild];
     const [{ command: focused }, { command: browser }] = conversationChild.requirements;
     receipt.bossChecks = [
-      { candidate, command: focused, exit: 0, log: retainFixture(root, 'boss-command.log', 'Pass') },
+      {
+        candidate: { commit: verificationCommit, tree },
+        command: focused,
+        exit: 0,
+        log: retainFixture(root, 'boss-command.log', 'Pass'),
+      },
     ];
     const scenarios = [{ name: 'Boss conversation', passed: true }];
     receipt.browserReplays = [
       {
-        candidate: { head, tree },
+        candidate: { head: verificationCommit, tree },
         command: browser,
         exit: 0,
         scenarios,
         log: retainFixture(root, 'boss-browser.log', 'Pass'),
         results: retainFixture(root, 'boss-browser.json', {
-          candidate: { revision: head, tree, clean: true },
+          candidate: { revision: verificationCommit, tree, clean: true },
           command: browser,
           passed: true,
           results: scenarios,

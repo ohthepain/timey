@@ -519,7 +519,7 @@ function requireSeparateQueuePR(service, workspace, target, head) {
 async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize) {
   const { head, target } = readiness;
   const identity = mergeWriteIdentity(pr, head, target);
-  if (state.batchFinal) identity.tested = commitIdentity(workspace, head);
+  if (state.batchFinal) identity.tested = verifiedBatchIdentity(workspace, state, head, target);
   if (state.rejoin) identity.rejoin = state.rejoinProof;
   const attempt = ctx.attempt.id;
   const markWrite = () => state.boss?.markWrite(attempt, identity);
@@ -699,7 +699,8 @@ function requireBatchFastForward(workspace, local, remote) {
 }
 
 async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state) {
-  const { head } = state.candidate;
+  const { head, target, tree } = state.candidate;
+  const verified = verifiedBatchIdentity(workspace, state, head, target);
   requireBatchLineage(state.batchFinal, workspace, head);
   const { remote } = deliveryTarget(ctx.flow);
   const base = pr.head.sha;
@@ -731,9 +732,15 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
   const revision = await mergeBatchRepair(state.batchRepair, ctx, repair, state.connection, base, revalidate, timing);
   const actual = await mergedIdentity(provider, revision);
   requireThat(
-    actual.tree === treeOf(workspace) && actual.parents.join(':') === [base, head].join(':'),
+    actual.tree === tree && actual.parents.join(':') === [base, head].join(':'),
     'The protected batch update did not land the prepared candidate.'
   );
+  state.verifiedBatchUpdate = {
+    head: actual.commit,
+    tree: actual.tree,
+    target,
+    verificationCommit: verified.verificationCommit ?? verified.commit,
+  };
   throw pending('Refreshing the final PR after the protected batch update.');
 }
 
@@ -837,6 +844,10 @@ function receiptReplays(state, commit) {
   };
 }
 
+function verifiedReplayCommit({ batchDelivery, head }) {
+  return batchDelivery?.tested?.verificationCommit ?? head;
+}
+
 function repairReplayOrigin(workspace, state, head) {
   return [...state.previousRepairs, ...state.repairHistory.revisions()].findLast(({ candidate }) =>
     repairAncestor(workspace, head, candidate.commit)
@@ -928,6 +939,7 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     state.repairHistory.browserProof(candidate) ?? priorRepairBrowserProof(service.root, ctx.block.attempts, candidate);
   const { checks = [], target: comparisonTarget } = result;
   const browser = state.browser.get(candidate.commit);
+  const replayCommit = verifiedReplayCommit(result);
   return {
     candidate,
     delivered,
@@ -937,10 +949,10 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     workProof: deliveryWorkProof(work, candidate, delivered?.tree, state.orderedBrowserReplays),
     orderedBrowserReplays: state.orderedBrowserReplays,
     repairBrowserProof,
-    ...receiptReplays(state, candidate.commit),
+    ...receiptReplays(state, replayCommit),
     fullSuite: retainedBatchSuite(result.batchDelivery),
     rejoin: result.rejoin,
-    compatibility: state.compatibility.get(candidate.commit + ':' + comparisonTarget),
+    compatibility: state.compatibility.get(replayCommit + ':' + comparisonTarget),
     browser,
     browserProofReason: browser && 'Focused scenarios rerun on this candidate commit and tree.',
   };
@@ -1240,6 +1252,10 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
 async function checkLocalMergeEvidence(service, ctx, workspace, options, state) {
   const { head, target } = state.candidate;
   recordVerificationGate(state, head, target);
+  if (verifiedBatchUpdate(state, head, target, state.candidate.tree)) {
+    requireCleanCandidate(workspace, head);
+    return;
+  }
   await checkMergeCandidate(ctx, workspace, options, state, head, target);
   await checkBossCompatibility(ctx, workspace, options, state);
   await checkCombinedCandidate(ctx, workspace, options, state);
@@ -2071,17 +2087,27 @@ async function recordFinalBatch(state, ctx, workspace, provider, result) {
     result.target = result.batchDelivery.target;
     return;
   }
-  requireThat(
-    state.batchChecked === result.head + ':' + result.target,
-    'The landed batch has no matching full suite result.'
-  );
   result.batchDelivery = await confirmFinalBatch(
     state.boss,
     ctx,
     provider,
     result,
-    commitIdentity(workspace, result.head)
+    verifiedBatchIdentity(workspace, state, result.head, result.target)
   );
+}
+
+function verifiedBatchUpdate(state, head, target, tree) {
+  const update = state.verifiedBatchUpdate;
+  if (!update) return;
+  if ([update.head === head, update.target === target, update.tree === tree].every(Boolean)) return update;
+}
+
+function verifiedBatchIdentity(workspace, state, head, target) {
+  const identity = commitIdentity(workspace, head);
+  const update = verifiedBatchUpdate(state, head, target, identity.tree);
+  if (state.batchChecked === head + ':' + target) return identity;
+  requireThat(update, 'The landed batch has no matching full suite result.');
+  return { ...identity, verificationCommit: update.verificationCommit };
 }
 
 async function confirmFinalBatch(boss, ctx, provider, result, tested) {

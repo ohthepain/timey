@@ -65,6 +65,10 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     drafts: new Map(Object.entries(view.read('flow-drafts', {}))),
     repoFiles: new Map(),
     loading: false,
+    sidebarReading: false,
+    sidebarRefreshQueued: false,
+    sidebarReadAt: 0,
+    sidebarRevision: 0,
     pending: false,
     updatingBranch: null,
     newActionsPaused: false,
@@ -846,8 +850,16 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
           : { nodeId: state.blockId, mode: 'center' };
   }
 
-  function applyView(result, { issueUnavailable = false } = {}) {
-    state.index = { ...state.index, ...result };
+  function applyView(result, { issueUnavailable = false, selectedOnly = false } = {}) {
+    const issues = selectedOnly ? withSelectedRow(state.index.issues, result) : (result.issues ?? state.index.issues);
+    const folders = selectedOnly
+      ? [...new Set([...state.index.folders, ...result.folders])]
+      : (result.folders ?? state.index.folders);
+    state.index = { ...state.index, ...result, issues, folders };
+    if (!selectedOnly) {
+      state.sidebarReadAt = Date.now();
+      state.sidebarRevision++;
+    }
     state.issueUnavailable = issueUnavailable;
     if (issueUnavailable) {
       state.view = null;
@@ -861,21 +873,66 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     confirmObservedClose(result);
   }
 
+  function withSelectedRow(issues, selection) {
+    const id = selection?.issue?.id;
+    if (!id) return issues;
+    const row = selection.issues?.find((issue) => issue.id === id);
+    if (!row) return issues.filter((issue) => issue.id !== id);
+    if (issues.some((issue) => issue.id === id)) return issues.map((issue) => (issue.id === id ? row : issue));
+    return [row, ...issues];
+  }
+
+  async function refreshSidebar(force) {
+    if (state.sidebarReading) {
+      state.sidebarRefreshQueued ||= force;
+      return;
+    }
+    if (!force && Date.now() - state.sidebarReadAt < 60_000) return;
+    state.sidebarReading = true;
+    state.sidebarReadAt = Date.now();
+    const revision = state.sidebarRevision;
+    try {
+      const { issues, folders } = await waitForFlowResponse((signal) => json('/api/flow', { signal }), 15_000);
+      if (
+        state.sidebarRefreshQueued ||
+        !state.issueId ||
+        state.sidebarRevision !== revision ||
+        serverControlUI.isWaitingForServer()
+      )
+        return;
+      state.index.issues = withSelectedRow(issues, state.view);
+      state.index.folders = folders;
+      render();
+    } catch {
+      return;
+    } finally {
+      state.sidebarReading = false;
+      if (state.sidebarRefreshQueued) {
+        state.sidebarRefreshQueued = false;
+        if (state.issueId && !serverControlUI.isWaitingForServer()) void refreshSidebar(true);
+      }
+    }
+  }
+
   async function readFlowSnapshot(issue, refresh, signal) {
     const query = new URLSearchParams();
     if (issue) query.set('issue', issue);
     if (refresh) query.set('refresh', 'true');
-    if (document.documentElement.dataset.projectIssueRequestEmbed === 'true') query.set('view', 'request');
+    const requestOnly = document.documentElement.dataset.projectIssueRequestEmbed === 'true';
+    const selectedOnly = Boolean(issue && !requestOnly);
+    if (requestOnly) query.set('view', 'request');
+    else if (selectedOnly) query.set('view', 'selected');
     const read = () => {
       const params = query.toString();
       return json(params ? '/api/flow?' + params : '/api/flow', { signal });
     };
     try {
-      return { result: await read(), issueUnavailable: false };
+      return { result: await read(), issueUnavailable: false, selectedOnly };
     } catch (error) {
       if (!issue || ![400, 404].includes(error.status) || !/no longer exists|valid saved issue/i.test(error.message))
         throw error;
       query.delete('issue');
+      if (selectedOnly) query.delete('view');
       return { result: await read(), issueUnavailable: true };
     }
   }
@@ -890,7 +947,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     const selected = state.issueId;
     state.loading = true;
     try {
-      const { result, issueUnavailable } = await waitForFlowResponse(
+      const { result, issueUnavailable, selectedOnly } = await waitForFlowResponse(
         (signal) => readFlowSnapshot(selected, remote, signal),
         15_000,
         controller.signal
@@ -905,18 +962,24 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
         : '';
       const { observedAt, remoteObservedAt, remoteAttemptedAt, ...environment } = result.environment || {};
       const { checkedAt, ...storeStatus } = result.storeStatus || {};
-      const fingerprint = JSON.stringify({ ...result, environment, storeStatus });
+      const fingerprint = JSON.stringify({
+        ...result,
+        environment,
+        storeStatus,
+      });
       if (force || recovering || state.snapshotFingerprint !== fingerprint) {
         state.snapshotFingerprint = fingerprint;
-        applyView(result, { issueUnavailable });
+        applyView(result, { issueUnavailable, selectedOnly });
         void refreshIssueStore();
       }
+      if (selectedOnly) void refreshSidebar(force);
     } catch (error) {
       if (error.name === 'AbortError' || sequence !== state.sequence || serverControlUI.isWaitingForServer()) return;
       state.connectionError = `Unable to refresh. ${error.message} The last saved view remains visible.`;
       $('connection-status').className = 'connection offline';
       $('connection-status').innerHTML = '<span class="connection-dot"></span> Reconnecting';
       renderErrors();
+      if (selected && document.documentElement.dataset.projectIssueRequestEmbed !== 'true') void refreshSidebar(false);
     } finally {
       if (sequence === state.sequence) {
         state.loading = false;

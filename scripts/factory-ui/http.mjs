@@ -952,6 +952,7 @@ async function read(service, request, response, owner) {
     '/api/flow': () =>
       flows(service).view(issue(selectedIssue), {
         requestOnly: url.searchParams.get('view') === 'request',
+        selectedOnly: url.searchParams.get('view') === 'selected',
         refresh: url.searchParams.get('refresh') === 'true',
       }),
     '/api/flow-files': () => flows(service).files(issue(selectedIssue)),

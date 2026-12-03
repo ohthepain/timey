@@ -15,12 +15,28 @@ test('Flow navigation loads another issue while an earlier block check is pendin
     issue: { id, title: `Issue ${id}` },
     flow: { revision: 1, blocks: [] },
     branches: [],
+    folders: [],
+    issues: [{ id, title: `Current issue ${id}` }],
   });
-  const state = { issueId: 'one', view: snapshot('one'), sequence: 0, pending: false, loading: false };
+  const state = {
+    issueId: 'one',
+    view: snapshot('one'),
+    index: { issues: [{ id: 'one', title: 'Saved issue one' }], folders: [] },
+    sidebarReadAt: 0,
+    sidebarRevision: 0,
+    sequence: 0,
+    pending: false,
+    loading: false,
+  };
   const release = Promise.withResolvers();
+  const sidebar = Promise.withResolvers();
+  const refreshedSidebar = Promise.withResolvers();
+  let sidebarRequests = 0;
   let action;
   t.after(async () => {
     release.resolve({ ...snapshot('one'), flow: { revision: 99, blocks: [] } });
+    sidebar.resolve({ issues: [] });
+    refreshedSidebar.resolve({ issues: [], folders: [] });
     await action;
     dom.window.close();
   });
@@ -48,16 +64,14 @@ test('Flow navigation loads another issue while an earlier block check is pendin
     serverControlUI: { isWaitingForServer: () => false },
     json: async (path) => {
       requests.push(path);
-      return snapshot(new URL(path, window.location).searchParams.get('issue'));
+      const id = new URL(path, window.location).searchParams.get('issue');
+      return id ? snapshot(id) : sidebarRequests++ === 0 ? sidebar.promise : refreshedSidebar.promise;
     },
     post: async () => {
       posts++;
       return release.promise;
     },
-    applyView: (view) => {
-      state.view = view;
-      render();
-    },
+    confirmObservedClose() {},
     render,
     renderErrors() {},
     refreshIssueStore() {},
@@ -67,7 +81,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
     localStoreControl: () => false,
     showError: (message) => assert.fail(message),
     branchRepairUI: { update() {} },
-    activeBlock: () => null,
+    activeBlock: () => ({}),
     operationPaused: () => false,
     blockDeletionReason: () => null,
     isRunning: () => false,
@@ -85,11 +99,11 @@ test('Flow navigation loads another issue while an earlier block check is pendin
       section('  function readDestination(', '  const initialDestination') +
       section('  async function waitForFlowResponse(', '  function post(') +
       section('  function postFlowAction(', '  window.createInvestigationFollowupsUI(') +
-      section('  async function readFlowSnapshot(', '  async function loadRepoFiles(') +
+      section('  function applyView(', '  async function loadRepoFiles(') +
       section('  async function action(', '  function updateIssueDecisionControls(') +
       section('  function setIssueInputAvailability(', '  function playbackInputTitle(') +
       section('  function navigateWorkspace(', "  window.addEventListener('popstate'") +
-      '; return { action, setBusy, navigateWorkspace };'
+      '; return { action, setBusy, navigateWorkspace, load };'
   )(...Object.values(scope));
   render();
   action = api.action('open-block', { blockId: 'request' });
@@ -101,8 +115,9 @@ test('Flow navigation loads another issue while an earlier block check is pendin
   document.body.append(next);
   next.click();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests, ['/api/flow?issue=two']);
+  assert.deepEqual(requests, ['/api/flow?issue=two&view=selected', '/api/flow']);
   assert.equal($('rename-issue').textContent, 'Issue two');
+  assert.deepEqual(state.index.issues.map(({ title }) => title).sort(), ['Current issue two', 'Saved issue one']);
   assert.equal($('run-block').disabled, true, 'The earlier action still guards mutation controls.');
   assert.equal(await api.action('start', { blockId: 'work' }), null);
   assert.equal(posts, 1, 'Navigation does not permit another mutation while the earlier action is pending.');
@@ -110,6 +125,27 @@ test('Flow navigation loads another issue while an earlier block check is pendin
   await action;
   assert.equal($('rename-issue').textContent, 'Issue two');
   assert.equal(state.view.flow.revision, 1, 'The earlier issue result cannot replace the new selection.');
+  await api.load(true);
+  assert.equal(sidebarRequests, 1, 'An explicit refresh waits for the in-flight sidebar request.');
+  sidebar.resolve({ issues: [{ id: 'four', title: 'Outdated sidebar' }], folders: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sidebarRequests, 2, 'The explicit refresh starts its own sidebar read.');
+  assert.equal(
+    state.index.issues.some(({ id }) => id === 'four'),
+    false
+  );
+  refreshedSidebar.resolve({
+    issues: [
+      { id: 'two', title: 'Older issue two' },
+      { id: 'three', title: 'Issue three' },
+    ],
+    folders: [],
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    state.index.issues.map(({ title }) => title),
+    ['Current issue two', 'Issue three']
+  );
 });
 
 test('proposal deletion waits for confirmation without the ordinary action deadline', async () => {

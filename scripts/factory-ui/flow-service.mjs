@@ -986,8 +986,8 @@ class IssueFlows {
     return selectedRow;
   }
 
-  visibleAnnotations(issues, selected, requestOnly) {
-    const ids = requestOnly ? [] : issues.map(({ id }) => id);
+  visibleAnnotations(issues, selected) {
+    const ids = issues.map(({ id }) => id);
     if (selected) ids.push(selected.id, ...groupChildren(selected).map(({ id }) => id));
     return issueAnnotations(this.service).view(ids);
   }
@@ -1001,15 +1001,16 @@ class IssueFlows {
     }
   }
 
-  async view(id, { requestOnly = false, refresh = false } = {}) {
+  async view(id, { requestOnly = false, selectedOnly = false, refresh = false } = {}) {
     const { ownership, ...storage } = await this.storageView(id, { refresh });
     const issues = this.issues();
     const issue = id ? this.selected(id) : null;
+    const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
     const {
       records: annotations,
       incoming,
       warning: annotationsWarning,
-    } = await this.visibleAnnotations(issues, issue, requestOnly);
+    } = await this.visibleAnnotations(visibleIssues, issue);
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const { entries: catalog, errors: catalogErrors } = this.catalog.read();
     const branchView = await this.branchView(requestOnly);
@@ -1017,17 +1018,10 @@ class IssueFlows {
     const assignableFolders = folderSnapshot.folders.filter((folder) => folder.id && !folder.duplicate);
     const folderSettings = requestOnly ? assignableFolders : folderSnapshot.folders;
     const resolveFolder = folderSnapshot.resolve;
-    const index = requestOnly
-      ? []
-      : issues.map((issue) =>
-          this.indexIssue(
-            issue,
-            this.read(issue, catalog, assignableFolders, resolveFolder),
-            issues,
-            resolveFolder,
-            badgeIndex
-          )
-        );
+    const readFlow = (issue) => this.read(issue, catalog, assignableFolders, resolveFolder);
+    const index = visibleIssues.map((issue) =>
+      this.indexIssue(issue, readFlow(issue), issues, resolveFolder, badgeIndex)
+    );
     const data = {
       ...storage,
       ...(annotationsWarning && { annotationsWarning }),
@@ -1061,7 +1055,7 @@ class IssueFlows {
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
     const closureWasBusy = this.closureBusy(id);
-    const observedFlow = this.read(issue, catalog, assignableFolders, resolveFolder);
+    const observedFlow = readFlow(issue);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const environment = await this.observer.observe(observedFlow, { refresh });
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
@@ -1137,7 +1131,7 @@ class IssueFlows {
           ['branch', 'skill', 'model', 'effort'].includes(key)
         ),
       },
-      grouping: this.groupingView(issue, flow, issues, index, badgeIndex),
+      grouping: this.groupingView(issue, flow, issues, index, badgeIndex, selectedOnly ? readFlow : null),
       annotations: annotations
         .filter(({ issueId }) => issueId === id)
         .map((record) => this.annotationWithVersion(record)),
@@ -1203,16 +1197,27 @@ class IssueFlows {
       })
     );
   }
-  groupingView(issue, flow, issues, index, badgeIndex) {
+  groupingView(issue, flow, issues, index, badgeIndex, readFlow) {
     const grouping = this.groups.view(issue, flow, issues);
     if (grouping) {
       const byId = new Map(index.map((row) => [row.id, row.badges]));
       for (const child of grouping.children) {
-        child.badges = byId.get(child.id) ?? issueBadges(child, badgeIndex, { masterId: issue.id });
+        const current = readFlow && issues.find(({ id }) => id === child.id);
+        child.badges =
+          byId.get(child.id) ?? this.groupingChildBadges(child, current, issue.id, issues, badgeIndex, readFlow);
         child.incomingReferenceCount = badgeIndex.incoming.get(child.id)?.length;
       }
     }
     return grouping;
+  }
+  groupingChildBadges(child, current, masterId, issues, badgeIndex, readFlow) {
+    if (!current) return issueBadges(child, badgeIndex, { masterId });
+    return issueBadges(current, badgeIndex, {
+      masterId: this.groups.masterId(current.id, issues),
+      approvals: this.agentApprovals(current.id),
+      flow: readFlow(current),
+      root: this.service.root,
+    });
   }
   populateBlockDetails(flow, issue, catalog) {
     const definitions = definitionMap(catalog);

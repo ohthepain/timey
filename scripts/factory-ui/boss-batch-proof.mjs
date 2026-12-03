@@ -186,12 +186,19 @@ function proofResult(record) {
 
 function requirementVerdict(requirement, records, candidate) {
   const matching = records.filter((record) => matchesRequirement(requirement, record));
-  const current = matching.filter((record) => matchesCandidate(record.candidate, candidate));
+  const current = matching.filter((record) => matchesVerifiedCandidate(record.candidate, candidate));
   const passed = current.findLast((record) => record.exit === 0 && record.valid);
   if (passed) return { ...requirement, status: 'satisfied', ...proofResult(passed) };
   const last = current.at(-1);
   const reason = outstandingReason(last, matching, records, candidate);
   return { ...requirement, status: 'unresolved', reason, ...proofResult(last ?? matching.at(-1)) };
+}
+
+function matchesVerifiedCandidate(observed, candidate) {
+  return (
+    matchesCandidate(observed, candidate) ||
+    (candidate.verificationCommit && matchesCandidate(observed, { ...candidate, head: candidate.verificationCommit }))
+  );
 }
 
 function outstandingReason(current, matching, records, candidate) {
@@ -232,7 +239,8 @@ export function bossClosureProof(root, file, candidate, sealedContributions) {
   const base = { kind: 'boss-batch', candidate, ...suite };
   if (!contributions) return { ...base, children: [], scopeUnavailable: true };
   const records = proofRecords(root, receipt);
-  return { ...base, children: contributions.map((child) => evaluateContribution(child, records, candidate)) };
+  const verified = { ...candidate, verificationCommit: suite.fullSuite?.tested.verificationCommit };
+  return { ...base, children: contributions.map((child) => evaluateContribution(child, records, verified)) };
 }
 
 function matchingBatchReceipt(root, file, candidate) {

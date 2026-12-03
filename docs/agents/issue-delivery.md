@@ -23,9 +23,11 @@ For a sealed Boss batch, Merge fetches the destination and prepares the combined
 candidate locally before opening the final pull request. It resolves conflicts
 and runs the full local suite and compatibility checks on that candidate. A
 protected batch repair goes through the same local gates before Factory pushes
-its repair branch or opens its PR. If the destination advances during the checks,
-Factory fetches it and verifies the updated combination. GitHub's required checks
-still gate both protected merges.
+its repair branch or opens its PR. When GitHub confirms the repair merge has the
+expected parents and preserves the verified tree, Factory reuses the local results
+against the same destination commit and records the commit the checks actually ran
+on. If the destination advances, Factory fetches it and verifies the updated
+combination. GitHub's required checks still gate both protected merges.
 
 When GitHub confirms the final PR has already merged, Factory records the
 confirmed merge and completes Merge without rerunning the local suite. Close
