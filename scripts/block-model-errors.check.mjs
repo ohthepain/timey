@@ -92,7 +92,9 @@ test('Resume retains actionable inherited settings errors before starting any wo
   );
   const before = read().blocks;
   await action('play');
-  await new Promise(setImmediate);
+  const deadline = Date.now() + 5000;
+  while (flows.autoplay.get(id)?.mode !== 'paused' && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(flows.autoplay.get(id).mode, 'paused');
   assert.deepEqual(read().blocks, before);
   assert.equal(calls.length, 0);

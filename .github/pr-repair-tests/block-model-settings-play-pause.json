@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Resume pauses after recording inherited settings errors",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Resume retains actionable inherited settings errors before starting any work$",
+    "scripts/block-model-errors.check.mjs"
+  ],
+  "expectedTests": ["Resume retains actionable inherited settings errors before starting any work"],
+  "source": {
+    "attemptId": "42583f06-68b4-4316-acf2-b65bfd544955",
+    "checkout": "2839820b4485c6b85dd605a14e787ec54bbd9c7c",
+    "tree": "2277785d8df747f605bb5953665e99979b994c8d"
+  }
+}
