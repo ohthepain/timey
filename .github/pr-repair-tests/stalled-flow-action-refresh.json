@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "A missing Flow action response recovers the issue controls without resubmitting",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--interface-state", "--stalled-flow-action"],
+  "source": {
+    "attemptId": "8cf0ec8a-23e9-4922-a846-7249ddc3c1a9",
+    "checkout": "2e1970ea94b7eca96ef3d5643c4af45828fbae51",
+    "tree": "2d75def462e3a9abc14844410c5c2effbcc7a28d"
+  }
+}
