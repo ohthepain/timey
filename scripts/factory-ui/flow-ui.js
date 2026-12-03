@@ -1342,7 +1342,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   function issueRowStatus(issue) {
     if (issue.status === 'merged') return 'completed';
-    if (issue.status === 'closed') return issue.status;
+    if (['closed', 'resolved'].includes(issue.status)) return issue.status;
     if (issue.paused) return 'paused';
     if (issue.humanInput) return 'needs-input';
     return (issue.waitingForApproval ? null : issue.flowOutcome) || issue.status;
@@ -4061,6 +4061,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function issueHeadingStatus(issue) {
+    if (issue?.status === 'resolved') return 'Resolved';
     if (state.view?.humanInput) return 'Needs your input';
     return issue?.bossBatch?.status || words(issue?.status || 'new');
   }
@@ -4086,7 +4087,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       (awaitingClose
         ? issue.batchDeliveryPending
           ? issue.readOnlyReason
-          : 'Merged. This issue is read-only. Close it when ready.'
+          : `${issue.status === 'resolved' ? 'Resolved' : 'Merged'}. This issue is read-only. Close it when ready.`
         : '');
   }
 

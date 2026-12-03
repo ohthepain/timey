@@ -68,21 +68,27 @@
       return panel.querySelector('#close-with-unresolved-proof')?.checked ? { closeWithUnresolvedProof: true } : {};
     }
 
+    function closureFields({ decision }, reasons, sharedQueue) {
+      const fixedUnavailable = decision.resolved === false && !decision.cleanupOnly;
+      const explanation = closureExplanation(decision.cleanupOnly, sharedQueue);
+      const options = reasons.map((choice) => reasonOption(choice, fixedUnavailable)).join('');
+      const placeholder = fixedUnavailable ? '<option value="" selected disabled>Choose a reason</option>' : '';
+      return `<p>${explanation}</p>
+        ${fixedUnavailable ? '<p>Fixed becomes available after this issue is Resolved.</p>' : ''}
+        <label>Reason<select class="closure-reason" id="closure-reason" aria-label="Reason">${placeholder}${options}</select></label>
+        <label>Details or related issue (optional)<textarea id="reopen-reason" maxlength="4000"></textarea></label>`;
+    }
+
+    function closureExplanation(cleanupOnly, sharedQueue) {
+      if (sharedQueue) return sharedExplanation;
+      if (cleanupOnly) return 'Review the resources before running Cleanup.';
+      return 'Fixed requires the existing acceptance checks.';
+    }
+
     function initializeFields(session, reasons, sharedQueue) {
-      const explanation = sharedQueue
-        ? sharedExplanation
-        : session.decision.cleanupOnly
-          ? 'Review the resources before running Cleanup.'
-          : 'Fixed requires the existing acceptance checks.';
-      const options = reasons.map(reasonOption).join('');
-      session.heading.insertAdjacentHTML(
-        'afterend',
-        `<p>${explanation}</p>
-        <label>Reason<select class="closure-reason" id="closure-reason" aria-label="Reason">${options}</select></label>
-        <label>Details or related issue (optional)<textarea id="reopen-reason" maxlength="4000"></textarea></label>`
-      );
+      session.heading.insertAdjacentHTML('afterend', closureFields(session, reasons, sharedQueue));
       const reason = panel.querySelector('#closure-reason');
-      selectSuggestedReason(reason, reasons, session.decision.suggestedResolution);
+      selectSuggestedReason(reason, session.decision.suggestedResolution);
       addRetroChoice(session, reason);
       if (session.decision.cleanupOnly) {
         reason.closest('label').hidden = true;
@@ -90,7 +96,11 @@
         reason.value = session.decision.resolution || reason.value;
       }
       if (!session.decision.cleanupOnly || !reason.value) {
-        approve.disabled = !reason.value;
+        const updateApproval = () => {
+          approve.disabled = !reason.value;
+        };
+        reason.addEventListener('change', updateApproval);
+        updateApproval();
         return;
       }
       panel.insertAdjacentHTML('beforeend', '<fieldset id="cleanup-options"></fieldset>');
@@ -98,8 +108,9 @@
       void loadCleanup(session, reason.value);
     }
 
-    function selectSuggestedReason(select, reasons, suggestion) {
-      if (reasons.some((item) => item.id === suggestion)) select.value = suggestion;
+    function selectSuggestedReason(select, suggestion) {
+      if ([...select.options].some((option) => option.value === suggestion && !option.disabled))
+        select.value = suggestion;
     }
 
     function addRetroChoice(session, reason) {
@@ -190,7 +201,7 @@
     function decision() {
       const resolution = panel.querySelector('#closure-reason').value;
       const selected = [...selectedItems()];
-      const { fixedRetroDefault, suggestedResolution, ...decision } = current.decision;
+      const { fixedRetroDefault, suggestedResolution, resolved, ...decision } = current.decision;
       return {
         ...decision,
         reason: panel.querySelector('#reopen-reason').value,
@@ -358,9 +369,9 @@
     return replay.coversEarlierCheck ? 'Final browser replay' : 'Partial final browser replay';
   }
 
-  function reasonOption(choice) {
-    const selected = choice.id === 'fixed' ? ' selected' : '';
-    return `<option value="${esc(choice.id)}"${selected}>${esc(choice.label)} — ${esc(choice.description)}</option>`;
+  function reasonOption(choice, fixedUnavailable) {
+    const attributes = choice.id === 'fixed' ? (fixedUnavailable ? ' disabled' : ' selected') : '';
+    return `<option value="${esc(choice.id)}"${attributes}>${esc(choice.label)} — ${esc(choice.description)}</option>`;
   }
 
   function cleanupSelections(resources, selections) {

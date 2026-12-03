@@ -1,3 +1,9 @@
+import {
+  localResolutionActivation,
+  resolutionActivation,
+  resolutionRequired,
+  resolvedStrategyDelivery,
+} from './issue-resolution.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
@@ -177,11 +183,21 @@ async function decideWithoutFlowClosure(service, value, artifact) {
 
 async function fixedAcceptanceArtifact(service, value) {
   if (value.flowRevision !== undefined) {
-    const artifact = await flows(service).manualClosureArtifact(value.issueId, value.flowRevision);
-    if (artifact) return artifact;
+    const workflow = flows(service);
+    const issue = workflow.selected(value.issueId);
+    if (!(await workflow.issueResolved(issue))) await recoverMergedStrategyDelivery(service, issue);
+    return workflow.manualClosureArtifact(value.issueId, value.flowRevision);
   }
-  const issue = readQueue(service.root).issues.find((entry) => entry.id === value.issueId);
-  if (issue) await recoverMergedStrategyDelivery(service, issue);
+  const issue = readQueue(service.root, { issueId: value.issueId }).issues.find(({ id }) => id === value.issueId);
+  requireThat(issue, 'Choose a saved issue.');
+  const activation = await resolutionActivation(service);
+  await recoverMergedStrategyDelivery(service, issue);
+  if (existsSync(join(service.root, '.issues/flows', issue.id, 'flow.json'))) {
+    await flows(service).requireResolved(issue.id);
+  } else {
+    const work = service.lifecycleRuns[issue.id]?.work;
+    requireThat(work && activation && resolvedStrategyDelivery(work, activation), resolutionRequired);
+  }
   return null;
 }
 
@@ -700,6 +716,7 @@ export function createFactoryServer(service, options = {}) {
   });
   server.instanceId = randomBytes(16).toString('hex');
   if (service.reviewMode !== 'preview') {
+    service.localResolutionActivation = localResolutionActivation(service.root, new Date().toISOString());
     if (options.restart) service.autoRestart = createBossAutoRestart(service, server.instanceId, options.bossSpeech);
     attachFixer(service, server.instanceId, options.fixer);
   }
@@ -1073,7 +1090,7 @@ async function closureReviewAction(service, { id, action, comment }) {
     'This closure is no longer eligible to reopen. Refresh the review list.'
   );
   return decideIssueAndCleanup(service, {
-    ...issueClosureContext(service, issueId, true),
+    ...(await issueClosureContext(service, issueId, true)),
     kind: 'reopen',
     flowRevision: workflow.read(issue).revision,
     reason: comment,
@@ -1085,7 +1102,7 @@ function closureReportLocation(root, issueId, reopen) {
   return existsSync(storedIssuePath(root, issueId, 'closed')) ? 'closed' : 'archive';
 }
 
-function issueClosureContext(service, issueId, reopen) {
+async function issueClosureContext(service, issueId, reopen) {
   requireThat(typeof issueId === 'string' && /^[\w-]+$/.test(issueId), 'Choose a valid saved issue ID.');
   const location = closureReportLocation(service.root, issueId, reopen);
   const queue = readQueue(service.root, { location, issueId });
@@ -1095,7 +1112,10 @@ function issueClosureContext(service, issueId, reopen) {
     issue && closed === reopen,
     reopen ? 'This issue is no longer closed.' : 'This issue is no longer open. Refresh to see its saved closure.'
   );
-  return issueClosurePreview(service, issue, queue);
+  return {
+    ...issueClosurePreview(service, issue, queue),
+    resolved: !reopen && (await flows(service).issueResolved(issue)),
+  };
 }
 
 function issueResponse(service, owner, id) {

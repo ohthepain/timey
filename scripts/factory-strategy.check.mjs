@@ -491,6 +491,8 @@ test('external delivery requires a merged PR to the configured target, current t
 
 test('Fixed acceptance recovers a merged PR after its strategy run was cancelled', async (t) => {
   const f = fixture(t);
+  const mergedAt = new Date().toISOString();
+  f.service.localResolutionActivation = { at: mergedAt };
   const queue = readQueue(f.queue.root);
   const issue = queue.issues[0];
   const run = f.service.store.add({ id: issue.id }, 'issue-work', queue.head);
@@ -519,7 +521,7 @@ test('Fixed acceptance recovers a merged PR after its strategy run was cancelled
       targetRevision: 'target-sha',
       branch: 'codex/issue-fixture',
       head: 'merged-head',
-      mergedAt: '2026-11-07T11:00:00Z',
+      mergedAt,
       mergeCommit: 'merge-sha',
       checks: [{ name: 'Verify', conclusion: 'SUCCESS' }],
       files: ['src/feature.ts'],
@@ -1653,13 +1655,18 @@ test('readiness reconciles a merged candidate and records its latest check attem
   const result = await f.ready();
   assert.equal(result.merged, true);
   assert.equal(result.merge.revision, 'merged');
+  assert.equal(result.merge.mergedAt, f.pr.merged_at);
+  assert.equal(result.merge.branch, f.pr.base.ref);
   assert.deepEqual(result.checks, f.settings.checks.slice(1));
 });
 
 test('the GitHub merge request pins the exact head and uses an ordinary merge commit', async () => {
   const f = providerFixture();
   f.provider.inspect = () => ({ ...f.pr, merged_at: 'now', merge_commit_sha: 'merged' });
-  assert.equal((await f.provider.merge(12, 'head')).revision, 'merged');
+  const merge = await f.provider.merge(12, 'head');
+  assert.equal(merge.revision, 'merged');
+  assert.equal(merge.mergedAt, 'now');
+  assert.equal(merge.branch, f.pr.base.ref);
   assert.deepEqual(f.commands[1], [
     'api',
     'repos/fixture/timey/pulls/12/merge',

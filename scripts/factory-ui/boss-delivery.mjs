@@ -233,6 +233,7 @@ function contributionStatus(target, issue) {
     branch: batch.branch,
     branches: contributionBranches(batch, entry),
     status: integrationStatus(batch, integrated),
+    delivery: batch.delivery,
     issueReady: Boolean(batch.issueReady),
   };
 }

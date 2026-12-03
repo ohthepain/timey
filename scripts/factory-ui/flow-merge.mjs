@@ -2219,7 +2219,8 @@ function verifiedBatchIdentity(workspace, state, head, target) {
 
 async function confirmFinalBatch(boss, ctx, provider, result, tested) {
   const merge = await confirmTestedMerge(provider, result, tested);
-  const delivery = { pr: result.pr, revision: result.revision, target: result.target, tested, merge };
+  const { pr, revision, target, branch, mergedAt } = result;
+  const delivery = { pr, revision, target, tested, merge, branch, mergedAt };
   await deliverBatch(boss, ctx.issue.id, delivery);
   return delivery;
 }
