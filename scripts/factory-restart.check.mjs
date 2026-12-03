@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   realpathSync,
-  cpSync,
   mkdirSync,
   readFileSync,
   symlinkSync,
@@ -17,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { restartFactory } from './factory-restart.mjs';
 import { startFactory, waitFor, portReleased } from './factory-deploy-transport.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
@@ -92,9 +92,7 @@ async function fixture(t) {
     join(f.queue.root, '.issues/20261025-one.md'),
     '---\nid: 20261025-one\ntitle: Actual issue\nstate: verify\n---\nActual issue\n'
   );
-  cpSync(resolve('scripts'), join(f.source.root, 'scripts'), { recursive: true });
-  cpSync(resolve('.github/pr-repair-tests'), join(f.source.root, '.github/pr-repair-tests'), { recursive: true });
-  cpSync(resolve('factory'), join(f.source.root, 'factory'), { recursive: true });
+  copyFactoryInstallation(f.source.root);
   writeFileSync(join(f.source.root, '.gitignore'), '.issues/\nnode_modules\n');
   writeFileSync(join(f.source.root, 'package.json'), '{"type":"module"}\n');
   symlinkSync(resolve('node_modules'), join(f.source.root, 'node_modules'), 'dir');

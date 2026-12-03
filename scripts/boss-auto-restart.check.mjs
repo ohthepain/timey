@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { portReleased, waitFor } from './factory-deploy-transport.mjs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { git } from './factory-ui/common.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 
@@ -95,9 +95,7 @@ function prepareCheckouts(root) {
   initializeGit(upstream);
   initializeGit(project);
   git(project, 'commit', '--allow-empty', '-m', 'Disposable Factory project');
-  cpSync(resolve('scripts'), join(upstream, 'scripts'), { recursive: true });
-  cpSync(resolve('.github/pr-repair-tests'), join(upstream, '.github/pr-repair-tests'), { recursive: true });
-  cpSync(resolve('factory'), join(upstream, 'factory'), { recursive: true });
+  copyFactoryInstallation(upstream);
   writeFileSync(join(upstream, '.gitignore'), '.issues/\nnode_modules\ncollision.txt\n');
   writeFileSync(join(upstream, 'package.json'), '{"type":"module"}\n');
   writeFileSync(join(upstream, 'scripts/factory-ui.mjs'), launcher);

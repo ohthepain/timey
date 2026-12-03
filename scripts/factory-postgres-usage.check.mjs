@@ -10,6 +10,8 @@ import pg from 'pg';
 import { git } from './factory-ui/common.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
+import { createFactoryPool } from './factory-ui/stores/postgres-connection.mjs';
+import { resetPostgresCalls } from '../src/server/postgres-call-history.mjs';
 
 const require = createRequire(import.meta.url);
 const playwrightRequire = createRequire(require.resolve('@playwright/cli/package.json'));
@@ -108,20 +110,102 @@ function projectFixture(output, connectionString) {
   return project;
 }
 
-test('Issue Storage reads current indexed PostgreSQL sizes on open and refresh', async (context) => {
+async function countsOnPage(page, reads, writes) {
+  await page.getByRole('button', { name: `PostgreSQL calls: ${reads} reads, ${writes} writes`, exact: true }).waitFor();
+  return {
+    reads: Number(await page.locator('#postgres-call-reads').innerText()),
+    writes: Number(await page.locator('#postgres-call-writes').innerText()),
+  };
+}
+
+async function observeHeader(page) {
+  const layout = await page.locator('.factory-header').evaluate((header) => {
+    const bounds = (selector) => header.querySelector(selector).getBoundingClientRect().toJSON();
+    return {
+      tabs: bounds('[role="tablist"]'),
+      github: bounds('#github-calls-button'),
+      postgres: bounds('#postgres-calls-button'),
+      codex: bounds('#diagnostics-trigger'),
+      followsGitHub: header.querySelector('#github-calls-button').nextElementSibling.id === 'postgres-calls-button',
+    };
+  });
+  assert.equal(layout.followsGitHub, true);
+  assert.ok(layout.postgres.top >= layout.tabs.bottom);
+  assert.ok(layout.postgres.left >= layout.github.right && layout.postgres.left < layout.codex.left);
+  const midY = (box) => box.y + box.height / 2;
+  assert.ok(Math.abs(midY(layout.github) - midY(layout.postgres)) < 1);
+  return layout;
+}
+
+async function exerciseCalls(page, pool) {
+  const initial = await countsOnPage(page, 0, 0);
+  assert.equal((await pool.query({ text: 'SELECT $1::integer AS value', values: [17] })).rows[0].value, 17);
+  const afterRead = await countsOnPage(page, 1, 0);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'WITH inserted AS (INSERT INTO factory.store_operations VALUES ($1) RETURNING id) SELECT id FROM inserted',
+      [0]
+    );
+    await client.query('COMMIT');
+  } finally {
+    client.release();
+  }
+  return { initial, afterRead, afterWrite: await countsOnPage(page, 1, 1) };
+}
+
+async function backgroundDiskRefresh(page, open, usage, expected) {
+  const response = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/issue-store-disk-usage' && response.ok()
+  );
+  await open();
+  const displayed = await compareDisplay(usage, expected);
+  return { displayed, request: new URL((await response).url()).pathname, counts: await countsOnPage(page, 2, 1) };
+}
+
+async function observeCallHistory(page, output) {
+  const trigger = page.locator('#postgres-calls-button');
+  const panel = page.locator('#postgres-calls:popover-open');
+  await trigger.click();
+  const rows = panel.getByRole('listitem');
+  const headings = ['Read · SELECT', 'Control · COMMIT', 'Write · INSERT', 'Control · BEGIN', 'Read · SELECT'];
+  assert.deepEqual(await rows.locator('strong').allTextContents(), headings);
+  const rendered = await rows.allInnerTexts();
+  for (const row of rendered) assert.match(row, /Factory · .+ · (?:\d+ ms|\d+\.\d+ s)\s+Succeeded/);
+  const response = await page.request.get('/api/postgres-calls');
+  assert.equal(response.status(), 200);
+  const snapshot = await response.json();
+  assert.deepEqual(
+    snapshot.calls.map(({ operation }) => operation),
+    ['SELECT', 'COMMIT', 'INSERT', 'BEGIN', 'SELECT']
+  );
+  const screenshot = 'postgres-call-monitor.png';
+  await page.screenshot({ path: join(output, screenshot) });
+  await trigger.click();
+  return { screenshot, rendered, snapshot };
+}
+
+test('PostgreSQL header tracks real reads, writes, and the automatic Issue Storage refresh', async (context) => {
   const cleanup = [];
   context.after(async () => {
     for (const close of cleanup) await close();
   });
-  const evidence = join(import.meta.dirname, '../.issues/evidence');
+  const evidence = join(import.meta.dirname, '../.tmp/postgres-monitor');
   mkdirSync(evidence, { recursive: true });
-  const output = mkdtempSync(join(evidence, 'postgres-disk-usage-'));
+  const output = mkdtempSync(join(evidence, 'browser-'));
+  process.env.XDG_STATE_HOME = join(output, 'state');
   const connectionString = await postgresFixture(cleanup, output);
   const db = new pg.Client({ connectionString });
   await db.connect();
   cleanup.unshift(() => db.end());
   await makeTables(db);
   const project = projectFixture(output, connectionString);
+  const monitored = createFactoryPool(
+    { connectionString, userEnv: 'FACTORY_USAGE_TEST_DB_USER', passwordEnv: 'FACTORY_USAGE_TEST_DB_PASSWORD' },
+    { root: project }
+  );
+  cleanup.unshift(() => monitored.end());
   const server = createFactoryServer(new FactoryUI(project, { preview: true }), { projectAccountOrigin: '' });
   const port = await listen(server);
   cleanup.unshift(() => {
@@ -130,23 +214,29 @@ test('Issue Storage reads current indexed PostgreSQL sizes on open and refresh',
   });
   const browser = await chromium.launch({ channel: 'chrome' });
   cleanup.unshift(() => browser.close());
-  const page = await browser.newPage();
-  await page.goto(`http://127.0.0.1:${port}/`);
+  const baseURL = `http://127.0.0.1:${port}`;
+  const page = await browser.newPage({ baseURL, viewport: { width: 1440, height: 900 } });
+  await page.goto('/');
   const settings = page.locator('#project-settings-view');
   const open = async () => {
     await page.locator('#project-settings').click();
     await settings.getByRole('link', { name: 'Issue Storage', exact: true }).click();
   };
   const usage = settings.getByRole('group', { name: 'Usage fixture · postgres' }).locator('[data-store-usage]');
+  const layout = await observeHeader(page);
+  const counts = await exerciseCalls(page, monitored);
   const original = await postgresSizes(db);
-  await open();
-  const opened = await compareDisplay(usage, original);
-  assert.equal(opened.postgres.tables[0].name, 'store_records');
+  const automaticRefresh = await backgroundDiskRefresh(page, open, usage, original);
+  assert.equal(automaticRefresh.displayed.postgres.tables[0].name, 'store_records');
 
   await db.query('INSERT INTO factory.store_operations SELECT generate_series(1, 30000)');
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  const history = await observeCallHistory(page, output);
   const grown = await postgresSizes(db);
   assert.notEqual(grown.total, original.total);
   assert.equal(grown.tables[0].name, 'store_operations');
+  await open();
+  await compareDisplay(usage, grown);
   await usage.getByRole('button', { name: 'Refresh' }).click();
   const refreshed = await compareDisplay(usage, grown);
 
@@ -156,8 +246,29 @@ test('Issue Storage reads current indexed PostgreSQL sizes on open and refresh',
   assert.notEqual(latest.total, grown.total);
   await open();
   const reopened = await compareDisplay(usage, latest);
-  await page.screenshot({ path: join(output, 'postgres-disk-usage.png'), fullPage: true });
-  const proof = join(output, 'postgres-disk-usage.json');
-  writeFileSync(proof, JSON.stringify({ opened, refreshed, reopened }, null, 2) + '\n');
-  console.log(`Postgres disk usage evidence: ${proof}`);
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  await countsOnPage(page, 5, 1);
+  await page.locator('#postgres-calls-button').click();
+  resetPostgresCalls();
+  const afterReset = await countsOnPage(page, 0, 0);
+  await page.getByText('No PostgreSQL calls yet.', { exact: true }).waitFor();
+  const proof = join(output, 'postgres-call-monitor.json');
+  writeFileSync(
+    proof,
+    JSON.stringify(
+      {
+        commit: git(import.meta.dirname, 'rev-parse', 'HEAD'),
+        layout,
+        counts,
+        automaticRefresh,
+        history,
+        refreshed,
+        reopened,
+        afterReset,
+      },
+      null,
+      2
+    ) + '\n'
+  );
+  console.log(`PostgreSQL monitor evidence: ${proof}`);
 });

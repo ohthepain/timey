@@ -196,6 +196,7 @@ const assets = [
   'project-settings.css',
   'project-asset-storage.css',
   'github-calls-ui.js',
+  'postgres-calls-ui.js',
   'github-calls.css',
   'diagnostics-ui.js',
   'diagnostics.css',
