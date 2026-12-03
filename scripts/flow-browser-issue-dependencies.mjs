@@ -10,7 +10,7 @@ import { readRuntime } from './factory-ui/runtime.mjs';
 function installedFactory(root, output) {
   const checkout = join(output, 'dependency-runner');
   mkdirSync(checkout);
-  for (const directory of ['scripts', 'factory', '.github/pr-repair-tests']) {
+  for (const directory of ['scripts', 'factory', 'src/server', '.github/pr-repair-tests']) {
     cpSync(join(root, directory), join(checkout, directory), { recursive: true });
   }
   symlinkSync(join(root, 'node_modules'), join(checkout, 'node_modules'), 'dir');
