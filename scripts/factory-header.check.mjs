@@ -42,19 +42,16 @@ async function readHeader(page, url, revision) {
   await page.goto(url);
   const header = page.getByRole('banner', { name: 'Factory' });
   const button = header.getByRole('button', { name: `Copy Factory revision ${revision}` });
-  const bounds = await button.boundingBox();
-  assert.ok(bounds);
-  const headerBounds = await header.boundingBox();
-  const settings = await header.getByRole('button', { name: 'Factory settings', exact: true }).boundingBox();
-  assert.ok(settings);
-  const gap = settings.x - (bounds.x + bounds.width);
+  await button.waitFor();
+  const { bounds, settings, rightEdge } = await header.evaluate((element) => ({
+    bounds: element.querySelector('#factory-revision').getBoundingClientRect().toJSON(),
+    settings: element.querySelector('#project-settings').getBoundingClientRect().toJSON(),
+    rightEdge: element.getBoundingClientRect().right - parseFloat(getComputedStyle(element).paddingRight),
+  }));
+  const gap = settings.left - bounds.right;
   assert.ok(gap >= 0 && gap < 10, 'The revision is immediately to the left of Factory settings');
   assert.ok(Math.abs(bounds.y + bounds.height / 2 - settings.y - settings.height / 2) <= 1, 'They share a row');
-  const rightPadding = await header.evaluate((element) => parseFloat(getComputedStyle(element).paddingRight));
-  assert.ok(
-    Math.abs(settings.x + settings.width + rightPadding - headerBounds.x - headerBounds.width) <= 1,
-    'Factory settings is at the right edge'
-  );
+  assert.ok(Math.abs(settings.right - rightEdge) <= 1, 'Factory settings is at the right edge');
   assert.equal(await header.getByText(/^flow$/i).count(), 0);
   assert.equal(await page.locator('#issue-flow-menu').count(), 1);
   const displayed = await button.innerText();
