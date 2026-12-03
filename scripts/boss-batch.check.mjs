@@ -1599,7 +1599,8 @@ test('GitHub workflow routing retains Verify on the final PR and on other target
   assert.ok(verify.jobs.test.needs.includes('timey-browser'));
   assert.match(verify.jobs.early.if, /github\.base_ref != 'number_2'/);
   assert.match(verify.jobs.early.if, /startsWith\(github\.head_ref, 'boss\/batch\/'\)/);
-  assert.match(verify.jobs.test.steps.at(-1).run, /BOSS_MERGE_REQUIRED[\s\S]*process\.exit\(1\)/);
+  const gate = verify.jobs.test.steps.find(({ name }) => name === 'Require all suites to pass');
+  assert.match(gate?.run, /BOSS_MERGE_REQUIRED[\s\S]*process\.exit\(1\)/);
 });
 
 test('protected batch branches require their intended GitHub Actions job before Merge', async () => {
