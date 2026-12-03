@@ -291,5 +291,7 @@
 
   window.addEventListener('factory-sources-changed', () => void refresh());
   document.addEventListener('visibilitychange', () => void refresh());
-  void refresh();
+  const ready = window.factoryIssueStartup?.ready;
+  if (ready) void ready.then(refresh);
+  else void refresh();
 })();

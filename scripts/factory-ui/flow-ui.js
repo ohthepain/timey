@@ -6,6 +6,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   const $ = (id) => document.getElementById(id);
   const view = window.timeyView;
+  const startup = window.factoryIssueStartup;
   const inboxFiltersKey = 'factory.inbox.filters';
 
   function readInboxFilters() {
@@ -163,9 +164,12 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   function showAppState(result) {
     stopApp.hidden = !result.managed;
   }
-  void json('/api/project-app')
-    .then(showAppState)
-    .catch(() => {});
+  function readAppState() {
+    return json('/api/project-app')
+      .then(showAppState)
+      .catch(() => {});
+  }
+  void (startup ? startup.ready.then(readAppState) : readAppState());
   appButton.addEventListener('click', async () => {
     if (appButton.disabled) return;
     const tab = window.open('about:blank', '_blank');
@@ -851,6 +855,8 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function applyView(result, { issueUnavailable = false, selectedOnly = false } = {}) {
+    startup?.activateStyles();
+    finishInitialPreview();
     const issues = selectedOnly ? withSelectedRow(state.index.issues, result) : (result.issues ?? state.index.issues);
     const folders = selectedOnly
       ? [...new Set([...state.index.folders, ...result.folders])]
@@ -1273,6 +1279,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function restoreWorkspace({ reveal = false } = {}) {
+    finishInitialPreview();
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
     if (projectTab === 'investigate') selectedInvestigation = issue;
     projectHome.selectTab(projectTab);
@@ -2633,29 +2640,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     if (unavailable && !destination.follows) $('destination-branch').selectedOptions[0].disabled = true;
   }
 
-  function graphLayers(blocks) {
-    const ranks = new Map();
-    const byId = new Map(blocks.map((block) => [block.id, block]));
-    function rank(block, visiting = new Set()) {
-      if (ranks.has(block.id)) return ranks.get(block.id);
-      if (visiting.has(block.id)) return 0;
-      const next = new Set([...visiting, block.id]);
-      const dependencies = (block.after || []).map((id) => byId.get(id)).filter(Boolean);
-      const value = dependencies.length ? Math.max(...dependencies.map((parent) => rank(parent, next))) + 1 : 0;
-      ranks.set(block.id, value);
-      return value;
-    }
-    const grouped = new Map();
-    for (const block of blocks) {
-      const level = rank(block);
-      if (!grouped.has(level)) grouped.set(level, []);
-      grouped.get(level).push(block);
-    }
-    return [...grouped.entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([, row]) => row.sort((a, b) => (a.lane || 0) - (b.lane || 0)));
-  }
-
   function elapsedLabel(milliseconds) {
     const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
     const hours = Math.floor(seconds / 3600);
@@ -2855,6 +2839,14 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     return blockDrag?.issueId === state.issueId && blockDrag?.revision === flow?.revision ? blockDrag : null;
   }
 
+  function finishInitialPreview() {
+    const graph = $('graph');
+    if (!graph.dataset.initialIssue) return;
+    delete graph.dataset.initialIssue;
+    graph.inert = false;
+    $('issue-heading').inert = false;
+  }
+
   function renderGraph() {
     const flow = state.view?.flow;
     $('graph').hidden = !flow;
@@ -2863,7 +2855,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     if (document.activeElement === $('starting-branch') && $('graph').dataset.issue === state.issueId) return;
     const preview = projection();
     const blocks = preview?.blocks || flow.blocks;
-    const layers = graphLayers(blocks);
+    const layers = window.factoryFlowGraph.graphLayers(blocks);
     const destination = destinationNode();
     const baseNode = startingPointNode(flow);
     $('graph').classList.toggle(
@@ -2939,45 +2931,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function drawConnections() {
-    const graph = $('graph');
-    const svg = graph.querySelector('svg');
-    if (!svg || graph.hidden || !state.view?.flow) return;
-    const bounds = graph.getBoundingClientRect();
-    const nodes = new Map([...graph.querySelectorAll('[data-node]')].map((node) => [node.dataset.node, node]));
-    const blocks = projection()?.blocks || state.view.flow.blocks;
-    const edges = [];
-    const parents = new Set();
-    for (const block of blocks) {
-      const dependencies = (block.after || []).filter((id) => nodes.has(id));
-      if (dependencies.length) {
-        for (const parent of dependencies) {
-          edges.push([parent, block.id, block.suggested]);
-          parents.add(parent);
-        }
-      } else edges.push(['__base', block.id, block.suggested]);
-    }
-    for (const block of blocks) if (!parents.has(block.id)) edges.push([block.id, '__destination', block.suggested]);
-    svg.replaceChildren();
-    svg.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`);
-    for (const [from, to, suggested] of edges) {
-      const source = nodes.get(from)?.getBoundingClientRect();
-      const target = nodes.get(to)?.getBoundingClientRect();
-      if (!source || !target) continue;
-      const x1 = source.left + source.width / 2 - bounds.left;
-      const y1 = source.bottom - bounds.top;
-      const x2 = target.left + target.width / 2 - bounds.left;
-      const y2 = target.top - bounds.top;
-      const middle = (y1 + y2) / 2;
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${middle}, ${x2} ${middle}, ${x2} ${y2}`);
-      path.dataset.from = from;
-      path.dataset.to = to;
-      path.setAttribute('fill', 'none');
-      path.setAttribute('stroke', suggested ? '#484848' : '#575757');
-      path.setAttribute('stroke-width', '1');
-      if (suggested) path.setAttribute('stroke-dasharray', '4 4');
-      svg.append(path);
-    }
+    window.factoryFlowGraph.drawConnections($('graph'), projection()?.blocks || state.view?.flow?.blocks);
   }
 
   function graphNode(nodeId) {
@@ -6100,12 +6054,29 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   setInterval(() => {
     if (!document.hidden) queueUpdate();
   }, 60_000);
-  serverControlUI.watchConnection(() => {
-    $('connection-status').className = 'connection offline';
-    $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
-    renderErrors();
-  });
-  if (window === window.top) composerDock.restore();
-  void load();
-  syncChanges();
+  function watchWorkspace() {
+    serverControlUI.watchConnection(() => {
+      $('connection-status').className = 'connection offline';
+      $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
+      renderErrors();
+    });
+    if (window === window.top) composerDock.restore();
+    syncChanges();
+  }
+
+  async function loadInitialIssue() {
+    try {
+      await load();
+    } finally {
+      startup.activateStyles();
+      startup.finish();
+      watchWorkspace();
+    }
+  }
+
+  if (startup) void loadInitialIssue();
+  else {
+    watchWorkspace();
+    void load();
+  }
 })();

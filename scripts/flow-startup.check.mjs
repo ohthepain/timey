@@ -33,6 +33,7 @@ function startup(hidden = false) {
   vm.runInNewContext('(() => {\n' + source.slice(start), {
     document,
     window: { addEventListener() {}, dispatchEvent() {} },
+    startup: undefined,
     EventSource,
     state: { issueId: null, pending: false, loading: false },
     load: (...args) => loads.push(args),
@@ -48,6 +49,29 @@ function startup(hidden = false) {
   });
   return { document, loads, streams, listeners, timers };
 }
+
+test('Flow HTML defines the graph helpers before loading the interactive workspace', () => {
+  const html = readFileSync(new URL('./factory-ui/flow.html', import.meta.url), 'utf8');
+  const workspace = html.indexOf('<script src="/flow-ui.js" type="module">');
+  assert.ok(workspace > 0);
+  const script = html.slice(0, workspace).match(/<script id="factory-flow-startup">([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script, 'The graph helpers must load even when the server does not know a new asset route.');
+  const window = {};
+  vm.runInNewContext(script, {
+    document: {},
+    location: { search: '' },
+    URLSearchParams,
+    window,
+  });
+  const { graphLayers, drawConnections } = window.factoryFlowGraph;
+  const first = { id: 'first', after: [] };
+  const second = { id: 'second', after: ['first'] };
+  assert.deepEqual(
+    Array.from(graphLayers([second, first]), (row) => Array.from(row)),
+    [[first], [second]]
+  );
+  assert.equal(typeof drawConnections, 'function');
+});
 
 test('Flow loads its first issue snapshot without waiting for the live stream to open', () => {
   const f = startup();

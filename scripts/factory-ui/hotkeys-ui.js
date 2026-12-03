@@ -41,6 +41,10 @@
     const preferences = await response.json();
     apply(preferences.hotkeys.values);
   }
+  async function loadInitialBindings() {
+    await window.factoryIssueStartup?.ready;
+    await refresh();
+  }
   window.FactoryHotkeys = { matches, apply, refresh, label };
-  void refresh().catch(() => {});
+  void loadInitialBindings().catch(() => {});
 })();

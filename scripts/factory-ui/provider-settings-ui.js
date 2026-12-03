@@ -122,6 +122,11 @@
     bannerSequence++;
     renderBanner(event.detail);
   });
-  setInterval(() => void updateBanner(), 10000);
-  void updateBanner();
+  function watchProviders() {
+    setInterval(() => void updateBanner(), 10000);
+    void updateBanner();
+  }
+  const ready = window.factoryIssueStartup?.ready;
+  if (ready) void ready.then(watchProviders);
+  else watchProviders();
 })();

@@ -241,6 +241,30 @@ test('issue polling returns only the selected report and its review status', asy
   assert.equal(full.issues.length, 2);
 });
 
+test('a direct issue link embeds a read-only graph without embedding unrelated issues or executable report text', async (t) => {
+  const { root, service } = fixture(t);
+  const id = '20261022-one';
+  const title = 'One </script><script>unexpected()</script>';
+  writeFileSync(
+    join(root, '.issues', id + '.md'),
+    `---\nid: ${id}\ntitle: ${JSON.stringify(title)}\nstate: investigate\n---\n`
+  );
+  writeFileSync(
+    join(root, '.issues/20261022-two.md'),
+    '---\nid: 20261022-two\ntitle: Unrelated report fixture\nstate: investigate\n---\n'
+  );
+  const { url } = await startFactoryHttp(t, service);
+  const response = await fetch(url + '/?issue=' + id);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const saved = html.match(/<script type="application\/json" id="factory-initial-issue">([^<]+)<\/script>/)?.[1];
+  assert.ok(saved);
+  assert.equal(JSON.parse(saved).issue.title, title);
+  assert.equal(JSON.parse(saved).issue.readOnly, true);
+  assert.doesNotMatch(html, /<script>unexpected\(\)/);
+  assert.doesNotMatch(saved, /Unrelated report fixture/);
+});
+
 test('HTTP reads stay inert and cross-origin mutation is refused', async (t) => {
   const { root, service } = fixture(t);
   const { url, page } = await startFactoryHttp(t, service);

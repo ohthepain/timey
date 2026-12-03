@@ -60,7 +60,7 @@ import { uiDirectory } from './ui-source.mjs';
 import { ViewSources } from './view-sources.mjs';
 import { prepareNativeChat, nativeChatStatus } from '../factory-native-chat.mjs';
 import { recoverMergedStrategyDelivery } from './strategy-delivery-recovery.mjs';
-import { createIssueFlows, prepareFlowActionStores } from './flow-service.mjs';
+import { createIssueFlows, prepareFlowActionStores, readInitialIssueView } from './flow-service.mjs';
 import { SidebarFiles } from './sidebar-files.mjs';
 import { folderSettingsView, changeFolderSettings, folderSettingsDirectory } from './folder-settings-routes.mjs';
 import { folderStrategies, changeFolderStrategy } from './folder-strategies.mjs';
@@ -809,14 +809,33 @@ function page(service, request, response, token, port, accountOrigin) {
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
   const name = pages[url.pathname] ?? 'flow.html';
-  const html = readFileSync(join(uiDirectory(service), name), 'utf8').replace(
-    '<!-- factory-revision -->',
-    revisionButton(service)
-  );
+  const html = pageHtml(service, name, url.searchParams);
   if (!accountOrigin) return response.end(html);
   const query = new URLSearchParams({ factoryOrigin: `http://127.0.0.1:${port}` });
   const frame = `<iframe title="Timey account" src="${accountOrigin}/auth/factory-account?${query}" height="40" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe><script src="/project-account-ui.js" defer></script>`;
   response.end(html.replace('<!-- project-account -->', frame));
+}
+function pageHtml(service, name, params) {
+  const source = readFileSync(join(uiDirectory(service), name), 'utf8').replace(
+    '<!-- factory-revision -->',
+    revisionButton(service)
+  );
+  if (name !== 'flow.html') return source;
+  const initial = initialIssueScript(service, params);
+  const html = source.replace('<!-- factory-initial-issue -->', () => initial);
+  return initial ? html.replaceAll(' data-issue-secondary-style', ' data-issue-secondary-style media="print"') : html;
+}
+
+function initialIssueScript(service, params) {
+  const reference = params.get('issue');
+  if (!reference || ['embed', 'projectTab', 'chat'].some((key) => params.has(key))) return '';
+  try {
+    const snapshot = readInitialIssueView(service, resolveIssueNumber(service, reference));
+    const json = JSON.stringify(snapshot).replaceAll('<', '\\u003c');
+    return '<script type="application/json" id="factory-initial-issue">' + json + '</script>';
+  } catch {
+    return '';
+  }
 }
 function revisionButton(service) {
   const revision = service.runtimeIdentity?.revision;

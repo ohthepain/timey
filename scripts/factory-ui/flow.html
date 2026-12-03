@@ -5,25 +5,213 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <title>Factory · Flow workspace</title>
+    <!-- factory-initial-issue -->
+    <script id="factory-flow-startup">
+      (() => {
+        const $ = (id) => document.getElementById(id);
+        const search = new URLSearchParams(location.search);
+        if (search.get('embed') === 'project-issue-request')
+          document.documentElement.dataset.projectIssueRequestEmbed = 'true';
+
+        function graphLayers(blocks) {
+          const ranks = new Map();
+          const byId = new Map(blocks.map((block) => [block.id, block]));
+          function rank(block, visiting = new Set()) {
+            if (ranks.has(block.id)) return ranks.get(block.id);
+            if (visiting.has(block.id)) return 0;
+            const next = new Set([...visiting, block.id]);
+            const dependencies = (block.after || []).map((id) => byId.get(id)).filter(Boolean);
+            const value = dependencies.reduce((level, parent) => Math.max(level, rank(parent, next) + 1), 0);
+            ranks.set(block.id, value);
+            return value;
+          }
+          const grouped = new Map();
+          for (const block of blocks) {
+            const level = rank(block);
+            if (!grouped.has(level)) grouped.set(level, []);
+            grouped.get(level).push(block);
+          }
+          return [...grouped.entries()]
+            .sort(([a], [b]) => a - b)
+            .map(([, row]) => row.sort((a, b) => (a.lane || 0) - (b.lane || 0)));
+        }
+
+        function blockEdges(block, nodes) {
+          const after = (block.after ?? []).filter((id) => nodes.has(id));
+          const parents = after.length ? after : ['__base'];
+          return parents.map((parent) => [parent, block.id, block.suggested]);
+        }
+
+        function graphEdges(blocks, nodes) {
+          const inputs = blocks.flatMap((block) => blockEdges(block, nodes));
+          const parents = new Set(inputs.map(([from]) => from));
+          const ends = blocks
+            .filter(({ id }) => !parents.has(id))
+            .map(({ id, suggested }) => [id, '__destination', suggested]);
+          return [...inputs, ...ends].filter(([from, to]) => nodes.has(from) && nodes.has(to));
+        }
+
+        function edgePath(nodes, bounds, [from, to, suggested]) {
+          const source = nodes.get(from);
+          const target = nodes.get(to);
+          const x1 = source.left + source.width / 2 - bounds.left;
+          const y1 = source.bottom - bounds.top;
+          const x2 = target.left + target.width / 2 - bounds.left;
+          const y2 = target.top - bounds.top;
+          const middle = (y1 + y2) / 2;
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${middle}, ${x2} ${middle}, ${x2} ${y2}`);
+          path.dataset.from = from;
+          path.dataset.to = to;
+          path.setAttribute('fill', 'none');
+          path.setAttribute('stroke', suggested ? '#484848' : '#575757');
+          path.setAttribute('stroke-width', '1');
+          if (suggested) path.setAttribute('stroke-dasharray', '4 4');
+          return path;
+        }
+
+        function drawConnections(graph, blocks) {
+          const svg = graph.querySelector('svg');
+          if (!svg || graph.hidden || !blocks) return;
+          const bounds = graph.getBoundingClientRect();
+          const nodes = new Map(
+            [...graph.querySelectorAll('[data-node]')].map((node) => [node.dataset.node, node.getBoundingClientRect()])
+          );
+          svg.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`);
+          svg.replaceChildren(...graphEdges(blocks, nodes).map((edge) => edgePath(nodes, bounds, edge)));
+        }
+
+        window.factoryFlowGraph = { graphLayers, drawConnections };
+
+        function element(tag, className, value) {
+          const node = document.createElement(tag);
+          node.className = className;
+          if (value) node.textContent = value;
+          return node;
+        }
+
+        function previewStatus(block) {
+          const fallback = block.suggested ? 'suggested' : 'ready';
+          return (block.attempts.at(-1)?.status ?? fallback).replaceAll('-', ' ');
+        }
+
+        function previewCard(block) {
+          const card = element('div', block.suggested ? 'block-card suggested' : 'block-card');
+          card.dataset.block = block.id;
+          card.dataset.node = block.id;
+          const type = block.kind.replaceAll('-', ' ');
+          const header = element('div', 'block-topline', type);
+          header.append(element('span', 'block-status', previewStatus(block)));
+          card.append(header, element('span', 'block-label', block.label || type));
+          return card;
+        }
+
+        function previewRow(blocks) {
+          const row = element('div', 'graph-row');
+          row.append(...blocks.map(previewCard));
+          return row;
+        }
+
+        function previewTerminal(id, label, branch) {
+          const node = element('div', 'graph-terminal ' + id);
+          node.dataset.node = '__' + id;
+          node.append(element('span', 'terminal-label', label), element('span', 'terminal-branch', branch));
+          return node;
+        }
+
+        function renderPreview({ issue, flow }) {
+          const heading = $('issue-heading');
+          const graph = $('graph');
+          heading.hidden = false;
+          heading.inert = true;
+          $('rename-issue').textContent = issue.title;
+          $('issue-number').hidden = issue.issueNumber == null;
+          $('issue-number').textContent = issue.issueNumber == null ? '' : '#' + issue.issueNumber;
+          $('issue-subtitle').textContent = 'Loading issue details…';
+          $('workspace-empty').hidden = true;
+          graph.hidden = false;
+          graph.inert = true;
+          graph.dataset.initialIssue = issue.id;
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          svg.setAttribute('class', 'graph-lines');
+          svg.setAttribute('aria-hidden', 'true');
+          const branch = flow.target?.branch;
+          graph.replaceChildren(
+            svg,
+            previewTerminal('base', 'Starting point', branch),
+            ...graphLayers(flow.blocks).map(previewRow),
+            previewTerminal('destination', 'Destination', branch)
+          );
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              if (graph.dataset.initialIssue === issue.id) drawConnections(graph, flow.blocks);
+            })
+          );
+        }
+
+        function activateStyles() {
+          for (const style of document.querySelectorAll('link[data-issue-secondary-style][media="print"]'))
+            style.removeAttribute('media');
+        }
+
+        function previewWhenParsed(snapshot) {
+          const observer = new MutationObserver(() => {
+            if (!$('graph')) return;
+            observer.disconnect();
+            renderPreview(snapshot);
+          });
+          observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+          });
+        }
+
+        function initialize() {
+          const issue = search.get('issue');
+          const alternateView = ['embed', 'projectTab', 'chat'].some((key) => search.has(key));
+          if (!issue || alternateView) return;
+
+          const { promise: ready, resolve: finish } = Promise.withResolvers();
+          window.factoryIssueStartup = { ready, finish, activateStyles };
+          const source = $('factory-initial-issue');
+          if (!source) return;
+          const snapshot = JSON.parse(source.textContent);
+          previewWhenParsed(snapshot);
+          document.addEventListener('pointerdown', activateStyles, {
+            once: true,
+            capture: true,
+          });
+          document.addEventListener('focusin', activateStyles, {
+            once: true,
+            capture: true,
+          });
+          window.addEventListener('factory-workspace-changed', activateStyles, {
+            once: true,
+          });
+        }
+
+        initialize();
+      })();
+    </script>
     <link rel="stylesheet" href="/flow.css" />
     <link rel="stylesheet" href="/factory-header.css" />
-    <link rel="stylesheet" href="/ai-text.css" />
+    <link rel="stylesheet" href="/ai-text.css" data-issue-secondary-style />
     <script src="/hotkeys-ui.js" defer></script>
     <script src="/ai-text-ui.js" defer></script>
-    <link rel="stylesheet" href="/project-home.css" />
-    <link rel="stylesheet" href="/closure-review.css" />
-    <link rel="stylesheet" href="/project-settings.css" />
-    <link rel="stylesheet" href="/project-asset-storage.css" />
-    <link rel="stylesheet" href="/github-calls.css" />
-    <link rel="stylesheet" href="/diagnostics.css" />
+    <link rel="stylesheet" href="/project-home.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/closure-review.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/project-settings.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/project-asset-storage.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/github-calls.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/diagnostics.css" data-issue-secondary-style />
     <script src="/diagnostics-ui.js" defer></script>
     <script src="/provider-settings-ui.js" defer></script>
     <script src="/project-asset-storage-ui.js" defer></script>
     <script src="/project-settings-ui.js" defer></script>
-    <link rel="stylesheet" href="/project-discuss.css" />
-    <link rel="stylesheet" href="/chat-progress.css" />
-    <link rel="stylesheet" href="/project-reports.css" />
-    <link rel="stylesheet" href="/local-notes.css" />
+    <link rel="stylesheet" href="/project-discuss.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/chat-progress.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/project-reports.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/local-notes.css" data-issue-secondary-style />
     <link rel="stylesheet" href="/flow-interactions.css" />
     <link rel="stylesheet" href="/project-workspace.css" />
     <link rel="stylesheet" href="/issue-group.css" />
@@ -47,7 +235,7 @@
     <script src="/project-admin-ui.js" defer></script>
     <script src="/project-night-ui.js" defer></script>
     <script src="/project-telemetry-ui.js" defer></script>
-    <link rel="stylesheet" href="/project-telemetry.css" />
+    <link rel="stylesheet" href="/project-telemetry.css" data-issue-secondary-style />
     <script src="/closure-review-ui.js" defer></script>
     <script src="/project-home-ui.js" defer></script>
     <script src="/investigation-issue-ui.js" defer></script>
@@ -147,10 +335,6 @@
     </style>
   </head>
   <body>
-    <script>
-      if (new URLSearchParams(location.search).get('embed') === 'project-issue-request')
-        document.documentElement.dataset.projectIssueRequestEmbed = 'true';
-    </script>
     <header class="factory-header" aria-label="Factory">
       <div class="project-header">
         <a class="brand" href="/" aria-label="Project home">

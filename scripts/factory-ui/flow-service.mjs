@@ -93,8 +93,10 @@ import {
   renameStoredIssue,
   storedIssuePath,
   updateStoredIssueMetadata,
+  reportMetadata,
 } from './issue-report-storage.mjs';
-import { queueIssueNumbers } from './issue-numbers.mjs';
+import { queueIssueNumbers, savedIssueNumbers } from './issue-numbers.mjs';
+import { readSavedReport } from './report-document.mjs';
 import { appendMessage, conversationMessages, conversationState } from './conversation-store.mjs';
 import { flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
 import { recoverAgentSession } from './agent-recovery.mjs';
@@ -567,6 +569,48 @@ export function createIssueFlows(service, options = {}) {
   return (service.flows = new IssueFlows(service, options));
 }
 
+export function readInitialIssueView(service, id) {
+  const { root } = service;
+  const { content } = readSavedReport(root, id);
+  const issue = { ...reportMetadata(content), id, content };
+  const flow = (service.flows?.store ?? new FlowStore(root)).read(issue, flowTarget(root));
+  for (const block of flow.blocks.filter((item) => delegatedBatchPublish(flow, item)))
+    flow.blocks = withoutBlock(flow.blocks, block);
+  const summary = {
+    id,
+    title: issue.title,
+    issueNumber: savedIssueNumbers(root, [id])[id],
+    readOnly: true,
+  };
+  flow.blocks = flow.blocks.map(({ id, kind, label, lane, after, suggested, attempts }) => {
+    const attempt = attempts.at(-1);
+    return {
+      id,
+      kind,
+      label,
+      lane,
+      after,
+      suggested,
+      attempts: attempt
+        ? [
+            {
+              id: attempt.id,
+              status: attempt.status,
+              invalidatedAt: attempt.invalidatedAt,
+              startedAt: attempt.startedAt,
+            },
+          ]
+        : [],
+    };
+  });
+  const { blocks, revision, target } = flow;
+  return {
+    initial: true,
+    issue: summary,
+    flow: { blocks, revision, target: { branch: target?.branch } },
+  };
+}
+
 function captureIdentity(
   { description, type, needsApproval, runRetro, sourceIssue, sourceAttempt, startingRef, reusable, storageProfile },
   folder,
@@ -1007,21 +1051,22 @@ class IssueFlows {
     const issues = this.issues();
     const issue = id ? this.selected(id) : null;
     const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
-    const {
-      records: annotations,
-      incoming,
-      warning: annotationsWarning,
-    } = await this.visibleAnnotations(visibleIssues, issue);
-    const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const { entries: catalog, errors: catalogErrors } = this.catalog.read();
-    const branchView = await this.branchView(requestOnly);
     const folderSnapshot = createFolderSettingsSnapshot(this.service.root);
     const assignableFolders = folderSnapshot.folders.filter((folder) => folder.id && !folder.duplicate);
     const folderSettings = requestOnly ? assignableFolders : folderSnapshot.folders;
     const resolveFolder = folderSnapshot.resolve;
     const readFlow = (issue) => this.read(issue, catalog, assignableFolders, resolveFolder);
+    const observedFlow = issue && readFlow(issue);
+    const [{ records: annotations, incoming, warning: annotationsWarning }, branchView, environment] =
+      await Promise.all([
+        this.visibleAnnotations(visibleIssues, issue),
+        this.branchView(requestOnly),
+        observedFlow && this.observer.observe(observedFlow, { refresh }),
+      ]);
+    const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const index = visibleIssues.map((issue) =>
-      this.indexIssue(issue, readFlow(issue), issues, resolveFolder, badgeIndex)
+      this.indexIssue(issue, issue.id === id ? observedFlow : readFlow(issue), issues, resolveFolder, badgeIndex)
     );
     const data = {
       ...storage,
@@ -1056,9 +1101,7 @@ class IssueFlows {
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
     const closureWasBusy = this.closureBusy(id);
-    const observedFlow = readFlow(issue);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
-    const environment = await this.observer.observe(observedFlow, { refresh });
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
     const savedFlow = delivery.flow;
     const bossBatch = await this.bossContribution(savedFlow);

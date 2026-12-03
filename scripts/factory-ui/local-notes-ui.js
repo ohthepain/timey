@@ -473,6 +473,10 @@
       openDiscuss(result);
     },
   };
-  void refresh();
-  setInterval(() => void refresh(), 3000);
+  async function watchNotes() {
+    await window.factoryIssueStartup?.ready;
+    void refresh();
+    setInterval(() => void refresh(), 3000);
+  }
+  void watchNotes();
 })();

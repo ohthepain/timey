@@ -9,7 +9,7 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { registerProjectStores } from './factory-ui/stores/report-access.mjs';
 import { FlowStore, newFlow, makeBlock } from './factory-ui/flow-store.mjs';
-import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { createIssueFlows, readInitialIssueView } from './factory-ui/flow-service.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { hash } from './factory-ui/stores/providers/records.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
@@ -60,6 +60,34 @@ async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKi
   t.after(registerProjectStores(root, project, { ownerForIssue: (issueId) => flows.active.get(issueId)?.storeOwner }));
   return { root, git, records, issues, project, flows, service, id, blockId: block.id };
 }
+
+test('opening the saved graph reads the selected issue without waiting for shared storage or Git observation', async (t) => {
+  const f = await fixture(t);
+  const issue = f.flows.selected(f.id);
+  const flow = f.flows.read(issue);
+  const block = flow.blocks.find(({ id }) => id === f.blockId);
+  block.attempts.push({
+    id: 'previous',
+    status: 'completed',
+    startedAt: '2026-11-22T13:00:00Z',
+    output: 'Full output',
+  });
+  const saved = await f.flows.store.save(flow, flow.revision);
+  f.project.coordination.get = () => assert.fail('Initial graph contacted shared storage.');
+  f.flows.observer.observe = () => assert.fail('Initial graph waited for the worktree or PR.');
+
+  const initial = readInitialIssueView(f.service, f.id);
+  assert.equal(initial.initial, true);
+  assert.equal(initial.issue.title, issue.title);
+  assert.equal(initial.issue.readOnly, true);
+  assert.equal(initial.flow.revision, saved.revision);
+  assert.deepEqual(
+    initial.flow.blocks.map(({ id }) => id),
+    saved.blocks.map(({ id }) => id)
+  );
+  assert.equal(initial.flow.blocks.at(-1).attempts.at(-1).status, 'completed');
+  assert.equal(JSON.stringify(initial).includes('Full output'), false);
+});
 
 test('saving Your words after a Request definition refresh admits clarification on shared storage', async (t) => {
   const f = await fixture(t);

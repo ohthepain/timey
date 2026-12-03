@@ -76,8 +76,13 @@
     };
     section.addEventListener('toggle', toggle);
     toggle();
-    refresh();
-    setInterval(refresh, 5000);
+    const watch = () => {
+      refresh();
+      setInterval(refresh, 5000);
+    };
+    const ready = window.factoryIssueStartup?.ready;
+    if (ready) void ready.then(watch);
+    else watch();
   }
 
   function removeButton(branch, entry, remove) {

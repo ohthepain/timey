@@ -491,6 +491,16 @@ Grouping requires each selected issue's PR target to match the folder's resolved
 default target. Copying a selection strategy creates an editable file beneath
 `user/selection-strategies/` and selects that copy without changing the built-in.
 
+## Open an issue directly
+
+A direct issue link shows the last saved title and Flow graph while Factory
+loads current issue details. Editing and run controls become available after
+the current view arrives. The issue sidebar and project tools load in the
+background.
+
+The Flow page includes its startup code so graph rendering works during source
+updates while the running Factory process still uses its existing asset routes.
+
 ## Queue sorting
 
 The queue defaults to merged issues, then running issues, then queued issues. Other

@@ -352,8 +352,13 @@
     void loadActivity();
     void loadQuota(true);
   });
-  setInterval(() => {
-    if (!document.hidden) void loadActivity();
-  }, 4000);
-  void loadActivity();
+  function watchActivity() {
+    setInterval(() => {
+      if (!document.hidden) void loadActivity();
+    }, 4000);
+    void loadActivity();
+  }
+  const ready = window.factoryIssueStartup?.ready;
+  if (ready) void ready.then(watchActivity);
+  else watchActivity();
 })();

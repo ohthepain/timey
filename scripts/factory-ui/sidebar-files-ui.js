@@ -357,5 +357,6 @@
     }
   });
 
-  refresh().catch((failure) => status(failure.message));
+  const ready = window.factoryIssueStartup?.ready;
+  (ready ? ready.then(() => refresh()) : refresh()).catch((failure) => status(failure.message));
 })();

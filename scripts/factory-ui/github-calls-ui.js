@@ -157,8 +157,13 @@
     }
   });
   window.addEventListener('resize', position);
-  setInterval(() => {
-    if (!document.hidden) void load();
-  }, 2000);
-  void load();
+  function watchCalls() {
+    setInterval(() => {
+      if (!document.hidden) void load();
+    }, 2000);
+    void load();
+  }
+  const ready = window.factoryIssueStartup?.ready;
+  if (ready) void ready.then(watchCalls);
+  else watchCalls();
 })();
