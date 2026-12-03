@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Boss batch issue pages link to every recorded contribution",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2b", "--boss-batch-included-issues"],
+  "source": {
+    "runId": "47210975603",
+    "jobId": "144628787794",
+    "checkout": "d4df6d5dc511720c03f883ac197f0ba5699333ed",
+    "tree": "baf28e8e13eb3c9b4b6d70c9514efbc2358b8c46"
+  }
+}
