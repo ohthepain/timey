@@ -30,6 +30,7 @@ import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
 import { executionBlockSkill } from './issue-execution-settings.mjs';
 import { retainSourceIssueEvidence } from './flow-source-evidence.mjs';
 import { rejectedOversizedAttempt } from './flow-reconciliation.mjs';
+import { branchCreationFailed, insideManagedCheckout, prepareMissingWorkCheckout } from './flow-workspace.mjs';
 import { saveLifecycle } from './lifecycle-store.mjs';
 import {
   deleteIssueWorktree,
@@ -343,6 +344,10 @@ async function sharedSourceWorkspace(service, ctx, record) {
       'The restored checkpoint changed. Reconcile its local edits.'
     );
     saved = restored;
+  } else if (ctx.block.kind === 'work' && sourceRunner && !sourceIsLocal) {
+    throw Error(
+      'The saved issue checkout belongs to another runner. Retry Work there or synchronize its source first.'
+    );
   }
   return saved;
 }
@@ -374,16 +379,15 @@ async function workspaceFor(service, ctx, prepare = true) {
       };
   const managed = realpathSync(join(service.root, '.issues'));
   const path = resolve(workspace.checkout);
-  const local = relative(managed, path);
-  requireThat(
-    local && local !== '..' && !local.startsWith(`..${sep}`) && !local.startsWith(sep),
-    'The issue checkout must be inside its managed .issues folder.'
-  );
+  requireThat(insideManagedCheckout(managed, path), 'The issue checkout must be inside its managed .issues folder.');
   requireThat(
     workspace.branch && workspace.branch !== deliveryTarget(ctx.flow).branch,
     'Issue work must use its saved branch, separate from the target.'
   );
-  if (!saved?.checkout) {
+  if (prepare && ctx.block.kind === 'work' && !existsSync(path)) {
+    const owned = saved?.checkout && (ctx.flow.workspace || !branchCreationFailed(ctx.flow, workspace.branch, path));
+    prepareMissingWorkCheckout(service, ctx, { ...workspace, checkout: path }, managed, owned);
+  } else if (!saved?.checkout) {
     requireThat(!existsSync(path), 'An existing issue folder needs reconciliation. It was not replaced.');
     mkdirSync(join(service.root, '.issues/issue-work'), { recursive: true });
     git(service.root, 'worktree', 'add', '-b', workspace.branch, path, workspace.base);
@@ -395,13 +399,10 @@ async function workspaceFor(service, ctx, prepare = true) {
     'The saved issue checkout is missing. Restore it or explicitly reconcile the saved workspace.'
   );
   const canonical = realpathSync(path);
-  const canonicalRelative = relative(managed, canonical);
+  requireThat(insideManagedCheckout(managed, canonical), 'The checkout resolves outside the managed issue folder.');
   requireThat(
-    canonicalRelative &&
-      canonicalRelative !== '..' &&
-      !canonicalRelative.startsWith(`..${sep}`) &&
-      !canonicalRelative.startsWith(sep),
-    'The checkout resolves outside the managed issue folder.'
+    realpathSync(git(canonical, 'rev-parse', '--show-toplevel')) === canonical,
+    'The saved issue checkout is not the root of a Git worktree. Restore it before retrying.'
   );
   requireThat(
     git(canonical, 'branch', '--show-current') === workspace.branch,
