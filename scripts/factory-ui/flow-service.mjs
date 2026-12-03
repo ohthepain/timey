@@ -1028,12 +1028,16 @@ class IssueFlows {
       issues: await Promise.all(
         result.issues.map(async (row) => {
           const issue = issueById.get(row.id) ?? row;
-          const path = this.store.path(row.id);
-          const flow = existsSync(path) ? this.read(issue) : undefined;
+          const open = issue.location === 'open' && !issue.closed;
+          let flow;
+          if (existsSync(this.store.path(row.id))) {
+            flow = open ? this.read(issue) : this.store.read(issue, flowTarget(this.service.root));
+          }
+          const resolved = open && (await this.issueResolved(issue, flow));
           const approvals = this.agentApprovals(row.id);
           return {
             ...row,
-            ...((await this.issueResolved(issue, flow)) && { status: 'resolved' }),
+            ...(resolved && { status: 'resolved' }),
             badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
             incomingReferenceCount: incoming.get(row.id)?.length,
           };
