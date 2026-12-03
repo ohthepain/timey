@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Boss restart evidence and master Merge readiness",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:Boss restarts for merge and continues its saved block once after verified replacement|a failed replacement retains the original Merge blocker and startup evidence|Factory defects on features and ordinary blockers on bugs do not request Boss recovery|Merge uses GitHub readiness for a master without starting another verification turn)$",
+    "scripts/boss-restart.check.mjs",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss restarts for merge and continues its saved block once after verified replacement",
+    "a failed replacement retains the original Merge blocker and startup evidence",
+    "Factory defects on features and ordinary blockers on bugs do not request Boss recovery",
+    "Merge uses GitHub readiness for a master without starting another verification turn"
+  ],
+  "source": {
+    "attemptId": "96f2b196-0601-4fa2-a131-dfe028c32d89",
+    "checkout": "8e5e8feea31ed22fc668d3e03873a5c8fc93e8f2",
+    "tree": "98f80cf197e231b5434fef448cd542d7d0f3002b"
+  }
+}
