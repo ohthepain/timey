@@ -1020,7 +1020,17 @@ try {
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
-  await check(masterIssuesCheck, () => masterIssueBrowserChecks({ page, project, root, output, candidate }));
+  await check(masterIssuesCheck, () =>
+    masterIssueBrowserChecks({
+      page,
+      project,
+      root,
+      output,
+      candidate,
+      poll,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(manualSubIssueRemovalCheck, () =>
     manualSubIssueRemovalBrowserChecks({ page, project, root, output, service })
   );

@@ -1610,8 +1610,10 @@ to check the sidebar console after the intentional Close and heap errors. Each
 expected failed response accounts for one matching console entry.
 
 `node scripts/flow-browser.mjs --ci-part=1a --master-issues` checks hierarchy,
-badges, and navigation to child issues. The fixture answers health probes in
-the browser to keep restart recovery from interrupting those checks.
+badges, and navigation to child issues. It waits for the full set of fixture
+rows in the sidebar and the Issues tab before measuring their layout. The
+fixture answers health probes in the browser to keep restart recovery from
+interrupting those checks.
 `node --test scripts/flow-startup.check.mjs` checks that rapid issue-stream
 reconnects reuse filesystem watchers and that an idle project releases them.
 
