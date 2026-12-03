@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { cleanEnvironment, git } from './factory-ui/common.mjs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
@@ -41,10 +42,16 @@ async function readHeader(page, url, revision) {
   await page.goto(url);
   const header = page.getByRole('banner', { name: 'Factory' });
   const button = header.getByRole('button', { name: `Copy Factory revision ${revision}` });
-  const bounds = await button.boundingBox();
-  assert.ok(bounds);
-  const headerBounds = await header.boundingBox();
-  assert.ok(headerBounds.x + headerBounds.width - bounds.x - bounds.width <= 16, 'Revision is at the far right');
+  await button.waitFor();
+  const { bounds, settings, rightEdge } = await header.evaluate((element) => ({
+    bounds: element.querySelector('#factory-revision').getBoundingClientRect().toJSON(),
+    settings: element.querySelector('#project-settings').getBoundingClientRect().toJSON(),
+    rightEdge: element.getBoundingClientRect().right - parseFloat(getComputedStyle(element).paddingRight),
+  }));
+  const gap = settings.left - bounds.right;
+  assert.ok(gap >= 0 && gap < 10, 'The revision is immediately to the left of Factory settings');
+  assert.ok(Math.abs(bounds.y + bounds.height / 2 - settings.y - settings.height / 2) <= 1, 'They share a row');
+  assert.ok(Math.abs(settings.right - rightEdge) <= 1, 'Factory settings is at the right edge');
   assert.equal(await header.getByText(/^flow$/i).count(), 0);
   assert.equal(await page.locator('#issue-flow-menu').count(), 1);
   const displayed = await button.innerText();
@@ -72,9 +79,7 @@ test(
       git(source, 'config', 'user.name', 'Factory header fixture');
       git(source, 'config', 'user.email', 'factory-header@example.invalid');
       git(source, 'config', 'core.hooksPath', '/dev/null');
-      cpSync('scripts', join(source, 'scripts'), { recursive: true });
-      cpSync('factory', join(source, 'factory'), { recursive: true });
-      cpSync('.github/pr-repair-tests', join(source, '.github/pr-repair-tests'), { recursive: true });
+      copyFactoryInstallation(source);
       writeFileSync(join(source, 'package.json'), '{"type":"module"}\n');
       writeFileSync(join(source, '.gitignore'), '/node_modules\n');
       symlinkSync(resolve('node_modules'), join(source, 'node_modules'), 'dir');
