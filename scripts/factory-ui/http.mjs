@@ -1,4 +1,5 @@
 import { bossRunQueue } from './boss-run-queue.mjs';
+import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
@@ -1334,12 +1335,13 @@ async function bossView(service) {
   ]);
   const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
   const awake = run.entries.length || pendingChat || targets.some(bossTargetWorking);
+  const runEntries = run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason }));
   return {
-    run: {
-      limit: run.limit,
-      entries: run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason })),
-    },
-    targets: targets.map((target) => bossTargetView(service.root, target)),
+    run: { limit: run.limit, entries: runEntries },
+    targets: withBatchQueues(
+      targets.map((target) => bossTargetView(service.root, target)),
+      runEntries
+    ),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
     status: awake ? 'awake' : 'sleeping',
   };
