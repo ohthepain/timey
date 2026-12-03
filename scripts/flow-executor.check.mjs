@@ -2475,7 +2475,7 @@ test('Merge runs focused compatibility checks on the combined candidate before p
       assert.deepEqual(f.observations, []);
       if (args[0] === '--test') {
         const name = args[1].slice('--test-name-pattern=^'.length, -1);
-        return writeFileSync(log, '✔ ' + name + '\n');
+        return writeFileSync(log, 'ok 1 - ' + name + '\n');
       }
       const passed = !args.includes('--block-models') || repaired;
       writeBrowserEvidenceFixture(input, {
@@ -2495,6 +2495,7 @@ test('Merge runs focused compatibility checks on the combined candidate before p
     f.git('-C', root, 'commit', '-m', 'Change ' + path);
   };
   change(checkout, 'scripts/factory-ui/http.mjs', 'Retire a workspace route.\n');
+  change(checkout, 'scripts/factory-server-control.check.mjs', '// Outage check fixture.\n');
   change(checkout, 'scripts/factory-ui/project-discuss.mjs', 'Update temporary Discuss.\n');
   const workHead = f.git('-C', checkout, 'rev-parse', 'HEAD');
   change(f.root, 'scripts/factory-ui/flow.html', 'A narrower issue header.\n');
@@ -2529,6 +2530,7 @@ test('Merge runs focused compatibility checks on the combined candidate before p
   );
   assert.equal(report.checks.length, 8);
   assert.ok(report.checks.every(({ passed }) => passed));
+  assert.ok(report.checks.some(({ command }) => command.at(-1) === 'scripts/factory-server-control.check.mjs'));
   assert.ok(report.checks.some(({ command }) => command.at(-1) === 'scripts/factory-discussion.check.mjs'));
   assert.ok(report.checks.some(({ command }) => command.at(-1) === 'scripts/issue-delivery.check.mjs'));
   assert.ok(
