@@ -128,3 +128,43 @@ function contributionRecord(identity, rejoin) {
 export function assignedBatch(target, entry) {
   if (entry?.batch) return target.batches.find(({ id }) => id === entry.batch);
 }
+
+export function withBatchQueues(targets, runEntries) {
+  const runBatches = new Map();
+  const views = targets.map((target) => withDeliveryQueues(target, runBatches));
+  for (const entry of runEntries) runBatches.get(entry.issueId)?.runQueue.push(entry);
+  return views;
+}
+
+function withDeliveryQueues(target, runBatches) {
+  const batches = target.batches?.map((batch) => ({ ...batch, runQueue: [], deliveryQueue: [] }));
+  if (!batches?.length) return target;
+  const byIssue = indexBatchIssues(batches);
+  addDeliveryEntries(batches, byIssue, target.queue);
+  addRunAssignments(runBatches, byIssue);
+  return { ...target, batches };
+}
+
+function indexBatchIssues(batches) {
+  const byIssue = new Map();
+  for (const batch of batches) {
+    const issues = [...Object.keys(batch.included), ...Object.keys(batch.workReservations ?? {}), batch.issue];
+    for (const issue of issues) byIssue.set(issue, batch);
+  }
+  return byIssue;
+}
+
+function addDeliveryEntries(batches, byIssue, entries) {
+  const byId = new Map(batches.map((batch) => [batch.id, batch]));
+  for (const entry of entries) {
+    const assigned = byId.get(entry.batchFinal ?? entry.batch);
+    if (assigned) byIssue.set(entry.issue, assigned);
+    byIssue.get(entry.issue)?.deliveryQueue.push(entry);
+  }
+}
+
+function addRunAssignments(runBatches, byIssue) {
+  for (const [issue, batch] of byIssue) {
+    if (!runBatches.has(issue) || runBatches.get(issue).openedAt <= batch.openedAt) runBatches.set(issue, batch);
+  }
+}

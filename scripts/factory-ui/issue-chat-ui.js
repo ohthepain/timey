@@ -173,7 +173,6 @@ function chatAiAttributes(user, source, key, id) {
   return ` data-ai-text data-ai-key="${escape(key || id)}" data-ai-source="${escape(source)}"`;
 }
 function chatSpeaker(icon, escape) {
-  if (!icon) return '';
   return `<img data-speaker-icon src="/assets/chat-icons/${escape(icon)}" alt="" width="26" height="26" />`;
 }
 
@@ -181,13 +180,51 @@ function chatSpeakerName(name, label, user) {
   return name || label || (user ? 'You' : 'Assistant');
 }
 
-window.chatMessageMarkup = ({ id, user, label, name, icon, meta = '', content = '', tail = '', aiSource, aiKey }) => {
+const chatClockFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+const chatDateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
+const chatAvatars = { user: 'chat_notes.png', assistant: 'chat_project.png' };
+
+function chatTimeMarkup(date) {
+  const escape = window.timeyEscapeHTML;
+  return `<time datetime="${date.toISOString()}">${escape(chatClockFormat.format(date))}</time>`;
+}
+
+function chatMessageMarkup(
+  { id, user, label, name, icon, meta = '', content = '', tail = '', actions = '', aiSource, aiKey },
+  time
+) {
   const escape = window.timeyEscapeHTML;
   const attributes = chatAiAttributes(user, aiSource, aiKey, id);
-  const avatar = chatSpeaker(icon, escape);
-  const speaker = icon ? ' data-speaker' : '';
+  const role = user ? 'user' : 'assistant';
+  const avatar = chatSpeaker(icon || chatAvatars[role], escape);
   const heading = chatSpeakerName(name, label, user);
-  return `<article class="discuss-message ${user ? 'user' : 'assistant'}"${speaker} data-discuss-message="${escape(id)}">${avatar}<div class="discuss-message-heading"><strong>${escape(heading)}</strong><span class="muted">${escape(meta)}</span></div><div class="discuss-message-body"${attributes}>${content}</div>${tail}</article>`;
+  const metadata = meta ? `<span class="muted">${escape(meta)}</span>` : '';
+  return `<article class="discuss-message ${role}" data-speaker data-discuss-message="${escape(id)}">${avatar}<div class="discuss-message-heading"><div data-chat-sender><strong>${escape(heading)}</strong>${metadata}${actions}</div>${time}</div><div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}</article>`;
+}
+
+function chatDayLabel(day, date, today, yesterday) {
+  if (day === today) return 'Today';
+  if (day === yesterday) return 'Yesterday';
+  return chatDateFormat.format(date);
+}
+
+window.createChatMessageRenderer = () => {
+  const now = new Date();
+  const today = now.toDateString();
+  now.setDate(now.getDate() - 1);
+  const yesterday = now.toDateString();
+  let previousDay;
+  return (message) => {
+    const date = new Date(message.at ?? NaN);
+    if (Number.isNaN(date.getTime())) return chatMessageMarkup(message, '');
+    const day = date.toDateString();
+    const divider =
+      day === previousDay
+        ? ''
+        : `<div data-chat-day-divider>${window.timeyEscapeHTML(chatDayLabel(day, date, today, yesterday))}</div>`;
+    previousDay = day;
+    return divider + chatMessageMarkup(message, chatTimeMarkup(date));
+  };
 };
 
 window.createSkillComposer = function createSkillComposer(form, draft, load) {

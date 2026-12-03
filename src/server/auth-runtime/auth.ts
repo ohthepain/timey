@@ -2,7 +2,7 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { username } from 'better-auth/plugins';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
+import { createMonitoredPostgresPool } from '../postgres-pool.mjs';
 import { z } from 'zod';
 import * as schema from '../../../auth/schema';
 import { passwordResetDelivery } from './mail';
@@ -18,7 +18,7 @@ function createAuth() {
     })
     .parse(process.env);
   const url = authOrigin(config.BETTER_AUTH_URL);
-  const pool = new pg.Pool({ connectionString: config.AUTH_DATABASE_URL });
+  const pool = createMonitoredPostgresPool({ connectionString: config.AUTH_DATABASE_URL }, 'Timey auth');
   return betterAuth({
     secret: config.BETTER_AUTH_SECRET,
     baseURL: url.origin,

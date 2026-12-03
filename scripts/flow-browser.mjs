@@ -32,6 +32,7 @@ import {
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
+import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
@@ -97,6 +98,7 @@ import {
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
+import { bossBatchQueueBrowserChecks } from './flow-browser-boss-batch-queues.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
@@ -195,6 +197,7 @@ const assets = [
   'project-settings.css',
   'project-asset-storage.css',
   'github-calls-ui.js',
+  'postgres-calls-ui.js',
   'github-calls.css',
   'diagnostics-ui.js',
   'diagnostics.css',
@@ -1066,6 +1069,9 @@ try {
       candidate,
       sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     })
+  );
+  await check(flowBrowserScenarioNames['--boss-batch-queues'], () =>
+    bossBatchQueueBrowserChecks({ page, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
@@ -3695,6 +3701,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--closure-review'], () =>
     closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
+  );
+  await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () =>
+    bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot })
   );
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;

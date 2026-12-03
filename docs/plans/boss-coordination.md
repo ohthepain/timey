@@ -132,6 +132,10 @@ Night Run use the Run queue after their existing
 eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
 request. The existing controls still apply once the Flow starts.
 
+Each batch on **The Boss** shows its current Run and Delivery queues, with the
+status of each issue. Both lists refresh while the page is open. An issue without
+a batch assignment appears in the project-wide queue until Boss assigns it.
+
 A managed batch contribution receives its batch assignment before first Work
 creates its checkout. Its later Merge request controls when it may update the
 integration branch. A Flow returns its Run slot when its worker finishes a block or saves a
