@@ -42,7 +42,8 @@ screenshots of the review and result.
 draft and a folder toolbar. It uses a fixture provider across two folders,
 checks split-view controls, then interrupts Apply after the Master and
 dependency are saved. Retry keeps both IDs and saves an idle draft. No live
-model is used.
+model is used. The report deletion check also returns to Night Run from an
+issue preview while its live snapshot is pending, using the visible header tab.
 
 `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --pinned-chat-composer`
 checks pinned drafts and routing across project, issue, folder, and Night Run
@@ -69,10 +70,13 @@ the placement of each time opposite its sender icon. They save
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
-references. It records a version requirement on an old runner, after restarting
-at the same revision, and on a runner at the required revision. The check uses
+references. It waits for the live issue snapshot before counting Blocked badges
+in the issue heading, sidebar, and master’s group. It records a version
+requirement on an old runner, after restarting at the same revision, and on a
+runner at the required revision. The check uses
 disposable Factory processes and retains the observations in
-`issue-dependencies.json`.
+`issue-dependencies.json`. The temporary runner checkout and its installed
+dependencies stay outside the evidence directory.
 
 `node --test --test-name-pattern='late provider output' scripts/flow-executor.check.mjs`
 delivers response fragments during connection shutdown and after completion.
@@ -146,13 +150,15 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
-The Verify workflow splits its first Flow browser part before Project Discuss.
-Part `--ci-part=1a` ends with investigation flows. Part `--ci-part=1b` keeps
-Project Discuss, Night Run, and the dependent discussion scenarios in their
-original order. `--ci-part=1` still selects both for local use. The former
-second non-browser job runs its Factory shard and the app tests and build
-in separate jobs. The aggregate `test` check requires all jobs and combines
-evidence for the same candidate.
+The Verify workflow runs four Flow browser shards. Part `--ci-part=1a` ends with
+investigation flows. Part `--ci-part=1b` keeps Project Discuss, Night Run, and
+the dependent discussion scenarios in their original order. Part `--ci-part=2a`
+keeps the scenarios that share an issue and worktree together. Part `--ci-part=2b`
+starts at the Issue Results scenario, which creates its own issue.
+`--ci-part=1` and `--ci-part=2` replay their respective pairs in order.
+The browser runner logs each scenario before it starts so a shard deadline
+identifies where progress stopped. The aggregate `test` check requires all jobs
+and combines evidence for the same candidate.
 
 `node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
@@ -371,8 +377,9 @@ issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
 resume playback and that No new actions still prevents dispatching the next block.
 It also checks that the open page disables Resume once Work finishes while No new
-actions is on. The focused Flow service test verifies that the pause itself
-notifies watchers after the Work completion notification.
+actions is on. The focused Flow service test waits for Work to start before
+toggling No new actions, then verifies that the pause notifies watchers
+after Work completes.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained report
 reading and discussion. Its draft-restoration regression holds the discussion
@@ -696,7 +703,7 @@ base and snapshot mode; a failed or unavailable check remains a failure/blocker.
 The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
-Stacked Work runs the Flow browser scenarios in the same three shards as GitHub
+Stacked Work runs the Flow browser scenarios in the same four shards as GitHub
 Actions. Each shard gets its own browser project, deadline, log and evidence
 directory. A failure in any shard fails the assembled verification.
 `node --test scripts/flow-stacked-master.check.mjs` covers Night Run repairing
@@ -773,12 +780,15 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub runs Early checks first. Five jobs then run in parallel: two Non-browser
-jobs and the Flow browser parts. The Non-browser jobs
-split the Factory Node test files. The second also runs Vitest and the build.
-The Flow browser jobs split at the start of the shared issue fixture so dependent
-scenarios stay together. The required `test` job passes after all six jobs pass
-and their evidence matches the same Actions revision, base, and tree.
+GitHub runs Early checks first. The Factory Node tests run in two jobs.
+Vitest and the build share a separate job. These jobs run alongside the four
+Flow browser shards and the Timey browser job. The required `test` job passes
+after all suite jobs pass and their evidence matches the same Actions revision,
+base, and tree.
+An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
+reports failure after recording timings, before downloading or uploading an
+aggregate bundle. Successful suites still contribute to the verified candidate’s
+combined evidence.
 **Re-run failed jobs** reuses passing results and evidence for the same
 candidate. A new commit starts a new verification run.
 
@@ -858,9 +868,11 @@ graph and route execution`, retain the failing shard output and the output of
 the same check alone on that tree. Its test diagnostic records runner versions,
 commit, tree, and elapsed time around Play, target update, and Work.
 `node scripts/flow-browser.mjs --ci-part=1 --inbox-flow` checks Inbox dates,
-statuses, folder ordering and block drag in isolation. It scrolls the target
-block into the graph viewport before measuring the drag, then checks the
-projected order, saved revision and connections after reload.
+statuses, folder ordering and block drag in isolation. It waits for the live
+issue view before reading the footer dates and for both issues before checking
+folder order. It scrolls the target block into the graph viewport before
+measuring the drag, then checks the projected order, saved revision and
+connections after reload.
 Include `--stores` when reproducing browser failures after storage activation;
 an isolated legacy-storage run does not establish that the store-backed case
 passed. `--proposals --delayed-delete` holds a proposal Delete request for 16
@@ -1041,6 +1053,9 @@ retain strict validation and cannot infer empty scope from a saved tool report.
 
 GitHub Actions runs Verify for pull requests to any branch, including the
 Destination selected in Flow. Direct pushes trigger Verify on `main` and `dev`.
+When a new commit updates a pull request, Verify cancels its older run for that
+PR. The separate Boss batch contribution workflow applies the same rule to its
+own runs, while remaining independent of Verify so both checks can run together.
 
 The **Verify job timings** table in the run summary records elapsed time for
 each suite's verification commands. Early checks include the previously failing
@@ -1426,9 +1441,12 @@ of live model availability. Full factory verification includes them.
 ## Verification ownership and output
 
 Implementation workers run focused checks and the saved-base step checkpoint.
-The factory server owns the aggregate candidate verification; workers do not
-also run the full suite unless their assignment is verification-only. Optional
-Fallow enforcement follows project configuration, including in worker prompts.
+For PR iteration, start applicable focused local checks concurrently with the
+issue-branch push after committing the candidate; record both outcomes. The
+factory server owns aggregate candidate verification, so workers do not also
+run the full suite locally. Local checks do not replace server verification or
+GitHub checks. Optional Fallow enforcement follows project configuration,
+including in worker prompts.
 
 An unchanged failed candidate retains its failure and immutable command evidence.
 Automatic continuation reports that failure without rerunning the suite. Explicit
@@ -1603,15 +1621,18 @@ screenshots of the live and unavailable readings. It also saves
 and text fit across successive heap updates at each fixed viewport width.
 The layout check uses a separate browser context so its paused clock leaves
 animation frames running for later scenarios. The focused repair check runs
-`--ci-part=1a --server-heap --inbox-flow` to verify the drag after the heap check.
+`--ci-part=1a --server-heap --project-investigate --inbox-flow` to verify the
+Inbox after the heap and investigation checks.
 The scenario configures the
 fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --server-heap --project-navigation --sidebar-labels --local-notes`
 to check the sidebar console after the intentional Close and heap errors. Each
 expected failed response accounts for one matching console entry.
 
 `node scripts/flow-browser.mjs --ci-part=1a --master-issues` checks hierarchy,
-badges, and navigation to child issues. The fixture answers health probes in
-the browser to keep restart recovery from interrupting those checks.
+badges, and navigation to child issues. It waits for the full set of fixture
+rows in the sidebar and the Issues tab before measuring their layout. The
+fixture answers health probes in the browser to keep restart recovery from
+interrupting those checks.
 `node --test scripts/flow-startup.check.mjs` checks that rapid issue-stream
 reconnects reuse filesystem watchers and that an idle project releases them.
 

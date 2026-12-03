@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "GitHub workflow routing retains Verify on the final PR and on other targets",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^GitHub workflow routing retains Verify on the final PR and on other targets$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": ["GitHub workflow routing retains Verify on the final PR and on other targets"],
+  "source": {
+    "attemptId": "167b0a88-55fa-4178-88cc-a6c4818e6c43",
+    "checkout": "f685b9a6148c78c9e916de0d732bf787408af728",
+    "tree": "a1a49f0f194c845eb5248b5a8de122872ee4cace"
+  }
+}

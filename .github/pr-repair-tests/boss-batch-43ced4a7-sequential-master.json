@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Sequential master saves its child order and pauses at the blocked child",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--folder-delete-selection", "--sequential-master"],
+  "source": {
+    "attemptId": "42242507-fdee-49da-a225-7e9ed5d7a9b0",
+    "checkout": "496b77959a6ce68d545e748811dc027cb5a9ba38",
+    "tree": "a0228257587a1ccb9e14a6650699914be7c56ca7"
+  }
+}

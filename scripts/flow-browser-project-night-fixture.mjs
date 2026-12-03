@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
+import { fixtureRoute } from './flow-browser-routes.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { groupChildren } from './factory-ui/issue-group.mjs';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
@@ -291,6 +292,34 @@ async function reportedIssueStates(page, links) {
   );
 }
 
+async function returnToNightRun(page, issues) {
+  const { id } = issues.at(-1);
+  const release = Promise.withResolvers();
+  const match = (url) =>
+    url.pathname === '/api/flow' && url.searchParams.get('issue') === id && url.searchParams.get('view') === 'selected';
+  const stop = await fixtureRoute(page, match, async (route) => {
+    await release.promise;
+    try {
+      await route.continue();
+    } catch (error) {
+      if (!/Route is already handled!/.test(error.message)) throw error;
+    }
+  });
+  try {
+    for (const { href, title } of issues) {
+      await page.goto(href);
+      await page.getByRole('heading', { name: title, exact: true }).waitFor();
+    }
+    const connection = await page.locator('#connection-status').innerText();
+    assert.match(connection, /Connecting/);
+    await page.getByRole('tab', { name: 'Night Run' }).click();
+    await page.waitForURL((url) => url.searchParams.get('projectTab') === 'night');
+    return { connection, projectTab: new URL(page.url()).searchParams.get('projectTab') };
+  } finally {
+    await stop(release.resolve);
+  }
+}
+
 async function checkReportDeletion({ page, flows, screenshot }) {
   const selected = page.locator('[data-night-tab][aria-selected="true"]');
   const deletedId = await selected.getAttribute('data-night-tab');
@@ -333,16 +362,13 @@ async function checkReportDeletion({ page, flows, screenshot }) {
   await screenshot('night-report-after-delete');
   const after = await reportedIssueStates(page, links);
   assert.deepEqual(after, before);
-  for (const { href, title: issueTitle } of after) {
-    await page.goto(href);
-    await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
-  }
-  await page.getByRole('tab', { name: 'Night Run' }).click();
+  const returnNavigation = await returnToNightRun(page, after);
   await tab(keptId).click();
   return {
     deletedId,
     keptId,
     keptReportIssue: title,
+    returnNavigation,
     reportIdsAfterReload: view.projectNightRuns.map(({ id }) => id),
     timingHistoryIdsAfterReload: view.nightTiming.history.map(({ id }) => id),
     issueStatesBefore: before,
@@ -481,7 +507,16 @@ async function applyAndRetry({ page, service, runId }) {
   }
 }
 
-export async function projectNightBrowserChecks({ page, service, project, poll, screenshot, output, candidate }) {
+export async function projectNightBrowserChecks({
+  page,
+  service,
+  project,
+  poll,
+  screenshot,
+  output,
+  candidate,
+  sourceEnvironment,
+}) {
   const flows = service.flows;
   await prepareIssues(project, flows);
   assert.equal(
@@ -607,7 +642,21 @@ export async function projectNightBrowserChecks({ page, service, project, poll, 
     const run = await verifyRun({ page, service, poll, rows, master });
     await screenshot('night-status');
     const deletion = await checkReportDeletion({ page, flows, screenshot });
-    writeFileSync(join(output, 'night-report-deletion.json'), JSON.stringify({ candidate, ...deletion }, null, 2));
+    writeFileSync(
+      join(output, 'night-report-deletion.json'),
+      JSON.stringify(
+        {
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment,
+          candidate,
+          ...deletion,
+        },
+        null,
+        2
+      )
+    );
     const hiddenRun = await checkFinishedRunTab(page, flows);
     await verifyIssueControls({ page, service, master, screenshot, output });
     writeFileSync(
