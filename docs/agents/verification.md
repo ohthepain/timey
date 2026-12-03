@@ -1042,6 +1042,9 @@ retain strict validation and cannot infer empty scope from a saved tool report.
 
 GitHub Actions runs Verify for pull requests to any branch, including the
 Destination selected in Flow. Direct pushes trigger Verify on `main` and `dev`.
+When a new commit updates a pull request, Verify cancels its older run for that
+PR. The separate Boss batch contribution workflow applies the same rule to its
+own runs, while remaining independent of Verify so both checks can run together.
 
 The **Verify job timings** table in the run summary records elapsed time for
 each suite's verification commands. Early checks include the previously failing
@@ -1427,9 +1430,12 @@ of live model availability. Full factory verification includes them.
 ## Verification ownership and output
 
 Implementation workers run focused checks and the saved-base step checkpoint.
-The factory server owns the aggregate candidate verification; workers do not
-also run the full suite unless their assignment is verification-only. Optional
-Fallow enforcement follows project configuration, including in worker prompts.
+For PR iteration, start applicable focused local checks concurrently with the
+issue-branch push after committing the candidate; record both outcomes. The
+factory server owns aggregate candidate verification, so workers do not also
+run the full suite locally. Local checks do not replace server verification or
+GitHub checks. Optional Fallow enforcement follows project configuration,
+including in worker prompts.
 
 An unchanged failed candidate retains its failure and immutable command evidence.
 Automatic continuation reports that failure without rerunning the suite. Explicit
