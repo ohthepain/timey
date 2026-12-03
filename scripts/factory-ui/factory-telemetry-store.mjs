@@ -37,6 +37,26 @@ CREATE TABLE IF NOT EXISTS factory.telemetry_ci_test (
   payload jsonb NOT NULL,
   PRIMARY KEY (project, run, attempt, execution)
 );
+CREATE TABLE IF NOT EXISTS factory.telemetry_local_failure (
+  project text NOT NULL,
+  test_id text NOT NULL,
+  snapshot text NOT NULL,
+  suite text NOT NULL,
+  name text NOT NULL,
+  first_seen timestamptz NOT NULL,
+  PRIMARY KEY (project, test_id, snapshot)
+);
+CREATE TABLE IF NOT EXISTS factory.telemetry_local_failure_observation (
+  project text NOT NULL,
+  test_id text NOT NULL,
+  snapshot text NOT NULL,
+  execution text NOT NULL,
+  happened_at timestamptz NOT NULL,
+  payload jsonb NOT NULL,
+  PRIMARY KEY (project, test_id, snapshot, execution),
+  FOREIGN KEY (project, test_id, snapshot)
+    REFERENCES factory.telemetry_local_failure(project, test_id, snapshot) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS factory.telemetry_ci_scan (
   project text NOT NULL,
   repository text NOT NULL,
@@ -48,6 +68,8 @@ CREATE INDEX IF NOT EXISTS telemetry_sample_range ON factory.telemetry_sample (p
 CREATE INDEX IF NOT EXISTS telemetry_event_range ON factory.telemetry_issue_event (project, happened_at);
 CREATE INDEX IF NOT EXISTS telemetry_test_range ON factory.telemetry_ci_test (project, happened_at);
 CREATE INDEX IF NOT EXISTS telemetry_attempt_range ON factory.telemetry_ci_attempt (project, happened_at);
+CREATE INDEX IF NOT EXISTS telemetry_local_failure_observation_range
+  ON factory.telemetry_local_failure_observation (project, happened_at);
 `;
 
 async function transaction(pool, perform) {
@@ -173,6 +195,38 @@ export function createFactoryTelemetryStore(pool, project) {
         ),
       ]);
       return { executions: results.rows, gaps: gaps.rows };
+    },
+
+    async recordLocalFailure(observation) {
+      await transaction(pool, async (client) => {
+        const group = [project, observation.testId, observation.snapshot];
+        await client.query(
+          `INSERT INTO factory.telemetry_local_failure
+            (project, test_id, snapshot, suite, name, first_seen)
+           VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+          [...group, observation.suite, observation.name, observation.at]
+        );
+        await client.query(
+          `INSERT INTO factory.telemetry_local_failure_observation
+            (project, test_id, snapshot, execution, happened_at, payload)
+           VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+          [...group, observation.execution, observation.at, JSON.stringify(observation)]
+        );
+      });
+    },
+
+    async localFailures(from, until) {
+      const { rows } = await pool.query(
+        `SELECT failure.test_id AS id, failure.snapshot, failure.suite, failure.name,
+           observation.happened_at AS at, observation.payload
+         FROM factory.telemetry_local_failure failure
+         JOIN factory.telemetry_local_failure_observation observation
+           USING (project, test_id, snapshot)
+         WHERE failure.project = $1 AND observation.happened_at >= $2 AND observation.happened_at < $3
+         ORDER BY observation.happened_at DESC`,
+        [project, from, until]
+      );
+      return rows;
     },
 
     async metrics(from, until) {

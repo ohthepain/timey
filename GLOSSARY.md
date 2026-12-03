@@ -35,6 +35,11 @@ the configured disable threshold.
 An indication that reported remaining allowance has reached the configured warning
 threshold for the affected provider or models.
 
+**Local test failure**:
+A failed test observed during Factory-triggered local verification. Its test identity
+is independent of the shard or suite assignment; its failure group is scoped to the
+tested source snapshot and keeps individual execution observations.
+
 **Allow work without quota monitoring**:
 The person's explicit choice to permit Factory work with a provider whose remaining
 allowance is unknown. Confirmed exhaustion still blocks affected work.

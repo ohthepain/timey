@@ -1006,6 +1006,7 @@ async function read(service, request, response, owner) {
     '/api/postgres-calls': readPostgresCalls,
     '/api/project-metrics': () => service.telemetry.metrics(url.searchParams),
     '/api/project-tests': () => service.telemetry.tests(url.searchParams),
+    '/api/project-local-failures': () => service.telemetry.localFailures(url.searchParams),
     '/api/diagnostic-activity': readDiagnosticActivity,
     '/api/codex-quota': async () => {
       if (!providerIsActive(service.root, 'codex')) return { status: 'disabled' };

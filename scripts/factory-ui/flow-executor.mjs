@@ -66,6 +66,7 @@ import { investigationSnapshot, removeInvestigationSnapshot } from './investigat
 import { inquiryKinds, investigationOutputKinds } from './investigation-flow.mjs';
 import { investigationOutputExecution } from './investigation-output-execution.mjs';
 import { eligibleFactoryBlocker, factoryBlockerReport } from './flow-factory-blocker.mjs';
+import { localFailureObservations } from './factory-local-test-failures.mjs';
 
 const readOnlyBlocks = new Set([
   'request',
@@ -80,6 +81,25 @@ const readOnlyBlocks = new Set([
 ]);
 const commandBlocks = new Set(['update-branch', 'publish', 'merge', 'retro', 'close', 'cleanup', 'delete-worktree']);
 const modelEvidenceLimitMiB = 25;
+
+async function retainLocalVerificationFailures(service, context, input, error) {
+  if (!input.factoryVerification || !error.commandOutput || !service.telemetry?.recordLocalFailures) return;
+  try {
+    const observations = localFailureObservations({
+      factoryVerification: true,
+      runnerId: service.telemetry.runner,
+      checkout: input.cwd,
+      issueId: context.issue.id,
+      runId: context.attempt.id,
+      args: [input.command, ...input.args],
+      output: error.commandOutput,
+      evidence: input.log,
+    });
+    await service.telemetry.recordLocalFailures(observations);
+  } catch {
+    // Keep an evidence-store outage from replacing the original test failure.
+  }
+}
 
 export function createFlowExecutor(service, options = {}) {
   const active = new Map();
@@ -138,9 +158,14 @@ export function createFlowExecutor(service, options = {}) {
         },
         onStep,
       };
-      const execute = (input) => {
+      const execute = async (input) => {
         context.onStep(input.label ?? [input.command, ...input.args].join(' '));
-        return executeCommandImpl(input);
+        try {
+          return await executeCommandImpl(input);
+        } catch (error) {
+          await retainLocalVerificationFailures(service, ctx, input, error);
+          throw error;
+        }
       };
       const verifyWork =
         options.verifyWork || ((ctx, workspace, folder) => runWorkVerification(ctx, workspace, folder, execute));
