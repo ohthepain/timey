@@ -38,6 +38,12 @@ export function latestCurrentAttempt(block) {
   return attempt?.invalidatedAt ? undefined : attempt;
 }
 
+export function mergeAttempts(flow) {
+  return [...flow.blocks, ...(flow.retiredBlocks ?? [])]
+    .filter(({ kind }) => kind === 'merge')
+    .flatMap(({ attempts }) => attempts);
+}
+
 export function mergeAttemptPullRequest(flow) {
   const merge = flow.blocks?.find(({ kind }) => kind === 'merge');
   return merge?.attempts.findLast(

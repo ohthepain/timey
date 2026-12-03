@@ -40,6 +40,12 @@ Agreed design for the Factory issue flow.
   the delivered revision comes from the final batch receipt. The manifest ties
   issue browser proof and CI checks to the candidates they cover and records
   whether verification ran again.
+- The **Close delivery evidence** file is `merged-delivery.json`. Its directory
+  contains the retained attachments. Keep the directory together to inspect it
+  offline with `node scripts/close-delivery-record.mjs /path/to/merged-delivery.json`.
+  The command prints both tree listings, the closure source and opt-in, child
+  proof, hosted CI conclusions, and each attachment's hash status. It returns a
+  nonzero exit code for recorded attachment gaps or files that fail verification.
 - In the Close dialog, **Run Retro before Cleanup** starts with the issue's
   Request setting for Fixed and starts unchecked for every other reason.
   You can change it for this closure.
