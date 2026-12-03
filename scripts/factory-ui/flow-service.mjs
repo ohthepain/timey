@@ -41,6 +41,7 @@ import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
+import { closeDeliveryReference } from './flow-retro-delivery.mjs';
 import {
   ensureProjectStores,
   hydrateProjectEvidence,
@@ -1544,7 +1545,7 @@ class IssueFlows {
         input.reason,
         input.resolution,
         null,
-        artifact,
+        artifact && { ...artifact, groupProof: flow.closing.groupProof },
         { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true }
       );
     } catch (error) {
@@ -1789,6 +1790,7 @@ class IssueFlows {
     const { close, retro, cleanup } = closureBlocks(flow, catalog);
     const latestForClosure = (block) => block?.attempts.findLast((attempt) => attempt.closureId === closing.id);
     if (!latestForClosure(close)) {
+      const deliveryRecord = closeDeliveryReference(issue, []);
       close.suggested = false;
       close.attempts.push({
         id: randomUUID(),
@@ -1797,7 +1799,7 @@ class IssueFlows {
         startedAt: closing.startedAt,
         endedAt: issue.closure?.at ?? new Date().toISOString(),
         summary: 'Closure saved.',
-        evidence: [],
+        evidence: deliveryRecord ? [{ ...deliveryRecord, label: 'Close delivery evidence' }] : [],
         ...(closing.groupProof && { result: { groupProof: closing.groupProof } }),
       });
       await this.store.save(flow, flow.revision);

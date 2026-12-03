@@ -1,6 +1,7 @@
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
+import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
@@ -9,6 +10,7 @@ import { mergedDelivery } from './merged-issue.mjs';
 import {
   deliveryTarget,
   latestCurrentAttempt,
+  mergeAttempts,
   requestData,
   startingPoint,
   upstreamBlocks,
@@ -27,6 +29,7 @@ import {
   deliveryReplayCandidate,
   exactDeliveryReceipt,
   previousRepairRevisions,
+  receiptBrowserCandidateGap,
   receiptDeliveredBrowserReplay,
   receiptFeatureProof,
   receiptRepairBrowserProof,
@@ -667,7 +670,7 @@ function retainedWorkProof(root, blockId, attempt, candidateTree) {
   } catch {
     // A missing proof file is recorded as a gap.
   }
-  return { ...record, status: 'unavailable' };
+  return { ...record, status: 'unavailable', file };
 }
 
 export async function flowClosureArtifact(service, ctx, workspace, folder, options = {}) {
@@ -800,7 +803,13 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
         mergedDelivery(ctx.flow)?.bossContributions ?? ctx.flow.bossContributions
       )
     : undefined;
-  const identity = await resolveClosureDelivery(ctx, workspace, provider, delivered.mergeCommit, deliveryReceipt);
+  const deliveredMergeRevision = delivered.batchDelivery?.revision ?? delivered.mergeCommit;
+  const identity = await resolveClosureDelivery(ctx, workspace, provider, deliveredMergeRevision, deliveryReceipt);
+  const [candidateTree, deliveredTree] = await Promise.all([
+    closeDeliveryTree(workspace.checkout, provider, testedIssueCandidate, ctx.signal),
+    closeDeliveryTree(workspace.checkout, provider, identity, ctx.signal),
+  ]);
+  ctx.signal.throwIfAborted();
   const workProof = deliveryWorkProof(ctx, candidate, identity?.tree);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
   const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
@@ -815,20 +824,26 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     candidateTree: candidate.tree,
     testedIssueCandidate,
     observedCheckoutRevision: git(ctx.evidenceRoot, 'rev-parse', 'HEAD'),
-    deliveredMergeRevision: delivered.batchDelivery?.revision ?? delivered.mergeCommit,
+    deliveredMergeRevision,
+    trees: { candidate: candidateTree, delivered: deliveredTree },
+    autoCloseOptIn: ctx.flow.autoClose === true,
     verificationRerun: false,
     issueCI: closureIssueCI(ctx.evidenceRoot, delivered, testedIssueCandidate, deliveryReceipt),
     workProof,
     deliveryReceipt,
+    mergeEvidence: closureMergeEvidence(ctx.flow, candidate, delivered, deliveryReceipt),
     delivered: identity,
     browser,
+    browserCandidateGap: receiptBrowserCandidateGap(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity),
     featureProof,
     bossProof,
     repairBrowserProof,
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   });
+  const deliveryRecord = { path, label: 'Close delivery evidence', sha256: digest(readFileSync(path)) };
   return {
     revision: candidate.head,
+    deliveryRecord,
     delivered: identity,
     checkout: workspace.checkout,
     reviewBehaviors: closureBrowserBehaviors(
@@ -838,7 +853,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
       ...(workProof.requirements ?? [])
         .filter(({ status }) => status === 'satisfied')
         .flatMap(({ evidence }) => evidence),
-      ...workProof.attempts.flatMap(({ file }) => (file ? [file] : [])),
+      ...workProof.attempts.flatMap(({ file, status }) => (file && status !== 'unavailable' ? [file] : [])),
       ...(deliveryReceipt ? [deliveryReceipt] : []),
       ...new Map(
         bossProof?.children.flatMap(({ requirements }) =>
@@ -849,16 +864,32 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
         (file) => file && retainedClosureProof(ctx.evidenceRoot, file)
       ),
       ...(repairBrowserProof ? [repairBrowserProof.file] : []),
-      { path, label: 'Close delivery evidence', sha256: digest(readFileSync(path)) },
+      deliveryRecord,
     ],
   };
 }
 
+function closureMergeEvidence(flow, { head, tree }, { number, mergeCommit }, receipt) {
+  return mergeAttempts(flow)
+    .filter(
+      ({ status, result }) =>
+        status === 'completed' &&
+        result?.pr === number &&
+        result.head === head &&
+        result.revision === mergeCommit &&
+        (!receipt || !result.deliveryReceipt || result.deliveryReceipt.sha256 === receipt.sha256)
+    )
+    .map(({ id, evidence, result }) => ({
+      id,
+      candidate: { head, tree },
+      deliveredRevision: mergeCommit,
+      evidence,
+      receipt: result.deliveryReceipt,
+    }));
+}
+
 export function closureRepairRevisions(root, flow) {
-  const attempts = [...flow.blocks, ...(flow.retiredBlocks ?? [])]
-    .filter(({ kind }) => kind === 'merge')
-    .flatMap(({ attempts }) => attempts);
-  return previousRepairRevisions(root, attempts);
+  return previousRepairRevisions(root, mergeAttempts(flow));
 }
 
 async function resolveClosureDelivery(ctx, workspace, provider, revision, receipt) {
