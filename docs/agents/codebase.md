@@ -859,8 +859,11 @@ check repairs and stops for concrete human, permission or external blockers.
 `flow-repair-evidence.mjs` copies Merge failure records into the repair
 checkout for the worker and keeps separate copies in the issue's attempt
 evidence. The repair index records the failing and repaired commits and trees,
-the comparison target, failed and passing CI run identifiers, and the confirmed
-merge commit and its parents. Factory checks the saved attachment digests
+the comparison target, failed check commands, focused replay outcomes, failed
+and passing CI run identifiers, and the confirmed merge commit and its parents.
+Repaired candidates replay supported failed commands before the local batch
+suite. Hosted failures can use GitHub's failed-jobs rerun only while the saved
+PR head still matches. Factory checks the saved attachment digests
 before publishing the delivery result. Retrospection materializes the index
 and linked failure output from retained issue evidence for review.
 `flow-retro-delivery.mjs` recovers an unlinked local index by Merge attempt ID

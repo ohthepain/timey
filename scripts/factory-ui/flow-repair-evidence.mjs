@@ -90,6 +90,7 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       round,
       repairAttemptId: attemptId + '-repair-' + round,
       before: failure.revision,
+      failedChecks: failure.checks,
       candidate: repairedRevision,
       browserProof,
       replays,

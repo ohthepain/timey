@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
 import { captureFixture } from './factory-capture-fixture.mjs';
@@ -908,8 +908,21 @@ test('Final Boss publication resolves conflicts and passes the full suite before
   world.refs.set(target, targetHead);
   const verified = new Set();
   const writes = [];
+  const checks = [];
+  const failedCommand = ['node', '--test', 'scripts/flow-merge-timing.check.mjs'];
+  let failedReplays = 0;
   const execute = world.execute;
   world.execute = (input) => {
+    if (input.command === 'node') {
+      const command = [input.command, ...input.args];
+      checks.push({ kind: 'focused', command });
+      if (JSON.stringify(command) === JSON.stringify(failedCommand) && failedReplays++ === 0) {
+        writeFileSync(input.log, 'focused check failed\n');
+        throw Object.assign(Error('Focused test failed.'), { exitCode: 1 });
+      }
+      writeFileSync(input.log, 'focused check passed\n');
+      return '';
+    }
     if (input.args[0] === 'push') {
       const head = input.args.at(-1).split(':')[0];
       assert.ok(verified.has(head), 'Factory pushed without passing the full local suite.');
@@ -933,11 +946,29 @@ test('Final Boss publication resolves conflicts and passes the full suite before
     batch,
     publishOnly: true,
     verifySuite({ head, workspace }) {
+      const suiteCheck = { kind: 'full', head, passed: false };
+      checks.push(suiteCheck);
       assert.equal(workspace.base, targetHead);
       assert.equal(git(workspace.checkout, 'merge-base', 'HEAD', targetHead), targetHead);
-      if (!existsSync(join(workspace.checkout, 'test-fix.txt')))
-        throw Object.assign(Error('The full local suite failed.'), { verificationFailure: {} });
+      if (!existsSync(join(workspace.checkout, 'test-fix.txt'))) {
+        const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
+        const evidence = join(workspace.checkout, '.issues/evidence/failed-check.json');
+        mkdirSync(dirname(evidence), { recursive: true });
+        writeFileSync(
+          evidence,
+          JSON.stringify({
+            revision: head,
+            snapshot_tree: tree,
+            base: workspace.base,
+            checks: [{ name: 'flow merge timing', command: failedCommand, passed: false }],
+          })
+        );
+        throw Object.assign(Error('The full local suite failed.'), {
+          verificationFailure: { summaries: [evidence] },
+        });
+      }
       verified.add(head);
+      suiteCheck.passed = true;
       return [];
     },
     repair(error) {
@@ -947,13 +978,39 @@ test('Final Boss publication resolves conflicts and passes the full suite before
         git(finalPR.checkout, 'add', 'first.txt');
         git(finalPR.checkout, 'commit', '--no-edit');
       } else {
-        assert.match(error.message, /full local suite failed/);
-        addChange(finalPR.checkout, 'test-fix.txt');
+        if (error.message.includes('full local suite failed')) addChange(finalPR.checkout, 'replay-fix.txt');
+        else {
+          assert.match(error.message, /Focused repair check failed/);
+          addChange(finalPR.checkout, 'test-fix.txt');
+        }
       }
       return {};
     },
   });
   assert.deepEqual(writes, ['repair push', 'repair PR', 'batch PR']);
+  const failedReplay = checks.findIndex(
+    ({ kind, command }) => kind === 'focused' && JSON.stringify(command) === JSON.stringify(failedCommand)
+  );
+  const passingReplay = checks.findLastIndex(
+    ({ kind, command }) => kind === 'focused' && JSON.stringify(command) === JSON.stringify(failedCommand)
+  );
+  const finalSuite = checks.findLastIndex(({ kind }) => kind === 'full');
+  assert.ok(failedReplay >= 0, 'Factory replays the command from the retained failed check.');
+  assert.ok(passingReplay > failedReplay, 'A materially changed repair retries the retained failed command.');
+  assert.ok(passingReplay < finalSuite, 'Factory finishes the focused replay before the final suite.');
+  const timingFile = result.evidence.find(({ key }) => key === 'mergeTiming');
+  const timing = JSON.parse(readFileSync(timingFile.path, 'utf8'));
+  const replayIntervals = timing.intervals.filter(
+    ({ phase, command }) => phase === 'focused-command' && JSON.stringify(command) === JSON.stringify(failedCommand)
+  );
+  const suiteIntervals = timing.intervals.filter(({ phase }) => /suite/.test(phase));
+  assert.deepEqual(
+    replayIntervals.map(({ status }) => status),
+    ['failed', 'passed']
+  );
+  assert.ok(suiteIntervals.some(({ status }) => status === 'failed'));
+  assert.equal(checks.findLast(({ kind }) => kind === 'full').passed, true);
+  t.diagnostic(JSON.stringify({ replays: replayIntervals, fullSuites: suiteIntervals }));
   assert.equal(world.prs.get(result.result.pr).base.ref, target);
   assert.notEqual(result.result.head, [...verified][0]);
 });
