@@ -125,7 +125,14 @@ export const flowBrowserScenarioNames = {
   '--delayed-delete': proposalsCheck,
 };
 
-export const flowBrowserCiParts = new Set(['--ci-part=1', '--ci-part=1a', '--ci-part=1b', '--ci-part=2']);
+export const flowBrowserCiParts = new Set([
+  '--ci-part=1',
+  '--ci-part=1a',
+  '--ci-part=1b',
+  '--ci-part=2',
+  '--ci-part=2a',
+  '--ci-part=2b',
+]);
 
 export const flowBrowserOrderModifier = '--reverse-fixture-scenarios';
 
