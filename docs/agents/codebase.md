@@ -152,7 +152,11 @@ pinned local-issues template. The Flow header's gear opens Settings with its own
 and supported storage options without exposing secrets. `project-settings-ui.js`
 owns direct page URLs, draft navigation, and save completion from confirmed write
 responses without follow-up settings reads. `project-preferences.mjs` owns project
-chat prompt overrides and hotkey validation in `user/factory-preferences.json`.
+chat prompt overrides, hotkeys, and Merge repair override validation in
+`user/factory-preferences.json`. `merge-repair-settings.mjs` resolves each test
+repair worker's skill, model, and effort against issue settings and the normal
+Merge model setting. `flow-executor.mjs` applies those values only to CI test
+repair dispatch and records the effective worker settings on the Merge attempt.
 The settings endpoint does not accept changes to the trusted human-input policy.
 See [project Settings](../plans/project-settings.md).
 
