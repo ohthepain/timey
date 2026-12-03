@@ -97,6 +97,7 @@ import {
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
+import { bossBatchQueueBrowserChecks } from './flow-browser-boss-batch-queues.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
 import { discussUiDesignBrowserChecks } from './flow-browser-discuss-ui-design.mjs';
 import { discussDispositionBrowserChecks } from './flow-browser-discuss-disposition.mjs';
@@ -1066,6 +1067,9 @@ try {
       candidate,
       sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     })
+  );
+  await check(flowBrowserScenarioNames['--boss-batch-queues'], () =>
+    bossBatchQueueBrowserChecks({ page, service, poll, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })

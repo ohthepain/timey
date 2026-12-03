@@ -44,6 +44,11 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+`node scripts/flow-browser.mjs --boss-batch-queues` opens The Boss with two
+batches. It checks every visible entry and status in both queues after a join,
+status change, and departure in each queue. The page stays open during the six
+updates. The check saves the observed rows in `boss-batch-queues.json`.
+
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting
