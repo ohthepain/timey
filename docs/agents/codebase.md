@@ -103,6 +103,10 @@ provider as Project Discuss. Its conversation owner is the issue ID. Each turn
 receives the configured Issue chat prompt and the selected issue's current
 request and flow status.
 
+`issue-chat-ui.js` renders message times and day dividers for Discuss, Boss
+Chat, the issue Conversation tab, and Automate me. Each transcript uses the
+viewer's browser locale and time zone with the message's saved timestamp.
+
 Follow the pulse/note path through MIDI → timing/capture → feedback before changing
 timestamp semantics. Replay uses these same services; test their interaction, not
 just the display. Services use singleton state, so tests must reset ownership and

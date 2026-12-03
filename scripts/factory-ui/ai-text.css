@@ -47,12 +47,6 @@
 [data-ai-original][hidden] {
   display: none;
 }
-[data-home-message] > div[data-ai-text] {
-  min-height: 0;
-}
-[data-home-message] [data-ai-controls] {
-  margin-top: 0;
-}
 [data-ai-action] {
   border: 1px solid #465065;
   border-radius: 4px;
