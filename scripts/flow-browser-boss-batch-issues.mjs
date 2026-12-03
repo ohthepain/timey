@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
-import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
+import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 
 const batch = { id: '20261203-included-boss-batch', title: 'Boss batch membership fixture' };
 const contributions = Array.from({ length: 101 }, (_, index) => ({
@@ -14,10 +16,22 @@ const contributions = Array.from({ length: 101 }, (_, index) => ({
 
 async function seedBatch(service, project) {
   await ensureProjectStores(service);
-  for (const { id, title, number } of [batch, ...contributions]) {
+  const stores = registeredProjectStores(project);
+  const { storeId, artifactStoreId } = resolveIssueStorage(project);
+  const included = [batch, ...contributions];
+  for (const { id, title, number } of included) {
     const metadata = stringify({ id, title, state: 'backlog', request_type: 'feature' });
-    await importBrowserIssue(project, id, '---\n' + metadata + '---\n\n' + title + '\n', 'open', number);
+    await stores.importIssue({
+      id,
+      number,
+      report: '---\n' + metadata + '---\n\n' + title + '\n',
+      location: 'open',
+      storeId,
+      artifactStoreId,
+      operationId: 'fixture-' + id,
+    });
   }
+  await stores.refresh({ issueIds: included.map(({ id }) => id) });
   const flow = service.flows.read(service.flows.selected(batch.id));
   flow.bossBatch = 'included-issues-fixture';
   flow.bossContributions = contributions;

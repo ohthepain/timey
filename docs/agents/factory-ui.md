@@ -23,6 +23,13 @@ There is no policy preset selector. The lifecycle file defines saved states,
 transitions, priorities, and closure reasons; it does not define the adapter's
 human-input policy.
 
+**Merge Repairs** stores independent optional skill, model, and reasoning-effort
+overrides for test-repair workers dispatched by Merge. Unset fields inherit the
+issue's effective settings, with the normal Merge model resolution. Clearing a
+field restores its inheritance. These values do not change Work, branch conflict
+repair, or other Merge operations. Each Merge attempt shows the settings used by
+its test-repair workers in **Merge repair worker settings**.
+
 The GitHub icon immediately left of the gear shows API requests made by Timey.
 Failed requests appear in red parentheses when the count is nonzero. Open the
 counter to see the latest 30 requests, newest first, with their repository, start

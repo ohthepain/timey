@@ -275,6 +275,7 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
         failedChecks: failure.failedChecks,
         ...record,
       });
+      retainRepairWorkerSettings(outcome, repair);
       outcome.liveProofRequirements = repair.result?.liveProofRequirements;
       outcome.evidence = repair.evidence;
       state.evidence.push(...(repair.evidence ?? []));
@@ -301,6 +302,11 @@ async function runRecordedRepair(service, ctx, workspace, error, { before, tree,
     record.finish(outcome);
     finishRepairTiming(finishRepair, state, record, identity, outcome, error);
   }
+}
+
+function retainRepairWorkerSettings(outcome, repair) {
+  if (!repair.modelSettings) return;
+  outcome.workerSettings = { skill: repair.result?.skill ?? null, ...repair.modelSettings };
 }
 
 function repairTimingIdentity(ctx, error, revision, tree, state) {
