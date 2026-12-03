@@ -1462,8 +1462,8 @@ pushes a committed Factory change without starting a local test command.
 Queue and settings snapshots must not create tracked Inbox or project settings
 files. Startup and explicit setup own initialization. The source-cleanliness
 regression in `factory-ui.check.mjs` checks repeated snapshots and a stable review
-basis. Deployment and restart fixtures include the installed `factory/system`
-assets alongside scripts, matching the real runtime’s schema dependencies.
+basis. Listener fixtures use `scripts/factory-installation-fixture.mjs` to copy
+the installed scripts, `factory/system` assets, and shared `src/server` modules.
 Browser fixture helpers identify the block created by an add action by its ID;
 they do not assume additions occupy the last position in a flow.
 

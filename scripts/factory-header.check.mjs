@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { cleanEnvironment, git } from './factory-ui/common.mjs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
@@ -72,9 +73,7 @@ test(
       git(source, 'config', 'user.name', 'Factory header fixture');
       git(source, 'config', 'user.email', 'factory-header@example.invalid');
       git(source, 'config', 'core.hooksPath', '/dev/null');
-      cpSync('scripts', join(source, 'scripts'), { recursive: true });
-      cpSync('factory', join(source, 'factory'), { recursive: true });
-      cpSync('.github/pr-repair-tests', join(source, '.github/pr-repair-tests'), { recursive: true });
+      copyFactoryInstallation(source);
       writeFileSync(join(source, 'package.json'), '{"type":"module"}\n');
       writeFileSync(join(source, '.gitignore'), '/node_modules\n');
       symlinkSync(resolve('node_modules'), join(source, 'node_modules'), 'dir');
