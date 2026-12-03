@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { digest, requireThat, writeJson } from './common.mjs';
 import { projectChatPrompt, issueChatPrompt } from './project-prompt-defaults.mjs';
+import { folderSettingsFields } from './folder-settings-schema.mjs';
 
 const preferencesFile = 'user/factory-preferences.json';
 const defaultSource = 'scripts/factory-ui/project-prompt-defaults.mjs';
@@ -23,8 +24,21 @@ const promptsSchema = z
 const hotkeysSchema = z
   .object(Object.fromEntries(Object.keys(hotkeyDefaults).map((key) => [key, z.string().max(80).optional()])))
   .strict();
-const settingsSchema = z.object({ prompts: promptsSchema.optional(), hotkeys: hotkeysSchema.optional() }).strict();
-const saveSchema = settingsSchema.extend({ revision: z.string() });
+const mergeRepairsSchema = z
+  .object({
+    skill: z.string().max(200).nullable().optional(),
+    model: z.string().max(200).nullable().optional(),
+    effort: z.string().max(200).nullable().optional(),
+  })
+  .strict();
+const settingsSchema = z
+  .object({
+    prompts: promptsSchema.optional(),
+    hotkeys: hotkeysSchema.optional(),
+    mergeRepairs: mergeRepairsSchema.optional(),
+  })
+  .strict();
+const saveSchema = settingsSchema.extend({ mergeRepairs: mergeRepairsSchema.optional(), revision: z.string() });
 const modifiers = ['Ctrl', 'Alt', 'Shift', 'Meta'];
 const aliases = {
   control: 'Ctrl',
@@ -84,8 +98,19 @@ function readPreferences(root) {
 
 export function readProjectPreferences(root) {
   const { settings, revision } = readPreferences(root);
+  const fields = folderSettingsFields(root, { branchChoices: false });
+  const choices = Object.fromEntries(
+    ['skill', 'model', 'effort'].map((key) => [key, fields.find((field) => field.key === key)?.choices || []])
+  );
+  if (!choices.skill.some(({ value }) => value === 'poteto-mode'))
+    choices.skill.push({ value: 'poteto-mode', label: 'poteto-mode' });
+  const savedMergeRepairs = settings.mergeRepairs || {};
   return {
     revision,
+    mergeRepairs: {
+      values: Object.fromEntries(['skill', 'model', 'effort'].map((key) => [key, savedMergeRepairs[key] || ''])),
+      choices,
+    },
     prompts: Object.fromEntries(
       Object.entries(promptDefaults).map(([key, fallback]) => {
         const overridden = typeof settings.prompts?.[key] === 'string';
@@ -119,7 +144,31 @@ function updatedPreferences(current, changes) {
       Object.entries({ ...next.prompts, ...changes.prompts }).filter(([, value]) => value !== null)
     );
   if (changes.hotkeys) next.hotkeys = normalizedHotkeys({ ...hotkeyDefaults, ...next.hotkeys, ...changes.hotkeys });
+  if (changes.mergeRepairs)
+    next.mergeRepairs = applyMergeRepairPreferences(changes.root, next.mergeRepairs, changes.mergeRepairs);
   return next;
+}
+
+function applyMergeRepairPreferences(root, current, changes) {
+  const fields = folderSettingsFields(root, { branchChoices: false });
+  const choices = Object.fromEntries(
+    ['skill', 'model', 'effort'].map((key) => [key, fields.find((field) => field.key === key)?.choices || []])
+  );
+  choices.skill = [...choices.skill, { value: 'poteto-mode' }];
+  const merged = { ...current, ...changes };
+  for (const [key, value] of Object.entries(merged)) {
+    validateMergeRepairPreference(key, value, choices);
+    if (!value) delete merged[key];
+  }
+  return Object.keys(merged).length ? merged : undefined;
+}
+
+function validateMergeRepairPreference(key, value, choices) {
+  if (!value) return;
+  requireThat(
+    choices[key]?.some((choice) => choice.value === value),
+    'Choose a supported Merge repair ' + key + '.'
+  );
 }
 
 export function saveProjectPreferences(service, input) {
@@ -127,7 +176,7 @@ export function saveProjectPreferences(service, input) {
   const changes = saveSchema.parse(input);
   const current = readPreferences(service.root);
   requireThat(changes.revision === current.revision, 'Project settings changed. Reload Settings before saving.');
-  const next = updatedPreferences(current.settings, changes);
+  const next = updatedPreferences(current.settings, { ...changes, root: service.root });
   const directory = join(service.root, 'user');
   const path = join(service.root, preferencesFile);
   const directoryStat = lstatSync(directory, { throwIfNoEntry: false });
