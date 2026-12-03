@@ -9,7 +9,16 @@ import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
+import fs, {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -993,6 +1002,114 @@ test('missing saved checkout blocks instead of silently replacing it', async (t)
   };
   await assert.rejects(f.run('understand'), /saved issue checkout is missing/);
   assert.equal(f.calls.length, 0);
+});
+
+test('Work checkout retry recreates a missing checkout for a saved issue branch', async (t) => {
+  const f = fixture(t);
+  const { workspace } = await f.run('understand');
+  const inCheckout = (...args) =>
+    execFileSync('git', ['-C', workspace.checkout, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
+  writeFileSync(join(workspace.checkout, 'source.txt'), 'Saved issue work.\n');
+  inCheckout('commit', '-am', 'Issue work');
+  const head = inCheckout('rev-parse', 'HEAD');
+  f.git('worktree', 'remove', workspace.checkout);
+
+  const retried = await f.run('work', { continuing: true });
+  assert.deepEqual(retried.workspace, workspace);
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
+  assert.equal(inCheckout('rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(join(workspace.checkout, 'source.txt'), 'utf8'), 'Saved issue work.\n');
+});
+
+test('Work checkout retry reports the other worktree and preserves its dirty files and branch', async (t) => {
+  const f = fixture(t);
+  const { workspace } = await f.run('understand');
+  const elsewhere = join(f.root, '.issues', 'other checkout');
+  f.git('worktree', 'move', workspace.checkout, elsewhere);
+  writeFileSync(join(elsewhere, 'source.txt'), 'Uncommitted work.\n');
+  writeFileSync(join(elsewhere, 'untracked.txt'), 'Untracked work.\n');
+  const head = f.git('rev-parse', workspace.branch);
+  const registry = f.git('worktree', 'list', '--porcelain');
+  const turns = f.calls.filter(({ method }) => method === 'turn').length;
+
+  await assert.rejects(f.run('work', { continuing: true }), (error) => {
+    assert.ok(error.message.includes(workspace.branch));
+    assert.ok(error.message.includes(elsewhere));
+    assert.match(error.message, /move .* back .* retry Work/i);
+    return true;
+  });
+  assert.equal(f.git('worktree', 'list', '--porcelain'), registry);
+  assert.equal(f.git('rev-parse', workspace.branch), head);
+  assert.equal(readFileSync(join(elsewhere, 'source.txt'), 'utf8'), 'Uncommitted work.\n');
+  assert.equal(readFileSync(join(elsewhere, 'untracked.txt'), 'utf8'), 'Untracked work.\n');
+  assert.equal(f.calls.filter(({ method }) => method === 'turn').length, turns);
+
+  writeFileSync(join(elsewhere, 'source.txt'), 'Initial source.\n');
+  rmSync(join(elsewhere, 'untracked.txt'));
+  f.git('worktree', 'move', elsewhere, workspace.checkout);
+  await f.run('work', { continuing: true });
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
+});
+
+test('Work checkout retry preserves an unrelated branch after a legacy failed reservation', async (t) => {
+  const f = fixture(t);
+  const branch = 'codex/issue-4';
+  const checkout = join(f.root, '.issues/issue-work', f.issue.id);
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('branch', branch, base);
+  f.git('switch', branch);
+  writeFileSync(join(f.root, 'source.txt'), 'Unrelated committed work.\n');
+  f.git('commit', '-am', 'Unrelated work');
+  const unrelated = f.git('rev-parse', 'HEAD');
+  f.git('switch', 'dev');
+  await assert.rejects(f.run('work'), /already exists/);
+  f.service.lifecycleRuns[f.issue.id] = { issueId: f.issue.id, chatCheckout: { checkout, branch, base } };
+  f.flow.blocks = [
+    {
+      kind: 'work',
+      attempts: [
+        {
+          status: 'blocked',
+          summary: `Command failed: git -C ${f.root} worktree add -b ${branch} ${checkout} ${base}\nfatal: a branch named '${branch}' already exists\n`,
+        },
+      ],
+    },
+  ];
+  const registry = f.git('worktree', 'list', '--porcelain');
+  for (let retry = 0; retry < 2; retry++) {
+    await assert.rejects(f.run('work', { continuing: true }), /already exists.*ownership.*Rename.*retry Work/s);
+  }
+  assert.equal(f.git('rev-parse', branch), unrelated);
+  assert.equal(f.git('worktree', 'list', '--porcelain'), registry);
+  assert.equal(existsSync(checkout), false);
+  assert.equal(
+    f.calls.some(({ method }) => method === 'turn'),
+    false
+  );
+
+  f.git('branch', '-m', branch, 'unrelated-work');
+  await f.run('work', { continuing: true });
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, checkout);
+  assert.equal(f.git('rev-parse', 'unrelated-work'), unrelated);
+  assert.equal(f.git('show', 'unrelated-work:source.txt'), 'Unrelated committed work.');
+});
+
+test('Work checkout retry preserves a stale worktree registration and its staged changes', async (t) => {
+  const f = fixture(t);
+  const { workspace } = await f.run('understand');
+  writeFileSync(join(workspace.checkout, 'source.txt'), 'Staged issue work.\n');
+  execFileSync('git', ['-C', workspace.checkout, 'add', 'source.txt']);
+  const backup = join(f.root, '.issues', 'checkout-backup');
+  renameSync(workspace.checkout, backup);
+  const registry = f.git('worktree', 'list', '--porcelain');
+  await assert.rejects(f.run('work', { continuing: true }), /still registers.*Restore.*retry Work/s);
+  assert.equal(f.git('worktree', 'list', '--porcelain'), registry);
+  assert.equal(existsSync(workspace.checkout), false);
+  renameSync(backup, workspace.checkout);
+  assert.equal(
+    execFileSync('git', ['-C', workspace.checkout, 'show', ':source.txt'], { encoding: 'utf8' }),
+    'Staged issue work.\n'
+  );
 });
 
 test('stop during uncertain chat startup returns without creating a replacement chat', async (t) => {

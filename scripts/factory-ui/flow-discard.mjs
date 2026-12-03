@@ -10,6 +10,7 @@ import { assertFlowRemote, lookupFlowPR } from './flow-delivery.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
 import { heads, isMissing, refs, worktrees } from './project-branch-resources.mjs';
 import { assertWorktreeIdle } from './issue-cleanup.mjs';
+import { branchCreationFailed } from './flow-workspace.mjs';
 import { stackedMaster } from './stacked-master.mjs';
 
 const managed = '.issues/issue-work';
@@ -302,18 +303,6 @@ function stackPatterns(attempts) {
 function ownedResources(stack, workspace, ordinary) {
   if (!workspace || stack.some(({ branch }) => branch === workspace.branch)) return stack;
   return [...stack, ...ordinary()];
-}
-
-function branchCreationFailed(flow, branch, checkout) {
-  const command = 'worktree add -b ' + branch + ' ' + checkout + ' ';
-  const collision = "fatal: a branch named '" + branch + "' already exists";
-  return flow.blocks
-    .filter(({ kind }) => kind === 'work')
-    .some(({ attempts }) =>
-      attempts.some(
-        ({ status, summary = '' }) => status === 'blocked' && summary.includes(command) && summary.includes(collision)
-      )
-    );
 }
 
 function checkoutRegisteredElsewhere({ checkout, branch }, attached) {
