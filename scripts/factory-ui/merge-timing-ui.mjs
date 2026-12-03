@@ -7,6 +7,9 @@ const phaseLabels = {
   'first-ci-discovery': 'First CI discovery',
   'ci-queue': 'CI queue',
   'ci-execution': 'CI execution',
+  'ci-job': 'CI job',
+  'boss-slot-wait': 'Boss slot wait',
+  'boss-slot-granted': 'Boss slot granted',
   'repair-pr-readiness': 'Repair PR readiness',
   unattributed: 'Unknown gap',
 };
@@ -39,12 +42,29 @@ function rowId(eventId, index) {
 }
 
 function intervalContext(interval, escape) {
-  const { revision, tree, target, pr, runId, runAttempt, repairAttemptId, turnId, repairedRevision, repairedTree } =
-    interval;
+  const {
+    revision,
+    tree,
+    target,
+    targetBranch,
+    previousTarget,
+    pr,
+    runId,
+    runAttempt,
+    repairAttemptId,
+    turnId,
+    repairedRevision,
+    repairedTree,
+    observedPhase,
+    batchIssueId,
+  } = interval;
+  const { phase: failedStage, code: storeCode } = interval.storeError ?? {};
   const references = {
     Candidate: revision,
     Tree: tree,
     Target: target,
+    Branch: targetBranch,
+    'Previous target': previousTarget,
     PR: pr,
     'CI run': runId,
     'CI attempt': runId == null ? null : (runAttempt ?? 'Unknown'),
@@ -52,6 +72,10 @@ function intervalContext(interval, escape) {
     Turn: turnId,
     'Repaired candidate': repairedRevision,
     'Repaired tree': repairedTree,
+    'Boss batch': batchIssueId,
+    'Failed store operation': failedStage,
+    'Store error': storeCode,
+    'Last phase': observedPhase,
   };
   return Object.entries(references)
     .filter(([, value]) => value != null)
@@ -115,9 +139,23 @@ function intervalRow(interval, index, sources, artifacts, escape) {
 }
 
 export function renderMergeTiming(report, artifacts, escape) {
-  const { attemptId, elapsedMs, coveredMs, unclassifiedMs, intervals } = report;
+  const {
+    attemptId,
+    elapsedMs,
+    coveredMs,
+    unclassifiedMs,
+    intervals,
+    resumedFromAttemptId,
+    runnerRevision,
+    observedUntil,
+    exportedAt,
+    endedAt,
+  } = report;
   const sources = new Map(intervals.filter(({ id }) => id != null).map((interval) => [interval.id, interval]));
   return `<p>Merge attempt <code>${escape(attemptId)}</code></p>
+    ${resumedFromAttemptId ? attemptLink(resumedFromAttemptId, 'Previous Merge attempt ' + resumedFromAttemptId, artifacts, escape) : ''}
+    ${runnerRevision ? `<p>Runner startup revision <code>${escape(runnerRevision)}</code></p>` : ''}
+    ${exportedAt ? `<p>Last observed ${escape(timestamp(observedUntil))} · Exported ${escape(timestamp(exportedAt))} · Attempt ended ${escape(timestamp(endedAt))}</p>` : ''}
     <p>Elapsed ${escape(duration(elapsedMs))} · Observed ${escape(duration(coveredMs))} · Unknown ${escape(duration(unclassifiedMs))}</p>
     <table aria-label="Merge timing">
       <thead><tr><th scope="col">Phase</th><th scope="col">Start (UTC)</th><th scope="col">Finish (UTC)</th><th scope="col">Duration</th><th scope="col">Candidate and evidence</th></tr></thead>

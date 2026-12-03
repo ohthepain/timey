@@ -123,15 +123,22 @@ async function newMessage(store, message) {
   return bossReplyWrites(store, message);
 }
 
-export async function waitForBoss(boss, request, signal, progress, checkpoint) {
+export async function waitForBoss(boss, request, signal, progress, checkpoint, timing) {
+  const requestSlot = () => boss.requestSlot(request);
+  const requestAdmission = () =>
+    timing
+      ? timing.measure('boss-slot-request', undefined, requestSlot, (granted) => ({
+          status: granted ? 'granted' : 'queued',
+        }))
+      : requestSlot();
   signal.throwIfAborted();
-  if (await boss.requestSlot(request)) return;
+  if (await requestAdmission()) return;
   await waitForAdmission(boss, false, progress);
   const wait = async () => {
     do {
       await delay(1000, undefined, { signal });
       signal.throwIfAborted();
-      if (await boss.requestSlot(request)) return;
+      if (await requestAdmission()) return;
       await waitForAdmission(boss, true, progress);
     } while (true);
   };

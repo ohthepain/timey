@@ -709,7 +709,22 @@ readiness, and confirmation. Each observation carries its attempt and, when
 known, the candidate commit and tree, related repair turn, or CI run and attempt.
 The observed total counts overlapping intervals once. Incomplete intervals
 and time outside observed phases appear as unknown. CI queue time requires
-a recorded queue start and the first job start for that run attempt.
+a recorded queue start and the first job start for that run attempt. A required
+job can have a measured duration while its workflow interval is still open.
+
+Merge writes `merge-timing-live.json` in the attempt's local evidence directory
+as it observes phases, starting before Boss admission. It retains the runner
+startup revision, the observed candidate, and the stage and code of a store
+failure even if Coordination is unavailable. Retry starts a new timing record
+and references the previous attempt. It leaves the original phase boundaries
+intact, including operations with no observed finish.
+
+The retained Merge timing artifact distinguishes the last observation, export,
+and Flow attempt end. The local timing file can continue recording evidence
+upload and shared result confirmation after the immutable artifact is exported.
+A contribution awaiting batch delivery has an open interval linked by batch
+issue ID to the final batch Merge. Delivery after the contribution attempt
+ends is outside that attempt's elapsed time.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
 reconciles the saved result and releases the interrupted runner's claim.
 `node --test scripts/project-stores-flow.check.mjs` checks both an already

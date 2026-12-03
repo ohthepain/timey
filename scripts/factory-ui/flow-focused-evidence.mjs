@@ -27,11 +27,32 @@ export function applicableFocusedCommands(checkout, head, commands) {
   });
 }
 
-export async function* replayFocusedCommands(ctx, { checkout }, folder, candidate, commands, execute, repairAttemptId) {
+export async function* replayFocusedCommands(
+  ctx,
+  { checkout },
+  folder,
+  candidate,
+  commands,
+  execute,
+  { repair, timing, target }
+) {
+  const { repairAttemptId } = repair ?? {};
   for (const [index, command] of commands.entries()) {
     const log = join(folder, `focused-${index + 1}.log`);
     writeFileSync(log, '', { mode: 0o600 });
-    const exit = await focusedExit(ctx, checkout, command, log, execute);
+    const identity = {
+      revision: candidate.head,
+      tree: candidate.tree,
+      target,
+      repairAttemptId,
+      command,
+    };
+    const exit = await timing.measure(
+      'focused-command',
+      identity,
+      () => focusedExit(ctx, checkout, command, log, execute),
+      (exitCode) => focusedTimingResult(exitCode, log)
+    );
     requireThat(
       git(checkout, 'rev-parse', 'HEAD') === candidate.head &&
         !git(checkout, 'status', '--porcelain', '--untracked-files=all'),
@@ -46,6 +67,10 @@ export async function* replayFocusedCommands(ctx, { checkout }, folder, candidat
       log: { path: log, sha256: digest(readFileSync(log)), label: 'Focused Merge check output' },
     };
   }
+}
+
+function focusedTimingResult(exitCode, path) {
+  return { status: exitCode === 0 ? 'passed' : 'failed', exitCode, evidence: [{ path }] };
 }
 
 async function focusedExit(ctx, checkout, [command, ...args], log, execute) {
