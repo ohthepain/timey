@@ -862,9 +862,11 @@ graph and route execution`, retain the failing shard output and the output of
 the same check alone on that tree. Its test diagnostic records runner versions,
 commit, tree, and elapsed time around Play, target update, and Work.
 `node scripts/flow-browser.mjs --ci-part=1 --inbox-flow` checks Inbox dates,
-statuses, folder ordering and block drag in isolation. It scrolls the target
-block into the graph viewport before measuring the drag, then checks the
-projected order, saved revision and connections after reload.
+statuses, folder ordering and block drag in isolation. It waits for the live
+issue view before reading the footer dates and for both issues before checking
+folder order. It scrolls the target block into the graph viewport before
+measuring the drag, then checks the projected order, saved revision and
+connections after reload.
 Include `--stores` when reproducing browser failures after storage activation;
 an isolated legacy-storage run does not establish that the store-backed case
 passed. `--proposals --delayed-delete` holds a proposal Delete request for 16
@@ -1613,7 +1615,8 @@ screenshots of the live and unavailable readings. It also saves
 and text fit across successive heap updates at each fixed viewport width.
 The layout check uses a separate browser context so its paused clock leaves
 animation frames running for later scenarios. The focused repair check runs
-`--ci-part=1a --server-heap --inbox-flow` to verify the drag after the heap check.
+`--ci-part=1a --server-heap --project-investigate --inbox-flow` to verify the
+Inbox after the heap and investigation checks.
 The scenario configures the
 fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --server-heap --project-navigation --sidebar-labels --local-notes`
 to check the sidebar console after the intentional Close and heap errors. Each

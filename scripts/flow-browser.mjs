@@ -1067,7 +1067,18 @@ try {
       projectInvestigateBrowserChecks({ page, project, output, candidate, screenshot })
     )
   );
-  await check(inboxFlowCheck, () => inboxFlowBrowserChecks({ page, service, project, poll, screenshot, output }));
+  await check(inboxFlowCheck, () =>
+    inboxFlowBrowserChecks({
+      page,
+      service,
+      project,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
+  );
   await check(reportsCheck, () =>
     investigationReportsBrowserChecks({ page, project, service, poll, screenshot, output })
   );
