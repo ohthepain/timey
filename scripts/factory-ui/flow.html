@@ -911,6 +911,11 @@
           </div>
           <div id="issue-master" class="folder-controls" role="group" aria-label="Master issue" hidden></div>
           <ul id="issue-sub-issues" class="folder-issues issue-sub-issues" aria-label="Sub-issues" hidden></ul>
+          <section id="included-issues" aria-labelledby="included-issues-title" hidden>
+            <h2 id="included-issues-title" class="section-label">Included issues</h2>
+            <ul id="included-issues-list" class="folder-issues issue-sub-issues"></ul>
+            <p id="included-issues-status" class="muted" hidden></p>
+          </section>
           <form id="issue-attach-form" class="folder-controls" hidden>
             <label for="issue-attach-choice">Sub-issue to attach</label>
             <select id="issue-attach-choice" required aria-describedby="issue-attach-reason"></select>

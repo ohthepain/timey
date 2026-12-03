@@ -19,6 +19,11 @@ reports survive permanent deletion. It saves `closure-review.json` and
 screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
 
+`node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch
+directly and compares every visible issue link with its saved membership. It
+follows the last link and saves the observations in
+`boss-batch-included-issues.json`.
+
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
