@@ -147,13 +147,15 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
-The Verify workflow splits its first Flow browser part before Project Discuss.
-Part `--ci-part=1a` ends with investigation flows. Part `--ci-part=1b` keeps
-Project Discuss, Night Run, and the dependent discussion scenarios in their
-original order. `--ci-part=1` still selects both for local use. The former
-second non-browser job runs its Factory shard and the app tests and build
-in separate jobs. The aggregate `test` check requires all jobs and combines
-evidence for the same candidate.
+The Verify workflow runs four Flow browser shards. Part `--ci-part=1a` ends with
+investigation flows. Part `--ci-part=1b` keeps Project Discuss, Night Run, and
+the dependent discussion scenarios in their original order. Part `--ci-part=2a`
+keeps the scenarios that share an issue and worktree together. Part `--ci-part=2b`
+starts at the Issue Results scenario, which creates its own issue.
+`--ci-part=1` and `--ci-part=2` replay their respective pairs in order.
+The browser runner logs each scenario before it starts so a shard deadline
+identifies where progress stopped. The aggregate `test` check requires all jobs
+and combines evidence for the same candidate.
 
 `node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
@@ -697,7 +699,7 @@ base and snapshot mode; a failed or unavailable check remains a failure/blocker.
 The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
-Stacked Work runs the Flow browser scenarios in the same three shards as GitHub
+Stacked Work runs the Flow browser scenarios in the same four shards as GitHub
 Actions. Each shard gets its own browser project, deadline, log and evidence
 directory. A failure in any shard fails the assembled verification.
 `node --test scripts/flow-stacked-master.check.mjs` covers Night Run repairing
@@ -774,12 +776,11 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub runs Early checks first. Five jobs then run in parallel: two Non-browser
-jobs and the Flow browser parts. The Non-browser jobs
-split the Factory Node test files. The second also runs Vitest and the build.
-The Flow browser jobs split at the start of the shared issue fixture so dependent
-scenarios stay together. The required `test` job passes after all six jobs pass
-and their evidence matches the same Actions revision, base, and tree.
+GitHub runs Early checks first. The Factory Node tests run in two jobs.
+Vitest and the build share a separate job. These jobs run alongside the four
+Flow browser shards and the Timey browser job. The required `test` job passes
+after all suite jobs pass and their evidence matches the same Actions revision,
+base, and tree.
 **Re-run failed jobs** reuses passing results and evidence for the same
 candidate. A new commit starts a new verification run.
 
