@@ -151,7 +151,7 @@ function previousApproval(ctx) {
   const previous = ctx.block.attempts?.filter((attempt) => attempt.id !== ctx.attempt.id).at(-1);
   if (previous?.invalidatedAt || previous?.status !== 'blocked' || ctx.input?.confirmed !== true) return undefined;
   const approval = previous.result?.mergeConfirmation;
-  if (approval?.token === ctx.input.mergeToken) return approval;
+  if (approval?.token === ctx.input.mergeToken) return { ...approval, attemptId: previous.id };
 }
 
 function fetchTarget(ctx, workspace, invoke, state, candidate) {
@@ -483,12 +483,11 @@ async function attemptRepair(error, operation) {
 async function mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget) {
   const { head, target } = readiness;
   const confirmation = mergeConfirmation(ctx, provider, pr, readiness);
+  const approval = approvedMerge(ctx, confirmation);
   requireSeparateQueuePR(service, workspace, target, head);
-  state.timing.mark('merge-gate', { ...timingOf(state.candidate), pr: pr.number, gate: 'confirmation' });
-  if (
-    state.prepareOnly ||
-    (state.workflow.policy === 'human-first' && previousApproval(ctx)?.token !== confirmation.token)
-  ) {
+  const identity = { ...timingOf(state.candidate), pr: pr.number };
+  state.timing.mark('merge-gate', { ...identity, gate: 'confirmation' });
+  if (state.prepareOnly || (state.workflow.policy === 'human-first' && !approval)) {
     return {
       status: 'blocked',
       summary: 'PR #' + pr.number + ' passed its checks. Approve merging it into ' + pr.base.ref + '.',
@@ -502,12 +501,23 @@ async function mergeWhenReady(service, ctx, workspace, provider, pr, readiness, 
   };
   await authorize();
   ctx.signal.throwIfAborted();
+  recordApprovalResume(state.timing, identity, approval);
   ctx.onProgress('Merging the GitHub PR.\n', true);
   const delivery = await mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize);
   return {
     result: { ...delivery, pr: pr.number, head, target, checks: readiness.checks },
     summary: 'GitHub confirms the protected merge.',
   };
+}
+
+function approvedMerge(ctx, confirmation) {
+  const approval = previousApproval(ctx);
+  if (approval?.token === confirmation.token) return approval;
+}
+
+function recordApprovalResume(timing, identity, approval) {
+  if (approval)
+    timing.mark('confirmation-resume', { ...identity, fromAttemptId: approval.attemptId, reason: 'approval' });
 }
 
 function requireSeparateQueuePR(service, workspace, target, head) {
@@ -525,12 +535,15 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
   const attempt = ctx.attempt.id;
   const markWrite = () => state.boss?.markWrite(attempt, identity);
   await state.boss?.grant(attempt, identity);
-  return recordMergeConfirmation(state.timing, { ...timingOf(state.candidate), pr: pr.number }, () =>
+  const candidate = { ...timingOf(state.candidate), pr: pr.number };
+  return recordMergeConfirmation(state.timing, candidate, () =>
     requestVerifiedMerge(provider, workspace, pr, readiness, {
       refreshTarget,
       signal: ctx.signal,
       authorize,
       markWrite,
+      onConfirmationResume: () =>
+        state.timing.mark('confirmation-resume', { ...candidate, reason: 'observe-merge-outcome' }),
     })
   );
 }
@@ -548,13 +561,14 @@ async function requestVerifiedMerge(
   workspace,
   pr,
   { head, target },
-  { refreshTarget, signal, authorize, markWrite }
+  { refreshTarget, signal, authorize, markWrite, onConfirmationResume }
 ) {
   const observePR = (source = provider) => lookupFlowPR(source, workspace.branch, pr.number, { metadataOnly: true });
   try {
     const merged = await provider.merge(pr.number, head, observePR, {
       requireFreshTarget: true,
       authorize,
+      onConfirmationResume,
       beforeMerge: async () => {
         if ((await refreshTarget()) !== target)
           throw pending('The target advanced before merge. Preparing the PR again.');
@@ -573,6 +587,7 @@ async function requestVerifiedMerge(
   } catch (error) {
     signal.throwIfAborted();
     if (!canReconcileMergeError(error)) throw error;
+    onConfirmationResume();
     return reconcileMergeRequest(provider, observePR, workspace.branch, { head, target }, refreshTarget, error);
   }
 }
@@ -1676,8 +1691,13 @@ async function completeMergeResult(service, ctx, state, provider, workspace, pr,
   retainLiveRequirements(outcome.result, state);
   retainMergeStackProof(service, ctx, state, workspace, outcome.result);
   outcome.result.orderedBrowserReplays = state.orderedBrowserReplays.map(({ files, log, ...replay }) => replay);
-  const receipt = await buildDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result);
-  outcome.result.deliveryReceipt = retainDeliveryReceipt(state, receipt);
+  const identity = { pr: pr.number, mergedRevision: outcome.result.revision };
+  const receipt = await state.timing.measure('delivery-receipt-construction', identity, () =>
+    buildDeliveryReceipt(service, ctx, state, provider, workspace, outcome.result)
+  );
+  outcome.result.deliveryReceipt = await state.timing.measure('delivery-receipt-persistence', identity, () =>
+    retainDeliveryReceipt(state, receipt)
+  );
   if (outcome.result.revision && !outcome.result.batch) recordPendingDelivery(outcome, receipt.featureProof?.current);
   return { ...outcome, evidence: mergeEvidence(state, log), workspace: { ...workspace, pr: pr.number } };
 }
@@ -1750,17 +1770,39 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
       connection,
       timing,
       (deliveryCtx, effectiveProvider, contribution, finalBatch) =>
-        executeMergeFlow(service, deliveryCtx, workspace, folder, options, effectiveProvider, {
-          workflow: repair ? { ...workflow, policy: 'automatic' } : workflow,
-          connection,
-          boss,
-          contribution,
-          finalBatch,
-          timing,
-        })
+        executeMergeFlow(
+          service,
+          deliveryCtx,
+          workspace,
+          folder,
+          timeMergeCommands(options, timing),
+          effectiveProvider,
+          {
+            workflow: repair ? { ...workflow, policy: 'automatic' } : workflow,
+            connection,
+            boss,
+            contribution,
+            finalBatch,
+            timing,
+          }
+        )
     );
   };
   return ctx.mergeTiming ? execute() : retainMergeTiming(timing, execute);
+}
+
+function timeMergeCommands(options, timing) {
+  let started = false;
+  return {
+    ...options,
+    execute(input) {
+      if (!started) {
+        started = true;
+        timing.mark('first-command-start');
+      }
+      return options.execute(input);
+    },
+  };
 }
 
 function requireRejoinCoordinator(flow, boss) {
@@ -2253,6 +2295,12 @@ function mergeCommand(execute, input) {
 
 async function resumeUncertainMerge(ctx, workspace, provider, lookup, state) {
   if (!resumeDeliveryWrite(ctx, 'GitHub merge')) return null;
+  state.timing.mark('confirmation-resume', {
+    revision: state.originalHead,
+    tree: treeOf(workspace),
+    pr: flowPullRequestNumber(ctx.flow, workspace),
+    reason: 'retry-uncertain-merge',
+  });
   const pr = await lookup();
   if (!pr?.merged_at) return null;
   requireMergeTarget(ctx, pr);

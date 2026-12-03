@@ -63,15 +63,17 @@ export function bossRunQueue(store) {
         'BOSS_RUN_REQUESTED',
         'This issue already has a Boss Run request.'
       );
+      const requestedAt = store.now();
       const ticket = {
         ...intent,
+        ...(hasCapacity(state) ? {} : { waitStartedAt: requestedAt }),
         id: randomUUID(),
         runnerId: store.runnerId,
         state: 'queued',
         reason: 'Waiting for Run capacity.',
       };
       state.entries.push(ticket);
-      const message = runRequestMessage(ticket, store.now());
+      const message = runRequestMessage(ticket, requestedAt);
       return { result: ticket, expected: [{ key: message.key, revision: null }], writes: [message] };
     });
   }
@@ -91,6 +93,7 @@ export function bossRunQueue(store) {
   function reserve(entry, session) {
     Object.assign(entry, { state: 'granted', session });
     if (!entry.owner) {
+      entry.dispatchedAt = store.now();
       entry.reservedUntil = Date.now() + 60_000;
       entry.reservation = randomUUID();
     }
@@ -104,9 +107,9 @@ export function bossRunQueue(store) {
 
   function grant(ticket, session) {
     return update(async (state) => {
-      const entry = state.entries.find(({ id }) => id === ticket.id);
-      if (![entry, hasCapacity(state)].every(Boolean)) return;
-      if (!canGrant(entry, session)) return;
+      const entry = state.entries.find((row) => row.id === ticket.id && canGrant(row, session));
+      if (!entry) return;
+      if (!hasCapacity(state)) return observeDispatchWait(entry);
       const { key: claimKey, value, revision } = await claimFor(entry.issueId);
       if (!matchesClaim(value, entry.owner)) return;
       const { expected, writes } = await grantReply(entry);
@@ -117,6 +120,12 @@ export function bossRunQueue(store) {
         writes,
       };
     });
+  }
+
+  function observeDispatchWait(entry) {
+    if (entry.waitStartedAt) return;
+    entry.waitStartedAt = store.now();
+    return { result: undefined };
   }
 
   async function grantReply(entry) {
@@ -229,6 +238,8 @@ export function bossRunQueue(store) {
     delete entry.session;
     delete entry.reservedUntil;
     delete entry.reservation;
+    delete entry.dispatchedAt;
+    delete entry.waitStartedAt;
     entry.state = 'queued';
     entry.reason = 'Waiting for Run capacity.';
     return true;
