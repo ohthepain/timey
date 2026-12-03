@@ -111,10 +111,12 @@ summary:focus-visible {
 }
 .issue-sidebar-item {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 6px;
   border: 1px solid transparent;
+}
+.issue-sidebar-item.has-selector {
+  grid-template-columns: auto minmax(0, 1fr);
 }
 .issue-sidebar-item[draggable='true'] {
   cursor: grab;

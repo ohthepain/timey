@@ -256,7 +256,13 @@ test('displaying an observed merged PR does not wait for its shared save and rem
     throw Error('Shared save unavailable');
   };
   t.after(() => release.resolve());
-  const pr = { number: 42, url: 'https://example.test/pr/42', mergedAt: '2026-11-22T00:00:00Z', head: 'merged' };
+  const pr = {
+    number: 42,
+    url: 'https://example.test/pr/42',
+    branch: 'dev',
+    mergedAt: '2026-11-22T00:00:00Z',
+    head: 'merged',
+  };
   f.flows.observer.observe = async () => ({ pr });
   const view = await f.flows.view(f.id);
   await entered.promise;
@@ -268,6 +274,24 @@ test('displaying an observed merged PR does not wait for its shared save and rem
   await f.flows.deliveryObservations.get(f.id).pending;
   assert.match((await f.flows.storageView(f.id)).sharedQueueWarning, /PR state could not be saved/);
   await assert.rejects(f.flows.requireEditableIssue(f.id), /Shared save unavailable/);
+});
+
+test('a rejected closure can clear its pending state without editing the merged Flow', async (t) => {
+  const f = await fixture(t);
+  const flow = f.flows.read(f.flows.selected(f.id));
+  flow.merged = { pr: 42, revision: 'confirmed-merge', branch: 'dev', mergedAt: new Date().toISOString() };
+  const merged = await f.flows.store.save(flow, flow.revision);
+  const closing = await f.flows.store.save({ ...merged, closing: { id: 'fixed' } }, merged.revision);
+  const { closing: _closing, ...rollback } = closing;
+  const saved = await f.flows.store.save(rollback, closing.revision, { purpose: 'closure' });
+  assert.equal(saved.closing, undefined);
+  assert.deepEqual(saved.merged, merged.merged);
+  await assert.rejects(
+    f.flows.store.save({ ...saved, folder: 'edited', closing: { id: 'invalid' } }, saved.revision, {
+      purpose: 'closure',
+    }),
+    /This merged issue is read-only/
+  );
 });
 
 async function admitMergeFixture(f) {

@@ -3149,7 +3149,7 @@ try {
     assert.equal(saved.closure.details, 'Already covered by issue #44');
     assert.equal(saved.accepted_result, undefined);
   });
-  await check('Manual Fixed accepts retained Flow investigation evidence before running Cleanup', async () => {
+  await check('Manual Fixed accepts retained Flow investigation evidence after confirmed delivery', async () => {
     issueId = '20261116-manual-fixed-fixture';
     await importBrowserIssue(
       project,
@@ -3166,6 +3166,7 @@ try {
     const tree = git(checkoutRoot, 'rev-parse', 'HEAD^{tree}');
     flow.workspace = { checkout: checkoutRoot, branch, base };
     flow.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: base };
+    flow.merged = { pr: 91, branch: 'dev', revision: base, mergedAt: new Date().toISOString() };
     flow.blocks[0].data.fields = { type: 'investigation' };
     const inquiry = flow.blocks.find(({ kind }) => kind === 'investigate');
     const path = join(project, '.issues', 'manual-fixed-evidence.txt');

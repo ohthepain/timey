@@ -1,10 +1,10 @@
 import { fixtureRoute } from './flow-browser-routes.mjs';
 import assert from 'node:assert/strict';
-import { cpSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './factory-ui/common.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
-import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
+import { withBrowserScenarioFixture, withProjectIssuesMode } from './flow-browser-scenario-fixture.mjs';
 import { writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 export async function manualCloseBrowserChecks({ page, project, service, output, root, poll, screenshot }) {
@@ -23,6 +23,8 @@ export async function manualCloseBrowserChecks({ page, project, service, output,
                   pr: 91,
                   revision: 'confirmed-merge',
                   head: 'verified-head',
+                  branch: 'dev',
+                  mergedAt: new Date().toISOString(),
                   url: 'https://github.com/test/fixture/pull/91',
                 }
               : {},
@@ -120,7 +122,20 @@ async function checkAutomaticClose({ page, flows, id, close, poll, screenshot })
 
 async function checkManualClose({ page, flows, id, close, screenshot }) {
   assert.equal(flows.selected(id).closed, false);
-  await close.waitFor();
+  await page
+    .locator('#issue-subtitle')
+    .filter({ hasText: /^Resolved\b/ })
+    .waitFor();
+  await withProjectIssuesMode(page, async () => {
+    await page.getByRole('tab', { name: 'Issues', exact: true }).click();
+    const issues = page.frameLocator('#project-issues iframe');
+    await issues.getByRole('button', { name: 'Resolved', exact: true }).click();
+    const issueRow = issues.locator('[data-issue-row="' + id + '"]');
+    await issueRow.getByText('Resolved', { exact: true }).waitFor();
+    await screenshot('factory-merge-resolved-issues');
+    await issueRow.getByRole('link').click();
+    await close.waitFor();
+  });
   assert.equal(await close.isEnabled(), true);
   const beforeClose = await close.evaluate((button) => {
     const prompt = button.closest('.graph-manual-close');
@@ -177,6 +192,7 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   await checkLostCloseResponse({ page, dialog, close, flows, id });
   return {
     automatic: false,
+    resolvedInFlowAndIssues: true,
     closed: true,
     confirmationOpened: true,
     cancellationKeptOpen: true,
@@ -223,6 +239,8 @@ async function checkLostCloseResponse({ page, dialog, close, flows, id }) {
 
 function prepareClosureProject(service, project, root) {
   initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
+  const preferences = join(project, '.issues/preferences.json');
+  if (!existsSync(preferences)) writeFileSync(preferences, '{"commit":true}');
   const helper = '.agents/skills/issues/scripts';
   cpSync(join(root, helper), join(project, helper), { recursive: true });
 }

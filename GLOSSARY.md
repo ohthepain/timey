@@ -391,6 +391,11 @@ It may be selected with either strategy or requested afterward on retained work.
 The person's explicit judgment that an issue's recorded result satisfies their
 intent. Publication, merge, successful checks and strategy completion do not imply acceptance.
 
+**Resolved issue**:
+An open issue whose delivery Factory confirmed on its configured target branch
+under the current resolution rule. Resolved makes the issue eligible for Fixed
+closure, which still requires acceptance and proof.
+
 **Issue closure**:
 The recorded decision to end work on an issue, either with an accepted fix or a
 stated reason for closing without a fix. It is independent of historical lifecycle stages.

@@ -1,3 +1,4 @@
+import { resolvedDelivery } from './factory-ui/issue-resolution.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,6 +11,7 @@ import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { batchProvider } from './factory-ui/boss-batch-github.mjs';
+import { withBatchQueues } from './factory-ui/boss-batches.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
@@ -137,7 +139,9 @@ function repositoryWorld(root, destination = target) {
         head,
         target: base,
         checks: [{ name: this.config.batchCheck?.name ?? 'test', isRequired: true }],
-        ...(pr.merged_at && { merge: { url: pr.html_url, revision: pr.merge_commit_sha } }),
+        ...(pr.merged_at && {
+          merge: { url: pr.html_url, revision: pr.merge_commit_sha, branch: pr.base.ref, mergedAt: pr.merged_at },
+        }),
       };
     },
     async merge(number, head, { beforeMerge, requireFreshTarget }) {
@@ -152,7 +156,7 @@ function repositoryWorld(root, destination = target) {
       for (const open of prs.values()) if (open.head.ref === pr.base.ref) open.head.sha = revision;
       Object.assign(pr, { merged_at: '2026-12-01T05:00:00Z', state: 'closed', merge_commit_sha: revision });
       await afterMerge?.(pr);
-      return { url: pr.html_url, revision };
+      return { url: pr.html_url, revision, branch: pr.base.ref, mergedAt: pr.merged_at };
     },
   };
   const createPR = (number, branch, sha) => {
@@ -542,8 +546,11 @@ test('published Merge requests integrate in order, then final Merge retests the 
   const [a, b] = await Promise.all([firstMerge, secondMerge]);
   assert.equal(a.summary, 'Integrated into the Boss batch.');
   assert.equal(b.summary, a.summary);
-  const integratedFlow = { blocks: [], merged: a.result };
-  const integrated = mergedIssueState(integratedFlow, await f.boss.contribution(first.issue));
+  const integratedFlow = { target: { branch: target }, blocks: [], merged: a.result };
+  const activation = { at: '2026-11-30T00:00:00Z' };
+  const pendingContribution = await f.boss.contribution(first.issue);
+  assert.equal(resolvedDelivery(integratedFlow, activation, pendingContribution), undefined);
+  const integrated = mergedIssueState(integratedFlow, pendingContribution);
   assert.equal(integrated.readOnly, true);
   assert.equal(integrated.batchDeliveryPending, true);
   assert.match(integrated.readOnlyReason, /Delivery is pending/);
@@ -628,7 +635,10 @@ test('published Merge requests integrate in order, then final Merge retests the 
   const stored = await resumed.boss.batch(batch.issue);
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Delivered');
   assert.equal((await restarted.boss.contribution(second.issue)).status, 'Delivered');
-  const delivered = mergedIssueState(integratedFlow, await resumed.boss.contribution(first.issue));
+  const deliveredContribution = await resumed.boss.contribution(first.issue);
+  assert.equal(resolvedDelivery(integratedFlow, activation, deliveredContribution)?.revision, stored.delivery.revision);
+  assert.equal(resolvedDelivery(integratedFlow, { at: '2026-12-02T00:00:00Z' }, deliveredContribution), undefined);
+  const delivered = mergedIssueState(integratedFlow, deliveredContribution);
   assert.equal(delivered.batchDeliveryPending, false);
   assert.equal(delivered.readOnly, true);
   assert.match(delivered.readOnlyReason, /Close it when ready/);
@@ -743,6 +753,8 @@ test('a confirmed final Boss PR completes Merge without rerunning the local suit
   const delivery = (await f.boss.batch(batch.issue)).delivery;
   assert.equal(delivery.pr, finalPR.number);
   assert.equal(delivery.revision, revision);
+  assert.equal(delivery.branch, target);
+  assert.equal(delivery.mergedAt, world.prs.get(finalPR.number).merged_at);
   assert.equal(delivery.tested, undefined);
   assert.equal((await f.boss.contribution(contribution.issue)).status, 'Delivered');
 });
@@ -1722,7 +1734,10 @@ function conversationBatchOptions(result, closureRuns) {
     executor: {
       async run(ctx) {
         closureRuns.push(ctx.block.kind);
-        if (ctx.block.kind === 'merge') return { summary: 'Final batch delivered.', result };
+        if (ctx.block.kind === 'merge') {
+          result.batchDelivery.mergedAt = new Date().toISOString();
+          return { summary: 'Final batch delivered.', result };
+        }
         if (ctx.block.kind === 'retro') {
           assert.match(ctx.issue.content, new RegExp('Integrated issues:.*' + conversationChild.id));
           assert.match(ctx.issue.content, /Rolled over at sealing:.*next-issue/);
@@ -1867,6 +1882,7 @@ function conversationDelivery(root, candidate, revision, targetRevision, coverag
   const batchDelivery = {
     pr: 200,
     revision,
+    branch: target,
     target: targetRevision,
     tested: candidate,
     merge: { commit: revision, tree, parents: [targetRevision, head] },
@@ -1986,6 +2002,7 @@ async function linksFromBoss(t, batches) {
   t.after(() => dom.window.close());
   const { window } = dom;
   window.timeyView = { render() {}, read() {}, write() {} };
+  window.eval(readFileSync('scripts/factory-ui/issue-chat-ui.js', 'utf8'));
   window.eval(readFileSync('scripts/factory-ui/boss-chat-ui.js', 'utf8'));
   const ready = Promise.withResolvers();
   window
@@ -1996,13 +2013,15 @@ async function linksFromBoss(t, batches) {
         return {
           status: 'sleeping',
           messages: [],
-          targets: [{ repository, branch: target, active: [], queue: [], batches }],
+          targets: withBatchQueues([{ repository, branch: target, active: [], queue: [], batches }], []),
         };
       },
     })
     .setVisible(true);
   await ready.promise;
   await new Promise((resolve) => setImmediate(resolve));
+  const error = window.document.querySelector('#boss-read-error');
+  assert.ok(error.hidden, error.textContent);
   return [...window.document.querySelectorAll('#boss-targets a')].map((link) => link.getAttribute('href'));
 }
 
