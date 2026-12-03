@@ -76,6 +76,7 @@ function collectBrowserResult(workspace, folder, candidate, output) {
     scenarios: data.results,
     runner: data.runner,
     failure: data.failure,
+    firstUnexpectedResponse: data.firstUnexpectedResponse,
     results: retainedFile(path, 'Focused browser results'),
     files: copyBrowserFiles(output, data.files ?? browserFiles(output), folder),
   };
@@ -161,12 +162,20 @@ function sameCommand(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-export async function runCandidateBrowser(ctx, workspace, folder, candidate, execute, root) {
+export async function runCandidateBrowser(ctx, workspace, folder, candidate, execute, root, ordered = []) {
   const selectors = browserCommands(ctx, workspace, candidate.head);
   if (!selectors.length) return;
   const command = ['node', 'scripts/flow-browser.mjs', ...selectors];
-  const result = await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute);
+  const matching = ordered.find(
+    (check) => check.candidate.head === candidate.head && sameCommand(check.command, command)
+  );
+  const result = matching ?? (await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute));
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
+  return withBrowserCoverage(ctx, root, result, policy);
+}
+
+function withBrowserCoverage(ctx, root, result, policy) {
+  const { command } = result;
   const scenarios = new Map((result.scenarios ?? []).map(({ name, passed }) => [name, passed]));
   const observed = (check) =>
     replayedCommand(check, command) &&
@@ -188,6 +197,16 @@ export async function runCandidateBrowser(ctx, workspace, folder, candidate, exe
 }
 
 export function browserFailure(check) {
+  const response = check.firstUnexpectedResponse;
+  if (response)
+    return {
+      scenario: response.scenario,
+      assertion: `HTTP ${response.status} ${response.path}`,
+    };
+  return scenarioFailure(check);
+}
+
+function scenarioFailure(check) {
   const scenario = check.scenarios?.find(({ passed }) => !passed);
   const diagnostic = scenario?.error ?? check.failure;
   const assertion = diagnostic?.split(/\n\s+at /)[0]?.trim();

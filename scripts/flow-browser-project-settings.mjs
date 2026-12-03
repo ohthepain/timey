@@ -25,9 +25,9 @@ async function rejectedSettingsAction({ page, logs }, endpoint, action, method =
     action(),
   ]);
   assert.equal(response.status(), 400, await response.text());
-  const index = logs.console.findIndex((entry, index) => index >= start && matches(entry));
-  assert.ok(index >= start, 'The rejected Settings action records its expected console error.');
-  logs.console.splice(index, 1);
+  const entry = logs.console.slice(start).find(matches);
+  assert.ok(entry, 'The rejected Settings action records its expected console error.');
+  entry.expected = true;
   return response;
 }
 
