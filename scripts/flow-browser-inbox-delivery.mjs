@@ -12,6 +12,7 @@ import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
 import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
+import { assertChatCalendar } from './flow-browser-chat-calendar.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const manual = (page) => ({ Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' });
@@ -117,6 +118,9 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   await page.locator('#issue-discuss-flow').click();
   await page.locator('#graph-region').waitFor();
   assert.equal(messages.length, 1);
+  const discuss = service.projectDiscuss;
+  const { selected } = discuss.view(undefined, { kind: 'issue', issueId: first });
+  await assertChatCalendar({ page, discuss, conversation: discuss.read(selected.id), output, issueId: first });
   proof(output, 'issue-discuss-workspace', {
     messages,
     userBox,

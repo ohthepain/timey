@@ -423,11 +423,11 @@
     function messageAttachments(message) {
       return `<div class="discuss-attachments">${(message.attachments || []).map((file) => attachmentHtml(file)).join('')}</div>`;
     }
-    function messageHtml(message) {
+    function messageHtml(message, renderMessage) {
       const live = messageIsLive(message);
       const activity = window.timeyChatProgress.milestones(message.progress, message.id) + replyErrorMarkup(message);
       if (live && !messageText(message)) return activity;
-      return activity + replyMarkup(message, live);
+      return activity + replyMarkup(message, live, renderMessage);
     }
     function messageIsLive(message) {
       return message.status === 'running' && running(session()?.status);
@@ -437,18 +437,23 @@
         ? `<p data-chat-milestone class="chat-milestone" role="alert">${escape(message.error)}</p>`
         : '';
     }
-    function replyMarkup(message, live) {
+    function messageActions(message, user) {
+      return `<div class="discuss-message-actions"><button class="discuss-icon-button" type="button" data-discuss-copy="${escape(message.id)}" aria-label="Copy message" title="Copy message"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="9" rx="1"/><path d="M3 11V3h8"/></svg></button>${messageEditAction(message, user)}</div>`;
+    }
+    function replyMarkup(message, live, renderMessage) {
       const user = ['user', 'human'].includes(message.role);
       const commands = live ? '' : window.timeyChatProgress.commands(message.progress?.commands, message.id + '-reply');
-      return window.chatMessageMarkup({
+      return renderMessage({
         id: message.id,
+        at: message.createdAt,
         user,
         ...message.identity,
         meta: messageMetadata(message),
         content: markdown(messageText(message)),
         aiSource: messageText(message),
         aiKey: 'discuss-' + selectedId + '-' + message.id,
-        tail: `${messageAttachments(message)}${commands}${eventsHtml(message.events)}<div class="discuss-message-actions"><button class="discuss-icon-button" type="button" data-discuss-copy="${escape(message.id)}" aria-label="Copy message" title="Copy message"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="9" rx="1"/><path d="M3 11V3h8"/></svg></button>${messageEditAction(message, user)}</div>`,
+        tail: messageAttachments(message) + commands + eventsHtml(message.events),
+        actions: messageActions(message, user),
       });
     }
     function liveResponseMarkup() {
@@ -513,17 +518,19 @@
     }
     function renderHistory(current, scope) {
       const { messages = [], queue = [], approvals = [] } = current || {};
-      const html = messages.map(historyEntry).join('') || emptyConversation();
+      const renderMessage = window.createChatMessageRenderer();
+      const html = messages.map((message) => historyEntry(message, renderMessage)).join('') || emptyConversation();
       view.render(log, html + liveResponseMarkup(), scope);
       renderQueue(queue, current?.status);
       renderApprovals(approvals);
     }
-    function historyEntry(message) {
-      if (!message.localNoteId) return messageHtml(message);
+    function historyEntry(message, renderMessage) {
+      const markup = messageHtml(message, renderMessage);
+      if (!message.localNoteId) return markup;
       const note = message.localNoteDeleted
         ? 'Original note deleted.'
         : `<button type="button" class="small-button" data-discuss-delete-note="${escape(message.localNoteId)}">Delete original note</button>`;
-      return messageHtml(message) + `<div class="discuss-note-offer">${note}</div>`;
+      return markup + `<div class="discuss-note-offer">${note}</div>`;
     }
     function renderQueue(queue, status) {
       const html = queue

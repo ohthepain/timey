@@ -252,10 +252,19 @@ function contributionPullRequests(root, flow) {
   if (!flow.bossBatch) return [];
   const config = bossDeliveryConfig(root);
   if (!config) return [];
-  const contributions = mergedDelivery(flow)?.bossContributions ?? flow.bossContributions ?? [];
+  const contributions = bossContributions(flow) ?? [];
   return contributions
     .filter(({ pr }) => Number.isSafeInteger(pr) && pr > 0)
     .map(({ pr, title }) => ({ number: pr, title, url: `https://github.com/${config.repository}/pull/${pr}` }));
+}
+
+function bossContributions(flow) {
+  return mergedDelivery(flow)?.bossContributions ?? flow.bossContributions;
+}
+
+function includedBossIssues(flow) {
+  if (!flow.bossBatch) return;
+  return bossContributions(flow)?.map(({ id, title, number }) => ({ id, title, issueNumber: number })) ?? null;
 }
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
@@ -1150,6 +1159,7 @@ class IssueFlows {
     const savedFlow = delivery.flow;
     const bossBatch = await this.bossContribution(savedFlow);
     const resolved = await this.issueResolved(issue, this.read(issue, catalog), bossBatch);
+    const membershipFlow = await this.withBossContributions(savedFlow);
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
     assignBlockSkills(flow, catalog, issueSettings);
@@ -1201,6 +1211,7 @@ class IssueFlows {
         incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow, bossBatch),
         bossBatch: visibleBossContribution(bossBatch),
+        includedIssues: includedBossIssues(membershipFlow),
         closure: issue.closure,
       },
       flow,
@@ -1227,7 +1238,7 @@ class IssueFlows {
         .map((record) => this.annotationWithVersion(record)),
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
-      closurePreview: await this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly, resolved),
+      closurePreview: this.closurePreview(issue, membershipFlow, proofWorkspace?.checkout, requestOnly, resolved),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
       runRequest: runRequest && { state: runRequest.state, blockId: runRequest.blockId, reason: runRequest.reason },
@@ -1533,8 +1544,8 @@ class IssueFlows {
   closureBusy(id) {
     return this.active.has(id) || this.closureTasks.has(id);
   }
-  async closureProofFlow(flow) {
-    if (!flow.bossBatch || flow.bossContributions || mergedDelivery(flow)?.bossContributions) return flow;
+  async withBossContributions(flow) {
+    if (!flow.bossBatch || bossContributions(flow)) return flow;
     const { projectStores, storeStatus, root } = this.service;
     if (storeStatus?.unavailable || !projectStores?.coordination) return flow;
     const config = bossDeliveryConfig(root);
@@ -1545,10 +1556,10 @@ class IssueFlows {
       return { ...flow, bossContributions: await bossContributionSnapshot(this.service, batch) };
     return flow;
   }
-  async closurePreview(issue, flow, checkout, requestOnly, resolved) {
+  closurePreview(issue, flow, checkout, requestOnly, resolved) {
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
-    const groupProof = groupClosureProof(this.service.root, issue, await this.closureProofFlow(flow), checkout);
+    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout);
     return { ...preview, resolved, ...(groupProof && { groupProof }) };
   }
   closurePending(id) {
@@ -1577,7 +1588,7 @@ class IssueFlows {
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
     if (issue.issue_group || flow.bossBatch) await hydrateProjectEvidence(this.service, issue.id);
-    const proofFlow = await this.closureProofFlow(flow);
+    const proofFlow = await this.withBossContributions(flow);
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
     const groupProof = groupClosureProof(
       this.service.root,

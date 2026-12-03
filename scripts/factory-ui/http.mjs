@@ -5,6 +5,7 @@ import {
   resolvedStrategyDelivery,
 } from './issue-resolution.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
+import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
 import { startBossRuntime } from './boss-runtime.mjs';
@@ -34,6 +35,7 @@ import { refreshProvider, setupProvider, installProvider } from './provider-setu
 import { flushDiagnosticActivity, readDiagnosticActivity, resetCodexActivity } from './diagnostic-activity.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
+import { readPostgresCalls, resetPostgresCalls } from '../../src/server/postgres-call-history.mjs';
 import { readOwnership, recoverOwnership } from './stores/recovery.mjs';
 import { skillSetup } from './required-skills.mjs';
 import { simplifyAIText } from './ai-text-bro.mjs';
@@ -1001,6 +1003,7 @@ async function read(service, request, response, owner) {
       return { usedBytes, limitBytes };
     },
     '/api/github-calls': readGitHubCalls,
+    '/api/postgres-calls': readPostgresCalls,
     '/api/project-metrics': () => service.telemetry.metrics(url.searchParams),
     '/api/project-tests': () => service.telemetry.tests(url.searchParams),
     '/api/diagnostic-activity': readDiagnosticActivity,
@@ -1251,6 +1254,7 @@ function readResource(service, request, response, owner) {
     '/closure-review-ui.js': 'closure-review-ui.js',
     '/project-account-ui.js': 'project-account-ui.js',
     '/github-calls-ui.js': 'github-calls-ui.js',
+    '/postgres-calls-ui.js': 'postgres-calls-ui.js',
     '/github-calls.css': 'github-calls.css',
     '/diagnostics-ui.js': 'diagnostics-ui.js',
     '/diagnostics.css': 'diagnostics.css',
@@ -1351,12 +1355,13 @@ async function bossView(service) {
   ]);
   const pendingChat = messages.some(({ type, outcome }) => type !== 'run-slot-request' && !outcome);
   const awake = run.entries.length || pendingChat || targets.some(bossTargetWorking);
+  const runEntries = run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason }));
   return {
-    run: {
-      limit: run.limit,
-      entries: run.entries.map(({ issueId, title, state, reason }) => ({ issueId, title, state, reason })),
-    },
-    targets: targets.map((target) => bossTargetView(service.root, target)),
+    run: { limit: run.limit, entries: runEntries },
+    targets: withBatchQueues(
+      targets.map((target) => bossTargetView(service.root, target)),
+      runEntries
+    ),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
     status: awake ? 'awake' : 'sleeping',
   };
@@ -1521,6 +1526,7 @@ function deploymentAction(service, path) {
 const standaloneMutations = new Map([
   ['/api/codex-activity-reset', () => resetCodexActivity()],
   ['/api/github-calls-reset', () => resetGitHubCalls()],
+  ['/api/postgres-calls-reset', () => resetPostgresCalls()],
   [
     '/api/issue-annotation',
     async (service, value) => {
