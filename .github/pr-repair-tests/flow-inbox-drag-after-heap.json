@@ -1,11 +1,17 @@
 {
   "version": 2,
   "name": "Issue flow dates, statuses, folder ordering and block drag",
-  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--server-heap", "--inbox-flow"],
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--server-heap",
+    "--project-investigate",
+    "--inbox-flow"
+  ],
   "source": {
-    "runId": "46262107737",
-    "jobId": "141345904765",
-    "checkout": "7d3873759557be3c606d4b83d4e336d1228daa13",
-    "tree": "705c250c34d6b6e0698a947faf89257b5cceddf2"
+    "attemptId": "59ee8bc8-0a21-4c3c-95f2-24ee5ccfcb55",
+    "checkout": "7df4d47b0c6e0d171689a2ce41267b34d332d374",
+    "tree": "ac125ebaece6915b606ae245a63271581f119f2b"
   }
 }
