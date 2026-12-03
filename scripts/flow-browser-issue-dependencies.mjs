@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFactory, waitFor } from './factory-deploy-transport.mjs';
 import { git } from './factory-ui/common.mjs';
 import { providerConfigPath } from './factory-ui/provider-config.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 
-function installedFactory(root, output) {
-  const checkout = join(output, 'dependency-runner');
-  mkdirSync(checkout);
+function installFactory(root, checkout) {
   for (const directory of ['scripts', 'factory', '.github/pr-repair-tests']) {
     cpSync(join(root, directory), join(checkout, directory), { recursive: true });
   }
@@ -20,7 +28,6 @@ function installedFactory(root, output) {
   git(checkout, 'config', 'user.email', 'dependency-proof@example.invalid');
   git(checkout, 'add', '.');
   git(checkout, 'commit', '-qm', 'Installed Factory fixture');
-  return checkout;
 }
 
 async function withRunner({ checkout, project, output, label, page }, run) {
@@ -47,12 +54,15 @@ async function withRunner({ checkout, project, output, label, page }, run) {
 }
 
 export async function factoryVersionBrowserChecks(context) {
-  const { project } = context;
+  const { project, root } = context;
   const paths = [providerConfigPath(project), join(project, '.issues/factory-discovery.json')];
   const startupFiles = paths.map((path) => ({ path, content: existsSync(path) ? readFileSync(path) : null }));
+  const checkout = realpathSync(mkdtempSync(join(tmpdir(), 'timey-dependency-runner-')));
   try {
-    return await observeFactoryVersions(context);
+    installFactory(root, checkout);
+    return await observeFactoryVersions({ ...context, checkout });
   } finally {
+    rmSync(checkout, { recursive: true, force: true });
     for (const { path, content } of startupFiles) {
       if (content === null) rmSync(path, { force: true });
       else writeFileSync(path, content);
@@ -60,8 +70,7 @@ export async function factoryVersionBrowserChecks(context) {
   }
 }
 
-async function observeFactoryVersions({ page, project, root, output, issueId, version }) {
-  const checkout = installedFactory(root, output);
+async function observeFactoryVersions({ page, project, checkout, output, issueId, version }) {
   const old = git(checkout, 'rev-parse', 'HEAD');
   const observe = async (address, label, expectedRevision, status) => {
     const { revision, pid, sourceChanged } = await readRuntime(address);

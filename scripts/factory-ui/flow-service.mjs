@@ -6,7 +6,7 @@ import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
-import { prepareBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
+import { prepareBatchWorkspace, prepareMissingBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
 import { factoryRestartRequest, recordFactoryBlocker } from './flow-factory-blocker.mjs';
 import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
@@ -3730,6 +3730,7 @@ class IssueFlows {
       flow.resolvedBranch = settings.values.branch;
     }
     await prepareInvestigationBlock(this, issue, flow, block, input);
+    await prepareMissingBatchWorkspace(this.service, flow, block.kind);
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);

@@ -29,6 +29,11 @@ can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
 continue to apply to the current PR head and target.
 
+Boss delivers sealed batches in order. If you request Merge before an earlier
+batch finishes, Factory reports the queue dependency before it starts a Merge
+attempt. A manual Merge on an eligible batch prepares its batch checkout when
+needed.
+
 Once Boss grants the slot, Merge fetches the effective destination and merges
 that commit into the managed issue checkout. This is the delivery branch for
 one-by-one delivery and the integration branch for a batch contribution.

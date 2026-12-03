@@ -638,14 +638,22 @@ function observeReadiness(state, identity, checks) {
 
 async function requireObservedChecks(ctx, provider, error, pr, state) {
   if (!error) return;
-  if (error.code === 'ci-failure') {
-    ctx.onProgress('Reading the failed GitHub check output before repair.\n', true);
+  if (error.code === 'ci-failure') error = await retainObservedFailure(ctx, provider, error, pr, state);
+  throw observedMergeBlocker(error);
+}
+
+async function retainObservedFailure(ctx, provider, error, pr, state) {
+  ctx.onProgress('Reading the failed GitHub check output before repair.\n', true);
+  try {
     await state.timing.measure('failure-evidence-collection', { ...timingOf(state.candidate), pr: pr.number }, () =>
       state.ci.retain(provider, error, state.candidate, pr.number)
     );
-    state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
+  } catch (collectionError) {
+    if (!error.pendingChecks || permissionFailure(collectionError)) throw collectionError;
+    return error.pendingChecks;
   }
-  throw observedMergeBlocker(error);
+  state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
+  return error;
 }
 
 function observedMergeBlocker(error) {
@@ -1264,6 +1272,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
     includesCommit(workspace, head, pr.head.sha),
     'The PR branch changed independently. Reconcile it before merging.'
   );
+  await checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state);
   await checkLocalMergeEvidence(service, ctx, workspace, options, state);
   await stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state);
   pr = await retargetMergeCandidate(service, ctx, workspace, provider, pr, invoke, state);
@@ -1280,6 +1289,29 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   await requireObservedChecks(ctx, provider, readinessError, pr, state);
   if (readiness.target !== target) throw pending('GitHub and the fetched target differ. Refreshing both revisions.');
   return mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget);
+}
+
+async function checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state) {
+  const { head, target } = state.candidate;
+  const key = `${pr.number}:${head}:${target}`;
+  if (!needsPublishedBatchCheck(provider, pr, state, key)) return;
+  const { readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, state);
+  if (readinessError?.code === 'ci-failure') {
+    await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    await requireObservedChecks(ctx, provider, readinessError, pr, state);
+  }
+  state.precheckedBatch = key;
+}
+
+function needsPublishedBatchCheck(provider, pr, state, key) {
+  const { head, target } = state.candidate;
+  return [
+    state.batchFinal,
+    pr.head.sha === head,
+    pr.base.ref === provider.config.target,
+    state.precheckedBatch !== key,
+    state.batchChecked !== head + ':' + target,
+  ].every(Boolean);
 }
 
 async function checkLocalMergeEvidence(service, ctx, workspace, options, state) {

@@ -7,7 +7,7 @@ on:
     branches-ignore: ['boss/batch/**']
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -211,6 +211,21 @@ jobs:
           include-hidden-files: true
           overwrite: true
           if-no-files-found: ignore
+      - name: Require all suites to pass
+        if: always()
+        env:
+          BOSS_MERGE_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'number_2' && vars.BOSS_BATCH_APP_LOGIN != '' && github.event.pull_request.user.login == vars.BOSS_BATCH_APP_LOGIN && !startsWith(github.head_ref, 'boss/batch/') }}
+          SUITES: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module <<'JS'
+          if (process.env.BOSS_MERGE_REQUIRED === 'true') {
+            console.error('Start the issue’s Factory Merge block to assign its Boss batch.');
+            process.exit(1);
+          }
+          const suites = Object.entries(JSON.parse(process.env.SUITES));
+          for (const [suite, { result }] of suites) console.log(suite + ': ' + result);
+          process.exitCode = Number(suites.some(([, { result }]) => result !== 'success'));
+          JS
       - name: Select evidence from the suite job outputs
         id: evidence
         env:
@@ -232,14 +247,10 @@ jobs:
           path: .issues/evidence/
           merge-multiple: true
       - name: Assemble evidence for the verified candidate
-        if: >-
-          success() && !contains(needs.*.result, 'failure') &&
-          !contains(needs.*.result, 'skipped') && !contains(needs.*.result, 'cancelled')
         env:
           AUDIT_BASE: ${{ needs.early.outputs.base }}
         run: node scripts/verify-ci-evidence.mjs "$AUDIT_BASE"
       - name: Preserve verification evidence
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: verification-evidence
@@ -247,22 +258,6 @@ jobs:
           include-hidden-files: true
           overwrite: true
           if-no-files-found: ignore
-      - name: Require all suites to pass
-        if: always()
-        env:
-          BOSS_MERGE_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'number_2' && vars.BOSS_BATCH_APP_LOGIN != '' && github.event.pull_request.user.login == vars.BOSS_BATCH_APP_LOGIN && !startsWith(github.head_ref, 'boss/batch/') }}
-          SUITES: ${{ toJSON(needs) }}
-        run: |
-          node --input-type=module <<'JS'
-          if (process.env.BOSS_MERGE_REQUIRED === 'true') {
-            console.error('Start the issue’s Factory Merge block to assign its Boss batch.');
-            process.exit(1);
-          }
-          const suites = Object.entries(JSON.parse(process.env.SUITES));
-          for (const [suite, { result }] of suites) console.log(suite + ': ' + result);
-          process.exitCode = Number(suites.some(([, { result }]) => result !== 'success'));
-          JS
-
   terraform:
     if: >-
       ${{ github.event_name != 'pull_request' || github.base_ref != 'number_2' ||
