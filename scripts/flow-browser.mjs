@@ -32,6 +32,7 @@ import {
 } from './flow-browser-inbox-delivery.mjs';
 import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
+import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
@@ -3695,6 +3696,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--closure-review'], () =>
     closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
+  );
+  await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () =>
+    bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot })
   );
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;

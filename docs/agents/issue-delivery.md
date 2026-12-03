@@ -18,6 +18,8 @@ before its first push and PR. The contribution PR opens against the
 integration branch. The final batch PR delivers the combined work to the
 configured destination. The batch issue uses the same PR dropdown for each
 contribution and for its own delivery PR once it exists.
+Open the batch issue to see **Included issues**. The section lists the complete
+recorded membership with each issue's display number, title, and issue page link.
 
 For a sealed Boss batch, Merge fetches the destination and prepares the combined
 candidate locally before opening the final pull request. It resolves conflicts
