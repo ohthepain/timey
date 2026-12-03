@@ -13,6 +13,11 @@ const recovery =
   /^scripts\/(?:flow-executor\.check\.mjs|factory-ui\/(?:flow-(?:executor|merge|update-branch|repair-evidence)|delivery-connection)[.-])/;
 
 const relatedCases = [
+  [
+    'flow-controls-store-outage',
+    null,
+    /^scripts\/(?:(?:factory-server-control|boss-run-queue|issue-delivery)\.check\.mjs|factory-ui\.mjs|factory-ui\/(?:index\.html|project-issues\.(?:html|css)|server-control-ui\.js|(?:boss-runtime|boss-run-queue|flow-run-capacity|flow-service|http|runtime|service|server-action|server-control|stores\/classic-operation)\.mjs))$/,
+  ],
   ['ci-verification-snapshot', 'early', verifier],
   ['ci-merge-recovery-and-verification', null, /^(?:scripts\/verify\.check\.mjs|\.githooks\/)/],
   ['retro-merge-retry', null, recovery],

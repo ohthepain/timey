@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import runningAction from '../../.github/pr-repair-tests/flow-running-action-output.json' with { type: 'json' };
-import storeOutage from '../../.github/pr-repair-tests/flow-controls-store-outage.json' with { type: 'json' };
 import classicDelivery from '../../.github/pr-repair-tests/flow-classic-delivery-retirement.json' with { type: 'json' };
 import hierarchy from '../../.github/pr-repair-tests/flow-master-hierarchy.json' with { type: 'json' };
 import sidebar from '../../.github/pr-repair-tests/flow-sidebar-labels.json' with { type: 'json' };
@@ -30,7 +29,6 @@ const surfaces = [
     ],
     checks: [
       runningAction,
-      storeOutage,
       classicDelivery,
       hierarchy,
       sidebar,
