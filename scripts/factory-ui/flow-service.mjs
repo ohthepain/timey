@@ -57,7 +57,7 @@ import {
   observedMergeReceipt,
 } from './merged-issue.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
-import { finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
+import { confirmedBossBatchMerge, finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
 import { abortPendingMerge, pendingBranchDecision } from './flow-update-branch.mjs';
 import { BranchRepairs } from './branch-repair.mjs';
 import { observeDisconnectedFlow } from './flow-reconciliation.mjs';
@@ -177,6 +177,7 @@ import {
   deliveryTarget,
   invalidateBlocks,
   latestCurrentAttempt,
+  mergeAttemptPullRequest,
   requestBlock,
   requestData,
   upstreamBlocks,
@@ -233,9 +234,17 @@ function displayedPullRequest(flow, observed) {
   if (observed) return observed;
   const { pr, url, title } = flow.destination ?? {};
   if (pr) return { number: pr, url, title };
-  if (!flow.bossBatch) return null;
-  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
-  return (merge && latestCurrentAttempt(merge)?.mergePullRequest) ?? null;
+  return mergeAttemptPullRequest(flow) ?? null;
+}
+
+function contributionPullRequests(root, flow) {
+  if (!flow.bossBatch) return [];
+  const config = bossDeliveryConfig(root);
+  if (!config) return [];
+  const contributions = mergedDelivery(flow)?.bossContributions ?? flow.bossContributions ?? [];
+  return contributions
+    .filter(({ pr }) => Number.isSafeInteger(pr) && pr > 0)
+    .map(({ pr, title }) => ({ number: pr, title, url: `https://github.com/${config.repository}/pull/${pr}` }));
 }
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
@@ -1144,6 +1153,7 @@ class IssueFlows {
         follows: !flow.destination?.branch,
         locked: Boolean(flow.destination?.pr || flowWorkspace(this.service, flow)?.pr || environment.pr),
         pr: displayedPullRequest(flow, environment.pr),
+        contributionPRs: contributionPullRequests(this.service.root, flow),
         proposedBranch: proposedDestination(flow, environment, bossBatch),
       },
       flowDefinitions,
@@ -1248,9 +1258,10 @@ class IssueFlows {
     );
   }
   async observedDelivery(issue, flow, environment, catalog, { background = false } = {}) {
-    if (flow.bossBatch || (await this.observedBatchBase(flow, environment.pr?.branch))) return flow;
+    if (flow.bossBatch && environment.pr?.branch !== deliveryTarget(flow).branch) return flow;
+    if (await this.observedBatchBase(flow, environment.pr?.branch)) return flow;
     const merged = mergedDelivery(flow) ? null : observedMergeReceipt(environment.pr);
-    const visible = merged ? { ...flow, merged } : flow;
+    const visible = merged && !flow.bossBatch ? { ...flow, merged } : flow;
     if (
       this.service.storeStatus?.unavailable ||
       (this.service.projectStores &&
@@ -1289,8 +1300,11 @@ class IssueFlows {
   async retainMerge(issue, flow, pr) {
     const receipt = observedMergeReceipt(pr);
     if (mergedDelivery(flow) || !receipt) return false;
+    const merged = flow.bossBatch ? await confirmedBossBatchMerge(this, flow, receipt) : receipt;
+    if (!merged) return false;
     const current = this.store.read(issue, flowTarget(this.service.root), this.catalog.read().entries);
-    current.merged = receipt;
+    if (flow.bossBatch && current.revision !== flow.revision) return false;
+    current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
     return true;

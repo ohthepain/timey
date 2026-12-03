@@ -315,6 +315,86 @@ test('a disconnected Merge refreshes GitHub and completes only for the linked de
   assert.equal(await f.project.coordination.get('claims/' + f.id), null);
 });
 
+test('opening a disconnected Boss Merge completes from its saved final PR link', async (t) => {
+  const f = await fixture(t, () => assert.fail('Opening the issue started local work.'));
+  const issue = f.flows.selected(f.id);
+  const flow = f.flows.read(issue);
+  const repository = 'fixture/timey';
+  const branch = 'boss/batch/fixture';
+  const target = 'dev';
+  const base = f.git('rev-parse', 'HEAD');
+  const tree = f.git('rev-parse', 'HEAD^{tree}');
+  const head = f.git('commit-tree', tree, '-p', base, '-m', 'Batch candidate');
+  const revision = f.git('commit-tree', tree, '-p', base, '-p', head, '-m', 'Batch merged on GitHub');
+  const boss = new BossDelivery(f.project.coordination, repository, target);
+  const contribution = { pr: 41, revision: head, title: 'Child contribution' };
+  await boss.update((state) => {
+    state.batches = [
+      {
+        id: 'fixture',
+        issue: f.id,
+        branch,
+        sealedAt: f.project.coordination.now(),
+        included: { child: contribution },
+      },
+    ];
+  });
+  flow.bossBatch = 'fixture';
+  flow.bossContributions = [contribution];
+  flow.workspace = { branch, checkout: f.root, base };
+  flow.destination = { branch: target };
+  writeFileSync(
+    join(f.root, '.issues/issue-delivery-config.json'),
+    JSON.stringify({ provider: 'github', repository, target })
+  );
+  const { revision: expectedRevision } = await f.flows.store.save(flow, flow.revision);
+  const { id: blockId } = flow.blocks.find(({ kind }) => kind === 'merge');
+  const pr = { number: 42, url: 'https://github.com/fixture/timey/pull/42' };
+  await f.project.beginAttempt({
+    issueId: f.id,
+    blockId,
+    expectedRevision,
+    operationId: 'start-boss-merge',
+    attempt: { id: 'attempt-boss-merge', status: 'running', mergePullRequest: pr },
+  });
+  await f.project.refresh({ issueIds: [f.id] });
+  f.flows.observer.observe = async () => ({ pr: { ...pr, branch: target, head } });
+  let view = await f.flows.view(f.id);
+  assert.equal(view.destination.pr.number, 42);
+  assert.deepEqual(view.destination.contributionPRs, [
+    { number: 41, title: contribution.title, url: 'https://github.com/fixture/timey/pull/41' },
+  ]);
+  assert.ok(await f.project.coordination.get('claims/' + f.id));
+
+  const mergedAt = f.project.coordination.now();
+  f.flows.observer.observe = async () => ({ pr: { ...pr, branch: target, head, revision, mergedAt } });
+  f.flows.deliveryProvider = () => ({
+    config: { repository },
+    async findIssueBranchPR(source, number) {
+      assert.equal(source, branch);
+      assert.equal(number, 42);
+      const repo = { full_name: repository };
+      return {
+        number,
+        html_url: pr.url,
+        merged_at: mergedAt,
+        merge_commit_sha: revision,
+        head: { ref: branch, sha: head, repo },
+        base: { ref: target, repo },
+      };
+    },
+    async gh() {
+      return JSON.stringify({ sha: revision, tree: { sha: tree }, parents: [{ sha: base }, { sha: head }] });
+    },
+  });
+  view = await f.flows.view(f.id);
+  const attempt = view.flow.blocks.find(({ id }) => id === blockId).attempts.at(-1);
+  assert.equal(attempt.status, 'completed');
+  assert.equal(attempt.result.batchDelivery.revision, revision);
+  assert.equal(attempt.result.batchDelivery.tested, undefined);
+  assert.equal(await f.project.coordination.get('claims/' + f.id), null);
+});
+
 test('Merge confirmation finishes the owner when its outcome already made the issue read-only', async (t) => {
   const f = await fixture(t);
   const { owner, flow } = await admitMergeFixture(f);

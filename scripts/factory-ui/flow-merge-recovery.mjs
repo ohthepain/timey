@@ -1,6 +1,11 @@
 import { retireRecoveredPending } from './flow-store.mjs';
 import { observedMergeReceipt } from './merged-issue.mjs';
 import { sameOwner } from './stores/coordination.mjs';
+import { BossDelivery } from './boss-delivery.mjs';
+import { deliveryTarget, mergeAttemptPullRequest } from './flow-block-data.mjs';
+import { lookupFlowPR } from './flow-delivery.mjs';
+import { retainObservedBatchDelivery } from './flow-merge-identity.mjs';
+import { flowWorkspace } from './flow-observer.mjs';
 
 function ownedMerge(flow, owner) {
   return flow.blocks
@@ -21,9 +26,10 @@ function exactMerge(result, destination) {
 }
 
 function recoveredOutcome(flow, attempt, environment) {
-  if (attempt.status === 'completed' && exactMerge(attempt.result, flow.destination)) return attempt;
+  const destination = linkedMergeDestination(flow);
+  if (attempt.status === 'completed' && exactMerge(attempt.result, destination)) return attempt;
   const receipt = observedMergeReceipt(environment.pr);
-  if (canRecoverFromGitHub(flow, attempt, environment, receipt))
+  if (canRecoverFromGitHub(destination, attempt, environment, receipt))
     return {
       ...attempt,
       status: 'completed',
@@ -32,13 +38,62 @@ function recoveredOutcome(flow, attempt, environment) {
     };
 }
 
-function canRecoverFromGitHub(flow, attempt, environment, receipt) {
+function linkedMergeDestination(flow) {
+  if (flow.destination?.pr) return flow.destination;
+  const pr = mergeAttemptPullRequest(flow);
+  if (pr) return { pr: pr.number, url: pr.url, branch: deliveryTarget(flow).branch };
+}
+
+function canRecoverFromGitHub(destination, attempt, environment, receipt) {
   return [
     ['uncertain', 'running', 'stopping'].includes(attempt.status),
     !environment.remoteError,
-    exactMerge(receipt, flow.destination),
-    receipt?.branch === flow.destination?.branch,
+    exactMerge(receipt, destination),
+    receipt?.branch === destination?.branch,
     observedHeadMatches(attempt.result, receipt),
+  ].every(Boolean);
+}
+
+export async function confirmedBossBatchMerge(flows, flow, receipt) {
+  const context = await bossBatchObservationContext(flows, flow);
+  if (!context || !receipt.revision) return;
+  const { root, branch, target, provider, boss, batch } = context;
+  const pr = await lookupFlowPR(provider, branch, receipt.pr, { metadataOnly: true });
+  if (!matchesConfirmedBatchPR(pr, receipt, target)) return;
+  flows.service.ownServer();
+  const batchDelivery = await retainObservedBatchDelivery(boss, batch, provider, { checkout: root }, receipt);
+  return {
+    ...receipt,
+    target: batchDelivery.target,
+    batchDelivery,
+    bossContributions: flow.bossContributions,
+    mergeOrigin: 'observed-merged',
+  };
+}
+
+async function bossBatchObservationContext(flows, flow) {
+  const { projectStores: stores, root } = flows.service;
+  const workspace = flowWorkspace(flows.service, flow);
+  if (![stores, workspace?.branch].every(Boolean)) return;
+  const { branch } = workspace;
+  const provider = flows.deliveryProvider(flow, { ...workspace, checkout: root });
+  const { branch: target } = deliveryTarget(flow);
+  const boss = new BossDelivery(stores.coordination, provider.config.repository, target);
+  const batch = await boss.batch(flow.issueId);
+  if (matchesSavedBatch(batch, flow.bossBatch, branch)) return { root, branch, target, provider, boss, batch };
+}
+
+function matchesSavedBatch(batch = {}, id, branch) {
+  return [batch.sealedAt, batch.id === id, batch.branch === branch].every(Boolean);
+}
+
+function matchesConfirmedBatchPR(pr, receipt, target) {
+  return [
+    pr?.merged_at,
+    pr?.base.ref === target,
+    pr?.html_url === receipt.url,
+    pr?.merge_commit_sha === receipt.revision,
+    pr?.head.sha === receipt.head,
   ].every(Boolean);
 }
 
@@ -99,7 +154,17 @@ async function recoverOwnedMerge(flows, owner, environment) {
   const outcome = await recoverOutcome(flows, flow, owner, environment);
   if (!outcome || flows.active.has(issueId)) return;
   flows.service.ownServer();
-  return finishMergeConfirmation(flows, owner, outcome);
+  return finishRecoveredOutcome(flows, flow, owner, outcome);
+}
+
+async function finishRecoveredOutcome(flows, flow, owner, outcome) {
+  const result = await recoverBatchResult(flows, flow, outcome.result);
+  if (result && !flows.active.has(owner.issueId)) return finishMergeConfirmation(flows, owner, { ...outcome, result });
+}
+
+function recoverBatchResult(flows, flow, result) {
+  if (!flow.bossBatch || result.batchDelivery) return result;
+  return confirmedBossBatchMerge(flows, flow, result);
 }
 
 async function recoverOutcome(flows, flow, owner, environment) {

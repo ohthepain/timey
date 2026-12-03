@@ -63,6 +63,7 @@ export async function seedClosureReview({ service, project, root }) {
   await importFixture(project, boss);
   const flow = service.flows.read(service.flows.selected(boss.id));
   flow.bossBatch = 'closure-review-fixture-batch';
+  flow.destination = { branch: 'dev', pr: 2, url: 'https://github.com/test/fixture/pull/2' };
   flow.bossContributions = [
     { ...earlier, pr: 1, revision, head: revision, requestedProof: 'Verify the earlier contribution after delivery.' },
   ];

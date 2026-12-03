@@ -872,15 +872,16 @@
           >
             Close
           </button>
-          <details class="issue-pr-menu" id="issue-pr-menu" hidden>
-            <summary class="environment-chip issue-pr-control" id="issue-pr-label"></summary>
-            <div class="issue-flow-options">
-              <a id="issue-pr-link" target="_blank" rel="noopener noreferrer">Open</a>
-              <a id="issue-pr-review" target="_blank" rel="noopener noreferrer" title="Review and approve on GitHub"
-                >Approve</a
-              >
-            </div>
-          </details>
+          <div class="environment-status" id="issue-pr-menus"></div>
+          <template id="pull-request-menu">
+            <details class="issue-pr-menu" name="issue-pull-requests">
+              <summary class="environment-chip issue-pr-control"></summary>
+              <div class="issue-flow-options">
+                <a data-pr-open target="_blank" rel="noopener noreferrer">Open</a>
+                <a data-pr-review target="_blank" rel="noopener noreferrer">Approve</a>
+              </div>
+            </details>
+          </template>
           <button
             class="environment-chip issue-approve-control approval-required"
             id="approve-issue"

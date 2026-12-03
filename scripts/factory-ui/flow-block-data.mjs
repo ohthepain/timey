@@ -38,6 +38,24 @@ export function latestCurrentAttempt(block) {
   return attempt?.invalidatedAt ? undefined : attempt;
 }
 
+export function mergeAttemptPullRequest(flow) {
+  const merge = flow.blocks?.find(({ kind }) => kind === 'merge');
+  return merge?.attempts.findLast(
+    ({ reopenId, mergePullRequest, supersededByPR }) =>
+      reopenId === flow.reopen?.id && mergePullRequest && !supersededByPR
+  )?.mergePullRequest;
+}
+
+export function flowPullRequestNumber(flow, workspace) {
+  return [
+    flow.destination?.pr,
+    mergeAttemptPullRequest(flow)?.number,
+    workspace?.pr?.number,
+    workspace?.result?.pr?.number,
+    workspace?.pr,
+  ].find(Number.isSafeInteger);
+}
+
 export function invalidateBlocks(flow, seeds, cascade = true) {
   if (mergedDelivery(flow)) return new Set();
   const affected = new Set(seeds);

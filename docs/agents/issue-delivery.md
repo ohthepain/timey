@@ -16,7 +16,8 @@ and its exact Work starting commit before creating the issue checkout. Merge
 waits for the Boss slot and verifies the issue against the current batch tip
 before its first push and PR. The contribution PR opens against the
 integration branch. The final batch PR delivers the combined work to the
-configured destination.
+configured destination. The batch issue uses the same PR dropdown for each
+contribution and for its own delivery PR once it exists.
 
 For a sealed Boss batch, Merge fetches the destination and prepares the combined
 candidate locally before opening the final pull request. It resolves conflicts
@@ -25,6 +26,10 @@ protected batch repair goes through the same local gates before Factory pushes
 its repair branch or opens its PR. If the destination advances during the checks,
 Factory fetches it and verifies the updated combination. GitHub's required checks
 still gate both protected merges.
+
+When GitHub confirms the final PR has already merged, Factory records the
+confirmed merge and completes Merge without rerunning the local suite. Close
+uses the retained suite and contribution evidence for that candidate.
 
 ## Default draft PR handoff
 

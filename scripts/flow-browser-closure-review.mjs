@@ -37,6 +37,23 @@ async function submitClose(dialog) {
 async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingProof }, previousDay = false) {
   await page.goto('/?issue=' + id);
   await page.locator('#issue-title').filter({ hasText: title }).waitFor();
+  if (id === boss.id) {
+    const delivery = page.locator('#issue-pr-menu');
+    await delivery.locator('summary').click();
+    const deliveryLink = delivery.getByRole('link', { name: 'Open', exact: true });
+    await deliveryLink.click({ trial: true, timeout: 3000 });
+    assert.equal(await deliveryLink.getAttribute('href'), 'https://github.com/test/fixture/pull/2');
+    const label = page.getByText('Contribution PR #1', { exact: true });
+    const menu = page.locator('.issue-pr-menu').filter({ has: label });
+    await label.click();
+    const open = menu.getByRole('link', { name: 'Open', exact: true });
+    await open.click({ trial: true, timeout: 3000 });
+    assert.equal(await open.getAttribute('href'), 'https://github.com/test/fixture/pull/1');
+    assert.equal(
+      await menu.getByRole('link', { name: 'View files' }).getAttribute('href'),
+      'https://github.com/test/fixture/pull/1/files'
+    );
+  }
   await page.locator('#close-with-reason').click();
   const dialog = page.getByRole('dialog', { name: 'Close this issue' });
   await dialog.getByLabel('Reason', { exact: true }).selectOption('duplicate');
@@ -212,6 +229,7 @@ export async function closureReviewBrowserChecks(options) {
   const { service, project, page } = options;
   await withBrowserScenarioFixture(options, async () => {
     await seedClosureReview(options);
+    service.flows.deliveryOptions.provider.inspect = async () => null;
     service.flows.executor = {
       async run() {
         return { summary: 'Finished fixture cleanup.' };

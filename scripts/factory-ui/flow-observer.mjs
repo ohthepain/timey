@@ -1,6 +1,6 @@
 import { observePRReview } from './flow-human-input.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
-import { deliveryTarget } from './flow-block-data.mjs';
+import { deliveryTarget, flowPullRequestNumber } from './flow-block-data.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
@@ -87,12 +87,7 @@ export function createFlowObserver(service, options = {}) {
       }
     }
     const record = legacyLifecycle(service, flow);
-    const number =
-      flow.destination?.pr ||
-      workspace?.pr?.number ||
-      workspace?.result?.pr?.number ||
-      workspace?.pr ||
-      record?.work?.pr;
+    const number = flowPullRequestNumber(flow, workspace) ?? record?.work?.pr;
     const merged = mergedDelivery(flow);
     if (merged && !refresh) {
       result.pr = { ...merged, number: merged.pr };

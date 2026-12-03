@@ -718,6 +718,33 @@ test('Auto-restart receives only confirmed Boss target merges, including one-ite
   }
 });
 
+test('a confirmed final Boss PR completes Merge without rerunning the local suite', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const contribution = pullRequest(f, world, 'first', 1, published[0]);
+  await runMerge(f, world, contribution, 'integrate-first', []);
+  const [batch] = (await current(f)).batches;
+  const finalPR = finalPullRequest(f, world, batch);
+  const { revision } = await world.provider.merge(finalPR.number, finalPR.base, {
+    beforeMerge: async () => {},
+    requireFreshTarget: true,
+  });
+  const runs = [];
+  const observed = await runMerge(f, world, finalPR, 'observe-external-merge', runs, {
+    batch,
+    verifyLocal: () => assert.fail('Merge ran local verification after GitHub confirmed delivery.'),
+    verifyCompatibility: () => assert.fail('Merge ran compatibility checks after delivery.'),
+  });
+  assert.deepEqual(runs, []);
+  assert.equal(observed.result.revision, revision);
+  assert.equal(observed.result.alreadyMerged, true);
+  const delivery = (await f.boss.batch(batch.issue)).delivery;
+  assert.equal(delivery.pr, finalPR.number);
+  assert.equal(delivery.revision, revision);
+  assert.equal(delivery.tested, undefined);
+  assert.equal((await f.boss.contribution(contribution.issue)).status, 'Delivered');
+});
+
 test('Auto-restart receives no request from a confirmed merge on an unmanaged target', async (t) => {
   const f = await fixture(t);
   await f.boss.update((value) => {

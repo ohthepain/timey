@@ -2403,7 +2403,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     if (environment.dirty === true) chips.push('<span class="environment-chip warning">● Uncommitted changes</span>');
     renderTargetUpdate(environment);
     if (environment.ahead > 0) chips.push(`<span class="environment-chip">↑ ${escape(environment.ahead)} ahead</span>`);
-    renderPullRequest(state.view.destination?.pr);
+    renderPullRequestMenus(state.view.destination);
     if (environment.remoteObservedAt)
       chips.push(
         `<span class="environment-chip" title="Saved GitHub observation. Use Refresh to check again.">GitHub checked ${escape(date(environment.remoteObservedAt))}</span>`
@@ -2416,22 +2416,46 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     $('environment').title = environment.observedAt ? `Git observed ${date(environment.observedAt)}` : '';
   }
 
-  function renderPullRequest(pr) {
-    const menu = $('issue-pr-menu');
-    const link = $('issue-pr-link');
+  function renderPullRequestMenus({ pr, contributionPRs = [] } = {}) {
+    const region = $('issue-pr-menus');
+    const basis = JSON.stringify([state.view.issue?.id, pr, contributionPRs]);
+    if (region.dataset.basis === basis) return;
+    region.dataset.basis = basis;
+    region.replaceChildren(
+      ...[pullRequestMenu(pr), ...contributionPRs.map((contribution) => pullRequestMenu(contribution, true))].filter(
+        Boolean
+      )
+    );
+  }
+
+  function pullRequestMenu(pr, contribution = false) {
     const url = safeUrl(pr?.url);
-    menu.hidden = !url;
-    if (link.href !== url) menu.open = false;
     if (!url) return;
-    const label = $('issue-pr-label');
-    label.textContent = 'PR#' + pr.number;
+    const menu = $('pull-request-menu').content.firstElementChild.cloneNode(true);
+    const label = menu.querySelector('summary');
+    const open = menu.querySelector('[data-pr-open]');
+    const review = menu.querySelector('[data-pr-review]');
+    label.textContent = (contribution ? 'Contribution PR #' : 'PR#') + pr.number;
     label.title = pr.title?.trim() || label.textContent;
-    link.href = url;
-    const review = new URL(url);
-    review.pathname = review.pathname.replace(/\/$/, '') + '/files';
-    review.search = '';
-    review.hash = '';
-    $('issue-pr-review').href = review.href;
+    open.href = url;
+    const files = new URL(url);
+    files.pathname = files.pathname.replace(/\/$/, '') + '/files';
+    files.search = '';
+    files.hash = '';
+    review.href = files.href;
+    if (contribution) {
+      review.textContent = 'View files';
+    } else {
+      menu.id = 'issue-pr-menu';
+      label.id = 'issue-pr-label';
+      open.id = 'issue-pr-link';
+      review.id = 'issue-pr-review';
+      review.title = 'Review and approve on GitHub';
+    }
+    menu.addEventListener('click', (event) => {
+      if (event.target.closest('a')) menu.open = false;
+    });
+    return menu;
   }
 
   function renderTargetUpdate(environment) {
@@ -5479,9 +5503,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     }));
   }
   $('close-with-reason').addEventListener('click', () => openClosure());
-  $('issue-pr-menu').addEventListener('click', (event) => {
-    if (event.target.closest('a')) $('issue-pr-menu').open = false;
-  });
   function runClosureRecovery(name) {
     if (name === 'skip-retro' && !confirm('Continue to Cleanup without a completed retro?')) return;
     void action(name);
