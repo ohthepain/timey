@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Investigation controls remain above the graph",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--inbox-flow",
+    "--investigation-reports",
+    "--investigation-toolbar"
+  ],
+  "source": {
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "3b9cbafef6a0e7c74d1f83463078097920e51854",
+    "tree": "bfa12a7fa35a172f201b8722ad91b4b9f45c4bf3"
+  }
+}
