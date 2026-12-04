@@ -279,9 +279,28 @@ function nodeOutputReason({ name, expectedCases, command }, output) {
   }
 }
 
-function compatibilityNodeEnvironment(args) {
+function nodeReporterTokenCount(token) {
+  const [name, value] = token.replaceAll('"', '').split('=', 2);
+  if (!/^--test[-_]reporter(?:[-_]destination)?$/.test(name)) return 0;
+  return value === undefined ? 2 : 1;
+}
+
+function withoutNodeReporters(options) {
+  const tokens = Array.from(options.matchAll(/(?:[^\s"\\]|\\.|"(?:[^"\\]|\\.)*")+/g), ([token]) => token);
+  const retained = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const reporterTokens = nodeReporterTokenCount(token);
+    if (reporterTokens) index += reporterTokens - 1;
+    else retained.push(token);
+  }
+  return retained.length === tokens.length ? options : retained.join(' ');
+}
+
+function compatibilityNodeEnvironment(args, expectedCases) {
   const env = { NODE_TEST_CONTEXT: undefined };
   if (args.includes('--ci-suite')) return { ...env, TIMEY_FALLOW_ENFORCE: '1', TIMEY_FALLOW_WARNINGS: 'error' };
+  if (expectedCases && process.env.NODE_OPTIONS) env.NODE_OPTIONS = withoutNodeReporters(process.env.NODE_OPTIONS);
   return env;
 }
 
@@ -299,7 +318,7 @@ async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
     log,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
-    environment: compatibilityNodeEnvironment(args),
+    environment: compatibilityNodeEnvironment(args, record.expectedCases),
   }).then(
     () => 0,
     (error) => {
