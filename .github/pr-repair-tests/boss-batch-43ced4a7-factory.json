@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "name": "Boss batch Factory repair for Destination, moving the base, Retro and folder settings",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Destination follows the starting branch until pinned, then locks to an existing PR and asks about a GitHub base change$",
+    "--test-name-pattern=^changing a started issue branch moves its work and retains its prior attempt$",
+    "--test-name-pattern=^opted-in closure holds the worktree until Retro succeeds and files idle approval issues$",
+    "--test-name-pattern=^one Flow view discovers the folder tree once for issue settings and folder forms$",
+    "--test-name-pattern=^one view reuses observed choices when validating explicit issue overrides$",
+    "--test-name-pattern=^moving the actual issue base retains shared ownership and its prior committed work$",
+    "scripts/flow.check.mjs",
+    "scripts/folder-view-snapshot.check.mjs",
+    "scripts/project-stores-flow.check.mjs"
+  ],
+  "expectedTests": [
+    "Destination follows the starting branch until pinned, then locks to an existing PR and asks about a GitHub base change",
+    "changing a started issue branch moves its work and retains its prior attempt",
+    "opted-in closure holds the worktree until Retro succeeds and files idle approval issues",
+    "one Flow view discovers the folder tree once for issue settings and folder forms",
+    "one view reuses observed choices when validating explicit issue overrides",
+    "moving the actual issue base retains shared ownership and its prior committed work"
+  ],
+  "source": {
+    "attemptId": "42242507-fdee-49da-a225-7e9ed5d7a9b0",
+    "checkout": "496b77959a6ce68d545e748811dc027cb5a9ba38",
+    "tree": "a0228257587a1ccb9e14a6650699914be7c56ca7"
+  }
+}

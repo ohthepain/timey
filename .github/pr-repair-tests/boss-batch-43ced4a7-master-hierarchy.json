@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Master issue hierarchy and badges across the workspace",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--inbox-group-drag", "--master-issues"],
+  "source": {
+    "attemptId": "42242507-fdee-49da-a225-7e9ed5d7a9b0",
+    "checkout": "df7cdc7013e0eb3056374c0ef664b27a6486e53b",
+    "tree": "83dac5a1396eed6f1a93cad879e7fa7d93c16518"
+  }
+}

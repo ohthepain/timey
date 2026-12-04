@@ -37,20 +37,28 @@ export async function importBrowserIssue(project, id, report, location = 'open',
 }
 
 export async function removeBrowserIssue(project, id) {
+  return removeBrowserIssues(project, [id]);
+}
+
+export async function removeBrowserIssues(project, ids) {
   const stores = registeredProjectStores(project);
   if (!stores) {
-    for (const location of ['open', 'closed', 'archive'])
-      rmSync(storedIssuePath(project, id, location), { force: true });
-    rmSync(join(project, '.issues/flows', id), { recursive: true, force: true });
+    for (const id of ids) {
+      for (const location of ['open', 'closed', 'archive'])
+        rmSync(storedIssuePath(project, id, location), { force: true });
+      rmSync(join(project, '.issues/flows', id), { recursive: true, force: true });
+    }
     return;
   }
-  const current = await stores.readIssue(id);
-  const result = await stores.deleteIssue({
-    issueId: id,
-    expectedRevision: current.revision,
-    operationId: 'delete-fixture-' + id,
-    purpose: current.location === 'archive' ? 'archive' : 'pending',
-  });
-  assert.equal(result.status, 'confirmed');
-  await stores.refresh({ issueIds: [id] });
+  for (const id of ids) {
+    const current = await stores.readIssue(id);
+    const result = await stores.deleteIssue({
+      issueId: id,
+      expectedRevision: current.revision,
+      operationId: 'delete-fixture-' + id,
+      purpose: current.location === 'archive' ? 'archive' : 'pending',
+    });
+    assert.equal(result.status, 'confirmed');
+  }
+  await stores.refresh({ issueIds: ids });
 }

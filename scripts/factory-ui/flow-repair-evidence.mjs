@@ -608,7 +608,7 @@ export function retainMergeRepairEvidence(root, checkout, attemptId, error, roun
   }
   const { reports, evidence } = verificationRecords(error);
   for (const file of evidence) retain(file);
-  const failedChecks = failedCheckRecords(reports, retain, error.retainedChecks);
+  const failedChecks = failedCheckRecords(reports, retain, error.skipFocusedReplay ? [] : error.retainedChecks);
   return {
     evidence: [...retained.values()].map(({ worker }) => worker),
     failedChecks: failedChecks.map((check) => ({ ...check, log: check.log?.worker.path })),

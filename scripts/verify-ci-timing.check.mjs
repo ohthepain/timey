@@ -75,10 +75,11 @@ void test('Publishes timings for completed jobs when a peer fails and compares a
   assert.equal(retained.with['include-hidden-files'], true, 'The uploader must include the generated .issues file.');
   const required = aggregate.steps.find(({ name }) => name === 'Require all suites to pass');
   assert.equal(report.env.SUITES, required.env.SUITES);
+  const durations = { early: '1000', 'timey-browser': '8000' };
   const suites = Object.fromEntries(
-    Object.entries(jobs).map(([id, job], index) => {
+    Object.entries(jobs).map(([id, job]) => {
       assert.equal(job.outputs['duration-ms'], '${{ steps.verify.outputs.duration-ms }}');
-      return [id, { result: 'success', outputs: { 'duration-ms': String((index + 1) * 1000) } }];
+      return [id, { result: 'success', outputs: { 'duration-ms': durations[id] ?? '2000' } }];
     })
   );
   suites['non-browser-2'] = { result: 'failure', outputs: { 'duration-ms': '' } };
