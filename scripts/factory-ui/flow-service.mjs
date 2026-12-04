@@ -60,7 +60,7 @@ import {
 import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { mergeTiming } from './flow-merge-timing.mjs';
-import { populateMergeRepairHistory } from './merge-repair-history.mjs';
+import { mergeRepairHistory } from './merge-repair-history.mjs';
 import { confirmedBossBatchMerge, finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
 import { abortPendingMerge, pendingBranchDecision } from './flow-update-branch.mjs';
 import { BranchRepairs } from './branch-repair.mjs';
@@ -730,7 +730,7 @@ class IssueFlows {
     this.autoplay = new Map();
     this.clarify = options.clarify || clarifyRequest;
     this.buildStructure = options.buildStructure || buildFlowStructure;
-    this.flowBuilds = new Set();
+    this.flowBuilds = new Map();
     this.discards = new Set();
     this.captures = new Map();
     this.closureTasks = new Map();
@@ -1231,8 +1231,6 @@ class IssueFlows {
     });
     this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch);
     this.populateBlockDetails(flow, issue, catalog);
-    const artifacts = this.artifacts(flow, { fresh: false, manifest: this.evidenceLoads.get(id)?.manifest });
-    await populateMergeRepairHistory(this.service, flow, artifacts);
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
     const runRequest = queues.runRequests.get(id);
@@ -1305,7 +1303,7 @@ class IssueFlows {
       startingPointEditable: !branchView.branchCatalogError && this.startingPointEditable(issue, flow, environment.pr),
       environment,
       branchRepair: this.branchRepairs.view(issue, savedFlow, environment.merge),
-      artifacts,
+      artifacts: this.artifacts(flow, { fresh: false, manifest: this.evidenceLoads.get(id)?.manifest }),
       conversation: conversation.messages,
       conversationProgress: conversation.live,
     };
@@ -1544,6 +1542,14 @@ class IssueFlows {
       files: listRepoFiles(root),
       evidence: (manifest?.files ?? []).map(({ path, sha256, bytes }) => ({ path, sha256, bytes })),
     };
+  }
+  async mergeRepairHistory(id) {
+    const flow = this.read(this.selected(id));
+    const blocks = flow.blocks.filter(({ kind, attempts }) => kind === 'merge' && attempts.length);
+    if (!blocks.length) return {};
+    const manifest = await (this.evidenceLoads.get(id)?.pending || projectEvidenceManifest(this.service, id));
+    const artifacts = this.artifacts(flow, { fresh: false, manifest });
+    return mergeRepairHistory(this.service, id, blocks, artifacts, manifest ?? null);
   }
   async file(id, path, artifactId) {
     if (artifactId) {
@@ -2633,7 +2639,7 @@ class IssueFlows {
   async discardWork(issue, flow, input) {
     requireThat(input.confirmed === true, 'Confirm Discard work for this paused issue.');
     requireThat(this.canDiscardWork(issue, flow), 'Choose an idle, paused issue with work to discard.');
-    this.flowBuilds.add(issue.id);
+    this.flowBuilds.set(issue.id, Date.now());
     try {
       const project = this.service.projectStores;
       if (project) {
@@ -2780,7 +2786,7 @@ class IssueFlows {
     const queue = this.service.sharedIssues;
     const claim = queue?.acquireFlowBlock(issue, 'abort-merge', false);
     const controller = new AbortController();
-    this.active.set(issue.id, { controller, blockId: 'abort-merge' });
+    this.active.set(issue.id, { controller, blockId: 'abort-merge', startedAt: Date.now() });
     try {
       this.pauseAutoplay(issue.id, 'The local merge was aborted.');
       await abortPendingMerge(workspace, (command, args) => git(workspace.checkout, ...args));
@@ -3041,7 +3047,7 @@ class IssueFlows {
     const definition = selectFlowDefinition(definitions, type, id);
     this.requireRouteIdle(issue, flow, input.afterClarification);
     if (!input.afterClarification) this.pauseAutoplay(issue.id, 'The route changed.');
-    this.flowBuilds.add(issue.id);
+    this.flowBuilds.set(issue.id, Date.now());
     try {
       const nodes = await this.flowNodes(issue, type, definition, catalog, requestData(flow));
       rebuildRoute(flow, type, definition, nodes, catalog);
@@ -3078,7 +3084,7 @@ class IssueFlows {
     const controller = new AbortController();
     const queue = this.service.sharedIssues;
     let claim;
-    this.flowBuilds.add(issue.id);
+    this.flowBuilds.set(issue.id, Date.now());
     try {
       const disconnected = await observeDisconnectedFlow(this.service, flow, this.deliveryOptions.createConnection);
       controller.signal.throwIfAborted();
@@ -3094,7 +3100,7 @@ class IssueFlows {
         await this.store.save(flow, flow.revision);
       }
       this.pauseAutoplay(issue.id, 'Updating the branch manually.');
-      this.active.set(issue.id, { controller, blockId: block.id, attemptId: attempt.id });
+      this.active.set(issue.id, { controller, blockId: block.id, attemptId: attempt.id, startedAt: attempt.startedAt });
       this.flowBuilds.delete(issue.id);
       return await this.executor.run({ issue, flow, block, attempt, signal: controller.signal, input });
     } finally {
@@ -3144,7 +3150,7 @@ class IssueFlows {
       }
       this.requireRouteIdle(issue, flow);
       assertWorktreeIdle(this.service, issue.id);
-      this.flowBuilds.add(issue.id);
+      this.flowBuilds.set(issue.id, Date.now());
       cleaning = true;
       if (this.service.projectStores) await this.requireAvailableClaim(input);
       if (!flow.discarding) {
@@ -3668,7 +3674,13 @@ class IssueFlows {
     const queue = this.service.sharedIssues;
     const claim = queue?.acquireFlowBlock(issue, operation, false);
     this.pauseAutoplay(issue.id, 'Moving the issue to a new starting branch.');
-    this.active.set(issue.id, { controller, blockId: operation, attemptId: attempt.id, movingStartingPoint: true });
+    this.active.set(issue.id, {
+      controller,
+      blockId: operation,
+      attemptId: attempt.id,
+      movingStartingPoint: true,
+      startedAt: Date.now(),
+    });
     try {
       flow.workspace = {
         ...workspace,
@@ -4676,8 +4688,9 @@ class IssueFlows {
       requireThat(identity === pending.identity, 'This request identity already contains different wording.');
       return pending.task;
     }
+    const startedAt = Date.now();
     const task = this.captureIssue(input, identity, folder, grouping, storage);
-    this.captures.set(input.requestId, { identity, task, folder });
+    this.captures.set(input.requestId, { identity, task, folder, startedAt });
     try {
       return await task;
     } finally {
@@ -4996,7 +5009,9 @@ class IssueFlows {
         (command ? 'Choose a retained command log from this issue.' : 'Choose an artifact from this issue’s block.')
     );
     if (artifact.sha256)
-      artifact.path = await openProjectEvidence(this.service, flow.issueId, artifact.originalPath, artifact.sha256);
+      artifact.path = await openProjectEvidence(this.service, flow.issueId, artifact.originalPath, artifact.sha256, {
+        manifest,
+      });
     requireThat(artifact.path, 'The retained evidence file is unavailable.');
     return artifact;
   }

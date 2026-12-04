@@ -192,6 +192,7 @@ function actionInventory(service) {
     backgroundAction('discussion', id, 'Temporary issue discussion', session.issueId || project, {
       issueId: session.issueId,
       status: session.busy ? 'running' : 'open',
+      startedAt: session.created,
     })
   );
   return { runs, flow, cleanup, background, chats };
@@ -222,6 +223,7 @@ function actionItems(service) {
     purpose: 'Remove the selected issue resources while retaining its history.',
     kind: 'cleanup',
     status: record.status,
+    startedAt: record.startedAt ?? record.created,
     active: true,
     summary: cleanupSummary(record),
     details: (record.selected || []).join(', '),
@@ -255,8 +257,8 @@ function unrecordedRuns(ids, saved, root) {
 function flowOperations({ active = [], branchRepairs = { active: new Map() }, flowBuilds = [] } = {}) {
   return [
     ...active,
-    ...Array.from(branchRepairs.active.keys(), (id) => [id, { blockId: 'fix-the-branch' }]),
-    ...Array.from(flowBuilds, (id) => [id, { blockId: 'build-flow' }]),
+    ...Array.from(branchRepairs.active, ([id, { startedAt }]) => [id, { blockId: 'fix-the-branch', startedAt }]),
+    ...Array.from(flowBuilds, ([id, startedAt]) => [id, { blockId: 'build-flow', startedAt }]),
   ];
 }
 
@@ -272,7 +274,7 @@ function flowActionItems(service, queue, operations) {
       kind: 'flow',
       blockId: block?.id,
       active: true,
-      ...flowActionProgress(block, active.attemptId),
+      ...flowActionProgress(block, active),
       telemetryPaused: flowTelemetryPaused(service.flows, issueId, block, active.attemptId),
       issues: [issueLink(queue, issueId)],
       outputHref: `/?issue=${encodeURIComponent(issueId)}${block ? `&block=${encodeURIComponent(block.id)}` : ''}`,
@@ -330,14 +332,17 @@ function flowTelemetryPaused(flows, issueId, block, attemptId) {
   ].some(Boolean);
 }
 
-function flowActionProgress(block = { attempts: [] }, attemptId) {
-  const attempt = (block.attempts || []).find((item) => item.id === attemptId) || {
+function flowActionProgress({ attempts = [] } = {}, { attemptId, startedAt }) {
+  const attempt = attempts.find((item) => item.id === attemptId) ?? {
     status: 'running',
     summary: 'Action is running.',
+    startedAt,
   };
   const summary = attempt.summary;
   return {
     status: attempt.status,
+    startedAt: attempt.startedAt,
+    endedAt: attempt.endedAt,
     summary,
     details: attempt.step || summary,
   };
@@ -398,6 +403,7 @@ function actionEntry(run, service, queue) {
     purpose: action?.scope || run.summary || 'Continue the saved assignment for the linked issue.',
     status: run.status,
     active: connected || isActiveRun(run),
+    ...savedRunActionTiming(run),
     ...runTelemetry(service, run, action),
     summary: actionSummary(run),
     details: interruptedPreparation ? 'Setup was interrupted. No worker thread was saved.' : actionDetails(action, run),
@@ -406,6 +412,12 @@ function actionEntry(run, service, queue) {
     issues,
     ...controls,
     ...(interruptedPreparation && { canCancel: true, cancelReason: '' }),
+  };
+}
+function savedRunActionTiming(run) {
+  return {
+    startedAt: run.created,
+    endedAt: isActiveRun(run) ? undefined : (run.timing?.endedAt ?? run.updated),
   };
 }
 

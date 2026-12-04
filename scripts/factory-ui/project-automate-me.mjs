@@ -163,7 +163,7 @@ export class ProjectAutomateMe {
     this.sessions = new Map();
     this.active = new Map();
     this.providers = new Map();
-    this.applying = new Set();
+    this.applying = new Map();
     this.restoreSessions();
   }
 
@@ -333,7 +333,7 @@ export class ProjectAutomateMe {
     session.status = 'running';
     delete session.error;
     this.save(session);
-    const active = { controller };
+    const active = { controller, startedAt: Date.now() };
     this.active.set(session.id, active);
     active.task = this.run(session, gather, controller.signal).finally(() => {
       if (this.active.get(session.id) === active) this.active.delete(session.id);
@@ -461,7 +461,7 @@ export class ProjectAutomateMe {
     requireThat(!this.applying.has(session.id), 'This skill is already being applied.');
     if (session.status === 'applied') return this.replayApplied(session, input);
     const draft = requireReviewedInput(session, input);
-    this.applying.add(session.id);
+    this.applying.set(session.id, Date.now());
     try {
       this.writeReviewedSkill(session, draft);
       if (input.activate) this.activate(session);

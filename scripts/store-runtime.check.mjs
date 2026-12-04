@@ -10,6 +10,8 @@ import {
   ensureProjectStores,
   closeProjectStores,
   hydrateProjectEvidence,
+  openProjectEvidence,
+  projectEvidenceManifest,
 } from './factory-ui/stores/runtime.mjs';
 import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
@@ -662,6 +664,25 @@ void test('bootstrap retains nested proof bytes and hydrated evidence survives s
   const manifest = await stores.records.get('evidence/20261122-runtime');
   assert.equal(manifest.value.files.length, 2);
   assert.equal(manifest.value.gaps.length, 0);
+  const get = stores.records.get.bind(stores.records);
+  let manifestReads = 0;
+  stores.records.get = (key) => {
+    if (key === manifest.key) manifestReads++;
+    return get(key);
+  };
+  try {
+    const sharedManifest = await projectEvidenceManifest(f.service, flow.issueId);
+    for (const [path, content] of [
+      [proofPath, summary],
+      [logPath, log.toString()],
+    ]) {
+      const local = await openProjectEvidence(f.service, flow.issueId, path, undefined, { manifest: sharedManifest });
+      assert.equal(readFileSync(local, 'utf8'), content);
+    }
+    assert.equal(manifestReads, 1, 'Opening both retained files shares the original manifest read.');
+  } finally {
+    stores.records.get = get;
+  }
   const [hydrated] = await hydrateProjectEvidence(f.service, '20261122-runtime');
   assert.equal(hydrated.gaps.length, 0);
   rmSync(directory, { recursive: true });

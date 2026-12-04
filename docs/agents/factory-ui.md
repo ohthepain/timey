@@ -613,11 +613,10 @@ Descriptions follow the current [OpenAI model-selection guidance](https://develo
 
 ## Persistent issue conversation
 
-The sidebar keeps Project Discussion and The Boss as shortcuts above the five
-most recent chats. Select **Show more** to scroll the full history within the
-sidebar. On a tall window the list shows about 20 chats at its default height.
-The **Height** slider above the list lets you make it shorter and remembers your
-setting in the current browser tab. Select **Show less** beside it to return to five.
+The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
+chats. The recent list starts at five rows and scrolls independently. Drag its
+bottom-right grip up or down to resize it, or focus the grip and use the Up and
+Down arrow keys. The current browser tab remembers the chosen height.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
 its chat directly from the sidebar. The banana opens Issue Discuss or the
@@ -875,8 +874,10 @@ work that can be resumed or skipped. Completed and incomplete cleanup results
 are available on the issue page. The open list refreshes while it is visible.
 An issue-linked Flow block shows one summary link in the form
 `#319: Group: Inbox: Work`. Issue rows show their saved issue links and retain
-their Action output link where available. Action rows also show
-Stop, Restart, Skip, Pause issue and Steer controls. Stop interrupts an
+their Action output link where available. Elapsed time uses the recorded start
+time and updates while the list is open. Recent stopped actions show their
+duration. Action rows use icon buttons for Stop, Restart, Skip, Cancel,
+Pause issue and Steer. Stop interrupts an
 interruptible current response while retaining its saved work. Pause asks the
 issue to finish its current action before stopping later work; it does not
 interrupt the current response. Steer sends text to the exact active turn.

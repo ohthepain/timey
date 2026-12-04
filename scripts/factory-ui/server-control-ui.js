@@ -3,6 +3,15 @@ const serverControlUI = (() => {
   let actionsPending = false;
   let actionsRequestedAt = -Infinity;
   let renderedActions = null;
+  let actionClock;
+  const actionIcons = {
+    stop: '<rect x="4" y="4" width="8" height="8" rx="1"/>',
+    restart: '<path d="M2 3v4h4M2 7a6 6 0 1 1 1 5"/>',
+    skip: '<path d="m3 3 7 5-7 5zM13 3v10"/>',
+    cancel: '<path d="m4 4 8 8m0-8-8 8"/>',
+    pause: '<path d="M6 4v8m4-8v8"/>',
+    steer: '<path d="m14 2-4 12-3-5-5-3 12-4ZM7 9l7-7"/>',
+  };
   let waitingForServer = false;
   let state = null,
     busy = false,
@@ -45,12 +54,30 @@ const serverControlUI = (() => {
     document.querySelector('header').append(dialog);
     dialog.querySelector('[data-actions-close]').onclick = () => {
       if (typeof dialog.close === 'function') dialog.close();
-      else dialog.removeAttribute('open');
+      else {
+        dialog.removeAttribute('open');
+        onClose();
+      }
     };
-    dialog.addEventListener('close', () =>
-      document.getElementById('project-actions')?.setAttribute('aria-expanded', 'false')
-    );
+    function onClose() {
+      if (dialog.open) return;
+      clearInterval(actionClock);
+      actionClock = undefined;
+      document.getElementById('project-actions')?.setAttribute('aria-expanded', 'false');
+    }
+    dialog.addEventListener('close', onClose);
     return dialog;
+  }
+  function openActions(trigger, request) {
+    const dialog = actionsDialog();
+    if (!dialog.open) {
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+    }
+    trigger.setAttribute('aria-expanded', 'true');
+    updateActionClocks(dialog);
+    actionClock ??= setInterval(() => updateActionClocks(dialog), 1000);
+    loadActions(dialog, request);
   }
   function show(value, request) {
     const element = panel();
@@ -58,32 +85,17 @@ const serverControlUI = (() => {
     state = value;
     showAutoRestart(value.autoRestart, request);
     const count = element.querySelector('[data-server-count]');
-    if (count) count.textContent = counts(state);
-    if (count)
-      count.onclick = () => {
-        const dialog = actionsDialog();
-        if (!dialog.open) {
-          if (typeof dialog.showModal === 'function') dialog.showModal();
-          else dialog.setAttribute('open', '');
-        }
-        count.setAttribute('aria-expanded', 'true');
-        loadActions(dialog, request);
-      };
+    if (count) {
+      count.textContent = counts(state);
+      count.onclick = () => openActions(count, request);
+    }
     const toggle = element.querySelector('[data-server-toggle]');
     const compact = document.getElementById('project-actions');
     if (compact) {
       const countValue = value.actions + value.chats;
       compact.textContent = countValue === 1 ? '1 action running' : countValue + ' actions running';
       compact.disabled = false;
-      compact.onclick = () => {
-        const dialog = actionsDialog();
-        if (!dialog.open) {
-          if (typeof dialog.showModal === 'function') dialog.showModal();
-          else dialog.setAttribute('open', '');
-        }
-        compact.setAttribute('aria-expanded', 'true');
-        loadActions(dialog, request);
-      };
+      compact.onclick = () => openActions(compact, request);
     }
     if (toggle) {
       toggle.checked = requestedPause ?? state.phase !== 'idle';
@@ -208,11 +220,54 @@ const serverControlUI = (() => {
   function actionCard(item, request, drafts) {
     const card = document.createElement('article');
     card.className = 'server-action-card';
+    const heading = document.createElement('div');
+    heading.dataset.serverActionHeading = '';
+    card.append(heading);
     const issue = item.issues?.[0];
-    if (item.blockId && issue) card.append(flowSummary(item, issue), actionLinks(item, []));
-    else appendActionDetails(card, item);
+    appendActionClock(heading, item);
+    if (item.blockId && issue) {
+      heading.prepend(flowSummary(item, issue));
+      heading.append(actionLinks(item, []));
+    } else {
+      heading.prepend(textNode('h3', actionTitle(item)));
+      appendActionDetails(card, item);
+    }
     card.append(actionControls(item, request, drafts));
     return card;
+  }
+  function appendActionClock(heading, { startedAt, endedAt, active }) {
+    const start = actionTimestamp(startedAt);
+    const end = endedAt == null && active ? Infinity : actionTimestamp(endedAt);
+    if (Number.isNaN(start + end)) return;
+    const clock = document.createElement('time');
+    clock.dataset.actionElapsed = '';
+    clock.dataset.actionStartedAt = start;
+    clock.dataset.actionEndedAt = end;
+    clock.title = 'Elapsed time';
+    setElapsedTime(clock, Date.now());
+    heading.append(clock);
+  }
+  function actionTimestamp(value) {
+    return new Date(value ?? NaN).getTime();
+  }
+  function updateActionClocks(dialog) {
+    if (!dialog.open) return;
+    const now = Date.now();
+    for (const clock of dialog.querySelectorAll('[data-action-elapsed]')) setElapsedTime(clock, now);
+  }
+  function setElapsedTime(clock, now) {
+    const { actionStartedAt, actionEndedAt } = clock.dataset;
+    const savedEnd = Number(actionEndedAt);
+    const end = Number.isFinite(savedEnd) ? savedEnd : now;
+    const seconds = Math.floor(Math.max(0, end - Number(actionStartedAt)) / 1000);
+    const hours = Math.floor(seconds / 3600);
+    const minutesAndSeconds = [Math.floor(seconds / 60) % 60, seconds % 60]
+      .map((part) => String(part).padStart(2, '0'))
+      .join(':');
+    const text = hours ? `${hours}:${minutesAndSeconds}` : minutesAndSeconds;
+    if (clock.textContent === text) return;
+    clock.dateTime = `PT${seconds}S`;
+    clock.textContent = text;
   }
   function flowSummary(item, issue) {
     const summary = document.createElement('p');
@@ -221,7 +276,6 @@ const serverControlUI = (() => {
     return summary;
   }
   function appendActionDetails(card, item) {
-    card.append(textNode('h3', actionTitle(item)));
     const state = textNode('p', actionStatus(item));
     state.className = 'muted';
     card.append(state);
@@ -250,7 +304,7 @@ const serverControlUI = (() => {
   }
   function actionLinks(item, issues = item.issues || []) {
     const links = document.createElement('p');
-    links.className = 'server-action-links';
+    links.dataset.serverActionLinks = '';
     for (const issue of issues) {
       const link = issueLink(issue, `Issue: ${issue.title}${issue.issueNumber ? ` (#${issue.issueNumber})` : ''}`);
       links.append(link, document.createTextNode(' '));
@@ -293,9 +347,12 @@ const serverControlUI = (() => {
   function actionButton(item, operation, label, enabled, reason, request, field = null) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = label;
+    button.className = 'icon-button';
+    button.dataset.serverActionButton = '';
+    button.setAttribute('aria-label', label);
+    button.innerHTML = `<svg data-server-action-icon aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${actionIcons[operation]}</svg>`;
     button.disabled = !enabled;
-    if (!enabled) button.title = reason || `${label} is unavailable while this action is running.`;
+    button.title = enabled ? label : reason || `${label} is unavailable while this action is running.`;
     button.onclick = () => void operate(item, operation, field?.value || '', request, button);
     return button;
   }

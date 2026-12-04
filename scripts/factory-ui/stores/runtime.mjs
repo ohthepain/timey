@@ -37,7 +37,7 @@ import { activateStorageProfiles, persistStorageProfiles } from './profile-activ
 import { assetCleanupRole, collectS3Uploads, stageReportAssets } from './asset-cleanup.mjs';
 import { assetIdentity } from './asset-references.mjs';
 import { withProtectedReferences, withProtectedUpload } from './asset-claims.mjs';
-import { backgroundAction } from '../server-action-inventory.mjs';
+import { startBackgroundAction } from '../server-action-inventory.mjs';
 
 const runtimes = new WeakMap();
 const transactionReservations = new AsyncLocalStorage();
@@ -214,7 +214,7 @@ export async function cleanProjectAssetUploads(service, { only, authorize, idleO
   if (!runtime?.ready || runtime.assetCleanup || runtime.pending) return only ? null : 0;
   if (![...runtime.project.artifactStores.values()].some((store) => store.kind === 's3')) return 0;
   service.ownServer();
-  const task = backgroundAction('asset-cleanup', assetCleanupRole, 'Artifact cleanup', basename(service.root));
+  const task = startBackgroundAction('asset-cleanup', assetCleanupRole, 'Artifact cleanup', basename(service.root));
   service.issueStorageTasks ||= new Set();
   service.issueStorageTasks.add(task);
   service.flowChanges?.notify('actions');
@@ -232,10 +232,10 @@ export async function cleanProjectAssetUploads(service, { only, authorize, idleO
   runtime.assetCleanup = pending;
   try {
     const removed = await pending;
-    if (removed) service.assetCleanupResult = { ...task, status: 'completed' };
+    if (removed) service.assetCleanupResult = { ...task, endedAt: Date.now(), status: 'completed' };
     return removed;
   } catch (error) {
-    service.assetCleanupResult = { ...task, status: 'failed', summary: error.message };
+    service.assetCleanupResult = { ...task, endedAt: Date.now(), status: 'failed', summary: error.message };
     throw error;
   } finally {
     runtime.assetCleanup = null;
@@ -851,10 +851,7 @@ function matchesEvidencePath(record, file, path, cached) {
     : file.path === path || file.path === resolve(record.value.root, path);
 }
 
-export async function openProjectEvidence(service, issueId, path, sha256) {
-  if (typeof path !== 'string' || !path || path.length >= 8192 || path.includes('\0')) return;
-  const cached = cachedEvidenceLocator(service.root, path);
-  const records = await evidenceRecords(service, issueId ?? cached?.key.slice('evidence/'.length));
+function findRetainedEvidence(records, path, sha256, cached) {
   let found;
   let known = false;
   for (const record of records) {
@@ -873,8 +870,21 @@ export async function openProjectEvidence(service, issueId, path, sha256) {
   }
   if (!known && !cached) return;
   assertStore(found, 'STORE_EVIDENCE_GAP', 'The retained evidence file is unavailable.');
+  return found;
+}
+
+export async function openProjectEvidence(service, issueId, path, sha256, selection) {
+  if (typeof path !== 'string' || !path || path.length >= 8192 || path.includes('\0')) return;
+  const cached = cachedEvidenceLocator(service.root, path);
+  const records = selection
+    ? selection.manifest
+      ? [{ key: 'evidence/' + issueId, value: selection.manifest }]
+      : []
+    : await evidenceRecords(service, issueId ?? cached?.key.slice('evidence/'.length));
+  const found = findRetainedEvidence(records, path, sha256, cached);
+  if (!found) return;
   const { record, file } = found;
-  cacheEvidenceRecord(service.root, record);
+  if (!selection) cacheEvidenceRecord(service.root, record);
   try {
     const options = retainedMaterialization(runtimes.get(service), record);
     return (await materializeEvidenceFile({ ...options, file })).localPath;

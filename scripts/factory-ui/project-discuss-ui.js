@@ -8,6 +8,9 @@
   const capitalize = (value) => String(value ?? '').replace(/^./, (character) => character.toUpperCase());
   const byId = (id) => document.getElementById(id);
   const running = (status) => ['running', 'starting', 'stopping', 'dispatching'].includes(status);
+  const noteDeleteIcon =
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg>';
+  const noteDeleteRecommendations = new Set(['delete', 'dnextnote', 'create-delete-next']);
   function safeLink(value) {
     try {
       const url = new URL(value, location.href);
@@ -530,7 +533,7 @@
       if (!message.localNoteId) return markup;
       const note = message.localNoteDeleted
         ? 'Original note deleted.'
-        : `<button type="button" class="small-button" data-discuss-delete-note="${escape(message.localNoteId)}">Delete original note</button>`;
+        : `<button type="button" class="small-button" data-discuss-delete-note="${escape(message.localNoteId)}">${noteDeleteIcon}Delete original note</button>`;
       return markup + `<div class="discuss-note-offer">${note}</div>`;
     }
     function renderQueue(queue, status) {
@@ -555,12 +558,13 @@
       return Boolean(session()?.noteContext && !id.startsWith('context-'));
     }
     function renderPromptButtons(id, prompts) {
+      const noteActions = id === 'discuss-note-actions';
       view.render(
         byId(id),
         prompts
           .map(
             ({ id, label }) =>
-              `<button type="button" class="small-button" data-prompt-id="${escape(id)}">${escape(label)}</button>`
+              `<button type="button" class="small-button" data-prompt-id="${escape(id)}">${noteActions && noteDeleteRecommendations.has(id) ? noteDeleteIcon : ''}${escape(label)}</button>`
           )
           .join(''),
         id + ':' + selectedId

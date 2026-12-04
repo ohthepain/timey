@@ -32,49 +32,62 @@
     return link;
   }
 
+  function resizeChatList(nav, grip) {
+    const view = window.timeyView;
+    const key = 'sidebar-chat-list-height';
+    const min = Number(grip.getAttribute('aria-valuemin'));
+    const max = Number(grip.getAttribute('aria-valuemax'));
+    const size = (height) =>
+      nav.style.setProperty('--chat-list-height', Math.max(min, Math.min(max, Math.round(height))) + 'px');
+    size(view.read(key, 130));
+    new ResizeObserver(() => {
+      if (grip.hidden || !nav.clientHeight) return;
+      grip.setAttribute('aria-valuenow', String(nav.clientHeight));
+      grip.setAttribute('aria-valuetext', nav.clientHeight + ' pixels');
+    }).observe(nav);
+
+    let drag;
+    grip.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      grip.focus({ preventScroll: true });
+      grip.setPointerCapture(event.pointerId);
+      drag = { y: event.clientY, height: nav.clientHeight };
+    });
+    grip.addEventListener('pointermove', (event) => {
+      if (!grip.hasPointerCapture(event.pointerId)) return;
+      size(drag.height + event.clientY - drag.y);
+    });
+    grip.addEventListener('lostpointercapture', () => {
+      view.write(key, nav.clientHeight);
+    });
+    grip.addEventListener('keydown', (event) => {
+      const current = nav.clientHeight;
+      const sizes = { ArrowUp: current - 26, ArrowDown: current + 26, Home: min, End: max };
+      if (!Object.hasOwn(sizes, event.key)) return;
+      event.preventDefault();
+      size(sizes[event.key]);
+      view.write(key, nav.clientHeight);
+    });
+  }
+
   function showChats(request) {
     const nav = byId('sidebar-chat-list');
-    const controls = byId('sidebar-chat-controls');
-    const toggleList = byId('sidebar-chat-toggle');
-    const heightControl = byId('sidebar-chat-height-control');
-    const height = byId('sidebar-chat-height');
-    const heightKey = 'sidebar-chat-height';
-    height.value = window.timeyView.read(heightKey, 100);
-    const applyHeight = () => nav.style.setProperty('--chat-list-height', String(height.valueAsNumber / 100));
-    applyHeight();
-    height.addEventListener('input', () => {
-      applyHeight();
-      window.timeyView.write(heightKey, height.valueAsNumber);
-    });
+    const grip = byId('sidebar-chat-resize');
+    resizeChatList(nav, grip);
     const pinned = [
       { kind: 'project', title: 'Project Discussion' },
       { kind: 'boss', title: 'The Boss' },
     ];
     byId('sidebar-chat-shortcuts').replaceChildren(...pinned.map(chatLink));
-    const initialLimit = 5;
-    let chats = [];
-    let expanded = false;
-    const render = () => {
-      nav.replaceChildren(...(expanded ? chats : chats.slice(0, initialLimit)).map(chatLink));
-      controls.hidden = chats.length <= initialLimit;
-      heightControl.hidden = !expanded;
-      nav.classList.toggle('expanded', expanded);
-      toggleList.setAttribute('aria-expanded', String(expanded));
-      toggleList.textContent = expanded ? 'Show less' : 'Show more';
-    };
-    toggleList.addEventListener('click', () => {
-      expanded = !expanded;
-      render();
-    });
     let signature;
     const update = (entries) => {
       const next = JSON.stringify(entries);
       if (next === signature) return;
       signature = next;
-      chats = entries;
-      render();
+      nav.replaceChildren(...entries.map(chatLink));
+      grip.hidden = entries.length <= 2;
     };
-    render();
     const refresh = () => {
       if (!document.hidden)
         request('/api/chat-index')

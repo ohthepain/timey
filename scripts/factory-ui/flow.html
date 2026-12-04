@@ -696,24 +696,20 @@
               <span class="folder-disclosure" aria-hidden="true"></span>Chats
             </summary>
             <nav id="sidebar-chat-shortcuts" aria-label="Chat shortcuts"></nav>
-            <div class="sidebar-chat-controls" id="sidebar-chat-controls" hidden>
-              <button type="button" id="sidebar-chat-toggle" aria-controls="sidebar-chat-list" aria-expanded="false">
-                Show more
-              </button>
-              <label id="sidebar-chat-height-control" hidden>
-                Height
-                <input
-                  id="sidebar-chat-height"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="5"
-                  value="100"
-                  aria-label="Chat list height"
-                />
-              </label>
-            </div>
             <nav id="sidebar-chat-list" aria-label="Recent chats"></nav>
+            <div
+              id="sidebar-chat-resize"
+              role="separator"
+              tabindex="0"
+              aria-orientation="horizontal"
+              aria-controls="sidebar-chat-list"
+              aria-label="Resize chat list"
+              aria-valuemin="52"
+              aria-valuemax="520"
+              aria-valuenow="130"
+              title="Drag to resize chats, or press Up and Down"
+              hidden
+            ></div>
           </details>
           <div class="sidebar-heading">
             <a class="sidebar-issues-link" href="/?projectTab=issues" data-open-project-issues>Inbox</a>

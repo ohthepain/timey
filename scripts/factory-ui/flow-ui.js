@@ -2831,6 +2831,48 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
   }
 
+  let mergeHistory;
+
+  function mergeHistoryKey() {
+    const flow = state.view?.flow;
+    return flow && state.issueId + ':' + flow.revision;
+  }
+
+  function mergeHistoryForBlock(block) {
+    const history = mergeHistory?.key === mergeHistoryKey() ? mergeHistory : undefined;
+    return {
+      attempts: history?.blocks?.[block.id] ?? (history?.blocks || !block.attempts.length ? [] : undefined),
+      error: history?.error,
+    };
+  }
+
+  async function loadMergeHistory(panel, retry = false) {
+    const key = mergeHistoryKey();
+    const issueId = state.issueId;
+    if (!key || (!retry && mergeHistory?.key === key)) return;
+    if (mergeHistory?.pending && mergeHistory.issueId === issueId) return;
+    if (!panel.querySelector('[role="status"]')) return;
+    const request = { key, issueId, pending: true };
+    mergeHistory = request;
+    if (retry) renderGraph();
+    try {
+      request.blocks = await json('/api/merge-repair-history?issue=' + encodeURIComponent(issueId));
+    } catch {
+      request.error = true;
+    }
+    request.pending = false;
+    if (mergeHistory === request && state.issueId === issueId) renderGraph();
+  }
+
+  $('graph').addEventListener(
+    'toggle',
+    (event) => {
+      if (event.newState === 'open' && event.target.hasAttribute('data-merge-repair-history'))
+        void loadMergeHistory(event.target);
+    },
+    true
+  );
+
   function blockCard(block) {
     const style = blockStyle(block.definition ?? block.kind);
     const entry = blockContent(block);
@@ -2839,7 +2881,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       ? '<span data-block-grip title="Drag to reorder or press Alt+Up or Alt+Down" aria-hidden="true">⠿</span>'
       : '';
     const card = `<button class="block-card${state.blockId === block.id ? ' selected' : ''}${block.suggested ? ' suggested' : ''}" style="--block-color:${style.color}" data-block="${escape(block.id)}"${source} data-node="${escape(block.id)}" aria-pressed="${state.blockId === block.id}">${grip}${cardContents(block, style)}</button>`;
-    return block.kind === 'merge' ? mergeRepairMenu(block, card, escape, safeUrl) : card;
+    if (block.kind !== 'merge') return card;
+    return mergeRepairMenu(block.id, card, mergeHistoryForBlock(block), escape, safeUrl);
   }
 
   function manualClosePrompt() {
@@ -2899,6 +2942,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       'flow-graph:' + state.issueId
     );
     $('graph').dataset.issue = state.issueId;
+    const historyPanel = $('graph').querySelector('[data-merge-repair-history]:popover-open');
+    if (historyPanel) void loadMergeHistory(historyPanel);
     $('graph').toggleAttribute('data-reorder-preview', Boolean(preview?.blocks));
     $('graph')
       .querySelector(`[data-block="${CSS.escape(preview?.blockId || '')}"]`)
@@ -5054,6 +5099,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
     if (button.hasAttribute('data-close-issue')) return openClosure();
+    if (button.hasAttribute('data-merge-repair-retry'))
+      return void loadMergeHistory(button.closest('[data-merge-repair-history]'), true);
     if (button.hasAttribute('data-destination-open')) {
       $('destination-heading').textContent = button.dataset.destinationLabel || 'Destination branch';
       $('destination-message').textContent = 'Checking branches…';

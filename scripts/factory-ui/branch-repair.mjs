@@ -239,7 +239,7 @@ export class BranchRepairs {
     const controller = new AbortController();
     this.save(record);
     const task = this.execute(record, definition, controller);
-    this.active.set(issue.id, { controller, task });
+    this.active.set(issue.id, { controller, task, startedAt: record.startedAt });
     void task
       .finally(() => this.active.delete(issue.id))
       .catch((error) => console.warn('Could not retain branch repair: ' + redactValue(error.message)));

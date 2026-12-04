@@ -6,7 +6,7 @@ import { deleteArchivedIssueReport } from './issue-report-storage.mjs';
 import { requireUnmergedIssue } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { checkedArchivedReport } from './project-archive-deletion.mjs';
-import { backgroundAction } from './server-action-inventory.mjs';
+import { startBackgroundAction } from './server-action-inventory.mjs';
 import { deleteRegisteredReport } from './stores/report-access.mjs';
 
 function reviewIssue(service, workflow, { id, location }) {
@@ -196,7 +196,7 @@ export async function deleteProjectIssues(
     requireThat(basis === reviewedBasis, 'The selected issues changed. Review them again before deleting.');
   }
   service.issueStorageTasks ||= new Set();
-  const task = backgroundAction(
+  const task = startBackgroundAction(
     'project-issue-deletion',
     'selected',
     'Delete selected issues',

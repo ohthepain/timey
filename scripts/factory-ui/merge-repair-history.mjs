@@ -111,21 +111,21 @@ function shownFile(service, path, sha256) {
   }
 }
 
-async function shownRemoteEvidence(service, issueId, path, sha256) {
+async function shownRemoteEvidence(service, issueId, path, sha256, manifest) {
   try {
-    return shownFile(service, await openProjectEvidence(service, issueId, path, sha256), sha256);
+    return shownFile(service, await openProjectEvidence(service, issueId, path, sha256, { manifest }), sha256);
   } catch {
     return;
   }
 }
 
-function evidenceReader(service, issueId, artifacts) {
+function evidenceReader(service, issueId, artifacts, manifest) {
   const byPath = new Map(artifacts.map((artifact) => [artifact.originalPath, artifact]));
   const contents = new Map();
   function load(path, sha256) {
     const { path: localPath = path, sha256: retained } = byPath.get(path) ?? {};
     const expected = sha256 ?? retained;
-    return shownFile(service, localPath, expected) ?? shownRemoteEvidence(service, issueId, path, expected);
+    return shownFile(service, localPath, expected) ?? shownRemoteEvidence(service, issueId, path, expected, manifest);
   }
   return {
     read(path, sha256) {
@@ -285,15 +285,17 @@ async function attemptHistory({ service, attempt, number, reader, hostedJobs }) 
   };
 }
 
-export async function populateMergeRepairHistory(service, flow, artifacts) {
-  const reader = evidenceReader(service, flow.issueId, artifacts);
-  for (const block of flow.blocks.filter(({ kind }) => kind === 'merge')) {
+export async function mergeRepairHistory(service, issueId, blocks, artifacts, manifest) {
+  const reader = evidenceReader(service, issueId, artifacts, manifest);
+  const byBlock = {};
+  for (const block of blocks) {
     const hostedJobs = new Set();
     const history = [];
     for (const [index, attempt] of orderedAttempts(block.attempts).entries())
       history.push(await attemptHistory({ service, attempt, number: index + 1, reader, hostedJobs }));
-    block.repairHistory = history;
+    byBlock[block.id] = history;
   }
+  return byBlock;
 }
 
 function orderedAttempts(attempts) {

@@ -791,6 +791,7 @@ function initialCleanupRecord(service, issueId, input, previous) {
     resolution: input.resolution ?? null,
     status: 'preparing',
     created: inherited.created,
+    startedAt: now,
     updated: now,
     results: inherited.results,
   };

@@ -64,83 +64,83 @@ async function sidebarDisclosure(page, poll, screenshot, recent) {
   await chats.press('Enter');
   await poll(rotation, (value) => value !== 'none', 'The expanded caret did not point down.');
 
-  const nav = page.locator('#sidebar-chat-list');
+  const nav = page.getByRole('navigation', { name: 'Recent chats' });
   const links = nav.getByRole('link');
-  const more = page.getByRole('button', { name: 'Show more', exact: true });
-  const less = page.getByRole('button', { name: 'Show less', exact: true });
-  await more.waitFor();
-  assert.equal(await links.count(), 5);
-  const recentTitles = recent.map(({ title }) => title);
-  const defaultTitles = recentTitles.slice(0, 5);
-  assert.deepEqual(await links.allTextContents(), defaultTitles);
+  const grip = page.getByRole('separator', { name: 'Resize chat list' });
+  await grip.waitFor();
+  assert.deepEqual(
+    await links.allTextContents(),
+    recent.map(({ title }) => title)
+  );
   assert.deepEqual(await page.locator('#sidebar-chat-shortcuts a').allTextContents(), [
     'Project Discussion',
     'The Boss',
   ]);
-  await screenshot('sidebar-chats');
-  await more.press('Enter');
-  assert.equal(await less.getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(await links.allTextContents(), recentTitles);
   assert.equal(await sidebarChat(page, 'Boss browser Night Run').count(), 0);
-  assert.equal(await less.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await page.getByRole('button', { name: /^(Show more|Show less)$/ }).count(), 0);
+  assert.equal(await page.getByRole('slider', { name: 'Chat list height' }).count(), 0);
   const dimensions = await nav.evaluate((node) => ({
     row: node.firstElementChild.offsetHeight,
     viewport: node.clientHeight,
     content: node.scrollHeight,
   }));
-  assert.ok(dimensions.viewport / dimensions.row >= 19 && dimensions.viewport / dimensions.row <= 21);
+  assert.equal(dimensions.viewport / dimensions.row, 5);
   assert.ok(dimensions.content > dimensions.viewport);
-  const sidebar = page.locator('.sidebar-content');
-  await links.first().hover();
-  const before = await sidebar.evaluate((node) => node.scrollTop);
-  await page.mouse.wheel(0, 140);
-  await poll(
-    () => nav.evaluate((node) => node.scrollTop),
-    (top) => top > 0,
-    'Recent chats did not scroll'
-  );
-  assert.equal(await sidebar.evaluate((node) => node.scrollTop), before);
+  await screenshot('sidebar-chats');
+  await checkChatListHeight(page, nav, grip, dimensions.row);
+  await checkChatListScroll(page, poll, nav);
   await screenshot('sidebar-chats-expanded');
-  await checkChatListHeight(page, poll, nav, more, less);
-  await less.press('Enter');
-  assert.equal(await more.getAttribute('aria-expanded'), 'false');
-  assert.deepEqual(await links.allTextContents(), defaultTitles);
 }
 
-async function checkChatListHeight(page, poll, list, expand, collapse) {
+async function dragChatGrip(page, grip, delta) {
+  await grip.scrollIntoViewIfNeeded();
+  const bounds = await grip.boundingBox();
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 45, y + delta, { steps: 5 });
+  await page.mouse.up();
+}
+
+async function checkChatListHeight(page, list, grip, rowHeight) {
+  const size = () => list.evaluate((node) => ({ width: node.offsetWidth, height: node.clientHeight }));
+  const initial = await size();
+  await dragChatGrip(page, grip, 0);
+  assert.deepEqual(await size(), initial, 'A horizontal drag leaves the size unchanged');
+  await dragChatGrip(page, grip, rowHeight * 3);
+  assert.deepEqual(await size(), { ...initial, height: initial.height + rowHeight * 3 });
+  await dragChatGrip(page, grip, -rowHeight * 4);
+  assert.deepEqual(await size(), { ...initial, height: initial.height - rowHeight });
+  await grip.press('ArrowDown');
+  assert.deepEqual(await size(), initial);
+  await grip.press('End');
+  const large = await size();
   const viewport = page.viewportSize();
-  const height = page.getByRole('slider', { name: 'Chat list height' });
-  const listHeight = () => list.evaluate((node) => node.clientHeight);
-  const fullHeight = await listHeight();
   await page.setViewportSize({ width: viewport.width, height: 540 });
   try {
-    const shortHeight = await listHeight();
-    assert.ok(shortHeight < fullHeight, 'The expanded list should fit a shorter window');
-    const controlBounds = await collapse.boundingBox();
-    const listBounds = await list.boundingBox();
-    assert.ok(controlBounds.y + controlBounds.height <= listBounds.y, 'Show less stays above the list');
-    await height.press('Home');
-    const compactHeight = await listHeight();
-    assert.ok(compactHeight < shortHeight, 'Moving the slider down shrinks the list');
-    const sidebar = page.locator('.sidebar-content');
-    const scrollTop = (locator) => locator.evaluate((node) => node.scrollTop);
-    await list.getByRole('link').first().hover();
-    const sidebarBefore = await scrollTop(sidebar);
-    await page.mouse.wheel(0, 100);
-    await poll(
-      () => scrollTop(list),
-      (top) => top > 0,
-      'The resized chat list did not scroll'
-    );
-    assert.equal(await scrollTop(sidebar), sidebarBefore);
-    await collapse.click();
-    await expand.click();
-    assert.equal(await listHeight(), compactHeight, 'Reopening remembers the chosen height');
-    await height.press('End');
-    assert.equal(await listHeight(), shortHeight);
+    assert.ok((await size()).height < large.height, 'The list is capped in a short window');
   } finally {
     await page.setViewportSize(viewport);
   }
+  assert.deepEqual(await size(), large);
+  await grip.press('Home');
+  assert.deepEqual(await size(), { ...initial, height: rowHeight * 2 });
+  await grip.press('End');
+}
+
+async function checkChatListScroll(page, poll, list) {
+  const sidebar = page.locator('.sidebar-content');
+  const scrollTop = (locator) => locator.evaluate((node) => node.scrollTop);
+  await list.getByRole('link').first().hover();
+  const before = await scrollTop(sidebar);
+  await page.mouse.wheel(0, 100);
+  await poll(
+    () => scrollTop(list),
+    (top) => top > 0,
+    'Recent chats did not scroll'
+  );
+  assert.equal(await scrollTop(sidebar), before);
 }
 
 async function browserLinkActions(page) {

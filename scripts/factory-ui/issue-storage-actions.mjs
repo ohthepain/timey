@@ -13,7 +13,7 @@ import {
 import { readSavedReport } from './report-document.mjs';
 import { groupMaster } from './issue-group.mjs';
 import { investigationReport } from './investigation-records.mjs';
-import { backgroundAction } from './server-action-inventory.mjs';
+import { startBackgroundAction } from './server-action-inventory.mjs';
 
 function displayNumbers(root) {
   const path = join(root, '.issues/issue-numbers.json');
@@ -126,7 +126,7 @@ async function moveOne(service, action, id) {
 function issueStorageAction(action, ids, issueNumbers) {
   const title = { archive: 'Archive issues', restore: 'Restore archived issues' }[action];
   const selected = issueNumbers ? issueNumbers.map((number) => `#${number}`) : ids;
-  return backgroundAction('issue-storage', randomUUID(), title, selected.join(', ') || 'Issue archive');
+  return startBackgroundAction('issue-storage', randomUUID(), title, selected.join(', ') || 'Issue archive');
 }
 
 export async function moveIssueStorage(service, input, onProgress = () => {}) {

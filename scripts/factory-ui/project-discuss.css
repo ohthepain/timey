@@ -741,8 +741,7 @@
   display: grid;
   place-items: center;
 }
-:where(#sidebar-chats) a,
-:where(#sidebar-chat-toggle) {
+:where(#sidebar-chats) a {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -751,12 +750,6 @@
   border-radius: 5px;
   color: inherit;
   text-decoration: none;
-}
-:where(#sidebar-chat-toggle) {
-  width: 100%;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
 }
 .project-home[data-project-tab='boss'] {
   flex: 1;

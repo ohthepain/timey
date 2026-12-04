@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { backgroundAction } from './server-action-inventory.mjs';
+import { startBackgroundAction } from './server-action-inventory.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, requireThat } from './common.mjs';
@@ -286,7 +286,7 @@ export class ProjectRemoteBranchCleanup {
       'The project delivery configuration changed. Review a fresh preview.'
     );
     this.previews.delete(id);
-    this.action = backgroundAction(
+    this.action = startBackgroundAction(
       'remote-branch-cleanup',
       id,
       'Delete remote branches',

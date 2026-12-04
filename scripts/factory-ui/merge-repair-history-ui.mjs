@@ -35,22 +35,39 @@ function attemptMarkup(attempt, previousRounds, escape, safeUrl) {
   </section>`;
 }
 
-export function mergeRepairMenu({ id, repairHistory = [] }, card, escape, safeUrl) {
-  const panel = escape('merge-repair-history-' + id);
+function repairAttempts(repairHistory, escape, safeUrl) {
   let count = 0;
   const attempts = repairHistory.map((attempt) => {
     const html = attemptMarkup(attempt, count, escape, safeUrl);
     count += attempt.rounds.length;
     return html;
   });
+  return {
+    label: `${count} repair ${count === 1 ? 'round' : 'rounds'}`,
+    content: attempts.join('') || '<p>No Merge attempts yet.</p>',
+  };
+}
+
+export function mergeRepairMenu(id, card, { attempts, error }, escape, safeUrl) {
+  const panel = escape('merge-repair-history-' + id);
+  const { label, content } = attempts
+    ? repairAttempts(attempts, escape, safeUrl)
+    : { label: 'Repair history', content: historyStatus(error) };
   return `<div data-merge-repair-card data-view-key="${panel}">
     ${card}
     <button class="small-button" type="button" data-merge-repair-count popovertarget="${panel}">
-      ${count} repair ${count === 1 ? 'round' : 'rounds'} <span aria-hidden="true">▾</span>
+      ${label} <span aria-hidden="true">▾</span>
     </button>
     <section id="${panel}" popover data-merge-repair-history aria-label="Merge repair history">
       <h2>Merge repair history</h2>
-      ${attempts.join('') || '<p>No Merge attempts yet.</p>'}
+      ${content}
     </section>
   </div>`;
+}
+
+function historyStatus(error) {
+  return error
+    ? `<p role="status">Merge repair history is unavailable.</p>
+        <button type="button" class="small-button" data-merge-repair-retry>Retry loading history</button>`
+    : '<p role="status">Loading Merge repair history…</p>';
 }

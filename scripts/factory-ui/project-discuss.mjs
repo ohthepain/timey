@@ -827,11 +827,10 @@ export class ProjectDiscuss {
     });
   }
   dispatch(id) {
-    const session = this.read(id);
-    if (this.closed || this.active.has(id) || session.paused || !session.queue.length || session.activeMessageId)
-      return;
+    const { paused, queue, activeMessageId, title, ownership } = this.read(id);
+    if (this.closed || this.active.has(id) || paused || !queue.length || activeMessageId) return;
     const controller = new AbortController();
-    const active = { controller, issueDecisionRequests: new Map(), title: session.title, ownership: session.ownership };
+    const active = { controller, startedAt: Date.now(), issueDecisionRequests: new Map(), title, ownership };
     this.active.set(id, active);
     active.task = this.run(id, controller).finally(() => {
       for (const resolve of active.issueDecisionRequests.values()) resolve(false);

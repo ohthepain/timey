@@ -112,7 +112,15 @@ export class CodexConnection {
         this.pending.delete(id);
         reject(Error(`${method} did not respond. Do not retry a creation without reconciliation.`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, method, params, threadId: params.threadId });
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        method,
+        params,
+        threadId: params.threadId,
+        startedAt: Date.now(),
+      });
       this.send({ id, method, params });
     });
   }
@@ -328,7 +336,7 @@ export class CodexConnection {
       thread: this.threadDiagnostics.get(threadId),
       settings,
     });
-    const turn = { resolve, reject, text: '', id: null, meter, admitting: true };
+    const turn = { resolve, reject, text: '', id: null, meter, admitting: true, startedAt: Date.now() };
     this.turns.set(threadId, turn);
     try {
       const root = this.root || cwd;

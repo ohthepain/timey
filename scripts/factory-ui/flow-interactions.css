@@ -73,9 +73,8 @@ a[data-folder],
 a.sidebar-folder-name {
   text-decoration: none;
 }
-:where(#sidebar-chat-list).expanded {
-  --chat-list-room: clamp(0px, 55dvh - 130px, 390px);
-  max-height: calc(130px + var(--chat-list-room) * var(--chat-list-height, 1));
+:where(#sidebar-chat-list) {
+  max-height: min(var(--chat-list-height, 130px), clamp(130px, 55dvh, 520px));
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
@@ -87,25 +86,30 @@ a.sidebar-folder-name {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sidebar-chat-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.sidebar-chat-controls button {
-  width: auto;
-  flex: none;
-}
-.sidebar-chat-controls label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding-inline-end: 8px;
+:where(#sidebar-chat-resize) {
+  position: relative;
+  width: 26px;
+  height: 20px;
+  margin-inline-start: auto;
   color: var(--muted);
+  cursor: ns-resize;
+  touch-action: none;
 }
-.sidebar-chat-controls input {
-  width: 100%;
-  min-width: 0;
-  accent-color: var(--blue);
+:where(#sidebar-chat-resize)::after {
+  content: '';
+  position: absolute;
+  inset: auto 3px 4px auto;
+  width: 11px;
+  height: 11px;
+  background: linear-gradient(
+    135deg,
+    transparent 46%,
+    currentColor 46% 54%,
+    transparent 54% 69%,
+    currentColor 69% 77%,
+    transparent 77%
+  );
+}
+:where(#sidebar-chat-resize):focus-visible {
+  outline: 2px solid var(--blue);
 }

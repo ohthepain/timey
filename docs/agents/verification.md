@@ -472,8 +472,10 @@ guard preserves alternate-index semantics. These tests start no production work.
 `node scripts/flow-browser.mjs --actions-menu` holds two FlowService executions
 with an injected executor, expires the page session, and opens the actions menu.
 The menu renews its session and shows both running rows and their Flow output
-links. The check also verifies that the open menu removes completed
-work. The disposable fixture saves screenshots and `actions-menu-proof.json`
+links. The check verifies the Boss batch name fits on one line, elapsed time
+refreshes in place, the six icon buttons have accessible names, and keyboard
+focus is visible. The open menu removes completed work. The disposable fixture
+saves screenshots and `actions-menu-proof.json`
 under its reported evidence directory. It starts no live model work.
 
 `node --test scripts/fallow-css-reset.check.mjs` runs the pinned Fallow CLI and
@@ -764,7 +766,9 @@ job can have a measured duration while its workflow interval is still open.
 `node scripts/flow-browser.mjs --merge-repair-rounds` runs Merge on a disposable
 issue, opens the repair history, and retries the block. The check compares the
 counts, chronological attempt dividers, suite start times, failed test names,
-and opened output. It saves the observed runs in `merge-repair-rounds.json`.
+and opened output. It also holds the history request open and checks that the
+issue and its Merge controls are already available. It saves the observed runs
+in `merge-repair-rounds.json`.
 
 Merge writes `merge-timing-live.json` in the attempt's local evidence directory
 as it observes phases, starting before Boss admission. It retains the runner

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { backgroundAction } from './server-action-inventory.mjs';
+import { startBackgroundAction } from './server-action-inventory.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
@@ -229,7 +229,7 @@ export class ProjectLocalBranchCleanup {
     const entries = preview.entries.filter(({ name, reason }) => names.has(name) && !reason);
     requireThat(entries.length === selected.length, 'The selection includes a branch that cannot be deleted.');
     this.previews.delete(id);
-    this.action = backgroundAction(
+    this.action = startBackgroundAction(
       'local-branch-cleanup',
       id,
       'Delete local branches',

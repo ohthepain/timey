@@ -521,7 +521,9 @@ test('running-action status opens linked issue details and exposes guarded contr
     assert.equal(output.getAttribute('href'), '/api/run?id=' + encodeURIComponent(run.id));
     const steer = [...dialog.querySelectorAll('[data-steer-text]')].find((field) => !field.disabled);
     steer.value = 'Please retain the existing scope';
-    [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Steer' && !button.disabled).click();
+    [...dialog.querySelectorAll('button')]
+      .find((button) => button.getAttribute('aria-label') === 'Steer' && !button.disabled)
+      .click();
     await delay(0);
     const steerCall = calls.find(([path]) => path === 'server-action');
     assert.equal(steerCall[1].operation, 'steer');
@@ -545,6 +547,9 @@ test('the Action list keeps issue-linked Flow block rows compact in each state',
     blockId: `work-${status}`,
     title: 'Work',
     status,
+    active: status === 'running',
+    startedAt: status === 'failed' ? undefined : '2026-11-28T12:00:00Z',
+    endedAt: status === 'running' ? undefined : '2026-11-28T13:02:03Z',
     trigger: 'Block: Work',
     purpose: 'Run Work',
     details: 'Attempt details',
@@ -579,6 +584,8 @@ test('the Action list keeps issue-linked Flow block rows compact in each state',
     );
     assert.doesNotMatch(card.textContent, /Block: Work|Run Work|Attempt details|· flow/);
     assert.equal(card.querySelector('h3'), null);
+    if (status === 'stopped') assert.equal(card.querySelector('time')?.textContent, '1:02:03');
+    if (status === 'failed') assert.equal(card.querySelector('time'), null);
     const buttons = [...card.querySelectorAll('button:not(:disabled)')];
     const expected = {
       running: ['Stop', 'Pause issue', 'Steer'],
@@ -586,7 +593,7 @@ test('the Action list keeps issue-linked Flow block rows compact in each state',
       failed: ['Restart', 'Cancel'],
     }[status];
     assert.deepEqual(
-      buttons.map((button) => button.textContent),
+      buttons.map((button) => button.getAttribute('aria-label')),
       expected
     );
     card.querySelector('[data-steer-text]').value = 'Keep the current scope';
@@ -655,7 +662,9 @@ test('old disconnected preparations appear in the count and Action list and can 
     assert.equal(cards.length, 2);
     for (const [index, title] of ['Setup 1', 'Setup 2'].entries()) {
       const card = cards.find((entry) => entry.textContent.includes(title));
-      const cancel = [...card.querySelectorAll('button')].find((button) => button.textContent === 'Cancel');
+      const cancel = [...card.querySelectorAll('button')].find(
+        (button) => button.getAttribute('aria-label') === 'Cancel'
+      );
       assert.equal(cancel.disabled, false);
       cancel.click();
       await delay(0);
@@ -823,7 +832,7 @@ test('blocked action menu renders Cancel and binds it to the exact issue action'
   dom.window.document.querySelector('[data-server-count]').click();
   await delay(0);
   const cancel = [...dom.window.document.querySelectorAll('#server-actions-dialog button')].find(
-    (button) => button.textContent === 'Cancel'
+    (button) => button.getAttribute('aria-label') === 'Cancel'
   );
   assert.ok(cancel);
   assert.equal(cancel.disabled, false);
@@ -1113,14 +1122,16 @@ test('Flow actions describe their block purpose and operations outside blocks', 
     assert.doesNotMatch(outside.details, /undefined/);
     assert.equal(outside.outputHref, `/?issue=${issueId}`);
     service.flows.active.clear();
-    service.flows.flowBuilds = new Set([issueId]);
-    service.flows.branchRepairs = { active: new Map([[issueId, {}]]) };
+    const startedAt = Date.now();
+    service.flows.flowBuilds = new Map([[issueId, startedAt]]);
+    service.flows.branchRepairs = { active: new Map([[issueId, { startedAt }]]) };
     const background = control.actions();
     assert.deepEqual(
       background.map((item) => item.title),
       ['Fix Branch', 'Build flow']
     );
     assert.ok(background.every((item) => item.trigger && item.purpose && item.issues[0].id === issueId));
+    assert.ok(background.every((item) => item.startedAt === startedAt));
   } finally {
     service.flows = originalFlows;
     control.close();

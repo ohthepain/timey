@@ -180,7 +180,7 @@
       <div data-note-controls>
       <button type="button" class="icon-button chat-icon-button" data-note-action="discuss" aria-label="Discuss note" title="Discuss note"><img src="/assets/chat-icons/icon_chat_notepad.png" alt="" width="24" height="24" draggable="false" /></button>
       ${issueControl(note)}
-      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note">×</button></div></div></li>`
+      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg></button></div></div></li>`
       )
       .join('');
   }

@@ -180,8 +180,10 @@ export class ProjectInvestigations {
       requireThat(pending.fingerprint === fingerprint, 'Another operation is being saved for this investigation.');
       return pending.task;
     }
+    const startedAt = Date.now();
     const task = this.dispatch(input);
     this.pending.set(key, {
+      startedAt,
       fingerprint,
       task,
       action: input.action,
@@ -361,7 +363,7 @@ export class ProjectInvestigations {
         this.save(session);
       })
       .finally(() => this.active.delete(session.id));
-    this.active.set(session.id, { controller, task });
+    this.active.set(session.id, { controller, task, startedAt: Date.now() });
   }
   brief(session) {
     return [

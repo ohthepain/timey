@@ -1553,14 +1553,14 @@ kbd {
   gap: 6px;
   margin-top: 8px;
 }
-.server-action-controls button {
-  background: #2c2c2c;
-  border: 1px solid #484848;
-  border-radius: 5px;
-  padding: 5px 8px;
+[data-server-action-icon] {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex: none;
 }
-.server-action-controls button:disabled {
-  opacity: 0.45;
+[data-steer-text] {
+  max-width: 100%;
 }
 :where(#project-settings-content) {
   line-height: 1.7;
@@ -2875,4 +2875,31 @@ details[open] ~ [data-folder-settings-save] {
   [data-graph-multiple-blocks] {
     align-self: flex-start;
   }
+}
+
+:where(#server-actions-dialog).modal {
+  width: min(720px, calc(100vw - 32px));
+}
+[data-server-action-list] > article {
+  overflow-wrap: anywhere;
+}
+:where(#server-actions-dialog) [data-server-action-heading] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+[data-server-action-links]:empty {
+  display: none;
+}
+:where(#server-actions-dialog) [data-action-elapsed] {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:where(#server-actions-dialog) .server-action-controls {
+  align-items: center;
+}
+[data-server-action-button] {
+  padding: 0;
 }

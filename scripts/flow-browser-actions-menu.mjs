@@ -12,7 +12,17 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
   const previous = service.flows.executor;
   const pending = new Map();
   const ids = ['20261120-actions-first', '20261120-actions-second'];
-  const titles = ['Running action 1', 'Group: Inbox'];
+  const titles = ['Boss batch · 51e2aef2', 'Group: Inbox'];
+  const labels = ['Merge', 'Work'];
+  const actionList = '**/api/server-actions';
+  const enablePause = async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const items = await response.json();
+    const example = items.find((item) => item.blockId && item.issues[0]?.id === ids[0]);
+    if (example) example.canPause = true;
+    await route.fulfill({ response, json: items });
+  };
   service.flows.executor = {
     async run({ issue }) {
       const deferred = Promise.withResolvers();
@@ -30,14 +40,16 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
         id,
         `---\nid: ${id}\ntitle: "${titles[index]}"\nstate: backlog\ncreated: 2026-11-20T12:00:00Z\n---\n\n## Original request\n\nCheck action visibility.\n`,
         'open',
-        318 + index
+        [256, 319][index]
       );
     }
-    for (const id of ids) {
+    for (const [index, id] of ids.entries()) {
       const issue = service.flows.selected(id);
       const flow = service.flows.read(issue);
       const block = flow.blocks.find(({ kind }) => kind === 'work');
-      await service.flows.action({ action: 'start', issueId: id, blockId: block.id, revision: flow.revision });
+      block.label = labels[index];
+      const saved = await service.flows.store.save(flow, flow.revision);
+      await service.flows.action({ action: 'start', issueId: id, blockId: block.id, revision: saved.revision });
     }
     await poll(
       () => pending.size,
@@ -45,6 +57,7 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
       'Both Flow executions started'
     );
     assert.equal(service.serverControl.status().actions, 2);
+    await page.route(actionList, enablePause);
     await page.goto('/');
     const actions = page.getByRole('button', { name: '2 actions running', exact: true });
     await actions.waitFor();
@@ -64,7 +77,9 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     );
     const feedback = dialog.locator('[data-actions-empty]');
     const feedbackBefore = await feedback.boundingBox();
-    const rows = await Promise.all(ids.map((id) => checkRunningRow(dialog, service.flows, id)));
+    const example = await checkRunningRow(dialog, service.flows, ids[0], 'Merge');
+    const other = await checkRunningRow(dialog, service.flows, ids[1]);
+    const layout = await checkActionLayout(dialog, example, poll);
     await screenshot('actions-menu-two-running');
     pending.get(ids[0]).resolve();
     await poll(
@@ -79,9 +94,13 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     );
     assert.match(await dialog.innerText(), /#319: Group: Inbox: Work/);
     assert.equal((await feedback.boundingBox()).height, feedbackBefore.height);
-    const navigation = await followActionLinks(page, dialog, rows[1]);
-    writeFileSync(join(output, 'actions-menu-proof.json'), JSON.stringify({ rows, navigation }, null, 2));
+    const navigation = await followActionLinks(page, dialog, other);
+    writeFileSync(
+      join(output, 'actions-menu-proof.json'),
+      JSON.stringify({ example, other, layout, navigation }, null, 2)
+    );
   } finally {
+    await page.unroute(actionList, enablePause);
     const tasks = ids.map((id) => service.flows.active.get(id)?.task).filter(Boolean);
     for (const deferred of pending.values()) deferred.resolve();
     await Promise.allSettled(tasks);
@@ -268,9 +287,48 @@ async function checkArtifactCleanup({ page, cleanup, poll, screenshot, output, r
   );
 }
 
-async function checkRunningRow(dialog, flows, id) {
+async function checkActionLayout(dialog, row, poll) {
+  const name = dialog.getByRole('link', { name: '#256: Boss batch · 51e2aef2: Merge', exact: true });
+  assert.equal(await name.innerText(), row.summary);
+  const card = name.locator('xpath=ancestor::article');
+  const clock = card.locator('time');
+  const start = await clock.textContent();
+  assert.match(start, /^\d{2}:\d{2}$/);
+  await poll(
+    () => clock.textContent(),
+    (text) => text !== start,
+    'Running action elapsed time updates in the open list'
+  );
+  const labels = ['Stop', 'Restart', 'Skip', 'Cancel', 'Pause issue', 'Steer'];
+  for (const label of labels) {
+    const button = card.getByRole('button', { name: label, exact: true });
+    assert.equal(await button.textContent(), '');
+    assert.equal(await button.locator('svg').isVisible(), true);
+    assert.equal(await button.evaluate((element) => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)');
+  }
+  const lines = await name.evaluate((element) => {
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    return text.getClientRects().length;
+  });
+  assert.equal(lines, 1, 'The Boss batch action name fits on one line beside Action output');
+  await card.getByRole('link', { name: 'Action output' }).focus();
+  await dialog.page().keyboard.press('Tab');
+  const pause = card.getByRole('button', { name: 'Pause issue', exact: true });
+  assert.equal(
+    await pause.evaluate((button) => {
+      const style = getComputedStyle(button);
+      return button.matches(':focus-visible') && style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) > 0;
+    }),
+    true,
+    'Tab reveals a visible focus ring on the enabled icon button'
+  );
+  return { lines, start, updated: await clock.textContent() };
+}
+
+async function checkRunningRow(dialog, flows, id, label = 'Work') {
   const { issueNumber, title } = flows.selected(id);
-  const summary = dialog.getByRole('link', { name: `#${issueNumber}: ${title}: Work`, exact: true });
+  const summary = dialog.getByRole('link', { name: `#${issueNumber}: ${title}: ${label}`, exact: true });
   await summary.waitFor();
   const card = summary.locator('xpath=ancestor::article');
   assert.equal(await card.count(), 1);
@@ -278,7 +336,7 @@ async function checkRunningRow(dialog, flows, id) {
   assert.equal(issueHref, `/?issue=${encodeURIComponent(id)}`);
   assert.equal(await card.locator('h3').count(), 0);
   assert.equal(await card.getByRole('link').count(), 2);
-  assert.equal(await card.locator('button:enabled').count(), 0);
+  assert.equal(await card.locator('button:enabled').count(), label === 'Merge' ? 1 : 0);
   const href = await card.getByRole('link', { name: 'Action output', exact: true }).getAttribute('href');
   assert.equal(href, `${issueHref}&block=${encodeURIComponent(flows.active.get(id).blockId)}`);
   return { summary: await summary.innerText(), issueHref, href };

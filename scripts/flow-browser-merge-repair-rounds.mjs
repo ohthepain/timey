@@ -116,10 +116,11 @@ async function verifyAttempt(view, section, number, previousRounds, expected) {
 
 async function verifyHistory(page, expected, screenshot) {
   const count = expected.reduce((sum, attempt) => sum + attempt.length, 0);
-  const toggle = page.getByRole('button', { name: count + ' repair rounds', exact: true });
-  await toggle.click();
+  const toggle = page.locator('[data-merge-repair-count]');
   const menu = page.locator('[data-merge-repair-history]');
-  await menu.waitFor();
+  await toggle.click();
+  await menu.locator('[data-merge-repair-attempt]').last().waitFor();
+  assert.match(await toggle.innerText(), new RegExp(count + ' repair rounds'));
   const attempts = menu.locator('[data-merge-repair-attempt]');
   assert.equal(await attempts.count(), expected.length);
   let previousRounds = 0;
@@ -131,6 +132,42 @@ async function verifyHistory(page, expected, screenshot) {
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'hidden' });
   return count;
+}
+
+async function verifyDeferredHistory(page, flows, selectMerge) {
+  const release = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let requests = 0;
+  const readHistory = flows.mergeRepairHistory;
+  flows.mergeRepairHistory = async (id) => {
+    requests++;
+    started.resolve();
+    await release.promise;
+    return readHistory.call(flows, id);
+  };
+  try {
+    const snapshot = page.waitForResponse(
+      (response) => response.url().includes('/api/flow?issue=' + issueId) && response.ok()
+    );
+    await page.reload();
+    const data = await (await snapshot).json();
+    assert.ok(data.flow.blocks.every((block) => !Object.hasOwn(block, 'repairHistory')));
+    await selectMerge();
+    assert.equal(requests, 0);
+    const historyResponse = page.waitForResponse('**/api/merge-repair-history?*');
+    await page.locator('[data-merge-repair-count]').click();
+    await page.getByText('Loading Merge repair history…').waitFor();
+    await started.promise;
+    assert.equal(requests, 1);
+    assert.equal(await page.locator('#run-block').textContent(), 'Retry');
+    await page.keyboard.press('Escape');
+    await page.locator('[data-merge-repair-history]').waitFor({ state: 'hidden' });
+    release.resolve();
+    assert.ok((await historyResponse).ok());
+  } finally {
+    release.resolve();
+    flows.mergeRepairHistory = readHistory;
+  }
 }
 
 export async function mergeRepairRoundsBrowserCheck(harness) {
@@ -151,8 +188,7 @@ export async function mergeRepairRoundsBrowserCheck(harness) {
         (attempts) => attempts.length === 1 && attempts[0].status === 'blocked' && !service.flows.active.has(issueId),
         'The first Merge did not finish its verification.'
       );
-      await page.reload();
-      await selectBlock(savedMerge().id);
+      await verifyDeferredHistory(page, service.flows, () => selectBlock(savedMerge().id));
       const [smoke, initialFailure, failedRerun] = recorded[0];
       const firstAttempt = [[smoke, initialFailure], [failedRerun]];
       const firstCount = await verifyHistory(page, [firstAttempt], screenshot);

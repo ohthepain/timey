@@ -295,8 +295,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     ) + '\n'
   );
   await page.goto(conversationUrl);
-  await page.locator('[data-discuss-delete-note]').waitFor();
-  await page.locator('[data-discuss-delete-note]').click();
+  await clickNoteDelete(page.getByRole('button', { name: 'Delete original note', exact: true }));
   await poll(
     () => notes.view().notes.length,
     (value) => value === 1,
@@ -385,12 +384,18 @@ async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
   const keyboardOrder = await verifyOrder([middle, text, last], 'Keyboard order');
   await temporary.getByRole('button', { name: text, exact: true }).click();
   assert.equal(await field.inputValue(), text);
-  await temporary.getByRole('button', { name: 'Delete note', exact: true }).click();
+  await clickNoteDelete(temporary.getByRole('button', { name: 'Delete note', exact: true }));
   await temporary.waitFor({ state: 'detached' });
   await field.waitFor({ state: 'hidden' });
   assert.equal(await page.locator('dialog[open]').count(), 0);
   const deletionOrder = await verifyOrder([middle, last], 'Single-click deletion');
   return { visibleButtons, completionVisible: true, initialOrder, pointerOrder, keyboardOrder, deletionOrder };
+}
+
+async function clickNoteDelete(button) {
+  await button.waitFor();
+  assert.ok(await button.locator('svg').isVisible(), 'Local Note deletion displays the trash-can icon');
+  await button.click();
 }
 
 async function checkInlineEditor({ page, notes, project, poll, screenshot, output, candidate, runner, shortcut }) {
@@ -689,8 +694,8 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
   await prompts.locator('[data-prompt-id="prev"]').click();
   await page.waitForURL(firstUrl);
   await page.goto(secondUrl);
-  const combined = prompts.locator('[data-prompt-id="create-delete-next"]');
-  await combined.click();
+  const combined = prompts.getByRole('button', { name: 'Create, delete & next', exact: true });
+  await clickNoteDelete(combined);
   await page.getByText('Fixture issue creation failed.', { exact: true }).waitFor();
   assert.equal(page.url(), secondUrl);
   assert.equal(notes.get(second.id).issueId, undefined);
@@ -704,7 +709,7 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
     notes.view().notes.some(({ id }) => id === second.id),
     false
   );
-  await prompts.locator('[data-prompt-id="delete"]').click();
+  await clickNoteDelete(prompts.getByRole('button', { name: 'Delete note', exact: true }));
   await page.getByText('Deleted the source note.', { exact: true }).waitFor();
   assert.equal(
     notes.view().notes.some(({ id }) => id === third.id),
@@ -744,11 +749,28 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
         successDeletedAndNavigated: true,
         standaloneDelete: true,
         skillDeletedAndNavigated: true,
+        buttonDeletedAndNavigated: await checkNoteAdvanceButton(page, notes, turns),
       },
       null,
       2
     )
   );
+}
+
+async function checkNoteAdvanceButton(page, notes, turns) {
+  const [, next, ...later] = notes.view().notes;
+  const previousUrl = page.url();
+  const before = turns.length;
+  const prompts = page.locator('#discuss-note-actions');
+  await clickNoteDelete(prompts.getByRole('button', { name: 'Delete & next', exact: true }));
+  await page.waitForURL((url) => url.href !== previousUrl);
+  await page.getByText(next.text, { exact: false }).first().waitFor();
+  assert.deepEqual(
+    notes.view().notes.map(({ id }) => id),
+    [next, ...later].map(({ id }) => id)
+  );
+  assert.equal(turns.length, before);
+  return true;
 }
 
 async function checkNotePromptContext(page) {

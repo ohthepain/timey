@@ -486,6 +486,7 @@ function storeReadNeeded(path, query) {
   return [
     '/api/issue-store-recovery',
     '/api/flow',
+    '/api/merge-repair-history',
     '/api/flow-files',
     '/api/flow-file',
     '/api/shown-file',
@@ -862,6 +863,7 @@ function displayRead(url) {
 function scopedReadIds(service, url) {
   const selector = {
     '/api/flow': 'issue',
+    '/api/merge-repair-history': 'issue',
     '/api/issue': 'issue',
     '/api/issue-report': 'issue',
     '/api/issue-closure': 'issue',
@@ -987,6 +989,7 @@ async function read(service, request, response, owner) {
         refresh: url.searchParams.get('refresh') === 'true',
       }),
     '/api/flow-files': () => flows(service).files(issue(selectedIssue)),
+    '/api/merge-repair-history': () => flows(service).mergeRepairHistory(issue(selectedIssue)),
     '/api/flow-file': () => flows(service).file(issue(selectedIssue), url.searchParams.get('path')),
     '/api/native-chat': () => nativeChatStatus(service.root, issue(url.searchParams.get('issue'))),
     '/api/runtime': () => ({ ...runtimeInfo(service), server: service.serverControl.status() }),

@@ -486,6 +486,9 @@ response before requesting the full sidebar in the background. It refreshes the
 sidebar during periodic refresh and after explicit reloads. A failed sidebar
 read keeps the previous list. A successful response preserves the most recently
 loaded selected row.
+The Merge repair menu requests history when opened. The history response uses
+one evidence manifest for its retained log lookups. The Flow snapshot renders
+independently of that request.
 The Close-menu context is also a display read
 from the saved snapshot; confirming closure still requires fresh state and the
 existing acceptance checks. Confirmed report publications use the existing scoped

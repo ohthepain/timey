@@ -103,6 +103,7 @@ export class FlowFollowups {
     const path = this.path(source);
     requireThat(!this.busy.has(path), 'This follow-up review is already busy.');
     this.busy.set(path, {
+      startedAt: Date.now(),
       issueId: source.issueId,
       title:
         input.action === 'investigation-followups-preview' ? 'Review follow-up proposals' : 'Create follow-up issues',
