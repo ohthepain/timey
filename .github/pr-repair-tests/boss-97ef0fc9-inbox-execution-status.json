@@ -1,10 +1,18 @@
 {
   "version": 2,
   "name": "Inbox and opened issue share execution and delivery status",
-  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--inbox-execution-status"],
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--project-navigation",
+    "--project-investigate",
+    "--inbox-flow",
+    "--inbox-execution-status"
+  ],
   "source": {
     "attemptId": "efb7efbf-293b-4ce2-b3da-ac9bf6affe2c",
-    "checkout": "93f82ae0eebceb7f00a2433353e0861e949617b9",
-    "tree": "ccdc14fc2e784e30a400c396a38ee8e83265151b"
+    "checkout": "15b11940f48e4e9027cab80899973af1e78f85f8",
+    "tree": "e1824b7557922cdf9ee8e17f5ad0713106461277"
   }
 }

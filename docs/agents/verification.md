@@ -899,6 +899,10 @@ When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the
 installed Factory server and is also available to the CI runner.
+The `--local-notes` scenario checks that the restored draft has its outline
+while the initial issue response is still pending. The
+`--inbox-execution-status` scenario reads each icon's shape and color together
+from the current document so a sidebar refresh cannot invalidate the sample.
 Before pushing a refreshed candidate, Merge runs a focused CI preflight against
 its fetched destination. Merge selects checks from changes on both sides, the
 last failed CI jobs observed during repair, and retained PR repair records.

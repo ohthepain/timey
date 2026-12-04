@@ -54,26 +54,35 @@ async function seedFlow({ id, title, name, completedWork }, service, batch) {
   await flows.store.save(flow, flow.revision);
 }
 
-function rowFor(page, { id }) {
-  return page.locator('#open-issues [data-issue="' + id + '"]');
+function rowSelector({ id }) {
+  return '#open-issues [data-issue="' + id + '"]';
 }
 
-async function readIcon(scope, status) {
-  const icon = scope.locator('[data-execution-status="' + status + '"]');
-  await icon.waitFor({ timeout: 5000 });
-  return icon.locator('svg').evaluate((svg) => ({
-    shape: svg.innerHTML,
-    color: getComputedStyle(svg).color,
-  }));
+async function readIcon(page, scope, status) {
+  const selector = scope + ' [data-execution-status="' + status + '"] svg';
+  const observation = await page.waitForFunction(
+    (selector) => {
+      const svg = document.querySelector(selector);
+      return svg && { shape: svg.innerHTML, color: getComputedStyle(svg).color };
+    },
+    selector,
+    { timeout: 5000 }
+  );
+  try {
+    return await observation.jsonValue();
+  } finally {
+    await observation.dispose();
+  }
 }
 
 async function checkPair(page, fixture) {
-  const heading = page.locator('#issue-execution-status');
-  await heading.getByText(fixture.label, { exact: true }).waitFor();
-  const row = rowFor(page, fixture);
-  const icon = await readIcon(row, fixture.status);
+  const heading = '#issue-execution-status';
+  await page.locator(heading).getByText(fixture.label, { exact: true }).waitFor();
+  const selector = rowSelector(fixture);
+  const row = page.locator(selector);
+  const icon = await readIcon(page, selector, fixture.status);
   assert.equal(await row.getByRole('tooltip', { includeHidden: true }).textContent(), fixture.label);
-  assert.deepEqual(await readIcon(heading, fixture.status), icon);
+  assert.deepEqual(await readIcon(page, heading, fixture.status), icon);
   return icon;
 }
 
@@ -93,8 +102,9 @@ async function checkHoverAndFocus(page, row, { status, label }) {
 
 async function checkSelection(page, fixture) {
   await page.goto('/');
-  const row = rowFor(page, fixture);
-  const before = await readIcon(row, fixture.status);
+  const selector = rowSelector(fixture);
+  const row = page.locator(selector);
+  const before = await readIcon(page, selector, fixture.status);
   assert.match(await row.ariaSnapshot(), new RegExp('link ".*' + fixture.title + '"'));
   assert.equal(await row.getAttribute('href'), '?issue=' + encodeURIComponent(fixture.id));
   await checkHoverAndFocus(page, row, fixture);
@@ -154,11 +164,12 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     assert.equal(observed.run.shape, observed['implemented-merge'].shape);
     assert.notEqual(observed.run.shape, observed.work.shape);
     await screenshot('inbox-implemented');
-    const queued = rowFor(page, fixtures[1]).locator('[data-execution-status="waiting-run"]');
+    const queuedRow = page.locator(rowSelector(fixtures[1]));
+    const queued = queuedRow.locator('[data-execution-status="waiting-run"]');
     await queued.waitFor();
     assert.equal(await service.flows.runCapacity.cancel(fixtures[1].id), true);
     await queued.waitFor({ state: 'detached', timeout: 5000 });
-    await rowFor(page, fixtures[1]).locator('.status-icon').waitFor();
+    await queuedRow.locator('.status-icon').waitFor();
     await deliverBatch(batchBoss, contribution.issue, {
       pr: 115,
       revision: 'delivered-batch',
