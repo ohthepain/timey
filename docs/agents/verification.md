@@ -400,13 +400,12 @@ must retain its text; `report-draft-restore.json` records the observed value.
 
 `node --test scripts/ai-text-bro.check.mjs` checks bro skill loading, a separate
 read-only rewrite, invalid input and provider failure.
-`node scripts/flow-browser.mjs --ai-text` checks that Copy and Bro appear flush
-beneath the AI text, stay visible as the pointer moves onto either button, and
-give back their layout space when the pointer leaves. It also checks clipboard
-contents, the blue active Bro toggle, restoring original text, caret and end
-insertion, and hovered-field hotkey routing. Automate me coverage checks a short
-message inside its scroller and an editable draft. The evidence directory contains
-`ai-text-controls.json` and screenshots of the hover and collapsed states.
+`node scripts/flow-browser.mjs --ai-text` and
+`node scripts/flow-browser.mjs --issue-discuss` check message actions in Project
+Discuss and Issue Discuss. They check hover Copy, the clipboard contents from
+the message menu, and the Bro request and result for the selected reply.
+The AI text scenario also checks original text restoration, hovered-field
+dictation, and the text controls on Automate me messages and editable drafts.
 The fixture injects model output and speech recognition.
 Live model quality and physical microphone recognition are not measured by it.
 The Factory refresh browser scenario checks that incoming AI text still follows
