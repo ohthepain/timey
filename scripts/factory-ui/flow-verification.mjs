@@ -136,8 +136,8 @@ async function verificationCommand(ctx, checkout, folder, execute) {
   );
   mkdirSync(folder, { recursive: true });
   const log = join(folder, 'command.log');
-  const invoke = (command, args, label) =>
-    execute({ command, args, label, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress });
+  const invoke = (command, args, label, extra = {}) =>
+    execute({ command, args, label, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress, ...extra });
   await ensureWorkDependencies(ctx, checkout, folder, execute);
   return { invoke, log };
 }
@@ -217,7 +217,8 @@ async function runStackSuite(workspace, invoke) {
   const output = await invoke(
     process.execPath,
     [workVerificationScript, '--stack-browser-parts', '--base', workspace.base],
-    'Running the assembled stack full suite.'
+    'Running the assembled stack full suite.',
+    { factoryVerification: true }
   );
   return [summaryEvidence(commandSummary(workspace.checkout, output))];
 }
@@ -240,6 +241,7 @@ async function runStackFocused(ctx, workspace, folder, execute, invoke, focused)
   const { evidence } = await runWorkVerification(ctx, workspace, folder, execute);
   const { checkout } = workspace;
   const policy = candidateBrowserTestPolicy(checkout, git(checkout, 'rev-parse', 'HEAD'));
-  for (const [command, ...args] of normalizeFocusedTests(focused, policy)) await invoke(command, args);
+  for (const [command, ...args] of normalizeFocusedTests(focused, policy))
+    await invoke(command, args, undefined, { factoryVerification: true });
   return evidence;
 }

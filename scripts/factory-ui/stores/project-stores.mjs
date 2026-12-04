@@ -37,6 +37,17 @@ const catalogKey = (id) => 'catalog/' + validIdentity(id);
 const storagePair = ({ storeId, artifactStoreId }) => JSON.stringify([storeId, artifactStoreId]);
 const now = () => new Date().toISOString();
 
+function mergeRecoveryChecks(flow, claim, attemptId) {
+  if (!flow.bossBatch) return [];
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  if (merge?.attempts.at(-1)?.id !== attemptId) return [];
+  assertStoreState(!claim.value.stopRequested, 'STORE_RECOVERY_HELD', 'Stop was requested for this Merge.');
+  return [
+    { key: 'operations/' + encodeURIComponent('finish-' + attemptId), revision: null },
+    { key: claim.key, revision: claim.revision },
+  ];
+}
+
 function requireActiveCatalog(record) {
   assertStoreState(Boolean(record), 'STORE_ISSUE_MISSING', 'The issue is not registered in the shared catalog.');
   assertStoreState(record.value.state === 'active', 'STORE_MIGRATING', 'The issue is being created or moved.');
@@ -1149,7 +1160,10 @@ export function createProjectStores({
             { key, revision: null },
             { key: claim.key, revision: claim.revision },
           ],
-          [{ key, value }]
+          [
+            { key, value },
+            { key: claim.key, value: { ...claim.value, stopRequested: true } },
+          ]
         );
         await this.coordination.updateOperation(op, { status: 'confirmed' }, 'recorded');
         return value;
@@ -1266,6 +1280,7 @@ export function createProjectStores({
         );
         const record = await this.coordination.get(flowKey(issueId));
         const flow = cloneRecord(record.value);
+        const checks = mergeRecoveryChecks(flow, claim, attemptId);
         if (!merged(flow)) {
           const attempt = [...flow.blocks, ...(flow.retiredBlocks || [])]
             .flatMap((block) => block.attempts)
@@ -1282,7 +1297,7 @@ export function createProjectStores({
           op,
           claim.value,
           [{ key: record.key, value: flow }],
-          [{ key: record.key, revision: record.revision }]
+          [{ key: record.key, revision: record.revision }, ...checks]
         );
         return flow;
       },

@@ -84,7 +84,12 @@ ordinary issue closure and archive rules retained for other types.
 history is preserved by `scripts/factory-completion.mjs`.
 Project Metrics and Tests use `factory-telemetry.mjs` to collect server samples
 and issue events and `factory-ci-source.mjs` to read GitHub Actions results.
-`factory-telemetry-store.mjs` owns their PostgreSQL tables and queries. See the
+`factory-telemetry-store.mjs` owns their PostgreSQL tables and queries.
+`factory-local-test-failures.mjs` derives stable local test and tested-snapshot
+identities; Factory verification writes failure observations through telemetry.
+The verifier collects structured Node, app test, and browser results so the
+stored test identity does not depend on console formatting or shard membership.
+The Tests tab keeps GitHub Actions and Local failures as separate views. See the
 [telemetry guide](../plans/factory-telemetry.md) for rollout and CI artifacts.
 
 `project-automate-me.mjs` owns saved sessions and reviewed skill application.

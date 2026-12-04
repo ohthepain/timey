@@ -4,7 +4,12 @@ import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { ciSuites } from './verify-ci-suites.mjs';
-import { ciResultEnvironment, ciTestArguments, publishCITestResults } from './verify-test-results.mjs';
+import {
+  ciResultEnvironment,
+  ciTestArguments,
+  publishCITestResults,
+  publishLocalFailures,
+} from './verify-test-results.mjs';
 import { execFileSync } from 'node:child_process';
 import {
   cpSync,
@@ -49,6 +54,8 @@ const isBrowserCheck = (name) =>
 // Preserve the source index (including an alternate hook index), but never leak
 // repository-local Git variables into the disposable clone or child checks.
 const sourceEnv = { ...process.env };
+const localResults = sourceEnv.TIMEY_FACTORY_LOCAL_RESULTS;
+const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
 const localVariables = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).trim().split('\n');
@@ -164,7 +171,7 @@ function recordCheck(name, command, result) {
   return details.passed;
 }
 function verificationEnvironment(name) {
-  const env = ciResultEnvironment(ciSuite, name, isolatedEnv, snapshot, testResultOutput);
+  const env = ciResultEnvironment(collectTestResults, name, isolatedEnv, snapshot, testResultOutput);
   if (!isBrowserCheck(name)) return env;
   const output = browserOutputFor(browserOutput, name);
   return {
@@ -235,7 +242,7 @@ function verificationCommands() {
     'timey-browser': [process.execPath, '--test', 'scripts/timey-factory-return.check.mjs'],
     factory: factoryVerificationCommand(),
     typecheck: [bin('tsc'), '--noEmit'],
-    tests: [bin('vp'), 'test', 'run', ...ciTestArguments(ciSuite, testResultOutput)],
+    tests: [bin('vp'), 'test', 'run', ...ciTestArguments(collectTestResults, testResultOutput)],
     build: ['pnpm', 'run', 'build'],
   };
   const names = ciSuite
@@ -257,7 +264,7 @@ async function runVerificationChecks() {
 }
 
 async function runDeliveryChecks() {
-  if (ciSuite) mkdirSync(testResultOutput, { recursive: true });
+  if (collectTestResults) mkdirSync(testResultOutput, { recursive: true });
   await runStackBrowserParts();
   for (const [name, command, ...args] of verificationCommands()) await run(name, command, args);
 }
@@ -381,6 +388,16 @@ try {
       snapshot,
       reportDir,
     });
+  if (localResults) {
+    try {
+      const browserRuns = [[join(browserOutput, 'flow'), suite?.flowPart]];
+      for (const [name, part] of stackBrowserParts)
+        browserRuns.push([join(browserOutputFor(browserOutput, name), 'flow'), part]);
+      publishLocalFailures({ file: localResults, dir: testResultOutput, snapshot, browserRuns });
+    } catch (error) {
+      console.warn('Could not retain local test failures: ' + error.message);
+    }
+  }
   report.passed = !failure;
   writeFileSync(join(reportDir, `${stamp}-summary.json`), JSON.stringify(report, null, 2) + '\n');
   console.log('Verification summary: ' + join(reportDir, `${stamp}-summary.json`));

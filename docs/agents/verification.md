@@ -784,6 +784,11 @@ When Merge disconnects after GitHub has landed the linked PR, opening the issue
 reconciles the saved result and releases the interrupted runner's claim.
 `node --test scripts/project-stores-flow.check.mjs` checks both an already
 saved Merge receipt and a fresh GitHub observation for the correct destination.
+The focused Boss batch Merge outage check in `scripts/boss-batch.check.mjs`
+interrupts Coordination during a running suite and opens recovery from a
+replacement runner. It checks receipt priority, an already landed batch,
+claim release after verified interruption, and claim retention when the
+outcome is ambiguous or the operator has paused or stopped Merge.
 When a confirmed interruption leaves a Merge repair with partial tracked edits, Retry
 checks the retained repair against the issue commit, staged and unstaged edits,
 PR head and target revision. The repair worker continues in the original

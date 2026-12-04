@@ -68,6 +68,7 @@ import { investigationSnapshot, removeInvestigationSnapshot } from './investigat
 import { inquiryKinds, investigationOutputKinds } from './investigation-flow.mjs';
 import { investigationOutputExecution } from './investigation-output-execution.mjs';
 import { eligibleFactoryBlocker, factoryBlockerReport } from './flow-factory-blocker.mjs';
+import { captureLocalTestFailures } from './factory-local-test-failures.mjs';
 
 const readOnlyBlocks = new Set([
   'request',
@@ -142,7 +143,7 @@ export function createFlowExecutor(service, options = {}) {
       };
       const execute = (input) => {
         context.onStep(input.label ?? [input.command, ...input.args].join(' '));
-        return executeCommandImpl(input);
+        return captureLocalTestFailures(service.telemetry, ctx, input, executeCommandImpl);
       };
       const verifyWork =
         options.verifyWork || ((ctx, workspace, folder) => runWorkVerification(ctx, workspace, folder, execute));
