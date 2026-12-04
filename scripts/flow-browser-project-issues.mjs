@@ -199,7 +199,7 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   await frame.getByRole('button', { name: 'Open', exact: true }).click();
 }
 
-async function assertOpenChildDeletion({ frame, project, service }) {
+async function assertOpenChildDeletion({ page, frame, project, service }) {
   const master = '20261120-bulk-master';
   const child = '20261120-bulk-child';
   const sibling = '20261120-bulk-sibling';
@@ -219,14 +219,23 @@ async function assertOpenChildDeletion({ frame, project, service }) {
   ];
   for (const id of [child, sibling])
     await importBrowserIssue(project, id, `---\nid: ${id}\ntitle: ${id}\nstate: backlog\n---\n\nOpen child.\n`);
-  await importBrowserIssue(
-    project,
-    master,
-    '---\n' +
-      stringify({ id: master, title: 'Master for open deletion', state: 'backlog', issue_group: { children } }) +
-      '---\n\nMaster scope.\n'
-  );
+  const select = frame.locator(`[data-select-issue="${child}"]`);
+  const refresh = Promise.withResolvers();
+  const queueUrl = '**/api/queue?includeClosed=true';
+  const delayQueueRefresh = async (route) => {
+    await refresh.promise;
+    await route.continue();
+  };
   try {
+    await select.waitFor();
+    await page.route(queueUrl, delayQueueRefresh);
+    await importBrowserIssue(
+      project,
+      master,
+      '---\n' +
+        stringify({ id: master, title: 'Master for open deletion', state: 'backlog', issue_group: { children } }) +
+        '---\n\nMaster scope.\n'
+    );
     const flow = service.flows.read(service.flows.selected(master));
     const request = requestBlock(flow);
     request.data = {
@@ -234,11 +243,12 @@ async function assertOpenChildDeletion({ frame, project, service }) {
       fields: { type: 'feature', goal: 'Group scope' },
     };
     await service.flows.store.save(flow, flow.revision);
-    const select = frame.locator(`[data-select-issue="${child}"]`);
     await select.check();
+    assert.equal(await frame.locator(`[data-issue-row="${master}"]`).count(), 0);
     await frame.getByRole('button', { name: 'Delete selected' }).click();
     const dialog = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
     await dialog.getByText(/Removed from Master for open deletion/).waitFor();
+    refresh.resolve();
     await dialog.getByRole('button', { name: 'Delete permanently' }).click();
     await dialog.getByText('Deleted 1 issue.', { exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Dismiss' }).click();
@@ -257,6 +267,8 @@ async function assertOpenChildDeletion({ frame, project, service }) {
 
     await assertSelectedGroupDeleted({ frame, dialog, project, ids: [sibling, master] });
   } finally {
+    refresh.resolve();
+    await page.unroute(queueUrl, delayQueueRefresh);
     for (const id of [master, child, sibling])
       if (existsSync(join(project, '.issues', id + '.md'))) await removeBrowserIssue(project, id);
   }
@@ -341,7 +353,7 @@ export async function projectIssuesBrowserChecks({ page, project, root, output, 
     );
     await frame.locator('[data-project-issue-mode="open"]').click();
     await assertProjectIssueDeletion({ frame, project, open, proposals, archive: closed.slice(0, 2), deleted });
-    await assertOpenChildDeletion({ frame, project, service });
+    await assertOpenChildDeletion({ page, frame, project, service });
     await frame.locator(`[data-select-issue="${open}"]`).check();
     await frame.getByText('Edit shared fields across the selection.', { exact: true }).waitFor();
     assert.equal(await frame.locator('.issue-workspace-content').count(), 1);

@@ -1,6 +1,24 @@
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 
+function nodeReporterTokenCount(token) {
+  const [name, value] = token.replaceAll('"', '').split('=', 2);
+  if (!/^--test[-_]reporter(?:[-_]destination)?$/.test(name)) return 0;
+  return value === undefined ? 2 : 1;
+}
+
+export function withoutNodeReporters(options = '') {
+  const tokens = Array.from(options.matchAll(/(?:[^\s"\\]|\\.|"(?:[^"\\]|\\.)*")+/g), ([token]) => token);
+  const retained = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const reporterTokens = nodeReporterTokenCount(token);
+    if (reporterTokens) index += reporterTokens - 1;
+    else retained.push(token);
+  }
+  return retained.length === tokens.length ? options : retained.join(' ');
+}
+
 export function ciResultEnvironment(ciSuite, name, env, snapshot, dir) {
   if (!ciSuite || !['factory', 'timey-browser'].includes(name)) return env;
   const reporter = join(snapshot, 'scripts', 'ci-test-result-reporter.mjs');
@@ -8,7 +26,7 @@ export function ciResultEnvironment(ciSuite, name, env, snapshot, dir) {
   return {
     ...env,
     NODE_OPTIONS: [
-      env.NODE_OPTIONS,
+      withoutNodeReporters(env.NODE_OPTIONS),
       '--test-reporter=spec --test-reporter-destination=stdout',
       `--test-reporter="${reporter}" --test-reporter-destination="${destination}"`,
     ]

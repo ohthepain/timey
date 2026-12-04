@@ -991,7 +991,7 @@ try {
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
   );
   await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
-    folderDeletionBrowserChecks({ page, project, service, output, candidate })
+    folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command })
   );
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({

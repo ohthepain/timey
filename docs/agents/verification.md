@@ -32,8 +32,10 @@ its removal in the open folder when activity ends. The check saves
 
 `node scripts/flow-browser.mjs --folder-delete-selection` checks action
 availability as selection changes, cancellation, keyboard access to blocked
-reasons, and the exact confirmation list. It checks the saved reports after
-confirmation, including a proposal that becomes busy while the dialog is open.
+reasons for active work and workspace cleanup, and the exact confirmation list.
+It checks the saved reports after deleting a proposal and an open backlog issue
+from the same selection, including a proposal that becomes busy while the dialog
+is open.
 It waits for the dialog to finish refreshing the folder before opening the
 result's blocked reason by keyboard.
 The disposable browser fixture saves `folder-delete-selection.json` and
@@ -491,8 +493,9 @@ missing-skill setup option, and saved No skill/skill selections in a disposable 
 `node scripts/flow-browser.mjs --ci-part=1b --activity-indicators --chat-progress`
 checks retained issue and project chat progress. It refreshes an unsaved issue
 conversation note, checks that the draft survives, then submits it and verifies
-the saved message. The PR repair check replays the preceding scenarios from the
-failed browser shard before running this check.
+the saved message. The fixture saves an assistant reply and emits the same Flow
+change event that a saved Flow update sends to the browser. The PR repair check
+replays the preceding settings and activity scenarios before running this check.
 
 `pnpm run test:factory:env` checks project `.env` credential loading, exported
 environment precedence, and idempotent setup that preserves unrelated values and
@@ -847,6 +850,10 @@ For a Node command with a test-name filter, record every expected case's exact
 name in `expectedTests`. This array applies to single and grouped checks. Early
 checks require a passing case result for each name before printing the record's
 pass marker.
+Merge compatibility checks select TAP on the replay command line and remove
+inherited Node reporter and destination options from that replay. Other Node
+options remain available to the tests. Verification likewise replaces inherited
+reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
@@ -1790,6 +1797,9 @@ retain their existing checks.
 `node scripts/flow-browser.mjs --investigation-toolbar` checks the investigation
 controls above the graph and their removal for an ordinary flow. It uses a saved
 fixture flow, starts no investigation, and does not archive an issue.
+The toolbar check waits for the live issue and measures the controls and graph
+in a single browser evaluation. The batch repair replay includes the preceding
+Inbox and investigation report scenarios.
 The geometry assertion also runs in the full investigation browser scenario;
 that broader scenario currently stops earlier at an investigation-creation HTTP
 400 and therefore does not establish coverage of the remaining workflow.

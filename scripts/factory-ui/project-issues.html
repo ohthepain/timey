@@ -350,12 +350,8 @@
             const eligible = preview.issues.map(({ id, basis, masterId }) => ({ id, location, basis, masterId }));
             details.innerHTML = `<ul>${preview.issues
               .map(
-                ({ id, masterId }) =>
-                  `<li>${esc(titles.get(id))}${
-                    masterId
-                      ? ` · Removed from ${esc(data.issues.find(({ id }) => id === masterId)?.title || masterId)}`
-                      : ''
-                  }</li>`
+                ({ id, masterId, masterTitle }) =>
+                  `<li>${esc(titles.get(id))}${masterId ? ` · Removed from ${esc(masterTitle || masterId)}` : ''}</li>`
               )
               .join('')}${preview.blocked
               .map(({ id, reason }) => `<li>${esc(titles.get(id))} · Kept. ${esc(reason)}</li>`)

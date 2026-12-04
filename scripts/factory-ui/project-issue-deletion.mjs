@@ -69,7 +69,8 @@ async function reviewSelection(service, workflow, selected) {
   for (const entry of selected) {
     try {
       const row = await reviewSelectionIssue(service, workflow, entry);
-      issues.push(reviewedIssue(row));
+      const masterTitle = row.masterId ? workflow.selected(row.masterId).title : undefined;
+      issues.push({ ...reviewedIssue(row), masterTitle });
     } catch (error) {
       blocked.push({ id: entry.id, reason: error.message });
     }

@@ -7,6 +7,7 @@
     "--ci-part=1b",
     "--ai-providers",
     "--project-settings",
+    "--boss-auto-restart",
     "--asset-storage",
     "--stores",
     "--ai-text",
@@ -14,14 +15,15 @@
     "--stalled-flow-action",
     "--sidebar-labels",
     "--local-notes",
+    "--float-note",
     "--automate-activity",
     "--activity-indicators",
     "--chat-progress"
   ],
   "timeoutMs": 240000,
   "source": {
-    "attemptId": "82af8b4f-6646-4bc4-b467-8a15379add47",
-    "checkout": "bd985907891e838950867d154cbf1aadf609d8bc",
-    "tree": "b460772195ff7b99f9bc67f9a3dfe3dbe8126b3e"
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "9ae88c1ae31fdb2181989c968715c48f8c103a9c",
+    "tree": "3f2511dbc5e7a46a25a83892be885dbce5f5d39f"
   }
 }

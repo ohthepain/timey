@@ -71,6 +71,8 @@ test('Delete selected rejects overlapping batches and stops after a paused delet
   const workflow = {
     selected: (id) => ({ id, title: id, content: id, location: 'open', state: 'needs-approval' }),
     read: ({ id }) => ({ issueId: id, revision: 0 }),
+    groups: { masterId: () => undefined, requireScopeStable() {} },
+    async requireEditableIssue() {},
     async action({ issueId }) {
       attempted.push(issueId);
       if (issueId === 'first') throw Error('This proposal has a pending operation.');
