@@ -90,14 +90,12 @@
       ]
     },
     {
-      "name": "Merge retains the final candidate observations and earlier Work proof through the Artifact store",
-      "expectedTests": [
-        "Merge retains the final candidate observations and earlier Work proof through the Artifact store"
-      ],
+      "name": "Merge retains repaired check results and earlier Work proof through the Artifact store",
+      "expectedTests": ["Merge retains repaired check results and earlier Work proof through the Artifact store"],
       "command": [
         "node",
         "--test",
-        "--test-name-pattern=^Merge retains the final candidate observations and earlier Work proof through the Artifact store$",
+        "--test-name-pattern=^Merge retains repaired check results and earlier Work proof through the Artifact store$",
         "scripts/flow-executor.check.mjs"
       ]
     },

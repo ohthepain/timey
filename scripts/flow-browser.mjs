@@ -2914,6 +2914,8 @@ try {
     await page.goto('/flow?issue=' + issueId);
     await page.locator('[data-node="__base"]').waitFor();
     const menu = page.locator('#environment .environment-chip').and(page.locator('#worktree-menu'));
+    await menu.waitFor({ state: 'visible' });
+    await page.locator('#worktree-menu[title="No worktree has been created for this issue."]').waitFor();
     assert.equal(await menu.isDisabled(), true);
     assert.equal(await menu.getAttribute('title'), 'No worktree has been created for this issue.');
     const checkout = join(project, '.issues/issue-work', issueId);
@@ -3741,7 +3743,7 @@ try {
     )
   );
   await check('Merged issues preserve history and expose only closure controls', () =>
-    mergedIssueBrowserChecks({ page, project, service, screenshot, output, poll })
+    mergedIssueBrowserChecks({ page, project, service, screenshot, output, root, poll })
   );
   await check(flowBrowserScenarioNames['--live-verification'], () =>
     liveVerificationBrowserChecks({ page, project, service, output, root, poll, screenshot, selectBlock, clickAction })
