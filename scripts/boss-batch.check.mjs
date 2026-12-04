@@ -97,7 +97,7 @@ function pullRequest(f, world, issue, number, at, branch = 'issue/' + issue) {
   return { issue, number, at, checkout, base, branch };
 }
 
-function repositoryWorld(root, destination = target) {
+function repositoryWorld(root, destination = target, mergeTimestamp = () => '2026-12-01T05:00:00Z') {
   const refs = new Map([[destination, git(root, 'rev-parse', destination)]]);
   const prs = new Map();
   const retargeted = [];
@@ -161,7 +161,7 @@ function repositoryWorld(root, destination = target) {
       const revision = git(root, 'commit-tree', tree, '-p', base, '-p', head, '-m', 'Disposable PR ' + number);
       refs.set(pr.base.ref, revision);
       for (const open of prs.values()) if (open.head.ref === pr.base.ref) open.head.sha = revision;
-      Object.assign(pr, { merged_at: '2026-12-01T05:00:00Z', state: 'closed', merge_commit_sha: revision });
+      Object.assign(pr, { merged_at: mergeTimestamp(pr), state: 'closed', merge_commit_sha: revision });
       await afterMerge?.(pr);
       return { url: pr.html_url, revision, branch: pr.base.ref, mergedAt: pr.merged_at };
     },
@@ -553,7 +553,10 @@ test('issue refresh includes a Boss contribution without a confirmed merge', asy
 
 test('published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement', async (t) => {
   const f = await fixture(t, { withLockfile: true });
-  const world = repositoryWorld(f.root);
+  const world = repositoryWorld(f.root, target, ({ base }) => {
+    if (base.ref === target) return new Date(Date.parse(world.prs.get(second.number).merged_at) + 900000).toISOString();
+    return new Date().toISOString();
+  });
   const first = pullRequest(f, world, 'first', 1, published[0]);
   const second = pullRequest(f, world, 'second', 2, published[1]);
   const parked = pullRequest(f, world, 'published-only', 3, published[2]);
@@ -578,6 +581,23 @@ test('published Merge requests integrate in order, then final Merge retests the 
   const [a, b] = await Promise.all([firstMerge, secondMerge]);
   assert.equal(a.summary, 'Integrated into the Boss batch.');
   assert.equal(b.summary, a.summary);
+  const pendingTiming = bossTimingTrace(b);
+  const [pending] = pendingTiming.bossDelivery;
+  assert.equal(pending.issueId, second.issue);
+  assert.equal(pending.contribution.revision, b.result.revision);
+  assert.equal(pending.delivery, null);
+  const batchEntry = world.prs.get(second.number).merged_at;
+  assert.equal(pending.batchToTarget.startedAt, batchEntry);
+  assert.equal(pending.batchToTarget.finishedAt, null);
+  assert.equal(pending.batchToTarget.elapsedMs, null);
+  assert.match(pending.batchToTarget.unknown, /missing start or finish/);
+  const granted = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-granted');
+  const waiting = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-wait');
+  assert.equal(pending.slotWait.startedAt, waiting.startedAt);
+  assert.equal(pending.slotWait.finishedAt, granted.startedAt);
+  assert.ok(pending.slotWait.finishedAt <= batchEntry);
+  assert.equal(pending.slotWait.elapsedMs, Date.parse(granted.startedAt) - Date.parse(waiting.startedAt));
+  assert.ok(pending.slotWait.elapsedMs > 0);
   const integratedFlow = { target: { branch: target }, blocks: [], merged: a.result };
   const pendingContribution = await f.boss.contribution(first.issue);
   assert.equal(resolvedDelivery(integratedFlow, pendingContribution), undefined);
@@ -701,6 +721,23 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.equal(stored.delivery.revision, world.refs.get(target));
   assert.deepEqual(stored.delivery.merge.parents, [runs.at(-1).base, final.result.head]);
   assert.deepEqual(final.result.batchDelivery, stored.delivery);
+  const finalTiming = bossTimingTrace(final);
+  const deliveredTiming = finalTiming.bossDelivery.find(({ issueId }) => issueId === second.issue);
+  assert.equal(deliveredTiming.batchIssueId, batch.issue);
+  assert.equal(deliveredTiming.contribution.receiptSha256, b.result.deliveryReceipt.sha256);
+  assert.deepEqual(deliveredTiming.slotWait, pending.slotWait);
+  assert.deepEqual(deliveredTiming.delivery, {
+    pr: final.result.pr,
+    revision: stored.delivery.revision,
+    branch: target,
+  });
+  assert.deepEqual(deliveredTiming.batchToTarget, {
+    startedAt: batchEntry,
+    finishedAt: world.prs.get(finalPR.number).merged_at,
+    elapsedMs: 900000,
+  });
+  assert.deepEqual(JSON.parse(readFileSync(final.result.deliveryReceipt.path)).bossDelivery, finalTiming.bossDelivery);
+  t.diagnostic(JSON.stringify({ runnerRevision: finalTiming.runnerRevision, pending, delivered: deliveredTiming }));
   const notices = await batchMergeNotices(resumed.boss);
   assert.deepEqual(notices, [startNotice, endNotice]);
   t.diagnostic(
@@ -714,6 +751,13 @@ test('published Merge requests integrate in order, then final Merge retests the 
     })
   );
 });
+
+function bossTimingTrace(outcome) {
+  const file = outcome.evidence.find(({ key }) => key === 'mergeTiming');
+  const content = readFileSync(file.path);
+  assert.equal(digest(content), file.sha256);
+  return JSON.parse(content);
+}
 
 test('Auto-restart receives only confirmed Boss target merges, including one-item and multi-item batches', async (t) => {
   for (const count of [1, 2]) {

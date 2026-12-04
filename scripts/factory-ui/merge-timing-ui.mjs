@@ -13,6 +13,7 @@ const phaseLabels = {
   'ci-job': 'CI job',
   'boss-slot-wait': 'Boss slot wait',
   'boss-slot-granted': 'Boss slot granted',
+  'batch-to-target': 'Batch to target',
   'repair-pr-readiness': 'Repair PR readiness',
   unattributed: 'Unknown gap',
 };
@@ -60,6 +61,10 @@ function intervalContext(interval, escape) {
     repairedTree,
     observedPhase,
     batchIssueId,
+    issueId,
+    integrationRevision,
+    deliveryRevision,
+    deliveryPR,
   } = interval;
   const { phase: failedStage, code: storeCode } = interval.storeError ?? {};
   const references = {
@@ -76,15 +81,25 @@ function intervalContext(interval, escape) {
     Turn: turnId,
     'Repaired candidate': repairedRevision,
     'Repaired tree': repairedTree,
-    'Boss batch': batchIssueId,
+    Issue: issueId,
+    'Batch entry revision': integrationRevision,
+    'Target merge revision': deliveryRevision,
+    'Target PR': deliveryPR,
     'Failed store operation': failedStage,
     'Store error': storeCode,
     'Last phase': observedPhase,
   };
-  return Object.entries(references)
-    .filter(([, value]) => value != null)
-    .map(([label, value]) => `<div>${label} <code>${escape(value)}</code></div>`)
-    .join('');
+  return (
+    Object.entries(references)
+      .filter(([, value]) => value != null)
+      .map(([label, value]) => `<div>${label} <code>${escape(value)}</code></div>`)
+      .join('') + batchLink(batchIssueId, escape)
+  );
+}
+
+function batchLink(issueId, escape) {
+  if (!issueId) return '';
+  return `<div>Boss batch <a href="/?issue=${escape(encodeURIComponent(issueId))}"><code>${escape(issueId)}</code></a></div>`;
 }
 
 function artifactButton(artifact, label, escape, eventId = '') {
@@ -161,10 +176,37 @@ export function renderMergeTiming(report, artifacts, escape) {
     ${runnerRevision ? `<p>Runner startup revision <code>${escape(runnerRevision)}</code></p>` : ''}
     ${exportedAt ? `<p>Last observed ${escape(timestamp(observedUntil))} · Exported ${escape(timestamp(exportedAt))} · Attempt ended ${escape(timestamp(endedAt))}</p>` : ''}
     <p>Elapsed ${escape(duration(elapsedMs))} · Observed ${escape(duration(coveredMs))} · Unknown ${escape(duration(unclassifiedMs))}</p>
-    <table aria-label="Merge timing">
+    ${timingTable('Merge timing', intervals, sources, artifacts, escape)}
+    ${renderBossDelivery(report.bossDelivery, escape)}`;
+}
+
+function timingTable(label, intervals, sources, artifacts, escape) {
+  return `<table aria-label="${label}">
       <thead><tr><th scope="col">Phase</th><th scope="col">Start (UTC)</th><th scope="col">Finish (UTC)</th><th scope="col">Duration</th><th scope="col">Candidate and evidence</th></tr></thead>
       <tbody>${intervals.map((interval, index) => intervalRow(interval, index, sources, artifacts, escape)).join('')}</tbody>
     </table>`;
+}
+
+function renderBossDelivery(entries, escape) {
+  if (!Array.isArray(entries) || !entries.length) return '';
+  const intervals = entries.flatMap(
+    ({ issueId, batchIssueId, contribution, delivery, slotWait, batchToTarget }, index) => {
+      const identity = { issueId, batchIssueId };
+      return [
+        { ...slotWait, ...identity, id: `boss-${index}-slot`, phase: 'boss-slot-wait' },
+        {
+          ...batchToTarget,
+          ...identity,
+          id: `boss-${index}-delivery`,
+          phase: 'batch-to-target',
+          integrationRevision: contribution?.revision,
+          deliveryRevision: delivery?.revision,
+          deliveryPR: delivery?.pr,
+        },
+      ];
+    }
+  );
+  return `<h3>Boss delivery timing</h3>${timingTable('Boss delivery timing', intervals, new Map(), [], escape)}`;
 }
 
 export function focusMergeTimingEvent(report, eventId, document) {

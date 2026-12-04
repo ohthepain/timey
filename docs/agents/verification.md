@@ -776,9 +776,14 @@ receipt gives the confirmed outcome and timestamp. A separate runner observation
 closes the confirmation interval when the runner receives the response. Open
 or missing boundaries remain unknown. The observed and unknown totals cover
 the window through the last retained outcome observation.
-A contribution awaiting batch delivery has an open interval linked by batch
-issue ID to the final batch Merge. Delivery after the contribution attempt
-ends is outside that attempt's elapsed time.
+Boss delivery timing links the contribution PR and merge revision to the final
+batch issue, PR, and target merge revision. The slot interval runs from the
+start of the contribution's Boss slot wait to the recorded grant. The
+batch-to-target interval uses the two PR merge timestamps. Each duration is
+unknown if either boundary is missing. The contribution's saved trace has an
+open delivery interval. The final batch's trace and delivery receipt report
+the intervals for each included issue. These intervals are separate from
+Merge attempt elapsed time.
 When a final batch fails local verification before it has a PR, Merge retains
 the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
