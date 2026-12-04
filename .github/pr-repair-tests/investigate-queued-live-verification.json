@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Investigate hands off a scoped Full Send verification",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2", "--live-verification", "--merge-target-update"],
+  "source": {
+    "attemptId": "4288de6c-fe13-4dad-97be-8c9f33ac9836",
+    "checkout": "deaa8e1eed6431b35e3953e208b4a73d6afe68c6",
+    "tree": "70c20431c9faa530388f6d5051d4b1ce65784a24"
+  }
+}

@@ -34,6 +34,10 @@ combination. GitHub's required checks still gate both protected merges.
 When GitHub confirms the final PR has already merged, Factory records the
 confirmed merge and completes Merge without rerunning the local suite. Close
 uses the retained suite and contribution evidence for that candidate.
+The Boss posts a start message when Merge has the final PR and a finish message
+when Factory records delivery. Each message links to the PR and the issues in
+the batch at that point. Coordination outcome links open the specific reply in
+The Boss chat.
 
 ## Default draft PR handoff
 

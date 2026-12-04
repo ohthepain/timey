@@ -104,6 +104,7 @@ export const flowBrowserScenarioNames = {
   '--reopen-or-archive': 'Closed issues can be reopened or archived from Flow',
   '--folder-workspace-grouping': 'The folder workspace reviews moves and creates a master without starting work',
   '--tab-source': 'Inspect and edit a tab source without starting work or losing an issue draft',
+  '--inspector-resize': 'Inspector resizing persists, supports the keyboard and respects both column bounds',
   '--sidebar-issue-names': 'Numbered full issue names wrap and sidebar resizing survives reload',
   '--issue-nicknames': 'Issue tabs follow generated nicknames and retain edited nicknames through renames and reloads',
   '--save-request-route': 'Saving Your words retains derived fields and applies the new type default',

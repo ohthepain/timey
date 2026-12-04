@@ -12,7 +12,7 @@ import { atMorningCutoff, tooLateForDelivery } from './boss-handoff.mjs';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
-import { bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
+import { batchMergeWrite, bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
 
 const emptyTarget = (scope) => ({ ...scope, managed: false, active: [], queue: [], holder: null, writes: {} });
 const requireHolder = (target, attempt) =>
@@ -123,6 +123,14 @@ async function newMessage(store, message) {
   return bossReplyWrites(store, message);
 }
 
+async function newMessages(store, writes) {
+  const messages = await Promise.all(writes.map((write) => newMessage(store, write)));
+  return {
+    checks: messages.flatMap(({ checks }) => checks),
+    effects: messages.flatMap(({ effects }) => effects),
+  };
+}
+
 export async function waitForBoss(boss, request, signal, progress, checkpoint, timing) {
   const requestSlot = () => boss.requestSlot(request);
   const requestAdmission = () =>
@@ -207,18 +215,25 @@ function deferContribution(batch, id, { culprit, failure }) {
   };
 }
 
-export function deliverBatch(boss, issue, delivery) {
-  return boss.update((target) => {
-    const batch = target.batches?.find((entry) => entry.issue === issue);
-    assertStoreState(batch?.sealedAt, 'BOSS_BATCH_OPEN', 'This Boss batch is not sealed.');
-    if (batch.delivery) {
-      assertStoreState(
-        inputDigest(batch.delivery) === inputDigest(delivery),
-        'BOSS_BATCH_DELIVERED',
-        'The batch already has a different delivery receipt.'
-      );
-    } else batch.delivery = delivery;
-  });
+export async function deliverBatch(boss, issue, delivery) {
+  await boss.update(
+    (target) => {
+      const batch = target.batches?.find((entry) => entry.issue === issue);
+      assertStoreState(batch?.sealedAt, 'BOSS_BATCH_OPEN', 'This Boss batch is not sealed.');
+      if (batch.delivery) {
+        assertStoreState(
+          inputDigest(batch.delivery) === inputDigest(delivery),
+          'BOSS_BATCH_DELIVERED',
+          'The batch already has a different delivery receipt.'
+        );
+      } else batch.delivery = delivery;
+      return batch;
+    },
+    (_, batch) => [
+      batchMergeWrite(boss, batch, delivery.pr, 'started'),
+      batchMergeWrite(boss, batch, delivery.pr, 'finished'),
+    ]
+  );
 }
 
 function contributionStatus(target, issue) {
@@ -288,7 +303,7 @@ export class BossDelivery {
     const read = await this.store.get(this.key);
     const { target, result, changed, revision } = changeTarget(read, this.scope, change);
     if (!changed) return result;
-    const { checks, effects } = await newMessage(this.store, effect(target, result));
+    const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
     if (await this.save(revision, target, checks, effects)) return result;
     return this.update(change, effect);
   }

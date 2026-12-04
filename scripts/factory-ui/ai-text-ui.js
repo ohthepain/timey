@@ -20,28 +20,30 @@
     if (action === 'bro') element.setAttribute('aria-pressed', 'false');
     return element;
   }
-  function controls(block, ai) {
+  function controls(block, ai, chatBro) {
     const toolbar = document.createElement('div');
-    toolbar.className = 'ai-text-controls';
-    toolbar.dataset.aiControls = '';
-    toolbar.setAttribute('role', 'group');
-    toolbar.setAttribute('aria-label', ai ? 'AI text controls' : 'Text dictation');
-    if (ai) toolbar.append(button('copy', 'Copy'), button('bro', 'Bro'));
-    toolbar.append(button('dictate', 'Dictate'));
     const status = document.createElement('span');
     status.className = 'ai-text-status';
     status.dataset.aiStatus = '';
     status.setAttribute('role', 'status');
+    const actions = chatBro ? { bro: chatBro } : standaloneActions(toolbar, ai);
     toolbar.append(status);
     block.append(toolbar);
-    return { toolbar, status };
+    return { toolbar, status, ...actions, chatBro };
+  }
+  function standaloneActions(toolbar, ai) {
+    toolbar.className = 'ai-text-controls';
+    toolbar.dataset.aiControls = '';
+    toolbar.setAttribute('role', 'group');
+    toolbar.setAttribute('aria-label', ai ? 'AI text controls' : 'Text dictation');
+    const bro = ai ? button('bro', 'Bro') : null;
+    if (bro) toolbar.append(button('copy', 'Copy'), bro);
+    const dictateButton = button('dictate', 'Dictate');
+    toolbar.append(dictateButton);
+    return { bro, dictateButton };
   }
   function currentSource(block) {
     return block.dataset.aiSource ?? block.textContent;
-  }
-  function alreadyMounted(block) {
-    if (!mounted.has(block)) return false;
-    return Boolean(block.querySelector(':scope > .ai-text-controls'));
   }
   function readState(block, source) {
     const key = block.dataset.aiKey || source;
@@ -63,7 +65,11 @@
   }
   function mountText(block) {
     resetChangedSource(block);
-    if (alreadyMounted(block)) return;
+    const view = mounted.get(block);
+    if (view?.toolbar.parentElement === block) {
+      if (view.chatBro) paintBro(view);
+      return;
+    }
     const source = currentSource(block);
     if (!source.trim()) return;
     createTextView(block, readState(block, source));
@@ -81,7 +87,8 @@
     simplified.hidden = true;
     block.append(original, simplified);
     block.classList.add('ai-text-block');
-    const view = { block, state, original, simplified, ...controls(block, true), editor: null };
+    const chatBro = block.closest('.discuss-message')?.querySelector('[data-discuss-bro]');
+    const view = { block, state, original, simplified, ...controls(block, true, chatBro), editor: null };
     mounted.set(block, view);
     connectEditableField(view);
     if (state.editing) editable(view);
@@ -109,10 +116,14 @@
     if (view.state.simplified === null) void simplify(view);
   }
   function paint(view) {
-    const bro = view.toolbar.querySelector('[data-ai-action="bro"]');
-    bro.setAttribute('aria-pressed', String(view.state.enabled));
-    bro.textContent = view.state.pending ? 'Bro…' : 'Bro';
+    paintBro(view);
     paintText(view);
+  }
+  function paintBro({ bro, state }) {
+    const pressed = String(state.enabled);
+    const label = state.pending ? 'Bro…' : 'Bro';
+    if (bro.getAttribute('aria-pressed') !== pressed) bro.setAttribute('aria-pressed', pressed);
+    if (bro.textContent !== label) bro.textContent = label;
   }
   function hasSimplified(state) {
     return state.enabled && state.simplified !== null;
@@ -293,7 +304,7 @@
       recording = recognizer;
       recognizer.start();
       view.status.textContent = 'Listening…';
-      view.toolbar.querySelector('[data-ai-action="dictate"]').textContent = 'Stop';
+      if (view.dictateButton) view.dictateButton.textContent = 'Stop';
       return recognizer;
     } catch (error) {
       recording = null;
@@ -308,7 +319,7 @@
   }
   function endDictation(view) {
     recording = null;
-    view.toolbar.querySelector('[data-ai-action="dictate"]').textContent = 'Dictate';
+    if (view.dictateButton) view.dictateButton.textContent = 'Dictate';
     if (view.status.textContent === 'Listening…') view.status.textContent = 'Dictation finished.';
   }
   function selection(field) {
@@ -357,7 +368,10 @@
   function click(event) {
     const action = event.target.closest('[data-ai-action]');
     if (!action) return;
-    const view = mounted.get(action.closest('.ai-text-block, .ai-text-field'));
+    const block = action.matches('[data-discuss-bro]')
+      ? action.closest('.discuss-message').querySelector('[data-ai-text]')
+      : action.closest('.ai-text-block, .ai-text-field');
+    const view = mounted.get(block);
     if (view) void actions[action.dataset.aiAction](view);
   }
   function dictationKey(event) {

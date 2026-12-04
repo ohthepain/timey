@@ -11,7 +11,7 @@ import {
   retargetBatchPR,
 } from './boss-batch-github.mjs';
 import { isolateBatchFailure, passedBatchChecks, removeInheritedDeferrals } from './boss-batch-isolation.mjs';
-import { recordDeliveryMessage } from './boss-chat.mjs';
+import { recordBatchMergeStart, recordDeliveryMessage } from './boss-chat.mjs';
 import {
   assignmentFor,
   BossDelivery,
@@ -1491,8 +1491,9 @@ async function finishMerge(ctx, state, provider, workspace, outcome, observed = 
   return outcome;
 }
 
-function reportBatchPullRequest(ctx, state, pr) {
+async function reportBatchPullRequest(ctx, state, pr) {
   if (!state.batchFinal || state.reportedBatchPR === pr.number) return;
+  await recordBatchMergeStart(state.boss, state.batchFinal, pr.number);
   ctx.onMergePullRequest?.({ number: pr.number, url: pr.html_url, title: pr.title });
   state.reportedBatchPR = pr.number;
 }
@@ -1501,7 +1502,7 @@ async function reviewMerge(service, ctx, workspace, provider, pr, invoke, option
   requireThat(pr, missingMergePR(workspace.branch));
   const sourceBase = authorizedBatchSource(pr, state.sourcePR);
   requireMergeTarget(ctx, pr, sourceBase);
-  reportBatchPullRequest(ctx, state, pr);
+  await reportBatchPullRequest(ctx, state, pr);
   if (pr.merged_at) return observeMergedPR(ctx, state, provider, workspace, pr, originalHead);
   await requireOpenMergePR(workspace, provider, pr, sourceBase);
   if (state.batchFinal) await adoptBatchHead(ctx, workspace, pr, invoke, state);
