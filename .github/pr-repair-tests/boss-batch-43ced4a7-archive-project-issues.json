@@ -2,9 +2,10 @@
   "version": 2,
   "name": "Closed issue selections archive together and issue links open the normal view",
   "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--project-app", "--project-issues"],
+  "timeoutMs": 240000,
   "source": {
-    "attemptId": "42242507-fdee-49da-a225-7e9ed5d7a9b0",
-    "checkout": "a18c2d144273dec1b891b81410b0d518fd40d59f",
-    "tree": "3d973570c67fd2056dee5bb07c75e1aec2991338"
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "349f1498f784a47b6c54a78dad328fa93cc4170c",
+    "tree": "904a14ed88a91a4eb4de05f93e7862b914fa1678"
   }
 }

@@ -421,8 +421,7 @@
     function messageEditAction(message, user) {
       if (user)
         return `<button class="discuss-icon-button" type="button" data-discuss-draft-edit data-discuss-edit="${escape(message.id)}" aria-label="Edit message" title="Edit message"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.7 3 3-.7L13 5.6 10.4 3z"/><path d="m9.7 3.7 2.6 2.6"/></svg></button>`;
-      const bro = '<button type="button" data-ai-action="bro" data-discuss-bro aria-pressed="false">Bro</button>';
-      return bro + (message.localNoteId ? '' : retryButton(message));
+      return message.localNoteId ? '' : retryButton(message);
     }
     function messageAttachments(message) {
       return `<div class="discuss-attachments">${(message.attachments || []).map((file) => attachmentHtml(file)).join('')}</div>`;
@@ -441,9 +440,6 @@
         ? `<p data-chat-milestone class="chat-milestone" role="alert">${escape(message.error)}</p>`
         : '';
     }
-    function messageActions(message, user) {
-      return `<div class="discuss-message-actions"><button class="discuss-icon-button" type="button" data-discuss-copy="${escape(message.id)}" aria-label="Copy message" title="Copy message"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="9" rx="1"/><path d="M3 11V3h8"/></svg></button>${messageEditAction(message, user)}</div>`;
-    }
     function replyMarkup(message, live, renderMessage) {
       const user = ['user', 'human'].includes(message.role);
       const commands = live ? '' : window.timeyChatProgress.commands(message.progress?.commands, message.id + '-reply');
@@ -456,8 +452,9 @@
         content: markdown(messageText(message)),
         aiSource: messageText(message),
         aiKey: 'discuss-' + selectedId + '-' + message.id,
+        copySource: message.text || '',
         tail: messageAttachments(message) + commands + eventsHtml(message.events),
-        actions: messageActions(message, user),
+        actions: messageEditAction(message, user),
       });
     }
     function liveResponseMarkup() {
@@ -921,17 +918,6 @@
       if (button.hasAttribute('data-discuss-copy-code')) {
         await navigator.clipboard.writeText(button.parentElement.querySelector('code').textContent);
         button.textContent = 'Copied';
-      }
-      if (button.dataset.discussCopy) {
-        const message = messages.find((entry) => entry.id === button.dataset.discussCopy);
-        await navigator.clipboard.writeText(message?.text || '');
-        button.setAttribute('aria-label', 'Copied');
-        button.title = 'Copied';
-        setTimeout(() => {
-          if (!button.isConnected) return;
-          button.setAttribute('aria-label', 'Copy message');
-          button.title = 'Copy message';
-        }, 1200);
       }
       if (button.dataset.discussEdit)
         editFromTranscript(messages.find((entry) => entry.id === button.dataset.discussEdit));

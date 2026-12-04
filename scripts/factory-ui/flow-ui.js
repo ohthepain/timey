@@ -3558,6 +3558,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         content: `<p class="message-body">${escape(message.body)}</p>`,
         aiSource: message.body,
         aiKey: 'flow-conversation-' + message.id,
+        copySource: message.body,
         tail: chat.commands(message.progress?.commands, message.id + '-reply'),
       })
     );

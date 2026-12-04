@@ -3,8 +3,26 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from './factory-ui/common.mjs';
-import { mergeTiming, summarizeMergeTiming } from './factory-ui/flow-merge-timing.mjs';
+import { bossDeliveryTiming, mergeTiming, summarizeMergeTiming } from './factory-ui/flow-merge-timing.mjs';
 import { runStackVerification } from './factory-ui/flow-verification.mjs';
+
+test('Boss reports unknown durations for legacy receipts with missing start events', () => {
+  const finishedAt = '2026-12-01T05:15:00Z';
+  const report = bossDeliveryTiming(
+    'child',
+    'batch',
+    { pr: 1, revision: 'batch-entry', slotWait: { finishedAt } },
+    { pr: 2, revision: 'delivered', mergedAt: finishedAt }
+  );
+  for (const interval of [report.slotWait, report.batchToTarget]) {
+    assert.deepEqual(interval, {
+      startedAt: null,
+      finishedAt,
+      elapsedMs: null,
+      unknown: 'missing start or finish timestamp',
+    });
+  }
+});
 
 function timingFolder(t) {
   const evidence = join(process.cwd(), '.issues/evidence');

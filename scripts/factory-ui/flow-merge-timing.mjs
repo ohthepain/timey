@@ -37,6 +37,18 @@ function timed(interval) {
   };
 }
 
+export function bossDeliveryTiming(issueId, batchIssueId, contribution, delivery) {
+  const { pr, revision, attemptId, receiptSha256, slotWait, mergedAt } = contribution;
+  return {
+    issueId,
+    batchIssueId,
+    contribution: { pr, revision, attemptId, receiptSha256 },
+    delivery: delivery ? { pr: delivery.pr, revision: delivery.revision, branch: delivery.branch } : null,
+    slotWait: timed(slotWait ?? {}),
+    batchToTarget: timed({ startedAt: mergedAt, finishedAt: delivery?.mergedAt }),
+  };
+}
+
 function unknownGaps(startedAt, finishedAt, intervals) {
   let cursor = Date.parse(startedAt);
   const end = Date.parse(finishedAt);
@@ -282,20 +294,26 @@ function failureDetails(phase, error = {}) {
   };
 }
 
-function retryOrigin(folder, attemptId) {
+export function readPreviousMergeTiming(folder, attemptId) {
   if (typeof attemptId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(attemptId)) return;
   const path = join(dirname(folder), attemptId, 'merge-timing-live.json');
   try {
-    const report = JSON.parse(readFileSync(path, 'utf8'));
-    return {
-      attemptId,
-      phase: report.lastObservedPhase,
-      candidate: report.candidate,
-      observedUntil: report.observedUntil,
-    };
+    return JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    return { attemptId };
+    // The earlier attempt may have run on another runner.
   }
+}
+
+function retryOrigin(folder, attemptId) {
+  if (!attemptId) return;
+  const report = readPreviousMergeTiming(folder, attemptId);
+  if (!report) return { attemptId };
+  return {
+    attemptId,
+    phase: report.lastObservedPhase,
+    candidate: report.candidate,
+    observedUntil: report.observedUntil,
+  };
 }
 
 export function mergeTiming(folder, attempt, repository, previous) {
@@ -311,6 +329,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
   let endedAt = null;
   let terminalStatus;
   let candidate;
+  let bossDelivery;
   let lastObservedPhase;
   mkdirSync(folder, { recursive: true });
 
@@ -327,6 +346,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
       endedAt,
       terminalStatus,
       candidate,
+      bossDelivery,
       lastObservedPhase,
       finishedAt,
       intervals: [...intervals, ...[...runs.values()].flatMap(ciIntervals)],
@@ -363,6 +383,15 @@ export function mergeTiming(folder, attempt, repository, previous) {
   }
   return {
     record,
+    bossSlotWait() {
+      const wait = intervals.find(({ phase }) => phase === 'boss-slot-wait');
+      const grant = intervals.find(({ phase }) => phase === 'boss-slot-granted');
+      return { startedAt: wait?.startedAt, finishedAt: grant?.startedAt };
+    },
+    bossDelivery(entries) {
+      bossDelivery = entries;
+      checkpoint();
+    },
     runDispatch({ id: runRequestId, waitStartedAt, dispatchedAt }) {
       if (elapsed(waitStartedAt, dispatchedAt) > 0)
         record('run-dispatch-wait', { runRequestId, startedAt: waitStartedAt, finishedAt: dispatchedAt });

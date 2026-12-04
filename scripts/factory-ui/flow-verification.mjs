@@ -144,15 +144,20 @@ async function verificationCommand(ctx, checkout, folder, execute) {
 
 export async function runWorkVerification(ctx, workspace, folder, execute) {
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
-  const evidence = [{ path: log, label: 'Formatting and Fallow output' }];
-  const args = [workVerificationScript, '--work-checks', '--base', workspace.base];
+  const evidence = [{ path: log, label: 'Work verification output' }];
   try {
-    const output = await invoke(process.execPath, args, 'Checking formatting and Fallow.');
+    const output = await invoke(process.execPath, workVerificationArgs(ctx, workspace), 'Running Work verification.');
     return { evidence: [...evidence, summaryEvidence(commandSummary(workspace.checkout, output))] };
   } catch (error) {
     if (!ctx.signal.aborted && Number.isInteger(error.exitCode)) retainVerificationFailure(error, workspace, evidence);
     throw error;
   }
+}
+
+function workVerificationArgs(ctx, workspace) {
+  const args = [workVerificationScript, '--work-checks', '--base', workspace.base];
+  if (ctx.block?.kind === 'work') args.push('--work-merge-checks');
+  return args;
 }
 
 function retainVerificationFailure(error, workspace, evidence) {

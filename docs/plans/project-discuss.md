@@ -42,8 +42,10 @@ authorizes this documentation update; it does not authorize implementation.
   message, including the Automate me interview.
 - Model, effort, and skill changes apply to subsequent messages. Running and
   already-queued messages retain the settings submitted with them.
-- Hover over a reply to see **Copy message**, **Bro**, and **Retry** in its
-  heading. Use **Bro** to simplify the reply.
+- Hover over a chat message to see **Copy message** in its heading. Tap a
+  message in Project Discuss or an issue chat to open its actions. **Copy**
+  copies the message text. For an assistant reply, **Explain simply** uses the
+  Bro skill to restate that reply in place, and **Show original** restores it.
 - The composer’s Dictate tooltip shows the configured shortcuts on hover and
   keyboard focus. On macOS, it uses the Option, Command, and Control key names.
 - Voice input is dictation into editable composer text. A final spoken word "go"

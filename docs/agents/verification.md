@@ -38,8 +38,10 @@ its removal in the open folder when activity ends. The check saves
 
 `node scripts/flow-browser.mjs --folder-delete-selection` checks action
 availability as selection changes, cancellation, keyboard access to blocked
-reasons, and the exact confirmation list. It checks the saved reports after
-confirmation, including a proposal that becomes busy while the dialog is open.
+reasons for active work and workspace cleanup, and the exact confirmation list.
+It checks the saved reports after deleting a proposal and an open backlog issue
+from the same selection, including a proposal that becomes busy while the dialog
+is open.
 It waits for the dialog to finish refreshing the folder before opening the
 result's blocked reason by keyboard.
 The disposable browser fixture saves `folder-delete-selection.json` and
@@ -407,13 +409,12 @@ must retain its text; `report-draft-restore.json` records the observed value.
 
 `node --test scripts/ai-text-bro.check.mjs` checks bro skill loading, a separate
 read-only rewrite, invalid input and provider failure.
-`node scripts/flow-browser.mjs --ai-text` checks that Copy and Bro appear flush
-beneath the AI text, stay visible as the pointer moves onto either button, and
-give back their layout space when the pointer leaves. It also checks clipboard
-contents, the blue active Bro toggle, restoring original text, caret and end
-insertion, and hovered-field hotkey routing. Automate me coverage checks a short
-message inside its scroller and an editable draft. The evidence directory contains
-`ai-text-controls.json` and screenshots of the hover and collapsed states.
+`node scripts/flow-browser.mjs --ai-text` and
+`node scripts/flow-browser.mjs --issue-discuss` check message actions in Project
+Discuss and Issue Discuss. They check hover Copy, the clipboard contents from
+the message menu, and the Bro request and result for the selected reply.
+The AI text scenario also checks original text restoration, hovered-field
+dictation, and the text controls on Automate me messages and editable drafts.
 The fixture injects model output and speech recognition.
 Live model quality and physical microphone recognition are not measured by it.
 The Factory refresh browser scenario checks that incoming AI text still follows
@@ -501,8 +502,9 @@ missing-skill setup option, and saved No skill/skill selections in a disposable 
 `node scripts/flow-browser.mjs --ci-part=1b --activity-indicators --chat-progress`
 checks retained issue and project chat progress. It refreshes an unsaved issue
 conversation note, checks that the draft survives, then submits it and verifies
-the saved message. The PR repair check replays the preceding scenarios from the
-failed browser shard before running this check.
+the saved message. The fixture saves an assistant reply and emits the same Flow
+change event that a saved Flow update sends to the browser. The PR repair check
+replays the preceding settings and activity scenarios before running this check.
 
 `pnpm run test:factory:env` checks project `.env` credential loading, exported
 environment precedence, and idempotent setup that preserves unrelated values and
@@ -775,7 +777,10 @@ as it observes phases, starting before Boss admission. It retains the runner
 startup revision, the observed candidate, and the stage and code of a store
 failure even if Coordination is unavailable. Retry starts a new timing record
 and references the previous attempt. It leaves the original phase boundaries
-intact, including operations with no observed finish.
+intact, including operations with no observed finish. When a restart confirms
+that the linked PR already merged, recovery attaches the receipt and timing to
+the interrupted attempt before saving its result. It reuses matching local
+evidence and leaves unobserved timing intervals unknown.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
 and any observed Run queue wait. A Run wait before attempt entry is outside the
@@ -792,9 +797,14 @@ receipt gives the confirmed outcome and timestamp. A separate runner observation
 closes the confirmation interval when the runner receives the response. Open
 or missing boundaries remain unknown. The observed and unknown totals cover
 the window through the last retained outcome observation.
-A contribution awaiting batch delivery has an open interval linked by batch
-issue ID to the final batch Merge. Delivery after the contribution attempt
-ends is outside that attempt's elapsed time.
+Boss delivery timing links the contribution PR and merge revision to the final
+batch issue, PR, and target merge revision. The slot interval runs from the
+start of the contribution's Boss slot wait to the recorded grant. The
+batch-to-target interval uses the two PR merge timestamps. Each duration is
+unknown if either boundary is missing. The contribution's saved trace has an
+open delivery interval. The final batch's trace and delivery receipt report
+the intervals for each included issue. These intervals are separate from
+Merge attempt elapsed time.
 When a final batch fails local verification before it has a PR, Merge retains
 the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
@@ -856,6 +866,10 @@ For a Node command with a test-name filter, record every expected case's exact
 name in `expectedTests`. This array applies to single and grouped checks. Early
 checks require a passing case result for each name before printing the record's
 pass marker.
+Merge compatibility checks select TAP on the replay command line and remove
+inherited Node reporter and destination options from that replay. Other Node
+options remain available to the tests. Verification likewise replaces inherited
+reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
@@ -1015,8 +1029,14 @@ Work runs `verify -- --work-checks --write-format --base REF` to format
 issue files and check Fallow before running focused tests for the changed
 behavior and Requested Proof. Run individual test files or scenarios directly
 when an aggregate command would include unrelated tests. Work leaves aggregate
-suites such as `pnpm run test:factory` to GitHub CI. Add a focused test when needed. Factory rechecks formatting and
-Fallow after Work's response.
+suites such as `pnpm run test:factory` to GitHub CI. Add a focused test when needed.
+After Work's response, Factory runs `verify -- --work-checks --base REF --work-merge-checks`.
+When the candidate changes Merge target reconciliation, PR readiness, conflict
+metadata, or their verification files, this checkpoint runs the Merge ordering
+browser scenario and the Artifact store conflict replay after formatting and
+Fallow pass. A failure keeps Work open before Publish PR. The verification
+summary records the candidate revision and the exact names of failed browser
+scenarios from the runner's results.
 
 A standalone focused browser check can be recorded as `node scripts/<name>-browser.mjs`
 without extra arguments. A focused Flow browser command requires a scenario
@@ -1793,6 +1813,9 @@ retain their existing checks.
 `node scripts/flow-browser.mjs --investigation-toolbar` checks the investigation
 controls above the graph and their removal for an ordinary flow. It uses a saved
 fixture flow, starts no investigation, and does not archive an issue.
+The toolbar check waits for the live issue and measures the controls and graph
+in a single browser evaluation. The batch repair replay includes the preceding
+Inbox and investigation report scenarios.
 The geometry assertion also runs in the full investigation browser scenario;
 that broader scenario currently stops earlier at an investigation-creation HTTP
 400 and therefore does not establish coverage of the remaining workflow.
