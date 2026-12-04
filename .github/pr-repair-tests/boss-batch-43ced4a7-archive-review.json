@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Closed issues can be reopened or archived from Flow before daily closure review",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=2",
+    "--reopen-or-archive",
+    "--connection-recovery",
+    "--retro-report",
+    "--closure-review"
+  ],
+  "source": {
+    "runId": "47189288271",
+    "jobId": "144549964206",
+    "checkout": "3cf6c0959a706439a00af38b6810bed46f1e751e",
+    "tree": "b3731f3fd898244272407ecc046455f19a4a1d09"
+  }
+}

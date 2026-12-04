@@ -507,10 +507,15 @@ test('Flow notifies sidebar watchers when an issue is paused', async (t) => {
   assert.ok(notifications.some(({ topic, issueId }) => topic === 'flow' && issueId === id));
 });
 
-test('Flow notifies watchers when No new actions pauses a route after Work', async (t) => {
+test('Flow notifies watchers when No new actions pauses a route after Work', { timeout: 30_000 }, async (t) => {
   const { id, service } = fixture(t);
+  const finishRequest = Promise.withResolvers();
+  const workStarted = Promise.withResolvers();
   const work = Promise.withResolvers();
+  const pauseNotified = Promise.withResolvers();
   const reason = 'New work is paused. Turn off No new actions to start more work.';
+  const paused = { mode: 'paused', reason };
+  const isPaused = (state) => state?.mode === paused.mode && state.reason === reason;
   let newActionsPaused = false;
   service.serverControl = {
     allow() {
@@ -518,24 +523,41 @@ test('Flow notifies watchers when No new actions pauses a route after Work', asy
     },
   };
   const flows = createIssueFlows(service, {
-    clarify: async () => ({ artifacts: { values: { type: 'bug', goal: 'Repair Save' } } }),
+    clarify: async () => {
+      await finishRequest.promise;
+      return { artifacts: { values: { type: 'bug', goal: 'Repair Save' } } };
+    },
     executor: executor(async () => {
+      workStarted.resolve();
       await work.promise;
       return { summary: 'Done' };
     }),
   });
-  t.after(() => flows.close());
+  t.after(() => {
+    finishRequest.resolve();
+    work.resolve();
+    flows.close();
+  });
   const notifications = [];
-  service.flowChanges = { checkout() {}, notify: () => notifications.push(flows.autoplay.get(id)) };
+  service.flowChanges = {
+    checkout() {},
+    notify() {
+      const state = flows.autoplay.get(id);
+      notifications.push(state);
+      if (isPaused(state)) pauseNotified.resolve();
+    },
+  };
   await flows.action({ issueId: id, action: 'play', revision: flows.read(flows.selected(id)).revision });
+  finishRequest.resolve();
+  await workStarted.promise;
   const runningWork = flows.active.get(id);
   assert.equal(runningWork.blockId, 'work');
   newActionsPaused = true;
   work.resolve();
   await runningWork.task;
-  const paused = { mode: 'paused', reason };
+  await pauseNotified.promise;
   assert.deepEqual((await flows.view(id)).autoplay, paused);
-  assert.ok(notifications.some((state) => state?.mode === paused.mode && state.reason === reason));
+  assert.ok(notifications.some(isPaused));
 });
 
 async function waitForNightSignal(signal, label) {
