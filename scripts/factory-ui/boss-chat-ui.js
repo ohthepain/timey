@@ -252,6 +252,7 @@
             at: message.createdAt,
             user: message.role === 'user',
             label: message.identity.name,
+            compact: message.role === 'assistant',
             icon: message.identity.icon,
             content: window.timeyChatMarkdown(message.text),
           })
@@ -409,6 +410,7 @@
       setVisible(visible) {
         if (panel.hidden === !visible) return;
         panel.hidden = !visible;
+        byId('boss-chat-title').hidden = !visible;
         if (visible) void refresh();
       },
     };

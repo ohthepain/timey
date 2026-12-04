@@ -193,17 +193,23 @@ function chatAnchor(anchor, escape) {
   return anchor ? ` id="${escape(anchor)}" tabindex="-1"` : '';
 }
 
+function chatMessageHeading(heading, { compact, meta, actions }, time, escape) {
+  const senderClass = compact ? ' class="visually-hidden"' : '';
+  const metadata = meta ? `<span class="muted">${escape(meta)}</span>` : '';
+  return `<div class="discuss-message-heading"><div data-chat-sender><strong${senderClass}>${escape(heading)}</strong>${metadata}${actions}</div>${time}</div>`;
+}
+
 function chatMessageMarkup(
-  { id, anchor, user, label, name, icon, meta = '', content = '', tail = '', actions = '', aiSource, aiKey },
+  { id, anchor, user, label, name, compact, icon, meta, content = '', tail = '', actions = '', aiSource, aiKey },
   time
 ) {
   const escape = window.timeyEscapeHTML;
   const attributes = chatAiAttributes(user, aiSource, aiKey, id);
   const role = user ? 'user' : 'assistant';
   const avatar = chatSpeaker(icon || chatAvatars[role], escape);
-  const heading = chatSpeakerName(name, label, user);
-  const metadata = meta ? `<span class="muted">${escape(meta)}</span>` : '';
-  return `<article class="discuss-message ${role}" data-speaker data-discuss-message="${escape(id)}"${chatAnchor(anchor, escape)}>${avatar}<div class="discuss-message-heading"><div data-chat-sender><strong>${escape(heading)}</strong>${metadata}${actions}</div>${time}</div><div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}</article>`;
+  const layout = compact ? ' data-compact-chat' : '';
+  const heading = chatMessageHeading(chatSpeakerName(name, label, user), { compact, meta, actions }, time, escape);
+  return `<article class="discuss-message ${role}"${layout} data-speaker data-discuss-message="${escape(id)}"${chatAnchor(anchor, escape)}>${avatar}${heading}<div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}</article>`;
 }
 
 function chatDayLabel(day, date, today, yesterday) {

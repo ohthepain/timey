@@ -62,10 +62,11 @@ batches. It checks every visible entry and status in both queues after a join,
 status change, and departure in each queue. The page stays open during the six
 updates. The check saves the observed rows in `boss-batch-queues.json`.
 
-`node scripts/flow-browser.mjs --boss-conversation --ai-text` follows a
-coordination link to its Boss reply, scrolls in both directions while the
-transcript refreshes, and opens the PR link in both notices for a two-issue
-batch. The PR page is a browser fixture. The run also hovers over a Discuss
+`node scripts/flow-browser.mjs --boss-conversation --ai-text` follows coordination
+links from Project Discussion, Issue Discuss, and Night Run to their exact Boss
+replies. It checks the fixed title and compact replies, scrolls in both directions
+while the transcript refreshes, and opens the PR link in both notices for a
+two-issue batch. The PR page is a browser fixture. The run also hovers over a Discuss
 reply and checks the order and behavior of its message actions. It saves
 `boss-conversation-proof.json`, `ai-text-controls.json`, and screenshots.
 

@@ -14,8 +14,10 @@ function visible(record, scope) {
   return key && scope[key] === record.scope[key];
 }
 
-function operationLink(id) {
-  return '/?projectTab=boss&operation=' + encodeURIComponent(id) + '#' + encodeURIComponent(id);
+function coordinationOutcomeLink({ id, type }, includeOutcomeLink) {
+  if (!includeOutcomeLink || type === 'fixer-completion') return '';
+  const anchor = encodeURIComponent(confirmationId(id));
+  return `\n\n[Coordination outcome](/?projectTab=boss&operation=${anchor}#${anchor})`;
 }
 
 function confirmationId(id) {
@@ -32,14 +34,14 @@ function greeting({ scope }, projectName) {
   return 'Hello ' + names[scope.kind] + '.\n\n';
 }
 
-function bossReplyText({ id, type, outcome: { summary, batchBranch } }, salutation) {
+function bossReplyText({ type, outcome: { summary, batchBranch } }, salutation) {
   if (type === 'fixer-completion') return summary;
   const body = type === 'merge-slot-request' ? summary.replace(/[\\`*_~[\]<>&]/g, '\\$&') : summary;
   const batch = batchBranch ? '\n\nAssigned Boss batch `' + batchBranch + '`.' : '';
-  return salutation + body + batch + '\n\n[Coordination outcome](' + operationLink(confirmationId(id)) + ')';
+  return salutation + body + batch;
 }
 
-export function bossExchange(record, projectName = 'project') {
+export function bossExchange(record, projectName = 'project', { includeOutcomeLink = false } = {}) {
   const { message, greet } = record;
   const salutation = greet ? greeting(record, projectName) : '';
   if (announcements.has(record.type)) return [{ ...message, text: salutation + message.text }];
@@ -51,7 +53,7 @@ export function bossExchange(record, projectName = 'project') {
       id: confirmationId(id),
       role: 'assistant',
       identity: sender,
-      text: bossReplyText(record, salutation),
+      text: bossReplyText(record, salutation) + coordinationOutcomeLink(record, includeOutcomeLink),
       createdAt: completedAt,
       status: 'completed',
     },
@@ -209,7 +211,7 @@ export async function mirroredBossMessages(store, session, projectName) {
   if (session.fixerAssignmentId) return [];
   const scope = session.ownership || { kind: 'project', conversation: session.id };
   const records = await bossMessages(store, scope);
-  return records.flatMap((record) => bossExchange(record, projectName));
+  return records.flatMap((record) => bossExchange(record, projectName, { includeOutcomeLink: true }));
 }
 
 export async function bossReplyWrites(store, { key, value }, revision = null) {

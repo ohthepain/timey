@@ -362,6 +362,7 @@ async function displayedExchange(page, poll, chat, { request, sender, greeting, 
     () =>
       transcript.locator('article.discuss-message').evaluateAll((entries, requestText) => {
         const messages = entries.map((entry) => ({
+          id: entry.dataset.discussMessage,
           sender: entry.querySelector('.discuss-message-heading strong').textContent,
           role: entry.classList.contains('user') ? 'user' : 'assistant',
           paragraphs: Array.from(entry.querySelectorAll('.discuss-message-body p'), (paragraph) =>
@@ -405,27 +406,34 @@ async function reopenTranscripts(page, poll, routes, exchanges, screenshot) {
     for (const exchange of exchanges.filter((exchange) => chat === 'boss' || exchange.chat === chat)) {
       transcripts[chat].push(await displayedExchange(page, poll, chat, exchange));
     }
+    if (chat === 'boss') {
+      const log = page.locator('#boss-messages');
+      assert.equal(await log.getByRole('link', { name: 'Coordination outcome', exact: true }).count(), 0);
+      assert.equal(await log.locator('.assistant [data-chat-sender] strong:not(.visually-hidden)').count(), 0);
+      assert.equal(await log.locator('.user [data-chat-sender] strong.visually-hidden').count(), 0);
+    }
     headerVisibility[chat] = await assertChatHeaderHidden(page);
     await screenshot('boss-conversation-' + chat);
   }
   return { transcripts, headerVisibility };
 }
 
-async function followCoordinationOutcome(page, poll, routes) {
-  await page.goto(routes.issue);
-  const reply = page
-    .locator('#issue-discuss-messages article.assistant')
-    .filter({ hasText: 'You have the merge slot for boss-conversation.' });
+async function followCoordinationOutcome(page, poll, routes, exchange) {
+  const { chat, request, summary } = exchange;
+  await page.goto(routes[chat]);
+  const [, mirroredReply] = await displayedExchange(page, poll, chat, exchange);
+  const reply = page.locator(transcriptSelector(chat)).locator(`[data-discuss-message="${mirroredReply.id}"]`);
   const link = reply.getByRole('link', { name: 'Coordination outcome', exact: true });
   await link.click();
   await page.waitForURL((url) => url.searchParams.get('projectTab') === 'boss');
   const url = new URL(page.url());
-  const target = page
-    .locator('#boss-messages article')
-    .and(page.locator('[id=' + JSON.stringify(url.hash.slice(1)) + ']'));
+  assert.equal(url.hash, '#' + mirroredReply.id);
+  assert.equal(url.searchParams.get('operation'), mirroredReply.id);
+  const target = page.locator('#boss-messages').locator(`[id="${mirroredReply.id}"]`);
   await target.waitFor();
-  const text = await target.innerText();
-  assert.match(text, /You have the merge slot for boss-conversation\./);
+  await target.locator('[data-chat-body]').getByText(summary, { exact: true }).waitFor();
+  assert.equal(await target.locator('..').getByText(request, { exact: true }).count(), 1);
+  assert.equal(await target.getByRole('link', { name: 'Coordination outcome', exact: true }).count(), 0);
   const visible = await poll(
     () =>
       target.evaluate((node) => {
@@ -436,7 +444,13 @@ async function followCoordinationOutcome(page, poll, routes) {
     Boolean,
     'The linked Boss reply was not in the viewport.'
   );
-  return { url: url.pathname + url.search + url.hash, text, visible };
+  const title = page.getByRole('heading', { name: 'The Boss', exact: true });
+  assert.equal(await title.count(), 1);
+  assert.ok((await title.boundingBox()).y < (await page.locator('#project-boss').boundingBox()).y);
+  const timestamp = await target.locator('time').boundingBox();
+  const body = await target.locator('[data-chat-body]').boundingBox();
+  assert.ok(timestamp.x >= body.x + body.width && timestamp.y < body.y + body.height);
+  return { chat, url: url.pathname + url.search + url.hash, text: await target.innerText(), visible };
 }
 
 async function bossScrollPosition(page, poll, store, screenshot) {
@@ -567,7 +581,11 @@ export async function bossConversationBrowserChecks({ page, service, poll, outpu
       'Later Boss message ' + index
     );
   }
-  const coordinationOutcome = await followCoordinationOutcome(page, poll, routes);
+  const coordinationOutcomes = [];
+  for (const chat of ['project', 'night', 'issue']) {
+    const exchange = exchanges.findLast((entry) => entry.chat === chat);
+    coordinationOutcomes.push(await followCoordinationOutcome(page, poll, routes, exchange));
+  }
   await screenshot('boss-coordination-outcome');
   await page.goto(routes.boss);
   await page.locator('#boss-messages').getByText('Later Boss message 23', { exact: true }).waitFor();
@@ -575,6 +593,17 @@ export async function bossConversationBrowserChecks({ page, service, poll, outpu
   const mergeNotices = await batchMergeMessages(page, service, screenshot);
   writeFileSync(
     join(output, 'boss-conversation-proof.json'),
-    JSON.stringify({ sourceCommit, ...retained, coordinationOutcome, scroll, mergeNotices }, null, 2) + '\n'
+    JSON.stringify(
+      {
+        sourceCommit,
+        ...retained,
+        coordinationOutcome: coordinationOutcomes.at(-1),
+        coordinationOutcomes,
+        scroll,
+        mergeNotices,
+      },
+      null,
+      2
+    ) + '\n'
   );
 }

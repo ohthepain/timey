@@ -7,7 +7,9 @@ more** to see older note and issue chats.
 A chat opens its saved history and draft. Send `@boss status` from Project
 Discussion, Issue Discuss, or a Night Run chat to ask about managed targets.
 An issue's status exchange also appears in its owning Night Run chat. Select
-**Coordination outcome** to jump to the corresponding reply in **The Boss**.
+**Coordination outcome** in those chats to jump to the corresponding reply in
+**The Boss**. The Boss title stays above the scrolling transcript. Replies in
+that transcript use the Boss icon and keep their timestamps beside the message.
 The Boss chat records queue arrivals and delivery outcomes, including merges
 confirmed after an interruption or performed directly on GitHub. Its transcript
 keeps your place when messages arrive while you browse older history.
