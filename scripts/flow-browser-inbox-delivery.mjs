@@ -189,11 +189,14 @@ async function reopenInBrowser(page, id, title) {
 async function verifyFollowUpStart({ page, service, issueId, poll }) {
   const { flows } = service;
   const executor = flows.executor;
+  let workStarted = false;
   flows.executor = {
     ...executor,
     async run(input) {
-      if (input.issue.id === issueId && input.block.kind === 'work')
+      if (input.issue.id === issueId && input.block.kind === 'work') {
+        workStarted = true;
         return { status: 'stopped', summary: 'Fixture Work ended after explicit Start.' };
+      }
       return executor.run(input);
     },
   };
@@ -207,6 +210,8 @@ async function verifyFollowUpStart({ page, service, issueId, poll }) {
       start.click(),
     ]);
     assert.equal(submitted.ok(), true);
+    await page.goto('about:blank', { waitUntil: 'commit' });
+    await poll(() => workStarted, Boolean, 'Follow-up Work did not reach its executor after explicit Start.', 30_000);
     return await poll(
       async () => ({
         active: flows.active.has(issueId),
@@ -275,7 +280,6 @@ export async function reopenWorkspaceChecks({ page, project, root, service, outp
     explicitStartAccepted: true,
     followUpWork,
   });
-  await page.goto('about:blank', { waitUntil: 'commit' });
 }
 
 async function ephemeralAppServer() {
