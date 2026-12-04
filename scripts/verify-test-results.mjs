@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 
 export function ciResultEnvironment(ciSuite, name, env, snapshot, dir) {
@@ -49,8 +49,10 @@ export function flowResults(output, shard) {
 
 export function viteResults(dir, snapshot) {
   const report = jsonAt(join(dir, 'vitest-results.json'));
-  return (report?.testResults ?? []).flatMap(({ name, assertionResults }) => {
-    const suite = isAbsolute(name) ? relative(snapshot, name) : name;
+  if (!report) return [];
+  const root = realpathSync(snapshot);
+  return (report.testResults ?? []).flatMap(({ name, assertionResults }) => {
+    const suite = isAbsolute(name) ? relative(root, name) : name;
     return assertionResults
       .filter(({ status }) => ['passed', 'failed'].includes(status))
       .map(({ fullName, status }) => ({ id: suite + ':' + fullName, suite, name: fullName, status }));

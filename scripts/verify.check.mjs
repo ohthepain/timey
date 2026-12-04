@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   rmSync,
   symlinkSync,
@@ -21,7 +22,35 @@ import { validateSummary } from './factory-ui/checks.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { ciSuites } from './verify-ci-suites.mjs';
 import { assembleCIEvidence } from './verify-ci-evidence.mjs';
+import { viteResults } from './verify-test-results.mjs';
 import { parse } from 'yaml';
+
+test('Vitest results retain a stable suite path when the checkout is reached through an alias', (t) => {
+  const { root } = gitFixture(t, 'vite-test-path-');
+  const source = join(root, 'export');
+  const alias = join(root, 'alias');
+  mkdirSync(source);
+  symlinkSync(source, alias, 'dir');
+  writeFileSync(
+    join(root, 'vitest-results.json'),
+    JSON.stringify({
+      testResults: [
+        {
+          name: join(realpathSync(source), 'app.test.ts'),
+          assertionResults: [{ fullName: 'returns the saved case', status: 'failed' }],
+        },
+      ],
+    })
+  );
+  assert.deepEqual(viteResults(root, alias), [
+    {
+      id: 'app.test.ts:returns the saved case',
+      suite: 'app.test.ts',
+      name: 'returns the saved case',
+      status: 'failed',
+    },
+  ]);
+});
 
 test('focused test validation accepts supported commands and rejects aggregate or shell syntax', () => {
   const command = ['node', '--test', 'scripts/one.check.mjs'];
