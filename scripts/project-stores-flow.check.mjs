@@ -430,7 +430,7 @@ async function recoveredBossMerge(t, checkpointed) {
   let view = await f.flows.view(f.id);
   assert.equal(view.destination.pr.number, 42);
   assert.deepEqual(view.destination.contributionPRs, [
-    { number: 41, title: contribution.title, url: 'https://github.com/fixture/timey/pull/41' },
+    { number: 41, url: 'https://github.com/fixture/timey/pull/41', issues: [] },
   ]);
   assert.ok(await f.project.coordination.get('claims/' + f.id));
 

@@ -1117,6 +1117,14 @@ the remaining children. The original Request and earlier attempts remain in
 history. An empty master pauses. Reattach a previously detached child from the
 master to resume work.
 
+## Issue relationships and pull requests
+
+A Boss batch issue lists each batch member by issue number and title under
+**Included issues**. Select a member to open its issue page. Each contribution
+PR menu shows the associated issue numbers on its button and lists the issue
+numbers and titles when opened. A PR with an empty association shows
+**No associated issue** inside its menu.
+
 ## Daily closure review
 
 Open the project's **Review** tab to see filed issue closures grouped by UTC

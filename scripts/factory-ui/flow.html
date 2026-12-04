@@ -211,7 +211,7 @@
     <link rel="stylesheet" href="/project-discuss.css" />
     <link rel="stylesheet" href="/chat-progress.css" data-issue-secondary-style />
     <link rel="stylesheet" href="/project-reports.css" data-issue-secondary-style />
-    <link rel="stylesheet" href="/local-notes.css" data-issue-secondary-style />
+    <link rel="stylesheet" href="/local-notes.css" />
     <link rel="stylesheet" href="/flow-interactions.css" />
     <link rel="stylesheet" href="/project-workspace.css" />
     <link rel="stylesheet" href="/issue-group.css" />
@@ -1102,6 +1102,14 @@
               <div class="issue-flow-options">
                 <a data-pr-open target="_blank" rel="noopener noreferrer">Open</a>
                 <a data-pr-review target="_blank" rel="noopener noreferrer">Approve</a>
+                <ul
+                  class="folder-issues issue-sub-issues"
+                  data-pr-issues
+                  aria-label="Associated issues"
+                  role="list"
+                  hidden
+                ></ul>
+                <span class="muted" data-pr-issues-empty hidden>No associated issue</span>
               </div>
             </details>
           </template>

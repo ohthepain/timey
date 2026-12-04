@@ -436,7 +436,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         (missingFolder() ? 'This folder is unavailable. Use Back or choose a saved folder.' : '') ||
         state.connectionError ||
         (storeUnavailable() && storage?.phase !== 'refreshing'
-          ? 'Shared storage is unavailable. Browse cached history and keep local drafts; shared changes and new runs are paused.'
+          ? [
+              'Shared storage is unavailable. Browse cached history and keep local drafts; shared changes and new runs are paused.',
+              storage.postgresExplanation,
+            ]
+              .filter(Boolean)
+              .join(' ')
           : '');
     if (document.documentElement.dataset.projectIssueRequestEmbed === 'true') {
       $('request-embed-error').hidden = !message;
@@ -2535,7 +2540,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const label = menu.querySelector('summary');
     const open = menu.querySelector('[data-pr-open]');
     const review = menu.querySelector('[data-pr-review]');
-    label.textContent = (contribution ? 'Contribution PR #' : 'PR#') + pr.number;
+    label.textContent = contribution ? contributionPullRequestLabel(pr) : 'PR#' + pr.number;
     label.title = pr.title?.trim() || label.textContent;
     open.href = url;
     const files = new URL(url);
@@ -2545,6 +2550,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     review.href = files.href;
     if (contribution) {
       review.textContent = 'View files';
+      renderPullRequestIssues(menu, pr.issues);
     } else {
       menu.id = 'issue-pr-menu';
       label.id = 'issue-pr-label';
@@ -2553,9 +2559,25 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       review.title = 'Review and approve on GitHub';
     }
     menu.addEventListener('click', (event) => {
+      followFolderLink(event);
       if (event.target.closest('a')) menu.open = false;
     });
     return menu;
+  }
+
+  function contributionPullRequestLabel({ number, issues }) {
+    const numbers = issues.map((issue) => issue.issueNumber).filter((value) => value != null);
+    const pr = `PR #${number}`;
+    if (!numbers.length) return pr;
+    const prefix = numbers.length === 1 ? 'Issue' : 'Issues';
+    return `${prefix} ${numbers.map((value) => `#${value}`).join(', ')} ${pr}`;
+  }
+
+  function renderPullRequestIssues(menu, issues) {
+    const list = menu.querySelector('[data-pr-issues]');
+    list.hidden = !issues.length;
+    list.innerHTML = issues.map((issue) => `<li>${issueLink(issue)}</li>`).join('');
+    menu.querySelector('[data-pr-issues-empty]').hidden = Boolean(issues.length);
   }
 
   function renderTargetUpdate(environment) {

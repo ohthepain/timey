@@ -59,7 +59,7 @@ async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingPr
     const deliveryLink = delivery.getByRole('link', { name: 'Open', exact: true });
     await deliveryLink.click({ trial: true, timeout: 3000 });
     assert.equal(await deliveryLink.getAttribute('href'), 'https://github.com/test/fixture/pull/2');
-    const label = page.getByText('Contribution PR #1', { exact: true });
+    const label = page.getByText('Issue #9001 PR #1', { exact: true });
     const menu = page.locator('.issue-pr-menu').filter({ has: label });
     await label.click();
     const open = menu.getByRole('link', { name: 'Open', exact: true });

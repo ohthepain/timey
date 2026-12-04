@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
+import { recordLocalMergeConflict } from './flow-merge-state.mjs';
 import { saveLifecycle } from './lifecycle-store.mjs';
 import { repairableBlocker, retryInfrastructure } from './strategy-repair.mjs';
 
@@ -35,7 +36,7 @@ export async function synchronizeStrategyTarget(service, record) {
       'target-sync',
       'Preserve the saved issue changes in a commit, then merge the fetched target branch.'
     );
-  mergeTarget(work, target);
+  await mergeTarget(work, target, service.telemetry);
   return true;
 }
 
@@ -48,10 +49,11 @@ function targetIncluded(work, target) {
   }
 }
 
-function mergeTarget(work, target) {
+async function mergeTarget(work, target, telemetry) {
   try {
     git(work.checkout, 'merge', '--no-edit', target);
   } catch (error) {
+    await recordLocalMergeConflict(telemetry, work.checkout);
     throw repairableBlocker(
       'target-conflict',
       `Resolve the active merge from target ${target}, preserve both intended behaviors and commit it. ${error.stderr || error.message}`

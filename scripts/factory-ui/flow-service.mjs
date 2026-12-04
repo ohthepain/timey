@@ -247,10 +247,13 @@ function contributionPullRequests(root, flow) {
   if (!flow.bossBatch) return [];
   const config = bossDeliveryConfig(root);
   if (!config) return [];
-  const contributions = bossContributions(flow) ?? [];
-  return contributions
-    .filter(({ pr }) => Number.isSafeInteger(pr) && pr > 0)
-    .map(({ pr, title }) => ({ number: pr, title, url: `https://github.com/${config.repository}/pull/${pr}` }));
+  const contributions = (bossContributions(flow) ?? []).filter(({ pr }) => Number.isSafeInteger(pr) && pr > 0);
+  const byPullRequest = Map.groupBy(contributions, ({ pr }) => pr);
+  return Array.from(byPullRequest, ([number, entries]) => ({
+    number,
+    url: `https://github.com/${config.repository}/pull/${number}`,
+    issues: contributionIssues(entries),
+  }));
 }
 
 function bossContributions(flow) {
@@ -259,7 +262,16 @@ function bossContributions(flow) {
 
 function includedBossIssues(flow) {
   if (!flow.bossBatch) return;
-  return bossContributions(flow)?.map(({ id, title, number }) => ({ id, title, issueNumber: number })) ?? null;
+  const contributions = bossContributions(flow);
+  return contributions ? contributionIssues(contributions) : null;
+}
+
+function contributionIssues(contributions) {
+  const issues = new Map();
+  for (const { id, title, number } of contributions) {
+    if (id && !issues.has(id)) issues.set(id, { id, title: title || id, issueNumber: number });
+  }
+  return [...issues.values()];
 }
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
@@ -1303,7 +1315,7 @@ class IssueFlows {
         follows: !flow.destination?.branch,
         locked: Boolean(flow.destination?.pr || flowWorkspace(this.service, flow)?.pr || environment.pr),
         pr: displayedPullRequest(flow, environment.pr),
-        contributionPRs: contributionPullRequests(this.service.root, flow),
+        contributionPRs: contributionPullRequests(this.service.root, membershipFlow),
         proposedBranch: proposedDestination(flow, environment, bossBatch),
       },
       flowDefinitions,
@@ -4052,7 +4064,12 @@ class IssueFlows {
         const savedAttempt = savedBlock.attempts.find(({ id }) => id === attempt.id);
         Object.assign(savedAttempt, {
           status: 'blocked',
-          summary: 'The attempt was admitted, but storage disconnected before execution began.',
+          summary: [
+            'The attempt was admitted, but storage became unavailable before execution began.',
+            error.postgresExplanation,
+          ]
+            .filter(Boolean)
+            .join(' '),
           operationalBlocker: 'STORE_UNAVAILABLE',
           endedAt: new Date().toISOString(),
         });

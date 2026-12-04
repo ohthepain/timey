@@ -987,7 +987,7 @@ try {
     await removeSidebarOverflow(ids);
   });
   await check('Status pseudo-folders track project issues without moving them', () =>
-    issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, root })
+    issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, candidate, runner })
   );
   await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
@@ -1083,7 +1083,14 @@ try {
     })
   );
   await check(flowBrowserScenarioNames['--inbox-execution-status'], () =>
-    inboxStatusBrowserChecks({ page, service, screenshot, output, candidate })
+    inboxStatusBrowserChecks({
+      page,
+      service,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--merge-repair-rounds'], () => {
     ensureFixtureLifecycle();
@@ -1237,7 +1244,19 @@ try {
         await assertCleanBrowser();
       });
     } finally {
-      await removeBrowserIssue(project, id);
+      await poll(
+        async () => {
+          try {
+            await removeBrowserIssue(project, id);
+            return null;
+          } catch (error) {
+            if (error.code !== 'STORE_PENDING' || error.pending) throw error;
+            return error.message;
+          }
+        },
+        (pending) => pending === null,
+        'A pending storage operation kept the sidebar labels fixture from being deleted.'
+      );
     }
   });
   await check('Local notes capture and handoff preserve flow', async () => {
@@ -1376,13 +1395,14 @@ try {
     assert.equal(await page.locator('#issue-list').getByText('Unfiled', { exact: true }).count(), 0);
   });
   await check(flowBrowserScenarioNames['--sidebar-markdown'], async () => {
+    await page.goto('/');
     const tree = page.locator('#sidebar-file-tree');
     const sidebar = page.locator('.sidebar');
     for (const label of ['Files', 'System', 'Open'])
       assert.equal(await sidebar.getByText(label, { exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'Add Folder…', exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'New File', exact: true }).count(), 0);
-    await tree.locator('button[data-file-root="system-flow"][data-file-path=""]').first().click();
+    await tree.locator('a[data-file-root="system-flow"][data-file-path=""]').first().click();
     await page.getByRole('heading', { name: 'flow', exact: true }).waitFor();
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
     assert.equal(await page.locator('#graph-scroll').isVisible(), false);
@@ -1418,7 +1438,7 @@ try {
     await page.locator('#sidebar-file-submit').click();
     await page.locator('#sidebar-file-dialog').waitFor({ state: 'hidden' });
     assert.equal(readFileSync(join(project, 'user/Notes/checklist.md'), 'utf8'), '# Updated checklist');
-    await tree.locator('button[data-file-root="user"][data-file-path="Notes"]').click();
+    await tree.locator('a[data-file-root="user"][data-file-path="Notes"]').click();
     await page.getByRole('heading', { name: 'Notes', exact: true }).waitFor();
     page.once('dialog', (dialog) => void dialog.accept());
     await page.locator('#delete-sidebar-folder').click();
@@ -1754,7 +1774,7 @@ try {
     ensureFixtureLifecycle();
     const existing = '20261127-browser-existing-nickname';
     const legacyTitle = 'Organize practice recordings alphabetically for the entire project';
-    await writeBrowserIssue(project, {
+    await writeBrowserIssue(service, {
       id: existing,
       title: legacyTitle,
       body: 'Keep the full title in the issue view.',
@@ -1808,7 +1828,20 @@ try {
     await screenshot('issue-nickname');
     await saveNickname('');
     observations.push(await observe('Restored title default', finalTitle, finalTitle));
-    writeFileSync(join(output, 'issue-nicknames.json'), JSON.stringify(observations, null, 2) + '\n');
+    writeFileSync(
+      join(output, 'issue-nicknames.json'),
+      JSON.stringify(
+        {
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+          observations,
+        },
+        null,
+        2
+      ) + '\n'
+    );
   });
   const description =
     'Understand why the save button loses text\nDone: The text survives a reload.\nProof: Retained saved text.\nKnown facts: The problem occurs after refresh.\nConstraints: Reproduce before changing code.';

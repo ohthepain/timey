@@ -48,6 +48,13 @@ Postgres destination. The total covers the whole database. The list shows
 existing Factory storage tables, including their indexes, largest first.
 Select **Refresh** on a destination to read its current sizes again.
 
+When the database is unavailable, Factory explains whether it timed out waiting
+for a free connection, timed out opening one, or lost an open connection. It
+shows a general database error when it cannot identify the cause. Under
+**Diagnostics → Shared stores**, the failure record includes the category,
+elapsed time, and total, idle, and waiting pool counts at the time Factory
+observed the failure.
+
 ## Prepare S3
 
 1. Use the existing private artifact bucket. Set `FACTORY_ARTIFACTS_BUCKET` to its
