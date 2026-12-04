@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { startFactoryHttp } from './factory-http-fixture.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { createFlowObserver } from './factory-ui/flow-observer.mjs';
+import { digest } from './factory-ui/common.mjs';
 
 test('idle HTTP views retain GitHub state; Refresh and edits read current facts', async (t) => {
   const { root, service } = captureFixture(t);
@@ -97,3 +98,50 @@ test('idle HTTP views retain GitHub state; Refresh and edits read current facts'
   await get(endpoint);
   assert.equal(reads, 4, 'A retained merge caused another passive GitHub read.');
 });
+
+test(
+  'opening an issue renders the saved Flow while its first GitHub observation is pending',
+  { timeout: 6000 },
+  async (t) => {
+    const { root, service } = captureFixture(t);
+    await ensureProjectStores(service, { fresh: true });
+    const config = { provider: 'github', repository: 'fixture/repo', remote: 'origin', target: 'dev' };
+    writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+    const lookup = Promise.withResolvers();
+    const notified = Promise.withResolvers();
+    t.after(() => lookup.resolve(null));
+    const id = '20261025-existing';
+    const observation = join(root, '.issues/store-runtime/github-observations', digest(id) + '.json');
+    const provider = { config, inspect: () => lookup.promise };
+    service.flows = createIssueFlows(service, { deliveryOptions: { provider } });
+    const flow = service.flows.read(service.flows.selected(id));
+    flow.destination = { branch: 'dev', pr: 42 };
+    await service.flows.store.save(flow, flow.revision);
+    const { url, cookie } = await startFactoryHttp(t, service);
+    const notify = service.flowChanges.notify;
+    t.mock.method(service.flowChanges, 'notify', (kind, issue) => {
+      notify(kind, issue);
+      if (issue === id && existsSync(observation)) notified.resolve();
+    });
+    const endpoint = url + '/api/flow?issue=' + id + '&view=selected';
+    const read = async () => {
+      const response = await fetch(endpoint, { headers: { cookie }, signal: AbortSignal.timeout(3000) });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const initial = await read();
+    assert.equal(initial.issue.id, id);
+    assert.equal(initial.environment.pr, null);
+    assert.equal(initial.environment.remotePending, true);
+    lookup.resolve({
+      number: 42,
+      title: 'Observed PR',
+      head: { sha: 'candidate', repo: { full_name: config.repository } },
+      base: { ref: 'dev', repo: { full_name: config.repository } },
+    });
+    await notified.promise;
+    const observed = await read();
+    assert.equal(observed.environment.pr.title, 'Observed PR');
+    assert.equal(observed.environment.remotePending, false);
+  }
+);

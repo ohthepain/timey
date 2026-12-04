@@ -1104,7 +1104,7 @@ class IssueFlows {
       await Promise.all([
         this.visibleAnnotations(visibleIssues, issue),
         this.branchView(requestOnly),
-        observedFlow && this.observer.observe(observedFlow, { refresh }),
+        observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly }),
       ]);
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const index = await Promise.all(

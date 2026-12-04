@@ -146,6 +146,7 @@ test('preflight selects the snapshot, retained shard cases and grouped Node chec
     [
       ['--interface-state', '--sidebar-labels'],
       ['--workspace-open', '--project-settings-initialize', '--action-list-toggle'],
+      ['--project-discuss', '--project-discuss-disposition', '--inbox-discuss'],
     ]
   );
 });
@@ -201,4 +202,21 @@ test('a successful Early checks snapshot needs no named Node test in its output'
   });
   const report = JSON.parse(readFileSync(evidence.at(-1).path));
   assert.equal(report.checks[0].passed, true);
+});
+
+test('Merge replays a recorded formatting and Fallow checkpoint', async (t) => {
+  const fixture = gitFixture(t, 'timey-audit-replay-');
+  const target = commit(fixture, 'README.md', 'base\n');
+  const command = ['node', 'scripts/verify.mjs', '--work-checks', '--base', target];
+  const checkpoint = { ...record, name: 'Work checkpoint', command, expectedTests: undefined };
+  const head = commit(fixture, directory + '/work-checkpoint.json', JSON.stringify(checkpoint));
+  const evidence = await preflight(fixture, head, target, async ({ command: tool, args, log }) => {
+    assert.deepEqual([tool, ...args], command);
+    writeFileSync(log, 'PASS format-changed\nPASS fallow\n');
+  });
+  const report = JSON.parse(readFileSync(evidence.at(-1).path));
+  assert.deepEqual(
+    report.checks.map(({ command, passed }) => ({ command, passed })),
+    [{ command, passed: true }]
+  );
 });

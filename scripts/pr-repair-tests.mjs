@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import flowIntegration from './flow-integration-tests.json' with { type: 'json' };
-import { normalizeFocusedTests } from './verify-merge-checks.mjs';
+import { normalizeRepairCommand } from './verify-merge-checks.mjs';
 
 const manifest = '.github/pr-repair-tests.json';
 const records = '.github/pr-repair-tests';
@@ -114,7 +114,7 @@ if (!tests.length) {
   for (const test of tests) {
     if (typeof test.name !== 'string' || !test.name.trim() || /[\r\n]/.test(test.name))
       throw Error('Each PR repair test needs a single-line name.');
-    [test.command] = normalizeFocusedTests([test.command]);
+    test.command = normalizeRepairCommand(test);
     validateExpectedTests(test, test.command);
   }
   for (const test of tests) {

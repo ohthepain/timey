@@ -44,7 +44,7 @@ function legacyWorkspace(record = {}) {
 }
 export function createFlowObserver(service, options = {}) {
   const remote = new Map();
-  async function observe(flow, { refresh = false } = {}) {
+  async function observe(flow, { refresh = false, backgroundRemote = false } = {}) {
     const workspace = flowWorkspace(service, flow);
     const checkout = workspace?.checkout;
     const root = checkout && existsSync(checkout) ? checkout : service.root;
@@ -92,12 +92,16 @@ export function createFlowObserver(service, options = {}) {
     if (merged && !refresh) {
       result.pr = { ...merged, number: merged.pr };
     } else if (Number.isSafeInteger(number) || workspace?.branch) {
-      await observePR(flow, number, workspace?.branch, refresh);
-      Object.assign(result, currentIssueObservation(flow.issueId, number, remote.get(flow.issueId)?.value));
+      await observeRemote(flow, number, workspace?.branch, { refresh, backgroundRemote });
+      Object.assign(result, currentIssueObservation(flow.issueId, number, remote.get(flow.issueId)));
     }
     return result;
   }
-  async function observePR(flow, number, branch, refresh) {
+  function observeRemote(flow, number, branch, { refresh, backgroundRemote }) {
+    const observation = observePR(flow, number, branch, refresh);
+    if (!backgroundRemote || refresh) return observation;
+  }
+  function observePR(flow, number, branch, refresh) {
     const configPath = join(service.root, '.issues/issue-delivery-config.json');
     if (!existsSync(configPath)) return;
     const config = JSON.parse(readFileSync(configPath, 'utf8'));
@@ -118,8 +122,8 @@ export function createFlowObserver(service, options = {}) {
       cached = null;
     if (cached) remote.set(flow.issueId, cached);
     else remote.delete(flow.issueId);
-    if (cached?.pending) await cached.promise;
-    else if (refresh || !cached) await refreshPR(flow, number, branch, cached, { config, path, identity });
+    if (cached?.pending) return cached.promise;
+    if (refresh || !cached) return refreshPR(flow, number, branch, cached, { config, path, identity });
   }
   function refreshPR(flow, number, branch, previous, { config, path, identity }) {
     const cache = { identity, repository: config.repository, pending: true, value: previous?.value || {} };
@@ -140,16 +144,22 @@ export function createFlowObserver(service, options = {}) {
       .finally(() => {
         cache.pending = false;
         cache.value.remoteAttemptedAt = new Date().toISOString();
-        mkdirSync(join(service.root, '.issues/store-runtime/github-observations'), { recursive: true });
-        writeJson(path, { identity, repository: config.repository, value: cache.value });
+        try {
+          mkdirSync(join(service.root, '.issues/store-runtime/github-observations'), { recursive: true });
+          writeJson(path, { identity, repository: config.repository, value: cache.value });
+        } catch {
+          cache.value.remoteError ||= 'Factory could not save the GitHub observation.';
+        }
+        service.flowChanges?.notify('flow', flow.issueId);
       });
     return cache.promise;
   }
   return { observe };
 }
-function currentIssueObservation(issueId, number, observation = {}) {
+function currentIssueObservation(issueId, number, { value, pending = false } = {}) {
+  const observation = { ...value, remotePending: pending };
   if (!Number.isSafeInteger(number) && predatesIssueCapture(issueId, observationDate(observation.pr)))
-    return { ...observation, pr: null };
+    observation.pr = null;
   return observation;
 }
 

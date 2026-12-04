@@ -830,6 +830,9 @@ pass marker.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+For a failed formatting or Fallow checkpoint, a version 2 record can replay
+`node scripts/verify.mjs --work-checks --base <full commit SHA>` with the original
+comparison base. Merge preflight and CI accept the same checkpoint command.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone

@@ -6,7 +6,7 @@ import hierarchy from '../../.github/pr-repair-tests/flow-master-hierarchy.json'
 import sidebar from '../../.github/pr-repair-tests/flow-sidebar-labels.json' with { type: 'json' };
 import discussionSkills from '../../.github/pr-repair-tests/temporary-discussion-skills.json' with { type: 'json' };
 import blockModels from '../../.github/pr-repair-tests/flow-block-models.json' with { type: 'json' };
-import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
+import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
@@ -181,14 +181,14 @@ function readRepairCheck(checkout, head, manifest, record = JSON.parse(git(check
     typeof record.name === 'string' && /^[^\r\n]*\S[^\r\n]*$/.test(record.name),
     `${manifest} must declare a single-line check name.`
   );
-  const [command] = normalizeFocusedTests([record.command], candidateBrowserTestPolicy(checkout, head));
+  const command = normalizeRepairCommand(record, candidateBrowserTestPolicy(checkout, head));
   const [tool, script, ...args] = command;
   requireThat(
-    tool === 'node' && ['--test', 'scripts/flow-browser.mjs'].includes(script),
-    `${manifest} must declare a focused Node or Flow browser check.`
+    tool === 'node' && ['--test', 'scripts/flow-browser.mjs', 'scripts/verify.mjs'].includes(script),
+    `${manifest} must declare a focused Node or Flow browser check or a Work checkpoint.`
   );
   const check = { name: record.name, source: record.source, command };
-  if (script === 'scripts/flow-browser.mjs') return check;
+  if (script !== '--test') return check;
   return { ...check, expectedCases: expectedNodeCases(record, args) };
 }
 

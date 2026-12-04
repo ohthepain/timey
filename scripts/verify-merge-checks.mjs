@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { flowBrowserCiParts, flowBrowserOrderModifier, isFlowBrowserSelector } from './browser-scenario-policy.mjs';
 
 const fullFactory = 'test:factory';
@@ -140,4 +141,19 @@ export function normalizeFocusedTests(value, browserPolicy = defaultBrowserPolic
     unique.set(JSON.stringify(requireFocusedCommand(command, index, browserPolicy)), command);
   }
   return [...unique.values()];
+}
+
+export function normalizeRepairCommand({ version, command }, browserPolicy) {
+  const checkpoint = version === 2 ? workCheckpoint(command) : undefined;
+  return checkpoint ?? normalizeFocusedTests([command], browserPolicy)[0];
+}
+
+function workCheckpoint(command) {
+  const base = command?.[4];
+  if (isFullCommit(base) && isDeepStrictEqual(command, ['node', 'scripts/verify.mjs', '--work-checks', '--base', base]))
+    return command;
+}
+
+function isFullCommit(value) {
+  return typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 }

@@ -177,6 +177,7 @@ async function recoverOutcome(flows, flow, owner, environment) {
 }
 
 function shouldRefresh(environment) {
+  if (environment.remotePending) return false;
   const checkedAt = Date.parse(environment.remoteAttemptedAt) || 0;
   return Date.now() - checkedAt > 15000;
 }
