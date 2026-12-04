@@ -1376,6 +1376,7 @@ try {
     assert.equal(await page.locator('#issue-list').getByText('Unfiled', { exact: true }).count(), 0);
   });
   await check(flowBrowserScenarioNames['--sidebar-markdown'], async () => {
+    await page.goto('/');
     const tree = page.locator('#sidebar-file-tree');
     const sidebar = page.locator('.sidebar');
     for (const label of ['Files', 'System', 'Open'])
