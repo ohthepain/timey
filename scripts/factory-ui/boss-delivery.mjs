@@ -233,8 +233,13 @@ function contributionStatus(target, issue) {
     branch: batch.branch,
     branches: contributionBranches(batch, entry),
     status: integrationStatus(batch, integrated),
+    delivery: contributionDelivery(batch.delivery, target.branch),
     issueReady: Boolean(batch.issueReady),
   };
+}
+
+function contributionDelivery(delivery, branch) {
+  if (delivery) return { branch, ...delivery };
 }
 
 function deferredStatus({ batch, deferralId, reason }) {

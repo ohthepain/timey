@@ -57,6 +57,7 @@ import {
   mergedIssueState,
   observedMergeReceipt,
 } from './merged-issue.mjs';
+import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { mergeTiming } from './flow-merge-timing.mjs';
 import { confirmedBossBatchMerge, finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
@@ -245,10 +246,19 @@ function contributionPullRequests(root, flow) {
   if (!flow.bossBatch) return [];
   const config = bossDeliveryConfig(root);
   if (!config) return [];
-  const contributions = mergedDelivery(flow)?.bossContributions ?? flow.bossContributions ?? [];
+  const contributions = bossContributions(flow) ?? [];
   return contributions
     .filter(({ pr }) => Number.isSafeInteger(pr) && pr > 0)
     .map(({ pr, title }) => ({ number: pr, title, url: `https://github.com/${config.repository}/pull/${pr}` }));
+}
+
+function bossContributions(flow) {
+  return mergedDelivery(flow)?.bossContributions ?? flow.bossContributions;
+}
+
+function includedBossIssues(flow) {
+  if (!flow.bossBatch) return;
+  return bossContributions(flow)?.map(({ id, title, number }) => ({ id, title, issueNumber: number })) ?? null;
 }
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
@@ -986,23 +996,42 @@ class IssueFlows {
   agentApprovals(issueId) {
     return this.executor.approvals ? this.executor.approvals(issueId) : [];
   }
+  async issueResolved(issue, flow = this.read(issue), bossBatch) {
+    if (this.service.reviewMode === 'preview' || issue.closed || issue.state === 'needs-approval') return false;
+    const merge = mergedDelivery(flow);
+    const legacy = !flow.reopen && !flow.discarded && this.service.lifecycleRuns?.[issue.id]?.work;
+    if (!merge && !legacy && !flow.bossContribution) return false;
+    const contribution = bossBatch ?? ((flow.bossContribution || merge?.batch) && (await this.bossContribution(flow)));
+    if (!merge && !flow.bossContribution && legacy) return Boolean(resolvedStrategyDelivery(legacy));
+    return Boolean(resolvedDelivery(flow, contribution));
+  }
+  async requireResolved(id) {
+    requireThat(await this.issueResolved(this.selected(id)), resolutionRequired);
+  }
   async badgedList(result, rows = this.issues()) {
     const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
     const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
     return {
       ...result,
-      issues: result.issues.map((row) => {
-        const issue = issueById.get(row.id) ?? row;
-        const path = this.store.path(row.id);
-        const flow = existsSync(path) ? this.store.read(issue, flowTarget(this.service.root)) : undefined;
-        const approvals = this.agentApprovals(row.id);
-        return {
-          ...row,
-          badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
-          incomingReferenceCount: incoming.get(row.id)?.length,
-        };
-      }),
+      issues: await Promise.all(
+        result.issues.map(async (row) => {
+          const issue = issueById.get(row.id) ?? row;
+          const open = issue.location === 'open' && !issue.closed;
+          let flow;
+          if (existsSync(this.store.path(row.id))) {
+            flow = open ? this.read(issue) : this.store.read(issue, flowTarget(this.service.root));
+          }
+          const resolved = open && (await this.issueResolved(issue, flow));
+          const approvals = this.agentApprovals(row.id);
+          return {
+            ...row,
+            ...(resolved && { status: 'resolved' }),
+            badges: issueBadges(issue, index, { masterId: row.masterId, approvals, flow, root: this.service.root }),
+            incomingReferenceCount: incoming.get(row.id)?.length,
+          };
+        })
+      ),
       ...(warning && { annotationsWarning: warning }),
     };
   }
@@ -1017,6 +1046,7 @@ class IssueFlows {
     agentApprovals,
     environment,
     flow,
+    resolved,
   }) {
     const id = issue.id;
     const selectedRow =
@@ -1030,8 +1060,9 @@ class IssueFlows {
       root: this.service.root,
     });
     if (requestOnly) data.issues = [selectedRow];
-    if (!['closed', 'needs-approval'].includes(selectedRow.status) && !this.active.has(id)) {
-      if (environment.pr?.mergedAt) selectedRow.status = 'merged';
+    if (resolved) selectedRow.status = 'resolved';
+    else if (!['closed', 'needs-approval'].includes(selectedRow.status) && !this.active.has(id)) {
+      if (mergedDelivery(savedFlow)) selectedRow.status = 'merged';
       else if (
         selectedRow.status === 'ready-to-merge' &&
         !flow.blocks.some((block) => flowVerificationHead(block) === environment.head)
@@ -1068,6 +1099,7 @@ class IssueFlows {
     const resolveFolder = folderSnapshot.resolve;
     const readFlow = (issue) => this.read(issue, catalog, assignableFolders, resolveFolder);
     const observedFlow = issue && readFlow(issue);
+    const closureWasBusy = this.closureBusy(id);
     const [{ records: annotations, incoming, warning: annotationsWarning }, branchView, environment] =
       await Promise.all([
         this.visibleAnnotations(visibleIssues, issue),
@@ -1075,8 +1107,13 @@ class IssueFlows {
         observedFlow && this.observer.observe(observedFlow, { refresh }),
       ]);
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
-    const index = visibleIssues.map((issue) =>
-      this.indexIssue(issue, issue.id === id ? observedFlow : readFlow(issue), issues, resolveFolder, badgeIndex)
+    const index = await Promise.all(
+      visibleIssues.map(async (issue) => {
+        const flow = issue.id === id ? observedFlow : readFlow(issue);
+        const row = this.indexIssue(issue, flow, issues, resolveFolder, badgeIndex);
+        if (issue.id !== id && (await this.issueResolved(issue, flow))) row.status = 'resolved';
+        return row;
+      })
     );
     const data = {
       ...storage,
@@ -1110,11 +1147,12 @@ class IssueFlows {
     }
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
-    const closureWasBusy = this.closureBusy(id);
     this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
     const savedFlow = delivery.flow;
     const bossBatch = await this.bossContribution(savedFlow);
+    const resolved = await this.issueResolved(issue, readFlow(issue), bossBatch);
+    const membershipFlow = await this.withBossContributions(savedFlow);
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
     assignBlockSkills(flow, catalog, issueSettings);
@@ -1133,6 +1171,7 @@ class IssueFlows {
       agentApprovals,
       environment,
       flow,
+      resolved,
     });
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
@@ -1164,7 +1203,8 @@ class IssueFlows {
         badges: selectedRow.badges,
         incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow, bossBatch),
-        bossBatch,
+        bossBatch: visibleBossContribution(bossBatch),
+        includedIssues: includedBossIssues(membershipFlow),
         closure: issue.closure,
       },
       flow,
@@ -1191,7 +1231,7 @@ class IssueFlows {
         .map((record) => this.annotationWithVersion(record)),
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
-      closurePreview: await this.closurePreview(issue, savedFlow, proofWorkspace?.checkout, requestOnly),
+      closurePreview: this.closurePreview(issue, membershipFlow, proofWorkspace?.checkout, requestOnly, resolved),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
       runRequest: runRequest && { state: runRequest.state, blockId: runRequest.blockId, reason: runRequest.reason },
@@ -1305,7 +1345,8 @@ class IssueFlows {
   bossContribution(flow) {
     const { projectStores, storeStatus, root } = this.service;
     if (storeStatus?.unavailable || !projectStores?.coordination) return mergedDelivery(flow)?.batch;
-    if (deliveryTarget(flow).branch !== 'number_2' || flow.bossBatch) return;
+    if (flow.bossBatch) return;
+    if (!flow.bossContribution && !mergedDelivery(flow)?.batch && deliveryTarget(flow).branch !== 'number_2') return;
     const config = bossDeliveryConfig(root);
     if (config)
       return new BossDelivery(projectStores.coordination, config.repository, 'number_2').contribution(flow.issueId);
@@ -1317,7 +1358,8 @@ class IssueFlows {
     );
   }
   async observedDelivery(issue, flow, environment, catalog, { background = false } = {}) {
-    if (flow.bossBatch && environment.pr?.branch !== deliveryTarget(flow).branch) return flow;
+    if ((flow.bossBatch || environment.pr?.mergedAt) && environment.pr?.branch !== deliveryTarget(flow).branch)
+      return flow;
     if (await this.observedBatchBase(flow, environment.pr?.branch)) return flow;
     const merged = mergedDelivery(flow) ? null : observedMergeReceipt(environment.pr);
     const visible = merged && !flow.bossBatch ? { ...flow, merged } : flow;
@@ -1358,11 +1400,12 @@ class IssueFlows {
   }
   async retainMerge(issue, flow, pr) {
     const receipt = observedMergeReceipt(pr);
-    if (mergedDelivery(flow) || !receipt) return false;
+    if (mergedDelivery(flow) || !receipt || receipt.branch !== deliveryTarget(flow).branch) return false;
     const merged = flow.bossBatch ? await confirmedBossBatchMerge(this, flow, receipt) : receipt;
     if (!merged) return false;
     const current = this.store.read(issue, flowTarget(this.service.root), this.catalog.read().entries);
     if (flow.bossBatch && current.revision !== flow.revision) return false;
+    if (mergedDelivery(current) || receipt.branch !== deliveryTarget(current).branch) return false;
     current.merged = merged;
     await this.store.save(current, current.revision);
     this.pause(issue.id, 'This issue has merged. Close it when ready.');
@@ -1377,7 +1420,8 @@ class IssueFlows {
       !observed.remoteError,
       'Cannot confirm whether this PR merged. Refresh its GitHub status before editing.'
     );
-    if (await this.observedBatchBase(flow, observed.pr?.branch)) return flow;
+    if (observed.pr?.branch !== deliveryTarget(flow).branch || (await this.observedBatchBase(flow, observed.pr.branch)))
+      return flow;
     if (
       observed.pr?.mergedAt &&
       this.service.projectStores &&
@@ -1454,6 +1498,7 @@ class IssueFlows {
     return retained ? readShownFile(this.service.root, retained) : readShownFile(root, path);
   }
   async manualClosureArtifact(id, revision) {
+    await this.requireResolved(id);
     const issue = this.selected(id);
     const children = groupChildren(issue);
     if (children.length)
@@ -1493,8 +1538,8 @@ class IssueFlows {
   closureBusy(id) {
     return this.active.has(id) || this.closureTasks.has(id);
   }
-  async closureProofFlow(flow) {
-    if (!flow.bossBatch || flow.bossContributions || mergedDelivery(flow)?.bossContributions) return flow;
+  async withBossContributions(flow) {
+    if (!flow.bossBatch || bossContributions(flow)) return flow;
     const { projectStores, storeStatus, root } = this.service;
     if (storeStatus?.unavailable || !projectStores?.coordination) return flow;
     const config = bossDeliveryConfig(root);
@@ -1505,11 +1550,11 @@ class IssueFlows {
       return { ...flow, bossContributions: await bossContributionSnapshot(this.service, batch) };
     return flow;
   }
-  async closurePreview(issue, flow, checkout, requestOnly) {
+  closurePreview(issue, flow, checkout, requestOnly, resolved) {
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
-    const groupProof = groupClosureProof(this.service.root, issue, await this.closureProofFlow(flow), checkout);
-    return groupProof ? { ...preview, groupProof } : preview;
+    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout);
+    return { ...preview, resolved, ...(groupProof && { groupProof }) };
   }
   closurePending(id) {
     const path = this.store.path(id);
@@ -1530,13 +1575,14 @@ class IssueFlows {
     requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
+    if ((input.resolution ?? 'fixed') === 'fixed') await this.requireResolved(issue.id);
     if (groupChildren(issue).length && (input.resolution ?? 'fixed') === 'fixed') {
       requireThat(!input.automatic, 'Accept the master issue explicitly before closing its attached sub-issues.');
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
     if (issue.issue_group || flow.bossBatch) await hydrateProjectEvidence(this.service, issue.id);
-    const proofFlow = await this.closureProofFlow(flow);
+    const proofFlow = await this.withBossContributions(flow);
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
     const groupProof = groupClosureProof(
       this.service.root,
@@ -1592,10 +1638,7 @@ class IssueFlows {
         { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true }
       );
     } catch (error) {
-      if (!this.selected(issue.id).closed) {
-        delete flow.closing;
-        await this.store.save(flow, this.read(issue).revision);
-      }
+      await this.rollbackClosure(issue.id, flow.closing.id);
       throw error;
     }
     const closedFlow = this.read(this.selected(issue.id));
@@ -1605,6 +1648,14 @@ class IssueFlows {
     this.pause(issue.id, 'Issue closed');
     this.resumeClosure(issue.id);
     return result;
+  }
+  async rollbackClosure(id, closingId) {
+    const issue = this.selected(id);
+    if (issue.closed) return;
+    const flow = this.read(issue);
+    if (flow.closing?.id !== closingId) return;
+    delete flow.closing;
+    await this.store.save(flow, flow.revision, { purpose: 'closure' });
   }
   requireReopen(input) {
     const issue = this.selected(input.issueId);
@@ -3658,6 +3709,14 @@ class IssueFlows {
     return started;
   }
 
+  freezeExecutionSettings(issue, flow, block, closureId) {
+    if (flow.executionSettings || (closureId && mergedDelivery(flow))) return;
+    const settings = this.issueSettings(issue, flow);
+    requireValidExecutionSettings(settings, block.model);
+    flow.executionSettings = { values: settings.values, sources: settings.sources, basis: settings.basis };
+    flow.resolvedBranch = settings.values.branch;
+  }
+
   async start(issue, flow, input, catalog, publication = null, stacked = null) {
     if (!stacked && this.runCapacity.queue() && !this.runCapacity.slots.has(issue.id)) {
       const intent = {
@@ -3723,12 +3782,7 @@ class IssueFlows {
     if (!builtInStackWork) await assertBlockModelAvailable(this.service, issue, flow, block);
     if (builtInStackWork)
       requireThat(!input.workIssueIds, 'Stacked Master Work runs all eligible attached sub-issues.');
-    if (!flow.executionSettings) {
-      const settings = this.issueSettings(issue, flow);
-      requireValidExecutionSettings(settings, block.model);
-      flow.executionSettings = { values: settings.values, sources: settings.sources, basis: settings.basis };
-      flow.resolvedBranch = settings.values.branch;
-    }
+    this.freezeExecutionSettings(issue, flow, block, input.closureId);
     await prepareInvestigationBlock(this, issue, flow, block, input);
     await prepareMissingBatchWorkspace(this.service, flow, block.kind);
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
@@ -4976,6 +5030,12 @@ function selectedHumanInput(issue, flow, agentApproval, workspace, active) {
   if (active || issue.closed || mergedDelivery(flow)) return null;
   const pending = pendingBranchDecision(workspace?.checkout);
   return pending && pending.token === input?.token ? input : (pending ?? null);
+}
+
+function visibleBossContribution(batch) {
+  if (!batch) return batch;
+  const { delivery: _delivery, ...status } = batch;
+  return status;
 }
 
 function flowIndexState(flow, issue, active) {

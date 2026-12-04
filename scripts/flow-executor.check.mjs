@@ -9,7 +9,16 @@ import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
+import fs, {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -22,6 +31,7 @@ import { runRetro } from './factory-ui/flow-retro.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 import { collectEvidence, hydrateEvidence, registerEvidenceResolver } from './factory-ui/stores/evidence.mjs';
 import { BlockCatalog } from './factory-ui/block-catalog.mjs';
+import { readProjectPreferences, saveProjectPreferences } from './factory-ui/project-preferences.mjs';
 import { blockDetails, definitionMap } from './factory-ui/flow-block-data.mjs';
 import {
   conversationMessages,
@@ -142,9 +152,11 @@ function fixture(t, options = {}) {
     blocks: [],
   };
   const progress = [];
+  const attempts = [];
   let n = 0;
   function run(kind = 'work', changes = {}) {
     const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [] };
+    attempts.push(attempt);
     const block = {
       id: 'block-' + kind,
       kind,
@@ -182,6 +194,7 @@ function fixture(t, options = {}) {
     executor,
     connection,
     calls,
+    attempts,
     issue,
     flow,
     run,
@@ -1011,6 +1024,114 @@ test('missing saved checkout blocks instead of silently replacing it', async (t)
   assert.equal(f.calls.length, 0);
 });
 
+test('Work checkout retry recreates a missing checkout for a saved issue branch', async (t) => {
+  const f = fixture(t);
+  const { workspace } = await f.run('understand');
+  const inCheckout = (...args) =>
+    execFileSync('git', ['-C', workspace.checkout, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
+  writeFileSync(join(workspace.checkout, 'source.txt'), 'Saved issue work.\n');
+  inCheckout('commit', '-am', 'Issue work');
+  const head = inCheckout('rev-parse', 'HEAD');
+  f.git('worktree', 'remove', workspace.checkout);
+
+  const retried = await f.run('work', { continuing: true });
+  assert.deepEqual(retried.workspace, workspace);
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
+  assert.equal(inCheckout('rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(join(workspace.checkout, 'source.txt'), 'utf8'), 'Saved issue work.\n');
+});
+
+test('Work checkout retry reports the other worktree and preserves its dirty files and branch', async (t) => {
+  const f = fixture(t);
+  const { workspace } = await f.run('understand');
+  const elsewhere = join(f.root, '.issues', 'other checkout');
+  f.git('worktree', 'move', workspace.checkout, elsewhere);
+  writeFileSync(join(elsewhere, 'source.txt'), 'Uncommitted work.\n');
+  writeFileSync(join(elsewhere, 'untracked.txt'), 'Untracked work.\n');
+  const head = f.git('rev-parse', workspace.branch);
+  const registry = f.git('worktree', 'list', '--porcelain');
+  const turns = f.calls.filter(({ method }) => method === 'turn').length;
+
+  await assert.rejects(f.run('work', { continuing: true }), (error) => {
+    assert.ok(error.message.includes(workspace.branch));
+    assert.ok(error.message.includes(elsewhere));
+    assert.match(error.message, /move .* back .* retry Work/i);
+    return true;
+  });
+  assert.equal(f.git('worktree', 'list', '--porcelain'), registry);
+  assert.equal(f.git('rev-parse', workspace.branch), head);
+  assert.equal(readFileSync(join(elsewhere, 'source.txt'), 'utf8'), 'Uncommitted work.\n');
+  assert.equal(readFileSync(join(elsewhere, 'untracked.txt'), 'utf8'), 'Untracked work.\n');
+  assert.equal(f.calls.filter(({ method }) => method === 'turn').length, turns);
+
+  writeFileSync(join(elsewhere, 'source.txt'), 'Initial source.\n');
+  rmSync(join(elsewhere, 'untracked.txt'));
+  f.git('worktree', 'move', elsewhere, workspace.checkout);
+  await f.run('work', { continuing: true });
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
+});
+
+test('Work checkout retry preserves an unrelated branch after a legacy failed reservation', async (t) => {
+  const f = fixture(t);
+  const branch = 'codex/issue-4';
+  const checkout = join(f.root, '.issues/issue-work', f.issue.id);
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('branch', branch, base);
+  f.git('switch', branch);
+  writeFileSync(join(f.root, 'source.txt'), 'Unrelated committed work.\n');
+  f.git('commit', '-am', 'Unrelated work');
+  const unrelated = f.git('rev-parse', 'HEAD');
+  f.git('switch', 'dev');
+  await assert.rejects(f.run('work'), /already exists/);
+  f.service.lifecycleRuns[f.issue.id] = { issueId: f.issue.id, chatCheckout: { checkout, branch, base } };
+  f.flow.blocks = [
+    {
+      kind: 'work',
+      attempts: [
+        {
+          status: 'blocked',
+          summary: `Command failed: git -C ${f.root} worktree add -b ${branch} ${checkout} ${base}\nfatal: a branch named '${branch}' already exists\n`,
+        },
+      ],
+    },
+  ];
+  const registry = f.git('worktree', 'list', '--porcelain');
+  for (let retry = 0; retry < 2; retry++) {
+    await assert.rejects(f.run('work', { continuing: true }), /already exists.*ownership.*Rename.*retry Work/s);
+  }
+  assert.equal(f.git('rev-parse', branch), unrelated);
+  assert.equal(f.git('worktree', 'list', '--porcelain'), registry);
+  assert.equal(existsSync(checkout), false);
+  assert.equal(
+    f.calls.some(({ method }) => method === 'turn'),
+    false
+  );
+
+  f.git('branch', '-m', branch, 'unrelated-work');
+  await f.run('work', { continuing: true });
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, checkout);
+  assert.equal(f.git('rev-parse', 'unrelated-work'), unrelated);
+  assert.equal(f.git('show', 'unrelated-work:source.txt'), 'Unrelated committed work.');
+});
+
+test('Work checkout retry preserves a stale worktree registration and its staged changes', async (t) => {
+  const f = fixture(t);
+  const { workspace } = await f.run('understand');
+  writeFileSync(join(workspace.checkout, 'source.txt'), 'Staged issue work.\n');
+  execFileSync('git', ['-C', workspace.checkout, 'add', 'source.txt']);
+  const backup = join(f.root, '.issues', 'checkout-backup');
+  renameSync(workspace.checkout, backup);
+  const registry = f.git('worktree', 'list', '--porcelain');
+  await assert.rejects(f.run('work', { continuing: true }), /still registers.*Restore.*retry Work/s);
+  assert.equal(f.git('worktree', 'list', '--porcelain'), registry);
+  assert.equal(existsSync(workspace.checkout), false);
+  renameSync(backup, workspace.checkout);
+  assert.equal(
+    execFileSync('git', ['-C', workspace.checkout, 'show', ':source.txt'], { encoding: 'utf8' }),
+    'Staged issue work.\n'
+  );
+});
+
 test('stop during uncertain chat startup returns without creating a replacement chat', async (t) => {
   const f = fixture(t);
   const abort = new AbortController();
@@ -1157,8 +1278,8 @@ function mergeFixture(
         return JSON.stringify({ data: { repository: { pullRequest: {} } } });
       },
       async findIssueBranchPR(branch) {
-        await onLookup?.();
-        return pullRequest(branch);
+        const result = await onLookup?.(pullRequest(branch));
+        return result === undefined ? pullRequest(branch) : result;
       },
       async ready(pr, branch, head, settings) {
         assert.equal(head, pr.head.sha);
@@ -2394,6 +2515,32 @@ test('Automatic Merge can continue from a previously saved approval handoff', as
 
   assert.equal(merged.result.revision, 'actual-merge');
   assert.equal(merged.result.mergeConfirmation, undefined);
+});
+
+test('Merge retry reports an actionable result when the saved PR lookup returns null', async (t) => {
+  let prMissing = false;
+  const f = mergeFixture(t, {
+    onLookup(pr) {
+      return prMissing ? null : pr;
+    },
+  });
+  await f.run('understand');
+  const prepared = await f.run('merge', humanFirstMerge);
+  assert.equal(prepared.status, 'blocked');
+
+  prMissing = true;
+  await assert.rejects(
+    f.run('merge', {
+      attempts: [approvalAttempt(prepared)],
+      continuing: true,
+    }),
+    (error) => {
+      assert.match(error.message, /No PR exists for .* Publish the issue PR first\./);
+      assert.notEqual(error.code, 'FACTORY_BUG');
+      assert.doesNotMatch(error.message, /Cannot destructure property 'html_url'/);
+      return true;
+    }
+  );
 });
 
 test('Merge pushes each new candidate, then expires approval if the target moves again', async (t) => {
@@ -4056,13 +4203,41 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
     },
   });
   await f.run('understand');
+  f.flow.executionSettings = {
+    values: { skill: 'sample', model: 'gpt-6.1-sol', effort: 'high' },
+    sources: {},
+    basis: 'merge-repair-settings-fixture',
+  };
+  const preferences = readProjectPreferences(f.root);
+  saveProjectPreferences(f.service, {
+    revision: preferences.revision,
+    mergeRepairs: { skill: 'poteto-mode', model: 'gpt-6-luna', effort: 'low' },
+  });
+  const originalCall = f.connection.call.bind(f.connection);
+  f.connection.call = async (method, params) => {
+    const result = await originalCall(method, params);
+    if (method === 'skills/list')
+      result.data[0].skills.push({ name: 'poteto-mode', path: join(f.root, '.issues/sample-skill.md'), enabled: true });
+    return result;
+  };
   const child = { id: 'dictation', title: 'Dictation', requestedProof: 'Dictate a sentence with the live microphone.' };
   f.issue.issue_group = { children: [child] };
   const declarations = [{ id: child.id, check: child.requestedProof, source: 'live-observation' }];
   const turn = f.connection.turn.bind(f.connection);
+  let workSettings;
   f.connection.turn = async (...args) => {
     const input = JSON.parse(args[2]);
+    if (!input.failure) {
+      workSettings = { settings: args[5] };
+      return turn(...args);
+    }
     assert.match(input.failure, /Failed checks: test/);
+    assert.ok(
+      args[4].some(
+        (skill) => skill.name === 'poteto-mode' || skill.text?.includes('Selected project skill: poteto-mode')
+      )
+    );
+    assert.deepEqual(args[5], { model: 'gpt-6-luna', effort: 'low' });
     const check = input.failedChecks.find((check) => check.name === 'browser');
     assert.match(readFileSync(check.log, 'utf8'), /GitHub-only browser failure/);
     assert.ok(check.log.startsWith(f.flow.workspace.checkout));
@@ -4079,6 +4254,25 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
   const result = await f.run('merge');
   assert.equal(downloads, 1);
   assert.equal(result.result.revision, 'actual-merge');
+  const repairIndex = JSON.parse(
+    readFileSync(result.evidence.find(({ label }) => label === 'Merge repair index').path, 'utf8')
+  );
+  const repairResult = JSON.parse(readFileSync(repairIndex.attempts[0].result.path, 'utf8'));
+  assert.deepEqual(repairResult.workerSettings, {
+    skill: 'poteto-mode',
+    model: 'gpt-6-luna',
+    effort: 'low',
+  });
+  assert.deepEqual(f.attempts.at(-1).details.find(({ key }) => key === 'mergeRepairSettings').value, {
+    round: 1,
+    skill: 'poteto-mode',
+    model: 'gpt-6-luna',
+    effort: 'low',
+  });
+  await f.run('work', { skill: 'poteto-mode', skillExplicit: false });
+  assert.deepEqual(workSettings, {
+    settings: { model: 'gpt-6.1-sol', effort: 'high' },
+  });
   assert.deepEqual(
     result.result.liveProofRequirements.map(({ id, check, source }) => ({ id, check, source })),
     declarations
@@ -4415,6 +4609,10 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
           code: 'ci-failure',
           githubChecks: [{ name: 'Verify', url: runUrl }],
         });
+      },
+      browser({ args, log }) {
+        assert.deepEqual(args, ['--test', 'verify.mjs']);
+        writeFileSync(log, 'The focused check passed on the repaired candidate.\n');
       },
       github(args) {
         if (args[1].endsWith('/actions/runs/90')) return JSON.stringify({ head_sha: original, run_attempt: 2 });

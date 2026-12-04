@@ -1,10 +1,11 @@
 import { fixtureRoute } from './flow-browser-routes.mjs';
 import assert from 'node:assert/strict';
-import { cpSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './factory-ui/common.mjs';
+import { deliveryTarget } from './factory-ui/flow-block-data.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
-import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
+import { withBrowserScenarioFixture, withProjectIssuesMode } from './flow-browser-scenario-fixture.mjs';
 import { writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 export async function manualCloseBrowserChecks({ page, project, service, output, root, poll, screenshot }) {
@@ -23,6 +24,8 @@ export async function manualCloseBrowserChecks({ page, project, service, output,
                   pr: 91,
                   revision: 'confirmed-merge',
                   head: 'verified-head',
+                  branch: 'dev',
+                  mergedAt: new Date().toISOString(),
                   url: 'https://github.com/test/fixture/pull/91',
                 }
               : {},
@@ -84,6 +87,7 @@ export async function manualCloseBrowserChecks({ page, project, service, output,
         })
       );
     }
+    const bulkClosure = await checkResolvedBulkClosure({ page, project, service, poll, screenshot });
     writeFileSync(
       join(output, 'manual-close.json'),
       JSON.stringify(
@@ -93,11 +97,76 @@ export async function manualCloseBrowserChecks({ page, project, service, output,
           fixture: 'Real Flow service and browser with a fixture executor replacing external Merge and Cleanup.',
           executions,
           observations,
+          bulkClosure,
         },
         null,
         2
       )
     );
+  });
+}
+
+async function seedResolvedIssue(service, id, label, revision) {
+  await writeBrowserIssue(service, { id, title: label, body: 'Committed as ' + revision });
+  const { flows } = service;
+  const flow = flows.read(flows.selected(id));
+  flow.merged = { pr: 92, revision, branch: deliveryTarget(flow).branch, mergedAt: new Date().toISOString() };
+  await flows.store.save(flow, flow.revision);
+}
+
+async function checkResolvedBulkClosure({ page, project, service, poll, screenshot }) {
+  const revision = git(project, 'rev-parse', 'HEAD');
+  const ids = ['one', 'two', 'retro', 'untouched'].map((suffix) => '20261122-resolved-bulk-' + suffix);
+  const [first, second, retro, untouched] = ids;
+  for (const [index, title] of [
+    'Bulk plain one',
+    'Bulk plain two',
+    'Bulk retro',
+    'Unselected resolved issue',
+  ].entries())
+    await seedResolvedIssue(service, ids[index], title, revision);
+  return withProjectIssuesMode(page, async () => {
+    await page.goto('/?projectTab=issues');
+    const frame = page.frameLocator('#project-issues iframe');
+    await frame.getByRole('button', { name: 'Resolved', exact: true }).click();
+    const select = (id) => frame.locator(`[data-select-issue="${id}"]`);
+    const close = frame.getByRole('button', { name: 'Close', exact: true });
+    const search = frame.getByRole('searchbox', { name: 'Search issues' });
+    await select(untouched).waitFor();
+    assert.equal(await close.count(), 0);
+    await search.fill('Bulk plain');
+    await frame.getByRole('button', { name: 'Select all', exact: true }).click();
+    assert.equal(await select(first).isChecked(), true);
+    assert.equal(await select(second).isChecked(), true);
+    const dialog = frame.getByRole('dialog', { name: 'Close resolved issues' });
+    await close.click();
+    await dialog.getByText('Close as Fixed without Retro.', { exact: false }).waitFor();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(service.flows.selected(first).closed, false);
+    await close.click();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await dialog.getByText('Closed.', { exact: false }).last().waitFor();
+    await dialog.getByRole('button', { name: 'Dismiss' }).click();
+    for (const id of [first, second]) await select(id).waitFor({ state: 'detached' });
+    await search.fill('');
+    await select(retro).check();
+    await frame.getByRole('button', { name: 'Close with retro(s)', exact: true }).click();
+    await screenshot('resolved-bulk-closure-confirmation');
+    await dialog.getByRole('button', { name: 'Close with retro(s)', exact: true }).click();
+    await dialog.getByText('Closed with Retro.', { exact: false }).waitFor();
+    await dialog.getByRole('button', { name: 'Dismiss' }).click();
+    for (const id of [first, second, retro]) {
+      const issue = service.flows.selected(id);
+      assert.equal(issue.closure.reason, 'fixed');
+      await poll(
+        () => service.flows.read(service.flows.selected(id)).closing?.complete,
+        Boolean,
+        'Bulk closure did not finish.'
+      );
+      assert.equal(service.flows.read(issue).closing.retro, id === retro);
+    }
+    assert.equal(service.flows.selected(untouched).closed, false);
+    return { closedWithoutRetro: [first, second], closedWithRetro: retro, leftOpen: untouched };
   });
 }
 
@@ -120,7 +189,20 @@ async function checkAutomaticClose({ page, flows, id, close, poll, screenshot })
 
 async function checkManualClose({ page, flows, id, close, screenshot }) {
   assert.equal(flows.selected(id).closed, false);
-  await close.waitFor();
+  await page
+    .locator('#issue-subtitle')
+    .filter({ hasText: /^Resolved\b/ })
+    .waitFor();
+  await withProjectIssuesMode(page, async () => {
+    await page.getByRole('tab', { name: 'Issues', exact: true }).click();
+    const issues = page.frameLocator('#project-issues iframe');
+    await issues.getByRole('button', { name: 'Resolved', exact: true }).click();
+    const issueRow = issues.locator('[data-issue-row="' + id + '"]');
+    await issueRow.getByText('Resolved', { exact: true }).waitFor();
+    await screenshot('factory-merge-resolved-issues');
+    await issueRow.getByRole('link').click();
+    await close.waitFor();
+  });
   assert.equal(await close.isEnabled(), true);
   const beforeClose = await close.evaluate((button) => {
     const prompt = button.closest('.graph-manual-close');
@@ -177,6 +259,7 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   await checkLostCloseResponse({ page, dialog, close, flows, id });
   return {
     automatic: false,
+    resolvedInFlowAndIssues: true,
     closed: true,
     confirmationOpened: true,
     cancellationKeptOpen: true,
@@ -223,6 +306,8 @@ async function checkLostCloseResponse({ page, dialog, close, flows, id }) {
 
 function prepareClosureProject(service, project, root) {
   initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
+  const preferences = join(project, '.issues/preferences.json');
+  if (!existsSync(preferences)) writeFileSync(preferences, '{"commit":true}');
   const helper = '.agents/skills/issues/scripts';
   cpSync(join(root, helper), join(project, helper), { recursive: true });
 }

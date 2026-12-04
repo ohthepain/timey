@@ -1,5 +1,6 @@
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
-import pg from 'pg';
+import type pg from 'pg';
+import { createMonitoredPostgresPool } from '../server/postgres-pool.mjs';
 
 const globalForDb = globalThis as unknown as { domainPool?: pg.Pool; domainDb?: DomainDb };
 
@@ -15,7 +16,7 @@ function connectionString() {
 }
 
 function createPool() {
-  return new pg.Pool({ connectionString: connectionString() });
+  return createMonitoredPostgresPool({ connectionString: connectionString() }, 'Timey domain');
 }
 
 if (typeof window === 'undefined') {

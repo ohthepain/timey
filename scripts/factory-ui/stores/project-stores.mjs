@@ -1452,10 +1452,13 @@ function protectedFlow(flow) {
 }
 
 function permitsClosure(before, after, purpose) {
+  return purpose === 'closure' && preservesClosureFlow(before, after);
+}
+
+function preservesClosureFlow(before, after) {
   return (
     Boolean(before) &&
-    purpose === 'closure' &&
-    Boolean(after.closing) &&
+    Boolean(before.closing || after.closing) &&
     inputDigest(protectedFlow(before)) === inputDigest(protectedFlow(after))
   );
 }

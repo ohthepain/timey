@@ -1342,7 +1342,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   function issueRowStatus(issue) {
     if (issue.status === 'merged') return 'completed';
-    if (issue.status === 'closed') return issue.status;
+    if (['closed', 'resolved'].includes(issue.status)) return issue.status;
     if (issue.paused) return 'paused';
     if (issue.humanInput) return 'needs-input';
     return (issue.waitingForApproval ? null : issue.flowOutcome) || issue.status;
@@ -3248,7 +3248,21 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     let result = '';
     if (attempt.result)
       result = typeof attempt.result === 'string' ? attempt.result : JSON.stringify(attempt.result, null, 2);
-    return `<div class="block-progress" id="attempt-${escape(attempt.id)}" data-attempt-id="${escape(attempt.id)}">${originLink}<div class="progress-heading"><span>${statusIcon(attempt.status)} ${escape(statusText(attempt.status, attempt))}${attempt.invalidatedAt ? ' · Invalidated' : ''}</span><span class="progress-meta">Attempt ${index + 1}</span></div><p class="detail-copy" data-ai-text data-ai-key="summary-${escape(attempt.id)}" data-ai-source="${escape(summary)}">${escape(summary)}</p>${attempt.result?.pr ? prLink({ number: attempt.result.pr, url: attempt.result.url }) : ''}<p class="progress-meta" style="margin-top:9px">${escape(date(attempt.startedAt))}${attempt.modelSettings?.model ? ` · ${attempt.modelSettings.conditional ? 'Repair model (if needed)' : 'Model'}: ${escape(attempt.modelSettings.model)}` : ''}${attempt.endedAt ? ` · ended ${escape(date(attempt.endedAt))}` : ''}</p>${attempt.output ? `<pre class="attempt-output" data-ai-text data-ai-key="live-${escape(attempt.id)}" data-ai-source="${escape(attempt.output)}">${escape(attempt.output)}</pre>` : ''}${result && result !== summary ? `<pre class="attempt-output" data-ai-text data-ai-key="result-${escape(attempt.id)}" data-ai-source="${escape(result)}">${escape(result)}</pre>` : ''}${!merge && attempt.details?.length ? `<details data-preserve="details-${escape(attempt.id)}"><summary>Details used</summary><pre class="attempt-output">${escape(JSON.stringify(attempt.details, null, 2))}</pre></details>` : ''}${attempt.systemPrompt ? `<details data-preserve="prompt-${escape(attempt.id)}"><summary>System prompt used</summary><pre class="attempt-output">${escape(attempt.systemPrompt)}</pre></details>` : ''}${attemptEvidence(attempt, merge)}</div>`;
+    const mergeRepairSettings = (attempt.details || []).filter(({ key }) => key === 'mergeRepairSettings');
+    const detailBlock = merge
+      ? mergeRepairSettings.length
+        ? `<details data-preserve="merge-repair-settings-${escape(attempt.id)}"><summary>Merge repair worker settings</summary><pre class="attempt-output">${escape(
+            JSON.stringify(
+              mergeRepairSettings.map(({ value }) => value),
+              null,
+              2
+            )
+          )}</pre></details>`
+        : ''
+      : attempt.details?.length
+        ? `<details data-preserve="details-${escape(attempt.id)}"><summary>Details used</summary><pre class="attempt-output">${escape(JSON.stringify(attempt.details, null, 2))}</pre></details>`
+        : '';
+    return `<div class="block-progress" id="attempt-${escape(attempt.id)}" data-attempt-id="${escape(attempt.id)}">${originLink}<div class="progress-heading"><span>${statusIcon(attempt.status)} ${escape(statusText(attempt.status, attempt))}${attempt.invalidatedAt ? ' · Invalidated' : ''}</span><span class="progress-meta">Attempt ${index + 1}</span></div><p class="detail-copy" data-ai-text data-ai-key="summary-${escape(attempt.id)}" data-ai-source="${escape(summary)}">${escape(summary)}</p>${attempt.result?.pr ? prLink({ number: attempt.result.pr, url: attempt.result.url }) : ''}<p class="progress-meta" style="margin-top:9px">${escape(date(attempt.startedAt))}${attempt.modelSettings?.model ? ` · ${attempt.modelSettings.conditional ? 'Repair model (if needed)' : 'Model'}: ${escape(attempt.modelSettings.model)}` : ''}${attempt.endedAt ? ` · ended ${escape(date(attempt.endedAt))}` : ''}</p>${attempt.output ? `<pre class="attempt-output" data-ai-text data-ai-key="live-${escape(attempt.id)}" data-ai-source="${escape(attempt.output)}">${escape(attempt.output)}</pre>` : ''}${result && result !== summary ? `<pre class="attempt-output" data-ai-text data-ai-key="result-${escape(attempt.id)}" data-ai-source="${escape(result)}">${escape(result)}</pre>` : ''}${detailBlock}${attempt.systemPrompt ? `<details data-preserve="prompt-${escape(attempt.id)}"><summary>System prompt used</summary><pre class="attempt-output">${escape(attempt.systemPrompt)}</pre></details>` : ''}${attemptEvidence(attempt, merge)}</div>`;
   }
 
   function comments(block) {
@@ -3454,16 +3468,17 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     excludedWorkChildren.set(key, excluded);
   });
 
-  function conversationMessage(message) {
+  function conversationMessage(message, renderMessage) {
     const producer = state.view.flow.blocks.find((entry) => entry.id === message.blockId);
     const chat = window.timeyChatProgress;
     return (
       chat.milestones(message.progress, message.id) +
-      window.chatMessageMarkup({
+      renderMessage({
         id: message.id,
+        at: message.at,
         user: message.actor === 'human',
         label: message.role || message.actor,
-        meta: [producer?.label, date(message.at)].filter(Boolean).join(' · '),
+        meta: producer?.label,
         content: `<p class="message-body">${escape(message.body)}</p>`,
         aiSource: message.body,
         aiKey: 'flow-conversation-' + message.id,
@@ -3487,7 +3502,8 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   function conversationHistory(messages, activity) {
     if (!messages.length && !activity)
       return '<p class="inline-empty">No conversation entries yet. Starting a block will retain its activity here.</p>';
-    return `<div class="timeline">${messages.map(conversationMessage).join('')}${activity}</div>`;
+    const renderMessage = window.createChatMessageRenderer();
+    return `<div class="timeline" data-chat-history>${messages.map((message) => conversationMessage(message, renderMessage)).join('')}${activity}</div>`;
   }
 
   function renderArtifacts(block, artifacts) {
@@ -4029,6 +4045,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     renderBlockingError();
     renderMergedIssueNotice(issue);
     renderBossBatch(issue);
+    renderIncludedIssues(issue?.includedIssues);
     resetIssueNameEditors(issue?.id);
     renderFlowPicker();
     renderIssueSettings();
@@ -4061,6 +4078,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   function issueHeadingStatus(issue) {
+    if (issue?.status === 'resolved') return 'Resolved';
     if (state.view?.humanInput) return 'Needs your input';
     return issue?.bossBatch?.status || words(issue?.status || 'new');
   }
@@ -4077,6 +4095,17 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
   }
 
+  function renderIncludedIssues(issues) {
+    $('included-issues').hidden = issues === undefined;
+    updateFolderMarkup(
+      $('included-issues-list'),
+      (issues ?? []).map((issue) => `<li>${issueLink(issue)}</li>`).join('')
+    );
+    const status = $('included-issues-status');
+    status.hidden = Boolean(issues?.length);
+    status.textContent = issues === null ? 'Recorded membership is unavailable.' : 'No included issues.';
+  }
+
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed';
     const deferral = issue?.bossBatch?.status === 'Deferred' ? issue.bossBatch.reason : null;
@@ -4086,7 +4115,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       (awaitingClose
         ? issue.batchDeliveryPending
           ? issue.readOnlyReason
-          : 'Merged. This issue is read-only. Close it when ready.'
+          : `${issue.status === 'resolved' ? 'Resolved' : 'Merged'}. This issue is read-only. Close it when ready.`
         : '');
   }
 
@@ -4923,6 +4952,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   }
 
   $('issue-sub-issues').addEventListener('click', handleIssueGroupingClick);
+  $('included-issues-list').addEventListener('click', followFolderLink);
   $('issue-grouping').addEventListener('click', handleIssueGroupingClick);
   $('issue-attach-choice').addEventListener('change', renderAttachChoice);
   $('issue-attach-form').addEventListener('submit', (event) => {

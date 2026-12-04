@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "name": "Factory installed listeners start with shared server modules",
+  "expectedTests": [
+    "restart replaces a changed installed source using saved evidence and verifies the new PID and hash",
+    "Boss restart drains work and verifies the replacement PID and pinned revision",
+    "restart runs the current working tree without requiring clean or saved verification",
+    "restart waits for a held integration lock and times out without stopping work or deleting it",
+    "restart discovers matching saved evidence and never reports ready if the replacement exits",
+    "an unknown deployment lock is preserved without pausing or stopping the server",
+    "real restart changes the listener PID and preserves existing chat and progress records",
+    "Factory header removes the Flow badge and copies the startup revision until restart",
+    "a manual restart on a newer target clears the saved Auto-restart warning",
+    "Boss waits for idle, preserves blocked checkouts, and speaks across a healthy Factory replacement"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:restart replaces a changed installed|Boss restart drains work and|restart runs the current working|restart waits for a held|restart discovers matching saved evidence|an unknown deployment lock is|real restart changes the listener|Factory header removes the Flow|a manual restart on a|Boss waits for idle, preserves)",
+    "scripts/factory-restart.check.mjs",
+    "scripts/factory-server-control.check.mjs",
+    "scripts/factory-header.check.mjs",
+    "scripts/boss-auto-restart.check.mjs"
+  ],
+  "source": {
+    "attemptId": "e5941460-f7d7-4be2-8ef8-63cd59601dfd",
+    "checkout": "6d5df3034adda6372aceedf816e2e9e042b67907",
+    "tree": "a31c3fd307a6114d54f144a71940c2736316cc59"
+  }
+}

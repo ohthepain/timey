@@ -115,11 +115,16 @@
   }
 
   function runQueueItem({ issueId, title, state, reason }) {
+    const status = state === 'granted' ? 'Run slot granted' : reason;
+    return issueQueueItem(issueId, title, status);
+  }
+
+  function issueQueueItem(issueId, title, status) {
     const item = document.createElement('li');
     const link = document.createElement('a');
     link.href = '/?issue=' + encodeURIComponent(issueId);
     link.textContent = title || issueId;
-    item.append(link, ' · ' + (state === 'granted' ? 'Run slot granted' : reason));
+    item.append(link, ' · ' + status);
     return item;
   }
 
@@ -152,11 +157,7 @@
   }
 
   function queueItem(branch, entry, remove) {
-    const item = document.createElement('li');
-    const link = document.createElement('a');
-    link.href = '/?issue=' + encodeURIComponent(entry.issue);
-    link.textContent = entry.issue;
-    item.append(link, ' · ' + entry.state);
+    const item = issueQueueItem(entry.issue, entry.issue, entry.state);
     if (entry.removable) item.append(removeButton(branch, entry, remove));
     return item;
   }
@@ -179,8 +180,41 @@
     row.id = 'boss-batch-' + batch.issue;
     const title = 'Batch ' + batch.id.slice(0, 8);
     const status = batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
-    row.append(batchTitle(batch, title), ' · ' + status);
+    row.append(
+      batchTitle(batch, title),
+      ' · ' + status,
+      batchQueue('Run queue', batch.runQueue.map(batchRunItem)),
+      batchQueue(
+        'Delivery queue',
+        batch.deliveryQueue.map(({ issue, state }) => issueQueueItem(issue, issue, state))
+      )
+    );
     return row;
+  }
+
+  const batchRunStates = { queued: 'Queued', granted: 'Run slot granted', waiting: 'Waiting' };
+
+  function batchRunItem({ issueId, title, state, reason }) {
+    const status = batchRunStates[state] ?? state;
+    return issueQueueItem(issueId, title, reason ? status + ' · ' + reason : status);
+  }
+
+  function batchQueue(label, items) {
+    const section = document.createElement('section');
+    section.setAttribute('aria-label', label);
+    const heading = document.createElement('h4');
+    heading.textContent = label;
+    section.append(heading);
+    if (items.length) {
+      const list = document.createElement('ul');
+      list.append(...items);
+      section.append(list);
+    } else {
+      const empty = document.createElement('p');
+      empty.textContent = 'Empty';
+      section.append(empty);
+    }
+    return section;
   }
 
   function batchTitle(batch, title) {
@@ -211,11 +245,13 @@
 
   function renderMessages(messages) {
     const escape = window.timeyEscapeHTML;
+    const renderMessage = window.createChatMessageRenderer();
     const markup = messages
       .map(({ id, entries }) => {
         const messages = entries.map((message) =>
-          window.chatMessageMarkup({
+          renderMessage({
             id: message.id,
+            at: message.createdAt,
             user: message.role === 'user',
             label: message.identity.name,
             icon: message.identity.icon,

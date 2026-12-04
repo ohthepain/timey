@@ -78,6 +78,20 @@ available and when each focused check ran. For a hosted failure, it also records
 when the failed check finished on GitHub, when Factory collected the evidence,
 and when it handed the evidence to Merge repair.
 
+After a repair commit, Merge replays supported commands from the retained failed
+check records first. The repair candidate and each replay output remain attached
+to the repair history. A failed focused replay returns directly to the bounded
+repair loop; the local batch suite starts only after those checks pass. If the
+failure record has no supported command, Factory says so and runs the required
+verification suite as the next verdict. Focused passes are repair evidence and
+never replace final delivery checks.
+
+For a hosted failure, Factory asks GitHub to rerun only failed jobs when the
+saved PR head still matches the failed candidate. GitHub keeps successful jobs
+from that run. Factory reads the required check result again before proceeding.
+If the PR head changed, it refreshes the candidate instead of reusing the old
+run result.
+
 When the combined suite fails, Boss first uses the guarded Merge repair
 workflow. If repair stops without resolving the failure, Boss reproduces the
 failure on the saved candidate and checks what happens when it removes each
@@ -136,6 +150,10 @@ Releasing the slot leaves the conversation in history. Start, Resume, and
 Night Run use the Run queue after their existing
 eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
 request. The existing controls still apply once the Flow starts.
+
+Each batch on **The Boss** shows its current Run and Delivery queues, with the
+status of each issue. Both lists refresh while the page is open. An issue without
+a batch assignment appears in the project-wide queue until Boss assigns it.
 
 A managed batch contribution receives its batch assignment before first Work
 creates its checkout. Its later Merge request controls when it may update the

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { portReleased, waitFor } from './factory-deploy-transport.mjs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { git } from './factory-ui/common.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 
@@ -95,9 +95,7 @@ function prepareCheckouts(root) {
   initializeGit(upstream);
   initializeGit(project);
   git(project, 'commit', '--allow-empty', '-m', 'Disposable Factory project');
-  cpSync(resolve('scripts'), join(upstream, 'scripts'), { recursive: true });
-  cpSync(resolve('.github/pr-repair-tests'), join(upstream, '.github/pr-repair-tests'), { recursive: true });
-  cpSync(resolve('factory'), join(upstream, 'factory'), { recursive: true });
+  copyFactoryInstallation(upstream);
   writeFileSync(join(upstream, '.gitignore'), '.issues/\nnode_modules\ncollision.txt\n');
   writeFileSync(join(upstream, 'package.json'), '{"type":"module"}\n');
   writeFileSync(join(upstream, 'scripts/factory-ui.mjs'), launcher);
@@ -142,13 +140,12 @@ exec git "$@"
   };
 }
 
-async function startFixture(t, prepare = () => {}) {
+async function startFixture(t) {
   const evidence = resolve('.issues/evidence');
   mkdirSync(evidence, { recursive: true });
   const root = mkdtempSync(join(evidence, 'boss-auto-restart-'));
   const checkouts = prepareCheckouts(root);
   const { checkout, project, upstream } = checkouts;
-  prepare(checkouts);
   const speechFile = join(root, 'speech.jsonl');
   const audio = process.env.FACTORY_RESTART_PROOF_AUDIO;
   const child = fork(join(checkout, 'scripts/factory-ui.mjs'), ['--project', project, '--port', '0'], {
@@ -208,25 +205,6 @@ async function startFixture(t, prepare = () => {}) {
   };
 }
 
-test('a manual restart on a newer target clears the saved Auto-restart warning', async (t) => {
-  let replacement;
-  const fixture = await startFixture(t, ({ checkout, project, upstream, revision }) => {
-    git(checkout, 'fetch', upstream, branch);
-    git(checkout, 'merge', '--ff-only', 'FETCH_HEAD');
-    replacement = updateFile(checkout, 'tracked.txt', 'newer\n', 'Advance installed Factory');
-    const directory = join(project, '.issues/factory-ui');
-    mkdirSync(directory, { recursive: true });
-    writeFileSync(
-      join(directory, 'boss-auto-restart.json'),
-      JSON.stringify([{ id: 'blocked-batch', repository, branch, remote: 'origin', revision, phase: 'blocked' }])
-    );
-  });
-  const live = await readRuntime(fixture.url);
-  assert.equal(live.revision, replacement);
-  assert.equal(live.server.autoRestart, null);
-  assert.deepEqual(fixture.speech(), []);
-});
-
 async function post(fixture, path, body) {
   const { url } = fixture;
   const { sessionCookie } = await readRuntime(url);
@@ -258,6 +236,35 @@ async function liveStatus(fixture, phase, reason) {
   return (await readRuntime(fixture.url)).server.autoRestart;
 }
 
+test('Restart server clears the full Auto-restart queue at the same revision and preserves local edits', async (t) => {
+  const f = await startFixture(t);
+  const request = { id: 'blocked-batch', repository, remote: 'origin', branch, revision: f.revision };
+  const tracked = join(f.checkout, 'tracked.txt');
+  writeFileSync(tracked, 'preserve tracked changes\n');
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
+  await f.send({ merge: request });
+  await liveStatus(f, 'blocked', /local changes/);
+  await f.send({ merge: { ...request, id: 'queued-batch' } });
+
+  await post(f, '/api/server-restart', {});
+  let replacement;
+  await waitFor(async () => {
+    try {
+      replacement = await readRuntime(f.url, () => {}, false, { timeoutMs: 500 });
+      return replacement.pid !== f.child.pid;
+    } catch {
+      return false;
+    }
+  }, 'a healthy replacement Factory process');
+  assert.equal(replacement.revision, f.initial);
+  assert.equal(replacement.server.autoRestart, null);
+  assert.equal(readFileSync(tracked, 'utf8'), 'preserve tracked changes\n');
+  const directory = join(f.project, '.issues/factory-ui');
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'boss-auto-restart.json'), 'utf8')), []);
+  assert.equal(JSON.parse(readFileSync(join(directory, 'auto-restart-settings.json'), 'utf8')).autoRestart, true);
+  assert.deepEqual(f.speech(), []);
+});
+
 test('Boss waits for idle, preserves blocked checkouts, and speaks across a healthy Factory replacement', async (t) => {
   const f = await startFixture(t);
   const request = { id: 'merged-batch', repository, remote: 'origin', branch, revision: f.revision };
@@ -270,6 +277,7 @@ test('Boss waits for idle, preserves blocked checkouts, and speaks across a heal
   await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
   await f.send({ busy: true });
   await f.send({ merge: request });
+  await f.send({ merge: { ...request, id: 'queued-batch' } });
   await liveStatus(f, 'pending');
   await delay(400);
   const pending = await liveStatus(f, 'pending');
@@ -303,7 +311,7 @@ test('Boss waits for idle, preserves blocked checkouts, and speaks across a heal
   await waitFor(async () => {
     try {
       const current = await readRuntime(f.url, () => {}, false, { timeoutMs: 500 });
-      return current.pid !== f.child.pid && current.server.autoRestart === null;
+      return current.pid !== f.child.pid && current.server.autoRestart === null && f.speech().length === 2;
     } catch {
       return false;
     }

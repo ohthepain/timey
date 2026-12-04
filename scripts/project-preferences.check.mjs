@@ -80,6 +80,31 @@ test('hotkey saves normalize aliases, block duplicates atomically and reject sta
   assert.equal(restored.prompts.project.value, 'A project override');
 });
 
+test('Merge Repairs overrides persist independently and clear back to inheritance', (t) => {
+  const f = fixture(t);
+  const initial = readProjectPreferences(f.root);
+  assert.deepEqual(initial.mergeRepairs.values, { skill: '', model: '', effort: '' });
+  assert.ok(initial.mergeRepairs.choices.skill.some(({ value }) => value === 'poteto-mode'));
+
+  const saved = f.save({
+    mergeRepairs: {
+      skill: 'poteto-mode',
+      model: initial.mergeRepairs.choices.model[0].value,
+      effort: initial.mergeRepairs.choices.effort[0].value,
+    },
+  });
+  assert.deepEqual(readProjectPreferences(f.root).mergeRepairs.values, saved.mergeRepairs.values);
+
+  const partial = f.save({ mergeRepairs: { skill: '' } });
+  assert.equal(partial.mergeRepairs.values.skill, '');
+  assert.equal(partial.mergeRepairs.values.model, saved.mergeRepairs.values.model);
+  assert.equal(partial.mergeRepairs.values.effort, saved.mergeRepairs.values.effort);
+
+  assert.throws(() => f.save({ mergeRepairs: { model: 'unsupported-model' } }), /supported Merge repair model/);
+  const restored = f.save({ mergeRepairs: { model: '', effort: '' } });
+  assert.deepEqual(restored.mergeRepairs.values, { skill: '', model: '', effort: '' });
+});
+
 test('browser hotkey matching reads saved configuration and changes only after apply', async (t) => {
   const f = fixture(t);
   const window = {};

@@ -269,7 +269,10 @@ function readinessResult(pr, head, target, checks) {
   const result = { number: pr.number, url: pr.html_url, head, target, checks };
   if (pr.merged_at) {
     requireThat(pr.merge_commit_sha, 'The merged PR has no confirmed merge revision.');
-    Object.assign(result, { merged: true, merge: { url: pr.html_url, revision: pr.merge_commit_sha } });
+    Object.assign(result, {
+      merged: true,
+      merge: { url: pr.html_url, revision: pr.merge_commit_sha, branch: pr.base.ref, mergedAt: pr.merged_at },
+    });
   }
   return result;
 }

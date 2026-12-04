@@ -147,7 +147,7 @@ export class StrategyProvider {
     requireThat(merged.merged === true, 'The merge was not confirmed. Inspect the existing PR before retrying.');
     const pr = await this.inspect(number);
     requireConfirmedMerge(pr, head, merged.sha);
-    return { url: pr.html_url, revision: pr.merge_commit_sha };
+    return { url: pr.html_url, revision: pr.merge_commit_sha, branch: pr.base?.ref, mergedAt: pr.merged_at };
   }
 }
 

@@ -1,26 +1,16 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import {
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFactory, waitFor } from './factory-deploy-transport.mjs';
+import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { git } from './factory-ui/common.mjs';
 import { providerConfigPath } from './factory-ui/provider-config.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 
 function installFactory(root, checkout) {
-  for (const directory of ['scripts', 'factory', '.github/pr-repair-tests']) {
-    cpSync(join(root, directory), join(checkout, directory), { recursive: true });
-  }
+  copyFactoryInstallation(checkout, root);
   symlinkSync(join(root, 'node_modules'), join(checkout, 'node_modules'), 'dir');
   writeFileSync(join(checkout, '.gitignore'), 'node_modules\n');
   git(checkout, 'init', '-q', '-b', 'dev');

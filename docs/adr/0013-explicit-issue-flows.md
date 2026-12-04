@@ -148,6 +148,12 @@ Running Work authorizes in-scope implementation. The executor supplies this
 authority on new and resumed sessions even when older reports carry generic
 design or implementation sign-off. Specific reserved decisions, operation
 checkpoints and native permissions still govern affected work.
+Work reconciles a missing checkout against the saved issue branch. If the branch
+still contains the saved base and Git has no worktree registered for it, Work can
+reattach it at the saved path. A checked-out branch, stale worktree registration,
+or branch-name collision with unconfirmed ownership stops Work and identifies
+the path or branch and the recovery action. A failed checkout reservation alone
+does not establish branch ownership.
 Work formats issue changes and checks Fallow before running focused tests. It
 selects relevant tests from the changed behavior and Requested Proof, and adds a
 focused test when existing tests cannot demonstrate the behavior. A failure that

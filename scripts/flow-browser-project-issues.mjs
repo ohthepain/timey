@@ -152,6 +152,7 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   await frame.getByRole('combobox', { name: 'Filter by badge' }).selectOption('needs-approval');
   const selectAll = frame.getByRole('checkbox', { name: 'Select all', exact: true });
   await selectAll.check();
+  await frame.getByText('Edit shared fields across the selection.', { exact: true }).waitFor();
   await search.fill(proposals[0]);
   await select(proposals[1]).waitFor({ state: 'detached' });
   await selectAll.uncheck();

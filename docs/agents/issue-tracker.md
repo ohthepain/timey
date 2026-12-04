@@ -61,8 +61,8 @@ automated checks permit local progress commits with human obligations recorded.
 Unresolved checks still block affected work or closure. The default
 [draft PR handoff](issue-delivery.md#default-draft-pr-handoff) can end factory work
 with failed checks or unfinished implementation, preserving those limitations
-and leaving the report open. `resolved` means ready
-for final human review here, not accepted or closed.
+and leaving the report open. Factory shows Resolved after confirming delivery
+to the configured target branch and keeps acceptance and closure separate.
 
 Only the coordinator writes the authoritative queue and dispatch registry.
 Workers in isolated worktrees return evidence; they do not initialize another

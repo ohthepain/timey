@@ -267,21 +267,21 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
   max-height: 360px;
   overflow: auto;
   margin: 15px 0;
+  padding-inline: 38px;
 }
 .home-messages:empty {
   display: none;
 }
-[data-home-message]:not(.user) {
-  border-left: 2px solid #414c45;
-  padding: 3px 14px;
+.home-messages article {
+  margin-block: 0;
+  min-width: 0;
 }
-[data-home-message] strong {
+.home-messages strong {
   font-size: 11px;
   color: var(--muted);
 }
-[data-home-message] div {
+.home-messages [data-chat-body] {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
   line-height: 1.65;
   margin-top: 6px;
 }
@@ -343,9 +343,6 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
   }
 }
 
-[data-home-message] > [data-ai-text] {
-  min-height: 44px;
-}
 .project-inquiry-tabs {
   display: flex;
   gap: inherit;

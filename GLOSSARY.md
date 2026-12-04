@@ -19,6 +19,11 @@ restrictions may still make it unavailable.
 **Block model override**:
 A model chosen for one block in place of the issue's default model.
 
+**Merge repair override**:
+An optional project setting for the skill, model, or reasoning effort used only
+by Merge test-repair workers. Each unset field inherits its effective issue or
+Merge setting independently.
+
 **Blocking error**:
 A failure that prevents an issue from progressing. It identifies the affected
 operation and why that operation cannot proceed.
@@ -390,6 +395,12 @@ It may be selected with either strategy or requested afterward on retained work.
 **Issue acceptance**:
 The person's explicit judgment that an issue's recorded result satisfies their
 intent. Publication, merge, successful checks and strategy completion do not imply acceptance.
+
+**Resolved issue**:
+An open issue whose delivery Factory confirmed on its configured target branch.
+A Boss contribution reaches that branch when the batch that includes it merges.
+Resolved makes the issue eligible for Fixed closure, which still requires
+acceptance and proof.
 
 **Issue closure**:
 The recorded decision to end work on an issue, either with an accepted fix or a

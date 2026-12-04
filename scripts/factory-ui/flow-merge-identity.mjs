@@ -27,7 +27,7 @@ export function requireBatchLineage(batch, workspace, head) {
 }
 
 export async function retainObservedBatchDelivery(boss, batch, provider, workspace, result) {
-  const { pr, revision, head } = result;
+  const { pr, revision, head, branch, mergedAt } = result;
   if (batch.delivery) return matchingBatchDelivery(batch.delivery, result);
   requireBatchLineage(batch, workspace, head);
   const candidate = commitIdentity(workspace, head);
@@ -36,7 +36,7 @@ export async function retainObservedBatchDelivery(boss, batch, provider, workspa
     merge.parents.length === 2 && merge.parents[1] === head && merge.tree === candidate.tree,
     'The GitHub merge does not match the final Boss PR candidate.'
   );
-  const delivery = { pr, revision, target: merge.parents[0], merge, origin: 'observed-merged' };
+  const delivery = { pr, revision, target: merge.parents[0], merge, branch, mergedAt, origin: 'observed-merged' };
   await deliverBatch(boss, batch.issue, delivery);
   return delivery;
 }

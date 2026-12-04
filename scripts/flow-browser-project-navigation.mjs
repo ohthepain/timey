@@ -55,6 +55,10 @@ async function checkHeaderBounds(page, header) {
   return { viewport, header: bounds, workspaceTop: workspace.y };
 }
 
+function adjacent(left, right) {
+  return right.left >= left.right && right.left - left.right < 10;
+}
+
 async function checkHeaderPositions(page, header) {
   const layout = await header.evaluate((element) => {
     const bounds = (selector) => element.querySelector(selector).getBoundingClientRect().toJSON();
@@ -68,14 +72,15 @@ async function checkHeaderPositions(page, header) {
       revision: bounds('#factory-revision'),
       gear: bounds('#project-settings'),
       github: bounds('#github-calls-button'),
+      postgres: bounds('#postgres-calls-button'),
       codex: bounds('#diagnostics-trigger'),
     };
   });
-  const { header: bounds, rightPadding, tabs, revision, gear, github, codex } = layout;
+  const { header: bounds, rightPadding, tabs, revision, gear, github, postgres, codex } = layout;
   const centerY = ({ top, bottom }) => (top + bottom) / 2;
   const [automate, admin] = tabs.slice(-2);
   assert.deepEqual([automate.name, admin.name], ['Automate me', 'Admin']);
-  assert.ok(admin.left >= automate.right && admin.left - automate.right < 10, 'Admin follows Automate me.');
+  assert.ok(adjacent(automate, admin), 'Admin follows Automate me.');
   assert.ok(
     Math.abs(tabs[0].left + admin.right - bounds.left - bounds.right) <= 2,
     'The tabs are centered across the full header.'
@@ -85,14 +90,16 @@ async function checkHeaderPositions(page, header) {
     'Every tab is on the top row.'
   );
   assert.ok(Math.abs(centerY(revision) - centerY(gear)) <= 1, 'The Git hash and gear share a row.');
-  assert.ok(gear.left >= revision.right && gear.left - revision.right < 10, 'The gear follows the Git hash.');
+  assert.ok(adjacent(revision, gear), 'The gear follows the Git hash.');
   assert.ok(Math.abs(gear.right + rightPadding - bounds.right) <= 1, 'The gear is at the right edge.');
   assert.ok(
     github.top >= Math.max(gear.bottom, ...tabs.map((tab) => tab.bottom)),
     'The monitors are below the top row.'
   );
   assert.ok(Math.abs(centerY(github) - centerY(codex)) <= 1, 'The monitors share the second row.');
-  assert.ok(codex.left >= github.right && codex.left - github.right < 10, 'The monitors are adjacent.');
+  assert.ok(Math.abs(centerY(github) - centerY(postgres)) <= 1, 'PostgreSQL shares the second row.');
+  assert.ok(adjacent(github, postgres), 'PostgreSQL follows GitHub.');
+  assert.ok(adjacent(postgres, codex), 'Codex follows PostgreSQL.');
   return { viewport: page.viewportSize(), ...layout };
 }
 
@@ -116,6 +123,7 @@ async function checkProjectControls(page, header, poll) {
   for (const [trigger, panel] of [
     ['#diagnostics-trigger', '#diagnostics-panel'],
     ['#github-calls-button', '#github-calls'],
+    ['#postgres-calls-button', '#postgres-calls'],
   ]) {
     const button = header.locator(trigger);
     await button.click();
