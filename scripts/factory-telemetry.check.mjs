@@ -8,7 +8,9 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { importGitHubTestResults } from './factory-ui/factory-ci-source.mjs';
 import { createFactoryTelemetryStore } from './factory-ui/factory-telemetry-store.mjs';
-import { factoryWorkActions } from './factory-ui/factory-telemetry.mjs';
+import { localFailureObservations } from './factory-ui/factory-local-test-failures.mjs';
+import { factoryWorkActions, groupLocalFailures } from './factory-ui/factory-telemetry.mjs';
+import { runStackVerification } from './factory-ui/flow-verification.mjs';
 import { summarizeFactoryTests } from './factory-ui/factory-test-summary.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
@@ -197,6 +199,10 @@ async function prepare(t, output, store) {
       const [from, until] = [params.get('from'), params.get('until')];
       const { executions, gaps } = await store.tests(from, until);
       return { tests: summarizeFactoryTests(executions), gaps, from, until, since: iso(0) };
+    },
+    async localFailures(params) {
+      const [from, until] = [params.get('from'), params.get('until')];
+      return { failures: groupLocalFailures(await store.localFailures(from, until)), from, until, since: iso(0) };
     },
   };
   const server = createFactoryServer(new FactoryUI(root, { preview: true }), {
@@ -409,7 +415,7 @@ test('Factory Metrics renders three full-width charts with bounded legends and a
     metrics.activity.map(({ kind }) => kind),
     ['opened', 'closed']
   );
-  assert.equal(
+  assert.deepEqual(
     metrics.failures.reduce((count, { count: amount }) => count + Number(amount), 0),
     5
   );
@@ -522,4 +528,331 @@ test('CI telemetry batches matching artifacts and backs off incomplete attempts'
   assert.deepEqual(downloads, [names, names]);
   assert.equal(artifactLists, 2);
   assert.equal((await store.tests(...range)).gaps.length, 1);
+});
+
+test('local Factory failures deduplicate per execution, retain shard changes, and survive a runner restart', async (t) => {
+  const parent = join(import.meta.dirname, '../.issues/evidence');
+  mkdirSync(parent, { recursive: true });
+  const output = mkdtempSync(join(parent, 'factory-local-failure-db-'));
+  const pool = postgres(t, output);
+  const runnerOne = createFactoryTelemetryStore(pool, 'example/project');
+  const runnerTwo = createFactoryTelemetryStore(pool, 'example/project');
+  await runnerOne.init();
+  await runnerTwo.init();
+
+  const checkout = join(output, 'checkout');
+  mkdirSync(checkout);
+  execFileSync('git', ['init', '-q', checkout]);
+  writeFileSync(join(checkout, 'suite.check.mjs'), 'export const value = 1;\n');
+  execFileSync('git', ['-C', checkout, 'add', '.']);
+  const args = ['node', '--test', 'suite.check.mjs', '--test-shard'];
+  const first = localFailureObservations({
+    factoryVerification: true,
+    runnerId: 'runner-one',
+    checkout,
+    issueId: 'issue-1',
+    runId: 'shared-run',
+    at: iso(1),
+    args: [...args, '1/2'],
+    output: 'not ok 1 - rejects invalid input\n',
+    evidence: join(checkout, 'failure.log'),
+  })[0];
+  const retry = localFailureObservations({
+    factoryVerification: true,
+    runnerId: 'runner-two',
+    checkout,
+    issueId: 'issue-1',
+    runId: 'shared-run',
+    at: iso(2),
+    args: [...args, '2/2'],
+    output: 'not ok 1 - rejects invalid input\n',
+  })[0];
+  assert.equal(first.testId, retry.testId);
+  assert.equal(first.snapshot, retry.snapshot);
+  assert.notEqual(first.execution, retry.execution);
+  assert.deepEqual(
+    localFailureObservations({
+      factoryVerification: true,
+      runnerId: 'runner-one',
+      checkout,
+      issueId: 'issue-1',
+      runId: 'ok',
+      args,
+      output: 'ok 1 - passed',
+    }),
+    []
+  );
+  assert.deepEqual(
+    localFailureObservations({
+      factoryVerification: false,
+      runnerId: 'runner-one',
+      checkout,
+      issueId: 'issue-1',
+      runId: 'manual',
+      args: ['node', 'scripts/flow-browser.mjs', '--project-discuss'],
+      output: 'PASS Project Discuss',
+    }),
+    []
+  );
+  const browserFailure = localFailureObservations({
+    factoryVerification: true,
+    runnerId: 'runner-one',
+    checkout,
+    issueId: 'issue-1',
+    runId: 'browser',
+    args: ['node', 'scripts/flow-browser.mjs', '--ci-part=1b', '--project-discuss'],
+    output: 'FAIL Project Discuss',
+  })[0];
+  const stackedBrowserFailure = localFailureObservations({
+    factoryVerification: true,
+    runnerId: 'runner-two',
+    checkout,
+    issueId: 'issue-1',
+    runId: 'browser-stack',
+    args: ['node', 'scripts/verify.mjs', '--stack-browser-parts'],
+    output: 'FAIL Project Discuss',
+  })[0];
+  assert.deepEqual([browserFailure.name, browserFailure.shard], ['Browser scenario Project Discuss', '1b']);
+  assert.equal(browserFailure.testId, stackedBrowserFailure.testId);
+
+  await runnerOne.recordLocalFailure(first);
+  await runnerTwo.recordLocalFailure(retry);
+  await runnerOne.recordLocalFailure(first);
+  writeFileSync(join(checkout, 'suite.check.mjs'), 'export const value = 2;\n');
+  const changed = localFailureObservations({
+    factoryVerification: true,
+    runnerId: 'runner-two',
+    checkout,
+    issueId: 'issue-1',
+    runId: 'run-3',
+    at: iso(3),
+    args: [...args, '3/4'],
+    output: 'not ok 1 - rejects invalid input\n',
+  })[0];
+  assert.equal(changed.testId, first.testId);
+  assert.notEqual(changed.snapshot, first.snapshot);
+  await runnerTwo.recordLocalFailure(changed);
+  const outsideRange = { ...changed, execution: 'outside-range', at: iso(901) };
+  await runnerOne.recordLocalFailure(outsideRange);
+  const manual = localFailureObservations({
+    factoryVerification: false,
+    runnerId: 'runner-one',
+    checkout,
+    issueId: 'issue-1',
+    runId: 'manual-shell',
+    at: iso(4),
+    args: ['node', '--test', 'suite.check.mjs'],
+    output: 'not ok 1 - rejects invalid input',
+  });
+  assert.deepEqual(manual, []);
+  assert.equal((await runnerOne.localFailures(...range)).length, 3);
+  assert.equal((await runnerOne.localFailures(iso(900), iso(950))).length, 1);
+  assert.deepEqual(
+    (await runnerOne.localFailures(...range)).map(({ payload }) => payload.shard),
+    ['3/4', '2/2', '1/2']
+  );
+
+  const restartedPool = new pg.Pool({ ...pool.options });
+  t.after(() => restartedPool.end());
+  const restartedRunner = createFactoryTelemetryStore(restartedPool, 'example/project');
+  await restartedRunner.init();
+  const restartedRows = await restartedRunner.localFailures(...range);
+  assert.equal(restartedRows.length, 3);
+  writeFileSync(
+    join(output, 'local-failure-proof.json'),
+    JSON.stringify(
+      {
+        sameTestAcrossShards: first.testId === retry.testId,
+        sameSnapshotAcrossRunners: first.snapshot === retry.snapshot,
+        separateRunnerObservations: new Set([first.execution, retry.execution]).size,
+        replayDidNotDuplicate: restartedRows.filter(({ payload }) => payload.runId === 'shared-run').length === 2,
+        changedSnapshotCountedAgain: changed.snapshot !== first.snapshot,
+        recordedShards: restartedRows.map(({ payload }) => payload.shard),
+        manualShellRows: manual.length,
+        outsideSelectedRange: (await restartedRunner.localFailures(iso(900), iso(950))).length,
+        observationsAfterPoolRestart: restartedRows.length,
+      },
+      null,
+      2
+    ) + '\n'
+  );
+});
+
+test('Factory stack verification marks its test command for local failure capture', async (t) => {
+  const root = join(import.meta.dirname, '..');
+  const folder = mkdtempSync(join(root, '.issues/evidence/stack-failure-marker-'));
+  t.after(() => rmSync(folder, { force: true, recursive: true }));
+  const calls = [];
+  await assert.rejects(
+    runStackVerification(
+      { signal: new AbortController().signal, onProgress() {} },
+      { checkout: root, base: 'comparison-base' },
+      folder,
+      async (input) => {
+        calls.push(input);
+        throw Object.assign(Error('fixture failure'), {
+          exitCode: 1,
+          commandOutput: 'not ok 1 - fixture test failure',
+        });
+      }
+    )
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].factoryVerification, true);
+});
+
+const localRunnerSource = `
+import { once } from 'node:events';
+import { captureLocalTestFailures } from ${JSON.stringify(new URL('./factory-ui/factory-local-test-failures.mjs', import.meta.url).href)};
+import { executeCommand } from ${JSON.stringify(new URL('./factory-ui/flow-executor.mjs', import.meta.url).href)};
+import { createFactoryTelemetry } from ${JSON.stringify(new URL('./factory-ui/factory-telemetry.mjs', import.meta.url).href)};
+import { createFactoryServer } from ${JSON.stringify(new URL('./factory-ui/http.mjs', import.meta.url).href)};
+import { FactoryUI } from ${JSON.stringify(new URL('./factory-ui/service.mjs', import.meta.url).href)};
+const [root, runner, mode, shard, log] = process.argv.slice(1);
+const service = new FactoryUI(root);
+const telemetry = createFactoryTelemetry(service, runner);
+const server = createFactoryServer(service, { telemetry, projectAccountOrigin: '' });
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const origin = 'http://127.0.0.1:' + server.address().port;
+let exitCode;
+try {
+  if (mode !== 'read') {
+    const args = ['--test', '--test-shard=' + shard, 'local.check.mjs'];
+    if (mode === 'pass') args.splice(1, 0, '--test-name-pattern=^successful case$');
+    const record = telemetry.recordLocalFailures.bind(telemetry);
+    telemetry.recordLocalFailures = async (rows) => { await record(rows); await record(rows); };
+    await captureLocalTestFailures(telemetry, { issue: { id: 'local-proof-issue' }, attempt: { id: runner + ':' + mode } }, {
+      factoryVerification: mode !== 'manual', command: process.execPath, args, cwd: root, log,
+      signal: new AbortController().signal, onProgress() {},
+    }, executeCommand).catch((error) => { exitCode = error.exitCode; });
+  }
+  const page = await fetch(origin);
+  const cookie = page.headers.get('set-cookie').split(';')[0];
+  await page.text();
+  const response = await fetch(origin + '/api/project-local-failures', { headers: { cookie } });
+  if (!response.ok) throw Error(await response.text());
+  const { failures } = await response.json();
+  console.log(JSON.stringify({ runner, pid: process.pid, exitCode, failures }));
+} finally {
+  service.close();
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+}
+`;
+
+function localRunnerCheckout(output, runner) {
+  const root = join(output, runner);
+  mkdirSync(root);
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/fixture/local-failure-proof.git']);
+  writeFileSync(join(root, '.gitignore'), '/.issues/\n');
+  writeFileSync(
+    join(root, 'local.check.mjs'),
+    `
+import { test } from 'node:test';
+test('real failing case', () => { throw Error('intentional test failure'); });
+test('successful case', () => {});
+`
+  );
+  return root;
+}
+
+test('two Factory runner processes record real failures and keep shared history after restart', async (t) => {
+  const output = mkdtempSync(join(import.meta.dirname, '../.issues/evidence/factory-local-runners-'));
+  const pool = postgres(t, output);
+  await pool.query('CREATE DATABASE factory_local_proof');
+  const env = {
+    ...process.env,
+    FACTORY_METRICS_DB_URL:
+      'postgresql://fixture@localhost/factory_local_proof?host=' + encodeURIComponent(pool.options.host),
+  };
+  for (const key of ['FACTORY_DB_USER', 'FACTORY_DB_PASSWORD', 'DATABASE_URL', 'AUTH_DATABASE_URL']) delete env[key];
+  delete env.NODE_TEST_CONTEXT;
+  const one = localRunnerCheckout(output, 'one');
+  const two = localRunnerCheckout(output, 'two');
+  const run = (root, runner, mode, shard) => {
+    const log = join(output, runner + '-' + mode + '.log');
+    const result = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', localRunnerSource, root, runner, mode, shard, log],
+      { env, encoding: 'utf8', timeout: 15000 }
+    );
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+    return JSON.parse(result.stdout);
+  };
+  const first = run(one, 'one', 'fail', '1/2');
+  const second = run(two, 'two', 'fail', '1/2');
+  assert.notEqual(first.pid, second.pid);
+  assert.equal(first.exitCode, 1);
+  assert.equal(second.exitCode, 1);
+  assert.equal(second.failures.length, 1);
+  assert.equal(second.failures[0].name, 'real failing case');
+  assert.equal(second.failures[0].failureCount, 1);
+  assert.deepEqual(
+    second.failures[0].groups[0].observations.map(({ runnerId }) => runnerId),
+    ['two', 'one']
+  );
+  writeFileSync(join(two, 'uncommitted.mjs'), 'export const changed = true;\n');
+  const changed = run(two, 'two', 'changed', '1/3');
+  assert.equal(changed.exitCode, 1);
+  assert.equal(changed.failures[0].failureCount, 2);
+  assert.equal(changed.failures[0].latestAssignment, '1/3');
+  const manual = run(one, 'one', 'manual', '1/2');
+  const successful = run(one, 'one', 'pass', '1/2');
+  assert.equal(manual.exitCode, 1);
+  assert.equal(successful.exitCode, undefined);
+  const restarted = run(one, 'one', 'read', '1/2');
+  assert.notEqual(restarted.pid, first.pid);
+  assert.deepEqual(restarted.failures, changed.failures);
+  writeFileSync(
+    join(output, 'two-runner-proof.json'),
+    JSON.stringify({ first, second, changed, manual, successful, restarted }, null, 2)
+  );
+  t.diagnostic('Two-runner proof: ' + join(output, 'two-runner-proof.json'));
+});
+
+test('Tests Local failures filters, sorts, and opens retained observations', async (t) => {
+  const parent = join(import.meta.dirname, '../.issues/evidence');
+  mkdirSync(parent, { recursive: true });
+  const output = mkdtempSync(join(parent, 'factory-local-failure-panel-'));
+  const store = createFactoryTelemetryStore(postgres(t, output), 'example/project');
+  await store.init();
+  const observation = (testId, snapshot, name, runId, shard, at) => ({
+    testId,
+    snapshot,
+    suite: 'tests/input.check.mjs',
+    name,
+    execution: runId,
+    at: iso(at),
+    assignment: shard,
+    shard,
+    issueId: 'issue-1',
+    runId,
+  });
+  await store.recordLocalFailure(observation('test-one', 'snapshot-a', 'rejects invalid input', 'run-1', '1/2', 1));
+  await store.recordLocalFailure(observation('test-one', 'snapshot-a', 'rejects invalid input', 'run-2', '1/2', 2));
+  await store.recordLocalFailure(observation('test-one', 'snapshot-b', 'rejects invalid input', 'run-3', '2/2', 3));
+  await store.recordLocalFailure(observation('test-two', 'snapshot-c', 'accepts valid input', 'run-4', '3/4', 4));
+  const page = await prepare(t, output, store);
+  await page.getByRole('tab', { name: 'Tests', exact: true }).click();
+  const panel = page.getByRole('tabpanel', { name: 'Tests', exact: true });
+  await customDate(panel);
+  await panel.getByRole('button', { name: 'Local failures' }).click();
+  const localView = panel.locator('[data-local-view]');
+  await localView.getByRole('button', { name: 'rejects invalid input' }).waitFor();
+  const first = await localView.locator('[data-local-failure]').first().getAttribute('data-local-failure');
+  assert.equal(first, 'test-one');
+  await panel.locator('[data-local-sort]').selectOption('name');
+  assert.equal(await localView.locator('[data-local-failure]').first().getAttribute('data-local-failure'), 'test-two');
+  await panel.locator('[data-local-sort]').selectOption('count');
+  assert.equal(await localView.locator('[data-local-failure]').first().getAttribute('data-local-failure'), 'test-one');
+  await panel.getByLabel('Search local tests or suites').fill('accepts');
+  assert.equal(await localView.locator('[data-local-failure]').count(), 1);
+  await panel.getByLabel('Search local tests or suites').fill('rejects');
+  await localView.getByRole('button', { name: 'rejects invalid input' }).click();
+  const dialog = panel.getByRole('dialog');
+  await dialog.getByText('2/2', { exact: false }).waitFor();
+  await dialog.getByRole('link', { name: 'issue-1' }).first().waitFor();
+  await page.screenshot({ path: join(output, 'local-failure-details.png') });
 });

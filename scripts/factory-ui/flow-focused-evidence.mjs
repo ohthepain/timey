@@ -75,7 +75,15 @@ function focusedTimingResult(exitCode, path) {
 
 async function focusedExit(ctx, checkout, [command, ...args], log, execute) {
   try {
-    await execute({ command, args, cwd: checkout, log, signal: ctx.signal, onProgress: ctx.onProgress });
+    await execute({
+      command,
+      args,
+      cwd: checkout,
+      log,
+      signal: ctx.signal,
+      onProgress: ctx.onProgress,
+      factoryVerification: true,
+    });
     return 0;
   } catch (error) {
     ctx.signal.throwIfAborted();
