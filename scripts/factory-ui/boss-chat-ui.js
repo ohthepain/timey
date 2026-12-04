@@ -169,9 +169,6 @@
   function renderBatches(batches) {
     const list = document.createElement('ul');
     list.append(...[...batches].reverse().map(batchRow));
-    const operation = new URL(location.href).searchParams.get('operation');
-    const selected = [...list.children].find(({ id }) => id === operation);
-    if (selected) requestAnimationFrame(() => selected.scrollIntoView({ block: 'nearest' }));
     return list;
   }
 
@@ -243,14 +240,15 @@
     return outcome.status + identity + timing + ' · ' + outcome.unfinished.length + ' unfinished';
   }
 
-  function renderMessages(messages) {
+  function messageMarkup(messages) {
     const escape = window.timeyEscapeHTML;
     const renderMessage = window.createChatMessageRenderer();
-    const markup = messages
+    return messages
       .map(({ id, entries }) => {
         const messages = entries.map((message) =>
           renderMessage({
             id: message.id,
+            anchor: message.id,
             at: message.createdAt,
             user: message.role === 'user',
             label: message.identity.name,
@@ -258,30 +256,54 @@
             content: window.timeyChatMarkdown(message.text),
           })
         );
-        return `<section id="${escape(id)}">${messages.join('')}</section>`;
+        return `<section data-view-key="${escape(id)}">${messages.join('')}</section>`;
       })
       .join('');
-    window.timeyView.render(byId('boss-messages'), markup, 'boss-messages');
-    const operation = new URL(location.href).searchParams.get('operation');
-    if (operation && !renderMessages.scrolled) {
-      const entry = byId(operation);
-      if (entry) {
-        entry.scrollIntoView({ block: 'nearest' });
-        renderMessages.scrolled = true;
-        return true;
-      }
-    }
   }
 
-  function followChat(panel) {
-    let opened = false;
+  function operationTarget(panel, operation) {
+    const key = CSS.escape(operation);
+    const exchange = panel.querySelector(`#boss-messages > [data-view-key="${key}"]`);
+    return exchange?.querySelector('article.assistant') || panel.querySelector('#' + key) || exchange;
+  }
+
+  function followOperation(panel) {
+    let opened;
     return () => {
-      const follow = !panel.hidden && (!opened || panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 24);
-      if (!panel.hidden) opened = true;
-      return (messages) => {
-        const linked = renderMessages(messages);
-        if ([follow, !linked, messages.length].every(Boolean)) panel.scrollTop = panel.scrollHeight;
-      };
+      const operation = new URL(location.href).searchParams.get('operation');
+      if (!operation || operation === opened) return false;
+      const target = operationTarget(panel, operation);
+      if (!target) return false;
+      target.scrollIntoView({ block: 'center' });
+      target.focus({ preventScroll: true });
+      opened = operation;
+      return true;
+    };
+  }
+
+  function renderQueues(remove) {
+    let renderedRun;
+    let renderedTargets;
+    return (run, targets) => {
+      const runSignature = JSON.stringify(run);
+      if (runSignature !== renderedRun) {
+        renderRunQueue(run);
+        renderedRun = runSignature;
+      }
+      const signature = JSON.stringify(targets);
+      if (signature !== renderedTargets) {
+        renderTargets(targets, remove);
+        renderedTargets = signature;
+      }
+    };
+  }
+
+  function scrollAfterRender(panel) {
+    const openOperation = followOperation(panel);
+    return (follow, previousHeight, messages) => {
+      if (panel.hidden || openOperation()) return;
+      if ([follow, panel.scrollHeight !== previousHeight, messages.length].every(Boolean))
+        panel.scrollTop = panel.scrollHeight;
     };
   }
 
@@ -351,25 +373,22 @@
   window.createBossChatUI = ({ request, post }) => {
     showChats(request);
     const panel = byId('project-boss');
-    const prepareChatRender = followChat(panel);
+    const scroll = scrollAfterRender(panel);
+    const log = byId('boss-messages');
     const error = byId('boss-read-error');
-    let renderedTargets;
-    let renderedRun;
+    let renderedMessages;
     const render = ({ status, targets, messages, run }) => {
       error.hidden = true;
       byId('boss-status').textContent = status === 'awake' ? 'Awake' : 'Sleeping';
-      const renderChat = prepareChatRender();
-      const runSignature = JSON.stringify(run);
-      if (runSignature !== renderedRun) {
-        renderRunQueue(run);
-        renderedRun = runSignature;
+      const previousHeight = panel.scrollHeight;
+      const follow = !renderedMessages || previousHeight - panel.clientHeight - panel.scrollTop < 1;
+      updateQueues(run, targets);
+      const markup = messageMarkup(messages);
+      if (markup !== renderedMessages) {
+        window.timeyView.render(log, markup);
+        renderedMessages = markup;
       }
-      const signature = JSON.stringify(targets);
-      if (signature !== renderedTargets) {
-        renderTargets(targets, remove);
-        renderedTargets = signature;
-      }
-      renderChat(messages);
+      scroll(follow, previousHeight, messages);
     };
     const showError = (failure) => {
       error.hidden = false;
@@ -379,6 +398,7 @@
       post('boss-action', { ...entry, action: 'remove-issue', confirmed: true })
         .then(render)
         .catch(showError);
+    const updateQueues = renderQueues(remove);
     const refresh = () => request('/api/boss-chat').then(render).catch(showError);
     bindControls(request, post, render);
     setInterval(() => {

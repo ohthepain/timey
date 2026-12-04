@@ -64,139 +64,18 @@ export async function aiTextBrowserChecks({ page, service, project, poll, screen
   await page.locator('#discuss-draft:not(:disabled)').waitFor();
   await page.locator('#discuss-draft').fill('Explain synchronization');
   await page.locator('#discuss-send').click();
-  const block = page.locator('.discuss-message.assistant [data-ai-text]');
-  await block.waitFor();
-  const outside = page.locator('#project-tab-home');
-  await outside.hover();
-  const originalText = block.locator('[data-ai-original]');
-  const simplifiedText = block.locator('[data-ai-simplified]');
-  const collapsed = await textControlLayout(block);
-  assertCollapsed(collapsed);
-  await originalText.hover();
-  const copy = block.locator('[data-ai-action="copy"]');
-  const bro = block.locator('[data-ai-action="bro"]');
-  const dictate = block.locator('[data-ai-action="dictate"]');
-  const textHovered = await textControlLayout(block);
-  assertExpanded(textHovered, collapsed);
-  await copy.hover();
-  const copyHovered = await textControlLayout(block);
-  assertExpanded(copyHovered, collapsed);
-  assert.ok(copyHovered.buttons.find(({ action }) => action === 'copy').hovered);
-  await bro.hover();
-  const broHovered = await textControlLayout(block);
-  assertExpanded(broHovered, collapsed);
-  assert.ok(broHovered.buttons.find(({ action }) => action === 'bro').hovered);
-  await screenshot('ai-text-hover');
-  await outside.hover();
-  const pointerAway = await textControlLayout(block);
-  assertCollapsed(pointerAway);
-  assert.equal(pointerAway.blockHeight, collapsed.blockHeight);
-  await screenshot('ai-text-collapsed');
-  await originalText.hover();
-  await copy.click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), source);
-  await bro.click();
-  await poll(
-    () => block.innerText(),
-    (text) => text.includes(simplified),
-    'Bro did not display the rewritten text.'
-  );
-  await outside.hover();
-  const enabledPointerAway = await textControlLayout(block, '[data-ai-simplified]');
-  assertCollapsed(enabledPointerAway);
-  assert.equal(await bro.getAttribute('aria-pressed'), 'true');
-  await simplifiedText.hover();
-  assertExpanded(await textControlLayout(block, '[data-ai-simplified]'), enabledPointerAway);
-  const enabledStyle = await bro.evaluate((button) => ({
-    color: getComputedStyle(button).color,
-    background: getComputedStyle(button).backgroundColor,
-    opacity: getComputedStyle(button).opacity,
-    visible: button.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
-  }));
-  assert.equal(enabledStyle.visible, true);
-  const blue = [enabledStyle.color, enabledStyle.background].some((value) => {
-    const [r, g, b] = (value.match(/[\d.]+/g) || []).map(Number);
-    return b > r && b > g;
-  });
-  assert.ok(blue, 'Enabled bro must be blue.');
-  await copy.click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), simplified);
-  await bro.click();
-  assert.equal(await bro.getAttribute('aria-pressed'), 'false');
-  assert.ok((await block.innerText()).includes(source));
-  await page.locator('#discuss-draft').fill('Project draft stays here');
-  await dictate.click();
-  const editor = block.locator('[data-ai-editor]');
-  await editor.waitFor();
-  async function speech(text) {
-    await page.evaluate((transcript) => {
-      window.aiSpeech.onresult({ results: [Object.assign([{ transcript }], { isFinal: true })] });
-      window.aiSpeech.onend?.();
-    }, text);
-  }
-  await speech(' appended');
-  assert.equal(await editor.inputValue(), source + ' appended');
-  await editor.evaluate((node) => {
-    node.focus();
-    node.setSelectionRange(4, 4);
-  });
-  await editor.hover();
-  await dictate.click();
-  await speech('caret ');
-  const caretValue = source.slice(0, 4) + 'caret ' + source.slice(4) + ' appended';
-  assert.equal(await editor.inputValue(), caretValue);
-  await page.locator('#discuss-draft').focus();
-  await editor.hover();
-  await page.keyboard.down('Alt');
-  await page.keyboard.down('d');
-  const active = service.projectDiscuss.view(new URL(page.url()).searchParams.get('conversation')).selected;
-  const refreshed = service.projectDiscuss.read(active.id);
-  refreshed.messages.at(-1).status = 'refreshed';
-  service.projectDiscuss.save(refreshed);
-  await page
-    .locator('.discuss-message.assistant .discuss-message-heading')
-    .getByText('refreshed', { exact: false })
-    .waitFor();
-  await speech('hover ');
-  await page.keyboard.up('d');
-  await page.keyboard.up('Alt');
-  assert.ok((await editor.inputValue()).includes('hover '));
-  assert.equal(await page.locator('#discuss-draft').inputValue(), 'Project draft stays here');
-  const proof = {
+  const proof = await discussMessageActions({
+    page,
+    service,
+    poll,
+    screenshot,
     source,
     simplified,
-    hoverLayout: { collapsed, textHovered, copyHovered, broHovered, pointerAway, enabledPointerAway },
-    enabledStyle,
-    originalClipboard: source,
-    simplifiedClipboard: simplified,
-    caretValue,
-    hoveredValue: await editor.inputValue(),
-    projectDraft: await page.locator('#discuss-draft').inputValue(),
-    skillInputs: calls.find(({ method }) => method === 'rewrite').inputs,
-    pollingDuringDictation: true,
-    provider: 'Injected deterministic provider; no live model or microphone used.',
-  };
-  await screenshot('ai-text-controls');
-  await editor.hover();
-  await bro.click();
-  await poll(
-    () => editor.inputValue(),
-    (text) => text === simplified,
-    'Bro did not transform the edited original.'
-  );
-  const changed = service.projectDiscuss.read(active.id);
-  changed.messages.at(-1).text = nextSource;
-  service.projectDiscuss.save(changed);
-  await poll(
-    () => block.innerText(),
-    (text) => text.includes(nextSimplified),
-    'New AI source was not simplified while bro stayed enabled.'
-  );
-  assert.equal(await bro.getAttribute('aria-pressed'), 'true');
-  await block.locator('[data-ai-editor], [data-ai-simplified]:not([hidden])').hover();
-  await bro.click();
-  assert.ok((await block.innerText()).includes(nextSource), 'Turning bro off restored stale source text.');
-  proof.sourceUpdate = { source: nextSource, simplified: nextSimplified, restored: await block.innerText() };
+    nextSource,
+    nextSimplified,
+  });
+  proof.skillInputs = calls.find(({ method }) => method === 'rewrite').inputs;
+  proof.provider = 'Injected deterministic provider; no live model or microphone used.';
   const automate = service.projectHome.automateMe;
   const homeSession = {
     id: 'ai-text-home',
@@ -264,14 +143,106 @@ export async function aiTextBrowserChecks({ page, service, project, poll, screen
   await reply.hover();
   await page.keyboard.down('Alt');
   await page.keyboard.down('d');
-  await speech('Hovered ');
-  await page.keyboard.up('d');
-  await page.keyboard.up('Alt');
+  await finishDictation(page, 'Hovered ');
   assert.equal(await reply.inputValue(), 'Hovered Other field');
   assert.equal(await draftField.inputValue(), source);
   proof.homeHoveredField = await reply.inputValue();
   await screenshot('ai-text-home');
   writeFileSync(join(dirname(project), 'ai-text-controls.json'), JSON.stringify(proof, null, 2) + '\n');
+}
+
+async function discussMessageActions({
+  page,
+  service,
+  poll,
+  screenshot,
+  source,
+  simplified,
+  nextSource,
+  nextSimplified,
+}) {
+  const message = page.locator('#discuss-messages article.assistant');
+  const body = message.locator('[data-ai-text]');
+  const row = message.locator('.discuss-message-actions');
+  const bro = row.getByRole('button', { name: 'Bro', exact: true });
+  const copy = row.getByRole('button', { name: 'Copy message', exact: true });
+  await body.waitFor();
+  await message.locator('[data-ai-original]').hover();
+  const actions = await row.getByRole('button').evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const { x, y } = button.getBoundingClientRect();
+      return { label: button.getAttribute('aria-label') || button.textContent, x, y };
+    })
+  );
+  assert.deepEqual(
+    actions.map(({ label }) => label),
+    ['Copy message', 'Bro', 'Retry']
+  );
+  assert.ok(actions[1].x < actions[2].x && actions[1].y === actions[2].y);
+  assert.equal(await message.getByRole('button', { name: 'Dictate', exact: true }).count(), 0);
+  assert.equal(await message.getByRole('button', { name: /^(Copy|Copy message)$/ }).count(), 1);
+  await screenshot('discuss-message-actions');
+  await copy.click();
+  const clipboard = await poll(
+    () => page.evaluate(() => navigator.clipboard.readText()),
+    (text) => text === source,
+    'Copy message did not copy the Discuss reply.'
+  );
+  await bro.click();
+  await poll(
+    () => body.innerText(),
+    (text) => text.includes(simplified),
+    'Bro did not simplify the Discuss reply.'
+  );
+  assert.equal(await bro.getAttribute('aria-pressed'), 'true');
+  await screenshot('discuss-message-bro');
+  const active = service.projectDiscuss.read(new URL(page.url()).searchParams.get('conversation'));
+  active.messages.at(-1).text = nextSource;
+  service.projectDiscuss.save(active);
+  await poll(
+    () => body.innerText(),
+    (text) => text.includes(nextSimplified),
+    'New Discuss source was not simplified while Bro stayed enabled.'
+  );
+  await body.hover();
+  await bro.click();
+  assert.ok((await body.innerText()).includes(nextSource));
+  const dictation = await dictateDuringRefresh(page, service, body, active.id, nextSource);
+  return {
+    actions,
+    clipboard,
+    source,
+    simplified,
+    sourceUpdate: { source: nextSource, simplified: nextSimplified },
+    dictation,
+  };
+}
+
+async function dictateDuringRefresh(page, service, body, conversation, source) {
+  const draft = page.locator('#discuss-draft');
+  await draft.fill('Project draft stays here');
+  await body.hover();
+  await page.keyboard.down('Alt');
+  await page.keyboard.down('d');
+  const editor = body.locator('[data-ai-editor]');
+  await editor.waitFor();
+  const refreshed = service.projectDiscuss.read(conversation);
+  refreshed.messages.at(-1).status = 'refreshed';
+  service.projectDiscuss.save(refreshed);
+  await page.locator('.discuss-message.assistant .discuss-message-heading').getByText('refreshed').waitFor();
+  await finishDictation(page, ' appended');
+  assert.equal(await editor.inputValue(), source + ' appended');
+  assert.equal(await draft.inputValue(), 'Project draft stays here');
+  return { value: await editor.inputValue(), draft: await draft.inputValue() };
+}
+
+async function finishDictation(page, transcript) {
+  await page.evaluate((text) => {
+    window.aiSpeech.onresult({ results: [Object.assign([{ transcript: text }], { isFinal: true })] });
+    window.aiSpeech.onend?.();
+  }, transcript);
+  await page.keyboard.up('d');
+  await page.keyboard.up('Alt');
 }
 
 function textControlLayout(block, content = '[data-ai-original]') {

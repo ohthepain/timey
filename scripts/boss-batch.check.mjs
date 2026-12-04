@@ -12,6 +12,7 @@ import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { batchProvider } from './factory-ui/boss-batch-github.mjs';
 import { withBatchQueues } from './factory-ui/boss-batches.mjs';
+import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
@@ -520,6 +521,14 @@ function finalPullRequest(f, world, batch, number = 20) {
   return { issue: batch.issue, number, at: published[2], checkout, base, branch: batch.branch };
 }
 
+async function batchMergeNotices(boss) {
+  const records = await bossMessages(boss.store);
+  return records
+    .flatMap((record) => bossExchange(record))
+    .filter(({ text }) => text.startsWith('Boss batch merge '))
+    .map(({ text }) => text);
+}
+
 test('published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement', async (t) => {
   const f = await fixture(t, { withLockfile: true });
   const world = repositoryWorld(f.root);
@@ -567,10 +576,17 @@ test('published Merge requests integrate in order, then final Merge retests the 
     )
   );
   const finalPR = finalPullRequest(f, world, batch);
+  const mergeLinks =
+    '\n\nIncluded issues: [first](/?issue=first), [second](/?issue=second)' +
+    '\n\n[PR #20](https://github.com/fixture/disposable/pull/20)';
+  const startNotice = 'Boss batch merge started.' + mergeLinks;
+  const endNotice = 'Boss batch merge finished.' + mergeLinks;
   const restarted = { ...f, boss: await f.reopen() };
   assert.equal((await restarted.boss.batch(batch.issue)).branch, batch.branch);
-  world.onReady(({ number }) => {
+  assert.deepEqual(await batchMergeNotices(restarted.boss), []);
+  world.onReady(async ({ number }) => {
     if (number !== finalPR.number || runs.filter(({ kind }) => kind === 'full').length !== 1) return;
+    assert.deepEqual(await batchMergeNotices(restarted.boss), [startNotice]);
     world.refs.set(target, addChange(f.root, 'late-target.txt'));
     world.onReady(null);
   });
@@ -621,6 +637,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Integrated');
   assert.ok((await current(restarted)).writes['final-merge'].tested);
   const resumed = { ...f, boss: await f.reopen() };
+  assert.deepEqual(await batchMergeNotices(resumed.boss), [startNotice]);
   world.afterMerge(() => assert.fail('The resumed operation tried to merge the same PR twice.'));
   const final = await runMerge(resumed, world, finalPR, 'final-resume', runs, {
     batch,
@@ -653,6 +670,8 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.equal(stored.delivery.revision, world.refs.get(target));
   assert.deepEqual(stored.delivery.merge.parents, [runs.at(-1).base, final.result.head]);
   assert.deepEqual(final.result.batchDelivery, stored.delivery);
+  const notices = await batchMergeNotices(resumed.boss);
+  assert.deepEqual(notices, [startNotice, endNotice]);
   t.diagnostic(
     JSON.stringify({
       integrated: batch.included,
@@ -660,6 +679,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
       batch: batch.issue,
       runs,
       delivery: stored.delivery,
+      notices,
     })
   );
 });
