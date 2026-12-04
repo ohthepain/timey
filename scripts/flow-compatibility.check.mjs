@@ -15,6 +15,12 @@ const record = {
   expectedTests: cases,
   command: ['node', '--test', '--test-name-pattern=^(?:' + cases.join('|') + ')$', 'scripts/factory-deploy.check.mjs'],
 };
+const tapCommand = [
+  ...record.command.slice(0, 2),
+  '--test-reporter=tap',
+  '--test-reporter-destination=stdout',
+  ...record.command.slice(2),
+];
 
 function commit(fixture, path, contents) {
   const destination = join(fixture.root, path);
@@ -72,7 +78,7 @@ test('repair manifests and dependencies select checks from both sides of a combi
           writeFileSync(log, cases.map((name, index) => 'ok ' + (index + 1) + ' - ' + name).join('\n'));
           return Promise.resolve();
         });
-        assert.deepEqual(actual, change === 'unrelated' ? [] : [record.command]);
+        assert.deepEqual(actual, change === 'unrelated' ? [] : [tapCommand]);
         if (change === 'unrelated') return assert.deepEqual(evidence, []);
         const report = JSON.parse(readFileSync(evidence.at(-1).path, 'utf8'));
         assert.equal(report.candidate.head, fixture.git('rev-parse', 'HEAD'));
@@ -100,10 +106,13 @@ test('grouped repair verifies the individual Node cases reported by the saved co
         todo: '{ todo: true }, () => {}',
       }[outcome];
       const source =
+        'import assert from "node:assert/strict";\n' +
         'import { test } from "node:test";\n' +
         'test(' +
         JSON.stringify(cases[0]) +
-        ', () => {});\n' +
+        ', () => assert.equal(process.env.NODE_OPTIONS, ' +
+        JSON.stringify(process.env.NODE_OPTIONS) +
+        '));\n' +
         (body ? 'test(' + JSON.stringify(cases[1]) + ', ' + body + ');\n' : '');
       const head = commit(fixture, record.command.at(-1), source);
       const actual = preflight(fixture, head, base, executeCommand);

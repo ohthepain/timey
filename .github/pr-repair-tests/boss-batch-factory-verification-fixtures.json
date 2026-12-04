@@ -6,18 +6,20 @@
     "formatting handles changed symbolic links while still checking changed target source",
     "aggregate verification dispatches the package factory suite in an isolated export",
     "browser interaction failures block aggregate verification while remaining checks still run",
-    "stack verification runs every browser shard with separate retained evidence"
+    "stack verification runs every browser shard with separate retained evidence",
+    "grouped repair verifies the individual Node cases reported by the saved command"
   ],
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(Delete selected rejects overlapping batches and stops after a paused deletion|formatting handles changed symbolic links while still checking changed target source|aggregate verification dispatches the package factory suite in an isolated export|browser interaction failures block aggregate verification while remaining checks still run|stack verification runs every browser shard with separate retained evidence)$",
+    "--test-name-pattern=^(?:Delete selected rejects overlapping batches and stops after a paused deletion|formatting handles changed symbolic links while still checking changed target source|aggregate verification dispatches the package factory suite in an isolated export|browser interaction failures block aggregate verification while remaining checks still run|stack verification runs every browser shard with separate retained evidence|grouped repair verifies the individual Node cases reported by the saved command)$",
     "scripts/flow.check.mjs",
-    "scripts/verify.check.mjs"
+    "scripts/verify.check.mjs",
+    "scripts/flow-compatibility.check.mjs"
   ],
   "source": {
     "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
-    "checkout": "ccae3d6123029acaab557f868d1448538222a128",
-    "tree": "625f4a4a543f17b8a0395c788f4488612afad6ff"
+    "checkout": "4e7485e4b6185aae8365f32445f97be7531c31c4",
+    "tree": "3619d871469d478b570c98114ef8710451e89b2a"
   }
 }

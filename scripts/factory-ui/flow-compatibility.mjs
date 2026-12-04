@@ -279,25 +279,27 @@ function nodeOutputReason({ name, expectedCases, command }, output) {
   }
 }
 
-function compatibilityNodeEnvironment(args, expectedCases) {
+function compatibilityNodeEnvironment(args) {
   const env = { NODE_TEST_CONTEXT: undefined };
   if (args.includes('--ci-suite')) return { ...env, TIMEY_FALLOW_ENFORCE: '1', TIMEY_FALLOW_WARNINGS: 'error' };
-  if (expectedCases) env.NODE_OPTIONS = [process.env.NODE_OPTIONS, '--test-reporter=tap'].filter(Boolean).join(' ');
   return env;
 }
 
 async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
   const [command, ...args] = record.command;
+  const runnerArgs = record.expectedCases
+    ? ['--test', '--test-reporter=tap', '--test-reporter-destination=stdout', ...args.slice(1)]
+    : args;
   const log = join(folder, 'check.log');
   writeFileSync(log, '', { mode: 0o600 });
   const exit = await execute({
     command,
-    args,
+    args: runnerArgs,
     cwd: workspace.checkout,
     log,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
-    environment: compatibilityNodeEnvironment(args, record.expectedCases),
+    environment: compatibilityNodeEnvironment(args),
   }).then(
     () => 0,
     (error) => {
