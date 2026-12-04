@@ -87,7 +87,7 @@ async function checkHoverAndFocus(page, row, { status, label }) {
   await tip.waitFor({ state: 'hidden' });
   await page.keyboard.press('Tab');
   await row.focus();
-  assert.equal(await row.evaluate((button) => button.matches(':focus-visible')), true);
+  assert.equal(await row.evaluate((link) => link.matches(':focus-visible')), true);
   await tip.waitFor({ state: 'visible' });
 }
 
@@ -95,7 +95,8 @@ async function checkSelection(page, fixture) {
   await page.goto('/');
   const row = rowFor(page, fixture);
   const before = await readIcon(row, fixture.status);
-  assert.match(await row.ariaSnapshot(), new RegExp('button ".*' + fixture.title + '"'));
+  assert.match(await row.ariaSnapshot(), new RegExp('link ".*' + fixture.title + '"'));
+  assert.equal(await row.getAttribute('href'), '?issue=' + encodeURIComponent(fixture.id));
   await checkHoverAndFocus(page, row, fixture);
   await page.keyboard.press('Enter');
   await page.locator('#issue-title').getByText(fixture.title).waitFor();
@@ -134,7 +135,7 @@ async function restoreTarget(boss, previous) {
     );
 }
 
-export async function inboxStatusBrowserChecks({ page, service, screenshot, output, candidate }) {
+export async function inboxStatusBrowserChecks({ page, service, screenshot, output, candidate, sourceEnvironment }) {
   const { coordination } = await ensureProjectStores(service);
   const { repository } = bossDeliveryConfig(service.root);
   const run = bossRunQueue(coordination);
@@ -170,7 +171,10 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     assert.notEqual(observed.liveDelivery.color, observed.boss.color);
     observed.delivered = await checkSelection(page, delivered);
     await screenshot('inbox-delivered');
-    writeFileSync(join(output, 'inbox-execution-status.json'), JSON.stringify({ candidate, observed }, null, 2) + '\n');
+    writeFileSync(
+      join(output, 'inbox-execution-status.json'),
+      JSON.stringify({ candidate, sourceEnvironment, observed }, null, 2) + '\n'
+    );
   } finally {
     await page.clock.setSystemTime(new Date());
     await run.cancel(fixtures[1].id);

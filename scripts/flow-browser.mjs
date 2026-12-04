@@ -1083,7 +1083,14 @@ try {
     })
   );
   await check(flowBrowserScenarioNames['--inbox-execution-status'], () =>
-    inboxStatusBrowserChecks({ page, service, screenshot, output, candidate })
+    inboxStatusBrowserChecks({
+      page,
+      service,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--merge-repair-rounds'], () => {
     ensureFixtureLifecycle();
