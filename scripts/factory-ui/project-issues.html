@@ -210,8 +210,7 @@
           return (
             issues.length > 0 &&
             issues.length === selectedProjectIssueIds.size &&
-            (projectIssueMode === 'archive' ||
-              (projectIssueMode === 'open' && issues.every((issue) => issue.state === 'needs-approval')))
+            ['archive', 'open'].includes(projectIssueMode)
           );
         }
         function projectIssueSelectionAction() {
@@ -343,21 +342,33 @@
           dismiss.textContent = 'Cancel';
           dialog.showModal();
           try {
-            const preview = await request('project-issue-deletion', { action: 'preview', selected });
+            const preview = await request('project-issue-deletion', { action: 'preview', selected, partial: true });
             if (!dialog.open || review !== deletionReview) return;
             status.textContent =
-              'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced. Evidence still in use is kept.';
-            const titles = new Map(preview.issues.map(({ id, title }) => [id, title]));
-            details.innerHTML = `<ul>${preview.issues.map(({ title }) => `<li>${esc(title)}</li>`).join('')}</ul>`;
-            confirm.onclick = () => void deleteReviewedIssues(selected, preview.basis, titles);
-            confirm.hidden = false;
+              'This permanently deletes the eligible issues and removes them from their masters. Evidence still in use is kept.';
+            const titles = new Map(issues.map(({ id, title }) => [id, title]));
+            const eligible = preview.issues.map(({ id, basis, masterId }) => ({ id, location, basis, masterId }));
+            details.innerHTML = `<ul>${preview.issues
+              .map(
+                ({ id, masterId }) =>
+                  `<li>${esc(titles.get(id))}${
+                    masterId
+                      ? ` · Removed from ${esc(data.issues.find(({ id }) => id === masterId)?.title || masterId)}`
+                      : ''
+                  }</li>`
+              )
+              .join('')}${preview.blocked
+              .map(({ id, reason }) => `<li>${esc(titles.get(id))} · Kept. ${esc(reason)}</li>`)
+              .join('')}</ul>`;
+            confirm.onclick = () => void deleteReviewedIssues(eligible, titles, preview.blocked);
+            confirm.hidden = eligible.length === 0;
           } catch (error) {
             if (!dialog.open || review !== deletionReview) return;
             status.textContent = 'The selection could not be deleted.';
             details.textContent = error.message;
           }
         }
-        async function deleteReviewedIssues(selected, basis, titles) {
+        async function deleteReviewedIssues(selected, titles, blocked) {
           const dialog = $('delete-issues');
           const status = $('delete-issues-status');
           const details = $('delete-issues-details');
@@ -371,14 +382,14 @@
           try {
             const result = await request(
               'project-issue-deletion',
-              { action: 'delete', selected, basis },
+              { action: 'delete', selected, partial: true },
               (progress) => {
                 const remaining = progress.processed - progress.deleted;
                 status.textContent = `Deleted ${progress.deleted} of ${progress.total}. ${remaining ? `${remaining} kept so far. ` : ''}Checking ${titles.get(progress.currentId)}.`;
               }
             );
             const deleted = result.results.filter(({ status }) => status === 'deleted');
-            const remaining = result.results.filter(({ status }) => status !== 'deleted');
+            const remaining = [...blocked, ...result.results.filter(({ status }) => status !== 'deleted')];
             status.textContent = `Deleted ${deleted.length} ${deleted.length === 1 ? 'issue' : 'issues'}.`;
             details.innerHTML = remaining.length
               ? `<ul>${remaining.map(({ id, reason }) => `<li>${esc(titles.get(id))}. ${esc(reason || 'Deletion is awaiting review.')}</li>`).join('')}</ul>`

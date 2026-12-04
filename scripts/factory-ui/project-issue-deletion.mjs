@@ -4,8 +4,10 @@ import { flowWorkspace } from './flow-observer.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
 import { deleteArchivedIssueReport } from './issue-report-storage.mjs';
 import { requireUnmergedIssue } from './merged-issue.mjs';
+import { groupChildren } from './issue-group.mjs';
 import { checkedArchivedReport } from './project-archive-deletion.mjs';
 import { backgroundAction } from './server-action-inventory.mjs';
+import { deleteRegisteredReport } from './stores/report-access.mjs';
 
 function reviewIssue(service, workflow, { id, location }) {
   if (location === 'archive') {
@@ -14,14 +16,20 @@ function reviewIssue(service, workflow, { id, location }) {
     return { id, location, title: header.title || id, reportBasis: digest(content) };
   }
   const issue = workflow.selected(id);
-  requireThat(
-    issue.location === 'open' && issue.state === 'needs-approval' && !issue.closed,
-    'Only archived issues and proposals awaiting approval can be deleted here.'
-  );
+  requireThat(issue.location === 'open' && !issue.closed, 'Only archived or open issues can be deleted here.');
   requireThat(!issueHasActiveWork(service, id), 'Wait for this issue’s active operation to finish.');
   const flow = workflow.read(issue);
   requireThat(!flowWorkspace(service, flow), 'This issue has a workspace that needs cleanup first.');
-  return { id, location, title: issue.title, reportBasis: digest(issue.content), revision: flow.revision };
+  const masterId = workflow.groups.masterId(id);
+  return {
+    id,
+    location,
+    title: issue.title,
+    reportBasis: digest(issue.content),
+    revision: flow.revision,
+    masterId,
+    proposal: issue.state === 'needs-approval',
+  };
 }
 
 function rowBasis(row) {
@@ -30,13 +38,29 @@ function rowBasis(row) {
 
 async function reviewSelectionIssue(service, workflow, entry) {
   const row = reviewIssue(service, workflow, entry);
-  if (row.location === 'open') {
-    requireUnmergedIssue(service.root, row.id);
-    workflow.groups.requireScopeStable(row.id);
-    if (service.projectStores)
-      await workflow.requireAvailableClaim({ issueId: row.id, action: 'delete-pending-issue' });
-  }
+  if (row.location === 'archive') return row;
+  await reviewEditableIssue(service, workflow, row.id);
+  if (row.masterId) await reviewMaster(service, workflow, row.masterId);
   return row;
+}
+
+async function reviewEditableIssue(service, workflow, id) {
+  requireUnmergedIssue(service.root, id);
+  workflow.groups.requireScopeStable(id);
+  if (service.projectStores) await workflow.requireAvailableClaim({ issueId: id, action: 'delete-pending-issue' });
+  await workflow.requireEditableIssue(id);
+}
+
+async function reviewMaster(service, workflow, masterId) {
+  requireThat(!service.sharedIssues, 'Detach this issue before deleting it from the shared Git queue.');
+  const master = workflow.selected(masterId);
+  requireThat(workflow.groups.canDetach(master), 'Wait for the master issue’s active operation to finish.');
+  await reviewEditableIssue(service, workflow, masterId);
+}
+
+function reviewedIssue(row) {
+  const { id, title, masterId } = row;
+  return { id, title, masterId, basis: rowBasis(row) };
 }
 
 async function reviewSelection(service, workflow, selected) {
@@ -45,7 +69,7 @@ async function reviewSelection(service, workflow, selected) {
   for (const entry of selected) {
     try {
       const row = await reviewSelectionIssue(service, workflow, entry);
-      issues.push({ id: row.id, title: row.title, basis: rowBasis(row) });
+      issues.push(reviewedIssue(row));
     } catch (error) {
       blocked.push({ id: entry.id, reason: error.message });
     }
@@ -60,6 +84,19 @@ async function deleteIssue(service, workflow, row) {
     await deleteArchivedIssueReport(service.root, row.id, content);
     return 'deleted';
   }
+  if (row.proposal && !row.masterId) return deleteProposal(workflow, row);
+  const issue = workflow.selected(row.id);
+  requireThat(digest(issue.content) === row.reportBasis, 'The issue report changed. Review it again before deleting.');
+  if (service.sharedIssues) return deletionPublication(service.sharedIssues.deleteProposal(issue));
+  requireThat(service.projectStores, 'The project Issue Store is required to delete an open issue.');
+  await deleteRegisteredReport(service.root, issue, 'open', row.revision, row.masterId);
+  const children = groupChildren(issue).map(({ id }) => id);
+  if (children.length) await service.projectStores.refresh({ issueIds: children });
+  if (row.masterId) workflow.pause(row.masterId, 'A deleted sub-issue was removed from the master.');
+  return 'deleted';
+}
+
+async function deleteProposal(workflow, row) {
   const result = await workflow.action(
     {
       action: 'delete-pending-issue',
@@ -70,15 +107,22 @@ async function deleteIssue(service, workflow, row) {
     },
     { storesReady: true }
   );
-  const publication = result.publication;
+  return deletionPublication(result.publication);
+}
+
+function deletionPublication(publication) {
   if (publication?.status === 'review') return 'review';
-  requireThat(!publication, publication?.error || 'Factory did not confirm the deletion.');
+  requireThat(
+    !publication || publication.status === 'published',
+    publication?.error || 'Factory did not confirm the deletion.'
+  );
   return 'deleted';
 }
 
-async function deleteSelectionIssue(service, workflow, entry) {
+async function deleteSelectionIssue(service, workflow, entry, deleted) {
   const row = await reviewSelectionIssue(service, workflow, entry);
-  requireThat(entry.basis === rowBasis(row), 'This issue changed after review. Review it again before deleting.');
+  const reviewed = !row.masterId && deleted.has(entry.masterId) ? { ...row, masterId: entry.masterId } : row;
+  requireThat(entry.basis === rowBasis(reviewed), 'This issue changed after review. Review it again before deleting.');
   return deleteIssue(service, workflow, row);
 }
 
@@ -94,12 +138,12 @@ async function deleteReviewedIssues(rows, onProgress, apply) {
   const results = new Map();
   const deleted = new Set();
   const deferred = new Map();
-  const pending = [...rows];
+  const pending = rows.toSorted((first, second) => Number(Boolean(first.masterId)) - Number(Boolean(second.masterId)));
   for (const row of pending) {
     results.delete(row.id);
     onProgress({ currentId: row.id, processed: results.size, deleted: deleted.size, total: rows.length });
     try {
-      const status = await apply(row);
+      const status = await apply(row, deleted);
       results.set(row.id, { id: row.id, status });
       if (status === 'deleted') {
         deleted.add(row.id);
@@ -146,7 +190,7 @@ export async function deleteProjectIssues(
     );
     rows = selected;
   } else {
-    rows = selected.map((row) => reviewIssue(service, workflow, row));
+    rows = await Promise.all(selected.map((row) => reviewSelectionIssue(service, workflow, row)));
     const reviewedBasis = digest(JSON.stringify(rows));
     if (action === 'preview') return { basis: reviewedBasis, issues: rows.map(({ id, title }) => ({ id, title })) };
     requireThat(basis === reviewedBasis, 'The selected issues changed. Review them again before deleting.');
@@ -164,8 +208,12 @@ export async function deleteProjectIssues(
   );
   service.issueStorageTasks.add(task);
   try {
-    const apply = partial ? deleteSelectionIssue : deleteIssue;
-    return { results: await deleteReviewedIssues(rows, onProgress, (row) => apply(service, workflow, row)) };
+    const reviewed = partial ? rows : rows.map((row) => ({ ...reviewedIssue(row), location: row.location }));
+    return {
+      results: await deleteReviewedIssues(reviewed, onProgress, (row, deleted) =>
+        deleteSelectionIssue(service, workflow, row, deleted)
+      ),
+    };
   } finally {
     service.issueStorageTasks.delete(task);
   }

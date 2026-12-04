@@ -66,9 +66,9 @@ closure. Replace the active membership and order fields once grouping reads,
 execution, and closure use the annotations.
 
 Verify create, attach, reorder, detach, resume after a blocked child, and
-**Fixed by** closure through Factory. Confirm that a child cannot be deleted
-while its master holds the reference and that lookup work stays scoped as
-unrelated issues are added. [Existing grouping workflow](issue-folder-strategies.md)
+**Fixed by** closure through Factory. Confirm that Open deletion removes the
+master’s reference in the same operation and that other references still
+block deletion. [Existing grouping workflow](issue-folder-strategies.md)
 [Master acceptance](../adr/0014-accept-sub-issues-through-the-master.md)
 
 ## Future work

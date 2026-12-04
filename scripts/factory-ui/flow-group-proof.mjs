@@ -22,7 +22,7 @@ export function groupProofRequest(issue, ids) {
       .filter(({ id }) => !ids || ids.includes(id))
       .map(({ id, title, requestedProof }) => ({ id, title, requestedProof })),
     detached: groupChildScopes(issue)
-      .filter((child) => child.detachedAt)
+      .filter(({ detachedAt, detach }) => detachedAt && !detach?.deleted)
       .map(({ id, title }) => ({ id, title })),
   };
 }

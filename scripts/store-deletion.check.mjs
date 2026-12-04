@@ -39,9 +39,9 @@ import { backfillRetentionIndex, retentionIndexPolicyKey } from './factory-ui/st
 import { eraseInventoryObjects } from './factory-archive-s3-cleanup.mjs';
 import { inventory } from './factory-s3-orphan-plan.mjs';
 
-async function fixture(t, kind = 'files', s3, connectionString) {
+async function fixture(t, kind = 'files', s3, connectionString, issueKind = kind) {
   const f = gitFixture(t, 'store-delete-');
-  if (kind === 'git') {
+  if ([kind, issueKind].includes('git')) {
     const remote = join(f.root, 'remote.git');
     execFileSync('git', ['init', '--bare', remote], { stdio: 'pipe' });
     writeFileSync(join(f.root, 'source.txt'), 'base');
@@ -74,7 +74,16 @@ async function fixture(t, kind = 'files', s3, connectionString) {
     const backend = await openPostgresRecords(config, options);
     records = recordStore({ ...backend, inlineLimit: s3.inlineLimit }, artifacts, { storeId: config.id });
   } else records = await openRecordStore(config, { ...options, artifacts });
-  const issues = await openIssueStore(config, { ...options, artifacts });
+  const issueStoreId = issueKind === kind ? config.id : 'split-issues';
+  const issues = await openIssueStore(
+    {
+      ...config,
+      id: issueStoreId,
+      kind: issueKind,
+      ...(issueKind === 'git' && { branch: 'issue-queue', remote: 'origin' }),
+    },
+    { ...options, artifacts }
+  );
   if (connectionString) {
     t.after(() => records.close());
     t.after(() => issues.close());
@@ -91,7 +100,7 @@ async function fixture(t, kind = 'files', s3, connectionString) {
       records,
       artifacts,
       runnerId,
-      issueStores: new Map([['files', issues]]),
+      issueStores: new Map([[issueStoreId, issues]]),
       recordStores: new Map([['files', records]]),
       artifactStores: new Map([['artifacts', physical]]),
     });
@@ -105,7 +114,7 @@ async function fixture(t, kind = 'files', s3, connectionString) {
       report: `---\nid: ${id}\ntitle: ${id}\nstate: ${state}\n---\nbody`,
       flow: null,
       location,
-      storeId: 'files',
+      storeId: issueStoreId,
       operationId: 'import-' + id,
     });
   const evidence = async (id, refs) =>
@@ -121,7 +130,7 @@ async function fixture(t, kind = 'files', s3, connectionString) {
       operationId,
       purpose: 'archive',
     });
-  return { ...f, records, issues, physical, project, create, add, evidence, del };
+  return { ...f, records, issues, issueStoreId, physical, project, create, add, evidence, del };
 }
 
 function referenceInput(issueId, targetIssueId, annotationId) {
@@ -398,6 +407,73 @@ test('Delete selected removes an archived master and its selected sub-issues in 
     selected.map(({ id }) => ({ id, status: 'deleted' }))
   );
   for (const { id } of selected) assert.equal(existsSync(join(f.root, '.issues/archive', id + '.md')), false);
+});
+
+async function createDeletionMaster(f) {
+  for (const id of ['child', 'sibling']) await f.add(id, { state: 'backlog', location: 'open' });
+  return f.project.createIssue({
+    issueId: 'master',
+    report:
+      '---\nid: master\ntitle: Master\nstate: backlog\nissue_group:\n  sequential: true\n  children:\n    - id: child\n    - id: sibling\n---\nMaster scope.\n',
+    storeId: f.issueStoreId,
+    artifactStoreId: 'artifacts',
+    operationId: 'create-master',
+  });
+}
+
+async function childDeletionRequest(f) {
+  const child = await f.project.readIssue('child');
+  return {
+    issueId: 'child',
+    expectedRevision: child.revision,
+    expectedFlowRevision: 0,
+    operationId: 'delete-attached-child',
+    purpose: 'open',
+    masterId: 'master',
+  };
+}
+
+test('Deleting an open sub-issue removes its Sequential membership but keeps unrelated references protected', async (t) => {
+  const f = await fixture(t);
+  const master = await createDeletionMaster(f);
+  await f.add('holder', { state: 'backlog', location: 'open' });
+  const { mutate, annotations } = annotationRunner(f, f.project);
+  await mutate(referenceInput('holder', 'child', 'hold-child'));
+  const request = await childDeletionRequest(f);
+  await assert.rejects(f.project.deleteIssue(request), { code: 'STORE_ISSUE_REFERENCED' });
+  assert.equal((await f.project.readIssue('master')).revision, master.revision);
+  assert.equal((await f.project.readIssue('child')).catalog.membership.issueId, 'master');
+  await mutate({ action: 'clear', issueId: 'holder', annotationId: 'hold-child' });
+  assert.equal((await f.project.deleteIssue(request)).deleted, true);
+  assert.deepEqual(
+    (await annotations.list('master')).map(({ targetIssueId }) => targetIssueId),
+    ['sibling']
+  );
+  assert.match((await f.project.readIssue('master')).report, /deleted: true/);
+  assert.equal((await f.project.coordination.get('catalog/child')).value.state, 'deleted');
+  assert.equal((await f.project.deleteIssue(request)).deleted, true);
+});
+
+test('Deleting an open sub-issue resumes across separate Git Issue and Coordination stores', async (t) => {
+  const f = await fixture(t, 'files', undefined, undefined, 'git');
+  await createDeletionMaster(f);
+  const request = await childDeletionRequest(f);
+  const commit = f.issues.commit;
+  const hook = t.mock.method(f.issues, 'commit', async (input) => {
+    const saved = await commit(input);
+    if (input.operationId.endsWith('/master')) throw Error('Lost master report response.');
+    return saved;
+  });
+  await assert.rejects(f.project.deleteIssue(request), /Lost master report response/);
+  hook.mock.restore();
+  assert.equal((await f.project.readIssue('child')).catalog.membership.issueId, 'master');
+  assert.equal((await f.project.deleteIssue(request)).deleted, true);
+  const master = await f.project.readIssue('master');
+  assert.deepEqual(
+    master.memberships.map(({ targetIssueId }) => targetIssueId),
+    ['sibling']
+  );
+  assert.match(master.report, /deleted: true/);
 });
 
 test('Sequential membership creates the full fifty-child group in one confirmed operation', async (t) => {

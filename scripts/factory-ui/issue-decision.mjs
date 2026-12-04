@@ -41,12 +41,14 @@ function closureSubIssues(root, children) {
     root,
     children.map(({ id }) => id)
   );
-  return children.map(({ id, title, detachedAt }) => ({
-    id,
-    title,
-    number: numbers[id],
-    removed: Boolean(detachedAt),
-  }));
+  return children
+    .filter(({ detach }) => !detach?.deleted)
+    .map(({ id, title, detachedAt }) => ({
+      id,
+      title,
+      number: numbers[id],
+      removed: Boolean(detachedAt),
+    }));
 }
 
 export function decideIssue(

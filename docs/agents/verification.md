@@ -1593,13 +1593,18 @@ editor, and archives a closed selection with Archive selected. It also verifies 
 the disabled direction caret is hidden for fixed status ordering and reappears
 for an order whose direction can change.
 
-The same browser check verifies **Delete selected** for archived reports and
-proposals awaiting approval. It confirms both batches in the Issues tab,
-checks that Cancel keeps proposals, and verifies that an ineligible Open issue
-hides the control and prevents the server from deleting any item in that request.
-It exercises Select all on unapproved proposals without a Work approval prompt.
-Unchecking Select all clears hidden selections. A confirmed deletion includes
-selected reports hidden by the current search.
+The same browser check verifies **Delete selected** for archived and open
+reports. It checks that Cancel keeps proposals, rejects a request whose
+selection differs from the review, and verifies that deleting a child removes
+it from its master while leaving its unselected sibling open. It then deletes
+the selected master and sibling together. Select all on unapproved proposals
+needs no Work approval, and a confirmed deletion includes selected reports
+hidden by the search. Unchecking Select all clears hidden selections.
+
+`node --test --test-name-pattern='Deleting an open sub-issue' scripts/store-deletion.check.mjs`
+checks that an unrelated incoming reference blocks deletion without changing
+the master. After the reference is cleared, deletion removes the Sequential
+membership and a repeated request returns the saved result.
 
 `node scripts/flow-browser.mjs --issue-status-folders` checks the rendered In progress
 and Blocked sidebar collections with disposable reports in multiple folders. Saved

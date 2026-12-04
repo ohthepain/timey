@@ -32,6 +32,14 @@ user can attach the child again. An ordinary detach invalidates the master's
 Request and dependent blocks. A fresh Request uses the current membership
 and preserves the original wording and attempt history.
 
+In the project’s Open Issues view, **Delete selected** reviews the chosen issues.
+Deleting an attached sub-issue removes it from the master’s active scope and
+invalidates the master’s Request and downstream results in the same deletion
+operation. With separate Issue and Coordination stores, recovery completes the
+saved update before Factory resumes work. The master must be idle and editable.
+Deleting the master leaves its unselected children open. Other active
+references still prevent deletion.
+
 A master run can detach its own blocked sub-issue during Request or Work when
 its saved Work scope and checkout evidence establish that changes are attributable
 only to siblings. Unknown attribution leaves the group intact. A blocked sub-issue detach

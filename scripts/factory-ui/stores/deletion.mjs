@@ -25,6 +25,7 @@ import {
   namedReference,
 } from '../issue-annotation-references.mjs';
 import { membershipRecords } from '../issue-memberships.mjs';
+import { planOpenDeletionMaster, tombstoneWithMaster } from './open-issue-deletion.mjs';
 
 const chunks = (values) =>
   Array.from({ length: Math.ceil(values.length / 90) }, (_, i) => values.slice(i * 90, i * 90 + 90));
@@ -92,8 +93,10 @@ async function annotationReferenceRecords(coordination, row, reference) {
   return records.map(({ key, revision }) => ({ key, revision }));
 }
 
-async function requireNoIncoming(project, issueId) {
-  const references = await incomingReferences(project.coordination, issueId);
+async function requireNoIncoming(project, issueId, masterId) {
+  const references = (await incomingReferences(project.coordination, issueId)).filter(
+    ({ issueId, type }) => type !== membershipType || issueId !== masterId
+  );
   if (!references.length) return;
   const named = await Promise.all(
     references.map((reference) => namedReference((id) => project.readIssue(id), reference))
@@ -190,7 +193,21 @@ function requireDeletionTarget(current, { expectedRevision, expectedFlowRevision
     'Only an archived issue can be permanently deleted.'
   );
   if (purpose === 'proposal') requireUnopenedProposal(current, expectedFlowRevision);
+  if (purpose === 'open') requireOpenDeletion(current, expectedFlowRevision);
   if (purpose !== 'archive') requireUnmergedDeletion(current.flow);
+}
+
+function requireOpenDeletion(current, expectedFlowRevision) {
+  assertStoreState(
+    current.location === 'open' && !current.flow?.workspace,
+    'STORE_CONFLICT',
+    'Choose an open issue without a workspace.'
+  );
+  assertStoreState(
+    (current.flow?.revision ?? 0) === expectedFlowRevision,
+    'STORE_CONFLICT',
+    'The issue Flow changed. Review it before deleting.'
+  );
 }
 
 function requireUnmergedDeletion(flow) {
@@ -252,10 +269,11 @@ async function indexedRetentionForDeletion(project, current) {
 }
 
 async function prepare(project, operation, seal) {
-  const { issueId } = operation.value.input;
+  const { issueId, purpose, masterId } = operation.value.input;
   const current = await project.readIssue(issueId);
   requireDeletionTarget(current, operation.value.input);
-  await requireNoIncoming(project, issueId);
+  const master = purpose === 'open' && (await planOpenDeletionMaster(project, current, masterId));
+  await requireNoIncoming(project, issueId, master ? masterId : undefined);
   const annotationPairs = await outgoingAnnotationPairs(project.coordination, issueId);
   const memberships = await membershipRecords(project.coordination, issueId);
   const indexed = await indexedRetentionForDeletion(project, current);
@@ -271,6 +289,7 @@ async function prepare(project, operation, seal) {
   }
   const cleanup = {
     phase: 'prepared',
+    ...(master && { master }),
     ...(indexed && { indexed }),
     annotationPairs,
     memberships: memberships?.map(({ id, targetIssueId }) => ({ id, targetIssueId })),
@@ -341,26 +360,7 @@ async function releaseMembershipReferences(coordination, { value, seal }) {
 async function eraseRecords(project, operation, stores) {
   const catalogKey = 'catalog/' + operation.value.input.issueId;
   const catalog = await project.coordination.get(catalogKey);
-  if (catalog.value.state !== 'deleted') {
-    await project.coordination.commit(
-      operation.value.id + '/tombstone',
-      [{ key: catalogKey, revision: catalog.revision }],
-      [
-        {
-          key: catalogKey,
-          value: {
-            id: catalog.value.id,
-            number: catalog.value.number,
-            storeId: catalog.value.storeId,
-            state: 'deleted',
-            deletionOperation: operation.value.id,
-            deletedAt: new Date().toISOString(),
-          },
-        },
-      ],
-      operation.seal.token
-    );
-  }
+  if (catalog.value.state !== 'deleted') await saveTombstone(project, operation, catalog);
   await removeAnnotationPairs(project.coordination, operation);
   await releaseMembershipReferences(project.coordination, operation);
   for (const scope of operation.value.cleanup.scopes) {
@@ -394,6 +394,29 @@ async function eraseRecords(project, operation, stores) {
         receipts,
       });
   }
+}
+
+async function saveTombstone(project, operation, catalog) {
+  const { id, number, storeId } = catalog.value;
+  const { master } = operation.value.cleanup;
+  const tombstone = {
+    key: catalog.key,
+    value: {
+      id,
+      number,
+      storeId,
+      state: 'deleted',
+      deletionOperation: operation.value.id,
+      deletedAt: new Date().toISOString(),
+    },
+  };
+  if (master) return tombstoneWithMaster(project, { operation, catalog, tombstone, seal: operation.seal, master });
+  return project.coordination.commit(
+    operation.value.id + '/tombstone',
+    [{ key: catalog.key, revision: catalog.revision }],
+    [tombstone],
+    operation.seal.token
+  );
 }
 
 async function scanRetainedArtifacts(stores, retain, retainLocal) {
@@ -777,11 +800,11 @@ async function requireIdleForDeletion(coordination, issueId) {
 
 export async function deleteIssue(
   project,
-  { issueId, expectedRevision, expectedFlowRevision, operationId, purpose = 'pending', owner }
+  { issueId, expectedRevision, expectedFlowRevision, operationId, purpose = 'pending', owner, masterId }
 ) {
   assertStoreState(!owner, 'STORE_BUSY', 'Finish the running attempt before permanently deleting its evidence.');
   assertStoreState(
-    ['archive', 'pending', 'proposal'].includes(purpose),
+    ['archive', 'open', 'pending', 'proposal'].includes(purpose),
     'STORE_INVALID_OPERATION',
     'Choose a valid deletion purpose.'
   );
@@ -789,6 +812,7 @@ export async function deleteIssue(
     issueId,
     expectedRevision,
     purpose,
+    ...(masterId && { masterId }),
     ...(expectedFlowRevision !== undefined && { expectedFlowRevision }),
   };
   const existing = await project.coordination.get('operations/' + encodeURIComponent(operationId));

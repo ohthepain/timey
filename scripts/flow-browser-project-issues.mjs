@@ -2,6 +2,9 @@ import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stringify } from 'yaml';
+import { requestBlock } from './factory-ui/flow-block-data.mjs';
+import { activeGroupRequest, childRequestSection } from './factory-ui/flow-group-scope.mjs';
 
 async function createFixtures(project, root) {
   const configuration = ['triage-labels.md', 'preferences.json', 'issue-numbers.json'].map((file) => {
@@ -126,7 +129,7 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   await select(proposals[0]).check();
   await button.waitFor();
   await select(open).check();
-  assert.equal(await button.count(), 0);
+  assert.equal(await button.count(), 1);
   await select(open).uncheck();
   const rejected = await select(proposals[0]).evaluate(
     async (_node, { proposal, open }) => {
@@ -144,7 +147,7 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
     { proposal: proposals[0], open }
   );
   assert.equal(rejected.status, 400);
-  assert.match(rejected.error, /Only archived issues and proposals awaiting approval/);
+  assert.match(rejected.error, /The selected issues changed/);
   assert.ok(existsSync(join(project, '.issues', proposals[0] + '.md')));
   await select(proposals[0]).uncheck();
   const search = frame.getByRole('searchbox', { name: 'Search issues' });
@@ -194,6 +197,78 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   for (const id of archive) deleted.add(id);
   await dialog.getByRole('button', { name: 'Dismiss', exact: true }).click();
   await frame.getByRole('button', { name: 'Open', exact: true }).click();
+}
+
+async function assertOpenChildDeletion({ frame, project, service }) {
+  const master = '20261120-bulk-master';
+  const child = '20261120-bulk-child';
+  const sibling = '20261120-bulk-sibling';
+  const children = [
+    {
+      id: child,
+      title: 'Selected child',
+      wording: 'Delete this part of the scope.',
+      requestedProof: 'Show its result.',
+    },
+    {
+      id: sibling,
+      title: 'Unselected sibling',
+      wording: 'Keep this part of the scope.',
+      requestedProof: 'Show its result.',
+    },
+  ];
+  for (const id of [child, sibling])
+    await importBrowserIssue(project, id, `---\nid: ${id}\ntitle: ${id}\nstate: backlog\n---\n\nOpen child.\n`);
+  await importBrowserIssue(
+    project,
+    master,
+    '---\n' +
+      stringify({ id: master, title: 'Master for open deletion', state: 'backlog', issue_group: { children } }) +
+      '---\n\nMaster scope.\n'
+  );
+  try {
+    const flow = service.flows.read(service.flows.selected(master));
+    const request = requestBlock(flow);
+    request.data = {
+      wording: 'Master scope\n\n' + children.map(childRequestSection).join('\n\n'),
+      fields: { type: 'feature', goal: 'Group scope' },
+    };
+    await service.flows.store.save(flow, flow.revision);
+    const select = frame.locator(`[data-select-issue="${child}"]`);
+    await select.check();
+    await frame.getByRole('button', { name: 'Delete selected' }).click();
+    const dialog = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
+    await dialog.getByText(/Removed from Master for open deletion/).waitFor();
+    await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+    await dialog.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Dismiss' }).click();
+    await select.waitFor({ state: 'detached' });
+    const view = await service.flows.view(master, { selectedOnly: true });
+    assert.deepEqual(
+      view.grouping.children.map(({ id }) => id),
+      [sibling]
+    );
+    assert.deepEqual(view.grouping.detachedChildren, []);
+    assert.ok(existsSync(join(project, '.issues', sibling + '.md')));
+    const savedMaster = service.flows.selected(master);
+    const savedFlow = service.flows.read(savedMaster);
+    assert.equal(requestBlock(savedFlow).data.fields, null);
+    assert.doesNotMatch(activeGroupRequest(savedMaster, savedFlow).wording, /Delete this part/);
+
+    await assertSelectedGroupDeleted({ frame, dialog, project, ids: [sibling, master] });
+  } finally {
+    for (const id of [master, child, sibling])
+      if (existsSync(join(project, '.issues', id + '.md'))) await removeBrowserIssue(project, id);
+  }
+}
+
+async function assertSelectedGroupDeleted({ frame, dialog, project, ids }) {
+  for (const id of ids) await frame.locator(`[data-select-issue="${id}"]`).check();
+  await frame.getByRole('button', { name: 'Delete selected' }).click();
+  await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+  await dialog.getByText('Deleted 2 issues.', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Dismiss' }).click();
+  for (const id of ids) assert.equal(existsSync(join(project, '.issues', id + '.md')), false);
 }
 
 export async function projectIssuesBrowserChecks({ page, project, root, output, service }) {
@@ -266,6 +341,7 @@ export async function projectIssuesBrowserChecks({ page, project, root, output, 
     );
     await frame.locator('[data-project-issue-mode="open"]').click();
     await assertProjectIssueDeletion({ frame, project, open, proposals, archive: closed.slice(0, 2), deleted });
+    await assertOpenChildDeletion({ frame, project, service });
     await frame.locator(`[data-select-issue="${open}"]`).check();
     await frame.getByText('Edit shared fields across the selection.', { exact: true }).waitFor();
     assert.equal(await frame.locator('.issue-workspace-content').count(), 1);

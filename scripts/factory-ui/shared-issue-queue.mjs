@@ -500,7 +500,7 @@ export function createSharedIssueQueue(service, options = {}) {
     return retry(issue.id);
   }
   function checkpointProposalDeletion(id, context) {
-    return publicState(checkpoint(id, 'Delete unapproved issue', context, null, null, 'delete-proposal'));
+    return publicState(checkpoint(id, 'Delete issue report', context, null, null, 'delete-proposal'));
   }
   function recover(id) {
     requireThat(!active(id), 'Wait for the current run to stop before reconciling its claim.');

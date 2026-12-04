@@ -8,6 +8,38 @@ export function groupChildScopes({ issue_group: { childScopes, children = [] } =
   return childScopes ?? children;
 }
 
+export function groupWithChildScopes(master, scopes) {
+  const { children: _legacyChildren, ...group } = master.issue_group;
+  return master.memberships ? { ...group, childScopes: scopes } : { ...group, children: scopes };
+}
+
+export function restoreGroupWording(master, original) {
+  const children = groupChildScopes(master);
+  if (children.every(({ wording }) => typeof wording === 'string')) return master;
+  const restored = children.map((child) => {
+    if (typeof child.wording === 'string') return child;
+    const match = original.split(`\n\nIssue ID: ${child.id}\n\n`);
+    const end = match[1]?.indexOf(`\n\nRequested proof:\n${child.requestedProof}`);
+    requireThat(match.length === 2 && end > 0, 'The original child scope is unavailable. Review this group.');
+    return { ...child, wording: match[1].slice(0, end) };
+  });
+  return { ...master, issue_group: groupWithChildScopes(master, restored) };
+}
+
+export function detachedGroupMetadata(master, target, record = {}) {
+  const detachedAt = new Date().toISOString();
+  const checks = new Set(target.humanChecks?.map(({ masterId }) => masterId));
+  const history = (master.human_checks ?? []).filter(({ id }) => checks.has(id));
+  const children = groupChildScopes(master).map((child) =>
+    child.id === target.id ? { ...child, detachedAt, detach: { ...record, humanChecks: history } } : child
+  );
+  return {
+    updated: detachedAt,
+    issue_group: groupWithChildScopes(master, children),
+    ...(checks.size && { human_checks: master.human_checks?.filter(({ id }) => !checks.has(id)) ?? [] }),
+  };
+}
+
 export function groupChildren(master) {
   const children = groupChildScopes(master);
   if (!master.memberships) return children.filter((child) => !child.detachedAt);

@@ -18,7 +18,16 @@ import { issueAnnotations } from './issue-annotations.mjs';
 import { groupLiveProofSummary, liveProofSummary } from './flow-live-proof.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
-import { groupChildren, groupChildScopes, groupMaster, storedGroups, wasDetachedByMasterRun } from './issue-group.mjs';
+import {
+  detachedGroupMetadata,
+  groupWithChildScopes,
+  groupChildren,
+  groupChildScopes,
+  groupMaster,
+  restoreGroupWording,
+  storedGroups,
+  wasDetachedByMasterRun,
+} from './issue-group.mjs';
 import {
   issueStorageDirectory,
   moveStoredIssue,
@@ -58,25 +67,6 @@ function groupedHumanChecks(issue) {
 function childRecord({ id, title, wording, fields, requestedProof, humanChecks, previousState }) {
   const links = humanChecks.map(({ originalId, check }) => ({ originalId, masterId: check.id }));
   return { id, title, wording, fields, requestedProof, previousState, ...(links.length && { humanChecks: links }) };
-}
-
-function groupWithChildScopes(master, scopes) {
-  const { children: _legacyChildren, ...group } = master.issue_group;
-  return master.memberships ? { ...group, childScopes: scopes } : { ...group, children: scopes };
-}
-
-function detachedGroupMetadata(master, target, record = {}) {
-  const detachedAt = new Date().toISOString();
-  const checks = new Set(target.humanChecks?.map(({ masterId }) => masterId));
-  const history = (master.human_checks ?? []).filter(({ id }) => checks.has(id));
-  const children = groupChildScopes(master).map((child) =>
-    child.id === target.id ? { ...child, detachedAt, detach: { ...record, humanChecks: history } } : child
-  );
-  return {
-    updated: detachedAt,
-    issue_group: groupWithChildScopes(master, children),
-    ...(checks.size && { human_checks: master.human_checks?.filter(({ id }) => !checks.has(id)) ?? [] }),
-  };
 }
 
 function proposedGroup(issue, changes) {
@@ -564,17 +554,7 @@ export class FlowGrouping {
   }
 
   withSavedScope(master, flow) {
-    const children = groupChildScopes(master);
-    if (children.every(({ wording }) => typeof wording === 'string')) return master;
-    const original = requestData(flow).wording;
-    const restored = children.map((child) => {
-      if (typeof child.wording === 'string') return child;
-      const match = original.split(`\n\nIssue ID: ${child.id}\n\n`);
-      const end = match[1]?.indexOf(`\n\nRequested proof:\n${child.requestedProof}`);
-      requireThat(match.length === 2 && end > 0, 'The original child scope is unavailable. Review this group.');
-      return { ...child, wording: match[1].slice(0, end) };
-    });
-    return { ...master, issue_group: groupWithChildScopes(master, restored) };
+    return restoreGroupWording(master, requestData(flow).wording);
   }
 
   detailSources(block, definition) {
@@ -992,7 +972,7 @@ export class FlowGrouping {
     const canEdit = canDetach && Boolean(issue.issue_group);
     return {
       reasoning,
-      detachedChildren: children.filter(({ detachedAt }) => detachedAt).map(issueLink),
+      detachedChildren: children.filter(({ detachedAt, detach }) => detachedAt && !detach?.deleted).map(issueLink),
       canReattach: canEdit,
       canAttach: canEdit && this.openScope(issue, flow),
       investigative: this.investigative(issue, flow),

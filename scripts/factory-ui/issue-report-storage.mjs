@@ -146,7 +146,7 @@ export function renameStoredIssue(root, issue, title) {
   return updateStoredIssueMetadata(root, issue, { title });
 }
 
-function changedMetadata(issue, changes) {
+export function changedMetadata(issue, changes) {
   const content = issue.content;
   const header = content.match(/^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
   requireThat(header, 'The issue report has no valid metadata.');
