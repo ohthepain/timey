@@ -999,8 +999,14 @@ Work runs `verify -- --work-checks --write-format --base REF` to format
 issue files and check Fallow before running focused tests for the changed
 behavior and Requested Proof. Run individual test files or scenarios directly
 when an aggregate command would include unrelated tests. Work leaves aggregate
-suites such as `pnpm run test:factory` to GitHub CI. Add a focused test when needed. Factory rechecks formatting and
-Fallow after Work's response.
+suites such as `pnpm run test:factory` to GitHub CI. Add a focused test when needed.
+After Work's response, Factory runs `verify -- --work-checks --base REF --work-merge-checks`.
+When the candidate changes Merge target reconciliation, PR readiness, conflict
+metadata, or their verification files, this checkpoint runs the Merge ordering
+browser scenario and the Artifact store conflict replay after formatting and
+Fallow pass. A failure keeps Work open before Publish PR. The verification
+summary records the candidate revision and the exact names of failed browser
+scenarios from the runner's results.
 
 A standalone focused browser check can be recorded as `node scripts/<name>-browser.mjs`
 without extra arguments. A focused Flow browser command requires a scenario
