@@ -77,6 +77,37 @@ function sampleTime() {
   return new Date(Math.floor(Date.now() / minute) * minute).toISOString();
 }
 
+function localFailureGroup(test, snapshot) {
+  let group = test.groups.find((entry) => entry.snapshot === snapshot);
+  if (!group) {
+    group = { snapshot, count: 0, observations: [] };
+    test.failureCount += 1;
+    test.groups.push(group);
+  }
+  return group;
+}
+
+function addLocalFailureObservation(tests, { id, snapshot, suite, name, at, payload }) {
+  const test = tests.get(id) ?? {
+    id,
+    suite,
+    name,
+    failureCount: 0,
+    latestAssignment: payload.assignment ?? 'unknown',
+    groups: [],
+  };
+  const group = localFailureGroup(test, snapshot);
+  group.count += 1;
+  group.observations.push({ ...payload, at });
+  tests.set(id, test);
+}
+
+export function groupLocalFailures(rows) {
+  const tests = new Map();
+  for (const row of rows) addLocalFailureObservation(tests, row);
+  return [...tests.values()];
+}
+
 class FactoryTelemetry {
   constructor(service, runner) {
     this.service = service;
@@ -189,6 +220,20 @@ class FactoryTelemetry {
       gaps,
       warning: this.importWarning,
     };
+  }
+
+  async recordLocalFailures(observations) {
+    if (!observations.length || this.service.reviewMode === 'preview') return;
+    const backend = await this.ready();
+    if (backend) await Promise.all(observations.map((observation) => backend.database.recordLocalFailure(observation)));
+  }
+
+  async localFailures(params) {
+    const intervals = range(params);
+    const backend = await this.ready();
+    if (!backend) return { ...rangeInfo(intervals, { since: null }), failures: [] };
+    const rows = await backend.database.localFailures(...intervals);
+    return { ...rangeInfo(intervals, backend), failures: groupLocalFailures(rows) };
   }
 
   async close() {

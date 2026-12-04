@@ -432,6 +432,13 @@ original runner, enter a reason, confirm the statement, and select **Recover own
 the exact issue, attempt, runner and owner token. It retains the attempt history
 and fences a late result from the original process. A merged issue stays read-only.
 
+For an interrupted Boss batch Merge, Factory checks the exact finish receipt
+first. Without a receipt, confirm that the original command and its suite have
+stopped and that outstanding Git and API operations were reconciled. Factory
+checks the saved batch and its GitHub PR before releasing the claim. An
+unresolved PR outcome or an operator hold keeps the claim in place. Recovery
+does not start Merge. Retry uses the saved block and its existing approvals.
+
 Local Stop remains available during a storage outage. Remote Stop stays requested
 until the owning runner confirms cancellation. Neither an elapsed timeout nor a
 Stop request releases ownership by itself.

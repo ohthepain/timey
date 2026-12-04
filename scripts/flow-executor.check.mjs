@@ -1089,7 +1089,7 @@ test('Work checkout retry preserves an unrelated branch after a legacy failed re
   f.git('commit', '-am', 'Unrelated work');
   const unrelated = f.git('rev-parse', 'HEAD');
   f.git('switch', 'dev');
-  await assert.rejects(f.run('work'), /already exists/);
+  await assert.rejects(async () => f.git('worktree', 'add', '-b', branch, checkout, base), /already exists/);
   f.service.lifecycleRuns[f.issue.id] = { issueId: f.issue.id, chatCheckout: { checkout, branch, base } };
   f.flow.blocks = [
     {

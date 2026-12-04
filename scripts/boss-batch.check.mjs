@@ -12,6 +12,7 @@ import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { batchProvider } from './factory-ui/boss-batch-github.mjs';
 import { withBatchQueues } from './factory-ui/boss-batches.mjs';
+import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
@@ -23,6 +24,11 @@ import { cleanEnvironment, digest, git } from './factory-ui/common.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
+import { openIssueStore } from './factory-ui/stores/providers.mjs';
+import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
+import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
+import { recoverOwnership } from './factory-ui/stores/recovery.mjs';
+import { createFixerRuntime } from './factory-ui/fixer-runtime.mjs';
 
 const repository = 'fixture/disposable';
 const target = 'number_2';
@@ -289,7 +295,7 @@ function runMerge(f, world, pr, id, runs, setup) {
     autoRestart: setup?.autoRestart,
     sharedIssues: setup?.sharedIssues,
     guard() {},
-    projectStores: {
+    projectStores: setup?.projectStores ?? {
       coordination: f.boss.store,
       async readIssue() {
         throw Object.assign(Error('No report for the disposable contribution.'), { code: 'STORE_ISSUE_MISSING' });
@@ -520,6 +526,14 @@ function finalPullRequest(f, world, batch, number = 20) {
   return { issue: batch.issue, number, at: published[2], checkout, base, branch: batch.branch };
 }
 
+async function batchMergeNotices(boss) {
+  const records = await bossMessages(boss.store);
+  return records
+    .flatMap((record) => bossExchange(record))
+    .filter(({ text }) => text.startsWith('Boss batch merge '))
+    .map(({ text }) => text);
+}
+
 test('issue refresh includes a Boss contribution without a confirmed merge', async (t) => {
   const { service } = captureFixture(t);
   const flows = createIssueFlows(service);
@@ -583,10 +597,17 @@ test('published Merge requests integrate in order, then final Merge retests the 
     )
   );
   const finalPR = finalPullRequest(f, world, batch);
+  const mergeLinks =
+    '\n\nIncluded issues: [first](/?issue=first), [second](/?issue=second)' +
+    '\n\n[PR #20](https://github.com/fixture/disposable/pull/20)';
+  const startNotice = 'Boss batch merge started.' + mergeLinks;
+  const endNotice = 'Boss batch merge finished.' + mergeLinks;
   const restarted = { ...f, boss: await f.reopen() };
   assert.equal((await restarted.boss.batch(batch.issue)).branch, batch.branch);
-  world.onReady(({ number }) => {
+  assert.deepEqual(await batchMergeNotices(restarted.boss), []);
+  world.onReady(async ({ number }) => {
     if (number !== finalPR.number || runs.filter(({ kind }) => kind === 'full').length !== 1) return;
+    assert.deepEqual(await batchMergeNotices(restarted.boss), [startNotice]);
     world.refs.set(target, addChange(f.root, 'late-target.txt'));
     world.onReady(null);
   });
@@ -637,6 +658,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Integrated');
   assert.ok((await current(restarted)).writes['final-merge'].tested);
   const resumed = { ...f, boss: await f.reopen() };
+  assert.deepEqual(await batchMergeNotices(resumed.boss), [startNotice]);
   world.afterMerge(() => assert.fail('The resumed operation tried to merge the same PR twice.'));
   const final = await runMerge(resumed, world, finalPR, 'final-resume', runs, {
     batch,
@@ -679,6 +701,8 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.equal(stored.delivery.revision, world.refs.get(target));
   assert.deepEqual(stored.delivery.merge.parents, [runs.at(-1).base, final.result.head]);
   assert.deepEqual(final.result.batchDelivery, stored.delivery);
+  const notices = await batchMergeNotices(resumed.boss);
+  assert.deepEqual(notices, [startNotice, endNotice]);
   t.diagnostic(
     JSON.stringify({
       integrated: batch.included,
@@ -686,6 +710,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
       batch: batch.issue,
       runs,
       delivery: stored.delivery,
+      notices,
     })
   );
 });
@@ -821,6 +846,192 @@ async function integrateRecoveryBatch(f, world, ids, runs) {
   const [batch] = (await current(f)).batches;
   return { issues, batch, finalPR: finalPullRequest(f, world, batch) };
 }
+
+async function batchRecoveryStores(root, runnerId) {
+  const options = { root, projectId: 'batch' };
+  const artifacts = await openArtifactStore({ id: 'artifacts', kind: 'files' }, options);
+  const issues = await openIssueStore({ id: 'issues', kind: 'files' }, { ...options, artifacts });
+  const records = recordStore(await openFilesRecords({ id: 'coordination' }, options), artifacts);
+  return createProjectStores({ ...options, runnerId, records, artifacts, issueStores: { issues } });
+}
+
+test('Boss batch Merge recovers its exact claim after a suite outage and runner replacement', async (t) => {
+  for (const mode of [
+    'finish receipt',
+    'proven interruption',
+    'confirmed landing',
+    'ambiguous outcome and operator holds',
+  ]) {
+    await t.test(mode, async (t) => {
+      const f = await fixture(t);
+      const world = repositoryWorld(f.root);
+      const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+      const original = await batchRecoveryStores(f.root, 'outage-original');
+      const context = mergeContext(f, finalPR, 'outage-merge', { batch });
+      const { issueId } = context.flow;
+      const flow = { ...context.flow, revision: 1, workspace: finalPR };
+      flow.blocks = [{ ...context.block, attempts: [] }];
+      await original.importIssue({
+        id: issueId,
+        storeId: 'issues',
+        operationId: 'import-outage-batch',
+        report: `---\nid: ${issueId}\ntitle: Interrupted batch\nstate: backlog\n---\n\nBatch recovery fixture.\n`,
+        flow,
+      });
+      const { owner } = await original.beginAttempt({
+        issueId,
+        blockId: context.block.id,
+        attempt: context.attempt,
+        expectedRevision: 1,
+        operationId: 'admit-outage-batch',
+      });
+
+      const controller = new AbortController();
+      const enteredSuite = Promise.withResolvers();
+      const merge = runMerge(f, world, finalPR, owner.attemptId, [], {
+        batch,
+        projectStores: original,
+        signal: controller.signal,
+        verifySuite: ({ workspace, folder }) => {
+          mkdirSync(folder, { recursive: true });
+          return executeCommand({
+            command: process.execPath,
+            args: ['-e', 'console.log("suite started"); setInterval(() => {}, 1000)'],
+            cwd: workspace.checkout,
+            log: join(folder, 'interrupted-suite.log'),
+            signal: controller.signal,
+            onProgress: () => enteredSuite.resolve(),
+          });
+        },
+      });
+      t.after(() => controller.abort());
+      await Promise.race([merge, enteredSuite.promise]);
+      assert.equal((await current(f)).holder, owner.attemptId);
+      const disconnected = async () => {
+        throw Object.assign(Error('Coordination disconnected during the suite.'), { code: 'STORE_UNAVAILABLE' });
+      };
+      original.coordination.get = disconnected;
+      original.coordination.commit = disconnected;
+      controller.abort();
+      await assert.rejects(merge, { name: 'AbortError' });
+      assert.equal((await current(f)).holder, owner.attemptId);
+
+      const other = await batchRecoveryStores(f.root, 'outage-replacement');
+      const claimKey = 'claims/' + issueId;
+      const finishId = 'finish-' + owner.attemptId;
+      const saved = () => other.readIssue(issueId).then(({ flow }) => flow);
+      assert.equal((await saved()).blocks[0].attempts[0].status, 'running');
+      assert.equal((await other.coordination.get(claimKey)).value.token, owner.token);
+      const autoplay = new Map();
+      const service = {
+        root: f.root,
+        projectStores: other,
+        ownServer() {},
+        flows: { active: new Map(), autoplay, service: { root: f.root }, deliveryProvider: () => world.provider },
+      };
+      const pr = world.prs.get(finalPR.number);
+      const input = {
+        issueId,
+        attemptId: owner.attemptId,
+        runnerId: owner.runnerId,
+        ownerToken: owner.token,
+        operationId: 'interrupted-batch',
+        confirmed: true,
+        reason: 'Observed the suite process exit and checked the outstanding Git and GitHub operations.',
+      };
+      if (mode === 'finish receipt') {
+        await other.coordination.operation(finishId, 'finish-attempt', {
+          owner,
+          result: { status: 'failed', summary: 'The exact saved suite result.' },
+        });
+        service.flows.deliveryProvider = () =>
+          assert.fail('Recovery queried GitHub before handling the finish receipt.');
+      }
+      if (mode === 'confirmed landing') {
+        const head = pr.head.sha;
+        const identity = {
+          pr: pr.number,
+          branch: target,
+          head,
+          target: world.refs.get(target),
+          tested: { commit: head, tree: git(f.root, 'rev-parse', head + '^{tree}') },
+        };
+        await f.boss.grant(owner.attemptId, identity);
+        await f.boss.markWrite(owner.attemptId, identity);
+        const landed = await world.provider.merge(pr.number, head, { beforeMerge() {}, requireFreshTarget: true });
+        const view = await recoverOwnership(service, input);
+        assert.equal(view.merged, true);
+        assert.equal(view.ownership, null);
+        assert.equal(view.canRestart, false);
+        assert.equal((await f.boss.batch(issueId)).delivery.revision, landed.revision);
+        assert.equal((await current(f)).holder, null);
+        assert.equal((await current(f)).writes[owner.attemptId], undefined);
+        const recovered = await saved();
+        await recoverOwnership(service, input);
+        assert.equal((await saved()).revision, recovered.revision);
+        return;
+      }
+      if (mode.startsWith('ambiguous')) {
+        await assert.rejects(recoverOwnership(service, { ...input, confirmed: false }), {
+          code: 'STORE_RECOVERY_CONFIRMATION',
+        });
+        pr.state = 'closed';
+        await assert.rejects(recoverOwnership(service, input), /PR outcome is uncertain/);
+        pr.state = 'open';
+        autoplay.set(issueId, { userPaused: true });
+        await assert.rejects(recoverOwnership(service, input), { code: 'STORE_RECOVERY_HELD' });
+        autoplay.clear();
+        const fixer = createFixerRuntime(service, { generation: 'before-restart' });
+        fixer.control(issueId, 'pause');
+        service.fixer = createFixerRuntime(service, { generation: 'after-restart' });
+        await assert.rejects(recoverOwnership(service, input), { code: 'STORE_RECOVERY_HELD' });
+        service.fixer.control(issueId, 'play');
+        await other.requestStop({
+          issueId,
+          attemptId: owner.attemptId,
+          ownerToken: owner.token,
+          operationId: 'stop-merge',
+        });
+        await assert.rejects(recoverOwnership(service, input), { code: 'STORE_RECOVERY_HELD' });
+        const currentFlow = await saved();
+        await assert.rejects(
+          other.beginAttempt({
+            issueId,
+            blockId: context.block.id,
+            attempt: { id: 'blocked-retry' },
+            expectedRevision: currentFlow.revision,
+            operationId: 'blocked-retry',
+          }),
+          { code: 'STORE_CLAIMED' }
+        );
+        assert.equal(currentFlow.blocks[0].attempts[0].status, 'running');
+        assert.equal((await other.coordination.get(claimKey)).value.token, owner.token);
+        assert.equal((await current(f)).holder, owner.attemptId);
+        return;
+      }
+      assert.equal((await recoverOwnership(service, input)).ownership, null);
+      const recovered = await saved();
+      assert.equal(recovered.blocks[0].attempts[0].status, mode === 'finish receipt' ? 'failed' : 'uncertain');
+      if (mode === 'finish receipt') {
+        assert.equal(recovered.blocks[0].attempts[0].summary, 'The exact saved suite result.');
+        assert.equal((await other.coordination.get('operations/' + finishId)).value.status, 'confirmed');
+      } else {
+        assert.ok(recovered.blocks[0].attempts[0].reconciledAt);
+        assert.equal((await current(f)).holder, null);
+      }
+      const retry = await other.beginAttempt({
+        issueId,
+        blockId: context.block.id,
+        attempt: { id: 'guarded-retry' },
+        expectedRevision: recovered.revision,
+        operationId: 'guarded-retry',
+      });
+      const replay = await recoverOwnership(service, input);
+      assert.equal(replay.ownership.ownerToken, retry.owner.token);
+      assert.equal((await saved()).revision, recovered.revision + 1);
+    });
+  }
+});
 
 function disposableSuite(fails) {
   return ({ head, tree, folder, workspace, commands }) => {

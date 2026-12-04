@@ -1,11 +1,48 @@
 import { retireRecoveredPending } from './flow-store.mjs';
 import { observedMergeReceipt } from './merged-issue.mjs';
-import { sameOwner } from './stores/coordination.mjs';
+import { assertStoreState, sameOwner } from './stores/coordination.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryTarget, mergeAttemptPullRequest } from './flow-block-data.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { retainObservedBatchDelivery } from './flow-merge-identity.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
+
+export async function savedAttemptFinish(stores, attemptId) {
+  if (!stores || !attemptId) return;
+  return (await stores.coordination.get('operations/' + encodeURIComponent('finish-' + attemptId)))?.value;
+}
+
+export async function readAttemptFinish(stores, owner) {
+  const receipt = await savedAttemptFinish(stores, owner.attemptId);
+  if (!receipt) return;
+  assertStoreState(
+    matchesAttemptFinish(receipt, owner),
+    'STORE_OPERATION_MISMATCH',
+    'The saved finish receipt does not match the exact terminal attempt.'
+  );
+  return receipt;
+}
+
+function matchesAttemptFinish({ id, kind, status, input }, owner) {
+  const { owner: saved, result = {} } = input ?? {};
+  return [
+    id === 'finish-' + owner.attemptId,
+    kind === 'finish-attempt',
+    ['pending', 'confirmed'].includes(status),
+    saved?.issueId === owner.issueId,
+    sameOwner(saved, owner),
+    ['completed', 'blocked', 'failed', 'stopped'].includes(result.status),
+    [undefined, owner.attemptId].includes(result.id),
+  ].every(Boolean);
+}
+
+export async function confirmAttemptFinish(stores, store, owner, receipt) {
+  const { id: operationId, input } = receipt;
+  const flow = await stores.finishAttempt(input.owner, { operationId, result: input.result });
+  if (store) retireRecoveredPending(store, owner, { operationId });
+  await stores.refresh({ issueIds: [owner.issueId] });
+  return flow;
+}
 
 function ownedMerge(flow, owner) {
   return flow.blocks
@@ -122,26 +159,19 @@ function confirmsSameMerge(saved, outcome) {
 async function finishMergeConfirmation(flows, owner, outcome) {
   const stores = flows.service.projectStores;
   const operationId = 'finish-' + owner.attemptId;
-  const pending = await stores.coordination.get('operations/' + operationId);
-  const result = persistedOutcome(pending, owner, outcome);
-  if (pending?.value.status !== 'confirmed')
+  const receipt = await readAttemptFinish(stores, owner);
+  const { status, input = { owner, result: outcome } } = receipt ?? {};
+  if (status !== 'confirmed')
     for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
-  const flow = await flows.commitAttemptOutcome(owner, result, operationId);
+  const flow = await flows.commitAttemptOutcome(input.owner, input.result, operationId);
   retireRecoveredPending(flows.store, owner, { reason: 'Confirmed the existing GitHub merge.', operationId });
   await stores.refresh({ issueIds: [owner.issueId] });
   return flow;
 }
 
-function persistedOutcome(pending, owner, outcome) {
-  if (!pending) return outcome;
-  const { owner: savedOwner, result } = pending.value.input;
-  if (sameOwner(savedOwner, owner) && sameMerge(outcome.result, result.result)) return result;
-  return outcome;
-}
-
 export async function recoverDisconnectedMerge(flows, observed, ownership, environment) {
   const { projectStores: stores, storeStatus } = flows.service;
-  if (!canRecoverLocally(flows, observed, ownership, stores, storeStatus)) return;
+  if (!canInspectMerge(flows, observed, ownership, stores, storeStatus)) return;
   const { issueId } = observed;
   const claim = await stores.coordination.get('claims/' + issueId);
   if (!sameOwner(claim?.value, ownership)) return;
@@ -149,6 +179,19 @@ export async function recoverDisconnectedMerge(flows, observed, ownership, envir
 }
 
 async function recoverOwnedMerge(flows, owner, environment) {
+  const { projectStores: stores } = flows.service;
+  const receipt = await readAttemptFinish(stores, owner);
+  if (receipt) return recoverSavedFinish(flows, stores, owner, receipt);
+  if (owner.runnerId === stores.runnerId) return recoverObservedMerge(flows, owner, environment);
+}
+
+async function recoverSavedFinish(flows, stores, owner, receipt) {
+  if ((await stores.commands(owner)).length || flows.active.has(owner.issueId)) return;
+  flows.service.ownServer();
+  return confirmAttemptFinish(stores, flows.store, owner, receipt);
+}
+
+async function recoverObservedMerge(flows, owner, environment) {
   const { issueId } = owner;
   const { flow } = await flows.service.projectStores.readIssue(issueId);
   const outcome = await recoverOutcome(flows, flow, owner, environment);
@@ -182,12 +225,7 @@ function shouldRefresh(environment) {
   return Date.now() - checkedAt > 15000;
 }
 
-function canRecoverLocally(flows, observed, owner, stores, status) {
+function canInspectMerge(flows, observed, owner, stores, status) {
   if (!owner) return false;
-  return [
-    !status?.unavailable,
-    owner.runnerId === stores?.runnerId,
-    !flows.active.has(owner.issueId),
-    ownedMerge(observed, owner),
-  ].every(Boolean);
+  return [!status?.unavailable, stores, !flows.active.has(owner.issueId), ownedMerge(observed, owner)].every(Boolean);
 }

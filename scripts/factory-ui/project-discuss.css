@@ -758,10 +758,20 @@
   background: transparent;
   color: #a9a9a9;
 }
+.project-home[data-project-tab='boss'] {
+  flex: 1;
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 0;
+  overflow: hidden;
+}
 :where(#project-boss) {
+  grid-row: 2;
   min-height: 0;
   padding: 16px 24px;
   overflow: auto;
+}
+:where(#boss-messages).discuss-messages {
+  overflow: visible;
 }
 :where(#boss-settings) form {
   margin-block: 12px;

@@ -418,7 +418,8 @@
     function messageEditAction(message, user) {
       if (user)
         return `<button class="discuss-icon-button" type="button" data-discuss-draft-edit data-discuss-edit="${escape(message.id)}" aria-label="Edit message" title="Edit message"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 11-.7 3 3-.7L13 5.6 10.4 3z"/><path d="m9.7 3.7 2.6 2.6"/></svg></button>`;
-      return message.localNoteId ? '' : retryButton(message);
+      const bro = '<button type="button" data-ai-action="bro" data-discuss-bro aria-pressed="false">Bro</button>';
+      return bro + (message.localNoteId ? '' : retryButton(message));
     }
     function messageAttachments(message) {
       return `<div class="discuss-attachments">${(message.attachments || []).map((file) => attachmentHtml(file)).join('')}</div>`;

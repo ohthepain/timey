@@ -123,7 +123,14 @@ async function archiveAndDelete(page, issue) {
   const row = frame.locator(`[data-select-issue="${issue.id}"]`);
   await frame.getByRole('button', { name: 'Closed', exact: true }).click();
   await row.check();
-  await frame.getByRole('button', { name: 'Archive selected', exact: true }).click();
+  const [archive] = await Promise.all([
+    page.waitForResponse(
+      (response) => response.request().method() === 'POST' && response.url().endsWith('/api/issue-storage-move'),
+      { timeout: 60_000 }
+    ),
+    frame.getByRole('button', { name: 'Archive selected', exact: true }).click(),
+  ]);
+  assert.ok(archive.ok(), await archive.text());
   await frame.getByText('Issue archived.', { exact: true }).waitFor();
   await row.waitFor({ state: 'detached' });
   await frame.getByRole('button', { name: 'Archived', exact: true }).click();

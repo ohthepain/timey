@@ -62,6 +62,13 @@ batches. It checks every visible entry and status in both queues after a join,
 status change, and departure in each queue. The page stays open during the six
 updates. The check saves the observed rows in `boss-batch-queues.json`.
 
+`node scripts/flow-browser.mjs --boss-conversation --ai-text` follows a
+coordination link to its Boss reply, scrolls in both directions while the
+transcript refreshes, and opens the PR link in both notices for a two-issue
+batch. The PR page is a browser fixture. The run also hovers over a Discuss
+reply and checks the order and behavior of its message actions. It saves
+`boss-conversation-proof.json`, `ai-text-controls.json`, and screenshots.
+
 `node scripts/flow-browser.mjs --issue-discuss --project-discuss` checks chat
 times and day dividers across local midnight in Los Angeles. The issue chat uses
 a UK locale and Project Discuss uses a US locale. Both checks verify the first
@@ -778,6 +785,11 @@ When Merge disconnects after GitHub has landed the linked PR, opening the issue
 reconciles the saved result and releases the interrupted runner's claim.
 `node --test scripts/project-stores-flow.check.mjs` checks both an already
 saved Merge receipt and a fresh GitHub observation for the correct destination.
+The focused Boss batch Merge outage check in `scripts/boss-batch.check.mjs`
+interrupts Coordination during a running suite and opens recovery from a
+replacement runner. It checks receipt priority, an already landed batch,
+claim release after verified interruption, and claim retention when the
+outcome is ambiguous or the operator has paused or stopped Merge.
 When a confirmed interruption leaves a Merge repair with partial tracked edits, Retry
 checks the retained repair against the issue commit, staged and unstaged edits,
 PR head and target revision. The repair worker continues in the original
@@ -832,8 +844,9 @@ pass marker.
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
-`node scripts/verify.mjs --work-checks --base <full commit SHA>` with the original
-comparison base. Merge preflight and CI accept the same checkpoint command.
+`node scripts/verify.mjs --work-checks --base <full failed base SHA>`.
+The replay keeps the failed checkpoint's base and strict checks.
+Merge preflight and CI accept the same checkpoint command.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
@@ -846,6 +859,11 @@ predecessor scenarios, and return after focused proof so GitHub can check the re
 The `--issue-blocker-retries` scenario waits for the prior attempt to release
 the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
+The `--closure-review` scenario waits for the archive request to complete before
+checking the confirmation in Project Issues and deleting the archived report.
+The `--live-verification` scenario fills Run capacity before the second inquiry
+and checks that its queued Run request produces a new completed attempt with
+the proposal before reviewing permission.
 When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the

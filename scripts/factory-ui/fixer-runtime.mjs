@@ -74,6 +74,7 @@ export function createFixerRuntime(service, options) {
     control: (issueId, action) => runtime.control(issueId, action),
     tick: () => runtime.tick(),
     isHeld: (id) => runtime.isHeld(id),
+    isIssueHeld: (issueId) => runtime.issueHold(issueId) !== 'active',
     requestRestart: (id, note) => runtime.requestRestart(id, note),
     close: () => runtime.close(),
   };

@@ -97,6 +97,7 @@ export async function runFocusedBrowser(ctx, workspace, folder, candidate, [comm
     log,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
+    factoryVerification: true,
     environment: { TIMEY_FLOW_BROWSER_OUTPUT: output, TIMEY_FLOW_BROWSER_TRACE: '1' },
   }).then(
     () => 0,
