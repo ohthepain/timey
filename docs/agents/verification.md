@@ -49,7 +49,8 @@ issue dependency and review hold, their reference counts, and clearing those
 references. It records a version requirement on an old runner, after restarting
 at the same revision, and on a runner at the required revision. The check uses
 disposable Factory processes and retains the observations in
-`issue-dependencies.json`.
+`issue-dependencies.json`. The temporary runner checkout and its installed
+dependencies stay outside the evidence directory.
 
 `node --test --test-name-pattern='late provider output' scripts/flow-executor.check.mjs`
 delivers response fragments during connection shutdown and after completion.
@@ -739,6 +740,8 @@ the window through the last retained outcome observation.
 A contribution awaiting batch delivery has an open interval linked by batch
 issue ID to the final batch Merge. Delivery after the contribution attempt
 ends is outside that attempt's elapsed time.
+When a final batch fails local verification before it has a PR, Merge retains
+the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
 reconciles the saved result and releases the interrupted runner's claim.
 `node --test scripts/project-stores-flow.check.mjs` checks both an already
@@ -757,14 +760,26 @@ Vitest and the build share a separate job. These jobs run alongside the four
 Flow browser shards and the Timey browser job. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
+An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
+reports failure after recording timings, before downloading or uploading an
+aggregate bundle. Successful suites still contribute to the verified candidate's
+combined evidence.
+Factory can start repairing a failed Verify job while the other jobs are still
+running. It checks the job's PR head and workflow attempt, then collects the
+completed job's diagnostics and any available suite artifact. Pull-request runs
+are grouped by candidate revision so publishing a repair leaves the older run's
+jobs running. The merge still requires the protected `test` check for the
+candidate being merged.
 **Re-run failed jobs** reuses passing results and evidence for the same
 candidate. A new commit starts a new verification run.
 
 Factory Merge waits 15 minutes by default after pushing the candidate or first
 seeing pending checks. Each completed Verify suite adds five minutes once for
-that PR head, up to 30 minutes from the start of the wait. Factory refreshes the
-PR and its checks once more when the deadline expires. Pending checks still
-block merge. The timeout does not cancel GitHub jobs.
+that PR head, up to 30 minutes from the start of the wait. If GitHub's Verify
+workflow is still running Early checks for that head at the initial deadline,
+Factory adds 15 minutes once. Factory refreshes the PR and its checks once more
+when the deadline expires. Pending checks still block merge. The timeout does
+not cancel GitHub jobs.
 
 `node --test scripts/strategy-provider-diagnostics.check.mjs` checks that
 Factory preserves the request ID on a GitHub GraphQL query error and marks it

@@ -1546,7 +1546,7 @@ test('GitHub merge readiness accepts no checks and unsuccessful optional checks'
   assert.equal((await f.ready()).checks.length, 3);
 });
 
-void test('GitHub checks report only completed Verify suites as Merge progress', async () => {
+void test('GitHub reports completed Verify suites and running Early checks as Merge progress', async () => {
   const f = providerFixture();
   f.view.mergeStateStatus = 'BLOCKED';
   const checkSuite = {
@@ -1567,11 +1567,46 @@ void test('GitHub checks report only completed Verify suites as Merge progress',
     ciProgress: {
       head: f.pr.head.sha,
       completedSuites: ['Early checks', 'Flow browser (1/2)', 'Non-browser tests (2/2)'],
+      earlyChecksRunning: false,
     },
+  });
+  const active = { ...check, name: 'Early checks', status: 'IN_PROGRESS', conclusion: null };
+  f.settings.checks = [{ ...active, checkSuite: { ...checkSuite, app: { slug: 'other' } } }];
+  await assert.rejects(f.ready({ waitForChecks: true }), {
+    code: 'STRATEGY_PENDING',
+    ciProgress: { head: f.pr.head.sha, completedSuites: [], earlyChecksRunning: false },
+  });
+  f.settings.checks = [active];
+  await assert.rejects(f.ready({ waitForChecks: true }), {
+    code: 'STRATEGY_PENDING',
+    ciProgress: { head: f.pr.head.sha, completedSuites: [], earlyChecksRunning: true },
   });
   f.settings.checks.push(f.passingCheck);
   f.view.mergeStateStatus = 'CLEAN';
   assert.equal((await f.ready({ waitForChecks: true })).head, f.pr.head.sha);
+});
+
+test('Merge sees a failed Verify shard while the required aggregate check is still running', async () => {
+  const f = providerFixture();
+  f.view.mergeStateStatus = 'BLOCKED';
+  const shard = {
+    __typename: 'CheckRun',
+    name: 'Non-browser tests (1/2)',
+    status: 'COMPLETED',
+    conclusion: 'FAILURE',
+    detailsUrl: 'https://github.com/fixture/timey/actions/runs/77/job/88',
+    checkSuite: {
+      app: { slug: 'github-actions' },
+      workflowRun: { runAttempt: 1, workflow: { name: 'Verify' } },
+    },
+  };
+  f.settings.checks = [shard, { ...f.passingCheck, status: 'IN_PROGRESS', conclusion: null }];
+  await assert.rejects(f.ready({ waitForChecks: true }), { code: 'ci-failure', earlyVerificationFailure: true });
+  f.settings.checks = [
+    { ...shard, checkSuite: { ...shard.checkSuite, app: { slug: 'another-app' } } },
+    f.settings.checks[1],
+  ];
+  await assert.rejects(f.ready({ waitForChecks: true }), { code: 'STRATEGY_PENDING' });
 });
 
 test('GitHub readiness rejects drafts, changed PR identity and queue enrollment', async () => {

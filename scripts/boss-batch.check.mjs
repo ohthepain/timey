@@ -849,6 +849,58 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   t.diagnostic(JSON.stringify({ repair: repair.failure.revision, delivered: stored.delivery }));
 });
 
+test('Final Boss Merge starts repair of a published failed shard before repeating local checks', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
+  const failedHead = world.prs.get(finalPR.number).head.sha;
+  const name = 'Non-browser tests (1/2)';
+  const endpoint = `repos/${repository}/actions/jobs/88`;
+  const gh = world.provider.gh;
+  world.provider.gh = function (args) {
+    if (args[1]?.endsWith('/actions/runs/77'))
+      return JSON.stringify({ head_sha: failedHead, run_attempt: 1, status: 'in_progress' });
+    if (args[1] === endpoint)
+      return JSON.stringify({
+        id: 88,
+        run_id: 77,
+        run_attempt: 1,
+        head_sha: failedHead,
+        status: 'completed',
+        conclusion: 'failure',
+        name,
+      });
+    if (args[1] === endpoint + '/logs') return 'AssertionError: disposable hosted check failed.';
+    if (args[1] === 'download') throw Error('Shard artifact unavailable');
+    return gh.call(this, args);
+  };
+  world.onReady((pr) => {
+    if (pr.head.sha !== failedHead) return;
+    throw Object.assign(Error('The completed hosted shard failed.'), {
+      code: 'ci-failure',
+      earlyVerificationFailure: true,
+      githubChecks: [{ name, url: `https://github.com/${repository}/actions/runs/77/job/88` }],
+    });
+  });
+  const runs = [];
+  let repaired = false;
+  const result = await runMerge(f, world, finalPR, 'early-shard-repair', runs, {
+    batch,
+    verifyLocal() {
+      assert.equal(repaired, true, 'Begin repair before repeating local checks on a known failing candidate.');
+    },
+    repair(error) {
+      assert.match(readFileSync(error.evidence.at(-1).path, 'utf8'), /disposable hosted check failed/);
+      assert.equal(runs.length, 0);
+      repaired = true;
+      addChange(finalPR.checkout, 'repair.txt');
+      return {};
+    },
+  });
+  assert.notEqual(result.result.head, failedHead);
+  assert.equal(result.result.revision, world.refs.get(target));
+});
+
 test('Final Boss Merge opens its own PR after local verification and reuses the result on the same candidate', async (t) => {
   const f = await fixture(t);
   const world = repositoryWorld(f.root);
@@ -952,21 +1004,27 @@ test('An unresolved full suite failure leaves the final batch and repair branche
   const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
   world.prs.delete(finalPR.number);
   delete finalPR.number;
+  const findIssueBranchPR = world.provider.findIssueBranchPR;
+  world.provider.findIssueBranchPR = async function (branch) {
+    return (await findIssueBranchPR.call(this, branch)) ?? null;
+  };
   const refs = new Map(world.refs);
   const prs = new Map(world.prs);
   await assert.rejects(
     runMerge(f, world, finalPR, 'fail-before-publish', [], {
       batch,
       publishOnly: true,
-      verifySuite() {
-        throw Object.assign(Error('The full local suite failed.'), { verificationFailure: {} });
-      },
+      verifySuite: disposableSuite(() => true),
       repair() {
         addChange(finalPR.checkout, 'unsuccessful-repair.txt');
         return {};
       },
     }),
-    /held the batch|repair attempts/
+    (error) => {
+      assert.match(error.message, /held the batch|repair attempts/);
+      assert.equal(evidenceJson(error, 'Disposable full suite').checks[0].passed, false);
+      return true;
+    }
   );
   assert.deepEqual(world.refs, refs);
   assert.deepEqual(world.prs, prs);
@@ -1547,7 +1605,8 @@ test('GitHub workflow routing retains Verify on the final PR and on other target
   assert.ok(verify.jobs.test.needs.includes('timey-browser'));
   assert.match(verify.jobs.early.if, /github\.base_ref != 'number_2'/);
   assert.match(verify.jobs.early.if, /startsWith\(github\.head_ref, 'boss\/batch\/'\)/);
-  assert.match(verify.jobs.test.steps.at(-1).run, /BOSS_MERGE_REQUIRED[\s\S]*process\.exit\(1\)/);
+  const gate = verify.jobs.test.steps.find(({ name }) => name === 'Require all suites to pass');
+  assert.match(gate?.run, /BOSS_MERGE_REQUIRED[\s\S]*process\.exit\(1\)/);
 });
 
 test('protected batch branches require their intended GitHub Actions job before Merge', async () => {
@@ -1579,6 +1638,48 @@ test('protected batch branches require their intended GitHub Actions job before 
   await final.targetFreshnessProtection();
   bypass = 'always';
   await assert.rejects(final.targetFreshnessProtection(), /without bypass/);
+});
+
+test('manual Boss batch Merge waits for earlier delivery and prepares an eligible checkout', async (t) => {
+  const { root, service } = captureFixture(t);
+  const head = git(root, 'rev-parse', 'HEAD');
+  const config = { provider: 'github', repository, target, remote: 'origin' };
+  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  const runs = [];
+  const flows = createIssueFlows(service, conversationBatchOptions({}, runs));
+  t.after(() => flows.close());
+  await ensureProjectStores(service, { fresh: true });
+  const boss = new BossDelivery(service.projectStores.coordination, repository, target);
+  await boss.enable();
+  const earlier = generateBatch('earlier');
+  const batch = generateBatch('waiting', { included: { fixture: { pr: 1, revision: head, head } } });
+  await boss.update((state) => {
+    state.batches = [earlier, batch];
+  });
+  git(root, 'branch', batch.branch, head);
+  const issue = await flows.prepareBossBatch(config, batch);
+  const read = () => flows.read(issue);
+  const start = () =>
+    flows.action({
+      action: 'start',
+      issueId: batch.issue,
+      blockId: 'merge',
+      confirmed: true,
+      revision: read().revision,
+    });
+
+  await assert.rejects(start(), /Earlier Boss batches must finish/);
+  assert.equal(read().workspace, null);
+  assert.equal(read().blocks.find(({ kind }) => kind === 'merge').attempts.length, 0);
+
+  await boss.update((state) => {
+    state.batches[0].delivery = { pr: 10 };
+  });
+  await start();
+  await flows.active.get(batch.issue)?.task;
+  assert.equal(read().workspace.branch, batch.branch);
+  assert.deepEqual(runs, ['merge']);
 });
 
 function generateBatch(id, extra = {}) {

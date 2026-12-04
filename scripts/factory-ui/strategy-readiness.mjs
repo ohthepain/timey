@@ -214,20 +214,25 @@ async function assertHandoffReadiness(pr, view, checks, canBypassReview) {
 
 function assertPassingChecks(checks) {
   const failed = checks.filter(failedCheck);
-  if (failed.length) {
-    const error = repairableBlocker(
-      'ci-failure',
-      'PR checks are pending or failed. Failed checks: ' + failed.map(describeCheck).join(', ')
-    );
-    error.githubChecks = failed.map((check) => ({
-      name: check.name ?? check.context,
-      url: check.detailsUrl ?? check.targetUrl,
-    }));
-    throw error;
-  }
+  if (failed.length) throw failedChecksError(failed);
   const pending = checks.filter(pendingCheck);
   if (pending.length)
     throw pendingReadiness('PR checks are pending: ' + pending.map((check) => check.name ?? check.context).join(', '));
+}
+
+function failedChecksError(checks) {
+  return Object.assign(
+    repairableBlocker(
+      'ci-failure',
+      'PR checks are pending or failed. Failed checks: ' + checks.map(describeCheck).join(', ')
+    ),
+    {
+      githubChecks: checks.map((check) => ({
+        name: check.name ?? check.context,
+        url: check.detailsUrl ?? check.targetUrl,
+      })),
+    }
+  );
 }
 
 function assertRequiredChecks(checks) {
@@ -275,18 +280,57 @@ function assertMergeReadiness(live, checks, head, waitForChecks, expected) {
     assertBatchCheck(expected, checks);
   } catch (error) {
     error.observedChecks = checks;
-    if (error.code === 'STRATEGY_PENDING' && waitForChecks)
-      error.ciProgress = { head, completedSuites: completedVerificationSuites(checks) };
+    if (error.code === 'STRATEGY_PENDING' && waitForChecks) throw pendingVerification(error, checks, head, expected);
     throw error;
   }
+}
+
+function pendingVerification(error, checks, head, expected) {
+  error.ciProgress = verificationProgress(checks, head);
+  if (!canRepairPendingVerification(error, expected)) return error;
+  const failed = checks.filter(isFailedVerificationJob);
+  if (!failed.length) return error;
+  return Object.assign(failedChecksError(failed), {
+    earlyVerificationFailure: true,
+    observedChecks: checks,
+    pendingChecks: error,
+  });
+}
+
+function canRepairPendingVerification(error, expected = { workflow: 'Verify' }) {
+  return !error.mergeabilityPending && expected.workflow === 'Verify';
+}
+
+function verificationProgress(checks, head) {
+  return {
+    head,
+    completedSuites: completedVerificationSuites(checks),
+    earlyChecksRunning: checks.some(
+      (check) => check.name === 'Early checks' && check.status === 'IN_PROGRESS' && isVerifySuite(check)
+    ),
+  };
+}
+
+function isFailedVerificationJob(check) {
+  return [
+    ciSuiteNames.has(check.name),
+    check.status === 'COMPLETED',
+    ['FAILURE', 'TIMED_OUT'].includes(check.conclusion),
+    check.detailsUrl,
+    isVerifySuite(check),
+  ].every(Boolean);
 }
 
 function completedVerificationSuites(checks) {
   return checks
     .filter((check) => ciSuiteNames.has(check.name) && check.status === 'COMPLETED')
     .filter((check) => ['SUCCESS', 'FAILURE', 'TIMED_OUT'].includes(check.conclusion))
-    .filter((check) => check.checkSuite && checkSuiteSource(check.checkSuite) === 'Verify:github-actions')
+    .filter(isVerifySuite)
     .map(({ name }) => name);
+}
+
+function isVerifySuite(check) {
+  return check.checkSuite && checkSuiteSource(check.checkSuite) === 'Verify:github-actions';
 }
 
 export async function inspectReadiness(provider, pr, branch, head, canBypassHandoffReview, waitForChecks = false) {

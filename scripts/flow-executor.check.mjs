@@ -4312,6 +4312,47 @@ test('GitHub repair retains failed job output when verification artifacts are un
   );
 });
 
+test('Merge collects a completed shard log before its Verify run finishes', async (t) => {
+  const { retainGitHubFailure } = await import('./factory-ui/flow-ci-evidence.mjs');
+  const f = fixture(t);
+  const job = {
+    id: 89,
+    name: 'Non-browser tests (1/2)',
+    head_sha: 'expected',
+    run_id: 77,
+    run_attempt: 2,
+    status: 'completed',
+    conclusion: 'failure',
+  };
+  const provider = {
+    config: { repository: 'test/fixture' },
+    async gh(args) {
+      switch (args[1]) {
+        case 'repos/test/fixture/actions/runs/77':
+          return JSON.stringify({ head_sha: 'expected', run_attempt: 2, status: 'in_progress' });
+        case 'repos/test/fixture/actions/jobs/89':
+          return JSON.stringify(job);
+        case 'repos/test/fixture/actions/jobs/89/logs':
+          return 'AssertionError: the Work attempt had not started.';
+        case 'download':
+          assert.equal(args[args.indexOf('--name') + 1], 'verification-suite-non-browser-1-2');
+          throw Error('The shard artifact is unavailable.');
+        default:
+          assert.fail(`Unexpected GitHub operation: ${args.join(' ')}`);
+      }
+    },
+  };
+  const error = {
+    earlyVerificationFailure: true,
+    githubChecks: [{ name: job.name, url: 'https://github.com/test/fixture/actions/runs/77/job/89' }],
+  };
+  await retainGitHubFailure(provider, error, 'expected', f.root);
+  assert.match(readFileSync(error.evidence[0].path, 'utf8'), /Work attempt had not started/);
+  assert.equal(error.githubRuns[0].checks[0].jobId, '89');
+  job.run_attempt = 1;
+  await assert.rejects(retainGitHubFailure(provider, error, 'expected', f.root), /current candidate and run attempt/);
+});
+
 test('Merge retries temporary readiness failures before merging', async (t) => {
   let requests = 0;
   const f = mergeFixture(t, {
@@ -4942,6 +4983,33 @@ void test('Merge ignores completed suites for other heads and times out after on
   await assert.rejects(f.run('merge'), /GitHub checks did not finish in time/);
   assert.equal(polls, 3);
   assert.equal(waits, 1);
+});
+
+void test('Merge keeps waiting when Early checks are still running at the default deadline', async (t) => {
+  const minute = 60_000;
+  const observations = [0, 15, 25, 35];
+  let time = 0;
+  let waits = 0;
+  const f = mergeFixture(t, {
+    mergeNow: () => time,
+    onReady(_pr, _branch, head, { waitForChecks } = {}) {
+      if (!waitForChecks || time === 35 * minute) return;
+      throw Object.assign(Error('Waiting for required GitHub checks to appear.'), {
+        code: 'STRATEGY_PENDING',
+        ciProgress: {
+          head,
+          earlyChecksRunning: time < 25 * minute,
+          completedSuites: time >= 25 * minute ? ['Early checks', 'Non-browser tests (1/2)'] : [],
+        },
+      });
+    },
+    onWait() {
+      time = observations[++waits] * minute;
+    },
+  });
+  await f.run('understand');
+  assert.equal((await f.run('merge')).result.revision, 'actual-merge');
+  assert.equal(waits, 3);
 });
 
 void test('Merge counts a completed CI suite only once after repeated or rerun observations', async (t) => {
