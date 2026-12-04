@@ -4527,6 +4527,10 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
           githubChecks: [{ name: 'Verify', url: runUrl }],
         });
       },
+      browser({ args, log }) {
+        assert.deepEqual(args, ['--test', 'verify.mjs']);
+        writeFileSync(log, 'The focused check passed on the repaired candidate.\n');
+      },
       github(args) {
         if (args[1].endsWith('/actions/runs/90')) return JSON.stringify({ head_sha: original, run_attempt: 2 });
         if (args[1] === 'download') {

@@ -344,6 +344,7 @@ function compatibilityReport(folder, report, evidence, attempt) {
     artifacts
   );
   failure.verificationFailure = { summaries: [path] };
+  failure.skipFocusedReplay = true;
   throw failure;
 }
 
