@@ -30,8 +30,9 @@ checks its delivery PR, and saves the observations in
 `node scripts/flow-browser.mjs --inbox-execution-status` compares the Inbox icon
 and label with the opened issue before selection, after selection, and after
 reload. It checks keyboard focus, hover, queued Run and Merge slots, and live
-delivery of an integrated Boss contribution. It saves the observed statuses in
-`inbox-execution-status.json`.
+delivery of an integrated Boss contribution. Each Inbox row must expose a named
+link to its issue. The check saves the observed statuses, source commit and tree,
+and browser environment in `inbox-execution-status.json`.
 
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
@@ -587,7 +588,10 @@ Run `--ci-part=1 --project-navigation --sidebar-labels` together to check sideba
 label styling and verify that visiting Discuss leaves no browser console errors.
 The sidebar labels fixture seeds a saved Flow issue, installs the human-input
 helper, and verifies the queue response and issue row when opening Project Issues.
-Run `--ci-part=1b --interface-state --sidebar-labels` to check the original CI order.
+Run `--ci-part=1b --ai-text --interface-state --stalled-flow-action --sidebar-labels`
+to check the sidebar labels after the preceding chat, refresh and action scenarios.
+Cleanup retries a storage seal refused because of a pending write. It still
+requires confirmed deletion before the scenario passes.
 `--ci-part=2 --capture-folder-issue --closed-destination` checks that closed
 flows open and refresh with Destination aligned to the bottom at both tested heights.
 `--ci-part=2 --capture-folder-issue --save-request-route --stop-work` checks that
@@ -893,6 +897,12 @@ the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
 The `--closure-review` scenario waits for the archive request to complete before
 checking the confirmation in Project Issues and deleting the archived report.
+The `--issue-nicknames` scenario starts part 2a and waits for Issue store setup
+before importing the existing report without a saved nickname. Its observation
+records the source revision, tree, and browser environment in `issue-nicknames.json`.
+The `--project-discuss` scenario checks that resizing Recent Chats leaves its
+width stable as the sidebar crosses its overflow threshold. The sidebar reserves
+space for classic scrollbars so the same assertions apply on Linux and macOS.
 The `--live-verification` scenario fills Run capacity before the second inquiry
 and checks that its queued Run request produces a new completed attempt with
 the proposal before reviewing permission.
@@ -900,6 +910,10 @@ When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the
 installed Factory server and is also available to the CI runner.
+The `--local-notes` scenario checks that the restored draft has its outline
+while the initial issue response is still pending. The
+`--inbox-execution-status` scenario reads each icon's shape and color together
+from the current document so a sidebar refresh cannot invalidate the sample.
 Before pushing a refreshed candidate, Merge runs a focused CI preflight against
 its fetched destination. Merge selects checks from changes on both sides, the
 last failed CI jobs observed during repair, and retained PR repair records.
@@ -1671,8 +1685,11 @@ and Blocked sidebar collections with disposable reports in multiple folders. Sav
 attempts and an injected active registry entry cover running, blocked, human input,
 approval, interrupted and stopped states. It checks live polling after status
 changes and explicit Pause, collection order, foreign-project exclusion, unchanged
-report bytes and folder assignments. It saves `issue-status-folders-proof.json` and
-`issue-status-folders.png` in the reported evidence directory. It starts no model.
+report bytes and folder assignments. It checks the Implemented checkmark and
+accessible label for a completed Work route with delivery pending.
+It saves `issue-status-folders-proof.json` with the source commit, tree, and runner
+environment, and `issue-status-folders.png` in the reported evidence directory.
+It starts no model.
 
 `node scripts/flow-browser.mjs --local-notes` checks that the inline editor
 starts hidden, opens and focuses from **＋ Note** and Alt+N, and keeps its draft

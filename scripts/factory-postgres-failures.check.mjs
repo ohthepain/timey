@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import pg from 'pg';
+import { git } from './factory-ui/common.mjs';
+import { createFactoryServer } from './factory-ui/http.mjs';
+import { FactoryUI } from './factory-ui/service.mjs';
+import { createFactoryPool } from './factory-ui/stores/postgres-connection.mjs';
+
+const require = createRequire(import.meta.url);
+const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
+const secrets = ['fixture-password', 'postgresql://example.invalid/private', 'SELECT fixture_secret'];
+
+function packet(type, payload) {
+  const header = Buffer.alloc(5);
+  header.write(type);
+  header.writeUInt32BE(payload.length + 4, 1);
+  return Buffer.concat([header, payload]);
+}
+const ready = packet('Z', Buffer.from('I'));
+const startup = Buffer.concat([packet('R', Buffer.alloc(4)), ready]);
+const success = Buffer.concat([packet('C', Buffer.from('SELECT 1\0')), ready]);
+const failure = packet('E', Buffer.from(['SERROR', 'CSTORE_FAKE', 'M' + secrets.join(' '), '', ''].join('\0')));
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+function databaseFixture(context) {
+  const sockets = new Set();
+  let mode;
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+    socket.once('data', () => {
+      if (mode === 'connection-timeout') return;
+      socket.write(startup);
+      socket.on('data', (request) => {
+        if (request[0] !== 'Q'.charCodeAt(0)) return;
+        if (mode === 'connection-lost') socket.destroy();
+        else socket.write(mode === 'unknown' ? failure : success);
+      });
+    });
+  });
+  context.after(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  const query = pg.Pool.prototype.query;
+  const end = pg.Pool.prototype.end;
+  const reservations = new WeakMap();
+  context.mock.method(pg.Pool.prototype, 'query', async function (...args) {
+    if (mode !== 'pool-timeout' || this.options.database !== 'failure_fixture') return query.apply(this, args);
+    reservations.set(this, await Promise.all(Array.from({ length: this.options.max }, () => this.connect())));
+    return query.apply(this, args);
+  });
+  context.mock.method(pg.Pool.prototype, 'end', function (...args) {
+    for (const client of reservations.get(this) ?? []) client.release();
+    return end.apply(this, args);
+  });
+  return { server, setMode: (value) => (mode = value) };
+}
+
+function projectFixture(directory, port) {
+  const root = join(directory, 'project');
+  mkdirSync(join(root, '.issues'), { recursive: true });
+  git(root, 'init', '-q', '-b', 'dev');
+  writeFileSync(
+    join(root, '.env'),
+    `FACTORY_FAILURE_TEST_URL=postgresql://fixture@127.0.0.1:${port}/failure_fixture?sslmode=disable\n`
+  );
+  writeFileSync(
+    join(root, '.issues/stores.json'),
+    JSON.stringify({
+      version: 1,
+      projectId: 'pg-failure-fixture',
+      stores: [
+        { id: 'files', kind: 'files', label: 'Local files' },
+        { id: 'fixture', kind: 'postgres', label: 'Failure fixture', urlEnv: 'FACTORY_FAILURE_TEST_URL' },
+      ],
+    })
+  );
+  return root;
+}
+
+const scenarios = [
+  ['pool-timeout', 'Factory timed out waiting for a free database connection.'],
+  ['connection-timeout', 'Factory timed out opening a database connection.'],
+  ['connection-lost', 'Factory lost its connection to the database.'],
+  ['unknown', 'Factory could not reach the database.'],
+];
+
+test(
+  'Postgres settings explain pool failures and record safe Shared stores diagnostics',
+  { timeout: 60000 },
+  async (context) => {
+    const evidence = join(import.meta.dirname, '../.tmp/postgres-failures');
+    mkdirSync(evidence, { recursive: true });
+    const output = mkdtempSync(join(evidence, 'browser-'));
+    process.env.XDG_STATE_HOME = join(output, 'state');
+    const db = databaseFixture(context);
+    const dbPort = await listen(db.server);
+    const root = projectFixture(output, dbPort);
+    const service = new FactoryUI(root);
+    const server = createFactoryServer(service, { projectAccountOrigin: '' });
+    context.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const port = await listen(server);
+    const browser = await chromium.launch({ channel: 'chrome' });
+    context.after(() => browser.close());
+    const page = await browser.newPage({ baseURL: 'http://127.0.0.1:' + port, viewport: { width: 1440, height: 900 } });
+    await page.goto('/');
+    await page.locator('#project-settings').click();
+    const settings = page.locator('#project-settings-view');
+    await settings.getByRole('link', { name: 'Postgres', exact: true }).click();
+    const status = page.locator('[data-postgres-server-result]');
+    const check = page.getByRole('button', { name: 'Test server connection' });
+    const observations = [];
+    for (const [reason, explanation] of scenarios) {
+      db.setMode(reason);
+      const response = page.waitForResponse(
+        (response) => response.url().endsWith('/api/issue-store-action') && response.request().method() === 'POST'
+      );
+      await check.click();
+      const result = await response;
+      const body = await result.text();
+      assert.equal(result.status(), 400);
+      await status.getByText(explanation, { exact: true }).waitFor();
+      assert.equal(JSON.parse(body).error, explanation);
+      const activity = await (await page.request.get('/api/diagnostic-activity')).text();
+      const entry = JSON.parse(activity).rows.find(({ operation }) => operation === 'Factory database');
+      assert.equal(entry.reason, reason);
+      assert.equal(entry.status, 'Failed');
+      assert.ok(Number.isFinite(entry.durationMs) && entry.durationMs > 0);
+      for (const count of [entry.totalCount, entry.idleCount, entry.waitingCount])
+        assert.ok(Number.isInteger(count) && count >= 0);
+      if (reason === 'pool-timeout') assert.ok(entry.totalCount > 0 && entry.idleCount === 0);
+      for (const secret of secrets) {
+        assert.ok(!body.includes(secret));
+        assert.ok(!activity.includes(secret));
+        assert.ok(!(await page.locator('body').innerText()).includes(secret));
+      }
+      observations.push({ explanation: await status.innerText(), diagnostic: entry });
+    }
+
+    db.setMode('ready');
+    await check.click();
+    const recovered = 'Server connection verified; database failure_fixture already exists.';
+    await status.getByText(recovered, { exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.locator('#diagnostics-trigger').click();
+    await page.locator('#diagnostics-view').selectOption('stores');
+    const displayed = [];
+    for (const { diagnostic: entry } of observations) {
+      const pool = `${entry.reason} · Pool ${entry.totalCount} total, ${entry.idleCount} idle, ${entry.waitingCount} waiting`;
+      const detail = page.getByText(pool, { exact: true });
+      await detail.waitFor();
+      displayed.push(await detail.locator('..').innerText());
+    }
+    const monitor = await (await page.request.get('/api/postgres-calls')).text();
+    for (const secret of secrets) assert.ok(!monitor.includes(secret));
+
+    const pool = createFactoryPool({ urlEnv: 'FACTORY_FAILURE_TEST_URL' }, { root });
+    try {
+      const client = await pool.connect();
+      db.setMode('connection-lost');
+      try {
+        const expected = { code: 'STORE_UNAVAILABLE', message: scenarios[2][1] };
+        await assert.rejects(client.query('SELECT 1'), expected);
+        await assert.rejects(client.query('SELECT 1'), expected);
+      } finally {
+        client.release();
+      }
+    } finally {
+      await pool.end();
+    }
+    const proof = join(output, 'postgres-failures.json');
+    writeFileSync(
+      proof,
+      JSON.stringify({ observations, recovered, displayed, checkedOutError: 'STORE_UNAVAILABLE' }, null, 2) + '\n'
+    );
+    context.diagnostic(proof);
+  }
+);

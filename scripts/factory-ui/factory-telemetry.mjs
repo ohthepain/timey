@@ -222,6 +222,11 @@ class FactoryTelemetry {
     };
   }
 
+  async recordMergeConflict(conflict) {
+    const backend = await this.ready();
+    await backend?.database.recordMergeConflict(conflict);
+  }
+
   async recordLocalFailures(observations) {
     if (!observations.length || this.service.reviewMode === 'preview') return;
     const backend = await this.ready();

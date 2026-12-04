@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Issues and Local notes use matching text styles",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1b",
+    "--ai-text",
+    "--interface-state",
+    "--stalled-flow-action",
+    "--sidebar-labels"
+  ],
+  "timeoutMs": 180000,
+  "source": {
+    "attemptId": "efb7efbf-293b-4ce2-b3da-ac9bf6affe2c",
+    "checkout": "15ebdd3b3df2daf64b278139084ec976e466e6cf",
+    "tree": "295daa1d6873df1d0e53df8f9d32244bbb5ab059"
+  }
+}

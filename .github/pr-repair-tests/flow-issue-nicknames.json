@@ -1,10 +1,10 @@
 {
   "version": 2,
   "name": "Issue tabs follow generated nicknames and retain edited nicknames through renames and reloads",
-  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2", "--issue-nicknames"],
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2a", "--issue-nicknames"],
   "source": {
-    "attemptId": "edc350b8-a111-4a5f-b18c-d052b4c2a891",
-    "checkout": "c3bbbd3a4e2fcf9e494bfa90374eeacedd3aa11e",
-    "tree": "ddecad29f1c171ff8919659e5b036f2ff41d6e1e"
+    "attemptId": "efb7efbf-293b-4ce2-b3da-ac9bf6affe2c",
+    "checkout": "5fe2721a1fba93abd3be910df700ea5b369f483b",
+    "tree": "8b3054bb061edc8bfd8dfc4278e977b7191dd5d8"
   }
 }

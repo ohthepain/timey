@@ -130,9 +130,15 @@
           ),
         ],
       ],
-      ['GitHub CI test failures', 'Count', [series(data.failures, 'Failed executions', 'count')]],
+      ['GitHub CI test failures', 'Count', [countSeries(data.failures, 'Failed executions')]],
+      ['GitHub Merge Conflicts', 'Count', [countSeries(data.mergeConflicts ?? [], 'Conflicted merges')]],
       ['Node.js heap usage', 'MiB', heapSeries(data.heap)],
     ];
+  }
+
+  function countSeries(rows, name) {
+    const total = rows.reduce((sum, { count }) => sum + Number(count), 0);
+    return { ...series(rows, `${name} (${number.format(total)})`, 'count'), total };
   }
 
   function series(rows, name, key) {
@@ -150,17 +156,16 @@
     chart.querySelector('[data-unit]').textContent = unit;
     const canvas = chart.querySelector('canvas');
     canvas.setAttribute('aria-label', `${title} (${unit})`);
-    if (!seriesList.some(({ points }) => points.length)) {
-      canvas.replaceWith(Object.assign(document.createElement('p'), { textContent: 'No data in this range.' }));
-      return chart;
-    }
-    plotData.set(canvas, { seriesList, span });
+    const hasPoints = seriesList.some(({ points }) => points.length);
     chart.querySelector('ul').innerHTML = seriesList
+      .filter(({ total }) => hasPoints || total !== undefined)
       .map(
         ({ name }, index) =>
           `<li><span data-series-color aria-hidden="true" style="color:${palette[index % palette.length]}"></span> ${esc(name)}</li>`
       )
       .join('');
+    if (hasPoints) plotData.set(canvas, { seriesList, span });
+    else canvas.replaceWith(Object.assign(document.createElement('p'), { textContent: 'No data in this range.' }));
     return chart;
   }
 

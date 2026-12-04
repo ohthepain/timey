@@ -4053,7 +4053,12 @@ class IssueFlows {
         const savedAttempt = savedBlock.attempts.find(({ id }) => id === attempt.id);
         Object.assign(savedAttempt, {
           status: 'blocked',
-          summary: 'The attempt was admitted, but storage disconnected before execution began.',
+          summary: [
+            'The attempt was admitted, but storage became unavailable before execution began.',
+            error.postgresExplanation,
+          ]
+            .filter(Boolean)
+            .join(' '),
           operationalBlocker: 'STORE_UNAVAILABLE',
           endedAt: new Date().toISOString(),
         });

@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Postgres provider snapshots and reference reads",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(read-only Postgres providers query existing storage without initializing tables|Postgres display snapshots batch exact Flow and report reads|read-only Postgres reference scans visit all pages within one snapshot|a projected Postgres scan returns matching operations across snapshot pages|Postgres reads indexed deletion payloads concurrently and visits them in index order)$",
+    "scripts/store-records.check.mjs"
+  ],
+  "source": {
+    "attemptId": "efb7efbf-293b-4ce2-b3da-ac9bf6affe2c",
+    "checkout": "54e3586c934466b5e9881e46c78bb3f4b6f745bf",
+    "tree": "8a662c4d3b3f2bccbbdddea02993fa795ad9a220"
+  },
+  "expectedTests": [
+    "read-only Postgres providers query existing storage without initializing tables",
+    "Postgres display snapshots batch exact Flow and report reads",
+    "read-only Postgres reference scans visit all pages within one snapshot",
+    "a projected Postgres scan returns matching operations across snapshot pages",
+    "Postgres reads indexed deletion payloads concurrently and visits them in index order"
+  ]
+}
