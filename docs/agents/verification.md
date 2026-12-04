@@ -759,7 +759,10 @@ as it observes phases, starting before Boss admission. It retains the runner
 startup revision, the observed candidate, and the stage and code of a store
 failure even if Coordination is unavailable. Retry starts a new timing record
 and references the previous attempt. It leaves the original phase boundaries
-intact, including operations with no observed finish.
+intact, including operations with no observed finish. When a restart confirms
+that the linked PR already merged, recovery attaches the receipt and timing to
+the interrupted attempt before saving its result. It reuses matching local
+evidence and leaves unobserved timing intervals unknown.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
 and any observed Run queue wait. A Run wait before attempt entry is outside the
