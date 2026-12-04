@@ -1,4 +1,4 @@
-import { importBrowserIssue } from './flow-browser-fixture.mjs';
+import { importBrowserIssue, installBrowserHumanInput } from './flow-browser-fixture.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,8 +8,9 @@ import { withoutBlock } from './factory-ui/flow-block-data.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { withBrowserScenarioFixture, withProjectIssuesMode } from './flow-browser-scenario-fixture.mjs';
 
-export async function mergedIssueBrowserChecks({ page, project, service, screenshot, output, poll }) {
+export async function mergedIssueBrowserChecks({ page, project, service, screenshot, output, root, poll }) {
   return withBrowserScenarioFixture({ project, service }, async () => {
+    installBrowserHumanInput(project, root);
     const { lifecycle } = readProjectSettings(project);
     if (!lifecycle.present) initializeProjectLifecycle(service, { digest: lifecycle.digest });
     const preferences = join(project, '.issues/preferences.json');
@@ -337,6 +338,7 @@ async function checkResolvedList(page, included, excluded) {
   await page.getByRole('tab', { name: 'Issues', exact: true }).click();
   const frame = page.frameLocator('#project-issues iframe');
   const row = (id) => frame.locator('[data-issue-row="' + id + '"]');
+  await frame.locator('[data-project-issue-mode="open"]').waitFor();
   await frame.getByRole('button', { name: 'Open', exact: true }).click();
   for (const id of included) await row(id).getByText('Resolved', { exact: true }).waitFor();
   await frame.getByRole('button', { name: 'Resolved', exact: true }).click();
