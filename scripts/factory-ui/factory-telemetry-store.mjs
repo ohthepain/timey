@@ -57,6 +57,15 @@ CREATE TABLE IF NOT EXISTS factory.telemetry_local_failure_observation (
   FOREIGN KEY (project, test_id, snapshot)
     REFERENCES factory.telemetry_local_failure(project, test_id, snapshot) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS factory.telemetry_merge_conflict (
+  project text NOT NULL,
+  branch text NOT NULL,
+  candidate text NOT NULL,
+  target text NOT NULL,
+  happened_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project, branch, candidate, target)
+);
+CREATE INDEX IF NOT EXISTS telemetry_merge_conflict_range ON factory.telemetry_merge_conflict (project, happened_at);
 CREATE TABLE IF NOT EXISTS factory.telemetry_ci_scan (
   project text NOT NULL,
   repository text NOT NULL,
@@ -229,10 +238,18 @@ export function createFactoryTelemetryStore(pool, project) {
       return rows;
     },
 
+    async recordMergeConflict({ branch, head, target }) {
+      await pool.query(
+        `INSERT INTO factory.telemetry_merge_conflict (project, branch, candidate, target)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+        [project, branch, head, target]
+      );
+    },
+
     async metrics(from, until) {
       const limit = [project, from, until];
       const width = Math.max(60_000, Math.ceil((Date.parse(until) - Date.parse(from)) / 600 / 60_000) * 60_000);
-      const [heap, work, activity, failures] = await Promise.all([
+      const [heap, work, activity, failures, mergeConflicts] = await Promise.all([
         pool.query(
           `SELECT runner, name, sampled_at AS at, heap FROM factory.telemetry_sample
          WHERE project = $1 AND sampled_at >= $2 AND sampled_at < $3 ORDER BY sampled_at`,
@@ -261,8 +278,21 @@ export function createFactoryTelemetryStore(pool, project) {
          AND payload->>'status' = 'failed' GROUP BY 1 ORDER BY 1`,
           [...limit, width]
         ),
+        pool.query(
+          `SELECT floor(extract(epoch FROM happened_at) * 1000 / $4) * $4 AS at, count(*) AS count
+         FROM factory.telemetry_merge_conflict WHERE project = $1 AND happened_at >= $2 AND happened_at < $3
+         GROUP BY 1 ORDER BY 1`,
+          [...limit, width]
+        ),
       ]);
-      return { width, heap: heap.rows, work: work.rows, activity: activity.rows, failures: failures.rows };
+      return {
+        width,
+        heap: heap.rows,
+        work: work.rows,
+        activity: activity.rows,
+        failures: failures.rows,
+        mergeConflicts: mergeConflicts.rows,
+      };
     },
 
     close() {

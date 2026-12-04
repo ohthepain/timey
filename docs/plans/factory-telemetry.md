@@ -18,6 +18,15 @@ come from saved issue records and closure history. Collection keeps the first
 rollout date and ignores earlier events. A missing interval in a heap series
 indicates that the server did not report during that interval.
 
+## GitHub Merge Conflicts
+
+Open **Metrics** in the Factory header to see **GitHub Merge Conflicts** beside
+**GitHub CI test failures**. Factory counts a merge when its local merge or
+repair work detects unmerged paths in Git. Each issue branch and pair of
+candidate and target commits count once, even if several files conflict or
+Factory retries the repair. The graph uses the date when Factory first records
+the conflict and shares the Metrics date range.
+
 ## GitHub Actions results
 
 Factory reads workflow runs from the configured GitHub delivery repository. The

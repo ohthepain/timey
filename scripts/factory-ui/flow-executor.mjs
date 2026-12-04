@@ -1650,7 +1650,8 @@ async function runCommand(service, ctx, options) {
     invoke,
     options.resolveBranchConflicts,
     ctx.signal,
-    ctx.input?.branchConflictAnswer
+    ctx.input?.branchConflictAnswer,
+    service.telemetry
   );
   const { target, head, updated, message, evidence } = update;
   const openBrowserReplays = unresolvedWorkReplays(ctx.flow.blocks, head);

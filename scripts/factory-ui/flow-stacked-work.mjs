@@ -8,6 +8,7 @@ import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR, publishFlowPR } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
 import { flowIssueDependencies } from './flow-issue-dependencies.mjs';
+import { recordLocalMergeConflict, unresolvedMergePaths } from './flow-merge-state.mjs';
 import { groupLiveProofSummary, liveProofRequirementKey } from './flow-live-proof.mjs';
 import { runStackVerification } from './flow-verification.mjs';
 import { groupChildren } from './issue-group.mjs';
@@ -236,12 +237,13 @@ function checkedWork(result, checkout, stackParent) {
   return passed({ head: reported, attempt: result.id, commands });
 }
 
-async function mergeStackIntoChild(checkout, merge) {
+async function mergeStackIntoChild(checkout, merge, telemetry) {
   requireThat(clean(checkout), 'The child checkout changed after Work.');
   try {
     await merge();
   } catch (error) {
-    if (!git(checkout, 'diff', '--name-only', '--diff-filter=U')) throw error;
+    if (!unresolvedMergePaths(checkout).length) throw error;
+    await recordLocalMergeConflict(telemetry, checkout);
     return failed(Error('Resolve the child merge conflicts with the current stack before retrying.'));
   }
 }
@@ -579,8 +581,10 @@ class StackedWork {
 
   async prepareIntegration(child, workspace, base) {
     const { checkout } = workspace;
-    const conflict = await mergeStackIntoChild(checkout, () =>
-      this.command(checkout, 'merge-child-' + child.id, 'git', ['merge', '--no-edit', base])
+    const conflict = await mergeStackIntoChild(
+      checkout,
+      () => this.command(checkout, 'merge-child-' + child.id, 'git', ['merge', '--no-edit', base]),
+      this.service.telemetry
     );
     if (conflict) return conflict;
     await this.publishChild(child, workspace);
