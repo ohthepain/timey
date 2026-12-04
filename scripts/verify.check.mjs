@@ -540,6 +540,8 @@ test('step completion requires its explicit starting revision', (t) => {
 
 function aggregateFixture(t) {
   const { root, git } = auditFixture(t);
+  const reporter = 'scripts/ci-test-result-reporter.mjs';
+  writeFileSync(join(root, reporter), readFileSync(reporter));
   const manifestPath = join(root, 'package.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   manifest.scripts['test:factory'] = 'node --test scripts/factory-interface.check.mjs';
@@ -581,7 +583,11 @@ test('interface dispatch sentinel', () => {
       queue: readFileSync(queuePath, 'utf8'),
     };
     // Start a fresh public CLI invocation, rather than a nested node:test runner.
-    const env = { ...process.env, GIT_INDEX_FILE: join(root, '.git/index') };
+    const env = {
+      ...process.env,
+      GIT_INDEX_FILE: join(root, '.git/index'),
+      TIMEY_FACTORY_LOCAL_RESULTS: join(root, '.issues/failures.json'),
+    };
     delete env.NODE_TEST_CONTEXT;
     const result = spawnSync(process.execPath, [resolve('scripts/verify.mjs'), '--base', base, ...args], {
       cwd: root,

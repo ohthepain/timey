@@ -5,9 +5,12 @@
     "node",
     "scripts/flow-browser.mjs",
     "--ci-part=1a",
+    "--workspace-header",
     "--report-library",
     "--folder-layout",
+    "--folder-chat",
     "--manual-close",
+    "--close-feature-proof",
     "--error-recovery",
     "--no-changes",
     "--sidebar-scroll",
@@ -17,8 +20,8 @@
   ],
   "timeoutMs": 240000,
   "source": {
-    "attemptId": "82af8b4f-6646-4bc4-b467-8a15379add47",
-    "checkout": "b111bb3a9490723477884994f7ec6a26b7693a28",
-    "tree": "cd2a88e8e373630b358394512f8f1d78b3444849"
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "ccae3d6123029acaab557f868d1448538222a128",
+    "tree": "625f4a4a543f17b8a0395c788f4488612afad6ff"
   }
 }

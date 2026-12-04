@@ -32,8 +32,10 @@ its removal in the open folder when activity ends. The check saves
 
 `node scripts/flow-browser.mjs --folder-delete-selection` checks action
 availability as selection changes, cancellation, keyboard access to blocked
-reasons, and the exact confirmation list. It checks the saved reports after
-confirmation, including a proposal that becomes busy while the dialog is open.
+reasons for active work and workspace cleanup, and the exact confirmation list.
+It checks the saved reports after deleting a proposal and an open backlog issue
+from the same selection, including a proposal that becomes busy while the dialog
+is open.
 It waits for the dialog to finish refreshing the folder before opening the
 result's blocked reason by keyboard.
 The disposable browser fixture saves `folder-delete-selection.json` and

@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "name": "Selected deletion and aggregate verification fixtures",
+  "expectedTests": [
+    "Delete selected rejects overlapping batches and stops after a paused deletion",
+    "formatting handles changed symbolic links while still checking changed target source",
+    "aggregate verification dispatches the package factory suite in an isolated export",
+    "browser interaction failures block aggregate verification while remaining checks still run",
+    "stack verification runs every browser shard with separate retained evidence"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Delete selected rejects overlapping batches and stops after a paused deletion|formatting handles changed symbolic links while still checking changed target source|aggregate verification dispatches the package factory suite in an isolated export|browser interaction failures block aggregate verification while remaining checks still run|stack verification runs every browser shard with separate retained evidence)$",
+    "scripts/flow.check.mjs",
+    "scripts/verify.check.mjs"
+  ],
+  "source": {
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "ccae3d6123029acaab557f868d1448538222a128",
+    "tree": "625f4a4a543f17b8a0395c788f4488612afad6ff"
+  }
+}
