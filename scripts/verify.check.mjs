@@ -430,6 +430,7 @@ function auditFixture(t, extraFiles = {}) {
     'verify-scope.mjs',
     'verify-process.mjs',
     'verify-test-results.mjs',
+    'verify-work-merge.mjs',
     'verify-merge-checks.mjs',
     'browser-scenario-policy.mjs',
     'verify-preflight.mjs',
@@ -704,6 +705,56 @@ test('Work formats issue files and checks Fallow without starting a test suite',
     auditSummary(root).checks.map(({ name }) => name),
     ['format-changed', 'fallow']
   );
+});
+
+test('Work reports the failed Merge scenario on the committed candidate', (t) => {
+  const scenario = 'Merge reconciles and publishes the issue before requesting GitHub readiness';
+  const { root, git } = auditFixture(t, {
+    'scripts/flow-browser.mjs': `
+      import { mkdirSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const output = process.env.TIMEY_FLOW_BROWSER_OUTPUT;
+      mkdirSync(output, { recursive: true });
+      writeFileSync(join(output, 'results.json'), JSON.stringify({ results: [
+        { name: 'Daily closure review', passed: true },
+        { name: ${JSON.stringify(scenario)}, passed: false },
+      ] }));
+      process.exitCode = 1;
+    `,
+    'scripts/flow-executor.check.mjs': `
+      import test from 'node:test';
+      test('Merge retains repaired check results and earlier Work proof through the Artifact store', () => {});
+      test('Unrelated test', () => { throw Error('This test must be skipped'); });
+    `,
+  });
+  const base = git('rev-parse', 'HEAD');
+  const run = (path) => {
+    writeFileSync(join(root, path), 'console.log("candidate");\n');
+    git('add', path);
+    git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'candidate');
+    return spawnSync(
+      process.execPath,
+      [resolve('scripts/verify.mjs'), '--work-checks', '--work-merge-checks', '--base', base],
+      { cwd: root, encoding: 'utf8' }
+    );
+  };
+  const unrelated = run('index.js');
+  assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
+  assert.deepEqual(
+    auditSummary(root).checks.map(({ name }) => name),
+    ['format-changed', 'fallow']
+  );
+
+  const merge = run('scripts/factory-ui/flow-merge.mjs');
+  assert.equal(merge.status, 1, merge.stdout + merge.stderr);
+  const { revision, checks } = auditSummary(root);
+  assert.equal(revision, git('rev-parse', 'HEAD'));
+  const browser = checks.find(({ name }) => name === 'work-merge-ordering');
+  assert.deepEqual(browser.failedScenarios, [scenario]);
+  assert.equal(browser.passed, false);
+  assert.match(merge.stdout, new RegExp('FAIL ' + scenario));
+  assert.ok(browser.artifacts.some(({ path }) => path.endsWith('/results.json')));
+  assert.equal(checks.find(({ name }) => name === 'work-merge-artifact-replay').passed, true);
 });
 
 test('step and commit audits block only introduced findings in changed files', (t) => {
