@@ -895,6 +895,9 @@ the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
 The `--closure-review` scenario waits for the archive request to complete before
 checking the confirmation in Project Issues and deleting the archived report.
+The `--issue-nicknames` scenario starts part 2a and waits for Issue store setup
+before importing the existing report without a saved nickname. Its observation
+records the source revision, tree, and browser environment in `issue-nicknames.json`.
 The `--project-discuss` scenario checks that resizing Recent Chats leaves its
 width stable as the sidebar crosses its overflow threshold. The sidebar reserves
 space for classic scrollbars so the same assertions apply on Linux and macOS.

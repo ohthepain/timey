@@ -1774,7 +1774,7 @@ try {
     ensureFixtureLifecycle();
     const existing = '20261127-browser-existing-nickname';
     const legacyTitle = 'Organize practice recordings alphabetically for the entire project';
-    await writeBrowserIssue(project, {
+    await writeBrowserIssue(service, {
       id: existing,
       title: legacyTitle,
       body: 'Keep the full title in the issue view.',
@@ -1828,7 +1828,20 @@ try {
     await screenshot('issue-nickname');
     await saveNickname('');
     observations.push(await observe('Restored title default', finalTitle, finalTitle));
-    writeFileSync(join(output, 'issue-nicknames.json'), JSON.stringify(observations, null, 2) + '\n');
+    writeFileSync(
+      join(output, 'issue-nicknames.json'),
+      JSON.stringify(
+        {
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+          observations,
+        },
+        null,
+        2
+      ) + '\n'
+    );
   });
   const description =
     'Understand why the save button loses text\nDone: The text survives a reload.\nProof: Retained saved text.\nKnown facts: The problem occurs after refresh.\nConstraints: Reproduce before changing code.';
