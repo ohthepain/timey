@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Grouped Merge compatibility reporter isolation",
+  "expectedTests": ["grouped repair verifies the individual Node cases reported by the saved command"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^grouped repair verifies the individual Node cases reported by the saved command$",
+    "scripts/flow-compatibility.check.mjs"
+  ],
+  "source": {
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "4e7485e4b6185aae8365f32445f97be7531c31c4",
+    "tree": "3619d871469d478b570c98114ef8710451e89b2a"
+  }
+}
