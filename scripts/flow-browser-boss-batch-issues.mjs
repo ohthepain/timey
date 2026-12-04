@@ -11,7 +11,9 @@ const contributions = Array.from({ length: 101 }, (_, index) => ({
   id: '20261203-included-boss-issue-' + index,
   title: 'Batch contribution ' + (index + 1),
   number: 9100 + index,
+  pr: [123, 124, 124][index],
 }));
+const regularIssue = contributions.at(-1);
 
 async function seedBatch(service, project) {
   await ensureProjectStores(service);
@@ -33,13 +35,50 @@ async function seedBatch(service, project) {
   await stores.refresh({ issueIds: included.map(({ id }) => id) });
   const flow = service.flows.read(service.flows.selected(batch.id));
   flow.bossBatch = 'included-issues-fixture';
-  flow.bossContributions = contributions;
-  const recorded = await service.flows.store.save(flow, flow.revision);
-  return recorded.bossContributions;
+  flow.bossContributions = [...contributions, { pr: 125 }];
+  await service.flows.store.save(flow, flow.revision);
+  const regularFlow = service.flows.read(service.flows.selected(regularIssue.id));
+  regularFlow.destination = { branch: 'dev', pr: 126, url: 'https://github.com/test/fixture/pull/126' };
+  await service.flows.store.save(regularFlow, regularFlow.revision);
+}
+
+async function observeContributionPRs(page, screenshot) {
+  const expectations = [
+    { number: 123, button: 'Issue #9100 PR #123', issues: ['#9100 Batch contribution 1'] },
+    {
+      number: 124,
+      button: 'Issues #9101, #9102 PR #124',
+      issues: ['#9101 Batch contribution 2', '#9102 Batch contribution 3'],
+    },
+    { number: 125, button: 'PR #125', issues: [] },
+  ];
+  const menus = page.locator('#issue-pr-menus details');
+  assert.equal(await menus.count(), expectations.length);
+  const observed = [];
+  for (const { number, button, issues } of expectations) {
+    const summary = page.getByText(button, { exact: true });
+    const menu = menus.filter({ has: summary });
+    await summary.click();
+    const open = menu.getByRole('link', { name: 'Open', exact: true });
+    const href = await open.getAttribute('href');
+    assert.equal(href, `https://github.com/test/fixture/pull/${number}`);
+    const associated = await menu
+      .getByRole('list', { name: 'Associated issues' })
+      .getByRole('listitem')
+      .allInnerTexts();
+    assert.deepEqual(associated, issues);
+    const empty = menu.getByText('No associated issue', { exact: true });
+    const emptyMessage = (await empty.isVisible()) ? await empty.innerText() : null;
+    assert.equal(emptyMessage, issues.length ? null : 'No associated issue');
+    observed.push({ button: await summary.innerText(), href, associated, emptyMessage });
+    await screenshot('contribution-pr-' + number);
+    await summary.click();
+  }
+  return observed;
 }
 
 export async function bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot }) {
-  const recorded = await seedBatch(service, project);
+  await seedBatch(service, project);
   await page.goto('/?issue=' + batch.id);
   const heading = page.getByRole('heading', { name: 'Included issues', exact: true });
   await heading.waitFor({ state: 'visible' });
@@ -55,21 +94,28 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   );
   assert.deepEqual(
     rendered,
-    recorded.map(({ id, number, title }) => ({ id, label: `#${number} ${title}` }))
+    contributions.map(({ id, number, title }) => ({ id, label: `#${number} ${title}` }))
   );
   await screenshot('boss-batch-included-issues');
+  const contributionPRs = await observeContributionPRs(page, screenshot);
 
-  const destination = contributions.at(-1);
   await links.last().click();
-  await page.waitForURL((url) => url.searchParams.get('issue') === destination.id);
-  await page.locator('#issue-title').filter({ hasText: destination.title }).waitFor();
+  await page.waitForURL((url) => url.searchParams.get('issue') === regularIssue.id);
+  await page.locator('#issue-title').filter({ hasText: regularIssue.title }).waitFor();
   await heading.waitFor({ state: 'hidden' });
-  const opened = { url: page.url(), title: await page.title() };
-  assert.equal(opened.title, `#${destination.number} - ${destination.title}`);
+  const deliveryPR = page.locator('#issue-pr-label');
+  await deliveryPR.waitFor();
+  const opened = {
+    url: page.url(),
+    title: await page.title(),
+    pullRequests: await page.locator('#issue-pr-menus summary').allTextContents(),
+  };
+  assert.equal(opened.title, `#${regularIssue.number} - ${regularIssue.title}`);
+  assert.deepEqual(opened.pullRequests, ['PR#126']);
   await screenshot('boss-batch-included-issue-opened');
   writeFileSync(
     join(output, 'boss-batch-included-issues.json'),
-    JSON.stringify({ candidate, batch, directUrl, recorded, rendered, opened }, null, 2) + '\n'
+    JSON.stringify({ candidate, batch, directUrl, rendered, contributionPRs, opened }, null, 2) + '\n'
   );
   await page.goto('about:blank', { waitUntil: 'commit' });
 }
