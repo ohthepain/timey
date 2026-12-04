@@ -1113,6 +1113,135 @@ function evidenceJson(result, label) {
   return JSON.parse(readFileSync(result.evidence.find((item) => item.label === label).path, 'utf8'));
 }
 
+function observeProtectedRepair(world, finalPR, finishRepair) {
+  const events = [];
+  const { execute, provider } = world;
+  const { findByBranch, publish, ready, merge } = provider;
+  world.execute = (input) => {
+    if (input.args[0] === 'push') events.push({ action: 'push', ref: input.args.at(-1) });
+    return execute(input);
+  };
+  provider.findByBranch = async function (branch) {
+    const pr = await findByBranch.call(this, branch);
+    if (branch.startsWith('boss/repair/')) events.push({ action: 'repair lookup', pr: pr?.number });
+    return pr;
+  };
+  provider.publish = function (...args) {
+    events.push({ action: 'publish', branch: args[0].branch });
+    return publish.apply(this, args);
+  };
+  provider.ready = async function (...args) {
+    const result = await ready.apply(this, args);
+    const [pr] = args;
+    events.push({ action: 'checks passed', pr: pr.number, head: result.head, check: result.checks[0].name });
+    return result;
+  };
+  provider.merge = async function (number, head, ...args) {
+    events.push({ action: 'merge request', pr: number, head });
+    const result = await merge.call(this, number, head, ...args);
+    return number === finalPR.number ? result : finishRepair(result, world.prs.get(number));
+  };
+  return events;
+}
+
+for (const wrongParents of [true, false]) {
+  const outcome = wrongParents ? 'rejects wrong ordered parents' : 'reuses a checked repair';
+  test('Protected Boss batch Retry ' + outcome, async (t) => {
+    const f = await fixture(t);
+    const world = repositoryWorld(f.root);
+    const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+    const base = world.refs.get(batch.branch);
+    const destination = addChange(f.root, 'advanced-target.txt');
+    world.refs.set(target, destination);
+    const interrupted = new AbortController();
+    const events = observeProtectedRepair(world, finalPR, (result, repair) => {
+      if (!wrongParents) {
+        interrupted.abort();
+        throw interrupted.signal.reason;
+      }
+      const { sha: head } = repair.head;
+      const tree = git(f.root, 'rev-parse', head + '^{tree}');
+      const revision = git(f.root, 'commit-tree', tree, '-p', head, '-p', base, '-m', 'Reversed repair parents');
+      world.refs.set(batch.branch, revision);
+      world.prs.get(finalPR.number).head.sha = revision;
+      repair.merge_commit_sha = revision;
+      return { ...result, revision };
+    });
+    const runs = [];
+    const attempt = 'protected-batch-merge';
+    const firstError = await runMerge(f, world, finalPR, attempt, runs, { batch, signal: interrupted.signal }).then(
+      () => assert.fail('Merge must stop before adopting the repair result.'),
+      (error) => error
+    );
+    if (wrongParents) assert.match(firstError.message, /protected batch update did not land the prepared candidate/i);
+    else assert.equal(firstError.name, 'AbortError');
+    const repair = [...world.prs.values()].find(({ head }) => head.ref.startsWith('boss/repair/'));
+    const {
+      head: { sha: prepared },
+      merge_commit_sha: refreshed,
+    } = repair;
+    const [tree, ...parents] = git(f.root, 'show', '-s', '--format=%T %P', refreshed).split(' ');
+    assert.equal(tree, git(f.root, 'rev-parse', prepared + '^{tree}'));
+    assert.deepEqual(parents, wrongParents ? [prepared, base] : [base, prepared]);
+    assert.deepEqual(
+      runs.map(({ head }) => head),
+      [prepared]
+    );
+    assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), prepared);
+    const first = events.splice(0);
+    assert.deepEqual(
+      first.filter(({ action }) => action === 'merge request').map(({ pr }) => pr),
+      [repair.number]
+    );
+    assert.ok(
+      first.some(
+        ({ action, pr, check }) =>
+          action === 'checks passed' && pr === repair.number && check === 'Batch contribution checks'
+      )
+    );
+    const retry = runMerge(f, world, finalPR, 'protected-batch-retry', runs, {
+      batch,
+      previous: [{ id: attempt, status: wrongParents ? 'failed' : 'stopped', evidence: firstError.evidence }],
+      verifySuite({ head }) {
+        events.push({ action: 'full verification', head });
+      },
+    });
+    if (wrongParents) {
+      await assert.rejects(retry, /protected batch update did not land the prepared candidate/i);
+      assert.deepEqual(
+        runs.map(({ head }) => head),
+        [prepared]
+      );
+      assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), prepared);
+      assert.deepEqual(
+        events.filter(({ action }) => action === 'merge request'),
+        []
+      );
+    } else {
+      const { result } = await retry;
+      assert.deepEqual(
+        runs.map(({ head }) => head),
+        [prepared, refreshed]
+      );
+      assert.equal(result.head, refreshed);
+      assert.equal(result.batchDelivery.tested.commit, refreshed);
+      assert.deepEqual(result.batchDelivery.merge.parents, [destination, refreshed]);
+      assert.deepEqual(
+        events.filter(({ action }) => action === 'merge request'),
+        [{ action: 'merge request', pr: finalPR.number, head: refreshed }]
+      );
+    }
+    assert.ok(events.some(({ action, pr }) => action === 'repair lookup' && pr === repair.number));
+    assert.deepEqual(
+      events.filter(({ action }) => action === 'push' || action === 'publish'),
+      []
+    );
+    t.diagnostic(
+      JSON.stringify({ base, prepared, refreshed, parents, tree, firstError: firstError.message, first, retry: events })
+    );
+  });
+}
+
 test('Boss batch recovery repairs the original batch and verifies its exact landed tree', async (t) => {
   const f = await fixture(t);
   const world = repositoryWorld(f.root);
