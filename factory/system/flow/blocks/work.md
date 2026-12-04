@@ -51,7 +51,10 @@ include `["node","--test","scripts/example.check.mjs"]`,
 Use `"focusedTests": []` when no focused automated tests apply, and explain why.
 List any outstanding hosted scenarios from Requested proof in a top-level
 `hostedProof` array of descriptions. Include checks that still need a hosted
-environment, even when their local fixture passes.
+environment, even when their local fixture passes. If a check depends on
+delivering or deploying this candidate, record the prerequisite and the check
+in `hostedProof`. Complete Work once the implementation and all checks available
+to Work pass so the flow can deliver the candidate.
 
 For changes spanning Factory browser scenarios that share state, also run the
 selected `scripts/flow-browser.mjs` scenarios together on the clean committed
@@ -68,9 +71,9 @@ Use Requested Proof to check the current result. In each response, describe what
 you did and what you observed. Retain a supporting file as the `proof` artifact
 when one is available. Save temporary evidence files in an ignored location inside
 the checkout. Report any gap and why the proof could not be collected in the
-response. Finish available implementation and verification steps before returning. Missing
-measurements or uncollected proof are unfinished work to continue in the same
-conversation. Use `failure` only for a concrete blocker. A demonstrated defect in
+response. Finish available implementation and verification steps before returning.
+Continue in the same conversation for any remaining check you can run in Work.
+Use `failure` only for a concrete blocker to completing Work. A demonstrated defect in
 Factory itself that stops Work on a bug issue can pair `failure` with `factoryBug`.
 Identify the affected Factory code, reproducible diagnostic, and retained evidence.
 Boss handles the separate repair and restart. For other failures, pair `failure`

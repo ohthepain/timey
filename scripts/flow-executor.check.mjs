@@ -259,6 +259,7 @@ test('dependency recovery retains DNS diagnostics across interruption and resume
 
 test('an explicit work block makes one model turn and records its managed checkout before connection', async (t) => {
   const f = fixture(t);
+  const hostedCheck = 'After deploying the candidate, reload the issue and check that it is still in the same folder.';
   const turnResult = f.connection.turn;
   f.connection.turn = async (...args) => {
     await turnResult(...args);
@@ -266,14 +267,18 @@ test('an explicit work block makes one model turn and records its managed checko
     mkdirSync(join(args[1], '.issues'), { recursive: true });
     writeFileSync(proof, 'The created issue appeared in the same folder.');
     return [
-      'Observed the issue in the same folder. The browser was unavailable for the reload check.',
+      'Observed the issue in the same folder. The live reload check requires deployment.',
       '',
       '```flow-result',
-      '{"files":{"proof":".issues/observed-proof.txt"},"focusedTests":[["node","--test","scripts/folder-operations.check.mjs"]]}',
+      JSON.stringify({
+        files: { proof: '.issues/observed-proof.txt' },
+        focusedTests: [['node', '--test', 'scripts/folder-operations.check.mjs']],
+        hostedProof: [hostedCheck],
+      }),
       '```',
     ].join('\n');
   };
-  const requestedProof = 'Create an issue from the folder and show it there before and after reload.';
+  const requestedProof = 'Create an issue from the folder and check it again after deploying the candidate.';
   const result = await f.run('work', { skill: 'sample', details: [{ key: 'requestedProof', value: requestedProof }] });
   assert.equal(f.calls.filter((call) => call.method === 'turn').length, 1);
   assert.equal(f.calls.find((call) => call.method === 'start').sandbox, 'workspace-write');
@@ -293,14 +298,16 @@ test('an explicit work block makes one model turn and records its managed checko
   const system = f.calls.find((call) => call.method === 'start').instructions;
   assert.match(system, /Keep all work inside the saved issue checkout/);
   assert.match(system, /Use Requested Proof to check the current result/);
+  assert.match(system, /If a check depends on\s+delivering or deploying this candidate/);
   assert.doesNotMatch(system, /Do not continue to another block/);
   assert.equal(result.workspace.branch, 'codex/issue-' + f.issue.id);
   assert.equal(f.service.lifecycleRuns[f.issue.id].chatCheckout.checkout, result.workspace.checkout);
   assert.match(conversationFiles(f.root, f.issue.id).directory, /issue-work.*fixture-issue.*conversations/);
   assert.equal(readFileSync(result.evidence[0].path, 'utf8'), result.output);
-  assert.match(result.output, /The browser was unavailable for the reload check/);
+  assert.match(result.output, /The live reload check requires deployment/);
   assert.equal(result.status, undefined);
   assert.deepEqual(result.result.focusedTests, [['node', '--test', 'scripts/folder-operations.check.mjs']]);
+  assert.deepEqual(result.result.hostedProof, [hostedCheck]);
   assert.equal(
     readFileSync(result.artifacts.files.proof.path, 'utf8'),
     'The created issue appeared in the same folder.'

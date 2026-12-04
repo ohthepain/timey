@@ -6,7 +6,7 @@ Delivery behavior for the [explicit issue flow](../adr/0013-explicit-issue-flows
 
 The standard delivery flow goes from **Request** through **Work**, **Publish PR**, **Merge**, and **Close**. [Standard delivery definition](../../factory/system/flow/definitions/delivery.md)
 
-- **Work** verifies the requested behavior and retains focused commands and proof.
+- **Work** verifies the requested behavior and retains focused commands and proof. When a live check depends on delivering or deploying the candidate, Work records the check and its prerequisite as outstanding hosted proof and continues to delivery.
 - **Publish PR** prepares and publishes a clean committed candidate without running tests.
 - **Merge** updates the existing PR when needed and waits for GitHub branch protection. GitHub supplies the required checks and reviews.
 
