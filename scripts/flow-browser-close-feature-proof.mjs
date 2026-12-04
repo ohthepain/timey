@@ -81,6 +81,9 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
 
 async function inspectProof(page, dialog, { head, tree, file, expectedReplay }) {
   const section = (name) => dialog.locator('section').filter({ has: page.getByRole('heading', { name }) });
+  const revisionText = await section('Delivery revisions').innerText({ timeout: 5000 });
+  assert.ok(revisionText.includes(tree));
+  assert.match(revisionText, /Later observed checkout.*No verification rerun/);
   const work = section('Retained Work proof');
   const workText = await work.innerText({ timeout: 5000 });
   for (const text of ['Passed', command.join(' '), attemptId, head, tree]) assert.ok(workText.includes(text), text);
@@ -95,5 +98,5 @@ async function inspectProof(page, dialog, { head, tree, file, expectedReplay }) 
   const response = await page.request.get(href);
   assert.equal(response.status(), 200);
   assert.equal((await response.json()).content, workLog);
-  return { workText, replayText, hostedText, href, workLog };
+  return { revisionText, workText, replayText, hostedText, href, workLog };
 }

@@ -1,3 +1,4 @@
+import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
@@ -27,6 +28,7 @@ import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { currentGroupAttempts, requireGroupProof, retainedGroupAttempt } from './flow-group-proof.mjs';
 import {
   deliveryReplayCandidate,
+  localDeliveryIdentity,
   exactDeliveryReceipt,
   previousRepairRevisions,
   receiptBrowserCandidateGap,
@@ -819,12 +821,15 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
   });
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
-  writeJson(path, {
+  const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
+  const record = {
     ...delivered,
     candidateTree: candidate.tree,
     testedIssueCandidate,
-    observedCheckoutRevision: git(ctx.evidenceRoot, 'rev-parse', 'HEAD'),
+    observedCheckoutRevision: observedCheckout.commit,
+    observedCheckout,
     deliveredMergeRevision,
+    contributionMerge: delivered.batchDelivery && localDeliveryIdentity(workspace.checkout, delivered.mergeCommit),
     trees: { candidate: candidateTree, delivered: deliveredTree },
     autoCloseOptIn: ctx.flow.autoClose === true,
     verificationRerun: false,
@@ -839,11 +844,15 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     bossProof,
     repairBrowserProof,
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
-  });
+  };
+  const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
+  const proofRevisions = deliveryProofRevisions(read, record, proofJson(read, deliveryReceipt).data ?? {});
+  writeJson(path, { ...record, proofRevisions });
   const deliveryRecord = { path, label: 'Close delivery evidence', sha256: digest(readFileSync(path)) };
   return {
     revision: candidate.head,
     deliveryRecord,
+    proofRevisions,
     delivered: identity,
     checkout: workspace.checkout,
     reviewBehaviors: closureBrowserBehaviors(

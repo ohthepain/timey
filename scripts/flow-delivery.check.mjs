@@ -909,6 +909,14 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   assert.equal(record.closure.autoCloseOptIn, true);
   assert.deepEqual(record.issueCI.checks, hosted);
   assert.equal(record.browser, undefined);
+  const proof = record.proofRevisions;
+  assert.deepEqual(proof.revisions.observedCheckout, {
+    commit: record.observedCheckoutRevision,
+    tree: f.queue.git('rev-parse', 'HEAD^{tree}'),
+  });
+  assert.equal(proof.verificationRerun, false);
+  assert.equal(proof.items.find(({ id }) => id === results.sha256).source.commit, head);
+  assert.equal(proof.items.find(({ id }) => id === results.sha256).status, 'different-candidate');
   for (const [file, reason, revision] of [
     [missing, 'missing', head],
     [changed, 'digest-mismatch', head],
@@ -1023,6 +1031,16 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
     checks: [{ detailsUrl: 'https://example.invalid/runs/46775809630' }],
   });
   assert.deepEqual(manifest.browser, browser);
+  const proof = manifest.proofRevisions;
+  assert.deepEqual(proof.revisions.contributionMerge, { commit: contribution, tree });
+  assert.deepEqual(proof.revisions.batchCandidate, { commit: batchHead, tree });
+  assert.deepEqual(proof.revisions.delivered, { commit: delivered, tree });
+  assert.equal(proof.revisions.observedCheckout.commit, observed);
+  assert.equal(proof.items.find(({ kind }) => kind === 'batch-ci').source.commit, batchHead);
+  const [replay] = proof.items.filter(({ kind }) => kind === 'browser');
+  assert.equal(replay.id, browser.results.sha256);
+  assert.equal(replay.source.commit, head);
+  assert.equal(replay.relationship, 'same-tree');
   assert.ok(accepted.evidence.some(({ sha256 }) => sha256 === browser.results.sha256));
   assert.deepEqual(f.calls, []);
   t.diagnostic(

@@ -1,3 +1,4 @@
+import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
 import { readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
@@ -5,6 +6,7 @@ import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { closureRepairRevisions, deliveryWorkProof } from './flow-delivery.mjs';
 import {
   deliveryReplayCandidate,
+  localDeliveryIdentity,
   exactDeliveryReceipt,
   receiptBrowserReplay,
   receiptFeatureProof,
@@ -187,36 +189,67 @@ function childReplay(replay, id) {
   return { ...binding, candidate, command, exit, log, results, comparisonTarget };
 }
 
-function batchClosureProof(root, flow, checkout, delivery) {
-  const tested = delivery.batchDelivery?.tested;
-  const candidate = tested ? { head: tested.commit, tree: tested.tree } : closureCandidate(root, delivery, checkout);
+function testedBatchCandidate(tested) {
+  if (tested) return { head: tested.commit, tree: tested.tree };
+}
+
+function bossProofCandidate(root, delivery, checkout) {
+  const { tested } = delivery.batchDelivery ?? {};
+  return testedBatchCandidate(tested) ?? closureCandidate(root, delivery, checkout);
+}
+
+function batchClosureProof(root, flow, checkout, delivery, record) {
+  const candidate = bossProofCandidate(root, delivery, checkout);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
-  return bossClosureProof(root, receipt, candidate, delivery.bossContributions ?? flow.bossContributions);
+  return {
+    ...bossClosureProof(root, receipt, candidate, delivery.bossContributions ?? flow.bossContributions),
+    proofRevisions: record ?? previewProofRevisions(root, receipt, { batchDelivery: delivery.batchDelivery }),
+  };
 }
 
-export function groupClosureProof(root, issue, flow, checkout, acceptedHead, acceptedDelivery) {
+export function groupClosureProof(root, issue, flow, checkout, acceptedHead, acceptedDelivery, options = {}) {
   const delivery = mergedDelivery(flow) ?? {};
-  if (flow.bossBatch) return batchClosureProof(root, flow, checkout, delivery);
-  return issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery);
+  if (flow.bossBatch) return batchClosureProof(root, flow, checkout, delivery, options.proofRevisions);
+  return issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery, options);
 }
 
-function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery) {
+function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery, options) {
   const children = groupChildren(issue);
   const candidate = closureCandidate(root, delivery, checkout, acceptedHead);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
-  const delivered = acceptedDelivery ?? savedDeliveryIdentity(root, checkout || root, receipt, delivery.revision);
-  return closureProof(root, { issue, flow, candidate, receipt, delivered, children });
+  const project = checkout || root;
+  const delivered = acceptedDelivery ?? savedDeliveryIdentity(root, project, receipt, delivery.revision);
+  const contributionMerge = delivery.batch && localDeliveryIdentity(project, delivery.revision);
+  return closureProof(root, { issue, flow, candidate, receipt, delivered, children, contributionMerge, ...options });
 }
 
-function closureProof(root, { issue, flow, candidate, receipt, delivered, children }) {
+function previewProofRevisions(root, receipt, record) {
+  const read = (file) => readProofAttachment(root, file);
+  const data = proofJson(read, receipt).data;
+  if (!data) return;
+  const observedCheckout = localDeliveryIdentity(root, checkoutHead(root));
+  return deliveryProofRevisions(read, { observedCheckout, verificationRerun: false, ...record }, data);
+}
+
+function closureProof(
+  root,
+  { issue, flow, candidate, receipt, delivered, children, proofRevisions, contributionMerge, batchDelivery }
+) {
   const featureProof = closureFeatureProof({ root, issue, flow, candidate, receipt, delivered });
-  if (!children.length && !featureProof) return null;
+  if (![children.length, featureProof, receipt, proofRevisions].some(Boolean)) return null;
   const { commit: head, tree } = deliveryReplayCandidate({ commit: candidate.head, tree: candidate.tree }, delivered);
   return {
-    candidate: delivered ? { head: delivered.commit, tree: delivered.tree } : candidate,
+    candidate: closureTarget(delivered, candidate),
     featureProof,
+    proofRevisions:
+      proofRevisions ??
+      previewProofRevisions(root, receipt, { delivered, featureProof, contributionMerge, batchDelivery }),
     children: closureChildren(root, issue, flow, { head, tree }, receipt, children),
   };
+}
+
+function closureTarget(delivered, candidate) {
+  return testedBatchCandidate(delivered) ?? candidate;
 }
 
 function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered }) {
