@@ -538,7 +538,7 @@ test('step completion requires its explicit starting revision', (t) => {
   assert.match(result.stderr, /Step completion requires --base/);
 });
 
-function aggregateFixture(t) {
+function aggregateFixture(t, environment = {}) {
   const { root, git } = auditFixture(t);
   const reporter = 'scripts/ci-test-result-reporter.mjs';
   writeFileSync(join(root, reporter), readFileSync(reporter));
@@ -587,6 +587,7 @@ test('interface dispatch sentinel', () => {
       ...process.env,
       GIT_INDEX_FILE: join(root, '.git/index'),
       TIMEY_FACTORY_LOCAL_RESULTS: join(root, '.issues/failures.json'),
+      ...environment,
     };
     delete env.NODE_TEST_CONTEXT;
     const result = spawnSync(process.execPath, [resolve('scripts/verify.mjs'), '--base', base, ...args], {
@@ -631,7 +632,7 @@ test('Early CI checks clone the snapshot before preparing test results', (t) => 
 });
 
 test('formatting handles changed symbolic links while still checking changed target source', (t) => {
-  const { root, run } = aggregateFixture(t);
+  const { root, run } = aggregateFixture(t, { NODE_OPTIONS: '--no-warnings --test-reporter=tap' });
   symlinkSync('index.js', join(root, 'helper-link'));
   const { result, summary } = run();
   assert.equal(result.status, 0, result.stdout + result.stderr);

@@ -851,7 +851,8 @@ checks require a passing case result for each name before printing the record's
 pass marker.
 Merge compatibility checks select TAP on the replay command line and remove
 inherited Node reporter and destination options from that replay. Other Node
-options remain available to the tests.
+options remain available to the tests. Verification likewise replaces inherited
+reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.

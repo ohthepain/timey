@@ -7,6 +7,7 @@ import sidebar from '../../.github/pr-repair-tests/flow-sidebar-labels.json' wit
 import discussionSkills from '../../.github/pr-repair-tests/temporary-discussion-skills.json' with { type: 'json' };
 import blockModels from '../../.github/pr-repair-tests/flow-block-models.json' with { type: 'json' };
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
+import { withoutNodeReporters } from '../verify-test-results.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
@@ -277,24 +278,6 @@ function nodeOutputReason({ name, expectedCases, command }, output) {
   if (command[2]?.startsWith('--test-name-pattern=') && !output.includes(name)) {
     return 'The Node test output did not include the named test.';
   }
-}
-
-function nodeReporterTokenCount(token) {
-  const [name, value] = token.replaceAll('"', '').split('=', 2);
-  if (!/^--test[-_]reporter(?:[-_]destination)?$/.test(name)) return 0;
-  return value === undefined ? 2 : 1;
-}
-
-function withoutNodeReporters(options) {
-  const tokens = Array.from(options.matchAll(/(?:[^\s"\\]|\\.|"(?:[^"\\]|\\.)*")+/g), ([token]) => token);
-  const retained = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    const reporterTokens = nodeReporterTokenCount(token);
-    if (reporterTokens) index += reporterTokens - 1;
-    else retained.push(token);
-  }
-  return retained.length === tokens.length ? options : retained.join(' ');
 }
 
 function compatibilityNodeEnvironment(args, expectedCases) {

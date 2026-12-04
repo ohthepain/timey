@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "Selected deletion and aggregate verification fixtures",
+  "name": "Selected deletion and nested verification reporter isolation",
   "expectedTests": [
     "Delete selected rejects overlapping batches and stops after a paused deletion",
     "formatting handles changed symbolic links while still checking changed target source",
@@ -17,7 +17,7 @@
   ],
   "source": {
     "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
-    "checkout": "4e7485e4b6185aae8365f32445f97be7531c31c4",
-    "tree": "3619d871469d478b570c98114ef8710451e89b2a"
+    "checkout": "5819d1ad0e9f5bf22cdb3eec97ecb3c9e88f649c",
+    "tree": "316d3dbf73e3a5c45b721d0fbaad4fcae88b89e8"
   }
 }
