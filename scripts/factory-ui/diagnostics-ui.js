@@ -154,7 +154,12 @@
   }
 
   function operationRow(entry) {
-    return row(entry.operation, [scope(entry), entry.store].filter(Boolean).join(' · '), timing(entry));
+    const { reason, totalCount, idleCount, waitingCount } = entry;
+    const pool =
+      reason && [totalCount, idleCount, waitingCount].every(Number.isInteger)
+        ? `${reason} · Pool ${totalCount} total, ${idleCount} idle, ${waitingCount} waiting`
+        : '';
+    return row(entry.operation, [scope(entry), entry.store].filter(Boolean).join(' · '), timing(entry), pool);
   }
 
   function storeSummary(stores) {

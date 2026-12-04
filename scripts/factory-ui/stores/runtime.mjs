@@ -628,7 +628,13 @@ function synchronizeOnce(runtime, fresh, scope) {
           phase: 'unavailable',
           available: false,
           unavailable: true,
-          warning: 'Shared storage is unavailable. Cached data is read-only; local drafts are retained.',
+          warning: [
+            'Shared storage is unavailable. Cached data is read-only; local drafts are retained.',
+            error.postgresExplanation,
+          ]
+            .filter(Boolean)
+            .join(' '),
+          postgresExplanation: error.postgresExplanation,
           checkedAt: readSnapshot(runtime.service.root)?.capturedAt,
         };
         throw error;
