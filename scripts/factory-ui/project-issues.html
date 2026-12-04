@@ -30,6 +30,15 @@
         <button id="delete-issues-confirm" class="danger" type="button" hidden>Delete permanently</button>
       </form>
     </dialog>
+    <dialog id="close-resolved-issues" class="archive-progress" aria-labelledby="close-resolved-title">
+      <h2 id="close-resolved-title">Close resolved issues</h2>
+      <p id="close-resolved-status" class="archive-progress-status" role="status"></p>
+      <div id="close-resolved-details" class="archive-progress-result"></div>
+      <form method="dialog" class="actions">
+        <button id="close-resolved-dismiss" autofocus>Cancel</button>
+        <button id="close-resolved-confirm" class="primary" type="button" disabled>Close</button>
+      </form>
+    </dialog>
     <script>
       window.addEventListener('DOMContentLoaded', () => {
         let data;
@@ -189,6 +198,9 @@
           const issues = projectIssueMode === 'archive' ? archivedProjectIssues : data.issues;
           return issues.filter((issue) => selectedProjectIssueIds.has(issue.id));
         }
+        function selectedResolvedIssues() {
+          return projectIssues().filter(({ id }) => selectedProjectIssueIds.has(id));
+        }
         function closedProjectIssueSelection() {
           if (projectIssueMode !== 'closed') return false;
           const issues = selectedProjectIssues();
@@ -204,11 +216,115 @@
         }
         function projectIssueSelectionAction() {
           const count = `<span>${selectedProjectIssueIds.size} selected</span>`;
+          if (projectIssueMode === 'resolved' && selectedResolvedIssues().length)
+            return `<div class="toolbar">${count}<button type="button" data-close-resolved="plain">Close</button><button type="button" data-close-resolved="retro">Close with retro(s)</button></div>`;
           if (closedProjectIssueSelection())
             return `<div class="toolbar">${count}<button type="button" class="primary" data-archive-project-issues ${projectIssueArchive.saving ? 'disabled' : ''}>${projectIssueArchive.saving ? 'Archiving…' : 'Archive selected'}</button></div>`;
           if (canDeleteSelection())
             return `<div class="toolbar">${count}<button type="button" class="danger" data-delete-project-issues>Delete selected</button></div>`;
           return '';
+        }
+        async function previewResolvedClosure(issue) {
+          try {
+            const view = await request('flow?view=selected&issue=' + encodeURIComponent(issue.id));
+            const preview = view.closurePreview;
+            if (!preview?.resolved) throw Error('This issue is no longer available to close as Fixed.');
+            return { issue, preview, flowRevision: view.flow.revision, master: view.grouping?.master };
+          } catch (error) {
+            return { issue, error: error.message };
+          }
+        }
+        function closureChildren({ preview }) {
+          return (preview?.subIssues || []).filter(({ removed }) => !removed);
+        }
+        function closureIssueLink({ id, title }) {
+          return `<a href="/?issue=${encodeURIComponent(id)}" target="_top">${esc(title || id)}</a>`;
+        }
+        function closureRows(entries) {
+          return `<ul>${entries
+            .map((entry) => {
+              const children = closureChildren(entry);
+              return `<li>${closureIssueLink(entry.issue)}${entry.error ? `: ${esc(entry.error)}` : ''}${
+                children.length
+                  ? `<ul>${children.map((child) => `<li>${closureIssueLink(child)}</li>`).join('')}</ul>`
+                  : ''
+              }</li>`;
+            })
+            .join('')}</ul>`;
+        }
+        async function reviewResolvedClosure(runClosureRetro) {
+          const issues = selectedResolvedIssues();
+          const dialog = $('close-resolved-issues');
+          const status = $('close-resolved-status');
+          const details = $('close-resolved-details');
+          const dismiss = $('close-resolved-dismiss');
+          const confirm = $('close-resolved-confirm');
+          const label = runClosureRetro ? 'Close with retro(s)' : 'Close';
+          dismiss.textContent = 'Cancel';
+          dismiss.disabled = true;
+          confirm.textContent = label;
+          confirm.disabled = true;
+          confirm.hidden = false;
+          status.textContent = 'Checking the selected issues…';
+          details.textContent = '';
+          dialog.showModal();
+          const previews = await Promise.all(issues.map(previewResolvedClosure));
+          const covered = new Set(previews.flatMap(closureChildren).map(({ id }) => id));
+          const entries = previews
+            .filter(({ issue }) => !covered.has(issue.id))
+            .map((entry) => (entry.master ? { ...entry, error: 'Close this issue through its master issue.' } : entry));
+          const ready = entries.filter(({ error }) => !error);
+          status.textContent = runClosureRetro
+            ? 'Run Retro for each issue closed as Fixed. Attached issues are listed under their master.'
+            : 'Close as Fixed without Retro. Attached issues are listed under their master.';
+          details.innerHTML = closureRows(entries);
+          dismiss.disabled = false;
+          confirm.disabled = ready.length === 0;
+          confirm.onclick = () => void closeResolvedIssues(entries, runClosureRetro);
+          dismiss.focus();
+        }
+        async function closeResolvedIssue({ issue, preview, flowRevision }, runClosureRetro) {
+          const { issueId, state, basis } = preview;
+          const result = await request('issue-decision', {
+            issueId,
+            state,
+            basis,
+            flowRevision,
+            kind: 'close',
+            resolution: 'fixed',
+            runClosureRetro,
+          });
+          selectedProjectIssueIds.delete(issue.id);
+          for (const { id } of closureChildren({ preview })) selectedProjectIssueIds.delete(id);
+          if (result.publication?.status === 'review') return 'Saved locally. The queue PR is awaiting merge.';
+          if (result.publication?.status === 'failed')
+            return 'Saved locally. Shared report publication needs attention.';
+          return runClosureRetro ? 'Closed with Retro.' : 'Closed.';
+        }
+        async function closeResolvedIssues(entries, runClosureRetro) {
+          const dismiss = $('close-resolved-dismiss');
+          const confirm = $('close-resolved-confirm');
+          const status = $('close-resolved-status');
+          const details = $('close-resolved-details');
+          dismiss.disabled = true;
+          confirm.hidden = true;
+          details.innerHTML = closureRows(entries.filter(({ error }) => error));
+          for (const entry of entries.filter(({ error }) => !error)) {
+            status.textContent = `Closing ${entry.issue.title || entry.issue.id}…`;
+            let result;
+            try {
+              result = await closeResolvedIssue(entry, runClosureRetro);
+            } catch (error) {
+              result = error.message;
+            }
+            details.insertAdjacentHTML('beforeend', `<p>${closureIssueLink(entry.issue)} · ${esc(result)}</p>`);
+          }
+          status.textContent = 'Closure requests finished.';
+          dismiss.textContent = 'Dismiss';
+          dismiss.disabled = false;
+          dismiss.focus();
+          await refresh();
+          render();
         }
         async function reviewSelectedIssueDeletion() {
           const issues = selectedProjectIssues();
@@ -357,9 +473,22 @@
         function bindProjectIssueSelection() {
           bindProjectIssueModes();
           bindProjectIssueArchive();
+          document.querySelectorAll('[data-close-resolved]').forEach((button) => {
+            button.onclick = () => void reviewResolvedClosure(button.dataset.closeResolved === 'retro');
+          });
           const deleteButton = document.querySelector('[data-delete-project-issues]');
           if (deleteButton) deleteButton.onclick = () => void reviewSelectedIssueDeletion();
           const visibleIssues = queueIssues();
+          const selectResolved = document.querySelector('[data-select-resolved]');
+          if (selectResolved)
+            selectResolved.onclick = () => {
+              const clear = visibleIssues.every(({ id }) => selectedProjectIssueIds.has(id));
+              for (const { id } of visibleIssues) {
+                if (clear) selectedProjectIssueIds.delete(id);
+                else selectedProjectIssueIds.add(id);
+              }
+              render();
+            };
           const selectAll = document.querySelector('[data-select-visible-issues]');
           if (selectAll) {
             const selectedCount = visibleIssues.filter((issue) => selectedProjectIssueIds.has(issue.id)).length;
@@ -714,7 +843,9 @@
               data = updated;
               archivedProjectIssues = archive;
               const existing = new Set([...updated.issues, ...archive].map(({ id }) => id));
-              for (const id of selectedProjectIssueIds) if (!existing.has(id)) selectedProjectIssueIds.delete(id);
+              const eligible =
+                projectIssueMode === 'resolved' ? new Set(projectIssues().map(({ id }) => id)) : existing;
+              for (const id of selectedProjectIssueIds) if (!eligible.has(id)) selectedProjectIssueIds.delete(id);
               render();
             }
           } catch (error) {
@@ -737,13 +868,10 @@
           const id = esc(item.id);
           const title = esc(item.title || 'Untitled issue');
           const number = esc(item.issueNumber);
-          const selection =
-            projectIssueMode === 'resolved'
-              ? ''
-              : `<input type="checkbox" class="project-issue-select" data-select-issue="${id}" aria-label="Select #${number} ${title}" ${selectedProjectIssueIds.has(item.id) ? 'checked' : ''}>`;
+          const selection = `<input type="checkbox" class="project-issue-select" data-select-issue="${id}" aria-label="Select #${number} ${title}" ${selectedProjectIssueIds.has(item.id) ? 'checked' : ''}>`;
           const draggable =
             !['archive', 'resolved'].includes(projectIssueMode) && queueFilters.sort === 'implementationOrder';
-          return `<div class="issue-sidebar-item${selection ? ' has-selector' : ''}" data-issue-row="${id}"${subIssue ? ' data-sub-issue' : ''}${draggable ? ' draggable="true"' : ''}>
+          return `<div class="issue-sidebar-item has-selector" data-issue-row="${id}"${subIssue ? ' data-sub-issue' : ''}${draggable ? ' draggable="true"' : ''}>
       ${selection}
       <a class="issue-sidebar-link" href="/?issue=${encodeURIComponent(item.id)}" target="_top" aria-label="#${number} ${title}${item.isMaster ? ', Master' : ''}" aria-describedby="issue-sidebar-status-${id}">
         <span>#${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
@@ -760,7 +888,7 @@
           const allSelected = issues.length > 0 && issues.every((issue) => selectedProjectIssueIds.has(issue.id));
           const selection =
             projectIssueMode === 'resolved'
-              ? ''
+              ? `<button type="button" class="project-issue-select-all-row" data-select-resolved>${allSelected ? 'Clear selection' : 'Select all'}</button>`
               : `<label class="project-issue-select-all-row"><input type="checkbox" data-select-visible-issues ${allSelected ? 'checked' : ''}>Select all</label>`;
           return `<aside class="issue-sidebar" aria-label="Issues"><div class="issue-sidebar-heading"><h2>Issues</h2>${queueRefreshButton()}</div>
       ${projectIssueModeControls()}${projectIssueSelectionAction()}${projectIssueArchive.feedback ? `<p role="status">${esc(projectIssueArchive.feedback)}</p>` : ''}
@@ -821,6 +949,9 @@
           loadProjectIssueSelection();
         }
 
+        $('close-resolved-issues').addEventListener('cancel', (event) => {
+          if ($('close-resolved-dismiss').disabled) event.preventDefault();
+        });
         void refresh();
         setInterval(refresh, 4000);
       });

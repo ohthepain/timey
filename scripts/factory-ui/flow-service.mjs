@@ -6,7 +6,7 @@ import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
-import { prepareBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
+import { prepareBatchWorkspace, prepareMissingBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
 import { factoryRestartRequest, recordFactoryBlocker } from './flow-factory-blocker.mjs';
 import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
@@ -57,13 +57,7 @@ import {
   mergedIssueState,
   observedMergeReceipt,
 } from './merged-issue.mjs';
-import {
-  localResolutionActivation,
-  resolutionRequired,
-  resolvedDelivery,
-  resolvedStrategyDelivery,
-  resolutionActivation,
-} from './issue-resolution.mjs';
+import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { mergeTiming } from './flow-merge-timing.mjs';
 import { confirmedBossBatchMerge, finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
@@ -731,9 +725,6 @@ class IssueFlows {
     this.artifactReads = new Map();
     this.artifactReadBytes = 0;
     this.deliveryObservations = new Map();
-    if (service.reviewMode !== 'preview') {
-      service.localResolutionActivation ??= localResolutionActivation(service.root, new Date().toISOString());
-    }
     this.branchRepairs = new BranchRepairs(this, options.branchRepairs);
     this.autoplay = new Map();
     this.clarify = options.clarify || clarifyRequest;
@@ -1006,15 +997,13 @@ class IssueFlows {
     return this.executor.approvals ? this.executor.approvals(issueId) : [];
   }
   async issueResolved(issue, flow = this.read(issue), bossBatch) {
-    if (issue.closed || issue.state === 'needs-approval') return false;
+    if (this.service.reviewMode === 'preview' || issue.closed || issue.state === 'needs-approval') return false;
     const merge = mergedDelivery(flow);
     const legacy = !flow.reopen && !flow.discarded && this.service.lifecycleRuns?.[issue.id]?.work;
     if (!merge && !legacy && !flow.bossContribution) return false;
-    const activation = await resolutionActivation(this.service);
-    if (!activation) return false;
     const contribution = bossBatch ?? ((flow.bossContribution || merge?.batch) && (await this.bossContribution(flow)));
-    if (!merge && !flow.bossContribution && legacy) return Boolean(resolvedStrategyDelivery(legacy, activation));
-    return Boolean(resolvedDelivery(flow, activation, contribution));
+    if (!merge && !flow.bossContribution && legacy) return Boolean(resolvedStrategyDelivery(legacy));
+    return Boolean(resolvedDelivery(flow, contribution));
   }
   async requireResolved(id) {
     requireThat(await this.issueResolved(this.selected(id)), resolutionRequired);
@@ -3795,6 +3784,7 @@ class IssueFlows {
       requireThat(!input.workIssueIds, 'Stacked Master Work runs all eligible attached sub-issues.');
     this.freezeExecutionSettings(issue, flow, block, input.closureId);
     await prepareInvestigationBlock(this, issue, flow, block, input);
+    await prepareMissingBatchWorkspace(this.service, flow, block.kind);
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);

@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Work checkout retry preserves an unrelated branch after a legacy failed reservation",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Work checkout retry preserves an unrelated branch after a legacy failed reservation$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "source": {
+    "attemptId": "0d1bc35c-ab2b-4982-a7be-bb4ce25aa7c6",
+    "checkout": "244b304333f08c35a28473d507ec857dedb6da74",
+    "tree": "d22bbdf90ba27ea7d2b0845a3becd5e9b67dd4f7"
+  },
+  "expectedTests": ["Work checkout retry preserves an unrelated branch after a legacy failed reservation"]
+}

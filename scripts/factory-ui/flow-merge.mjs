@@ -662,9 +662,14 @@ async function requireObservedChecks(ctx, provider, error, pr, state) {
 async function retainHostedFailure(ctx, provider, pr, state, error, identity = timingOf(state.candidate)) {
   const timing = { ...identity, pr: pr.number };
   ctx.onProgress('Reading the failed GitHub check output before repair.\n', true);
-  await state.timing.measure('failure-evidence-collection', timing, () =>
-    state.ci.retain(provider, error, state.candidate, pr.number)
-  );
+  try {
+    await state.timing.measure('failure-evidence-collection', timing, () =>
+      state.ci.retain(provider, error, state.candidate, pr.number)
+    );
+  } catch (collectionError) {
+    if (!error.pendingChecks || permissionFailure(collectionError)) throw collectionError;
+    throw observedMergeBlocker(error.pendingChecks);
+  }
   state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
 }
 
@@ -1356,6 +1361,7 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
     includesCommit(workspace, head, pr.head.sha),
     'The PR branch changed independently. Reconcile it before merging.'
   );
+  await checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state);
   await checkLocalMergeEvidence(service, ctx, workspace, options, state);
   await stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state);
   pr = await retargetMergeCandidate(service, ctx, workspace, provider, pr, invoke, state);
@@ -1372,6 +1378,29 @@ async function advanceMerge(service, ctx, workspace, provider, pr, invoke, optio
   readiness = (await requireObservedChecks(ctx, provider, readinessError, pr, state)) ?? readiness;
   if (readiness.target !== target) throw pending('GitHub and the fetched target differ. Refreshing both revisions.');
   return mergeWhenReady(service, ctx, workspace, provider, pr, readiness, state, refreshTarget);
+}
+
+async function checkPublishedBatchFailure(ctx, workspace, provider, pr, invoke, state) {
+  const { head, target } = state.candidate;
+  const key = `${pr.number}:${head}:${target}`;
+  if (!needsPublishedBatchCheck(provider, pr, state, key)) return;
+  const { readinessError } = await readMergeReadiness(ctx, workspace, provider, pr, state);
+  if (readinessError?.code === 'ci-failure') {
+    await requireFreshCandidateTarget(ctx, workspace, invoke, state);
+    await requireObservedChecks(ctx, provider, readinessError, pr, state);
+  }
+  state.precheckedBatch = key;
+}
+
+function needsPublishedBatchCheck(provider, pr, state, key) {
+  const { head, target } = state.candidate;
+  return [
+    state.batchFinal,
+    pr.head.sha === head,
+    pr.base.ref === provider.config.target,
+    state.precheckedBatch !== key,
+    state.batchChecked !== head + ':' + target,
+  ].every(Boolean);
 }
 
 async function checkLocalMergeEvidence(service, ctx, workspace, options, state) {
@@ -1767,9 +1796,9 @@ function requireMergeTarget(ctx, pr, target = deliveryTarget(ctx.flow).branch) {
 }
 
 function mergePRLookup(provider, workspace, flow) {
-  const lookup = (number) => lookupFlowPR(provider, workspace.branch, number, { metadataOnly: true });
   const saved = flowPullRequestNumber(flow, workspace);
-  return (number = saved) => lookup(number);
+  return async (number = saved) =>
+    (await lookupFlowPR(provider, workspace.branch, number, { metadataOnly: true })) ?? undefined;
 }
 
 function mergeEvidence(state, log) {

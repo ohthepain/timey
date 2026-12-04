@@ -18,8 +18,9 @@ Each issue has one owning work chat and branch. Investigation, implementation,
 checks and review are activities within the assignment, not separately planned
 roles. Starting records human authorization of the displayed issue scope, linked
 plan, delivery destination, strategy and review budget. Existing idle work is
-adopted; active or uncertain work is never duplicated. The previous lifecycle is
-retained as disabled history.
+adopted; active or uncertain work is never duplicated. New work branches use the
+internal issue ID, as in [Flow](0013-explicit-issue-flows.md). The previous
+lifecycle is retained as disabled history.
 
 On 2026-11-02 the user approved [autonomous blocker repair](../plans/autonomous-blocker-repair.md).
 Explicit Start/Continue grants necessary technical repairs beyond the initial

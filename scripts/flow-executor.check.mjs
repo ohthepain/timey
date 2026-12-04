@@ -294,7 +294,7 @@ test('an explicit work block makes one model turn and records its managed checko
   assert.match(system, /Keep all work inside the saved issue checkout/);
   assert.match(system, /Use Requested Proof to check the current result/);
   assert.doesNotMatch(system, /Do not continue to another block/);
-  assert.equal(result.workspace.branch, 'codex/issue-4');
+  assert.equal(result.workspace.branch, 'codex/issue-' + f.issue.id);
   assert.equal(f.service.lifecycleRuns[f.issue.id].chatCheckout.checkout, result.workspace.checkout);
   assert.match(conversationFiles(f.root, f.issue.id).directory, /issue-work.*fixture-issue.*conversations/);
   assert.equal(readFileSync(result.evidence[0].path, 'utf8'), result.output);
@@ -307,6 +307,22 @@ test('an explicit work block makes one model turn and records its managed checko
   );
   assert.equal(conversationState(f.root, f.issue.id).flowBlocks['block-work'].status, 'idle');
   assert.ok(f.progress.includes('Observed progress.'));
+});
+
+test('Work starts when an older checkout still owns the display-number branch', async (t) => {
+  const f = fixture(t);
+  const olderBranch = 'codex/issue-' + f.issue.issueNumber;
+  const olderCheckout = join(f.root, '.issues/issue-work/older-issue');
+  f.git('worktree', 'add', '-b', olderBranch, olderCheckout, 'HEAD');
+  writeFileSync(join(olderCheckout, 'source.txt'), 'Older issue edits.\n');
+
+  const first = await f.run();
+  const retried = await f.run();
+
+  assert.notEqual(first.workspace.branch, olderBranch);
+  assert.deepEqual(retried.workspace, first.workspace);
+  assert.equal(f.git('-C', olderCheckout, 'branch', '--show-current'), olderBranch);
+  assert.equal(readFileSync(join(olderCheckout, 'source.txt'), 'utf8'), 'Older issue edits.\n');
 });
 
 test('Work retains passing Flow scenarios and Node test name filters', async (t) => {
@@ -526,7 +542,7 @@ test('first Work creates its issue checkout from the saved Boss batch commit', a
 
   const work = await f.run('work');
 
-  assert.equal(work.workspace.branch, 'codex/issue-4');
+  assert.equal(work.workspace.branch, 'codex/issue-' + f.issue.id);
   assert.equal(work.workspace.base, base);
   assert.equal(f.git('-C', work.workspace.checkout, 'rev-parse', 'HEAD'), base);
   assert.equal(f.git('rev-parse', 'dev'), target);
@@ -1066,7 +1082,7 @@ test('Work checkout retry preserves an unrelated branch after a legacy failed re
   f.git('commit', '-am', 'Unrelated work');
   const unrelated = f.git('rev-parse', 'HEAD');
   f.git('switch', 'dev');
-  await assert.rejects(f.run('work'), /already exists/);
+  await assert.rejects(async () => f.git('worktree', 'add', '-b', branch, checkout, base), /already exists/);
   f.service.lifecycleRuns[f.issue.id] = { issueId: f.issue.id, chatCheckout: { checkout, branch, base } };
   f.flow.blocks = [
     {
@@ -4490,6 +4506,47 @@ test('GitHub repair retains failed job output when verification artifacts are un
   );
 });
 
+test('Merge collects a completed shard log before its Verify run finishes', async (t) => {
+  const { retainGitHubFailure } = await import('./factory-ui/flow-ci-evidence.mjs');
+  const f = fixture(t);
+  const job = {
+    id: 89,
+    name: 'Non-browser tests (1/2)',
+    head_sha: 'expected',
+    run_id: 77,
+    run_attempt: 2,
+    status: 'completed',
+    conclusion: 'failure',
+  };
+  const provider = {
+    config: { repository: 'test/fixture' },
+    async gh(args) {
+      switch (args[1]) {
+        case 'repos/test/fixture/actions/runs/77':
+          return JSON.stringify({ head_sha: 'expected', run_attempt: 2, status: 'in_progress' });
+        case 'repos/test/fixture/actions/jobs/89':
+          return JSON.stringify(job);
+        case 'repos/test/fixture/actions/jobs/89/logs':
+          return 'AssertionError: the Work attempt had not started.';
+        case 'download':
+          assert.equal(args[args.indexOf('--name') + 1], 'verification-suite-non-browser-1-2');
+          throw Error('The shard artifact is unavailable.');
+        default:
+          assert.fail(`Unexpected GitHub operation: ${args.join(' ')}`);
+      }
+    },
+  };
+  const error = {
+    earlyVerificationFailure: true,
+    githubChecks: [{ name: job.name, url: 'https://github.com/test/fixture/actions/runs/77/job/89' }],
+  };
+  await retainGitHubFailure(provider, error, 'expected', f.root);
+  assert.match(readFileSync(error.evidence[0].path, 'utf8'), /Work attempt had not started/);
+  assert.equal(error.githubRuns[0].checks[0].jobId, '89');
+  job.run_attempt = 1;
+  await assert.rejects(retainGitHubFailure(provider, error, 'expected', f.root), /current candidate and run attempt/);
+});
+
 test('Merge retries temporary readiness failures before merging', async (t) => {
   let requests = 0;
   const f = mergeFixture(t, {
@@ -5124,6 +5181,33 @@ void test('Merge ignores completed suites for other heads and times out after on
   await assert.rejects(f.run('merge'), /GitHub checks did not finish in time/);
   assert.equal(polls, 3);
   assert.equal(waits, 1);
+});
+
+void test('Merge keeps waiting when Early checks are still running at the default deadline', async (t) => {
+  const minute = 60_000;
+  const observations = [0, 15, 25, 35];
+  let time = 0;
+  let waits = 0;
+  const f = mergeFixture(t, {
+    mergeNow: () => time,
+    onReady(_pr, _branch, head, { waitForChecks } = {}) {
+      if (!waitForChecks || time === 35 * minute) return;
+      throw Object.assign(Error('Waiting for required GitHub checks to appear.'), {
+        code: 'STRATEGY_PENDING',
+        ciProgress: {
+          head,
+          earlyChecksRunning: time < 25 * minute,
+          completedSuites: time >= 25 * minute ? ['Early checks', 'Non-browser tests (1/2)'] : [],
+        },
+      });
+    },
+    onWait() {
+      time = observations[++waits] * minute;
+    },
+  });
+  await f.run('understand');
+  assert.equal((await f.run('merge')).result.revision, 'actual-merge');
+  assert.equal(waits, 3);
 });
 
 void test('Merge counts a completed CI suite only once after repeated or rerun observations', async (t) => {
