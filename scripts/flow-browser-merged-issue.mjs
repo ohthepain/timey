@@ -225,10 +225,7 @@ async function checkDeliveryBoundaries({ page, project, flows, screenshot, obser
   const historical = await historicalMerge(fixture);
   const batch = await pendingBatch(fixture);
   await page.goto('/?issue=' + historical);
-  await page
-    .locator('#issue-subtitle')
-    .filter({ hasText: /^Merged\b/i })
-    .waitFor();
+  await expectResolved(page);
   await page.goto('/?issue=' + unmerged);
   await page.locator('#issue-playback[data-playback-mode="close"]').waitFor();
   assert.match(await page.locator('#issue-subtitle').innerText(), /^Ready to merge\b/i);
@@ -239,21 +236,21 @@ async function checkDeliveryBoundaries({ page, project, flows, screenshot, obser
     .filter({ hasText: /^Integrated\b/ })
     .waitFor();
   await withProjectIssuesMode(page, async () => {
-    await checkResolvedList(page, [id], [unmerged, historical, batch.id]);
+    await checkResolvedList(page, [id, historical], [unmerged, batch.id]);
     batch.deliver();
     await page.goto('/?issue=' + batch.id);
     await expectResolved(page);
-    await checkResolvedList(page, [id, batch.id], [unmerged, historical]);
+    await checkResolvedList(page, [id, historical, batch.id], [unmerged]);
     await screenshot('resolved-project-issues');
   });
   await closeDirectly({ page, flows, poll }, unmerged, 'wont-do');
   await closeDirectly({ page, flows, poll }, '20261121-unmerged-editable', 'duplicate');
   return {
     finishedWithUnmergedPR: true,
-    historicalMergeUnresolved: true,
+    historicalMergeResolved: true,
     intermediateBatchUnresolved: true,
     targetBatchResolved: true,
-    resolvedFilter: [id, batch.id],
+    resolvedFilter: [id, historical, batch.id],
     unresolvedFixedBlocked: true,
     directReasons: ['wont-do', 'duplicate'],
   };
@@ -290,7 +287,7 @@ async function finishedWithOpenPR({ project, flows, observations }) {
 
 async function historicalMerge({ project, flows, observations }) {
   const id = '20261121-historical-merge';
-  await importResolutionIssue(project, id, 'Merge before resolution tracking');
+  await importResolutionIssue(project, id, 'Previously merged issue');
   const pr = {
     number: 93,
     url: 'https://github.com/test/fixture/pull/93',

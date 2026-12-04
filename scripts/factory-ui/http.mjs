@@ -1,9 +1,4 @@
-import {
-  localResolutionActivation,
-  resolutionActivation,
-  resolutionRequired,
-  resolvedStrategyDelivery,
-} from './issue-resolution.mjs';
+import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
@@ -192,13 +187,12 @@ async function fixedAcceptanceArtifact(service, value) {
   }
   const issue = readQueue(service.root, { issueId: value.issueId }).issues.find(({ id }) => id === value.issueId);
   requireThat(issue, 'Choose a saved issue.');
-  const activation = await resolutionActivation(service);
   await recoverMergedStrategyDelivery(service, issue);
   if (existsSync(join(service.root, '.issues/flows', issue.id, 'flow.json'))) {
     await flows(service).requireResolved(issue.id);
   } else {
     const work = service.lifecycleRuns[issue.id]?.work;
-    requireThat(work && activation && resolvedStrategyDelivery(work, activation), resolutionRequired);
+    requireThat(work && resolvedStrategyDelivery(work), resolutionRequired);
   }
   return null;
 }
@@ -718,8 +712,7 @@ export function createFactoryServer(service, options = {}) {
   });
   server.instanceId = randomBytes(16).toString('hex');
   if (service.reviewMode !== 'preview') {
-    service.localResolutionActivation = localResolutionActivation(service.root, new Date().toISOString());
-    if (options.restart) service.autoRestart = createBossAutoRestart(service, server.instanceId, options.bossSpeech);
+    if (options.restart) service.autoRestart = createBossAutoRestart(service, options.bossSpeech);
     attachFixer(service, server.instanceId, options.fixer);
   }
   service.telemetry = options.telemetry ?? createFactoryTelemetry(service, server.instanceId);

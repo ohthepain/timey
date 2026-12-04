@@ -21,10 +21,17 @@ Template changes discovered on other issues also preserve the merged history.
 
 Close remains a separate, explicit acceptance operation. Its existing Retro and
 Cleanup sequence can finish or retry, and closed issues can be archived. Factory
-shows **Resolved** on the issue and in the project issue list when it confirms
-future delivery to the issue's target branch. Select **Resolved** in the project
-issue list to see issues awaiting closure. Earlier deliveries keep their
-existing status.
+shows **Resolved** on the issue and in the project issue list when it has
+confirmed delivery to the issue's target branch, including previously saved
+deliveries. A Boss contribution becomes Resolved when the batch that includes
+it merges into that target. Select **Resolved** in the project issue list to see
+issues awaiting closure.
+
+In **Resolved**, select issues individually or use **Select all** to select the
+visible results. **Close** accepts the selection as Fixed and skips Retro.
+**Close with retro(s)** accepts it as Fixed and runs Retro before Cleanup.
+Review the selected issues and any attached sub-issues before confirming.
+Factory checks each closure separately and reports which issues need attention.
 
 Fixed closure requires Resolved and validates the original merged candidate and
 its retained proof. Current required checks, evidence digests, group proof and

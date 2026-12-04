@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ciSuiteNames } from '../verify-ci-suites.mjs';
+import { ciSuiteNames, ciSuites } from '../verify-ci-suites.mjs';
 import { digest, requireThat } from './common.mjs';
 
 export function githubCheckRuns(repository, checks) {
@@ -69,7 +69,7 @@ function filesIntact({ summaries, evidence }) {
   }
 }
 
-async function downloadSummaries(provider, id, folder) {
+async function downloadSummaries(provider, id, folder, artifact = 'verification-evidence') {
   try {
     await provider.gh([
       'run',
@@ -78,7 +78,7 @@ async function downloadSummaries(provider, id, folder) {
       '--repo',
       provider.config.repository,
       '--name',
-      'verification-evidence',
+      artifact,
       '--dir',
       folder,
     ]);
@@ -118,14 +118,58 @@ function retainedRunMatches(run, previous) {
   return run.run_attempt && run.run_attempt === previous?.run.attempt && filesIntact(previous);
 }
 
-async function runEvidence(provider, id, head, root, previous, collectedAttemptId) {
-  const run = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/actions/runs/${id}`]));
-  requireThat(run.head_sha === head, 'GitHub failure evidence belongs to a different commit.');
-  if (retainedRunMatches(run, previous)) return previous;
-  const folder = join(root, '.issues/evidence', 'github-failure-' + id + '-' + randomUUID());
+function verifyFailedJob(job, check, run) {
+  requireThat(
+    [
+      String(job.id) === check.jobId,
+      String(job.run_id) === check.runId,
+      job.run_attempt === run.run_attempt,
+      job.head_sha === run.head_sha,
+      job.name === check.name,
+      job.status === 'completed',
+      ['failure', 'timed_out'].includes(job.conclusion),
+    ].every(Boolean),
+    'GitHub no longer reports this job as a failure for the current candidate and run attempt.'
+  );
+}
+
+async function shardEvidence(provider, run, check, folder) {
+  const endpoint = `repos/${provider.config.repository}/actions/jobs/${check.jobId}`;
+  verifyFailedJob(JSON.parse(await provider.gh(['api', endpoint])), check, run);
+  const log = await provider.gh(['api', endpoint + '/logs']);
+  requireThat(log.trim(), 'GitHub did not return failed job output.');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const path = join(folder, 'failed-job.log');
+  writeFileSync(path, log, { mode: 0o600 });
+  const suite = Object.entries(ciSuites).find(([, { name }]) => name === check.name)?.[0];
+  const summaries = suite
+    ? await downloadSummaries(provider, check.runId, folder, `verification-suite-${suite}-${run.run_attempt}`)
+    : [];
+  return { summaries, evidence: [{ ...retainedFile(path), label: 'Failed GitHub job output · ' + check.name }] };
+}
+
+async function verificationEvidence(provider, id, run, folder, jobs) {
+  if (jobs.length) {
+    const records = await Promise.all(
+      jobs.map((check) => shardEvidence(provider, run, check, join(folder, check.jobId)))
+    );
+    return {
+      summaries: records.flatMap(({ summaries }) => summaries),
+      evidence: records.flatMap(({ evidence }) => evidence),
+    };
+  }
   const summaries = await downloadSummaries(provider, id, folder);
   const evidence = await failedJobEvidence(provider, id, run.run_attempt, folder, summaries);
+  return { summaries, evidence };
+}
+
+async function runEvidence(provider, id, head, root, previous, collectedAttemptId, jobs) {
+  const run = JSON.parse(await provider.gh(['api', `repos/${provider.config.repository}/actions/runs/${id}`]));
+  requireThat(run.head_sha === head, 'GitHub failure evidence belongs to a different commit.');
+  if (!jobs.length && retainedRunMatches(run, previous)) return previous;
+  const folder = join(root, '.issues/evidence', 'github-failure-' + id + '-' + randomUUID());
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const { summaries, evidence } = await verificationEvidence(provider, id, run, folder, jobs);
   return {
     summaries: summaries.map(summaryEvidence),
     evidence,
@@ -151,14 +195,30 @@ function isFailedSuite({ name, conclusion }) {
 
 function failedCheckRuns(repository, error) {
   const required = githubCheckRuns(repository, error.githubChecks ?? []);
+  if (error.earlyVerificationFailure) return required.filter(({ jobId }) => jobId);
   const failedRuns = new Set(required.map(({ runId }) => runId));
   const suites = githubCheckRuns(repository, (error.observedChecks ?? []).filter(isFailedSuite));
   const combined = [...required, ...suites.filter(({ runId }) => failedRuns.has(runId))];
   return [...new Map(combined.map((check) => [check.url, check])).values()];
 }
 
+function repairJobRuns(repository, error, checks) {
+  if (error.earlyVerificationFailure) return checks;
+  const trusted = (error.observedChecks ?? []).filter((check) =>
+    [
+      isFailedSuite(check),
+      check.checkSuite?.app?.slug === 'github-actions',
+      check.checkSuite?.workflowRun?.workflow?.name === 'Verify',
+    ].every(Boolean)
+  );
+  return githubCheckRuns(repository, trusted).filter(({ jobId }) => jobId);
+}
+
 export async function retainGitHubFailure(provider, error, head, root, retained = [], collectedAttemptId) {
   const checks = failedCheckRuns(provider.config.repository, error);
+  if (error.earlyVerificationFailure)
+    requireThat(checks.length, 'GitHub has no verified failed job URL for this candidate.');
+  const jobs = repairJobRuns(provider.config.repository, error, checks);
   const ids = [...new Set(checks.map(({ runId }) => runId))];
   const settled = await Promise.allSettled(
     ids.map((id) =>
@@ -168,7 +228,8 @@ export async function retainGitHubFailure(provider, error, head, root, retained 
         head,
         root,
         retained.find(({ run }) => run.runId === id),
-        collectedAttemptId
+        collectedAttemptId,
+        jobs.filter(({ runId }) => runId === id)
       )
     )
   );

@@ -11,9 +11,10 @@ hosts.
 A blocked update keeps Factory running. The banner explains the blocker and
 offers **Retry checkout update** after it is resolved. If the checkout has
 local changes, save those changes before retrying. If Git has an unfinished
-operation, inspect it in the installed checkout. If a manual restart starts
-Factory on the same target branch at a revision containing the requested merge,
-Factory clears the saved request and its warning.
+operation, inspect it in the installed checkout. Every successful Factory startup
+clears all saved Auto-restart requests and their warnings. Use **Restart server**
+to clear the queue on the current checkout, including at the same revision.
+Future Boss merges can still request a restart when Auto-restart is on.
 
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and

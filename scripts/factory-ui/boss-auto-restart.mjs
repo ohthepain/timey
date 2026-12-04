@@ -48,15 +48,6 @@ function includesCommit(checkout, tip, revision) {
   }
 }
 
-function runningRevisionIncludes(runtime = {}, request) {
-  if (![runtime.branch === request.branch, /^[a-f0-9]{40}$/.test(request.revision)].every(Boolean)) return false;
-  try {
-    return includesCommit(runtime.checkout, runtime.revision, request.revision);
-  } catch {
-    return false;
-  }
-}
-
 async function updateCheckout({ checkout, revision: runningRevision }, { repository, remote, branch, revision }) {
   requireClean(checkout, branch);
   assertFlowRemote({ checkout }, remote, repository, 'fetch');
@@ -109,7 +100,7 @@ function failureReason(error) {
   return redactValue(reason.replace(/https?:\/\/[^\s]+/g, '[remote]')).slice(0, 1000);
 }
 
-export function createBossAutoRestart(service, generation, speak = speakOnHost) {
+export function createBossAutoRestart(service, speak = speakOnHost) {
   const path = join(service.store.directory, 'boss-auto-restart.json');
   let queue = service.reviewMode !== 'preview' && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
   const save = (next) => {
@@ -154,7 +145,7 @@ export function createBossAutoRestart(service, generation, speak = speakOnHost) 
       await updateCheckout(service.runtimeIdentity, request);
       await announce(request, 'shutdown', 'The Boss here. The batch merged. Factory is restarting now.');
       requireUpdatedCheckout(service.runtimeIdentity.checkout, request.branch, request.revision);
-      set(request, { phase: 'restarting', generation });
+      set(request, { phase: 'restarting' });
       await restart();
     } catch (error) {
       set(request, { phase: 'blocked', reason: failureReason(error) });
@@ -163,35 +154,12 @@ export function createBossAutoRestart(service, generation, speak = speakOnHost) 
     return true;
   }
 
-  function resumeInterrupted(request = {}) {
-    if (request.phase === 'updating') {
-      set(request, {
-        phase: 'blocked',
-        reason: 'Factory stopped during the checkout update. Inspect it before retrying.',
-      });
-    }
-    if (request.phase === 'restarting') return finish(request);
-  }
-
   async function ready() {
-    const [request = {}] = queue;
-    const runtime = service.runtimeIdentity;
-    if ([request.phase === 'restarting', runtime?.revision === request.revision].every(Boolean)) return finish(request);
-    const outstanding = queue.filter((entry) => !runningRevisionIncludes(runtime, entry));
-    if (outstanding.length !== queue.length) save(outstanding);
-    return resumeInterrupted(queue[0]);
-  }
-
-  async function finish(request) {
-    if (request.generation === generation) return;
-    if (service.runtimeIdentity.revision !== request.revision) {
-      set(request, { phase: 'blocked', reason: 'The replacement Factory did not start at the merged Boss revision.' });
-      return;
-    }
-    try {
+    const [request] = queue;
+    if (!request) return;
+    save([]);
+    if (request.phase === 'restarting' && service.runtimeIdentity.revision === request.revision) {
       await announce(request, 'healthy', 'The Boss here. Factory is back online and healthy.');
-    } finally {
-      save(queue.slice(1));
     }
   }
 
