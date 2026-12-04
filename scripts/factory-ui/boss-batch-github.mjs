@@ -1,12 +1,76 @@
-import { requireThat } from './common.mjs';
+import { existsSync } from 'node:fs';
+import { git, readJson, requireThat, writeJson } from './common.mjs';
 import { assertPublicationIdle } from './flow-delivery.mjs';
 import { recoverDeliveryPush, resumeDeliveryWrite } from './delivery-connection.mjs';
+import { commitIdentity, mergedIdentity } from './flow-merge-identity.mjs';
+import { readPreviousMergeTiming } from './flow-merge-timing.mjs';
 
 export function batchProvider(provider, branch, finalBatch = false) {
   const batchCheck = finalBatch
     ? { name: 'test', workflow: 'Verify' }
     : { name: 'Batch contribution checks', workflow: 'Verify batch contribution' };
   return Object.assign(Object.create(provider), { config: { ...provider.config, target: branch, batchCheck } });
+}
+
+function batchRepairBranch(ctx, head) {
+  return 'boss/repair/' + ctx.flow.bossBatch + '-' + head;
+}
+
+export async function findBatchRepair(provider, ctx, connection, head) {
+  const branch = batchRepairBranch(ctx, head);
+  const pr = await connection.read('Find Boss batch repair PR', () => provider.findByBranch(branch));
+  if (pr) return requireRepairPR(pr, provider.config, branch, head);
+}
+
+function repairExpectationPath(workspace, head) {
+  return git(workspace.checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'boss-repair-' + head + '.json');
+}
+
+export function saveBatchRepairExpectation(workspace, { number, head }, base, tree) {
+  writeJson(repairExpectationPath(workspace, head.sha), { pr: number, base, tree });
+}
+
+export function savedBatchRepairExpectation(workspace, head) {
+  const path = repairExpectationPath(workspace, head);
+  return existsSync(path) ? readJson(path) : null;
+}
+
+export function batchRepairExpectation(
+  workspace,
+  ctx,
+  folder,
+  repair,
+  saved = savedBatchRepairExpectation(workspace, repair.head.sha)
+) {
+  if (saved) return saved;
+  const { tree } = commitIdentity(workspace, repair.head.sha);
+  return priorBatchRepairExpectation(ctx, folder, repair, tree);
+}
+
+function priorBatchRepairExpectation(ctx, folder, { number, head }, tree) {
+  for (const { id } of ctx.block.attempts.toReversed()) {
+    const report = readPreviousMergeTiming(folder, id);
+    const readiness = report?.intervals.findLast((event) =>
+      [
+        event.phase === 'repair-pr-readiness',
+        event.status === 'completed',
+        event.pr === number,
+        event.revision === head.sha,
+        event.tree === tree,
+      ].every(Boolean)
+    );
+    if (readiness) return { pr: number, base: readiness.target, tree };
+  }
+}
+
+export async function requireBatchRepairMerge(provider, revision, { number, head }, expected) {
+  requireThat(expected?.pr === number, 'The protected batch repair has no matching record of its prepared candidate.');
+  const actual = await mergedIdentity(provider, revision);
+  requireThat(
+    actual.tree === expected.tree && actual.parents.join(':') === [expected.base, head.sha].join(':'),
+    'The protected batch update did not land the prepared candidate.'
+  );
+  return actual;
 }
 
 export async function publishBatchRepair(
@@ -16,12 +80,12 @@ export async function publishBatchRepair(
   connection,
   { head, base, remote, invoke, authorize, revalidate, timing }
 ) {
-  const branch = 'boss/repair/' + ctx.flow.bossBatch + '-' + head;
+  const branch = batchRepairBranch(ctx, head);
   const { recorder, identity } = timing;
   const candidate = { ...identity, branch };
   const find = () => provider.findByBranch(branch);
-  const pr = await connection.read('Find Boss batch repair PR', find);
-  if (pr) return requireRepairPR(pr, provider.config, branch, head);
+  const pr = await findBatchRepair(provider, ctx, connection, head);
+  if (pr) return pr;
   await connection.read('Batch branch protection', () => provider.targetFreshnessProtection());
   await recorder.measure('push', candidate, () =>
     recoverDeliveryPush(connection, {
