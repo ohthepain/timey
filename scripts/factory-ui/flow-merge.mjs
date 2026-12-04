@@ -2249,6 +2249,73 @@ async function reconcileBossAdmission(boss, ctx, provider, workspace, lookup) {
     await boss.recover(attempt.id, observe);
 }
 
+export async function reconcileInterruptedBossBatch(flows, stores, flow, owner) {
+  const workspace = flow.workspace;
+  requireThat(workspace?.branch, 'The interrupted Boss batch has no saved source branch.');
+  const provider = flows.deliveryProvider(flow, workspace);
+  const { branch } = deliveryTarget(flow);
+  const boss = new BossDelivery(stores.coordination, provider.config.repository, branch);
+  const batch = await boss.batch(owner.issueId);
+  requireThat(
+    [batch?.sealedAt, batch && ownsBatchWorkspace(batch, flow.bossBatch, workspace.branch)].every(Boolean),
+    'The saved Boss batch or its source branch changed.'
+  );
+  const target = await stores.coordination.get(boss.key);
+  const write = target?.value.writes[owner.attemptId];
+  const pr = await interruptedBatchPR(provider, workspace, flow, batch, write);
+  const result = await observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, flows.service.root);
+  await boss.recover(owner.attemptId, () => result ?? 'rejected');
+  return result;
+}
+
+async function interruptedBatchPR(provider, workspace, flow, batch, write) {
+  const number = [write?.pr, batch.delivery?.pr, flowPullRequestNumber(flow, workspace)].find(Number.isSafeInteger);
+  const pr = await mergePRLookup(provider, workspace, flow)(number);
+  validateInterruptedPR(flow, number, pr, write);
+  return pr;
+}
+
+function validateInterruptedPR(flow, number, pr, write) {
+  requireThat(pr || number === undefined, 'GitHub did not resolve the interrupted batch PR.');
+  if (pr) requireMergeTarget({ flow }, pr);
+  if (write) requireThat(pr.head.sha === write.head, 'The interrupted batch PR head changed.');
+}
+
+async function observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, root) {
+  if (!pr?.merged_at) {
+    requireThat(
+      [!batch.delivery, !pr || pr.state === 'open'].every(Boolean),
+      'The interrupted batch PR outcome is uncertain.'
+    );
+    return;
+  }
+  const result = {
+    pr: pr.number,
+    url: pr.html_url,
+    head: pr.head.sha,
+    branch: pr.base.ref,
+    revision: pr.merge_commit_sha,
+    mergedAt: pr.merged_at,
+    mergeOrigin: 'observed-merged',
+    bossContributions: flow.bossContributions,
+  };
+  requireThat(result.revision, 'GitHub did not return the batch merge revision.');
+  const batchDelivery = await retainInterruptedBatch(boss, batch, provider, { checkout: root }, result, write);
+  return { ...result, target: batchDelivery.target, batchDelivery };
+}
+
+function retainInterruptedBatch(boss, batch, provider, workspace, result, write) {
+  if (write?.tested && !batch.delivery)
+    return confirmFinalBatch(
+      boss,
+      { issue: { id: batch.issue } },
+      provider,
+      { ...result, target: write.target },
+      write.tested
+    );
+  return retainObservedBatchDelivery(boss, batch, provider, workspace, result);
+}
+
 async function confirmRecoveredBatch(boss, ctx, provider, observed, write) {
   if (write.tested) await confirmFinalBatch(boss, ctx, provider, observed, write.tested);
   await recordRejoinedContribution(provider, write.rejoin, observed);

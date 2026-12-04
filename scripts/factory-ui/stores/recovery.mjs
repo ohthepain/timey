@@ -3,6 +3,8 @@ import { readSnapshot } from './snapshots.mjs';
 import { registeredProjectStores } from './report-access.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
 import { reconcileRecoveredProgress } from './recovered-flow.mjs';
+import { confirmAttemptFinish, readAttemptFinish } from '../flow-merge-recovery.mjs';
+import { reconcileInterruptedBossBatch } from '../flow-merge.mjs';
 
 const observed = new WeakMap();
 
@@ -145,18 +147,76 @@ function requireExactOwner(service, input, current) {
     );
 }
 
+function batchMergeAttempt(flow, attemptId) {
+  if (!flow?.bossBatch) return;
+  return flow.blocks
+    .filter(({ kind }) => kind === 'merge')
+    .flatMap(({ attempts }) => attempts)
+    .find(({ id }) => id === attemptId);
+}
+
+async function requireUnheldMerge(service, stores, owner, attempt) {
+  const { issueId } = owner;
+  const commands = await stores.commands(owner);
+  assertStoreState(
+    [
+      !service.flows.autoplay?.get(issueId)?.userPaused,
+      !service.fixer?.isIssueHeld(issueId),
+      attempt.status !== 'stopped',
+      !attempt.stopRequested,
+      commands.length === 0,
+    ].every(Boolean),
+    'STORE_RECOVERY_HELD',
+    'The operator paused or stopped this Merge. Keep its saved claim.'
+  );
+}
+
+async function reconcileAttestedMerge(service, stores, current, owner, attempt) {
+  await requireUnheldMerge(service, stores, owner, attempt);
+  const result = await reconcileInterruptedBossBatch(service.flows, stores, current.flow, owner);
+  await requireUnheldMerge(service, stores, owner, attempt);
+  const receipt = await readAttemptFinish(stores, owner);
+  if (receipt) return confirmAttemptFinish(stores, service.flows.store, owner, receipt);
+  if (result)
+    return stores.finishAttempt(owner, {
+      operationId: 'finish-' + owner.attemptId,
+      result: { status: 'completed', summary: 'GitHub confirms the interrupted Boss batch landed.', result },
+    });
+}
+
+async function reconcileBatchOwner(service, stores, current, requested, attempt) {
+  const owner = { ...requested, token: requested.ownerToken };
+  const receipt = await readAttemptFinish(stores, owner);
+  if (receipt?.status === 'confirmed') return confirmAttemptFinish(stores, service.flows.store, owner, receipt);
+  requireExactOwner(service, requested, current);
+  const exactOwner = current.claim.value;
+  if (receipt) return confirmAttemptFinish(stores, service.flows.store, exactOwner, receipt);
+  return reconcileAttestedMerge(service, stores, current, exactOwner, attempt);
+}
+
+async function reconcileRecoveryRequest(service, stores, requested, operationId) {
+  const current = await currentOwnership(stores, requested.issueId);
+  const attempt = batchMergeAttempt(current.flow, requested.attemptId);
+  if (attempt) {
+    if (await reconcileBatchOwner(service, stores, current, requested, attempt)) return;
+  } else requireExactOwner(service, requested, current);
+  await stores.recoverAttempt({ ...requested, operationId, confirmed: true });
+}
+
+async function recoverRequestedOwner(service, stores, requested, id) {
+  const prior = (await stores.coordination.get('operations/' + encodeURIComponent(id)))?.value;
+  if (['confirmed', 'rejected'].includes(prior?.status))
+    return stores.recoverAttempt({ ...requested, operationId: id, confirmed: true });
+  return reconcileRecoveryRequest(service, stores, requested, id);
+}
+
 export async function recoverOwnership(service, input) {
   service.ownServer();
   const requested = recoveryInput(input);
   if (service.storeStatus?.unavailable)
     throw storeFailure('STORE_UNAVAILABLE', 'Reconnect to authoritative storage before recovering ownership.');
   const stores = project(service);
-  const id = 'ownership-recovery-' + input.operationId;
-  const prior = await stores.coordination.get('operations/' + encodeURIComponent(id));
-  if (!prior) requireExactOwner(service, requested, await currentOwnership(stores, requested.issueId));
-  if (prior?.value.status !== 'confirmed' && service.flows?.active?.has(requested.issueId))
-    throw storeFailure('STORE_ACTIVE_RUN', 'Stop this local attempt before recovering its ownership.');
-  await stores.recoverAttempt({ ...requested, operationId: id, confirmed: true });
+  await recoverRequestedOwner(service, stores, requested, 'ownership-recovery-' + input.operationId);
   await stores.refresh({ issueIds: [requested.issueId] });
   return { ...(await readOwnership(service, requested)), recovered: true, recoveredAttemptId: requested.attemptId };
 }
