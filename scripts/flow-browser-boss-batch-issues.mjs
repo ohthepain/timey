@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
-import { removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { removeBrowserIssues } from './flow-browser-fixture.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
@@ -73,5 +73,8 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
     JSON.stringify({ candidate, batch, directUrl, recorded, rendered, opened }, null, 2) + '\n'
   );
   await page.goto('about:blank', { waitUntil: 'commit' });
-  for (const { id } of [batch, ...contributions]) await removeBrowserIssue(project, id);
+  await removeBrowserIssues(
+    project,
+    [batch, ...contributions].map(({ id }) => id)
+  );
 }
