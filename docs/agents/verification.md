@@ -892,6 +892,9 @@ the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
 The `--closure-review` scenario waits for the archive request to complete before
 checking the confirmation in Project Issues and deleting the archived report.
+The `--project-discuss` scenario checks that resizing Recent Chats leaves its
+width stable as the sidebar crosses its overflow threshold. The sidebar reserves
+space for classic scrollbars so the same assertions apply on Linux and macOS.
 The `--live-verification` scenario fills Run capacity before the second inquiry
 and checks that its queued Run request produces a new completed attempt with
 the proposal before reviewing permission.
