@@ -1446,7 +1446,8 @@ function mergeWait(state, head, now) {
   return state.wait;
 }
 
-function retainMergeFailure(error, { html_url, number, head } = {}, repository, evidence) {
+function retainMergeFailure(error, pr, repository, evidence) {
+  const { html_url, number, head } = { ...pr };
   error.evidence = [...evidence, ...(error.evidence ?? [])];
   if (error.humanInput)
     error.humanInput = { ...error.humanInput, url: html_url, repository, pr: number, head: head?.sha };
