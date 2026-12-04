@@ -20,16 +20,16 @@
     if (action === 'bro') element.setAttribute('aria-pressed', 'false');
     return element;
   }
-  function controls(block, ai, chatBro) {
+  function controls(block, ai, chatExplain) {
     const toolbar = document.createElement('div');
     const status = document.createElement('span');
     status.className = 'ai-text-status';
     status.dataset.aiStatus = '';
     status.setAttribute('role', 'status');
-    const actions = chatBro ? { bro: chatBro } : standaloneActions(toolbar, ai);
+    const actions = chatExplain ? { bro: chatExplain } : standaloneActions(toolbar, ai);
     toolbar.append(status);
     block.append(toolbar);
-    return { toolbar, status, ...actions, chatBro };
+    return { toolbar, status, ...actions, chatExplain };
   }
   function standaloneActions(toolbar, ai) {
     toolbar.className = 'ai-text-controls';
@@ -67,7 +67,7 @@
     resetChangedSource(block);
     const view = mounted.get(block);
     if (view?.toolbar.parentElement === block) {
-      if (view.chatBro) paintBro(view);
+      if (view.chatExplain) paintBro(view);
       return;
     }
     const source = currentSource(block);
@@ -87,8 +87,8 @@
     simplified.hidden = true;
     block.append(original, simplified);
     block.classList.add('ai-text-block');
-    const chatBro = block.closest('.discuss-message')?.querySelector('[data-discuss-bro]');
-    const view = { block, state, original, simplified, ...controls(block, true, chatBro), editor: null };
+    const chatExplain = block.closest('.discuss-message')?.querySelector('[data-chat-explain]');
+    const view = { block, state, original, simplified, ...controls(block, true, chatExplain), editor: null };
     mounted.set(block, view);
     connectEditableField(view);
     if (state.editing) editable(view);
@@ -119,11 +119,15 @@
     paintBro(view);
     paintText(view);
   }
-  function paintBro({ bro, state }) {
+  function paintBro({ bro, state, chatExplain }) {
     const pressed = String(state.enabled);
-    const label = state.pending ? 'Bro…' : 'Bro';
+    const label = broLabel(state, chatExplain);
     if (bro.getAttribute('aria-pressed') !== pressed) bro.setAttribute('aria-pressed', pressed);
     if (bro.textContent !== label) bro.textContent = label;
+  }
+  function broLabel(state, chatExplain) {
+    if (chatExplain) return state.enabled ? 'Show original' : 'Explain simply';
+    return state.pending ? 'Bro…' : 'Bro';
   }
   function hasSimplified(state) {
     return state.enabled && state.simplified !== null;
@@ -368,7 +372,7 @@
   function click(event) {
     const action = event.target.closest('[data-ai-action]');
     if (!action) return;
-    const block = action.matches('[data-discuss-bro]')
+    const block = action.matches('[data-chat-explain]')
       ? action.closest('.discuss-message').querySelector('[data-ai-text]')
       : action.closest('.ai-text-block, .ai-text-field');
     const view = mounted.get(block);

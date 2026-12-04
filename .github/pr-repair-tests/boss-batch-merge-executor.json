@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Merge executor compatibility and required CI gating",
+  "expectedTests": [
+    "Merge runs focused compatibility checks on the combined candidate before pushing it",
+    "Merge gates the candidate push on a saved repair check and then waits for required GitHub CI"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Merge (runs focused compatibility checks on the combined candidate before pushing it|gates the candidate push on a saved repair check and then waits for required GitHub CI)$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "source": {
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "7bcadc3f2ea5482233ea258dcf7715ba140c556b",
+    "tree": "9def71e9c5164aca4cdfebb8111e43605e0f7044"
+  }
+}

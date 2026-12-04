@@ -5,6 +5,7 @@ import { mergedDelivery } from '../merged-issue.mjs';
 import { reconcileRecoveredProgress } from './recovered-flow.mjs';
 import { confirmAttemptFinish, readAttemptFinish } from '../flow-merge-recovery.mjs';
 import { reconcileInterruptedBossBatch } from '../flow-merge.mjs';
+import { retainRecoveredMergeEvidence } from '../flow-recovered-evidence.mjs';
 
 const observed = new WeakMap();
 
@@ -177,11 +178,15 @@ async function reconcileAttestedMerge(service, stores, current, owner, attempt) 
   await requireUnheldMerge(service, stores, owner, attempt);
   const receipt = await readAttemptFinish(stores, owner);
   if (receipt) return confirmAttemptFinish(stores, service.flows.store, owner, receipt);
-  if (result)
-    return stores.finishAttempt(owner, {
-      operationId: 'finish-' + owner.attemptId,
-      result: { status: 'completed', summary: 'GitHub confirms the interrupted Boss batch landed.', result },
-    });
+  if (!result) return;
+  const outcome = await retainRecoveredMergeEvidence(service.flows, stores, current.flow, owner, {
+    ...attempt,
+    status: 'completed',
+    summary: 'GitHub confirms the interrupted Boss batch landed.',
+    result,
+  });
+  await requireUnheldMerge(service, stores, owner, attempt);
+  return stores.finishAttempt(owner, { operationId: 'finish-' + owner.attemptId, result: outcome });
 }
 
 async function reconcileBatchOwner(service, stores, current, requested, attempt) {

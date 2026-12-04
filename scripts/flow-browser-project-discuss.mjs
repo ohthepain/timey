@@ -828,6 +828,8 @@ async function checkOtherPlatformDictationHint(page) {
 }
 
 async function checkDictationEntryPoints(page, screenshot) {
+  const preferences = await (await page.request.get('/api/project-preferences')).json();
+  const { dictateHot, dictateCold } = preferences.hotkeys.values;
   const microphone = page.locator('#discuss-mic');
   const draft = page.locator('#discuss-draft');
   const tooltip = page.locator('#discuss-form').getByRole('tooltip');
@@ -890,6 +892,7 @@ async function checkDictationEntryPoints(page, screenshot) {
   await tooltip.waitFor();
   const disabledHint = await tooltip.textContent();
   assert.equal(disabledHint, 'Dictate');
+  await saveDictationShortcuts(page, { dictateHot, dictateCold });
 
   const { starts, installs } = await page.evaluate(() => window.discussSpeech);
   assert.deepEqual(starts, [true, true, true, true, true], 'Each entry point should use the on-device recognizer.');

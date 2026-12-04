@@ -153,14 +153,22 @@ async function runInvestigationBlock(page, service, issueId, kind, poll) {
   );
 }
 async function controlsAboveGraph(page, controls) {
-  const bounds = await Promise.all(
-    controls.map(async (control) => {
-      await control.waitFor();
-      return control.boundingBox();
-    })
-  );
-  const graph = await page.locator('#graph-region').boundingBox();
-  assert.ok(graph && bounds.every(Boolean));
+  const graphRegion = page.locator('#graph-region');
+  await Promise.all([...controls, graphRegion].map((control) => control.waitFor()));
+  const { bounds, graph } = await controls
+    .reduce((group, control) => group.or(control), graphRegion)
+    .evaluateAll((elements) => {
+      const bounds = [];
+      let graph;
+      for (const element of elements) {
+        const box = element.getBoundingClientRect().toJSON();
+        if (element.id === 'graph-region') graph = box;
+        else bounds.push(box);
+      }
+      return { bounds, graph };
+    });
+  assert.ok(graph?.width && graph.height && bounds.length === controls.length);
+  assert.ok(bounds.every(({ width, height }) => width && height));
   assert.ok(
     bounds.every(({ y, height }) => y + height <= graph.y + 1),
     'Investigation controls stay above the graph.'
@@ -332,13 +340,16 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   const originalType = flow.routeType;
   flow.routeType = 'investigation';
   await service.flows.store.save(flow, flow.revision);
+  const live = page.locator('#connection-status').filter({ hasText: 'Live' });
   await page.goto('/?issue=' + id);
+  await live.waitFor();
   await checkInvestigationDisclosureLayout(page);
   await screenshot('investigation-toolbar-layout');
   const saved = service.flows.read(service.flows.selected(id));
   saved.routeType = originalType;
   await service.flows.store.save(saved, saved.revision);
   await page.reload();
+  await live.waitFor();
   await investigationDisclosure(page, 'Issue settings').waitFor();
   for (const name of ['Investigation settings', 'Archive'])
     await investigationDisclosure(page, name).waitFor({ state: 'hidden' });

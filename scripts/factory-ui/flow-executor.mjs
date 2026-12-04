@@ -995,7 +995,7 @@ async function checkWorkResponse(ctx, options, workspace, folder, round, output,
     return {
       repairPrompt: JSON.stringify({
         originalWork: prompt,
-        task: 'Fix the Work formatting or Fallow failures in this checkout. Preserve unrelated changes. Run the formatting and audit command before rerunning affected focused tests. Factory will recheck formatting and Fallow.',
+        task: 'Fix the Work verification failures recorded in the attached evidence. Preserve unrelated changes. Run the formatting and audit command before rerunning affected focused tests. Factory will rerun Work verification.',
         summary: error.message,
         evidence: (error.evidence ?? []).map(({ path }) => path),
       }),

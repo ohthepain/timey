@@ -3,10 +3,12 @@ import { formatArgs, formattingFiles } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
+import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
 import { ciSuites } from './verify-ci-suites.mjs';
 import {
   ciResultEnvironment,
   ciTestArguments,
+  flowResults,
   publishCITestResults,
   publishLocalFailures,
 } from './verify-test-results.mjs';
@@ -35,6 +37,7 @@ const timeoutMs = 15 * 60 * 1000;
 const staged = args.includes('--staged');
 const auditOnly = args.includes('--audit-only');
 const workChecks = args.includes('--work-checks');
+const workMerge = workChecks && args.includes('--work-merge-checks');
 const requiredAudit = staged || workChecks;
 const writeFormat = workChecks && args.includes('--write-format');
 const step = args.includes('--step');
@@ -50,7 +53,8 @@ const stackBrowserParts = args.includes('--stack-browser-parts')
   : [];
 const stackBrowserNames = new Set(stackBrowserParts.map(([name]) => name));
 const isBrowserCheck = (name) =>
-  stackBrowserNames.has(name) || ['browser', 'flow-browser', 'timey-browser', 'boss-merge-browser'].includes(name);
+  stackBrowserNames.has(name) ||
+  ['browser', 'flow-browser', 'timey-browser', 'boss-merge-browser', workMergeBrowser].includes(name);
 // Preserve the source index (including an alternate hook index), but never leak
 // repository-local Git variables into the disposable clone or child checks.
 const sourceEnv = { ...process.env };
@@ -125,11 +129,16 @@ function recordSkippedFallow() {
 }
 function browserEvidence(name) {
   if (!isBrowserCheck(name)) return {};
+  const output = browserOutputFor(browserOutput, name);
+  const failedScenarios =
+    name === workMergeBrowser
+      ? flowResults(join(output, 'flow'))
+          .filter(({ status }) => status === 'failed')
+          .map(({ name }) => name)
+      : [];
   return {
-    artifacts: retainBrowserEvidence(
-      browserOutputFor(browserOutput, name),
-      browserOutputFor(join(reportDir, stamp + '-browser'), name)
-    ),
+    ...(failedScenarios.length ? { failedScenarios } : {}),
+    artifacts: retainBrowserEvidence(output, browserOutputFor(join(reportDir, stamp + '-browser'), name)),
   };
 }
 
@@ -138,6 +147,7 @@ function recordCheck(name, command, result) {
   const output = [result.stdout, result.stderr, result.error].filter(Boolean).join('');
   writeFileSync(log, output);
   const { audit, ...details } = checkAssessment(name, result);
+  const evidence = browserEvidence(name);
   if (audit) writeFileSync(log + '.json', JSON.stringify(audit, null, 2) + '\n');
   failure ||= !details.passed;
   report.checks.push({
@@ -147,28 +157,26 @@ function recordCheck(name, command, result) {
     command,
     cwd: snapshot,
     log,
-    ...browserEvidence(name),
+    ...evidence,
     pid: result.pid,
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
     timedOut: result.timedOut,
   });
-  console.log(`${details.passed ? 'PASS' : 'FAIL'} ${name}: ${log}`);
-  if (!details.passed) {
-    // Node's spec reporter repeats failures with their assertions and source locations
-    // at the end. Keep that complete section, rather than only matching headlines.
-    const marker = '✖ failing tests:';
-    const detailStart = output.indexOf(marker);
-    const details = detailStart < 0 ? output : output.slice(detailStart);
-    console.error(`::group::${name} failure details`);
-    console.error(details.trim() || `No diagnostic output was returned. See ${log}`);
-    console.error('::endgroup::');
-  }
-  if (!details.passed && details.reasons?.length) {
-    console.error(`${name}:`);
-    for (const reason of details.reasons) console.error(`  - ${reason}`);
-  }
+  const checkName = evidence.failedScenarios?.join(', ') || name;
+  console.log(`${details.passed ? 'PASS' : 'FAIL'} ${checkName}: ${log}`);
+  if (!details.passed) printCheckFailure(checkName, output, log, details.reasons);
   return details.passed;
+}
+
+function printCheckFailure(name, output, log, reasons = []) {
+  // Node's spec reporter repeats failures with assertions and locations at the end.
+  const detailStart = output.indexOf('✖ failing tests:');
+  const details = detailStart < 0 ? output : output.slice(detailStart);
+  console.error(`::group::${name} failure details`);
+  console.error(details.trim() || `No diagnostic output was returned. See ${log}`);
+  console.error('::endgroup::');
+  if (reasons.length) console.error([name + ':', ...reasons.map((reason) => '  - ' + reason)].join('\n'));
 }
 function verificationEnvironment(name) {
   const env = ciResultEnvironment(collectTestResults, name, isolatedEnv, snapshot, testResultOutput);
@@ -261,6 +269,15 @@ async function checkExecutionPreflight() {
 async function runVerificationChecks() {
   if (ciSuite !== 'early') await checkExecutionPreflight();
   return bossCompatibility ? runBossCompatibilityChecks() : runDeliveryChecks();
+}
+
+async function runWorkMergeChecks() {
+  const checks = workMergeChecks(report.changed_files);
+  if (!checks.length) return;
+  if (report.snapshot_tree !== git(root, 'rev-parse', 'HEAD^{tree}').trim())
+    throw Error('Commit the Work candidate before running Merge compatibility checks.');
+  await checkExecutionPreflight();
+  await runParallelChecks(checks);
 }
 
 async function runDeliveryChecks() {
@@ -371,6 +388,7 @@ try {
     else recordSkippedFallow();
   }
   if (!auditOnly && !workChecks && !failure) await runVerificationChecks();
+  if (!auditOnly && workMerge && !failure) await runWorkMergeChecks();
 } catch (error) {
   failure = true;
   report.error = error.message;

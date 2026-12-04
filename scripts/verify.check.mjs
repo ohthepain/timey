@@ -430,6 +430,7 @@ function auditFixture(t, extraFiles = {}) {
     'verify-scope.mjs',
     'verify-process.mjs',
     'verify-test-results.mjs',
+    'verify-work-merge.mjs',
     'verify-merge-checks.mjs',
     'browser-scenario-policy.mjs',
     'verify-preflight.mjs',
@@ -537,8 +538,10 @@ test('step completion requires its explicit starting revision', (t) => {
   assert.match(result.stderr, /Step completion requires --base/);
 });
 
-function aggregateFixture(t) {
+function aggregateFixture(t, environment = {}) {
   const { root, git } = auditFixture(t);
+  const reporter = 'scripts/ci-test-result-reporter.mjs';
+  writeFileSync(join(root, reporter), readFileSync(reporter));
   const manifestPath = join(root, 'package.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   manifest.scripts['test:factory'] = 'node --test scripts/factory-interface.check.mjs';
@@ -580,7 +583,12 @@ test('interface dispatch sentinel', () => {
       queue: readFileSync(queuePath, 'utf8'),
     };
     // Start a fresh public CLI invocation, rather than a nested node:test runner.
-    const env = { ...process.env, GIT_INDEX_FILE: join(root, '.git/index') };
+    const env = {
+      ...process.env,
+      GIT_INDEX_FILE: join(root, '.git/index'),
+      TIMEY_FACTORY_LOCAL_RESULTS: join(root, '.issues/failures.json'),
+      ...environment,
+    };
     delete env.NODE_TEST_CONTEXT;
     const result = spawnSync(process.execPath, [resolve('scripts/verify.mjs'), '--base', base, ...args], {
       cwd: root,
@@ -624,7 +632,7 @@ test('Early CI checks clone the snapshot before preparing test results', (t) => 
 });
 
 test('formatting handles changed symbolic links while still checking changed target source', (t) => {
-  const { root, run } = aggregateFixture(t);
+  const { root, run } = aggregateFixture(t, { NODE_OPTIONS: '--no-warnings --test-reporter=tap' });
   symlinkSync('index.js', join(root, 'helper-link'));
   const { result, summary } = run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -704,6 +712,56 @@ test('Work formats issue files and checks Fallow without starting a test suite',
     auditSummary(root).checks.map(({ name }) => name),
     ['format-changed', 'fallow']
   );
+});
+
+test('Work reports the failed Merge scenario on the committed candidate', (t) => {
+  const scenario = 'Merge reconciles and publishes the issue before requesting GitHub readiness';
+  const { root, git } = auditFixture(t, {
+    'scripts/flow-browser.mjs': `
+      import { mkdirSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const output = process.env.TIMEY_FLOW_BROWSER_OUTPUT;
+      mkdirSync(output, { recursive: true });
+      writeFileSync(join(output, 'results.json'), JSON.stringify({ results: [
+        { name: 'Daily closure review', passed: true },
+        { name: ${JSON.stringify(scenario)}, passed: false },
+      ] }));
+      process.exitCode = 1;
+    `,
+    'scripts/flow-executor.check.mjs': `
+      import test from 'node:test';
+      test('Merge retains repaired check results and earlier Work proof through the Artifact store', () => {});
+      test('Unrelated test', () => { throw Error('This test must be skipped'); });
+    `,
+  });
+  const base = git('rev-parse', 'HEAD');
+  const run = (path) => {
+    writeFileSync(join(root, path), 'console.log("candidate");\n');
+    git('add', path);
+    git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'candidate');
+    return spawnSync(
+      process.execPath,
+      [resolve('scripts/verify.mjs'), '--work-checks', '--work-merge-checks', '--base', base],
+      { cwd: root, encoding: 'utf8' }
+    );
+  };
+  const unrelated = run('index.js');
+  assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
+  assert.deepEqual(
+    auditSummary(root).checks.map(({ name }) => name),
+    ['format-changed', 'fallow']
+  );
+
+  const merge = run('scripts/factory-ui/flow-merge.mjs');
+  assert.equal(merge.status, 1, merge.stdout + merge.stderr);
+  const { revision, checks } = auditSummary(root);
+  assert.equal(revision, git('rev-parse', 'HEAD'));
+  const browser = checks.find(({ name }) => name === 'work-merge-ordering');
+  assert.deepEqual(browser.failedScenarios, [scenario]);
+  assert.equal(browser.passed, false);
+  assert.match(merge.stdout, new RegExp('FAIL ' + scenario));
+  assert.ok(browser.artifacts.some(({ path }) => path.endsWith('/results.json')));
+  assert.equal(checks.find(({ name }) => name === 'work-merge-artifact-replay').passed, true);
 });
 
 test('step and commit audits block only introduced findings in changed files', (t) => {

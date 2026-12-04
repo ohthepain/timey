@@ -2655,7 +2655,9 @@ test('Merge runs focused compatibility checks on the combined candidate before p
       assert.equal(f.git('-C', cwd, 'merge-base', head, target), target);
       assert.deepEqual(f.observations, []);
       if (args[0] === '--test') {
-        const name = args[1].slice('--test-name-pattern=^'.length, -1);
+        const filter = args.find((arg) => arg.startsWith('--test-name-pattern='));
+        const name = filter?.match(/^--test-name-pattern=\^(.+)\$$/)?.[1];
+        assert.ok(name, 'Expected a single anchored compatibility test name.');
         return writeFileSync(log, 'ok 1 - ' + name + '\n');
       }
       const passed = !args.includes('--block-models') || repaired;
@@ -2734,7 +2736,15 @@ test('Merge gates the candidate push on a saved repair check and then waits for 
   const f = mergeFixture(t, {
     async browser({ command, args, cwd, log }) {
       await assertBossOwns(boss, f.issue.id);
-      assert.deepEqual([command, ...args], record.command);
+      assert.deepEqual(
+        [command, ...args],
+        [
+          ...record.command.slice(0, 2),
+          '--test-reporter=tap',
+          '--test-reporter-destination=stdout',
+          ...record.command.slice(2),
+        ]
+      );
       assert.deepEqual(f.observations, []);
       candidates.push(f.git('-C', cwd, 'rev-parse', 'HEAD'));
       writeFileSync(log, repaired ? 'ok 1 - ' + record.name + '\n' : 'not ok 1 - ' + record.name + '\n');

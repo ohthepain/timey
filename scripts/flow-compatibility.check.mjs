@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { compatibilityChecks, runMergeCompatibility } from './factory-ui/flow-compatibility.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { gitFixture } from './git-fixture.mjs';
+import { ciResultEnvironment } from './verify-test-results.mjs';
 
 const directory = '.github/pr-repair-tests';
 const manifest = directory + '/factory-deploy-startup.json';
@@ -15,6 +16,12 @@ const record = {
   expectedTests: cases,
   command: ['node', '--test', '--test-name-pattern=^(?:' + cases.join('|') + ')$', 'scripts/factory-deploy.check.mjs'],
 };
+const tapCommand = [
+  ...record.command.slice(0, 2),
+  '--test-reporter=tap',
+  '--test-reporter-destination=stdout',
+  ...record.command.slice(2),
+];
 
 function commit(fixture, path, contents) {
   const destination = join(fixture.root, path);
@@ -72,7 +79,7 @@ test('repair manifests and dependencies select checks from both sides of a combi
           writeFileSync(log, cases.map((name, index) => 'ok ' + (index + 1) + ' - ' + name).join('\n'));
           return Promise.resolve();
         });
-        assert.deepEqual(actual, change === 'unrelated' ? [] : [record.command]);
+        assert.deepEqual(actual, change === 'unrelated' ? [] : [tapCommand]);
         if (change === 'unrelated') return assert.deepEqual(evidence, []);
         const report = JSON.parse(readFileSync(evidence.at(-1).path, 'utf8'));
         assert.equal(report.candidate.head, fixture.git('rev-parse', 'HEAD'));
@@ -88,26 +95,45 @@ test('repair manifests and dependencies select checks from both sides of a combi
 });
 
 test('grouped repair verifies the individual Node cases reported by the saved command', async (t) => {
-  for (const outcome of ['passes', 'missing', 'fails', 'skipped', 'todo']) {
+  const fixtureOptions = '--no-warnings --title="Merge fixture"';
+  for (const outcome of ['passes', 'passes with CI reporters', 'missing', 'fails', 'skipped', 'todo']) {
     await t.test(outcome, async (subtest) => {
       const fixture = gitFixture(subtest, 'timey-merge-node-');
+      const originalOptions = process.env.NODE_OPTIONS;
+      const ciOptions = ciResultEnvironment(
+        'factory',
+        'factory',
+        { NODE_OPTIONS: fixtureOptions },
+        process.cwd(),
+        join(fixture.root, 'ci results')
+      );
+      process.env.NODE_OPTIONS =
+        outcome === 'passes with CI reporters' ? ciOptions.NODE_OPTIONS : fixtureOptions + ' --test-reporter=tap';
+      subtest.after(() => {
+        if (originalOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = originalOptions;
+      });
       const base = commit(fixture, 'README.md', 'base\n');
       commit(fixture, manifest, JSON.stringify(record));
-      const body = {
-        passes: '() => {}',
-        fails: '() => { throw Error("expected failure"); }',
-        skipped: '{ skip: true }, () => {}',
-        todo: '{ todo: true }, () => {}',
-      }[outcome];
+      const passes = outcome.startsWith('passes');
+      const body =
+        {
+          fails: '() => { throw Error("expected failure"); }',
+          skipped: '{ skip: true }, () => {}',
+          todo: '{ todo: true }, () => {}',
+        }[outcome] ?? (passes ? '() => {}' : '');
       const source =
+        'import assert from "node:assert/strict";\n' +
         'import { test } from "node:test";\n' +
         'test(' +
         JSON.stringify(cases[0]) +
-        ', () => {});\n' +
+        ', () => assert.equal(process.env.NODE_OPTIONS, ' +
+        JSON.stringify(fixtureOptions) +
+        '));\n' +
         (body ? 'test(' + JSON.stringify(cases[1]) + ', ' + body + ');\n' : '');
       const head = commit(fixture, record.command.at(-1), source);
       const actual = preflight(fixture, head, base, executeCommand);
-      if (outcome === 'passes') {
+      if (passes) {
         const evidence = await actual;
         const report = JSON.parse(readFileSync(evidence.at(-1).path, 'utf8'));
         assert.equal(report.checks[0].passed, true);

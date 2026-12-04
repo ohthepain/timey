@@ -6,6 +6,7 @@ import { appendMessage } from './factory-ui/conversation-store.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
+import { assertChatMessageActions, installBroFixture } from './flow-browser-chat-message-actions.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
 
 function command(emit, id, text, output, exitCode = 0) {
@@ -150,6 +151,7 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     await noteField.fill(userNote);
     const newMessage = 'A saved response arrived while the comment was being drafted.';
     appendMessage(project, issue.id, { id: randomUUID(), kind: 'response', role: 'assistant', body: newMessage });
+    service.flowChanges.notify('flow', issue.id);
     await page.locator('#inspector-body').getByText(newMessage, { exact: true }).waitFor();
     assert.equal(
       await noteField.inputValue(),
@@ -159,6 +161,25 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     await clickAction(page.locator('#comment-form button[type="submit"]'));
     results.blockUserBox = await assertUserMessageBox(page.locator('#inspector-body'), userNote);
     await screenshot('block-conversation-user-message');
+    const source = 'Final progress proof reply.';
+    const rewritten = 'This reply confirms the work finished.';
+    const calls = installBroFixture(service, project, new Map([[source, rewritten]]));
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    results.blockMessageActions = await assertChatMessageActions({
+      page,
+      log: page.locator('#inspector-body [data-chat-history]'),
+      prompt: userNote,
+      source,
+      laterReply: newMessage,
+      rewritten,
+      poll,
+      screenshot,
+      name: 'block-conversation',
+    });
+    assert.deepEqual(
+      calls.map(({ text }) => text),
+      [source]
+    );
   } finally {
     flowDone.resolve({ summary: 'Fixture cleanup.' });
     service.flows.executor = previous;

@@ -3482,6 +3482,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
         content: `<p class="message-body">${escape(message.body)}</p>`,
         aiSource: message.body,
         aiKey: 'flow-conversation-' + message.id,
+        copySource: message.body,
         tail: chat.commands(message.progress?.commands, message.id + '-reply'),
       })
     );

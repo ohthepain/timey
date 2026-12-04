@@ -7,6 +7,7 @@ import sidebar from '../../.github/pr-repair-tests/flow-sidebar-labels.json' wit
 import discussionSkills from '../../.github/pr-repair-tests/temporary-discussion-skills.json' with { type: 'json' };
 import blockModels from '../../.github/pr-repair-tests/flow-block-models.json' with { type: 'json' };
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
+import { withoutNodeReporters } from '../verify-test-results.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
@@ -282,17 +283,20 @@ function nodeOutputReason({ name, expectedCases, command }, output) {
 function compatibilityNodeEnvironment(args, expectedCases) {
   const env = { NODE_TEST_CONTEXT: undefined };
   if (args.includes('--ci-suite')) return { ...env, TIMEY_FALLOW_ENFORCE: '1', TIMEY_FALLOW_WARNINGS: 'error' };
-  if (expectedCases) env.NODE_OPTIONS = [process.env.NODE_OPTIONS, '--test-reporter=tap'].filter(Boolean).join(' ');
+  if (expectedCases && process.env.NODE_OPTIONS) env.NODE_OPTIONS = withoutNodeReporters(process.env.NODE_OPTIONS);
   return env;
 }
 
 async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
   const [command, ...args] = record.command;
+  const runnerArgs = record.expectedCases
+    ? ['--test', '--test-reporter=tap', '--test-reporter-destination=stdout', ...args.slice(1)]
+    : args;
   const log = join(folder, 'check.log');
   writeFileSync(log, '', { mode: 0o600 });
   const exit = await execute({
     command,
-    args,
+    args: runnerArgs,
     cwd: workspace.checkout,
     log,
     signal: ctx.signal,

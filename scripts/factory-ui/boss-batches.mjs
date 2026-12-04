@@ -110,19 +110,19 @@ export function recordBatchLanding(target, attempt, result) {
   if (!result?.revision) return;
   const entry = target.queue.find((item) => item.attempt === attempt);
   const batch = assignedBatch(target, entry);
-  if (batch) addContribution(batch, entry.issue, result);
+  if (batch) addContribution(batch, entry.issue, attempt, result);
 }
 
-function addContribution(batch, issue, { pr, revision, head, repaired, rejoin }) {
+function addContribution(batch, issue, attemptId, result) {
   if (!Object.hasOwn(batch.included, issue)) {
-    batch.included[issue] = contributionRecord({ pr, revision, head }, rejoin);
-    batch.tip = revision;
+    batch.included[issue] = contributionRecord(attemptId, result);
+    batch.tip = result.revision;
   }
-  if (repaired && !batch.repairs.includes(issue)) batch.repairs.push(issue);
+  if (result.repaired && !batch.repairs.includes(issue)) batch.repairs.push(issue);
 }
 
-function contributionRecord(identity, rejoin) {
-  return rejoin ? { ...identity, rejoin } : identity;
+function contributionRecord(attemptId, { pr, revision, head, rejoin, mergedAt, slotWait, deliveryReceipt }) {
+  return { pr, revision, head, attemptId, mergedAt, slotWait, receiptSha256: deliveryReceipt?.sha256, rejoin };
 }
 
 export function assignedBatch(target, entry) {
