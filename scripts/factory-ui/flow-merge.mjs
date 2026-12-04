@@ -4,11 +4,16 @@ import { bossContributionSnapshot, replayBossContributions } from './boss-batch-
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import {
   batchProvider,
+  batchRepairExpectation,
   bossBranchRevision,
+  findBatchRepair,
   mergeBatchRepair,
   prepareBatchPR,
   publishBatchRepair,
+  requireBatchRepairMerge,
   retargetBatchPR,
+  saveBatchRepairExpectation,
+  savedBatchRepairExpectation,
 } from './boss-batch-github.mjs';
 import { isolateBatchFailure, passedBatchChecks, removeInheritedDeferrals } from './boss-batch-isolation.mjs';
 import { recordBatchMergeStart, recordDeliveryMessage } from './boss-chat.mjs';
@@ -748,6 +753,7 @@ async function adoptBatchHead(ctx, workspace, pr, invoke, state) {
   if (remote !== pr.head.sha) throw pending('Waiting for the final PR to observe the integration branch.');
   if (includesCommit(workspace, local, remote)) return;
   requireCleanCandidate(workspace, local);
+  await checkRefreshedBatchRepair(ctx, workspace, state, local, remote);
   requireBatchFastForward(workspace, local, remote);
   await invoke('git', ['merge', '--ff-only', remote]);
 }
@@ -757,6 +763,17 @@ function requireBatchFastForward(workspace, local, remote) {
     includesCommit(workspace, remote, local) && treeOf(workspace) === commitIdentity(workspace, remote).tree,
     'The protected batch branch changed independently. Reconcile its candidate before merging.'
   );
+}
+
+async function checkRefreshedBatchRepair(ctx, workspace, state, local, remote) {
+  const provider = state.batchRepair;
+  const saved = savedBatchRepairExpectation(workspace, local);
+  const repair = await findBatchRepair(provider, ctx, state.connection, local);
+  if (![saved, repair].some(Boolean)) return;
+  if (!repair?.merged_at) throw pending('Waiting for GitHub to confirm the Boss batch repair PR.');
+  const expected = batchRepairExpectation(workspace, ctx, state.folder, repair, saved);
+  await requireBatchRepairMerge(provider, repair.merge_commit_sha, repair, expected);
+  requireThat(remote === repair.merge_commit_sha, 'The protected batch head differs from the checked repair merge.');
 }
 
 async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state) {
@@ -790,12 +807,21 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
     timing,
   });
   ctx.onProgress(`Waiting for the protected batch update through PR #${repair.number}.\n`, true);
-  const revision = await mergeBatchRepair(state.batchRepair, ctx, repair, state.connection, base, revalidate, timing);
-  const actual = await mergedIdentity(provider, revision);
-  requireThat(
-    actual.tree === tree && actual.parents.join(':') === [base, head].join(':'),
-    'The protected batch update did not land the prepared candidate.'
+  const authorizeMerge = async () => {
+    await revalidate();
+    saveBatchRepairExpectation(workspace, repair, base, tree);
+  };
+  const revision = await mergeBatchRepair(
+    state.batchRepair,
+    ctx,
+    repair,
+    state.connection,
+    base,
+    authorizeMerge,
+    timing
   );
+  const expected = batchRepairExpectation(workspace, ctx, state.folder, repair);
+  const actual = await requireBatchRepairMerge(provider, revision, repair, expected);
   state.verifiedBatchUpdate = {
     head: actual.commit,
     tree: actual.tree,

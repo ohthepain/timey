@@ -282,20 +282,26 @@ function failureDetails(phase, error = {}) {
   };
 }
 
-function retryOrigin(folder, attemptId) {
+export function readPreviousMergeTiming(folder, attemptId) {
   if (typeof attemptId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(attemptId)) return;
   const path = join(dirname(folder), attemptId, 'merge-timing-live.json');
   try {
-    const report = JSON.parse(readFileSync(path, 'utf8'));
-    return {
-      attemptId,
-      phase: report.lastObservedPhase,
-      candidate: report.candidate,
-      observedUntil: report.observedUntil,
-    };
+    return JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    return { attemptId };
+    // The earlier attempt may have run on another runner.
   }
+}
+
+function retryOrigin(folder, attemptId) {
+  if (!attemptId) return;
+  const report = readPreviousMergeTiming(folder, attemptId);
+  if (!report) return { attemptId };
+  return {
+    attemptId,
+    phase: report.lastObservedPhase,
+    candidate: report.candidate,
+    observedUntil: report.observedUntil,
+  };
 }
 
 export function mergeTiming(folder, attempt, repository, previous) {
