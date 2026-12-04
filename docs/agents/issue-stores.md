@@ -18,6 +18,11 @@ Adding credentials or a configured destination does not move existing data.
 At the start of a new legacy import, Factory reserves display numbers for the
 local reports before it starts writing the shared catalog. The import and local
 issue list then use the same numbers if a list request arrives during import.
+Keep the Coordination number counter and the complete local number registry when
+clearing or migrating issue data. If a counter is restored from an older copy,
+new assignments advance past the highest display number recorded in surviving
+local or remote-tracking issue branches. Branches provide only the numbering
+history they still contain.
 
 ## Prepare Postgres
 

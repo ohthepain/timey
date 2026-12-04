@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Inspector resizing persists, supports the keyboard and respects both column bounds",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2a", "--sidebar-issue-names", "--inspector-resize"],
+  "source": {
+    "attemptId": "0d1bc35c-ab2b-4982-a7be-bb4ce25aa7c6",
+    "checkout": "244b304333f08c35a28473d507ec857dedb6da74",
+    "tree": "d22bbdf90ba27ea7d2b0845a3becd5e9b67dd4f7"
+  }
+}

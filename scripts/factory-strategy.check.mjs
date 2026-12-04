@@ -208,6 +208,9 @@ async function mergeReadyIssue(f) {
 
 test('Full Stop uses one chat/branch, checks once and hands off without merge or stage transitions', async (t) => {
   const f = fixture(t);
+  const olderBranch = 'codex/issue-' + f.issue.issueNumber;
+  const olderHead = f.queue.git('rev-parse', 'HEAD');
+  f.queue.git('branch', olderBranch, olderHead);
   const state = f.issue.state;
   const started = startIssueStrategy(f.service, f.input());
   assert.equal(started.accepted, true);
@@ -216,7 +219,8 @@ test('Full Stop uses one chat/branch, checks once and hands off without merge or
   const record = f.service.lifecycleRuns[f.issue.id];
   assert.equal(record.status, 'handed-off', record.summary);
   assert.equal(record.workThreadId, 'owning-chat');
-  assert.equal(record.work.branch, 'codex/issue-' + f.issue.issueNumber);
+  assert.equal(record.work.branch, 'codex/issue-' + f.issue.id);
+  assert.equal(f.queue.git('rev-parse', olderBranch), olderHead);
   assert.equal(readQueue(f.queue.root).issues[0].state, state);
   assert.deepEqual(f.counts(), { calls: 1, merges: 0, checks: 1 });
   assert.equal(readQueue(f.queue.root).actions.length, 0);
@@ -491,8 +495,7 @@ test('external delivery requires a merged PR to the configured target, current t
 
 test('Fixed acceptance recovers a merged PR after its strategy run was cancelled', async (t) => {
   const f = fixture(t);
-  const mergedAt = new Date().toISOString();
-  f.service.localResolutionActivation = { at: mergedAt };
+  const mergedAt = '2026-01-01T00:00:00Z';
   const queue = readQueue(f.queue.root);
   const issue = queue.issues[0];
   const run = f.service.store.add({ id: issue.id }, 'issue-work', queue.head);
@@ -1544,7 +1547,7 @@ test('GitHub merge readiness accepts no checks and unsuccessful optional checks'
   assert.equal((await f.ready()).checks.length, 3);
 });
 
-void test('GitHub checks report only completed Verify suites as Merge progress', async () => {
+void test('GitHub reports completed Verify suites and running Early checks as Merge progress', async () => {
   const f = providerFixture();
   f.view.mergeStateStatus = 'BLOCKED';
   const checkSuite = {
@@ -1565,11 +1568,46 @@ void test('GitHub checks report only completed Verify suites as Merge progress',
     ciProgress: {
       head: f.pr.head.sha,
       completedSuites: ['Early checks', 'Flow browser (1/2)', 'Non-browser tests (2/2)'],
+      earlyChecksRunning: false,
     },
+  });
+  const active = { ...check, name: 'Early checks', status: 'IN_PROGRESS', conclusion: null };
+  f.settings.checks = [{ ...active, checkSuite: { ...checkSuite, app: { slug: 'other' } } }];
+  await assert.rejects(f.ready({ waitForChecks: true }), {
+    code: 'STRATEGY_PENDING',
+    ciProgress: { head: f.pr.head.sha, completedSuites: [], earlyChecksRunning: false },
+  });
+  f.settings.checks = [active];
+  await assert.rejects(f.ready({ waitForChecks: true }), {
+    code: 'STRATEGY_PENDING',
+    ciProgress: { head: f.pr.head.sha, completedSuites: [], earlyChecksRunning: true },
   });
   f.settings.checks.push(f.passingCheck);
   f.view.mergeStateStatus = 'CLEAN';
   assert.equal((await f.ready({ waitForChecks: true })).head, f.pr.head.sha);
+});
+
+test('Merge sees a failed Verify shard while the required aggregate check is still running', async () => {
+  const f = providerFixture();
+  f.view.mergeStateStatus = 'BLOCKED';
+  const shard = {
+    __typename: 'CheckRun',
+    name: 'Non-browser tests (1/2)',
+    status: 'COMPLETED',
+    conclusion: 'FAILURE',
+    detailsUrl: 'https://github.com/fixture/timey/actions/runs/77/job/88',
+    checkSuite: {
+      app: { slug: 'github-actions' },
+      workflowRun: { runAttempt: 1, workflow: { name: 'Verify' } },
+    },
+  };
+  f.settings.checks = [shard, { ...f.passingCheck, status: 'IN_PROGRESS', conclusion: null }];
+  await assert.rejects(f.ready({ waitForChecks: true }), { code: 'ci-failure', earlyVerificationFailure: true });
+  f.settings.checks = [
+    { ...shard, checkSuite: { ...shard.checkSuite, app: { slug: 'another-app' } } },
+    f.settings.checks[1],
+  ];
+  await assert.rejects(f.ready({ waitForChecks: true }), { code: 'STRATEGY_PENDING' });
 });
 
 test('GitHub readiness rejects drafts, changed PR identity and queue enrollment', async () => {
@@ -2037,7 +2075,7 @@ test('editable chat prepares the normal issue checkout without starting a delive
   const record = f.service.lifecycleRuns[f.issue.id];
   assert.equal(record.work, undefined);
   assert.equal(record.chatCheckout.checkout, cwd);
-  assert.equal(git(cwd, 'branch', '--show-current'), 'codex/issue-' + f.issue.issueNumber);
+  assert.equal(git(cwd, 'branch', '--show-current'), 'codex/issue-' + f.issue.id);
   assert.deepEqual(f.counts(), { calls: 0, merges: 0, checks: 0 });
   assert.equal(await f.service.prepareIssueChatCheckout(f.issue.id), cwd);
   startIssueStrategy(f.service, f.input());

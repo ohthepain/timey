@@ -167,16 +167,43 @@ function inquiryConnection(proposal, sandboxes) {
   };
 }
 
-async function runInquiry(harness, block, savedBlock) {
-  const { page, selectBlock, clickAction, service, poll } = harness;
+async function startInquiry({ page, selectBlock, clickAction }, block) {
   await page.goto('/?issue=' + issueId);
   await selectBlock(block.id);
-  const started = await clickAction(page.locator('#run-block'));
+  return clickAction(page.locator('#run-block'));
+}
+
+function waitForInquiry({ service, poll }, savedBlock, started, previousId) {
+  const { attemptId, queued } = started;
+  assert.ok(attemptId || queued, 'Expected a started or queued inquiry: ' + JSON.stringify(started));
+  const isNewAttempt = (id) => (attemptId ? id === attemptId : id !== previousId);
   return poll(
     () => savedBlock().attempts.at(-1),
-    (attempt) => attempt?.id === started.attemptId && attempt.endedAt && !service.flows.active.has(issueId),
-    'The inquiry did not retain its proposal.'
+    (attempt) => attempt?.endedAt && isNewAttempt(attempt.id) && !service.flows.active.has(issueId),
+    'The inquiry did not retain its proposal. Run response: ' + JSON.stringify(started)
   );
+}
+
+async function startQueuedInquiry(harness, block) {
+  const capacity = harness.service.flows.runCapacity;
+  const queue = capacity.queue();
+  await queue.configure(1);
+  const ticket = await queue.request({
+    issueId: 'live-verification-capacity-holder',
+    title: 'Hold Run capacity during inquiry admission',
+    kind: 'internal',
+    createdBy: capacity.session,
+  });
+  const slot = await queue.grant(ticket, capacity.session);
+  assert.ok(slot, 'The fixture could not hold Run capacity.');
+  try {
+    const started = await startInquiry(harness, block);
+    assert.equal(started.queued, true);
+    return started;
+  } finally {
+    await queue.transition(slot);
+    await queue.configure(null);
+  }
 }
 
 async function review({ page, screenshot }, scope, candidate) {
@@ -255,7 +282,7 @@ export async function liveVerificationBrowserChecks(harness) {
     liveVerificationProvider: (config) => fixtureProvider(project, config, scope, candidate, writes),
   });
   try {
-    const first = await runInquiry(harness, block, savedBlock);
+    const first = await waitForInquiry(harness, savedBlock, await startInquiry(harness, block));
     assert.equal(first.status, 'completed', first.summary);
     assert.equal(first.result.liveVerification.branch, scope.branch);
     const issueView = await flows.view(issueId);
@@ -284,8 +311,9 @@ export async function liveVerificationBrowserChecks(harness) {
     assert.equal(writes.length, 0);
 
     scope = scopeFor('factory-proof/291-approved', firstScope.targetHead);
-    const origin = await runInquiry(harness, block, savedBlock);
+    const origin = await waitForInquiry(harness, savedBlock, await startQueuedInquiry(harness, block), first.id);
     assert.equal(origin.status, 'completed', origin.summary);
+    assert.equal(origin.result.liveVerification.branch, scope.branch);
     const [currentReview] = (await flows.view(issueId)).liveVerificationReviews;
     assert.notEqual(currentReview.scope.token, oldReview.scope.token);
     await rejectApproval(page, saved(), block, origin.id, oldReview.scope.token);
