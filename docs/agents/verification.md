@@ -493,8 +493,9 @@ missing-skill setup option, and saved No skill/skill selections in a disposable 
 `node scripts/flow-browser.mjs --ci-part=1b --activity-indicators --chat-progress`
 checks retained issue and project chat progress. It refreshes an unsaved issue
 conversation note, checks that the draft survives, then submits it and verifies
-the saved message. The PR repair check replays the preceding scenarios from the
-failed browser shard before running this check.
+the saved message. The fixture saves an assistant reply and emits the same Flow
+change event that a saved Flow update sends to the browser. The PR repair check
+replays the preceding settings and activity scenarios before running this check.
 
 `pnpm run test:factory:env` checks project `.env` credential loading, exported
 environment precedence, and idempotent setup that preserves unrelated values and

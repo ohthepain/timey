@@ -151,6 +151,7 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     await noteField.fill(userNote);
     const newMessage = 'A saved response arrived while the comment was being drafted.';
     appendMessage(project, issue.id, { id: randomUUID(), kind: 'response', role: 'assistant', body: newMessage });
+    service.flowChanges.notify('flow', issue.id);
     await page.locator('#inspector-body').getByText(newMessage, { exact: true }).waitFor();
     assert.equal(
       await noteField.inputValue(),
