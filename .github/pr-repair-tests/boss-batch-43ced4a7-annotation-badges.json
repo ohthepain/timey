@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "Issue annotations retain history and drive badge filters and attention order",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--investigative-grouping", "--issue-annotations"],
+  "source": {
+    "attemptId": "59ee8bc8-0a21-4c3c-95f2-24ee5ccfcb55",
+    "checkout": "164c34b5431c872deedace34dc4bef6b00132a9b",
+    "tree": "ff489b4e6e85dcd78ecbc96861b58c9abd0cd01d"
+  }
+}

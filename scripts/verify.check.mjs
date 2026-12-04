@@ -299,9 +299,9 @@ void test('CI assembles passing evidence across rerun jobs only for one exact sn
   assert.equal(summary.checkpoint, 'verification');
   assert.equal(summary.passed, true);
   const browser = summary.checks.find(({ name }) => name === 'browser');
-  assert.match(readFileSync(browser.log, 'utf8'), /PASS Flow fixture\nPASS Flow fixture\nPASS Flow fixture/);
-  assert.equal(browser.artifacts.length, 6);
-  assert.deepEqual(browser.command, ['CI', 'flow-browser-1', 'flow-browser-1b', 'flow-browser-2']);
+  assert.equal(readFileSync(browser.log, 'utf8'), Array(4).fill('PASS Flow fixture').join('\n'));
+  assert.equal(browser.artifacts.length, 8);
+  assert.deepEqual(browser.command, ['CI', 'flow-browser-1', 'flow-browser-1b', 'flow-browser-2', 'flow-browser-2b']);
   assert.ok(browser.artifacts.every(({ path, sha256 }) => sha256 === digest(readFileSync(path))));
   const factory = summary.checks.find(({ name }) => name === 'factory');
   assert.equal(readFileSync(factory.log, 'utf8'), 'ℹ tests 1\nℹ tests 1');
@@ -865,7 +865,7 @@ if (part === '--ci-part=1b') process.exitCode = 1;
   assert.equal(result.status, 1);
   assert.equal(factory.passed, true);
   const browsers = summary.checks.filter(({ name }) => name.startsWith('flow-browser-'));
-  assert.equal(browsers.length, 3);
+  assert.equal(browsers.length, 4);
   const parts = browsers.map(({ passed, artifacts }) => [
     JSON.parse(readFileSync(artifacts[0].path, 'utf8')).part,
     passed,
@@ -873,7 +873,8 @@ if (part === '--ci-part=1b') process.exitCode = 1;
   assert.deepEqual(Object.fromEntries(parts), {
     '--ci-part=1a': true,
     '--ci-part=1b': false,
-    '--ci-part=2': true,
+    '--ci-part=2a': true,
+    '--ci-part=2b': true,
   });
 });
 

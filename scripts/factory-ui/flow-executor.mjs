@@ -28,6 +28,8 @@ import { approvalOptions, scopedCommandApproval } from './approval-options.mjs';
 import { conversationState, saveConversationState, appendMessage } from './conversation-store.mjs';
 import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
 import { executionBlockSkill } from './issue-execution-settings.mjs';
+import { mergeRepairExecutionSettings } from './merge-repair-settings.mjs';
+import { readProjectPreferences } from './project-preferences.mjs';
 import { retainSourceIssueEvidence } from './flow-source-evidence.mjs';
 import { rejectedOversizedAttempt } from './flow-reconciliation.mjs';
 import { branchCreationFailed, insideManagedCheckout, prepareMissingWorkCheckout } from './flow-workspace.mjs';
@@ -345,7 +347,7 @@ async function sharedSourceWorkspace(service, ctx, record) {
       'The restored checkpoint changed. Reconcile its local edits.'
     );
     saved = restored;
-  } else if (ctx.block.kind === 'work' && sourceRunner && !sourceIsLocal) {
+  } else if (ctx.block?.kind === 'work' && sourceRunner && !sourceIsLocal) {
     throw Error(
       'The saved issue checkout belongs to another runner. Retry Work there or synchronize its source first.'
     );
@@ -695,15 +697,28 @@ function commandArtifacts(definition, result) {
 }
 
 async function runMergeRepair(service, ctx, owned, options, error, round, record) {
-  const repair = await runMergeModel(
-    service,
-    { ...ctx, continuing: ctx.continuing || error.resumeRepair || round > 1 },
-    owned,
-    {
+  if (error.code !== 'ci-failure')
+    return runMergeModel(service, { ...ctx, continuing: ctx.continuing || error.resumeRepair || round > 1 }, owned, {
       ...options,
       repair: { ...record, error, round },
-    }
-  );
+    });
+  return runMergeTestRepair(service, ctx, owned, options, error, round, record);
+}
+
+async function runMergeTestRepair(service, ctx, owned, options, error, round, record) {
+  const overrides = readProjectPreferences(service.root).mergeRepairs.values;
+  const settings = mergeRepairExecutionSettings(service, ctx.issue, ctx.flow, ctx.block, overrides);
+  const repairContext = {
+    ...ctx,
+    continuing: ctx.continuing || error.resumeRepair || round > 1,
+    block: { ...ctx.block, skill: settings.skill, skillExplicit: true },
+    attempt: { ...ctx.attempt, modelSettings: { model: settings.model, effort: settings.effort } },
+  };
+  (ctx.attempt.details ??= []).push({ key: 'mergeRepairSettings', value: { round, ...settings } });
+  const repair = await runMergeModel(service, repairContext, owned, {
+    ...options,
+    repair: { ...record, error, round },
+  });
   if (repair.factoryBug)
     throw Object.assign(Error(repair.summary), { factoryBug: repair.factoryBug, evidence: repair.evidence });
   return repair;

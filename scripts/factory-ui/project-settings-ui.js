@@ -11,6 +11,7 @@
     ['postgres', 'Postgres'],
     ['asset-storage', 'Asset Storage'],
     ['providers', 'AI providers', 'AI'],
+    ['merge-repairs', 'Merge Repairs'],
     ['skills', 'Skills'],
     ['prompts', 'Prompts'],
     ['hotkeys', 'Hotkeys'],
@@ -591,6 +592,21 @@
           ''
         )}<button class="small-button" type="button" data-restore-hotkeys>Restore defaults</button>${saveButton}</form>`;
     }
+    function renderMergeRepairs() {
+      const { values: selected, choices } = data.mergeRepairs;
+      const field = (key, label) =>
+        `<label class="field">${label}<select name="${key}"><option value=""${selected[key] ? '' : ' selected'}>Use issue settings</option>${choices[
+          key
+        ]
+          .map(
+            ({ value, label: choiceLabel }) =>
+              `<option value="${esc(value)}"${value === selected[key] ? ' selected' : ''}>${esc(choiceLabel || value)}</option>`
+          )
+          .join(
+            ''
+          )}</select></label><p>When unset, this uses the issue’s effective ${label.toLowerCase()} after normal Merge settings are resolved.</p>`;
+      return `<h3>Merge test repairs</h3><p>These optional settings apply only when Merge dispatches a worker to repair failed tests. They do not change ordinary Work, branch conflict repair, or other Merge operations.</p><form data-settings-form>${field('skill', 'Skill')}${field('model', 'Model')}${field('effort', 'Reasoning effort')}${saveButton}</form>`;
+    }
     function renderApp() {
       const settings = data.settings;
       const field = (key, label) =>
@@ -645,6 +661,7 @@
       skills: renderSkills,
       prompts: renderPrompts,
       hotkeys: renderHotkeys,
+      'merge-repairs': renderMergeRepairs,
     };
     function render() {
       navigation();
@@ -727,6 +744,7 @@
         issues: '/api/folder-settings?project=true',
         prompts: '/api/project-preferences',
         hotkeys: '/api/project-preferences',
+        'merge-repairs': '/api/project-preferences',
         skills: '/api/project-discuss-skills?all=true',
       };
       try {
@@ -790,6 +808,7 @@
               ),
             }),
           hotkeys: () => post('/api/project-preferences', { revision: data.revision, hotkeys: fields }),
+          'merge-repairs': () => post('/api/project-preferences', { revision: data.revision, mergeRepairs: fields }),
           storage: () => saveStoreSettings(fields),
           'run-capacity': () =>
             post('/api/project-settings', {

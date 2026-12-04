@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Manual Fixed accepts retained Flow investigation evidence after confirmed delivery",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=2",
+    "--issue-header-close",
+    "--manual-fixed-investigation"
+  ],
+  "source": {
+    "attemptId": "42242507-fdee-49da-a225-7e9ed5d7a9b0",
+    "checkout": "496b77959a6ce68d545e748811dc027cb5a9ba38",
+    "tree": "a0228257587a1ccb9e14a6650699914be7c56ca7"
+  }
+}

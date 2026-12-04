@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import flowIntegration from './flow-integration-tests.json' with { type: 'json' };
 import { normalizeFocusedTests } from './verify-merge-checks.mjs';
 
@@ -81,6 +82,17 @@ function isCaseName(name) {
   return typeof name === 'string' && name.trim() && !/[\r\n]/.test(name);
 }
 
+function replayCommand(test) {
+  const command = test.command;
+  const auditBase = Array.isArray(command) ? command.at(-1) : null;
+  const checkpoint = ['node', 'scripts/verify.mjs', '--work-checks', '--base', auditBase];
+  if (test.version === 2 && isDeepStrictEqual(command, checkpoint)) {
+    assert.match(auditBase, /^[a-f0-9]{40}$/, 'Record the full audit base SHA.');
+    return command;
+  }
+  return normalizeFocusedTests([command])[0];
+}
+
 function replay({ expectedTests, timeoutMs: timeout = 120_000 }, [command, ...args]) {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
@@ -114,7 +126,7 @@ if (!tests.length) {
   for (const test of tests) {
     if (typeof test.name !== 'string' || !test.name.trim() || /[\r\n]/.test(test.name))
       throw Error('Each PR repair test needs a single-line name.');
-    [test.command] = normalizeFocusedTests([test.command]);
+    test.command = replayCommand(test);
     validateExpectedTests(test, test.command);
   }
   for (const test of tests) {

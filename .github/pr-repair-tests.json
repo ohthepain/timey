@@ -3,6 +3,36 @@
   "sourceRun": "https://github.com/ohthepain/timey/actions/runs/45891770368/job/140159002116",
   "tests": [
     {
+      "name": "Merge and Close retain the timing replay and repair turn after a target refresh",
+      "expectedTests": ["Merge and Close retain the timing replay and repair turn after a target refresh"],
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=^Merge and Close retain the timing replay and repair turn after a target refresh$",
+        "scripts/flow-executor.check.mjs"
+      ]
+    },
+    {
+      "name": "Merge retains repaired check results and earlier Work proof through the Artifact store",
+      "expectedTests": ["Merge retains repaired check results and earlier Work proof through the Artifact store"],
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=^Merge retains repaired check results and earlier Work proof through the Artifact store$",
+        "scripts/flow-executor.check.mjs"
+      ]
+    },
+    {
+      "name": "Merge gates the candidate push on a saved repair check and then waits for required GitHub CI",
+      "expectedTests": ["Merge gates the candidate push on a saved repair check and then waits for required GitHub CI"],
+      "command": [
+        "node",
+        "--test",
+        "--test-name-pattern=^Merge gates the candidate push on a saved repair check and then waits for required GitHub CI$",
+        "scripts/flow-executor.check.mjs"
+      ]
+    },
+    {
       "name": "Work Markdown reloads when run without the folder capture predecessor",
       "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2", "--work-markdown"]
     },
@@ -60,14 +90,12 @@
       ]
     },
     {
-      "name": "Merge retains the final candidate observations and earlier Work proof through the Artifact store",
-      "expectedTests": [
-        "Merge retains the final candidate observations and earlier Work proof through the Artifact store"
-      ],
+      "name": "Merge retains repaired check results and earlier Work proof through the Artifact store",
+      "expectedTests": ["Merge retains repaired check results and earlier Work proof through the Artifact store"],
       "command": [
         "node",
         "--test",
-        "--test-name-pattern=^Merge retains the final candidate observations and earlier Work proof through the Artifact store$",
+        "--test-name-pattern=^Merge retains repaired check results and earlier Work proof through the Artifact store$",
         "scripts/flow-executor.check.mjs"
       ]
     },
