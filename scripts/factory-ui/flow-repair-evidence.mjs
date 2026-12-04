@@ -517,6 +517,7 @@ export function mergeRepairHistory(folder, attemptId, log) {
       save();
       return {
         folder: directory,
+        comparisonTarget: revision.comparisonTarget,
         conversation: record.conversation,
         finish(outcome) {
           record.finishedAt = new Date().toISOString();

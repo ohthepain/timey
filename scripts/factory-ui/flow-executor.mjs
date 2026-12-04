@@ -902,6 +902,7 @@ function modelPrompt(ctx, options) {
     failure: options.repair.error.message,
     resumedFrom: options.repair.error.resumeRepair,
     failedRevision: options.repair.error.failedRevision,
+    comparisonTarget: options.repair.comparisonTarget,
     conflict: options.repair.error.conflict,
     ciRuns: options.repair.error.githubRuns,
     evidence: options.repair.evidence,

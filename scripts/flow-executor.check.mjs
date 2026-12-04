@@ -2786,6 +2786,7 @@ test('Merge preserves each GitHub browser failure and pushes all three repair ca
     assert.match(prompt, /do not duplicate full-suite runs/);
     assert.match(prompt, /Closure waited for background resource checks/);
     const repairInput = JSON.parse(prompt);
+    assert.equal(repairInput.comparisonTarget, f.git('rev-parse', 'dev'));
     for (const item of repairInput.evidence) {
       assert.ok(item.path.startsWith(checkout + '/'), 'Repair evidence must be readable inside the issue checkout');
       assert.ok(existsSync(item.path));

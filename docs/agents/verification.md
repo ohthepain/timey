@@ -796,9 +796,12 @@ For a Node command with a test-name filter, record every expected case's exact
 name in `expectedTests`. This array applies to single and grouped checks. Early
 checks require a passing case result for each name before printing the record's
 pass marker.
-`pnpm run test:pr-repair` runs checks
-by name and stops at the first failure. CI runs changed records before broad
-verification. The version 1 file remains readable for historic entries.
+From the committed repair candidate, run
+`node scripts/pr-repair-tests.mjs --base <comparisonTarget>` with the comparison
+commit in the Merge repair handoff. This runs the changed records that GitHub
+checks before broad verification. Use `pnpm run test:pr-repair` for a replay of
+the full repair archive. Both commands stop at the first failure. The version 1
+file remains readable for historic entries.
 For a version 2 record that needs a longer browser replay, set `timeoutMs` to
 an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt

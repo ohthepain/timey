@@ -65,6 +65,12 @@ record focused commands and results, and return the committed repair promptly
 so Factory can push it for GitHub's required checks. Avoid duplicate full-suite runs and
 unrelated cleanup. Merge promptly once required checks and approvals pass.
 
+When a Timey PR repair record changes, reproduce the saved failing case first.
+After committing, run `node scripts/pr-repair-tests.mjs --base <comparisonTarget>`
+using the comparison commit provided in the handoff. This runs the records
+GitHub selects for the PR. The unscoped `pnpm run test:pr-repair` replays the
+entire archive and belongs to archive maintenance.
+
 When a focused browser scenario writes an observation JSON with a source commit,
 source tree, and environment, return it in `files.result`. Run the check on the
 clean, committed repair candidate.
