@@ -57,7 +57,23 @@ test('Merge timing inspection shows observed coverage, gaps, and links to the or
     { phase: 'ci-queue', finishedAt: start, unknown: 'missing start or finish timestamp' },
     { phase: 'unattributed', elapsedMs: 30000 },
   ];
-  const report = { attemptId: 'second', elapsedMs: 90000, coveredMs: 60000, unclassifiedMs: 30000, intervals };
+  const bossDelivery = [
+    {
+      issueId: 'child',
+      batchIssueId: 'batch',
+      contribution: { revision: 'integrated-commit' },
+      slotWait: { startedAt: start, finishedAt: finish, elapsedMs: 60000 },
+      batchToTarget: { startedAt: finish, elapsedMs: null },
+    },
+  ];
+  const report = {
+    attemptId: 'second',
+    elapsedMs: 90000,
+    coveredMs: 60000,
+    unclassifiedMs: 30000,
+    intervals,
+    bossDelivery,
+  };
   const data = {
     current: { content: JSON.stringify(report) },
     old: { content: JSON.stringify({ attemptId: 'first', intervals: [handoff] }) },
@@ -102,6 +118,10 @@ test('Merge timing inspection shows observed coverage, gaps, and links to the or
   assert.match(timing.textContent, /CI run 12345/);
   assert.match(timing.textContent, /CI attempt 2/);
   assert.match(timing.textContent, /Unknown gap/);
+  const deliveryRows = timing.querySelectorAll('table[aria-label="Boss delivery timing"] tbody tr');
+  assert.match(deliveryRows[0].textContent, /Boss slot wait[\s\S]+60 s/);
+  assert.match(deliveryRows[1].textContent, /Batch to target[\s\S]+Unknown[\s\S]+integrated-commit/);
+  assert.equal(deliveryRows[1].querySelector('a').getAttribute('href'), '/?issue=batch');
   const related = timing.querySelector('[data-timing-row]');
   assert.equal(
     window.document.getElementById(related.dataset.timingRow).querySelector('th').textContent.includes('Local suite'),

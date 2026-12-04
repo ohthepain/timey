@@ -88,7 +88,7 @@ import { blockerKey, permissionFailure, repairableBlocker } from './strategy-rep
 import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
-import { mergeTiming } from './flow-merge-timing.mjs';
+import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { mergeConflictJournal, requireConflictResolution } from './flow-merge-conflicts.mjs';
 import {
@@ -542,13 +542,14 @@ function requireSeparateQueuePR(service, workspace, target, head) {
 async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize) {
   const { head, target } = readiness;
   const identity = mergeWriteIdentity(pr, head, target);
+  if (state.batch) identity.slotWait = state.timing.bossSlotWait();
   if (state.batchFinal) identity.tested = verifiedBatchIdentity(workspace, state, head, target);
   if (state.rejoin) identity.rejoin = state.rejoinProof;
   const attempt = ctx.attempt.id;
   const markWrite = () => state.boss?.markWrite(attempt, identity);
   await state.boss?.grant(attempt, identity);
   const candidate = { ...timingOf(state.candidate), pr: pr.number };
-  return recordMergeConfirmation(state.timing, candidate, () =>
+  const result = await recordMergeConfirmation(state.timing, candidate, () =>
     requestVerifiedMerge(provider, workspace, pr, readiness, {
       refreshTarget,
       signal: ctx.signal,
@@ -558,6 +559,7 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
         state.timing.mark('confirmation-resume', { ...candidate, reason: 'observe-merge-outcome' }),
     })
   );
+  return { ...result, slotWait: identity.slotWait };
 }
 
 function mergeWriteIdentity(pr, head, target) {
@@ -1097,6 +1099,7 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     orderedBrowserReplays: state.orderedBrowserReplays,
     repairBrowserProof,
     ...receiptReplays(state, replayCommit),
+    bossDelivery: state.bossDeliveryTiming,
     fullSuite: retainedBatchSuite(result.batchDelivery),
     rejoin: result.rejoin,
     compatibility: state.compatibility.get(replayCommit + ':' + comparisonTarget),
@@ -2062,25 +2065,38 @@ function mergeOrRecover(service, ctx, workspace, provider, lookup, invoke, optio
 }
 
 async function completeBatchMerge(state, ctx, workspace, provider, completed, outcome) {
-  const { batch } = state;
-  if (!outcome.result.revision) return completed(state.pr, outcome);
+  const { result } = outcome;
+  if (!result.revision) return completed(state.pr, outcome);
   if (state.batchFinal) {
-    await recordBatchDelivery(state, ctx, workspace, provider, outcome.result);
-    outcome.result.bossContributions = state.bossContributions;
+    await recordBatchDelivery(state, ctx, workspace, provider, result);
+    result.bossContributions = state.bossContributions;
+    retainBossDeliveryTiming(
+      state,
+      Object.entries(state.batchFinal.included).map(([id, contribution]) =>
+        bossDeliveryTiming(id, ctx.issue.id, contribution, result.batchDelivery)
+      )
+    );
   }
-  await recordRejoinedContribution(provider, state.rejoinProof, outcome.result);
-  if (batch) {
-    outcome.result.batch = { issue: batch.issue, branch: batch.branch };
-    state.timing.begin('batch-delivery-wait', {
-      revision: outcome.result.head,
-      tree: commitIdentity(workspace, outcome.result.head).tree,
-      target: outcome.result.target,
-      batchIssueId: batch.issue,
-    });
-    outcome.result.repaired = state.repairHistory.hasRepairs;
-    outcome.summary = 'Integrated into the Boss batch.';
-  }
+  await recordRejoinedContribution(provider, state.rejoinProof, result);
+  recordBatchContribution(state, ctx, outcome);
   return completed(state.pr, outcome);
+}
+
+function recordBatchContribution(state, ctx, outcome) {
+  const { batch } = state;
+  if (!batch) return;
+  const { result } = outcome;
+  result.batch = { issue: batch.issue, branch: batch.branch };
+  result.repaired = state.repairHistory.hasRepairs;
+  outcome.summary = 'Integrated into the Boss batch.';
+  retainBossDeliveryTiming(state, [
+    bossDeliveryTiming(ctx.issue.id, batch.issue, { ...result, attemptId: ctx.attempt.id }),
+  ]);
+}
+
+function retainBossDeliveryTiming(state, entries) {
+  state.bossDeliveryTiming = entries;
+  state.timing.bossDelivery(entries);
 }
 
 function recordBatchDelivery(state, ctx, workspace, provider, result) {
@@ -2387,7 +2403,7 @@ async function observeBossWrite(ctx, provider, workspace, lookup, write) {
   if (!pr.merged_at) return 'rejected';
   const scoped = branch === provider.config.target ? provider : batchProvider(provider, branch);
   const ready = await scoped.ready(pr, workspace.branch, write.head);
-  return { ...ready.merge, pr: write.pr, head: write.head, target: write.target };
+  return { ...ready.merge, pr: write.pr, head: write.head, target: write.target, slotWait: write.slotWait };
 }
 
 function expectedWriteBranch(ctx, pr, write) {
