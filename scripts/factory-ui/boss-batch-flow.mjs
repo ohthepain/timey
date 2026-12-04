@@ -5,6 +5,9 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { stringify } from 'yaml';
 import { recordDeliveryMessage } from './boss-chat.mjs';
+import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { BossDelivery } from './boss-delivery.mjs';
+import { deliveryTarget } from './flow-block-data.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { assertFlowRemote } from './flow-delivery.mjs';
 import { makeBlock, newFlow } from './flow-store.mjs';
@@ -86,6 +89,26 @@ export async function prepareBatchWorkspace(service, flow, config, batch) {
   if (!existsSync(checkout)) await restoreBatchCheckout(root, config.remote, branch, checkout);
   requireBatchCheckout(checkout, branch, batch.included);
   return { checkout, branch, base: flow.workspace?.base ?? git(checkout, 'rev-parse', 'HEAD') };
+}
+
+export async function prepareMissingBatchWorkspace(service, flow, kind) {
+  if (!needsBatchWorkspace(flow, kind)) return;
+  const config = bossDeliveryConfig(service.root);
+  const batch = await eligibleBatch(service, flow, config);
+  flow.workspace = await prepareBatchWorkspace(service, flow, config, batch);
+}
+
+function needsBatchWorkspace(flow, kind) {
+  return ['publish', 'merge'].includes(kind) && flow.bossBatch && !flow.workspace?.checkout;
+}
+
+async function eligibleBatch(service, flow, config) {
+  const store = service.projectStores?.coordination;
+  requireThat(config && store, 'Boss coordination must be available to prepare this batch checkout.');
+  const boss = new BossDelivery(store, config.repository, deliveryTarget(flow).branch);
+  const batch = await boss.batch(flow.issueId, { final: true });
+  requireThat(batch?.id === flow.bossBatch, 'Earlier Boss batches must finish before this sealed batch can merge.');
+  return batch;
 }
 
 function requireBatchCheckout(checkout, branch, included) {

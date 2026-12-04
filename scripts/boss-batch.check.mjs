@@ -529,6 +529,23 @@ async function batchMergeNotices(boss) {
     .map(({ text }) => text);
 }
 
+test('issue refresh includes a Boss contribution without a confirmed merge', async (t) => {
+  const { service } = captureFixture(t);
+  const flows = createIssueFlows(service);
+  t.after(() => flows.close());
+  const issueId = '20261025-existing';
+  const { issues } = await flows.view();
+  const status = issues.find(({ id }) => id === issueId).status;
+  const flow = flows.read(flows.selected(issueId));
+  flow.bossContribution = { branch: 'boss/batch/pending' };
+  await flows.store.save(flow, flow.revision);
+
+  const refreshed = await flows.view();
+  assert.equal(refreshed.issues.find(({ id }) => id === issueId).status, status);
+  const selected = await flows.view(issueId, { selectedOnly: true });
+  assert.equal(selected.issues.find(({ id }) => id === issueId).status, status);
+});
+
 test('published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement', async (t) => {
   const f = await fixture(t, { withLockfile: true });
   const world = repositoryWorld(f.root);
@@ -557,9 +574,8 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.equal(a.summary, 'Integrated into the Boss batch.');
   assert.equal(b.summary, a.summary);
   const integratedFlow = { target: { branch: target }, blocks: [], merged: a.result };
-  const activation = { at: '2026-11-30T00:00:00Z' };
   const pendingContribution = await f.boss.contribution(first.issue);
-  assert.equal(resolvedDelivery(integratedFlow, activation, pendingContribution), undefined);
+  assert.equal(resolvedDelivery(integratedFlow, pendingContribution), undefined);
   const integrated = mergedIssueState(integratedFlow, pendingContribution);
   assert.equal(integrated.readOnly, true);
   assert.equal(integrated.batchDeliveryPending, true);
@@ -654,8 +670,18 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Delivered');
   assert.equal((await restarted.boss.contribution(second.issue)).status, 'Delivered');
   const deliveredContribution = await resumed.boss.contribution(first.issue);
-  assert.equal(resolvedDelivery(integratedFlow, activation, deliveredContribution)?.revision, stored.delivery.revision);
-  assert.equal(resolvedDelivery(integratedFlow, { at: '2026-12-02T00:00:00Z' }, deliveredContribution), undefined);
+  assert.equal(resolvedDelivery(integratedFlow, deliveredContribution)?.revision, stored.delivery.revision);
+  assert.equal(resolvedDelivery(integratedFlow, { ...deliveredContribution, issue: 'another-batch' }), undefined);
+  assert.equal(resolvedDelivery(integratedFlow, { ...deliveredContribution, status: 'Deferred' }), undefined);
+  const batchFlow = { target: { branch: target }, blocks: [], bossBatch: batch.id, merged: final.result };
+  assert.equal(resolvedDelivery(batchFlow)?.revision, stored.delivery.revision);
+  const { branch: _branch, mergedAt: _mergedAt, ...legacyDelivery } = stored.delivery;
+  batchFlow.merged = { ...final.result, batchDelivery: legacyDelivery };
+  assert.equal(resolvedDelivery(batchFlow)?.revision, stored.delivery.revision);
+  const { branch: _finalBranch, ...legacyFinalMerge } = batchFlow.merged;
+  batchFlow.merged = { ...legacyFinalMerge, mergeOrigin: 'factory-confirmed' };
+  batchFlow.destination = { branch: target, pr: final.result.pr };
+  assert.equal(resolvedDelivery(batchFlow)?.revision, stored.delivery.revision);
   const delivered = mergedIssueState(integratedFlow, deliveredContribution);
   assert.equal(delivered.batchDeliveryPending, false);
   assert.equal(delivered.readOnly, true);
@@ -882,6 +908,58 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   t.diagnostic(JSON.stringify({ repair: repair.failure.revision, delivered: stored.delivery }));
 });
 
+test('Final Boss Merge starts repair of a published failed shard before repeating local checks', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
+  const failedHead = world.prs.get(finalPR.number).head.sha;
+  const name = 'Non-browser tests (1/2)';
+  const endpoint = `repos/${repository}/actions/jobs/88`;
+  const gh = world.provider.gh;
+  world.provider.gh = function (args) {
+    if (args[1]?.endsWith('/actions/runs/77'))
+      return JSON.stringify({ head_sha: failedHead, run_attempt: 1, status: 'in_progress' });
+    if (args[1] === endpoint)
+      return JSON.stringify({
+        id: 88,
+        run_id: 77,
+        run_attempt: 1,
+        head_sha: failedHead,
+        status: 'completed',
+        conclusion: 'failure',
+        name,
+      });
+    if (args[1] === endpoint + '/logs') return 'AssertionError: disposable hosted check failed.';
+    if (args[1] === 'download') throw Error('Shard artifact unavailable');
+    return gh.call(this, args);
+  };
+  world.onReady((pr) => {
+    if (pr.head.sha !== failedHead) return;
+    throw Object.assign(Error('The completed hosted shard failed.'), {
+      code: 'ci-failure',
+      earlyVerificationFailure: true,
+      githubChecks: [{ name, url: `https://github.com/${repository}/actions/runs/77/job/88` }],
+    });
+  });
+  const runs = [];
+  let repaired = false;
+  const result = await runMerge(f, world, finalPR, 'early-shard-repair', runs, {
+    batch,
+    verifyLocal() {
+      assert.equal(repaired, true, 'Begin repair before repeating local checks on a known failing candidate.');
+    },
+    repair(error) {
+      assert.match(readFileSync(error.evidence.at(-1).path, 'utf8'), /disposable hosted check failed/);
+      assert.equal(runs.length, 0);
+      repaired = true;
+      addChange(finalPR.checkout, 'repair.txt');
+      return {};
+    },
+  });
+  assert.notEqual(result.result.head, failedHead);
+  assert.equal(result.result.revision, world.refs.get(target));
+});
+
 test('Final Boss Merge opens its own PR after local verification and reuses the result on the same candidate', async (t) => {
   const f = await fixture(t);
   const world = repositoryWorld(f.root);
@@ -1060,6 +1138,10 @@ test('An unresolved full suite failure leaves the final batch and repair branche
   const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
   world.prs.delete(finalPR.number);
   delete finalPR.number;
+  const findIssueBranchPR = world.provider.findIssueBranchPR;
+  world.provider.findIssueBranchPR = async function (branch) {
+    return (await findIssueBranchPR.call(this, branch)) ?? null;
+  };
   const refs = new Map(world.refs);
   const prs = new Map(world.prs);
   const progress = [];
@@ -1071,15 +1153,17 @@ test('An unresolved full suite failure leaves the final batch and repair branche
       onProgress(message) {
         progress.push(message);
       },
-      verifySuite() {
-        throw Object.assign(Error('The full local suite failed.'), { verificationFailure: {} });
-      },
+      verifySuite: disposableSuite(() => true),
       repair() {
         addChange(finalPR.checkout, 'unsuccessful-repair.txt');
         return {};
       },
     }),
-    /held the batch|repair attempts/
+    (error) => {
+      assert.match(error.message, /held the batch|repair attempts/);
+      assert.equal(evidenceJson(error, 'Disposable full suite').checks[0].passed, false);
+      return true;
+    }
   );
   assert.ok(progress.some((message) => message.includes('does not identify a supported focused command')));
   assert.ok(runs.length > 1, 'The repaired candidate needs another full verification.');
@@ -1699,6 +1783,48 @@ test('protected batch branches require their intended GitHub Actions job before 
   await assert.rejects(final.targetFreshnessProtection(), /without bypass/);
 });
 
+test('manual Boss batch Merge waits for earlier delivery and prepares an eligible checkout', async (t) => {
+  const { root, service } = captureFixture(t);
+  const head = git(root, 'rev-parse', 'HEAD');
+  const config = { provider: 'github', repository, target, remote: 'origin' };
+  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  const runs = [];
+  const flows = createIssueFlows(service, conversationBatchOptions({}, runs));
+  t.after(() => flows.close());
+  await ensureProjectStores(service, { fresh: true });
+  const boss = new BossDelivery(service.projectStores.coordination, repository, target);
+  await boss.enable();
+  const earlier = generateBatch('earlier');
+  const batch = generateBatch('waiting', { included: { fixture: { pr: 1, revision: head, head } } });
+  await boss.update((state) => {
+    state.batches = [earlier, batch];
+  });
+  git(root, 'branch', batch.branch, head);
+  const issue = await flows.prepareBossBatch(config, batch);
+  const read = () => flows.read(issue);
+  const start = () =>
+    flows.action({
+      action: 'start',
+      issueId: batch.issue,
+      blockId: 'merge',
+      confirmed: true,
+      revision: read().revision,
+    });
+
+  await assert.rejects(start(), /Earlier Boss batches must finish/);
+  assert.equal(read().workspace, null);
+  assert.equal(read().blocks.find(({ kind }) => kind === 'merge').attempts.length, 0);
+
+  await boss.update((state) => {
+    state.batches[0].delivery = { pr: 10 };
+  });
+  await start();
+  await flows.active.get(batch.issue)?.task;
+  assert.equal(read().workspace.branch, batch.branch);
+  assert.deepEqual(runs, ['merge']);
+});
+
 function generateBatch(id, extra = {}) {
   return {
     id,
@@ -1760,12 +1886,12 @@ for (const coverage of ['missing', 'matching', 'reused']) {
     const config = { repository, target, remote: 'origin' };
     let flows = createIssueFlows(service, opts);
     await ensureProjectStores(service, { fresh: true });
-    await writeConversationContribution(root, service, flows);
     const older = generateBatch('previous', { delivery: { pr: 10 }, issueReady: true });
     const batch = generateBatch('current', {
       issueReady: true,
       included: { [conversationChild.id]: { pr: 1, revision: verificationCommit, head: verificationCommit } },
     });
+    await writeConversationContribution(root, service, flows, { batch });
     git(root, 'branch', batch.branch, checkoutRevision);
     await flows.prepareBossBatch(config, older);
     await flows.prepareBossBatch(config, batch);
@@ -2093,10 +2219,12 @@ async function verifyContributionLink(root, service, flows, batch, issueId) {
   assert.equal(integrated.issue, batch.issue);
   assert.equal(integrated.issueReady, true);
   await boss.update(({ batches }) => {
-    batches[0].delivery = { pr: 20 };
+    batches[0].delivery = { pr: 20, revision: 'previously-delivered-batch' };
   });
-  const delivered = (await flows.view(issueId)).issue.bossBatch;
+  const view = await flows.view(issueId);
+  const delivered = view.issue.bossBatch;
   assert.deepEqual(delivered, { ...integrated, status: 'Delivered' });
+  assert.equal(view.issues.find(({ id }) => id === issueId).status, 'resolved');
   return { issueId, batch: delivered.issue, states: [integrated.status, delivered.status] };
 }
 

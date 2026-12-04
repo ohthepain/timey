@@ -241,6 +241,10 @@ test-merge requests follow publication of the reconciled candidate.
 `node scripts/flow-browser.mjs --project-issues` exercises the Flow Issues queue
 and archival of saved issues.
 
+`node scripts/flow-browser.mjs --manual-close` checks the Resolved view's
+filtered Select all, cancellation, and both closure actions. It checks the
+saved Fixed decisions and Retro choices and confirms an unselected issue stays open.
+
 `node scripts/flow-browser.mjs --artifact-cleanup-actions` holds a Flow block and
 artifact cleanup open in a disposable project. It checks the header and Action
 list during the overlap and after a mocked S3 deletion, then saves
@@ -774,6 +778,8 @@ the window through the last retained outcome observation.
 A contribution awaiting batch delivery has an open interval linked by batch
 issue ID to the final batch Merge. Delivery after the contribution attempt
 ends is outside that attempt's elapsed time.
+When a final batch fails local verification before it has a PR, Merge retains
+the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
 reconciles the saved result and releases the interrupted runner's claim.
 `node --test scripts/project-stores-flow.check.mjs` checks both an already
@@ -794,16 +800,24 @@ after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
 reports failure after recording timings, before downloading or uploading an
-aggregate bundle. Successful suites still contribute to the verified candidate’s
+aggregate bundle. Successful suites still contribute to the verified candidate's
 combined evidence.
+Factory can start repairing a failed Verify job while the other jobs are still
+running. It checks the job's PR head and workflow attempt, then collects the
+completed job's diagnostics and any available suite artifact. Pull-request runs
+are grouped by candidate revision so publishing a repair leaves the older run's
+jobs running. The merge still requires the protected `test` check for the
+candidate being merged.
 **Re-run failed jobs** reuses passing results and evidence for the same
 candidate. A new commit starts a new verification run.
 
 Factory Merge waits 15 minutes by default after pushing the candidate or first
 seeing pending checks. Each completed Verify suite adds five minutes once for
-that PR head, up to 30 minutes from the start of the wait. Factory refreshes the
-PR and its checks once more when the deadline expires. Pending checks still
-block merge. The timeout does not cancel GitHub jobs.
+that PR head, up to 30 minutes from the start of the wait. If GitHub's Verify
+workflow is still running Early checks for that head at the initial deadline,
+Factory adds 15 minutes once. Factory refreshes the PR and its checks once more
+when the deadline expires. Pending checks still block merge. The timeout does
+not cancel GitHub jobs.
 
 `node --test scripts/strategy-provider-diagnostics.check.mjs` checks that
 Factory preserves the request ID on a GitHub GraphQL query error and marks it
@@ -838,6 +852,11 @@ predecessor scenarios, and return after focused proof so GitHub can check the re
 The `--issue-blocker-retries` scenario waits for the prior attempt to release
 the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
+The `--closure-review` scenario waits for the archive request to complete before
+checking the confirmation in Project Issues and deleting the archived report.
+The `--live-verification` scenario fills Run capacity before the second inquiry
+and checks that its queued Run request produces a new completed attempt with
+the proposal before reviewing permission.
 When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the

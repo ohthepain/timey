@@ -15,6 +15,10 @@
   align-items: center;
   gap: 5px;
 }
+.project-monitors {
+  flex-wrap: wrap;
+  min-width: 0;
+}
 .project-header-settings {
   grid-area: settings;
   justify-self: end;

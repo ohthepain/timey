@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Daily closure review retains independent reports through reopen and deletion",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=2",
+    "--reopen-or-archive",
+    "--connection-recovery",
+    "--merge-target-update",
+    "--retro-report",
+    "--closure-review"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "0d1bc35c-ab2b-4982-a7be-bb4ce25aa7c6",
+    "checkout": "f8e900d539b4b6c0af061027dcf49db45b97ebac",
+    "tree": "e07f5f1e8d181278fafe14081a26dc0832c47fac"
+  }
+}

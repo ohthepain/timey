@@ -1,6 +1,7 @@
 import { bossRunQueue } from '../boss-run-queue.mjs';
 import { groupChildScopes } from '../issue-group.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
+import { retainedBranchNumberFloor } from '../issue-numbers.mjs';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -499,7 +500,9 @@ export function createProjectStores({
       async allocateCatalog(op) {
         const input = op.value.input;
         const counter = await this.coordination.get('project/numbers');
-        const selected = input.number ?? Math.max(counter?.value.next || 1, this.legacyNextNumber());
+        const selected =
+          input.number ??
+          Math.max(counter?.value.next || 1, this.legacyNextNumber(), retainedBranchNumberFloor(this.root));
         assertStoreState(
           Number.isSafeInteger(selected) && selected > 0,
           'STORE_INVALID_NUMBER',

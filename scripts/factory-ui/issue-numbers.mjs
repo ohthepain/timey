@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { git } from './common.mjs';
 import { sharedIssueQueueEnabled } from './shared-issue-config.mjs';
 
 const filename = 'issue-numbers.json';
@@ -23,6 +24,7 @@ export function ensureIssueNumbers(root, ids) {
   if (acquired !== true) return acquired;
   try {
     const current = readRegistry(file);
+    if (!hasAllNumbers(current.issues, ids)) current.next = Math.max(current.next, retainedBranchNumberFloor(root));
     assignMissingNumbers(current, ids);
     saveRegistry(file, current);
     return mapNumbers(current, ids);
@@ -38,6 +40,14 @@ export function queueIssueNumbers(root, ids) {
 
 export function savedIssueNumbers(root, ids) {
   return mapNumbers(readRegistry(join(root, '.issues', filename)), ids);
+}
+
+export function retainedBranchNumberFloor(root) {
+  if (!existsSync(join(root, '.git'))) return 1;
+  const refs = git(root, 'for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/');
+  const branches = refs.matchAll(/^refs\/(?:heads|remotes\/.+)\/(?:codex|factory)\/issue-([1-9]\d*)(?:-|$)/gm);
+  const nextNumbers = Array.from(branches, ([, number]) => Number(number) + 1);
+  return nextNumbers.filter(Number.isSafeInteger).reduce((highest, next) => Math.max(highest, next), 1);
 }
 
 function acquireNumberLock(lock, file, ids) {

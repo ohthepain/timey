@@ -2264,7 +2264,7 @@ try {
     knownFacts: 'The browser can reproduce this on refresh.',
     constraints: 'Keep the original request and every attempt.',
   };
-  await check('Inspector resizing persists, supports the keyboard and respects both column bounds', async () => {
+  await check(flowBrowserScenarioNames['--inspector-resize'], async () => {
     const separator = page.locator('#inspector-resizer');
     const before = await page.locator('.inspector').boundingBox();
     const handle = await separator.boundingBox();
