@@ -357,7 +357,17 @@
   function initTests(container) {
     heading(container, 'Tests');
     const view = container.querySelector('[data-view]');
+    const sources = document.createElement('div');
+    sources.className = 'telemetry-controls';
+    sources.innerHTML =
+      '<button type="button" class="small-button" data-test-source="github" aria-pressed="true">GitHub Actions</button><button type="button" class="small-button" data-test-source="local" aria-pressed="false">Local failures</button>';
+    view.before(sources);
     const controls = testControls(container);
+    const local = document.createElement('section');
+    local.hidden = true;
+    local.innerHTML =
+      '<div class="telemetry-controls"><label>Search local tests or suites <input type="search" data-local-search></label><label>Sort by <select data-local-sort><option value="count">Failure count</option><option value="name">Test</option><option value="suite">Suite</option></select></label></div><div data-local-view></div>';
+    view.after(local);
     const switcher = layoutControls(controls);
     const detail = document.createElement('dialog');
     detail.innerHTML =
@@ -369,6 +379,29 @@
     source(container, '/api/project-tests', (data) => {
       state.data = data;
       render();
+    });
+    source(container, '/api/project-local-failures', (data) => {
+      local.dataset.failures = JSON.stringify(data.failures ?? []);
+      renderLocalFailures(local);
+    });
+    sources.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-test-source]');
+      if (!button) return;
+      const isLocal = button.dataset.testSource === 'local';
+      view.hidden = isLocal;
+      controls.hidden = isLocal;
+      switcher.hidden = isLocal;
+      local.hidden = !isLocal;
+      for (const item of sources.children) item.setAttribute('aria-pressed', String(item === button));
+    });
+    local.addEventListener('input', () => renderLocalFailures(local));
+    local.addEventListener('click', (event) => {
+      const item = event.target.closest('[data-local-failure]');
+      if (!item) return;
+      const test = JSON.parse(local.dataset.failures || '[]').find(({ id }) => id === item.dataset.localFailure);
+      if (!test) return;
+      detail.querySelector('section').innerHTML = localFailureDetails(test);
+      detail.showModal();
     });
     controls.addEventListener('input', (event) => {
       if (event.target.matches('[data-order]')) updateSort(state, event.target.value);
@@ -386,6 +419,43 @@
       render();
     });
     view.addEventListener('click', (event) => testClick(event, state, detail, render));
+  }
+
+  function renderLocalFailures(container) {
+    const query = container.querySelector('[data-local-search]').value.trim().toLocaleLowerCase();
+    const sort = container.querySelector('[data-local-sort]').value;
+    const rows = JSON.parse(container.dataset.failures || '[]')
+      .filter(({ name, suite }) => `${name} ${suite}`.toLocaleLowerCase().includes(query))
+      .sort((a, b) => (sort === 'count' ? b.failureCount - a.failureCount : a[sort].localeCompare(b[sort])));
+    container.querySelector('[data-local-view]').innerHTML = rows.length
+      ? `<table><thead><tr><th>Test</th><th>Suite</th><th>Failures</th><th>Latest assignment</th></tr></thead><tbody>${rows.map((row) => `<tr><td><button class="small-button" type="button" data-local-failure="${esc(row.id)}">${esc(row.name)}</button></td><td>${esc(row.suite)}</td><td>${number.format(row.failureCount)}</td><td>${esc(row.latestAssignment)}</td></tr>`).join('')}</tbody></table>`
+      : '<p>No local failures match this range and search.</p>';
+  }
+
+  function localObservationMarkup(observation) {
+    return `<li><time>${esc(date.format(new Date(observation.at)))}</time> · ${esc(observation.shard ?? observation.assignment ?? 'unknown')} · Issue ${observationIssueLink(observation)} · Run ${esc(observation.runId ?? 'unknown')}${observationEvidenceLink(observation)}</li>`;
+  }
+
+  function observationIssueLink(observation) {
+    if (!observation.issueId) return 'unknown';
+    return `<a href="/?issue=${encodeURIComponent(observation.issueId)}">${esc(observation.issueId)}</a>`;
+  }
+
+  function observationEvidenceLink(observation) {
+    if (!observation.evidence || !observation.issueId) return '';
+    return ` · <a href="/api/flow-file?issue=${encodeURIComponent(observation.issueId)}&amp;path=${encodeURIComponent(observation.evidence)}">Evidence</a>`;
+  }
+
+  function localFailureDetails(test) {
+    const groups = [...test.groups].sort((a, b) => Date.parse(b.observations[0].at) - Date.parse(a.observations[0].at));
+    return `<h2>${esc(test.name)}</h2><p>${esc(test.suite)} · ${number.format(test.failureCount)} counted failure groups</p>${groups
+      .map((group) => {
+        const observations = [...group.observations].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+        return `<section><h3>Snapshot ${esc(group.snapshot.slice(0, 12))} · ${number.format(group.count)} observation${group.count === 1 ? '' : 's'}</h3><ol>${observations
+          .map(localObservationMarkup)
+          .join('')}</ol></section>`;
+      })
+      .join('')}`;
   }
 
   function updateSort(state, key) {
