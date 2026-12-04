@@ -6,6 +6,9 @@ import { deliveryTarget, mergeAttemptPullRequest } from './flow-block-data.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { retainObservedBatchDelivery } from './flow-merge-identity.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
+import { retainRecoveredMergeEvidence } from './flow-recovered-evidence.mjs';
+
+const recovering = new Map();
 
 export async function savedAttemptFinish(stores, attemptId) {
   if (!stores || !attemptId) return;
@@ -175,7 +178,16 @@ export async function recoverDisconnectedMerge(flows, observed, ownership, envir
   const { issueId } = observed;
   const claim = await stores.coordination.get('claims/' + issueId);
   if (!sameOwner(claim?.value, ownership)) return;
-  return recoverOwnedMerge(flows, claim.value, environment);
+  return recoverOnce(flows, claim.value, environment);
+}
+
+function recoverOnce(flows, owner, environment) {
+  const { token } = owner;
+  const pending = recovering.get(token);
+  if (pending) return pending;
+  const recovery = recoverOwnedMerge(flows, owner, environment).finally(() => recovering.delete(token));
+  recovering.set(token, recovery);
+  return recovery;
 }
 
 async function recoverOwnedMerge(flows, owner, environment) {
@@ -202,7 +214,12 @@ async function recoverObservedMerge(flows, owner, environment) {
 
 async function finishRecoveredOutcome(flows, flow, owner, outcome) {
   const result = await recoverBatchResult(flows, flow, outcome.result);
-  if (result && !flows.active.has(owner.issueId)) return finishMergeConfirmation(flows, owner, { ...outcome, result });
+  if (!result || flows.active.has(owner.issueId)) return;
+  const saved = await retainRecoveredMergeEvidence(flows, flows.service.projectStores, flow, owner, {
+    ...outcome,
+    result,
+  });
+  if (!flows.active.has(owner.issueId)) return finishMergeConfirmation(flows, owner, saved);
 }
 
 function recoverBatchResult(flows, flow, result) {

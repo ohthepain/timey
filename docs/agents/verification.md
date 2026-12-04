@@ -400,13 +400,12 @@ must retain its text; `report-draft-restore.json` records the observed value.
 
 `node --test scripts/ai-text-bro.check.mjs` checks bro skill loading, a separate
 read-only rewrite, invalid input and provider failure.
-`node scripts/flow-browser.mjs --ai-text` checks that Copy and Bro appear flush
-beneath the AI text, stay visible as the pointer moves onto either button, and
-give back their layout space when the pointer leaves. It also checks clipboard
-contents, the blue active Bro toggle, restoring original text, caret and end
-insertion, and hovered-field hotkey routing. Automate me coverage checks a short
-message inside its scroller and an editable draft. The evidence directory contains
-`ai-text-controls.json` and screenshots of the hover and collapsed states.
+`node scripts/flow-browser.mjs --ai-text` and
+`node scripts/flow-browser.mjs --issue-discuss` check message actions in Project
+Discuss and Issue Discuss. They check hover Copy, the clipboard contents from
+the message menu, and the Bro request and result for the selected reply.
+The AI text scenario also checks original text restoration, hovered-field
+dictation, and the text controls on Automate me messages and editable drafts.
 The fixture injects model output and speech recognition.
 Live model quality and physical microphone recognition are not measured by it.
 The Factory refresh browser scenario checks that incoming AI text still follows
@@ -759,7 +758,10 @@ as it observes phases, starting before Boss admission. It retains the runner
 startup revision, the observed candidate, and the stage and code of a store
 failure even if Coordination is unavailable. Retry starts a new timing record
 and references the previous attempt. It leaves the original phase boundaries
-intact, including operations with no observed finish.
+intact, including operations with no observed finish. When a restart confirms
+that the linked PR already merged, recovery attaches the receipt and timing to
+the interrupted attempt before saving its result. It reuses matching local
+evidence and leaves unobserved timing intervals unknown.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
 and any observed Run queue wait. A Run wait before attempt entry is outside the
@@ -776,9 +778,14 @@ receipt gives the confirmed outcome and timestamp. A separate runner observation
 closes the confirmation interval when the runner receives the response. Open
 or missing boundaries remain unknown. The observed and unknown totals cover
 the window through the last retained outcome observation.
-A contribution awaiting batch delivery has an open interval linked by batch
-issue ID to the final batch Merge. Delivery after the contribution attempt
-ends is outside that attempt's elapsed time.
+Boss delivery timing links the contribution PR and merge revision to the final
+batch issue, PR, and target merge revision. The slot interval runs from the
+start of the contribution's Boss slot wait to the recorded grant. The
+batch-to-target interval uses the two PR merge timestamps. Each duration is
+unknown if either boundary is missing. The contribution's saved trace has an
+open delivery interval. The final batch's trace and delivery receipt report
+the intervals for each included issue. These intervals are separate from
+Merge attempt elapsed time.
 When a final batch fails local verification before it has a PR, Merge retains
 the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue

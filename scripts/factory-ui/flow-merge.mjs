@@ -4,11 +4,16 @@ import { bossContributionSnapshot, replayBossContributions } from './boss-batch-
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import {
   batchProvider,
+  batchRepairExpectation,
   bossBranchRevision,
+  findBatchRepair,
   mergeBatchRepair,
   prepareBatchPR,
   publishBatchRepair,
+  requireBatchRepairMerge,
   retargetBatchPR,
+  saveBatchRepairExpectation,
+  savedBatchRepairExpectation,
 } from './boss-batch-github.mjs';
 import { isolateBatchFailure, passedBatchChecks, removeInheritedDeferrals } from './boss-batch-isolation.mjs';
 import { recordBatchMergeStart, recordDeliveryMessage } from './boss-chat.mjs';
@@ -83,7 +88,7 @@ import { blockerKey, permissionFailure, repairableBlocker } from './strategy-rep
 import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
-import { mergeTiming } from './flow-merge-timing.mjs';
+import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { mergeConflictJournal, requireConflictResolution } from './flow-merge-conflicts.mjs';
 import {
@@ -537,13 +542,14 @@ function requireSeparateQueuePR(service, workspace, target, head) {
 async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, refreshTarget, authorize) {
   const { head, target } = readiness;
   const identity = mergeWriteIdentity(pr, head, target);
+  if (state.batch) identity.slotWait = state.timing.bossSlotWait();
   if (state.batchFinal) identity.tested = verifiedBatchIdentity(workspace, state, head, target);
   if (state.rejoin) identity.rejoin = state.rejoinProof;
   const attempt = ctx.attempt.id;
   const markWrite = () => state.boss?.markWrite(attempt, identity);
   await state.boss?.grant(attempt, identity);
   const candidate = { ...timingOf(state.candidate), pr: pr.number };
-  return recordMergeConfirmation(state.timing, candidate, () =>
+  const result = await recordMergeConfirmation(state.timing, candidate, () =>
     requestVerifiedMerge(provider, workspace, pr, readiness, {
       refreshTarget,
       signal: ctx.signal,
@@ -553,6 +559,7 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
         state.timing.mark('confirmation-resume', { ...candidate, reason: 'observe-merge-outcome' }),
     })
   );
+  return { ...result, slotWait: identity.slotWait };
 }
 
 function mergeWriteIdentity(pr, head, target) {
@@ -748,6 +755,7 @@ async function adoptBatchHead(ctx, workspace, pr, invoke, state) {
   if (remote !== pr.head.sha) throw pending('Waiting for the final PR to observe the integration branch.');
   if (includesCommit(workspace, local, remote)) return;
   requireCleanCandidate(workspace, local);
+  await checkRefreshedBatchRepair(ctx, workspace, state, local, remote);
   requireBatchFastForward(workspace, local, remote);
   await invoke('git', ['merge', '--ff-only', remote]);
 }
@@ -757,6 +765,17 @@ function requireBatchFastForward(workspace, local, remote) {
     includesCommit(workspace, remote, local) && treeOf(workspace) === commitIdentity(workspace, remote).tree,
     'The protected batch branch changed independently. Reconcile its candidate before merging.'
   );
+}
+
+async function checkRefreshedBatchRepair(ctx, workspace, state, local, remote) {
+  const provider = state.batchRepair;
+  const saved = savedBatchRepairExpectation(workspace, local);
+  const repair = await findBatchRepair(provider, ctx, state.connection, local);
+  if (![saved, repair].some(Boolean)) return;
+  if (!repair?.merged_at) throw pending('Waiting for GitHub to confirm the Boss batch repair PR.');
+  const expected = batchRepairExpectation(workspace, ctx, state.folder, repair, saved);
+  await requireBatchRepairMerge(provider, repair.merge_commit_sha, repair, expected);
+  requireThat(remote === repair.merge_commit_sha, 'The protected batch head differs from the checked repair merge.');
 }
 
 async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state) {
@@ -790,12 +809,21 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
     timing,
   });
   ctx.onProgress(`Waiting for the protected batch update through PR #${repair.number}.\n`, true);
-  const revision = await mergeBatchRepair(state.batchRepair, ctx, repair, state.connection, base, revalidate, timing);
-  const actual = await mergedIdentity(provider, revision);
-  requireThat(
-    actual.tree === tree && actual.parents.join(':') === [base, head].join(':'),
-    'The protected batch update did not land the prepared candidate.'
+  const authorizeMerge = async () => {
+    await revalidate();
+    saveBatchRepairExpectation(workspace, repair, base, tree);
+  };
+  const revision = await mergeBatchRepair(
+    state.batchRepair,
+    ctx,
+    repair,
+    state.connection,
+    base,
+    authorizeMerge,
+    timing
   );
+  const expected = batchRepairExpectation(workspace, ctx, state.folder, repair);
+  const actual = await requireBatchRepairMerge(provider, revision, repair, expected);
   state.verifiedBatchUpdate = {
     head: actual.commit,
     tree: actual.tree,
@@ -1071,6 +1099,7 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     orderedBrowserReplays: state.orderedBrowserReplays,
     repairBrowserProof,
     ...receiptReplays(state, replayCommit),
+    bossDelivery: state.bossDeliveryTiming,
     fullSuite: retainedBatchSuite(result.batchDelivery),
     rejoin: result.rejoin,
     compatibility: state.compatibility.get(replayCommit + ':' + comparisonTarget),
@@ -2036,25 +2065,38 @@ function mergeOrRecover(service, ctx, workspace, provider, lookup, invoke, optio
 }
 
 async function completeBatchMerge(state, ctx, workspace, provider, completed, outcome) {
-  const { batch } = state;
-  if (!outcome.result.revision) return completed(state.pr, outcome);
+  const { result } = outcome;
+  if (!result.revision) return completed(state.pr, outcome);
   if (state.batchFinal) {
-    await recordBatchDelivery(state, ctx, workspace, provider, outcome.result);
-    outcome.result.bossContributions = state.bossContributions;
+    await recordBatchDelivery(state, ctx, workspace, provider, result);
+    result.bossContributions = state.bossContributions;
+    retainBossDeliveryTiming(
+      state,
+      Object.entries(state.batchFinal.included).map(([id, contribution]) =>
+        bossDeliveryTiming(id, ctx.issue.id, contribution, result.batchDelivery)
+      )
+    );
   }
-  await recordRejoinedContribution(provider, state.rejoinProof, outcome.result);
-  if (batch) {
-    outcome.result.batch = { issue: batch.issue, branch: batch.branch };
-    state.timing.begin('batch-delivery-wait', {
-      revision: outcome.result.head,
-      tree: commitIdentity(workspace, outcome.result.head).tree,
-      target: outcome.result.target,
-      batchIssueId: batch.issue,
-    });
-    outcome.result.repaired = state.repairHistory.hasRepairs;
-    outcome.summary = 'Integrated into the Boss batch.';
-  }
+  await recordRejoinedContribution(provider, state.rejoinProof, result);
+  recordBatchContribution(state, ctx, outcome);
   return completed(state.pr, outcome);
+}
+
+function recordBatchContribution(state, ctx, outcome) {
+  const { batch } = state;
+  if (!batch) return;
+  const { result } = outcome;
+  result.batch = { issue: batch.issue, branch: batch.branch };
+  result.repaired = state.repairHistory.hasRepairs;
+  outcome.summary = 'Integrated into the Boss batch.';
+  retainBossDeliveryTiming(state, [
+    bossDeliveryTiming(ctx.issue.id, batch.issue, { ...result, attemptId: ctx.attempt.id }),
+  ]);
+}
+
+function retainBossDeliveryTiming(state, entries) {
+  state.bossDeliveryTiming = entries;
+  state.timing.bossDelivery(entries);
 }
 
 function recordBatchDelivery(state, ctx, workspace, provider, result) {
@@ -2361,7 +2403,7 @@ async function observeBossWrite(ctx, provider, workspace, lookup, write) {
   if (!pr.merged_at) return 'rejected';
   const scoped = branch === provider.config.target ? provider : batchProvider(provider, branch);
   const ready = await scoped.ready(pr, workspace.branch, write.head);
-  return { ...ready.merge, pr: write.pr, head: write.head, target: write.target };
+  return { ...ready.merge, pr: write.pr, head: write.head, target: write.target, slotWait: write.slotWait };
 }
 
 function expectedWriteBranch(ctx, pr, write) {
