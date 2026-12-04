@@ -1,0 +1,296 @@
+import { readFileSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { digest } from './common.mjs';
+import { retainedEvidencePath } from './stores/evidence.mjs';
+
+function proofRevision({ commit, head, revision, tree } = {}) {
+  const identity = commit ?? head ?? revision;
+  if (identity) return { commit: identity, tree };
+}
+
+function relationship({ commit, tree } = {}, target = {}) {
+  if (!tree || !target.tree) return 'unavailable';
+  if (tree !== target.tree) return 'different-tree';
+  return ['same-tree', 'exact-commit'][Number(commit === target.commit)];
+}
+
+export function readProofAttachment(root, file = {}) {
+  if (!file.sha256) return { status: 'missing' };
+  try {
+    const bytes = readFileSync(retainedEvidencePath(root, file.path, file.sha256));
+    return digest(bytes) === file.sha256 ? { status: 'verified', bytes } : { status: 'digest-mismatch' };
+  } catch {
+    return originalAttachmentStatus(root, file);
+  }
+}
+
+function originalAttachmentStatus(root, { path, sha256 }) {
+  try {
+    const actual = realpathSync(path);
+    if (!actual.startsWith(realpathSync(join(root, '.issues')) + sep)) return { status: 'unavailable' };
+    return { status: digest(readFileSync(actual)) === sha256 ? 'unavailable' : 'digest-mismatch' };
+  } catch {
+    return { status: 'missing' };
+  }
+}
+
+export function proofJson(read, file) {
+  const attachment = read(file);
+  if (!attachment.bytes) return attachment;
+  try {
+    return { status: attachment.status, data: JSON.parse(attachment.bytes) };
+  } catch {
+    return { status: 'invalid-results' };
+  }
+}
+
+function browserSource({ candidate, sourceCommit, sourceTree } = {}) {
+  return proofRevision(candidate ?? { commit: sourceCommit, tree: sourceTree });
+}
+
+function replayOrigin({ comparisonTarget, repairOrigin = {}, repairAttemptId, attemptId, round }) {
+  return {
+    comparisonTarget,
+    repairAttemptId,
+    attemptId: repairOrigin.attemptId ?? attemptId,
+    round: repairOrigin.round ?? round,
+  };
+}
+
+function replayProof(read, replay, delivered) {
+  const { command, log, results, file, files = [] } = replay;
+  const result = results ?? file;
+  const { source, expected, status, scenarios } = result
+    ? browserResult(read, replay, result)
+    : { source: browserSource(replay), status: commandStatus(read, replay) };
+  return {
+    kind: result ? 'browser' : 'focused-command',
+    command,
+    source,
+    expected,
+    relationship: relationship(source, delivered),
+    status,
+    scenarios,
+    ...replayOrigin(replay),
+    evidence: [result, log].filter(Boolean),
+    attachmentGaps: files
+      .map((file) => ({ file, status: read(file).status }))
+      .filter(({ status }) => status !== 'verified'),
+  };
+}
+
+function browserResult(read, replay, file) {
+  const { status, data = {} } = proofJson(read, file);
+  const tested = browserSource(data);
+  const expected = browserSource(replay);
+  return {
+    source: tested ?? expected,
+    expected,
+    status: browserStatus(read, { replay, data, status, joined: relationship(tested, expected) }),
+    scenarios: (data.results ?? data.scenarios ?? []).map(({ name, passed }) => ({ name, passed })),
+  };
+}
+
+function browserStatus(read, { replay, data, status, joined }) {
+  if (status !== 'verified') return status;
+  if (joined !== 'exact-commit') return 'different-candidate';
+  return browserLogGap(read, replay.log) ?? browserOutcome(data, replay);
+}
+
+function browserLogGap(read, log) {
+  if (!log) return;
+  const { status } = read(log);
+  if (status !== 'verified') return status;
+}
+
+function browserOutcome(data, replay) {
+  const { candidate = {}, sourceClean, sourceDiff } = data;
+  if ([replay.qualification, candidate.clean === false, sourceClean === false, sourceDiff].some(Boolean))
+    return 'unqualified';
+  if ([data.passed === false, replay.exit > 0].some(Boolean)) return 'failed';
+  if ([data.passed === true, replay.exit === 0, passingScenarios(data.scenarios)].some(Boolean)) return 'passed';
+  return 'unavailable';
+}
+
+function passingScenarios(scenarios = []) {
+  return scenarios.length > 0 && scenarios.every(({ passed }) => passed === true);
+}
+
+function commandStatus(read, { log, exit }) {
+  const { status } = read(log);
+  if (status !== 'verified') return status;
+  if (exit === 0) return 'passed';
+  return Number.isInteger(exit) ? 'failed' : 'unavailable';
+}
+
+function timelineRows({ repairs = [] } = {}) {
+  return repairs.flatMap(({ replays = [], browserProof }) => [...replays, browserProof]);
+}
+
+function workBrowserRows({ attempts = [] } = {}) {
+  return attempts.flatMap(({ orderedBrowserReplay }) => [
+    orderedBrowserReplay,
+    (orderedBrowserReplay ?? {}).comparison,
+  ]);
+}
+
+function replayRows(record, receipt) {
+  const {
+    browser,
+    browserReplays = [],
+    orderedBrowserReplays = [],
+    focusedReplays = [],
+    bossChecks = [],
+    repairBrowserProof,
+  } = receipt;
+  return [
+    browser,
+    record.browser,
+    ...browserReplays,
+    ...orderedBrowserReplays,
+    ...focusedReplays,
+    ...bossChecks,
+    repairBrowserProof,
+    record.repairBrowserProof,
+    ...timelineRows(record.featureProof ?? receipt.featureProof),
+    ...workBrowserRows(record.workProof ?? receipt.workProof),
+  ].filter(Boolean);
+}
+
+function replayId({ evidence: [file = {}], kind, command, source }) {
+  if (kind === 'browser' && file.sha256) return file.sha256;
+  return JSON.stringify([file.sha256, kind, command, source]);
+}
+
+function preferReplay(prior, row) {
+  return !prior || (prior.status === 'passed' && row.status !== 'passed');
+}
+
+function distinctReplays(read, record, receipt, delivered) {
+  const rows = new Map();
+  for (const replay of replayRows(record, receipt)) {
+    const row = replayProof(read, replay, delivered);
+    const id = replayId(row);
+    if (preferReplay(rows.get(id), row)) rows.set(id, { id, ...row });
+  }
+  return [...rows.values()];
+}
+
+function workRows(read, { attempts = [] } = {}, delivered) {
+  return attempts
+    .filter(({ file }) => file)
+    .map(({ file, attemptId, focusedTests, head, tree }) => {
+      const source = proofRevision({ head, tree });
+      return {
+        id: file.sha256,
+        kind: 'work',
+        source,
+        relationship: relationship(source, delivered),
+        attemptId,
+        commands: focusedTests,
+        status: read(file).status,
+        evidence: [file],
+      };
+    });
+}
+
+function ciRow(kind, ci, delivered) {
+  if (!ci) return [];
+  const { candidate, checks, jobs, pr, evidence, unavailable } = ci;
+  return [
+    {
+      kind,
+      source: proofRevision(candidate),
+      relationship: relationship(candidate, delivered),
+      checks,
+      jobs,
+      pr,
+      evidence: [evidence].filter(Boolean),
+      unavailable,
+    },
+  ];
+}
+
+function contributionRevision(record, receipt) {
+  if (record.contributionMerge) return proofRevision(record.contributionMerge);
+  if (!record.batchDelivery) return;
+  const commit = record.mergeCommit ?? record.deliveredMergeRevision;
+  return contributionFromReceipt(commit, receipt.delivered);
+}
+
+function contributionFromReceipt(commit, delivered = {}) {
+  if (delivered.commit === commit) return proofRevision(delivered);
+  return proofRevision({ commit });
+}
+
+function batchRevisions({ tested = {} } = {}) {
+  return {
+    batchCandidate: proofRevision(tested),
+    verificationCandidate: proofRevision({ commit: tested.verificationCommit, tree: tested.tree }),
+  };
+}
+
+function landedRevision(record, receipt, batch = {}) {
+  return proofRevision([record.delivered, batch.merge, proofRevision(batch), receipt.delivered].find(Boolean));
+}
+
+function revisionRoles(record, receipt) {
+  const batch = record.batchDelivery ?? receipt.fullSuite;
+  return {
+    issueCandidate: proofRevision(record.testedIssueCandidate ?? receipt.candidate),
+    contributionMerge: contributionRevision(record, receipt),
+    ...batchRevisions(batch),
+    delivered: landedRevision(record, receipt, batch),
+    observedCheckout: proofRevision(record.observedCheckout ?? { commit: record.observedCheckoutRevision }),
+  };
+}
+
+function batchObservation({ pr, tested: candidate, checks = [] } = {}) {
+  return { pr, candidate, checks, unavailable: checks.length ? undefined : 'No CI observations were retained.' };
+}
+
+function ciRows(record, receipt, { delivered, issueCandidate }) {
+  const issueCI = record.issueCI ?? {
+    candidate: issueCandidate,
+    checks: receipt.checks,
+    jobs: receipt.jobs,
+    evidence: record.deliveryReceipt,
+  };
+  if (receipt.fullSuite) return ciRow('batch-ci', issueCI, delivered);
+  return [
+    ...ciRow('issue-ci', issueCI, delivered),
+    ...ciRow('batch-ci', record.batchCI ?? observedBatch(record), delivered),
+  ];
+}
+
+function observedBatch({ batchDelivery, checks }) {
+  if (batchDelivery) return batchObservation({ ...batchDelivery, checks });
+}
+
+function proofItems(read, record, receipt, revisions) {
+  const { delivered, batchCandidate } = revisions;
+  return [
+    ...distinctReplays(read, record, receipt, delivered),
+    ...workRows(read, record.workProof ?? receipt.workProof, delivered),
+    ...ciRows(record, receipt, revisions),
+  ].map((row) => ({ ...row, batchRelationship: relationship(row.source, batchCandidate) }));
+}
+
+function featureChecks({ current = {}, outstandingHosted, outstandingBrowser } = {}) {
+  return {
+    checks: (current.checks ?? []).map(({ command, status, reason }) => ({ command, status, reason })),
+    outstandingHosted,
+    outstandingBrowser,
+  };
+}
+
+export function deliveryProofRevisions(read, record, receipt = record) {
+  const revisions = revisionRoles(record, receipt);
+  return {
+    revisions,
+    verificationRerun: record.verificationRerun,
+    items: proofItems(read, record, receipt, revisions),
+    ...featureChecks(record.featureProof ?? receipt.featureProof),
+    exception: (record.childProof ?? {}).proofDecision,
+  };
+}

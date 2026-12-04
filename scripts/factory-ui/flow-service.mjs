@@ -1286,7 +1286,14 @@ class IssueFlows {
         .map((record) => this.annotationWithVersion(record)),
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
-      closurePreview: this.closurePreview(issue, membershipFlow, proofWorkspace?.checkout, requestOnly, resolved),
+      closurePreview: this.closurePreview(
+        issue,
+        membershipFlow,
+        proofWorkspace?.checkout,
+        requestOnly,
+        resolved,
+        bossBatch
+      ),
       closureBusy: closureWasBusy || this.closureBusy(id),
       autoplay,
       runRequest: runRequest && { state: runRequest.state, blockId: runRequest.blockId, reason: runRequest.reason },
@@ -1613,10 +1620,13 @@ class IssueFlows {
       return { ...flow, bossContributions: await bossContributionSnapshot(this.service, batch) };
     return flow;
   }
-  closurePreview(issue, flow, checkout, requestOnly, resolved) {
+  closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
+    const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout);
+    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, undefined, batchDelivery?.merge, {
+      batchDelivery,
+    });
     return { ...preview, resolved, ...(groupProof && { groupProof }) };
   }
   closurePending(id) {
@@ -1653,7 +1663,8 @@ class IssueFlows {
       proofFlow,
       checkout,
       artifact?.revision,
-      artifact?.delivered
+      artifact?.delivered,
+      { proofRevisions: artifact?.proofRevisions }
     );
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);

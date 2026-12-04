@@ -1,3 +1,4 @@
+import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
@@ -1103,6 +1104,7 @@ async function buildDeliveryReceipt(service, ctx, state, provider, workspace, re
   const delivered = state.delivered ?? (await deliveryProofIdentity(ctx, provider, workspace, result.revision));
   const receipt = deliveryReceipt(service, ctx, state, provider, result, candidate, delivered);
   receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
+  receipt.proofRevisions = deliveryProofRevisions((file) => readProofAttachment(service.root, file), receipt);
   return receipt;
 }
 

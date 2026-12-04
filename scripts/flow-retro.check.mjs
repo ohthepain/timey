@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { digest } from './factory-ui/common.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
@@ -428,4 +428,53 @@ test('Retro shows the tested issue, delivered batch and observed checkout from l
   assert.equal(result.batchCI.candidate.commit, 'tested-batch');
   assert.equal(result.batchCI.checks[0].detailsUrl, 'batch-ci');
   assert.match(result.browser.unavailable, /No retained matching browser/);
+});
+
+test('Retro retains both browser replays on the batch verification commit', async (t) => {
+  const close = { id: 'close-attempt', evidence: [] };
+  const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root }) => {
+    const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
+    const tree = 'verified-tree';
+    const candidate = { commit: '29be4dfa', tree };
+    const delivered = { commit: 'delivered-commit', tree };
+    const verificationCommit = '2f39f303';
+    const browserReplays = ['--manual-close', '--local-notes'].map((selector) => {
+      const command = ['node', 'scripts/flow-browser.mjs', selector];
+      const results = retroFile(join(directory, selector + '.json'), {
+        candidate: { revision: verificationCommit, tree, clean: true },
+        command,
+        passed: true,
+      });
+      const log = retroFile(join(directory, selector + '.log'), selector + ' passed');
+      return { command, candidate: { head: verificationCommit, tree }, results, log, exit: 0 };
+    });
+    const fullSuite = { pr: 259, tested: { ...candidate, verificationCommit }, merge: delivered };
+    const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
+      candidate,
+      delivered,
+      fullSuite,
+      browser: browserReplays[0],
+      browserReplays,
+    });
+    close.evidence.push(
+      retroFile(join(directory, 'merged-delivery.json'), {
+        testedIssueCandidate: candidate,
+        delivered,
+        batchDelivery: fullSuite,
+        deliveryReceipt,
+      })
+    );
+  });
+  const result = sections('closeDelivery');
+  const { revisions, items } = result.proofRevisions;
+  assert.equal(revisions.batchCandidate.commit, '29be4dfa');
+  assert.equal(revisions.verificationCandidate.commit, '2f39f303');
+  const browser = items.filter(({ kind }) => kind === 'browser');
+  assert.equal(browser.length, 2);
+  for (const replay of browser) {
+    assert.equal(replay.source.commit, '2f39f303');
+    assert.equal(replay.relationship, 'same-tree');
+    assert.equal(replay.status, 'passed');
+    assert.ok(existsSync(replay.evidence[0].exported.path));
+  }
 });

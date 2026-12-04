@@ -1,3 +1,4 @@
+import { deliveryProofRevisions, proofJson } from './delivery-proof-revisions.mjs';
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { digest, requireThat, writeJson } from './common.mjs';
@@ -161,8 +162,9 @@ function archiveAttachments(root, checkout, directory, record) {
     }
     const data = readJson(found.body, found.source);
     recordResultMismatch(gaps, entry, data, key);
-    attachments.push(retainAttachment(directory, entry, found));
-    if (data) visit(data, { expected: context.expected, parent: found.source, output: browserOutput(data) });
+    const expected = attachmentRevision(data, key, context.expected);
+    attachments.push(retainAttachment(directory, { ...entry, ...expected }, found));
+    if (data) visit(data, { expected, parent: found.source, output: browserOutput(data) });
   }
   function visit(value, context, key = '') {
     if (value == null) return;
@@ -179,8 +181,14 @@ function archiveAttachments(root, checkout, directory, record) {
     const child = { ...context, expected: identity(value, context.expected) };
     for (const [field, item] of Object.entries(value)) visit(item, child, field);
   }
-  visit({ ...record, files: undefined }, { expected: base });
-  return { attachments, gaps };
+  visit({ ...record, files: undefined, proofRevisions: undefined }, { expected: base });
+  const unique = new Map(attachments.map((entry) => [JSON.stringify([entry.source, entry.sha256]), entry]));
+  return { attachments: [...unique.values()], gaps };
+}
+
+function attachmentRevision(data, key, expected) {
+  if (key === 'results' && data?.candidate?.revision) return identity(data, expected);
+  return expected;
 }
 
 function browserOutput(data) {
@@ -189,7 +197,7 @@ function browserOutput(data) {
 
 export function retainCloseDeliveryRecord(root, directory, artifact, closure) {
   const original = artifact.deliveryRecord;
-  const { browserCandidateGap, ...record } = JSON.parse(
+  const { browserCandidateGap, proofRevisions, ...record } = JSON.parse(
     readFileSync(retainedEvidencePath(root, original.path, original.sha256))
   );
   const childProof = artifact.groupProof;
@@ -205,6 +213,7 @@ export function retainCloseDeliveryRecord(root, directory, artifact, closure) {
     kind: 'close-delivery',
     version: 1,
     attachments,
+    proofRevisions: proofRevisions && { ...proofRevisions, exception: childProof?.proofDecision },
     gaps: [...gaps, ...[browserCandidateGap].filter(Boolean)],
   });
   const retained = attachments.map(({ path, sha256, source }) => ({
@@ -227,7 +236,10 @@ export function inspectCloseDeliveryRecord(path) {
   );
   const directory = realpathSync(dirname(path));
   const attachments = record.attachments.map((entry) => inspectAttachment(directory, entry));
-  return { ...record, attachments };
+  const read = closeRecordAttachmentReader(directory, record);
+  const receipt = proofJson(read, record.deliveryReceipt).data ?? {};
+  const proofRevisions = deliveryProofRevisions(read, record, receipt);
+  return { ...record, attachments, proofRevisions };
 }
 
 function inspectAttachment(directory, entry) {
@@ -236,4 +248,19 @@ function inspectAttachment(directory, entry) {
   const { body, reason, actualSha256 } = sourceBytes(directory, [directory], resolve(directory, path), sha256);
   if (body) return { ...entry, status: 'verified' };
   return { ...entry, status: reason, actualSha256 };
+}
+
+export function closeRecordAttachmentReader(directory, record) {
+  const sources = new Map((record.attachments ?? []).map((entry) => [entry.sha256, entry]));
+  return (file = {}) => {
+    const entry = sources.get(file.sha256);
+    if (!entry) return archivedGap(record.gaps, file.path);
+    const { body, reason } = sourceBytes(directory, [directory], resolve(directory, entry.path), entry.sha256);
+    return body ? { status: 'verified', bytes: body } : { status: reason };
+  };
+}
+
+function archivedGap(gaps = [], path) {
+  const match = gaps.find(({ source }) => source === path) ?? {};
+  return { status: match.reason ?? 'missing' };
 }
