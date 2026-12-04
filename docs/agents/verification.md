@@ -854,6 +854,9 @@ the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
 The `--closure-review` scenario waits for the archive request to complete before
 checking the confirmation in Project Issues and deleting the archived report.
+The `--live-verification` scenario fills Run capacity before the second inquiry
+and checks that its queued Run request produces a new completed attempt with
+the proposal before reviewing permission.
 When the PR repair plan includes the `flow-integration` suite, its named repair
 cases run first and the six shared checks follow in their recorded order. The
 shared plan lives at `scripts/flow-integration-tests.json` so it travels with the
