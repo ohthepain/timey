@@ -189,12 +189,45 @@ function chatTimeMarkup(date) {
   return `<time datetime="${date.toISOString()}">${escape(chatClockFormat.format(date))}</time>`;
 }
 
-function chatAnchor(anchor, escape) {
-  return anchor ? ` id="${escape(anchor)}" tabindex="-1"` : '';
+function chatAnchor(anchor, hasMenu, escape) {
+  const id = anchor ? ` id="${escape(anchor)}"` : '';
+  return id + (hasMenu ? ' tabindex="0"' : anchor ? ' tabindex="-1"' : '');
+}
+
+function messageCopyButton() {
+  return '<button class="discuss-icon-button" type="button" data-chat-copy aria-label="Copy message" title="Copy message"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="9" rx="1"/><path d="M3 11V3h8"/></svg></button>';
+}
+
+function messageMenu(source, user, escape) {
+  const explain =
+    user || !source.trim()
+      ? ''
+      : '<button type="button" data-ai-action="bro" data-chat-explain>Explain simply</button>';
+  return `<div popover data-chat-message-menu data-chat-source="${escape(JSON.stringify(source))}" role="group" aria-label="Message actions"><button type="button" data-chat-menu-copy autofocus>Copy</button>${explain}</div>`;
+}
+
+function messageActionMarkup({ aiSource, user, copySource, actions }, escape) {
+  if (copySource === undefined) return { heading: actions, menu: '' };
+  const heading = `<div class="discuss-message-actions" data-chat-copy-source="${escape(JSON.stringify(copySource))}">${messageCopyButton()}${actions}</div>`;
+  return { heading, menu: messageMenu(aiSource, user, escape) };
 }
 
 function chatMessageMarkup(
-  { id, anchor, user, label, name, icon, meta = '', content = '', tail = '', actions = '', aiSource, aiKey },
+  {
+    id,
+    anchor,
+    user,
+    label,
+    name,
+    icon,
+    meta = '',
+    content = '',
+    tail = '',
+    actions = '',
+    aiSource,
+    aiKey,
+    copySource,
+  },
   time
 ) {
   const escape = window.timeyEscapeHTML;
@@ -203,8 +236,58 @@ function chatMessageMarkup(
   const avatar = chatSpeaker(icon || chatAvatars[role], escape);
   const heading = chatSpeakerName(name, label, user);
   const metadata = meta ? `<span class="muted">${escape(meta)}</span>` : '';
-  return `<article class="discuss-message ${role}" data-speaker data-discuss-message="${escape(id)}"${chatAnchor(anchor, escape)}>${avatar}<div class="discuss-message-heading"><div data-chat-sender><strong>${escape(heading)}</strong>${metadata}${actions}</div>${time}</div><div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}</article>`;
+  const actionMarkup = messageActionMarkup({ aiSource, user, copySource, actions }, escape);
+  return `<article class="discuss-message ${role}" data-speaker data-discuss-message="${escape(id)}"${chatAnchor(anchor, actionMarkup.menu, escape)}>${avatar}<div class="discuss-message-heading"><div data-chat-sender><strong>${escape(heading)}</strong>${metadata}${actionMarkup.heading}</div>${time}</div><div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}${actionMarkup.menu}</article>`;
 }
+
+async function copyChatMessage(button, text) {
+  await navigator.clipboard.writeText(text);
+  button.setAttribute('aria-label', 'Copied');
+  button.title = 'Copied';
+  setTimeout(() => {
+    if (!button.isConnected) return;
+    button.setAttribute('aria-label', 'Copy message');
+    button.title = 'Copy message';
+  }, 1200);
+}
+
+function openMessageMenu(message) {
+  const menu = message.querySelector(':scope > [data-chat-message-menu]');
+  if (!menu) return;
+  menu.showPopover({ source: message });
+}
+
+function activateMessageButton(button) {
+  if (button.hasAttribute('data-chat-copy')) {
+    void copyChatMessage(button, JSON.parse(button.parentElement.dataset.chatCopySource));
+    return;
+  }
+  const menu = button.closest('[data-chat-message-menu]');
+  if (!menu) return;
+  if (button.hasAttribute('data-chat-menu-copy'))
+    void navigator.clipboard.writeText(JSON.parse(menu.dataset.chatSource));
+  menu.hidePopover();
+}
+
+function canOpenMessageMenu(target) {
+  const interactive = 'a, input, select, textarea, label, summary, [contenteditable], [role="button"]';
+  return !target.closest(interactive) && window.getSelection().isCollapsed;
+}
+
+document.addEventListener('click', (event) => {
+  const message = event.target.closest('.discuss-message');
+  if (!message) return;
+  const button = event.target.closest('button');
+  if (button) return activateMessageButton(button);
+  if (canOpenMessageMenu(event.target)) openMessageMenu(message);
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.target.matches('.discuss-message[tabindex="0"]') && ['Enter', ' '].includes(event.key)) {
+    event.preventDefault();
+    openMessageMenu(event.target);
+  }
+});
 
 function chatDayLabel(day, date, today, yesterday) {
   if (day === today) return 'Today';

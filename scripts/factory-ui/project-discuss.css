@@ -862,3 +862,38 @@
 [data-chat-history] {
   padding-inline: 38px;
 }
+
+[data-chat-message-menu] {
+  position: fixed;
+  position-area: bottom span-right;
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
+  width: max-content;
+  margin: 4px;
+  padding: 4px;
+  border: 1px solid #4b4f4f;
+  border-radius: 6px;
+  background: #232525;
+  color: #ddd;
+  box-shadow: 0 4px 12px #0006;
+}
+[data-chat-message-menu]:popover-open {
+  display: grid;
+}
+[data-chat-message-menu] button {
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-chat-message-menu] button:hover,
+[data-chat-message-menu] button:focus-visible {
+  background: #414545;
+  color: #fff;
+}

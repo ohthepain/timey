@@ -13,6 +13,7 @@ import { updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs
 import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
 import { assertChatCalendar } from './flow-browser-chat-calendar.mjs';
+import { assertChatMessageActions, installBroFixture } from './flow-browser-chat-message-actions.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const manual = (page) => ({ Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' });
@@ -49,6 +50,10 @@ function installIssueDiscussProvider(service, createProvider) {
   };
 }
 
+const firstPrompt = 'Hold this response';
+const firstReply = 'The scheduler defers the operation until the work slot is available.';
+const laterIssueReply = 'The inbox displays saved issues.';
+
 function installDiscussionFixture(service) {
   const messages = [];
   const hold = Promise.withResolvers();
@@ -56,14 +61,43 @@ function installDiscussionFixture(service) {
     async turn(session, message, { event }) {
       messages.push({ issueId: session.ownership.issueId, text: message.text });
       event({ method: 'item/agentMessage/delta', params: { delta: 'Working on this issue' } });
-      if (message.text === 'Hold this response') await hold.promise;
-      return { text: 'Reply for ' + session.ownership.issueId };
+      if (message.text === firstPrompt) await hold.promise;
+      return { text: message.text === firstPrompt ? firstReply : laterIssueReply };
     },
     close() {
       hold.resolve();
     },
   }));
   return { messages, hold };
+}
+
+async function issueDiscussMessageActions({ page, service, project, poll, screenshot, panel, composer }) {
+  const rewritten = 'The scheduler waits for a free slot before it starts the work.';
+  const options = service.aiTextOptions;
+  const rewrites = installBroFixture(service, project, new Map([[firstReply, rewritten]]));
+  try {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await composer.fill('What does the inbox display?');
+    await page.locator('#issue-discuss-send[data-discuss-action="send"]').click();
+    const actions = await assertChatMessageActions({
+      page,
+      log: panel.locator('#issue-discuss-messages'),
+      prompt: firstPrompt,
+      source: firstReply,
+      rewritten,
+      laterReply: laterIssueReply,
+      poll,
+      screenshot,
+      name: 'issue-discuss',
+    });
+    assert.deepEqual(
+      rewrites.map(({ text }) => text),
+      [firstReply]
+    );
+    return { ...actions, bro: rewrites[0], provider: 'Injected deterministic provider.' };
+  } finally {
+    service.aiTextOptions = options;
+  }
 }
 
 export async function issueDiscussWorkspaceChecks({ page, service, project, poll, screenshot, output }) {
@@ -82,7 +116,7 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   await page.locator('#issue-discuss-expand').click();
   assert.equal(await page.getByRole('complementary', { name: 'Block inspector' }).isVisible(), false);
   assert.equal(messages.length, 0);
-  await composer.fill('Hold this response');
+  await composer.fill(firstPrompt);
   await page.locator('#issue-discuss-send[data-discuss-action="send"]').click();
   await poll(
     () => messages.length,
@@ -109,20 +143,31 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   );
   await page.locator('#open-issues [data-issue="' + first + '"]').click();
   await page.locator('#issue-discuss-toggle').click();
-  await panel.getByText('Reply for ' + first, { exact: true }).waitFor();
+  await panel.getByText(firstReply, { exact: true }).waitFor();
   assert.equal(await composer.inputValue(), 'Remember the first draft');
-  const userBox = await assertUserMessageBox(panel.locator('#issue-discuss-messages'), 'Hold this response');
+  const userBox = await assertUserMessageBox(panel.locator('#issue-discuss-messages'), firstPrompt);
   await screenshot('issue-discuss-expanded');
+  assert.equal(messages.length, 1);
+  const messageActions = await issueDiscussMessageActions({
+    page,
+    service,
+    project,
+    poll,
+    screenshot,
+    panel,
+    composer,
+  });
   await page.locator('#issue-discuss-expand').click();
   assert.equal(await page.getByRole('complementary', { name: 'Block inspector' }).isVisible(), true);
   await page.locator('#issue-discuss-flow').click();
   await page.locator('#graph-region').waitFor();
-  assert.equal(messages.length, 1);
+  assert.equal(messages.length, 2);
   const discuss = service.projectDiscuss;
   const { selected } = discuss.view(undefined, { kind: 'issue', issueId: first });
   await assertChatCalendar({ page, discuss, conversation: discuss.read(selected.id), output, issueId: first });
   proof(output, 'issue-discuss-workspace', {
     messages,
+    messageActions,
     userBox,
     restoredDraft: 'Remember the first draft',
     activeResponseCompleted: true,
