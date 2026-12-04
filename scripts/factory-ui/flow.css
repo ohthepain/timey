@@ -2510,6 +2510,7 @@ kbd {
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   padding: var(--sidebar-padding-top) var(--sidebar-padding-right, 14px) 0 var(--sidebar-padding-left, 14px);
 }

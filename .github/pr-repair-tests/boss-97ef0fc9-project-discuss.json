@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Project Discuss retains independent conversations, settings and explicit controls",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--project-discuss"],
+  "source": {
+    "runId": "47426129794",
+    "jobId": "145369240352",
+    "checkout": "098ddbff746fe4fe42aedb9dea0dbaf53dc56e94",
+    "tree": "734514910999e9652d484a7f8147085a3a317f22"
+  }
+}

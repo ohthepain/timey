@@ -586,7 +586,10 @@ Run `--ci-part=1 --project-navigation --sidebar-labels` together to check sideba
 label styling and verify that visiting Discuss leaves no browser console errors.
 The sidebar labels fixture seeds a saved Flow issue, installs the human-input
 helper, and verifies the queue response and issue row when opening Project Issues.
-Run `--ci-part=1b --interface-state --sidebar-labels` to check the original CI order.
+Run `--ci-part=1b --ai-text --interface-state --stalled-flow-action --sidebar-labels`
+to check the sidebar labels after the preceding chat, refresh and action scenarios.
+Cleanup retries a storage seal refused because of a pending write. It still
+requires confirmed deletion before the scenario passes.
 `--ci-part=2 --capture-folder-issue --closed-destination` checks that closed
 flows open and refresh with Destination aligned to the bottom at both tested heights.
 `--ci-part=2 --capture-folder-issue --save-request-route --stop-work` checks that
@@ -892,6 +895,12 @@ the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
 The `--closure-review` scenario waits for the archive request to complete before
 checking the confirmation in Project Issues and deleting the archived report.
+The `--issue-nicknames` scenario starts part 2a and waits for Issue store setup
+before importing the existing report without a saved nickname. Its observation
+records the source revision, tree, and browser environment in `issue-nicknames.json`.
+The `--project-discuss` scenario checks that resizing Recent Chats leaves its
+width stable as the sidebar crosses its overflow threshold. The sidebar reserves
+space for classic scrollbars so the same assertions apply on Linux and macOS.
 The `--live-verification` scenario fills Run capacity before the second inquiry
 and checks that its queued Run request produces a new completed attempt with
 the proposal before reviewing permission.
