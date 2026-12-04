@@ -189,8 +189,12 @@ function chatTimeMarkup(date) {
   return `<time datetime="${date.toISOString()}">${escape(chatClockFormat.format(date))}</time>`;
 }
 
+function chatAnchor(anchor, escape) {
+  return anchor ? ` id="${escape(anchor)}" tabindex="-1"` : '';
+}
+
 function chatMessageMarkup(
-  { id, user, label, name, icon, meta = '', content = '', tail = '', actions = '', aiSource, aiKey },
+  { id, anchor, user, label, name, icon, meta = '', content = '', tail = '', actions = '', aiSource, aiKey },
   time
 ) {
   const escape = window.timeyEscapeHTML;
@@ -199,7 +203,7 @@ function chatMessageMarkup(
   const avatar = chatSpeaker(icon || chatAvatars[role], escape);
   const heading = chatSpeakerName(name, label, user);
   const metadata = meta ? `<span class="muted">${escape(meta)}</span>` : '';
-  return `<article class="discuss-message ${role}" data-speaker data-discuss-message="${escape(id)}">${avatar}<div class="discuss-message-heading"><div data-chat-sender><strong>${escape(heading)}</strong>${metadata}${actions}</div>${time}</div><div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}</article>`;
+  return `<article class="discuss-message ${role}" data-speaker data-discuss-message="${escape(id)}"${chatAnchor(anchor, escape)}>${avatar}<div class="discuss-message-heading"><div data-chat-sender><strong>${escape(heading)}</strong>${metadata}${actions}</div>${time}</div><div class="discuss-message-body" data-chat-body${attributes}>${content}</div>${tail}</article>`;
 }
 
 function chatDayLabel(day, date, today, yesterday) {

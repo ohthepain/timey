@@ -4,7 +4,7 @@ const prefix = 'boss/messages/';
 const lastRecipientKey = 'boss/chat-recipient';
 const sender = { name: 'The Boss', icon: 'chat_king.png' };
 export const fixerIdentity = { name: 'Fixer', icon: 'chat_gangster.png' };
-const announcements = new Set(['delivery-outcome', 'fixer-restart', 'auto-restart']);
+const announcements = new Set(['delivery-outcome', 'batch-merge', 'fixer-restart', 'auto-restart']);
 
 const scopeKeys = { project: 'conversation', issue: 'issueId', night: 'runId' };
 
@@ -16,6 +16,10 @@ function visible(record, scope) {
 
 function operationLink(id) {
   return '/?projectTab=boss&operation=' + encodeURIComponent(id) + '#' + encodeURIComponent(id);
+}
+
+function confirmationId(id) {
+  return id + '-confirmation';
 }
 
 function greeting({ scope }, projectName) {
@@ -32,7 +36,7 @@ function bossReplyText({ id, type, outcome: { summary, batchBranch } }, salutati
   if (type === 'fixer-completion') return summary;
   const body = type === 'merge-slot-request' ? summary.replace(/[\\`*_~[\]<>&]/g, '\\$&') : summary;
   const batch = batchBranch ? '\n\nAssigned Boss batch `' + batchBranch + '`.' : '';
-  return salutation + body + batch + '\n\n[Coordination outcome](' + operationLink(id) + ')';
+  return salutation + body + batch + '\n\n[Coordination outcome](' + operationLink(confirmationId(id)) + ')';
 }
 
 export function bossExchange(record, projectName = 'project') {
@@ -44,7 +48,7 @@ export function bossExchange(record, projectName = 'project') {
   return [
     message,
     {
-      id: id + '-confirmation',
+      id: confirmationId(id),
       role: 'assistant',
       identity: sender,
       text: bossReplyText(record, salutation),
@@ -210,6 +214,7 @@ export async function mirroredBossMessages(store, session, projectName) {
 
 export async function bossReplyWrites(store, { key, value }, revision = null) {
   const { scope } = value;
+  if (scope.kind === 'boss') return { checks: [{ key, revision }], effects: [{ key, value }] };
   const recipient = inputDigest([scope.kind, scope[scopeKeys[scope.kind]]]);
   const previous = await store.get(lastRecipientKey);
   const greet = previous?.value.recipient !== recipient;
@@ -240,14 +245,23 @@ export async function answerBoss(store, scope, message) {
   await reportStatus(store, key, record);
 }
 
-function deliveryMessage({ attempt, scope, summary, operation, kind, createdAt, linkLabel = 'Merge operation' }) {
-  const id = inputDigest([kind, attempt]);
+function deliveryMessage({
+  attempt,
+  scope,
+  summary,
+  operation,
+  kind,
+  createdAt,
+  linkLabel = 'Merge operation',
+  id = inputDigest([kind, attempt]),
+}) {
   const key = prefix + id;
+  const bossOnly = scope?.kind === 'boss';
   const value = {
     id,
-    type: 'delivery-outcome',
+    type: bossOnly ? 'batch-merge' : 'delivery-outcome',
     issuer: sender.name,
-    recipient: 'Project Discussion',
+    recipient: bossOnly ? 'Boss Chat' : 'Project Discussion',
     scope: { kind: 'project', ...scope },
     reason: summary,
     message: {
@@ -269,6 +283,23 @@ export function deliveryOutcomeWrite(store, input) {
 
 export function recordDeliveryMessage(store, input) {
   return recordBossMessage(store, deliveryOutcomeWrite(store, input));
+}
+
+export function batchMergeWrite(boss, batch, pr, phase) {
+  const issues = Object.keys(batch.included).map((id) => '[' + id + '](/?issue=' + encodeURIComponent(id) + ')');
+  return deliveryMessage({
+    id: inputDigest(['batch-merge', batch.id]) + (phase === 'started' ? '-1' : '-2'),
+    scope: { kind: 'boss' },
+    summary: 'Boss batch merge ' + phase + '.\n\nIncluded issues: ' + issues.join(', '),
+    operation: 'https://github.com/' + boss.scope.repository + '/pull/' + pr,
+    linkLabel: 'PR #' + pr,
+    createdAt: boss.store.now(),
+  });
+}
+
+export function recordBatchMergeStart(boss, batch, pr) {
+  if (batch.delivery) return;
+  return recordBossMessage(boss.store, batchMergeWrite(boss, batch, pr, 'started'));
 }
 
 export function recordRecoveryMessage(store, input) {

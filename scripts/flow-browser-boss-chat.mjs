@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
-import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
+import { recordAutoRestartAnnouncement, recordBatchMergeStart } from './factory-ui/boss-chat.mjs';
+import { BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { assertChatHeaderHidden } from './flow-browser-chat-style.mjs';
 import { importBrowserIssue } from './flow-browser-fixture.mjs';
@@ -409,6 +411,124 @@ async function reopenTranscripts(page, poll, routes, exchanges, screenshot) {
   return { transcripts, headerVisibility };
 }
 
+async function followCoordinationOutcome(page, poll, routes) {
+  await page.goto(routes.issue);
+  const reply = page
+    .locator('#issue-discuss-messages article.assistant')
+    .filter({ hasText: 'You have the merge slot for boss-conversation.' });
+  const link = reply.getByRole('link', { name: 'Coordination outcome', exact: true });
+  await link.click();
+  await page.waitForURL((url) => url.searchParams.get('projectTab') === 'boss');
+  const url = new URL(page.url());
+  const target = page
+    .locator('#boss-messages article')
+    .and(page.locator('[id=' + JSON.stringify(url.hash.slice(1)) + ']'));
+  await target.waitFor();
+  const text = await target.innerText();
+  assert.match(text, /You have the merge slot for boss-conversation\./);
+  const visible = await poll(
+    () =>
+      target.evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        const pane = document.querySelector('#project-boss').getBoundingClientRect();
+        return bounds.top >= pane.top && bounds.bottom <= pane.bottom;
+      }),
+    Boolean,
+    'The linked Boss reply was not in the viewport.'
+  );
+  return { url: url.pathname + url.search + url.hash, text, visible };
+}
+
+async function bossScrollPosition(page, poll, store, screenshot) {
+  const panel = page.locator('#project-boss');
+  const position = () => panel.evaluate((node) => node.scrollTop);
+  const positions = [];
+  const wheel = async (direction, delta, expected) => {
+    const before = await position();
+    await panel.hover();
+    await page.mouse.wheel(0, delta);
+    const stopped = await poll(
+      position,
+      (top) => Math.abs(top - (before + delta)) <= 2,
+      'Boss chat did not scroll ' + direction
+    );
+    await recordAutoRestartAnnouncement(store, 'boss-browser-scroll', direction, expected);
+    await panel.getByText(expected, { exact: true }).waitFor({ state: 'attached' });
+    assert.ok(Math.abs((await position()) - stopped) <= 2, 'Boss chat moved after the transcript refreshed.');
+    positions.push({ direction, before, stopped, afterRefresh: await position() });
+    await screenshot('boss-scroll-' + direction);
+  };
+  await wheel('older', -300, 'Boss scroll update while reading older messages.');
+  await wheel('newer', 150, 'Boss scroll update while reading newer messages.');
+  return positions;
+}
+
+async function batchMergeMessages(page, service, screenshot) {
+  const repository = 'fixture/boss-chat-batch';
+  const boss = new BossDelivery(service.projectStores.coordination, repository, bossBatchTarget);
+  const issueIds = ['boss-browser-first-issue', 'boss-browser-second-issue'];
+  const pr = 271;
+  const href = `https://github.com/${repository}/pull/${pr}`;
+  const prContent = `Disposable fixture pull request #${pr}`;
+  const context = page.context();
+  const servePR = (route) => route.fulfill({ contentType: 'text/plain', body: prContent });
+  await context.route(href, servePR);
+  await boss.enable();
+  try {
+    assert.equal(await boss.admission(issueIds[0], issueIds[0]), true);
+    assert.equal(await boss.admission(issueIds[1], issueIds[1]), false);
+    for (const [index, id] of issueIds.entries()) {
+      assert.equal(await boss.admission(id, id), true);
+      await boss.finish(id, { result: { pr: index + 1, revision: 'integrated-' + id } });
+    }
+    const {
+      value: {
+        batches: [batch],
+      },
+    } = await boss.store.get(boss.key);
+    assert.ok(batch.sealedAt);
+    const attempt = 'boss-browser-batch-final';
+    assert.equal(await boss.admission(batch.issue, attempt, undefined, batch.id), true);
+    await recordBatchMergeStart(boss, batch, pr);
+    await page.goto('/?projectTab=boss');
+    const messages = page.locator('#boss-messages article.assistant');
+    const notice = (phase) => messages.filter({ hasText: `Boss batch merge ${phase}.` });
+    const read = (phase) =>
+      checkBatchMergeNotice({ page, notice: notice(phase), phase, issueIds, pr, href, prContent, screenshot });
+    const start = await read('started');
+    assert.equal(await notice('finished').count(), 0);
+    await deliverBatch(boss, batch.issue, { pr, revision: 'fixture-merge-revision', mergedAt: boss.store.now() });
+    await boss.finish(attempt);
+    return [start, await read('finished')];
+  } finally {
+    await boss.update((target) => (target.managed = false));
+    await context.unroute(href, servePR);
+  }
+}
+
+async function checkBatchMergeNotice({ page, notice, phase, issueIds, pr, href, prContent, screenshot }) {
+  await notice.waitFor();
+  const issues = await notice
+    .locator('a[href*="?issue="]')
+    .evaluateAll((links) => links.map((link) => new URL(link.href).searchParams.get('issue')));
+  assert.deepEqual(issues, issueIds);
+  const link = notice.getByRole('link', { name: `PR #${pr}`, exact: true });
+  assert.equal(await link.getAttribute('href'), href);
+  await notice.scrollIntoViewIfNeeded();
+  await screenshot('boss-batch-merge-' + phase);
+  const text = await notice.innerText();
+  const opensNewTab = (await link.getAttribute('target')) === '_blank';
+  const destination = opensNewTab ? page.waitForEvent('popup') : Promise.resolve(page);
+  await link.click();
+  const opened = await destination;
+  await opened.waitForURL(href);
+  await opened.getByText(prContent, { exact: true }).waitFor();
+  const prUrl = opened.url();
+  if (opensNewTab) await opened.close();
+  else await page.goBack();
+  return { phase, text, issues, prUrl, prPageText: prContent };
+}
+
 export async function bossConversationBrowserChecks({ page, service, poll, output, screenshot, sourceCommit }) {
   await page.goto('/?projectTab=discuss&conversation=project-discussion');
   await page.locator('#discuss-draft').waitFor();
@@ -439,8 +559,22 @@ export async function bossConversationBrowserChecks({ page, service, poll, outpu
   });
   await boss.finish('boss-conversation-merge');
   const retained = await reopenTranscripts(page, poll, routes, exchanges, screenshot);
+  for (let index = 0; index < 24; index++) {
+    await recordAutoRestartAnnouncement(
+      boss.store,
+      'boss-browser-history-' + index,
+      'finished',
+      'Later Boss message ' + index
+    );
+  }
+  const coordinationOutcome = await followCoordinationOutcome(page, poll, routes);
+  await screenshot('boss-coordination-outcome');
+  await page.goto(routes.boss);
+  await page.locator('#boss-messages').getByText('Later Boss message 23', { exact: true }).waitFor();
+  const scroll = await bossScrollPosition(page, poll, boss.store, screenshot);
+  const mergeNotices = await batchMergeMessages(page, service, screenshot);
   writeFileSync(
     join(output, 'boss-conversation-proof.json'),
-    JSON.stringify({ sourceCommit, ...retained }, null, 2) + '\n'
+    JSON.stringify({ sourceCommit, ...retained, coordinationOutcome, scroll, mergeNotices }, null, 2) + '\n'
   );
 }
