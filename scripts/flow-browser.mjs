@@ -16,6 +16,8 @@ import { providerSettingsBrowserChecks } from './flow-browser-provider-settings.
 import { activityBrowserChecks } from './flow-browser-activity.mjs';
 import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
+import { inboxStatusBrowserChecks } from './flow-browser-inbox-status.mjs';
+import { mergeRepairRoundsBrowserCheck } from './flow-browser-merge-repair-rounds.mjs';
 import { investigationReportsBrowserChecks } from './flow-browser-investigation-reports.mjs';
 import { folderLayoutBrowserChecks, reportLibraryBrowserChecks } from './flow-browser-list-layouts.mjs';
 import { folderChatBrowserChecks } from './flow-browser-folder-chat.mjs';
@@ -1080,6 +1082,22 @@ try {
       sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     })
   );
+  await check(flowBrowserScenarioNames['--inbox-execution-status'], () =>
+    inboxStatusBrowserChecks({ page, service, screenshot, output, candidate })
+  );
+  await check(flowBrowserScenarioNames['--merge-repair-rounds'], () => {
+    ensureFixtureLifecycle();
+    return mergeRepairRoundsBrowserCheck({
+      page,
+      project,
+      service,
+      output,
+      poll,
+      screenshot,
+      selectBlock,
+      clickAction,
+    });
+  });
   await check(reportsCheck, () =>
     investigationReportsBrowserChecks({ page, project, service, poll, screenshot, output })
   );
@@ -1855,7 +1873,7 @@ try {
   await check(folderWorkspaceGroupingCheck, async () => {
     await ensureBrowserFolderIssue();
     const openFolder = async () => {
-      await page.locator('#issue-list button[data-folder="Browser folder"]').click();
+      await page.locator('#issue-list a[data-folder="Browser folder"]').click();
       await page.getByRole('heading', { name: 'Browser folder', exact: true }).waitFor();
       assert.equal(new URL(page.url()).searchParams.get('folder'), 'Browser folder');
       assert.equal(await page.locator('#graph-scroll').isVisible(), false);

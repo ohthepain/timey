@@ -4,6 +4,7 @@ import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';
+import { failedTestCaseWasObserved } from './flow-failed-test-replay.mjs';
 
 export const flowBrowserCommand = ([tool, script]) => tool === 'node' && script === 'scripts/flow-browser.mjs';
 export const focusedEnvironment = { node: process.version, platform: process.platform, arch: process.arch };
@@ -34,7 +35,7 @@ export async function* replayFocusedCommands(
   candidate,
   commands,
   execute,
-  { repair, timing, target }
+  { repair, timing, target, expectedCases }
 ) {
   const { repairAttemptId } = repair ?? {};
   for (const [index, command] of commands.entries()) {
@@ -50,7 +51,7 @@ export async function* replayFocusedCommands(
     const exit = await timing.measure(
       'focused-command',
       identity,
-      () => focusedExit(ctx, checkout, command, log, execute),
+      () => focusedExit(ctx, checkout, command, log, execute, expectedCases.get(JSON.stringify(command))),
       (exitCode) => focusedTimingResult(exitCode, log)
     );
     requireThat(
@@ -70,10 +71,11 @@ export async function* replayFocusedCommands(
 }
 
 function focusedTimingResult(exitCode, path) {
-  return { status: exitCode === 0 ? 'passed' : 'failed', exitCode, evidence: [{ path }] };
+  const log = { path, label: 'Focused Merge check output' };
+  return { status: exitCode === 0 ? 'passed' : 'failed', exitCode, log, evidence: [log] };
 }
 
-async function focusedExit(ctx, checkout, [command, ...args], log, execute) {
+async function focusedExit(ctx, checkout, [command, ...args], log, execute, expectedCases) {
   try {
     await execute({
       command,
@@ -84,7 +86,7 @@ async function focusedExit(ctx, checkout, [command, ...args], log, execute) {
       onProgress: ctx.onProgress,
       factoryVerification: true,
     });
-    return 0;
+    return checkFocusedResult(log, expectedCases);
   } catch (error) {
     ctx.signal.throwIfAborted();
     if (error.name === 'AbortError') throw error;
@@ -94,4 +96,12 @@ async function focusedExit(ctx, checkout, [command, ...args], log, execute) {
     }
     return error.exitCode;
   }
+}
+
+function checkFocusedResult(log, expectedCases = []) {
+  const missing = expectedCases.filter(({ name }) => !failedTestCaseWasObserved(log, name));
+  if (!missing.length) return 0;
+  const names = missing.map(({ name }) => name).join(', ');
+  writeFileSync(log, `Focused replay did not report a pass for: ${names}\n`, { flag: 'a' });
+  return 1;
 }

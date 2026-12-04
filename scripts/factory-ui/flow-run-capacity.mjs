@@ -42,7 +42,7 @@ export class FlowRunCapacity {
     const slot = await queue.grant(ticket, this.session);
     if (slot && !detached) return this.run(slot, work);
     if (slot) this.runInBackground(slot, work);
-    this.notify(ticket.issueId);
+    this.notify();
     return { accepted: true, queued: !slot, issueId: ticket.issueId, blockId: ticket.blockId };
   }
 
@@ -51,18 +51,18 @@ export class FlowRunCapacity {
   }
 
   async runWhenGranted(queue, ticket, work) {
+    this.notify();
     while (!this.closed) {
       if (!(await queue.has(ticket))) return;
       const slot = await queue.grant(ticket, this.session);
       if (slot) return this.run(slot, work);
-      this.notify(ticket.issueId);
       await delay(2000, undefined, { ref: false });
     }
   }
 
   async run(slot, work) {
     this.slots.set(slot.issueId, slot);
-    this.notify(slot.issueId);
+    this.notify();
     try {
       return await work();
     } finally {
@@ -76,12 +76,12 @@ export class FlowRunCapacity {
     try {
       await this.queue()?.transition(slot);
     } finally {
-      this.notify(slot.issueId);
+      this.notify();
     }
   }
 
-  notify(issueId) {
-    this.flows.service.flowChanges?.notify('flow', issueId);
+  notify() {
+    this.flows.service.flowChanges?.notify('inbox');
   }
 
   async noteWorkBatch(slot, branch) {
@@ -97,7 +97,7 @@ export class FlowRunCapacity {
     const queue = this.queue();
     if (!queue) return false;
     if (!(await queue.cancel(issueId))) return false;
-    this.notify(issueId);
+    this.notify();
     return true;
   }
 
@@ -114,11 +114,11 @@ export class FlowRunCapacity {
     while (!(await queue.grant(slot, this.session))) {
       await delay(2000, undefined, { signal, ref: false });
     }
-    this.notify(slot.issueId);
+    this.notify();
   }
   async moveSlot(queue, slot, state, reason) {
     assertStoreState(await queue.transition(slot, state, reason), 'BOSS_RUN_LOST', 'The active Run slot was lost.');
-    this.notify(slot.issueId);
+    this.notify();
   }
 }
 

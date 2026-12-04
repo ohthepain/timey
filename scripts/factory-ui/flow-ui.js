@@ -1,5 +1,6 @@
 import { reorderedBlocks } from './flow-order.mjs';
 import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './merge-timing-ui.mjs';
+import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
 (() => {
   'use strict';
@@ -364,6 +365,26 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       paused: 'Ⅱ',
     };
     return `<span class="status-icon ${escape(normalized)}" title="${escape(words(normalized))}" aria-label="${escape(words(normalized))}">${glyph ?? icons[normalized] ?? '○'}</span>`;
+  }
+
+  const executionStatuses = {
+    implemented: { label: 'Implemented', icon: 'check' },
+    delivered: { label: 'Delivered', icon: 'ribbon' },
+    'waiting-run': { label: 'Waiting for Run slot', icon: 'hourglass' },
+    'waiting-merge': { label: 'Waiting for Merge slot', icon: 'hourglass' },
+    'implemented-waiting-merge': { label: 'Implemented · waiting for Merge slot.', icon: 'hourglass' },
+  };
+  const executionIcons = {
+    check: '<path d="m3.5 8 3 3 6-6"/>',
+    ribbon: '<circle cx="8" cy="6" r="4.25"/><path d="m6 6 1.4 1.4L10 4.8M5.2 9.2 4.2 14l3.8-1.6 3.8 1.6-1-4.8"/>',
+    hourglass: '<path d="M4 2h8M4 14h8M5 2v2.2L8 8l3 3.8V14M11 2v2.2L8 8l-3 3.8V14"/>',
+  };
+
+  function executionStatusMarkup(status, descriptionId) {
+    const indicator = executionStatuses[status];
+    if (!indicator) return '';
+    const description = descriptionId ? ` id="${escape(descriptionId)}" role="tooltip"` : '';
+    return `<span class="status-icon" data-execution-status="${escape(status)}" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${executionIcons[indicator.icon]}</svg></span><span${description}>${indicator.label}</span>`;
   }
 
   function date(value) {
@@ -1325,7 +1346,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   window.addEventListener('popstate', restoreWorkspace);
   document.querySelector('.brand').addEventListener('click', (event) => {
-    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!view.isPlainClick(event)) return;
     event.preventDefault();
     navigateWorkspace({});
   });
@@ -1413,21 +1434,30 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       ...new Set([...(state.index.folders || []), ...issues.map((issue) => issue.folder).filter(Boolean)]),
     ];
     const { issueGroups, issueBadges } = window.issueGroupUI;
-    const row = (issue, subIssue = false) => {
+    const row = (issue, collectionId, subIssue = false) => {
       const status = issueRowStatus(issue);
       const master = progressMaster(issue);
       const locked = master && !master.subIssueOrder;
-      const icon = locked
-        ? ''
-        : issueProgress(issue, master) || statusIcon(status, status === 'failed' ? '×' : undefined);
-      const row = `<button class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" title="${escape(issue.title)}"${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></button>`;
+      const descriptionId = `${collectionId}-status-${issue.id}`;
+      const execution = executionStatusMarkup(issue.executionStatus, descriptionId);
+      const icon =
+        execution ||
+        (locked ? '' : issueProgress(issue, master) || statusIcon(status, status === 'failed' ? '×' : undefined));
+      const nameId = `${descriptionId}-name`;
+      const description = execution
+        ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
+        : `title="${escape(issue.title)}"`;
+      const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${execution ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></a>`;
       return locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
         : row;
     };
-    const rows = (items) =>
+    const rows = (items, collectionId = 'open-issues') =>
       issueGroups(items, state.attentionFirst)
-        .map(({ issue, children }) => row(issue) + children.map((child) => row(child, true)).join(''))
+        .map(
+          ({ issue, children }) =>
+            row(issue, collectionId) + children.map((child) => row(child, collectionId, true)).join('')
+        )
         .join('');
     const groups = folders
       .map((folder) => {
@@ -1439,7 +1469,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
         const active = children.find((issue) => issue.activeBlock);
         const name = escape(folder);
         const selected = state.folder === folder;
-        return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><button class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></button><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div><div class="folder-items"${collapsed ? ' hidden' : ''}>${rows(children)}</div></section>`;
+        return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div><div class="folder-items"${collapsed ? ' hidden' : ''}>${rows(children)}</div></section>`;
       })
       .join('');
     const closed = issues.filter((issue) => issue.status === 'closed');
@@ -1461,18 +1491,18 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       },
     ].map(({ id, name, matches }) => {
       const members = issues.filter((issue) => !issue.paused && issue.status !== 'closed' && matches(issue));
-      return collection(id, `${name}<span class="folder-count">${members.length}</span>`, rows(members) || empty);
+      return collection(id, `${name}<span class="folder-count">${members.length}</span>`, rows(members, id) || empty);
     });
     view.render(
       $('issue-list'),
       statusCollections.join('') +
         `<div id="open-issues">${groups || empty}</div>` +
-        collection('closed-issues', 'Closed', rows(closed) || empty) +
+        collection('closed-issues', 'Closed', rows(closed, 'closed-issues') || empty) +
         collection(
           'archived-issues',
           'Archived',
           state.archivedIssues
-            ? rows(archive) || empty
+            ? rows(archive, 'archived-issues') || empty
             : '<p class="sidebar-empty">Open Archived to load its reports.</p>'
         ),
       'flow-sidebar:' + state.index.project
@@ -2808,7 +2838,8 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     const grip = canReorder(block)
       ? '<span data-block-grip title="Drag to reorder or press Alt+Up or Alt+Down" aria-hidden="true">⠿</span>'
       : '';
-    return `<button class="block-card${state.blockId === block.id ? ' selected' : ''}${block.suggested ? ' suggested' : ''}" style="--block-color:${style.color}" data-block="${escape(block.id)}"${source} data-node="${escape(block.id)}" aria-pressed="${state.blockId === block.id}">${grip}${cardContents(block, style)}</button>`;
+    const card = `<button class="block-card${state.blockId === block.id ? ' selected' : ''}${block.suggested ? ' suggested' : ''}" style="--block-color:${style.color}" data-block="${escape(block.id)}"${source} data-node="${escape(block.id)}" aria-pressed="${state.blockId === block.id}">${grip}${cardContents(block, style)}</button>`;
+    return block.kind === 'merge' ? mergeRepairMenu(block, card, escape, safeUrl) : card;
   }
 
   function manualClosePrompt() {
@@ -2830,7 +2861,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   function graphRow(row) {
     const prompt = row.some((block) => block.kind === 'close') ? manualClosePrompt() : '';
-    return `${prompt}<div class="graph-row">${row.map(blockCard).join('')}</div>`;
+    return `${prompt}<div class="graph-row"${row.length > 1 ? ' data-graph-multiple-blocks' : ''}>${row.map(blockCard).join('')}</div>`;
   }
 
   let blockDrag;
@@ -4052,8 +4083,11 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     const blocks = state.view?.flow?.blocks || [];
     const running = blocks.find((block) => isRunning(block));
     const completed = blocks.filter((block) => ['completed', 'succeeded', 'success'].includes(status(block))).length;
-    const issueStatus = issueHeadingStatus(issue);
-    $('issue-subtitle').textContent = issue
+    const execution = executionStatusMarkup(issue?.executionStatus);
+    $('issue-execution-status').hidden = !execution;
+    view.render($('issue-execution-status'), execution);
+    const issueStatus = execution ? '' : issueHeadingStatus(issue);
+    $('issue-subtitle-summary').textContent = issue
       ? `${issueStatus}${closureLabel(issue)} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
       : '';
     renderPlayback(blocks);
@@ -4127,7 +4161,8 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     $('app').dataset.investigation = 'closed';
     if (investigation) {
       $('issue-type-label').textContent = 'Investigation ·';
-      $('issue-subtitle').textContent = state.view.issue.reusable ? 'Reusable' : 'One-time';
+      const format = state.view.issue.reusable ? 'Reusable' : 'One-time';
+      $('issue-subtitle-summary').textContent = state.view.issue.executionStatus ? ' · ' + format : format;
     }
   }
 
@@ -4901,16 +4936,28 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
 
   function followFolderLink(event) {
     const link = event.target.closest('[data-open-folder-issue]');
-    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+    if (!link || !view.isPlainClick(event)) return false;
     event.preventDefault();
     selectIssue(link.dataset.openFolderIssue);
     return true;
   }
 
+  document.querySelector('[data-open-project-issues]').addEventListener('click', (event) => {
+    if (!view.isPlainClick(event)) return;
+    event.preventDefault();
+    projectHome.openIssuesTab();
+  });
+
   $('issue-list').addEventListener('click', (event) => {
+    const link = event.target.closest('a[data-issue], a[data-folder]');
+    if (link && view.isPlainClick(event)) {
+      event.preventDefault();
+      if (link.dataset.folder) selectFolder(link.dataset.folder);
+      else selectIssue(link.dataset.issue);
+      return;
+    }
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
-    if (button.dataset.folder) return selectFolder(button.dataset.folder);
     if (!button.dataset.toggleFolder) return;
     const folder = button.dataset.toggleFolder;
     const collapsedFolders = sidebarCollapsedFolders();
@@ -5020,7 +5067,6 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
     if (button.dataset.cleanupRetry) return void action('retry-closure', { resourceId: button.dataset.cleanupRetry });
     if (button.dataset.closureAction) return runClosureRecovery(button.dataset.closureAction);
     if (button.dataset.createFolderIssue) return openCapture(button.dataset.createFolderIssue);
-    if (button.hasAttribute('data-open-project-issues')) return projectHome.openIssuesTab();
     if (button.dataset.issue) return selectIssue(button.dataset.issue);
     if (button.dataset.block) return selectBlock(button.dataset.block, { armDeletion: $('graph').contains(button) });
     if (button.dataset.tab) {
@@ -5484,10 +5530,7 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
   });
 
   $('issue-report-content').addEventListener('click', (event) => {
-    if (
-      [event.defaultPrevented, event.button, event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].some(Boolean)
-    )
-      return;
+    if (!view.isPlainClick(event)) return;
     const link = event.target.closest('a:not([target]):not([download])');
     if (!link || !/^\/\?issue=[^&#]+$/.test(link.getAttribute('href'))) return;
     event.preventDefault();
@@ -6065,6 +6108,10 @@ import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './m
       if (changes?.readyState === EventSource.CLOSED) queueUpdate();
     });
     changes.addEventListener('flow', () => queueUpdate());
+    changes.addEventListener('inbox', () => {
+      queueUpdate();
+      if (state.issueId) void refreshSidebar(true);
+    });
     changes.addEventListener('actions', () => void updateProjectActions());
     changes.addEventListener('sources', () => window.dispatchEvent(new Event('factory-sources-changed')));
   }

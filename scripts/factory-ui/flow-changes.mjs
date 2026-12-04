@@ -7,6 +7,7 @@ const gitState = /^(?:HEAD|index|packed-refs|config|MERGE_HEAD|refs)(?:\/|$)/;
 const projectFlowMarkdown = /^flow\/.*\.md$/;
 const changeEvents = {
   flow: ['flow'],
+  inbox: ['flow', 'inbox'],
   sources: ['sources', 'flow'],
   actions: ['actions'],
 };

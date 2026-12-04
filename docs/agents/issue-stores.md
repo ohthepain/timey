@@ -284,6 +284,11 @@ finished operation, so later checks can skip it. A changed revision is checked
 again. The proposal Delete button waits for confirmation while the store checks
 admitted work and shared evidence.
 
+The Postgres adapter escapes embedded NUL characters in record and receipt
+payloads before writing JSONB and restores them on read. Existing rows need no
+migration. Upgrade all runners that share the store before they read newly
+escaped rows.
+
 Permanent Delete releases the selected issue's indexed S3 references. It queues
 objects with no remaining indexed references. The idle cleanup worker verifies
 surviving shared records and receipts before removing those objects. The worker

@@ -317,7 +317,7 @@ function issueSurface(page) {
       const toggle = page.locator('#issue-discuss-toggle');
       if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.press('Enter');
     },
-    leave: () => page.locator('#open-issues button[data-folder="' + folderName + '"]').press('Enter'),
+    leave: () => page.locator('#open-issues a[data-folder="' + folderName + '"]').press('Enter'),
     destination: page.locator('#folder-workspace-title'),
     transcript: page.locator('#issue-discuss [role="log"]'),
     owner: (entry) => entry.issueId === issueId,
@@ -328,7 +328,7 @@ function folderSurface(page, folderId) {
   return {
     name: 'folder',
     async open() {
-      await page.locator('#open-issues button[data-folder="' + folderName + '"]').press('Enter');
+      await page.locator('#open-issues a[data-folder="' + folderName + '"]').press('Enter');
       await page.locator('#folder-discuss-toggle').press('Enter');
     },
     leave: () => page.locator('#project-tab-home').press('Enter'),
@@ -466,7 +466,7 @@ export async function pinnedChatComposerBrowserChecks({ page, project, service, 
     const projectChats = await projectChecks(context);
     for (const surface of [issueSurface(page), folderSurface(page, folder.id), nightSurface(page, run, otherRun)])
       await scopedChatChecks(context, surface);
-    await page.locator('#open-issues button[data-folder="' + folderName + '"]').press('Enter');
+    await page.locator('#open-issues a[data-folder="' + folderName + '"]').press('Enter');
     await page.locator('#folder-chat-toggle').click();
     await page.locator('#folder-chat [role="log"]').waitFor();
     evidence.embeddedFolderChat = await assertChatHeaderHidden(page);

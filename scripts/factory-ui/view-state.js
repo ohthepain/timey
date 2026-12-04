@@ -439,7 +439,14 @@
   window.addEventListener('blur', finishPointer);
   for (const name of ['scroll', 'toggle', 'input', 'change']) document.addEventListener(name, saveViews, true);
   window.addEventListener('pagehide', () => saveViews());
+  function isPlainClick(event) {
+    return ![event.defaultPrevented, event.button, event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].some(
+      Boolean
+    );
+  }
+
   window.timeyView = {
+    isPlainClick,
     render,
     text,
     read,

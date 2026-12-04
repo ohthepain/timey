@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
+import { bossDeliveryConfig } from './factory-ui/boss-checkpoint.mjs';
+import { BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
+
+const fixtures = [
+  { name: 'work', status: 'implemented', label: 'Implemented', completedWork: true },
+  { name: 'run', status: 'waiting-run', label: 'Waiting for Run slot' },
+  { name: 'merge', status: 'waiting-merge', label: 'Waiting for Merge slot' },
+  {
+    name: 'implemented-merge',
+    status: 'implemented-waiting-merge',
+    label: 'Implemented · waiting for Merge slot.',
+    completedWork: true,
+  },
+  { name: 'boss', status: 'implemented', label: 'Implemented', completedWork: true },
+].map((fixture) => ({
+  ...fixture,
+  id: '20261204-inbox-status-' + fixture.name,
+  title: 'Inbox status ' + fixture.name,
+}));
+
+async function seedFlow({ id, title, name, completedWork }, service, batch) {
+  await writeBrowserIssue(service.root, { id, title, body: 'Check the saved execution and delivery status.' });
+  const { flows } = service;
+  const flow = flows.read(flows.selected(id));
+  const startedAt = '2026-12-04T09:00:00.000Z';
+  const started = (kind, status, result) => ({ id: id + '-' + kind, status, startedAt, result });
+  if (completedWork) flow.blocks.find(({ kind }) => kind === 'work').attempts.push(started('work', 'completed', {}));
+  if (name.includes('merge')) {
+    flow.destination = { branch: 'dev' };
+    flow.blocks.find(({ kind }) => kind === 'merge').attempts.push(started('merge', 'running', {}));
+  }
+  if (name === 'boss') {
+    flow.destination = { branch: bossBatchTarget };
+    flow.blocks
+      .find(({ kind }) => kind === 'merge')
+      .attempts.push(
+        started('merge', 'completed', {
+          pr: 114,
+          revision: 'integrated-contribution',
+          mergedAt: startedAt,
+          branch: batch.branch,
+          batch: { issue: batch.issue },
+        })
+      );
+  }
+  await flows.store.save(flow, flow.revision);
+}
+
+function rowFor(page, { id }) {
+  return page.locator('#open-issues [data-issue="' + id + '"]');
+}
+
+async function readIcon(scope, status) {
+  const icon = scope.locator('[data-execution-status="' + status + '"]');
+  await icon.waitFor({ timeout: 5000 });
+  return icon.locator('svg').evaluate((svg) => ({
+    shape: svg.innerHTML,
+    color: getComputedStyle(svg).color,
+  }));
+}
+
+async function checkPair(page, fixture) {
+  const heading = page.locator('#issue-execution-status');
+  await heading.getByText(fixture.label, { exact: true }).waitFor();
+  const row = rowFor(page, fixture);
+  const icon = await readIcon(row, fixture.status);
+  assert.equal(await row.getByRole('tooltip', { includeHidden: true }).textContent(), fixture.label);
+  assert.deepEqual(await readIcon(heading, fixture.status), icon);
+  return icon;
+}
+
+async function checkHoverAndFocus(page, row, { status, label }) {
+  const tip = row.getByRole('tooltip', { includeHidden: true });
+  assert.equal(await tip.textContent(), label);
+  assert.ok((await row.getAttribute('aria-describedby'))?.split(' ').includes(await tip.getAttribute('id')));
+  await row.locator('[data-execution-status="' + status + '"]').hover();
+  await tip.waitFor({ state: 'visible' });
+  await page.locator('#connection-status').hover();
+  await tip.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Tab');
+  await row.focus();
+  assert.equal(await row.evaluate((button) => button.matches(':focus-visible')), true);
+  await tip.waitFor({ state: 'visible' });
+}
+
+async function checkSelection(page, fixture) {
+  await page.goto('/');
+  const row = rowFor(page, fixture);
+  const before = await readIcon(row, fixture.status);
+  assert.match(await row.ariaSnapshot(), new RegExp('button ".*' + fixture.title + '"'));
+  await checkHoverAndFocus(page, row, fixture);
+  await page.keyboard.press('Enter');
+  await page.locator('#issue-title').getByText(fixture.title).waitFor();
+  assert.deepEqual(await checkPair(page, fixture), before);
+  await page.reload();
+  await page.locator('#issue-title').getByText(fixture.title).waitFor();
+  assert.deepEqual(await checkPair(page, fixture), before);
+  return { status: fixture.status, label: fixture.label, ...before };
+}
+
+async function setUpQueues({ run, mergeBoss, batchBoss, service, hold }) {
+  const [work, runFixture, merge, implementedMerge, contribution] = fixtures;
+  await run.request({ issueId: runFixture.id, title: runFixture.title, createdBy: service.flows.runCapacity.session });
+  await mergeBoss.enable();
+  assert.equal(await mergeBoss.admission(hold, hold), true);
+  for (const { id } of [merge, implementedMerge]) assert.equal(await mergeBoss.admission(id, id + '-merge'), false);
+  await batchBoss.enable();
+  assert.equal(await batchBoss.admission(contribution.id, contribution.id + '-merge'), true);
+  await batchBoss.finish(contribution.id + '-merge', {
+    result: { pr: 114, head: 'contribution-head', revision: 'integrated-contribution' },
+  });
+  const receipt = await batchBoss.contribution(contribution.id);
+  assert.equal(receipt.status, 'Integrated');
+  for (const fixture of [work, runFixture, merge, implementedMerge, contribution])
+    await seedFlow(fixture, service, receipt);
+  return receipt;
+}
+
+async function restoreTarget(boss, previous) {
+  const current = await boss.store.get(boss.key);
+  if (current)
+    await boss.store.commit(
+      'restore-fixture/' + randomUUID(),
+      [{ key: boss.key, revision: current.revision }],
+      [{ key: boss.key, value: previous?.value ?? null }]
+    );
+}
+
+export async function inboxStatusBrowserChecks({ page, service, screenshot, output, candidate }) {
+  const { coordination } = await ensureProjectStores(service);
+  const { repository } = bossDeliveryConfig(service.root);
+  const run = bossRunQueue(coordination);
+  const mergeBoss = new BossDelivery(coordination, repository, 'dev');
+  const batchBoss = new BossDelivery(coordination, repository, bossBatchTarget);
+  const targets = await Promise.all([mergeBoss.store.get(mergeBoss.key), batchBoss.store.get(batchBoss.key)]);
+  const hold = 'fixture-inbox-merge-holder';
+  service.serverControl.pause();
+  try {
+    await page.clock.install();
+    const contribution = await setUpQueues({ run, mergeBoss, batchBoss, service, hold });
+    const observed = {};
+    for (const fixture of fixtures) observed[fixture.name] = await checkSelection(page, fixture);
+    assert.deepEqual(observed.boss, observed.work);
+    assert.equal(observed.run.shape, observed.merge.shape);
+    assert.equal(observed.run.shape, observed['implemented-merge'].shape);
+    assert.notEqual(observed.run.shape, observed.work.shape);
+    await screenshot('inbox-implemented');
+    const queued = rowFor(page, fixtures[1]).locator('[data-execution-status="waiting-run"]');
+    await queued.waitFor();
+    assert.equal(await service.flows.runCapacity.cancel(fixtures[1].id), true);
+    await queued.waitFor({ state: 'detached', timeout: 5000 });
+    await rowFor(page, fixtures[1]).locator('.status-icon').waitFor();
+    await deliverBatch(batchBoss, contribution.issue, {
+      pr: 115,
+      revision: 'delivered-batch',
+      mergedAt: '2026-12-04T09:10:00.000Z',
+    });
+    const delivered = { ...fixtures.at(-1), status: 'delivered', label: 'Delivered' };
+    await page.clock.fastForward(60_000);
+    observed.liveDelivery = await checkPair(page, delivered);
+    assert.notEqual(observed.liveDelivery.shape, observed.boss.shape);
+    assert.notEqual(observed.liveDelivery.color, observed.boss.color);
+    observed.delivered = await checkSelection(page, delivered);
+    await screenshot('inbox-delivered');
+    writeFileSync(join(output, 'inbox-execution-status.json'), JSON.stringify({ candidate, observed }, null, 2) + '\n');
+  } finally {
+    await page.clock.setSystemTime(new Date());
+    await run.cancel(fixtures[1].id);
+    await restoreTarget(mergeBoss, targets[0]);
+    await restoreTarget(batchBoss, targets[1]);
+    for (const { id } of fixtures.slice(0, -1))
+      if (service.flows.issues(id).length) await removeBrowserIssue(service.root, id);
+    service.serverControl.cancel();
+  }
+}

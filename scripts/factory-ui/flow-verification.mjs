@@ -1,5 +1,5 @@
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dependencyPreflight, workspacePackages } from '../verify-preflight.mjs';
@@ -190,14 +190,26 @@ function readVerificationSummary(path) {
   }
 }
 
-function timingEntry(phase, { name, startedAt, finishedAt, passed }, summary) {
-  return { phase, name, startedAt, finishedAt, status: passed ? 'passed' : 'failed', evidence: [summary] };
+function timingEntry(phase, { name, command, startedAt, finishedAt, passed, log: logPath }, summary) {
+  const log = logPath && { path: logPath, label: name + ' output' };
+  return {
+    phase,
+    name,
+    command,
+    startedAt,
+    finishedAt,
+    status: passed ? 'passed' : 'failed',
+    log,
+    evidence: [log, summary].filter(Boolean),
+  };
 }
 
-export async function runStackVerification(ctx, workspace, folder, execute, focused) {
+export async function runStackVerification(ctx, workspace, folder, execute, focused, observeCheck) {
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
   return stackCheck(ctx, workspace, log, () =>
-    focused ? runStackFocused(ctx, workspace, folder, execute, invoke, focused) : runStackSuite(workspace, invoke)
+    focused
+      ? runStackFocused(ctx, workspace, folder, execute, invoke, focused, observeCheck)
+      : runStackSuite(workspace, invoke)
   );
 }
 
@@ -228,20 +240,47 @@ async function stackCheck(ctx, workspace, log, run) {
     return await run();
   } catch (error) {
     if (!ctx.signal.aborted && stackCheckFailure(error))
-      retainVerificationFailure(error, workspace, [{ path: log, label: 'Stack verification output' }]);
+      retainVerificationFailure(error, workspace, stackFailureEvidence(log, error.evidence));
     throw error;
   }
+}
+
+function stackFailureEvidence(log, evidence = []) {
+  return [{ path: log, label: 'Stack verification output' }, ...evidence.filter(({ path }) => path !== log)];
 }
 
 function stackCheckFailure(error) {
   return error.exitCode && !/listen (EPERM|EACCES)|PREFLIGHT_/i.test(error.commandOutput ?? '');
 }
 
-async function runStackFocused(ctx, workspace, folder, execute, invoke, focused) {
+async function runStackFocused(ctx, workspace, folder, execute, invoke, focused, observeCheck) {
   const { evidence } = await runWorkVerification(ctx, workspace, folder, execute);
   const { checkout } = workspace;
   const policy = candidateBrowserTestPolicy(checkout, git(checkout, 'rev-parse', 'HEAD'));
-  for (const [command, ...args] of normalizeFocusedTests(focused, policy))
-    await invoke(command, args, undefined, { factoryVerification: true });
+  const commands = normalizeFocusedTests(focused, policy);
+  const directory = mkdtempSync(join(folder, 'focused-'));
+  for (const [index, command] of commands.entries())
+    await observeStackCommand(ctx, invoke, command, join(directory, `suite-${index + 1}.log`), observeCheck);
   return evidence;
+}
+
+async function observeStackCommand(ctx, invoke, command, path, observeCheck) {
+  const [tool, ...args] = command;
+  const startedAt = new Date().toISOString();
+  const record = (passed) =>
+    observeCheck?.(
+      timingEntry(
+        'local-suite-check',
+        { name: command.join(' '), command, startedAt, finishedAt: new Date().toISOString(), passed, log: path },
+        undefined
+      )
+    );
+  try {
+    writeFileSync(path, '', { mode: 0o600 });
+    await invoke(tool, args, undefined, { log: path, factoryVerification: true });
+    record(true);
+  } catch (error) {
+    if (!ctx.signal.aborted && stackCheckFailure(error)) record(false);
+    throw error;
+  }
 }

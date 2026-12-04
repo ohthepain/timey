@@ -236,6 +236,10 @@ export async function deliverBatch(boss, issue, delivery) {
   );
 }
 
+export function bossContributionForIssue(target, issue) {
+  if (target && usesBossBatches(target)) return contributionStatus(target, issue);
+}
+
 function contributionStatus(target, issue) {
   const integrated = batchForIssue(target, issue);
   const deferred = deferredContribution(target, issue);
@@ -372,7 +376,7 @@ export class BossDelivery {
 
   async contribution(issue) {
     const target = (await this.store.get(this.key))?.value;
-    if (target && usesBossBatches(target)) return contributionStatus(target, issue);
+    return bossContributionForIssue(target, issue);
   }
 
   async batch(issue, { final = false } = {}) {

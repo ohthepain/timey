@@ -13,6 +13,35 @@ const pendingOperations = `key >= 'operations/' AND key < 'operations0' AND star
 const pendingIndex = 'store_pending_operations';
 const prefixIndex = 'store_record_prefix';
 
+// JSONB rejects NUL. Use U+0001 as an escape prefix and keep the JSON fields queried by SQL.
+function serializePayload(payload) {
+  const json = JSON.stringify(payload);
+  if (!json.includes('\\u0000')) return json;
+  let hasNul = false;
+  const escaped = json.replace(/\\(?:u000[01]|.)/g, (escape) => {
+    if (escape === '\\u0000') {
+      hasNul = true;
+      return '\\u00010';
+    }
+    return escape === '\\u0001' ? '\\u00011' : escape;
+  });
+  return hasNul ? '{"escapedNul":true,' + escaped.slice(1) : json;
+}
+
+function deserializePayload(payload) {
+  if (!payload?.escapedNul) return payload;
+  const { escapedNul: _escapedNul, ...rest } = payload;
+  const json = JSON.stringify(rest).replace(/\\(?:u0001[01]|.)/g, (escape) => {
+    if (escape === '\\u00010') return '\\u0000';
+    return escape === '\\u00011' ? '\\u0001' : escape;
+  });
+  return JSON.parse(json);
+}
+
+function deserializeReceiptEntry({ id, receipt }) {
+  return { id, receipt: deserializePayload(receipt) };
+}
+
 async function ensureRecordIndex(pool, name, columns, predicate = '') {
   const client = await pool.connect();
   const lock = `hashtextextended('factory.${name}', 0)`;
@@ -68,7 +97,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     return pendingIndexReady;
   }
   function record(row) {
-    return row ? { key: row.key, revision: row.revision, value: row.value } : null;
+    return row ? { key: row.key, revision: row.revision, value: deserializePayload(row.value) } : null;
   }
   async function get(target, key) {
     return record(
@@ -99,7 +128,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     ).rows.map(record);
   }
   async function operation(target, id) {
-    return (
+    return deserializePayload(
       (
         await target.query(
           'SELECT receipt FROM factory.store_operations WHERE project_id=$1 AND store_id=$2 AND operation_id=$3',
@@ -148,7 +177,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       client,
       `SELECT operation_id AS id,receipt FROM factory.store_operations
        WHERE project_id=$1 AND store_id=$2 AND operation_id>$3 ORDER BY operation_id LIMIT ${readPageSize}`,
-      visitReceipt
+      (row) => visitReceipt(deserializeReceiptEntry(row))
     );
     return { records: [], receipts: [] };
   }
@@ -159,7 +188,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         'SELECT operation_id AS id,receipt FROM factory.store_operations WHERE project_id=$1 AND store_id=$2 ORDER BY operation_id',
         scope
       )
-    ).rows;
+    ).rows.map(deserializeReceiptEntry);
     return { records, receipts };
   }
   function writeOperation(request, change) {
@@ -170,7 +199,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       await change(client);
       await client.query(
         'INSERT INTO factory.store_operations(project_id,store_id,operation_id,receipt) VALUES($1,$2,$3,$4::jsonb)',
-        [...scope, request.operationId, JSON.stringify(request.receipt)]
+        [...scope, request.operationId, serializePayload(request.receipt)]
       );
       if (request.receiptProjection)
         await updateReferences(client, scope, 'receipt', request.operationId, request.receiptProjection);
@@ -195,7 +224,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
             await visitBatch(
               page.slice(offset, offset + 4).map((source) => ({
                 record: record(source.key ? source : null),
-                receipt: source.receipt && { id: source.source_id, receipt: source.receipt },
+                receipt: source.receipt && deserializeReceiptEntry({ id: source.source_id, receipt: source.receipt }),
               }))
             );
           }
@@ -226,7 +255,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
           const retired = retireReceipt(await operation(client, item.id), item, request);
           await client.query(
             'UPDATE factory.store_operations SET receipt=$4::jsonb WHERE project_id=$1 AND store_id=$2 AND operation_id=$3',
-            [...scope, item.id, JSON.stringify(retired)]
+            [...scope, item.id, serializePayload(retired)]
           );
           await updateReferences(client, scope, 'receipt', item.id, null);
         }
@@ -286,7 +315,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
             await client.query(
               `INSERT INTO factory.store_records(project_id,store_id,key,revision,value) VALUES($1,$2,$3,$4,$5::jsonb)
              ON CONFLICT(project_id,store_id,key) DO UPDATE SET revision=EXCLUDED.revision,value=EXCLUDED.value`,
-              [...scope, key, next.revision, JSON.stringify(next.value)]
+              [...scope, key, next.revision, serializePayload(next.value)]
             );
           else
             await client.query('DELETE FROM factory.store_records WHERE project_id=$1 AND store_id=$2 AND key=$3', [

@@ -164,6 +164,8 @@
   function onPick(event) {
     const target = targetAt(event.target);
     if (!enabled || !target) return;
+    if (event.target.closest('a[href]') && (event.type === 'contextmenu' || !window.timeyView.isPlainClick(event)))
+      return;
     event.preventDefault();
     event.stopImmediatePropagation();
     openMenu(target, event.clientX || undefined, event.clientY || undefined);
@@ -185,7 +187,7 @@
   app.addEventListener('click', onPick, true);
   app.addEventListener('pointerdown', (event) => {
     const target = targetAt(event.target);
-    if (!enabled || event.pointerType !== 'touch' || !target) return;
+    if (!enabled || event.pointerType !== 'touch' || !target || event.target.closest('a[href]')) return;
     holding = setTimeout(() => openMenu(target), 550);
   });
   for (const name of ['pointerup', 'pointercancel', 'pointermove']) {
@@ -200,7 +202,11 @@
         hideTooltip();
       }
       const target = app.contains(event.target) && targetAt(event.target);
-      if (target && (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) {
+      if (
+        target &&
+        !event.target.closest('a[href]') &&
+        (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))
+      ) {
         event.preventDefault();
         openMenu(target);
       }

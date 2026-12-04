@@ -1,14 +1,14 @@
 .local-notes {
-  padding: 12px 14px;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+  padding: 4px 14px;
+  border-top: 0;
+  border-bottom: 0;
 }
 .local-notes header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
 }
 .local-notes h2 {
   font-size: 12px;
@@ -32,14 +32,14 @@
 }
 .local-note-list {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 2px 0 0;
   padding: 0;
   max-height: none;
   overflow-y: visible;
 }
 .local-note {
-  padding: 8px 0;
-  border-top: 1px solid var(--line);
+  padding: 2px 0;
+  border-top: 0;
   font-size: 12px;
 }
 .local-note-row {
@@ -200,6 +200,11 @@
   max-height: 33%;
   overflow-y: auto;
 }
-.floating-local-note [role='status']:empty {
+.local-note-status:empty {
   display: none;
+}
+:where(#local-note-form):not([hidden]) {
+  outline: 1px solid var(--blue);
+  outline-offset: 3px;
+  border-radius: 6px;
 }

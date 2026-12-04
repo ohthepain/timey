@@ -235,7 +235,7 @@ async function checkTabsAtViewport({ page, header, tablist, screenshot }, viewpo
 
 async function checkAutomateAndHome(page, tablist, header) {
   const tab = tablist.locator('#project-tab-automate');
-  await tab.click();
+  await tab.press('Space');
   const automate = page.locator('#project-automate');
   await automate.locator('[data-project-home="automate"]').click();
   await page.locator('[data-home-close="automate"]').click();

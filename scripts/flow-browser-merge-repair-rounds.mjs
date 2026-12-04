@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
+import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
+
+const issueId = '20261204-merge-repair-rounds';
+const title = 'Keep Merge repair rounds across retries';
+const runPlans = [
+  {
+    status: 'blocked',
+    summary: 'Verification passed. Delivery is held for an explicit retry.',
+    suites: [
+      { name: 'Factory smoke suite', failedTests: [] },
+      { name: 'Factory unit suite', failedTests: ['remembers the issue after reload', 'keeps the active issue'] },
+      { name: 'Focused Merge rerun', failedTests: ['keeps the active issue'] },
+      { name: 'Final passing run', failedTests: [] },
+    ],
+  },
+  {
+    status: 'completed',
+    summary: 'Retry finished.',
+    suites: [
+      { name: 'Retry browser suite', failedTests: ['shows the saved attempt'] },
+      { name: 'Retry passing run', failedTests: [] },
+    ],
+  },
+];
+
+function runNodeSuite(script, suite) {
+  const command = ['node', '--test', '--test-reporter=spec', script];
+  const failed = suite.failedTests.length > 0;
+  const cases = failed ? suite.failedTests : ['verification passes'];
+  writeFileSync(
+    script,
+    "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n" +
+      cases.map((name) => `void test(${JSON.stringify(name)}, () => assert.equal(${!failed}, true));`).join('\n')
+  );
+  const startedAt = new Date().toISOString();
+  const run = spawnSync(process.execPath, command.slice(1), { encoding: 'utf8' });
+  if (run.error) throw run.error;
+  assert.equal(run.status, Number(failed), 'Fixture outcome for ' + suite.name);
+  return { command, startedAt, exitCode: run.status, log: run.stdout + run.stderr };
+}
+
+async function runFixtureSuite(ctx, folder, suite, index) {
+  const { mergeTiming, onProgress } = ctx;
+  const path = join(folder, `suite-${index}.log`);
+  const { command, startedAt, exitCode, log } = runNodeSuite(join(folder, `suite-${index}.check.mjs`), suite);
+  const output = `Output from ${suite.name}`;
+  const file = { path, label: suite.name + ' output' };
+  writeFileSync(path, output + '\n' + log);
+  mergeTiming.record('focused-command', {
+    name: suite.name,
+    command,
+    status: exitCode === 0 ? 'passed' : 'failed',
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    exitCode,
+    evidence: [file],
+  });
+  if (exitCode) mergeTiming.mark('repair-request');
+  onProgress(`Saved the ${suite.name} output.\n`);
+  await delay(5);
+  return { ...suite, startedAt, output, file };
+}
+
+function installExecutor(service, attempts) {
+  const original = service.flows.executor.run;
+  service.flows.executor.run = async (ctx) => {
+    if (ctx.issue.id !== issueId) return original.call(service.flows.executor, ctx);
+    assert.equal(ctx.block.kind, 'merge');
+    assert.equal(ctx.continuing, attempts.length > 0);
+    const { suites, status, summary } = runPlans[attempts.length];
+    const folder = join(service.root, '.issues/factory-ui/flow-evidence', ctx.attempt.id);
+    const recorded = [];
+    for (const [index, suite] of suites.entries()) recorded.push(await runFixtureSuite(ctx, folder, suite, index));
+    attempts.push(recorded);
+    return { status, summary, evidence: recorded.map(({ file }) => file) };
+  };
+}
+
+async function verifySuite(page, suite, expected) {
+  await suite.getByRole('heading', { name: expected.name, exact: true }).waitFor();
+  const time = suite.locator('time');
+  assert.equal(await time.getAttribute('datetime'), expected.startedAt);
+  assert.ok((await time.innerText()).trim(), 'The suite start time must also be readable.');
+  for (const name of expected.failedTests) await suite.getByText(name, { exact: true }).waitFor();
+  await suite.getByRole('button', { name: 'Run output' }).click();
+  const viewer = page.locator('#file-dialog');
+  await viewer.waitFor();
+  await viewer.locator('#file-content').getByText(expected.output, { exact: false }).waitFor();
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({ state: 'hidden' });
+}
+
+async function verifyRound({ page, menu, toggle }, round, number, expected) {
+  await round.getByRole('heading', { name: 'Round ' + number, exact: true }).waitFor();
+  const suites = round.locator('[data-merge-repair-suite]');
+  assert.equal(await suites.count(), expected.length);
+  for (const [position, suite] of expected.entries()) {
+    await verifySuite(page, suites.nth(position), suite);
+    if (!(await menu.isVisible())) await toggle.click();
+  }
+}
+
+async function verifyAttempt(view, section, number, previousRounds, expected) {
+  await section.getByRole('heading', { name: 'Merge attempt ' + number, exact: true }).waitFor();
+  const rounds = section.locator('[data-merge-repair-round]');
+  assert.equal(await rounds.count(), expected.length);
+  for (const [offset, round] of expected.entries())
+    await verifyRound(view, rounds.nth(offset), previousRounds + offset + 1, round);
+}
+
+async function verifyHistory(page, expected, screenshot) {
+  const count = expected.reduce((sum, attempt) => sum + attempt.length, 0);
+  const toggle = page.getByRole('button', { name: count + ' repair rounds', exact: true });
+  await toggle.click();
+  const menu = page.locator('[data-merge-repair-history]');
+  await menu.waitFor();
+  const attempts = menu.locator('[data-merge-repair-attempt]');
+  assert.equal(await attempts.count(), expected.length);
+  let previousRounds = 0;
+  for (const [index, attempt] of expected.entries()) {
+    await verifyAttempt({ page, menu, toggle }, attempts.nth(index), index + 1, previousRounds, attempt);
+    previousRounds += attempt.length;
+  }
+  await screenshot('merge-repair-rounds-' + count);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  return count;
+}
+
+export async function mergeRepairRoundsBrowserCheck(harness) {
+  const { page, project, service, output, poll, screenshot, selectBlock, clickAction } = harness;
+  const recorded = [];
+  return withBrowserScenarioFixture({ project, service }, async () => {
+    await writeBrowserIssue(service, { id: issueId, title, body: 'Keep failed verification rounds.' });
+    installExecutor(service, recorded);
+    try {
+      const savedMerge = () =>
+        service.flows.read(service.flows.selected(issueId)).blocks.find(({ kind }) => kind === 'merge');
+      await page.goto('/?issue=' + issueId);
+      await selectBlock(savedMerge().id);
+      const run = page.locator('#run-block');
+      await clickAction(run);
+      await poll(
+        () => savedMerge().attempts,
+        (attempts) => attempts.length === 1 && attempts[0].status === 'blocked' && !service.flows.active.has(issueId),
+        'The first Merge did not finish its verification.'
+      );
+      await page.reload();
+      await selectBlock(savedMerge().id);
+      const [smoke, initialFailure, failedRerun] = recorded[0];
+      const firstAttempt = [[smoke, initialFailure], [failedRerun]];
+      const firstCount = await verifyHistory(page, [firstAttempt], screenshot);
+
+      assert.equal(await run.textContent(), 'Retry');
+      await clickAction(run);
+      await poll(
+        () => savedMerge().attempts,
+        (attempts) => attempts.length === 2 && attempts[1].status === 'completed' && !service.flows.active.has(issueId),
+        'The Merge retry did not retain a second attempt.'
+      );
+      await page.reload();
+      await selectBlock(savedMerge().id);
+      const [retryFailure] = recorded[1];
+      const retryCount = await verifyHistory(page, [firstAttempt, [[retryFailure]]], screenshot);
+      const observed = recorded.map((suites) =>
+        suites.map(({ name, startedAt, failedTests }) => ({ name, startedAt, failedTests }))
+      );
+      writeFileSync(
+        join(output, 'merge-repair-rounds.json'),
+        JSON.stringify({ firstCount, retryCount, observed }, null, 2) + '\n'
+      );
+    } finally {
+      await removeBrowserIssue(project, issueId);
+    }
+  });
+}

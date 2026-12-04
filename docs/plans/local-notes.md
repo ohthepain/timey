@@ -4,7 +4,10 @@ The **Local notes** section in the Flow sidebar opens expanded with the notes
 list and **＋ Note** visible. Select **＋ Note** or press Alt+N to open and focus
 the inline editor. Select a note's first-sentence preview to open its full text
 in the same editor. Enter adds a line. Select the **Save** checkmark or press
-Cmd+Enter on Mac or Ctrl+Enter elsewhere to save the note.
+Cmd+Enter on Mac or Ctrl+Enter elsewhere to save the note and close the editor.
+The editor keeps its outline while you write or move focus elsewhere. Drafts
+autosave in the current browser tab. Reloading restores the draft and its outline.
+The note list uses compact rows without dividing lines.
 
 Choose **Float note** next to **Save** and **Cancel** to move the editor into a
 floating window. The window opens at the width and twice the height of the

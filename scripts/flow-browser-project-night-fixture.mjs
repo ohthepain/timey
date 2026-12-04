@@ -377,7 +377,7 @@ async function checkReportDeletion({ page, flows, screenshot }) {
 }
 
 async function openFolderPlanner(page, finishSaving) {
-  await page.locator('#issue-list button[data-folder="' + folders[0] + '"]').click();
+  await page.locator('#issue-list a[data-folder="' + folders[0] + '"]').click();
   const toolbar = page.getByRole('button', { name: 'Plan Night Run', exact: true });
   await toolbar.waitFor();
   assert.equal(await toolbar.evaluate((node) => node.previousElementSibling.textContent.trim()), 'Create master issue');

@@ -444,6 +444,43 @@ async function fixture(t, kind) {
   };
 }
 
+void test(
+  'postgres: preserves embedded NUL in records and replay receipts',
+  { skip: !providers.includes('postgres') },
+  async (t) => {
+    const f = await fixture(t, 'postgres');
+    const writer = await f.open();
+    const reader = await f.open(1);
+    const key = 'operations/nul-output';
+    const value = {
+      kind: 'move-issue',
+      input: { issueId: 'nul-output' },
+      status: 'pending',
+      output: {
+        ['field\0']: ['before\0after', '\u0001', '\\u0000', '\\\0', '\0\u00010'],
+        ['field\u00010']: 'different field',
+      },
+    };
+    const input = {
+      operationId: 'save-nul-output',
+      expected: [{ key, revision: null }],
+      writes: [{ key, value }],
+    };
+    const saved = await writer.commit(input);
+    assert.deepEqual((await reader.get(key)).value, value);
+    assert.deepEqual(await reader.getMany([key]), saved.records);
+    assert.deepEqual(await reader.list('operations/'), saved.records);
+    assert.deepEqual(await reader.listPendingOperations((record) => record), saved.records);
+    assert.deepEqual(await reader.commit(input), saved);
+    assert.deepEqual((await reader.retainedReceipt(input.operationId)).records[0].value, value);
+    const retained = await reader.retainedPayloads();
+    assert.deepEqual(retained.records[0].value, value);
+    assert.deepEqual(retained.receipts[0].records[0].value, value);
+    await reader.rebuildRetentionIndex();
+    assert.deepEqual(await reader.retainedPayloads({ issueId: 'nul-output' }), retained);
+  }
+);
+
 for (const kind of providers)
   test(`${kind}: shared record and issue contract`, async (t) => {
     assert.ok(['files', 'git', 'postgres', 'dynamodb'].includes(kind));

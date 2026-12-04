@@ -191,7 +191,7 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   assert.equal(flows.selected(id).closed, false);
   await page
     .locator('#issue-subtitle')
-    .filter({ hasText: /^Resolved\b/ })
+    .filter({ hasText: /^Delivered\b/ })
     .waitFor();
   await withProjectIssuesMode(page, async () => {
     await page.getByRole('tab', { name: 'Issues', exact: true }).click();

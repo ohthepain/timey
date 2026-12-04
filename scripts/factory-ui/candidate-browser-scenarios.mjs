@@ -14,6 +14,9 @@ export function candidateBrowserTestPolicy(checkout, commit) {
     scenarioName(flag) {
       return scenarios().get(flag);
     },
+    scenarioFlag(name) {
+      return [...scenarios()].find(([, title]) => title === name)?.[0];
+    },
     isSelector(flag) {
       if (!/^--[a-z][a-z0-9-]*$/.test(flag)) return false;
       return scenarios().has(flag);

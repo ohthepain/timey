@@ -45,12 +45,13 @@ function checkVitestPaths(args, reject) {
   ['vp', 'test', 'run'].forEach((expected, index) => {
     if (args[index] !== expected) reject(index + 2, `Use the literal argument ${JSON.stringify(expected)} here.`);
   });
-  if (args.length === 3) reject(5, 'Provide at least one local Vitest test or spec file.');
+  const isTestFile = (arg) => localPath(arg) && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(arg);
+  if (!args.slice(3).some(isTestFile)) reject(5, 'Provide at least one local Vitest test or spec file.');
   checkTrailingArguments(
     args,
-    (arg) => localPath(arg) && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(arg),
+    (arg) => isTestFile(arg) || arg === '--reporter=verbose' || arg.startsWith('--testNamePattern='),
     reject,
-    'Use a local Vitest test or spec file.',
+    'Use a local Vitest test file, --testNamePattern=<pattern> or --reporter=verbose.',
     3
   );
 }

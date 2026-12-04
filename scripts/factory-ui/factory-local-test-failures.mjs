@@ -33,7 +33,7 @@ function browserFailures(output) {
   return outputFailures(output, /^FAIL (.+)$/gm)?.map((name) => 'Browser scenario ' + name) ?? null;
 }
 
-function failedNames(output) {
+export function failedTestNames(output) {
   const patterns = [
     /^not ok \d+ - (.+)$/gm,
     /^✖ (?!failing tests:|tests )(.+?)(?: \([\d.]+ms\))?$/gm,
@@ -100,7 +100,7 @@ export function localFailureObservations({
 }
 
 function fallbackFailures(args, output) {
-  return failedNames(output).map((name) => ({
+  return failedTestNames(output).map((name) => ({
     name,
     status: 'failed',
     suite: name.startsWith('Browser scenario ') ? 'scripts/flow-browser.mjs' : testSuite(args),

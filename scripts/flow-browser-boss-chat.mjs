@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { discussChatIndex } from './factory-ui/project-discuss.mjs';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ async function send(page, prefix, text) {
 }
 
 function sidebarChat(page, title) {
-  return page.locator('#sidebar-chat-list').getByRole('link', { name: title, exact: true });
+  return page.locator('#sidebar-chats').getByRole('link', { name: title, exact: true });
 }
 
 async function prepareChatOwners(service, folder, runId) {
@@ -45,14 +46,14 @@ async function prepareChatOwners(service, folder, runId) {
 
 async function prepareChats(service) {
   const owners = await prepareChatOwners(service, 'Boss fixture', 'boss-browser-night');
-  for (let index = 1; index <= 6; index++) {
+  for (let index = 1; index <= 24; index++) {
     await service.projectDiscuss.prepareNote({ id: 'boss-browser-note-' + index, text: 'Older note ' + index });
   }
   const note = await service.projectDiscuss.prepareNote({ id: 'boss-browser-note', text: 'Boss browser note.' });
   return { ...owners, note: note.selected.id };
 }
 
-async function sidebarDisclosure(page, poll, screenshot) {
+async function sidebarDisclosure(page, poll, screenshot, recent) {
   const chats = page.locator('#sidebar-chats summary');
   const caret = chats.locator('.folder-disclosure');
   const rotation = () => caret.evaluate((node) => getComputedStyle(node, '::before').transform);
@@ -65,18 +66,129 @@ async function sidebarDisclosure(page, poll, screenshot) {
 
   const nav = page.locator('#sidebar-chat-list');
   const links = nav.getByRole('link');
-  const more = nav.getByRole('button', { name: 'Show more', exact: true });
+  const more = page.getByRole('button', { name: 'Show more', exact: true });
+  const less = page.getByRole('button', { name: 'Show less', exact: true });
   await more.waitFor();
-  assert.equal(await links.count(), 8);
-  assert.deepEqual((await links.allTextContents()).slice(0, 2), ['Project Discussion', 'The Boss']);
-  assert.ok((await links.filter({ hasText: 'Note: Older note' }).count()) < 6);
-  assert.equal(await more.locator('img').count(), 0);
+  assert.equal(await links.count(), 5);
+  const recentTitles = recent.map(({ title }) => title);
+  const defaultTitles = recentTitles.slice(0, 5);
+  assert.deepEqual(await links.allTextContents(), defaultTitles);
+  assert.deepEqual(await page.locator('#sidebar-chat-shortcuts a').allTextContents(), [
+    'Project Discussion',
+    'The Boss',
+  ]);
   await screenshot('sidebar-chats');
   await more.press('Enter');
-  assert.equal(await more.count(), 0);
-  assert.equal(await links.filter({ hasText: 'Note: Older note' }).count(), 6);
+  assert.equal(await less.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(await links.allTextContents(), recentTitles);
   assert.equal(await sidebarChat(page, 'Boss browser Night Run').count(), 0);
-  assert.equal(await links.nth(8).evaluate((node) => node === document.activeElement), true);
+  assert.equal(await less.evaluate((node) => node === document.activeElement), true);
+  const dimensions = await nav.evaluate((node) => ({
+    row: node.firstElementChild.offsetHeight,
+    viewport: node.clientHeight,
+    content: node.scrollHeight,
+  }));
+  assert.ok(dimensions.viewport / dimensions.row >= 19 && dimensions.viewport / dimensions.row <= 21);
+  assert.ok(dimensions.content > dimensions.viewport);
+  const sidebar = page.locator('.sidebar-content');
+  await links.first().hover();
+  const before = await sidebar.evaluate((node) => node.scrollTop);
+  await page.mouse.wheel(0, 140);
+  await poll(
+    () => nav.evaluate((node) => node.scrollTop),
+    (top) => top > 0,
+    'Recent chats did not scroll'
+  );
+  assert.equal(await sidebar.evaluate((node) => node.scrollTop), before);
+  await screenshot('sidebar-chats-expanded');
+  await checkChatListHeight(page, poll, nav, more, less);
+  await less.press('Enter');
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(await links.allTextContents(), defaultTitles);
+}
+
+async function checkChatListHeight(page, poll, list, expand, collapse) {
+  const viewport = page.viewportSize();
+  const height = page.getByRole('slider', { name: 'Chat list height' });
+  const listHeight = () => list.evaluate((node) => node.clientHeight);
+  const fullHeight = await listHeight();
+  await page.setViewportSize({ width: viewport.width, height: 540 });
+  try {
+    const shortHeight = await listHeight();
+    assert.ok(shortHeight < fullHeight, 'The expanded list should fit a shorter window');
+    const controlBounds = await collapse.boundingBox();
+    const listBounds = await list.boundingBox();
+    assert.ok(controlBounds.y + controlBounds.height <= listBounds.y, 'Show less stays above the list');
+    await height.press('Home');
+    const compactHeight = await listHeight();
+    assert.ok(compactHeight < shortHeight, 'Moving the slider down shrinks the list');
+    const sidebar = page.locator('.sidebar-content');
+    const scrollTop = (locator) => locator.evaluate((node) => node.scrollTop);
+    await list.getByRole('link').first().hover();
+    const sidebarBefore = await scrollTop(sidebar);
+    await page.mouse.wheel(0, 100);
+    await poll(
+      () => scrollTop(list),
+      (top) => top > 0,
+      'The resized chat list did not scroll'
+    );
+    assert.equal(await scrollTop(sidebar), sidebarBefore);
+    await collapse.click();
+    await expand.click();
+    assert.equal(await listHeight(), compactHeight, 'Reopening remembers the chosen height');
+    await height.press('End');
+    assert.equal(await listHeight(), shortHeight);
+  } finally {
+    await page.setViewportSize(viewport);
+  }
+}
+
+async function browserLinkActions(page) {
+  const links = [
+    '.brand',
+    '#project-tab-reports',
+    '.sidebar-issues-link',
+    '#sidebar-file-tree a[data-file-root]',
+    '#issue-list a[data-folder]',
+    '#issue-list a[data-issue]',
+    '#sidebar-chat-shortcuts a',
+    '#sidebar-chat-list a',
+  ];
+  const inspect = page.locator('#view-inspect');
+  const menu = page.locator('#view-source-menu');
+  await inspect.click();
+  try {
+    for (const selector of links) {
+      const link = page.locator(selector).first();
+      const expected = await link.evaluate((node) => {
+        document.addEventListener(
+          'contextmenu',
+          (event) => {
+            queueMicrotask(() => {
+              node.dataset.nativeMenu = String(!event.defaultPrevented && event.target.closest('a[href]') === node);
+            });
+          },
+          { capture: true, once: true }
+        );
+        return node.href;
+      });
+      await link.click({ button: 'right' });
+      assert.equal(await link.getAttribute('data-native-menu'), 'true', selector);
+      assert.equal(await menu.isVisible(), false, selector);
+
+      const [tab] = await Promise.all([
+        page.context().waitForEvent('page'),
+        link.click({ modifiers: ['ControlOrMeta'] }),
+      ]);
+      try {
+        await tab.waitForURL(expected);
+      } finally {
+        await tab.close();
+      }
+    }
+  } finally {
+    await inspect.click();
+  }
 }
 
 async function identityProof(page, service, poll) {
@@ -283,7 +395,8 @@ export async function bossQueueMessageBrowserChecks({
 export async function bossChatBrowserChecks({ page, service, poll, output, screenshot, calls }) {
   const fixture = await prepareChats(service);
   const before = calls.length;
-  await sidebarDisclosure(page, poll, screenshot);
+  await sidebarDisclosure(page, poll, screenshot, discussChatIndex(service.projectDiscuss));
+  await browserLinkActions(page);
   await sidebarChat(page, 'The Boss').click();
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
   assert.match(await page.locator('#connection-status').textContent(), /Watching for changes/);

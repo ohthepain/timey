@@ -23,7 +23,7 @@ export async function floatNoteBrowserChecks({ page, project, poll, screenshot, 
     const float = page.getByRole('button', { name: 'Float note' });
     const floating = page.getByRole('region', { name: 'Floating note' });
     const home = page.locator('.brand');
-    const origin = page.locator(`#issue-list button[data-issue="${issueId}"]`);
+    const origin = page.locator(`#issue-list a[data-issue="${issueId}"]`);
     const waitForOrigin = () =>
       poll(
         () => page.locator('#issue-title').innerText(),
@@ -254,6 +254,13 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   const href = await sidebarLink.getAttribute('href');
   assert.equal(href, '/?issue=' + encodeURIComponent(issueId));
   await screenshot('local-note-issue-number');
+  const [issueTab] = await Promise.all([page.context().waitForEvent('page'), linkedIcon.click({ button: 'middle' })]);
+  try {
+    await issueTab.waitForURL(new URL(href, conversationUrl).href);
+    assert.equal(page.url(), conversationUrl);
+  } finally {
+    await issueTab.close();
+  }
   await linkedIcon.click();
   await page.locator('#issue-heading:not([hidden])').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
@@ -433,7 +440,7 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
   }
   const titles = [];
   for (const index of [1, 0]) {
-    await page.locator('#issue-list button[data-issue="' + issueIds[index] + '"]').click();
+    await page.locator('#issue-list a[data-issue="' + issueIds[index] + '"]').click();
     await poll(
       () => page.locator('#issue-title').innerText(),
       (value) => value === issues[index],
@@ -443,6 +450,12 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     assert.equal(await field.inputValue(), newText);
     titles.push(await page.locator('#issue-title').innerText());
   }
+  const outline = () => page.locator('#local-note-form').evaluate((form) => getComputedStyle(form).outlineStyle);
+  assert.equal(await outline(), 'solid', 'The outline remains after the draft loses focus');
+  await page.reload();
+  await field.waitFor();
+  assert.equal(await field.inputValue(), newText, 'Autosave restores the draft');
+  assert.equal(await outline(), 'solid', 'The autosaved draft still has an outline');
   await screenshot('local-notes-draft-after-navigation');
   await checkNoteSaveTimeout(page, notes, save, field, newText);
   const preview = page.getByRole('button', { name: 'Second thought.', exact: true });
@@ -461,10 +474,18 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
     exact: true,
   });
   await edited.waitFor();
-  const saved = notes.get(created.id);
-  assert.equal(saved.text, editedText);
+  assert.equal(notes.get(created.id).text, editedText);
   assert.equal(notes.view().notes.length, 2);
+  assert.equal(await outline(), 'none', 'Save clears the outline');
+  await edited.click();
+  await field.fill(editedText);
+  await field.press(shortcut);
+  await field.waitFor({ state: 'hidden' });
+  assert.equal(await outline(), 'none', 'The save shortcut clears the outline');
+  const saved = notes.get(created.id);
   const cancellations = await checkCancelEdit({ edited, field, cancel, notes, saved });
+  await checkCompactNotes(page);
+  await screenshot('local-notes-compact');
 
   await originalRow.click();
   const staleDraft = 'Edited in the browser';
@@ -531,6 +552,25 @@ async function checkNoteSaveTimeout(page, notes, save, field, text) {
   await save.click();
   await field.waitFor({ state: 'hidden' });
   assert.equal(notes.view().notes.filter((note) => note.text === text).length, 1);
+}
+
+async function checkCompactNotes(page) {
+  const spacing = await page.locator('#local-notes').evaluate((section) => {
+    const { borderTopWidth, borderBottomWidth } = getComputedStyle(section);
+    return {
+      sectionBorders: [borderTopWidth, borderBottomWidth],
+      rows: [...section.querySelectorAll('.local-note')].map((row) => {
+        const { borderTopWidth, borderBottomWidth, paddingTop, paddingBottom } = getComputedStyle(row);
+        return { borders: [borderTopWidth, borderBottomWidth], padding: [paddingTop, paddingBottom] };
+      }),
+    };
+  });
+  assert.deepEqual(spacing.sectionBorders, ['0px', '0px']);
+  assert.ok(spacing.rows.length >= 2);
+  for (const row of spacing.rows) {
+    assert.deepEqual(row.borders, ['0px', '0px']);
+    assert.ok(row.padding.every((padding) => parseFloat(padding) <= 2));
+  }
 }
 
 async function checkCancelEdit({ edited, field, cancel, notes, saved }) {

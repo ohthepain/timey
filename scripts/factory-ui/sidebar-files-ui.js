@@ -113,21 +113,19 @@
       },
       'icon-button folder-disclosure'
     );
-    const label = action(
-      name,
-      () => {
-        window.dispatchEvent(new CustomEvent('factory-open-file-folder', { detail: { ...base, name } }));
-      },
-      'sidebar-folder-name'
-    );
+    const label = node('a', name, 'sidebar-folder-name');
+    label.href = '?' + new URLSearchParams({ fileRoot: base.root, filePath: base.path });
     label.dataset.fileRoot = base.root;
     label.dataset.filePath = base.path;
-    for (const button of [disclosure, label]) {
-      button.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      });
-    }
+    label.addEventListener('click', (event) => {
+      if (!window.timeyView.isPlainClick(event)) return;
+      event.preventDefault();
+      window.dispatchEvent(new CustomEvent('factory-open-file-folder', { detail: { ...base, name } }));
+    });
+    disclosure.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
     summary.append(disclosure, label);
     const updateDisclosure = () => {
       disclosure.setAttribute('aria-label', (details.open ? 'Collapse ' : 'Expand ') + name);

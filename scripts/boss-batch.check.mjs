@@ -1191,7 +1191,16 @@ test('Final Boss Merge opens its own PR after local verification and reuses the 
 test('Final Boss publication resolves conflicts and passes the full suite before pushing a repair or opening its PR', async (t) => {
   const f = await fixture(t);
   const replayTest = 'scripts/disposable-repair.check.mjs';
+  const replayCase = 'the repaired candidate meets the fixture requirement';
+  const browserCase = 'Folder deletion reviews the selection, explains blockers and rechecks on confirmation';
+  const vitestFile = 'src/lib/example.test.ts';
+  const vitestCase = 'Example > repairs the selected case';
   mkdirSync(join(f.root, 'scripts'));
+  addChange(
+    f.root,
+    'scripts/browser-scenario-policy.mjs',
+    `export const flowBrowserScenarioNames = { '--folder-delete-selection': ${JSON.stringify(browserCase)} };\n`
+  );
   addChange(
     f.root,
     replayTest,
@@ -1199,9 +1208,10 @@ test('Final Boss publication resolves conflicts and passes the full suite before
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 
-test('the repaired candidate meets the fixture requirement', () => {
+test(${JSON.stringify(replayCase)}, () => {
   assert.ok(existsSync('test-fix.txt'), 'The required repair is missing.');
 });
+test('an unrelated fixture must not run in the focused check', () => assert.fail('Unexpected case'));
 `
   );
   const world = repositoryWorld(f.root);
@@ -1213,9 +1223,26 @@ test('the repaired candidate meets the fixture requirement', () => {
   const verified = new Set();
   const writes = [];
   const checks = [];
-  const failedCommand = ['node', '--test', replayTest];
+  const failedCommand = ['node', '--test', `--test-name-pattern=^${replayCase}$`, replayTest];
+  const browserCommand = ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--folder-delete-selection'];
+  const vitestCommand = [
+    'pnpm',
+    'exec',
+    'vp',
+    'test',
+    'run',
+    vitestFile,
+    '--reporter=verbose',
+    `--testNamePattern=(?:^|.* > )${vitestCase}$`,
+  ];
   const execute = world.execute;
   world.execute = (input) => {
+    if (input.command === 'pnpm' && input.args.includes(vitestFile)) {
+      assert.deepEqual([input.command, ...input.args], vitestCommand);
+      checks.push({ kind: 'focused', command: vitestCommand });
+      writeFileSync(input.log, ` ✓ ${vitestFile} > ${vitestCase} 5ms\n`);
+      return '';
+    }
     if (input.command === 'node') {
       const command = [input.command, ...input.args];
       checks.push({ kind: 'focused', command });
@@ -1223,7 +1250,11 @@ test('the repaired candidate meets the fixture requirement', () => {
         // Node skips nested test files when the parent test context is inherited.
         return executeCommand({ ...input, environment: { NODE_TEST_CONTEXT: undefined } });
       }
-      writeFileSync(input.log, 'focused check passed\n');
+      if (command[1] === 'scripts/flow-browser.mjs') {
+        assert.deepEqual(command, browserCommand);
+        const ranCase = existsSync(join(input.cwd, 'browser-fix.txt'));
+        writeFileSync(input.log, ranCase ? `PASS ${browserCase}\n` : 'No scenarios ran.\n');
+      } else writeFileSync(input.log, 'focused check passed\n');
       return '';
     }
     if (input.args[0] === 'push') {
@@ -1249,6 +1280,12 @@ test('the repaired candidate meets the fixture requirement', () => {
     batch,
     publishOnly: true,
     verifySuite({ head, workspace }) {
+      if (checks.some(({ kind }) => kind === 'full')) {
+        assert.ok(
+          checks.some(({ command }) => command?.includes(failedCommand[2])),
+          'Full suite restarted before the failed test was replayed.'
+        );
+      }
       const suiteCheck = { kind: 'full', head, passed: false };
       checks.push(suiteCheck);
       assert.equal(workspace.base, targetHead);
@@ -1257,13 +1294,28 @@ test('the repaired candidate meets the fixture requirement', () => {
         const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
         const evidence = join(workspace.checkout, '.issues/evidence/failed-check.json');
         mkdirSync(dirname(evidence), { recursive: true });
+        const nodeLog = join(dirname(evidence), 'factory.log');
+        const browserLog = join(dirname(evidence), 'browser.log');
+        const vitestLog = join(dirname(evidence), 'tests.log');
+        writeFileSync(nodeLog, `✖ failing tests:\n\ntest at ${replayTest}:5:1\n✖ ${replayCase} (2.31ms)\n`);
+        writeFileSync(browserLog, `START ${browserCase}\nFAIL ${browserCase}\n`);
+        writeFileSync(vitestLog, ` FAIL  ${vitestFile} > ${vitestCase}\n`);
         writeFileSync(
           evidence,
           JSON.stringify({
             revision: head,
             snapshot_tree: tree,
             base: workspace.base,
-            checks: [{ name: 'flow merge timing', command: failedCommand, passed: false }],
+            checks: [
+              {
+                name: 'flow-browser-1',
+                command: [process.execPath, 'scripts/flow-browser.mjs', '--ci-part=1a'],
+                passed: false,
+                log: browserLog,
+              },
+              { name: 'tests', command: ['/test-bin/vp', 'test', 'run'], passed: false, log: vitestLog },
+              { name: 'factory', command: ['pnpm', 'run', 'test:factory'], passed: false, log: nodeLog },
+            ],
           })
         );
         throw Object.assign(Error('The full local suite failed.'), {
@@ -1282,6 +1334,7 @@ test('the repaired candidate meets the fixture requirement', () => {
         git(finalPR.checkout, 'commit', '--no-edit');
       } else {
         if (error.message.includes('full local suite failed')) addChange(finalPR.checkout, 'replay-fix.txt');
+        else if (error.message.includes('--folder-delete-selection')) addChange(finalPR.checkout, 'browser-fix.txt');
         else {
           assert.match(error.message, /Focused repair check failed/);
           addChange(finalPR.checkout, 'test-fix.txt');
@@ -1298,6 +1351,9 @@ test('the repaired candidate meets the fixture requirement', () => {
     ({ kind, command }) => kind === 'focused' && JSON.stringify(command) === JSON.stringify(failedCommand)
   );
   const finalSuite = checks.findLastIndex(({ kind }) => kind === 'full');
+  assert.equal(checks.filter(({ command }) => JSON.stringify(command) === JSON.stringify(browserCommand)).length, 3);
+  assert.equal(checks.filter(({ command }) => command === vitestCommand).length, 2);
+  assert.equal(checks.filter(({ kind }) => kind === 'full').length, 2);
   assert.ok(failedReplay >= 0, 'Factory replays the command from the retained failed check.');
   assert.ok(passingReplay > failedReplay, 'A materially changed repair retries the retained failed command.');
   assert.ok(
@@ -1311,6 +1367,12 @@ test('the repaired candidate meets the fixture requirement', () => {
     ({ phase, command }) => phase === 'focused-command' && JSON.stringify(command) === JSON.stringify(failedCommand)
   );
   const suiteIntervals = timing.intervals.filter(({ phase }) => /suite/.test(phase));
+  assert.deepEqual(
+    timing.intervals
+      .filter(({ command }) => JSON.stringify(command) === JSON.stringify(browserCommand))
+      .map(({ status }) => status),
+    ['failed', 'passed', 'passed']
+  );
   assert.deepEqual(
     replayIntervals.map(({ status }) => status),
     ['failed', 'passed']

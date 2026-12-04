@@ -115,7 +115,8 @@ if the block has been removed, Factory opens its issue. If a folder or issue is
 unavailable, use the browser controls to continue through history. Inspector
 tabs, sidebar filters, and refresh keep the current history entry. Block drafts
 stay in the current browser tab when you leave and return through either
-Factory or the browser controls.
+Factory or the browser controls. Use the browser's link menu or a modified
+click to open workspace links in another tab.
 
 Understand uses a read-only checkout. Factory retains the final response as its
 Block response artifact; the agent does not need filesystem write access to save
@@ -142,6 +143,14 @@ The sidebar **Inbox** links to Project Issues. Its count shows matching open
 issues. Select the magnifying glass beside the count to show or hide **Badge**
 and **Attention first**. The controls start hidden. The browser remembers their
 visibility and settings, and the filters stay active when the controls are hidden.
+
+The Inbox row and the opened issue show the same execution status. A green check
+marks **Implemented** when Work is complete and delivery is pending. A gold
+ribbon marks **Delivered** once Factory confirms delivery to the final target.
+A Boss contribution stays Implemented after integration until its batch lands.
+An hourglass identifies a queued Run or Merge slot. When implemented work queues
+for Merge, the label reads **Implemented · waiting for Merge slot.** Hover over
+an Inbox row or focus it with the keyboard to read its status.
 
 The pen beside the issue title opens **Edit nickname**. Open views update as
 saved data changes. In Project Issues, **Refresh queue** checks remote queue
@@ -604,6 +613,12 @@ Descriptions follow the current [OpenAI model-selection guidance](https://develo
 
 ## Persistent issue conversation
 
+The sidebar keeps Project Discussion and The Boss as shortcuts above the five
+most recent chats. Select **Show more** to scroll the full history within the
+sidebar. On a tall window the list shows about 20 chats at its default height.
+The **Height** slider above the list lets you make it shorter and remembers your
+setting in the current browser tab. Select **Show less** beside it to return to five.
+
 The chat buttons have transparent backgrounds. The notepad on each note row opens
 its chat directly from the sidebar. The banana opens Issue Discuss or the
 discussion for an investigation report. A configured folder chat opens from the
@@ -680,6 +695,12 @@ repeat imports. Open failure intervals stay separate from the estimated time
 lost to completed intervals.
 
 ## Delivery finalization and runtime identity
+
+On the issue page, open the repair round count on the Merge block to see failed
+test runs in order. The first failed run is round one. A failed rerun adds a
+round, and a passing run adds none. Retry keeps the earlier rounds under their
+original attempt. Each round lists the suites, their start times, available
+failed test names, and links to the run output.
 
 `pnpm run factory -- runtime http://127.0.0.1:PORT` identifies the running UI's
 source checkout, revision, branch, authoritative issue project and live/preview

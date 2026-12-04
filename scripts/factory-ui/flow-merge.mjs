@@ -30,6 +30,8 @@ import {
 } from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import { browserFailure, runCandidateBrowser, runFocusedBrowser } from './flow-browser-evidence.mjs';
+import { failedTestReplays } from './flow-failed-test-replay.mjs';
+import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import {
   applicableFocusedCommands,
   flowBrowserCommand,
@@ -670,7 +672,12 @@ async function retainHostedFailure(ctx, provider, pr, state, error, identity = t
     if (!error.pendingChecks || permissionFailure(collectionError)) throw collectionError;
     throw observedMergeBlocker(error.pendingChecks);
   }
+  recordHostedFailureEvidence(state.timing, error.ciFailure);
   state.failedJobs = error.githubRuns.flatMap(({ checks }) => checks);
+}
+
+function recordHostedFailureEvidence(timing, failures = []) {
+  for (const failure of failures) timing.mark('hosted-failure-evidence', failure);
 }
 
 async function resolveHostedRetry(ctx, provider, pr, state, original, retry) {
@@ -831,7 +838,7 @@ async function prepareFocusedEvidence(service, ctx, workspace, head, options, st
   const directory = join(state.folder, 'browser-' + head);
   mkdirSync(directory, { recursive: true });
   try {
-    await prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, origin);
+    await prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, origin, service.root);
     await prepareOrderedWorkReplays(ctx, workspace, candidate, options, state);
     await prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state);
   } finally {
@@ -869,8 +876,14 @@ async function prepareBrowserEvidence(service, ctx, workspace, directory, candid
       if (result.exit) throw failedBrowserCandidate(head, result);
       return result;
     },
-    (result) => ({ status: result ? 'passed' : 'skipped', evidence: [result?.results].filter(Boolean) })
+    focusedBrowserTiming
   );
+}
+
+function focusedBrowserTiming(result) {
+  if (!result) return { status: 'skipped' };
+  const { log, results } = result;
+  return { status: 'passed', log, evidence: [log, results].filter(Boolean) };
 }
 
 async function prepareBossEvidence(ctx, workspace, execute, state) {
@@ -930,14 +943,22 @@ function bindReplayOrigin(replay, repair) {
   replay.repairAttemptId = repair.repairAttemptId;
 }
 
-async function prepareCommandEvidence(ctx, workspace, directory, candidate, { execute }, state, repair) {
-  if (state.focused.has(candidate.head)) return;
-  const { failed, commands } = repairReplayPlan(ctx, workspace, candidate, repair);
+async function prepareCommandEvidence(ctx, workspace, directory, candidate, { execute }, state, repair, root) {
+  const { failed, commands } = repairReplayPlan(ctx, workspace, candidate, repair, root);
+  const previous = state.focused.get(candidate.head);
+  if (previous) {
+    for (const replay of previous) requireFailedReplayPass(ctx, candidate, failed, replay);
+    return;
+  }
   reportFailedReplayFallback(ctx, repair, failed);
   reportFailedReplayStart(ctx, failed);
   const replays = [];
   state.focused.set(candidate.head, replays);
   for await (const replay of replayFocusedCommands(ctx, workspace, directory, candidate, commands, execute, {
+    expectedCases: Map.groupBy(
+      failed.filter(({ expectedCase }) => expectedCase),
+      ({ command }) => JSON.stringify(command)
+    ),
     repair,
     timing: state.timing,
     target: state.comparisonTarget,
@@ -949,10 +970,17 @@ async function prepareCommandEvidence(ctx, workspace, directory, candidate, { ex
   }
 }
 
-function repairReplayPlan(ctx, workspace, candidate, repair) {
-  const failed = failedRepairCommands(workspace, candidate, repair);
+function repairReplayPlan(ctx, workspace, candidate, repair, root) {
+  const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
+  const failed = failedTestReplays(root, repair?.failedChecks ?? [], policy);
   const planned = focusedReplayCommands(ctx, workspace, candidate, repair);
-  return { failed, commands: combineReplayCommands(failed, planned) };
+  return {
+    failed,
+    commands: combineReplayCommands(
+      failed.map(({ command }) => command),
+      planned
+    ),
+  };
 }
 
 function reportFailedReplayStart(ctx, failed) {
@@ -961,11 +989,6 @@ function reportFailedReplayStart(ctx, failed) {
       `Replaying ${failed.length} focused check${failed.length === 1 ? '' : 's'} from the retained failure.\n`,
       true
     );
-}
-
-function failedRepairCommands(workspace, candidate, repair) {
-  const commands = (repair?.failedChecks ?? []).map(({ command }) => command).filter(Array.isArray);
-  return applicableFocusedCommands(workspace.checkout, candidate.head, commands);
 }
 
 function combineReplayCommands(failed, planned) {
@@ -981,7 +1004,8 @@ function reportFailedReplayFallback(ctx, repair, failed) {
 }
 
 function requireFailedReplayPass(ctx, candidate, failed, replay) {
-  if (!failed.some((command) => JSON.stringify(command) === JSON.stringify(replay.command))) return;
+  const check = failed.find(({ command }) => JSON.stringify(command) === JSON.stringify(replay.command));
+  if (!check) return;
   const passed = replay.exit === 0;
   ctx.onProgress(`Focused repair check ${passed ? 'passed' : 'failed'}: ${replay.command.join(' ')}\n`, true);
   if (!passed) {
@@ -990,9 +1014,9 @@ function requireFailedReplayPass(ctx, candidate, failed, replay) {
       `Focused repair check failed on ${candidate.head.slice(0, 12)}: ${replay.command.join(' ')}`,
       [replay.log]
     );
-    error.retainedChecks = [
-      { name: 'Focused repair check', command: replay.command, exit: replay.exit, log: replay.log },
-    ];
+    error.retainedChecks = failed.map((required) =>
+      required === check ? { ...required, exit: replay.exit, log: replay.log } : required
+    );
     throw error;
   }
 }
@@ -1030,7 +1054,7 @@ async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, sta
           );
         return check;
       },
-      ({ results }) => ({ status: 'passed', evidence: [results].filter(Boolean) })
+      focusedBrowserTiming
     );
   }
 }
@@ -1202,17 +1226,16 @@ async function checkMergeStack(ctx, workspace, options, state) {
 
 function measureMergeSuite(state, phase, run) {
   const identity = timingOf(state.candidate);
+  const observeCheck = (interval) => state.timing.record(interval.phase, { ...identity, ...interval });
   const collect = (evidence) => {
-    for (const interval of verificationTiming(evidence, identity.revision)) {
-      state.timing.record(interval.phase, { ...identity, ...interval });
-    }
+    for (const interval of verificationTiming(evidence, identity.revision)) observeCheck(interval);
   };
   return state.timing.measure(
     phase,
     identity,
     async () => {
       try {
-        const evidence = await run();
+        const evidence = await run(observeCheck);
         collect(evidence);
         return evidence;
       } catch (error) {
@@ -1259,9 +1282,9 @@ function markBatchCompatibilityFailure(error) {
   throw error;
 }
 
-async function verifyMergeStack(verify, ctx, workspace, folder, execute, focused) {
+async function verifyMergeStack(verify, ctx, workspace, folder, execute, focused, observeCheck) {
   try {
-    return (await verify(ctx, workspace, folder, execute, focused)) ?? [];
+    return (await verify(ctx, workspace, folder, execute, focused, observeCheck)) ?? [];
   } catch (error) {
     if (!error.verificationFailure) throw error;
     throw Object.assign(error, {
@@ -1279,8 +1302,8 @@ async function checkBatchCandidate(ctx, workspace, options, state) {
   ctx.onProgress('Running full local batch verification after focused repair checks.\n', true);
   requireBatchLineage(state.batchFinal, workspace, head);
   const folder = join(state.folder, 'boss-batch-' + identity.replace(':', '-'));
-  const evidence = await measureMergeSuite(state, 'local-suite', () =>
-    verifyBatchCandidate(ctx, { ...workspace, base: target }, folder, options, state.batchFinal)
+  const evidence = await measureMergeSuite(state, 'local-suite', (observeCheck) =>
+    verifyBatchCandidate(ctx, { ...workspace, base: target }, folder, options, state.batchFinal, observeCheck)
   ).catch((error) => {
     if (state.batchFinal && error.code === 'ci-failure') error.batchSuite = true;
     throw error;
@@ -1295,11 +1318,11 @@ function needsBatchVerification(state, identity) {
   return (state.batchFinal || state.batch) && state.batchChecked !== identity;
 }
 
-function verifyBatchCandidate(ctx, workspace, folder, options, finalBatch) {
+function verifyBatchCandidate(ctx, workspace, folder, options, finalBatch, observeCheck) {
   const commands = verificationCommands(ctx, finalBatch);
   if (commands?.length === 0) return [];
   const verify = options.verifyStack ?? runStackVerification;
-  return verifyMergeStack(verify, ctx, workspace, folder, options.execute, commands);
+  return verifyMergeStack(verify, ctx, workspace, folder, options.execute, commands, observeCheck);
 }
 
 function verificationCommands(ctx, finalBatch) {
@@ -1411,11 +1434,11 @@ async function checkLocalMergeEvidence(service, ctx, workspace, options, state) 
     return;
   }
   await checkMergeCandidate(ctx, workspace, options, state, head, target);
-  await checkBossCompatibility(ctx, workspace, options, state);
-  await checkCombinedCandidate(ctx, workspace, options, state);
-  await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
-  await prepareBossEvidence(ctx, workspace, options.execute, state);
   await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
+  await checkBossCompatibility(ctx, workspace, options, state);
+  await prepareCompatibilityEvidence(ctx, workspace, options.execute, state);
+  await checkCombinedCandidate(ctx, workspace, options, state);
+  await prepareBossEvidence(ctx, workspace, options.execute, state);
   requireCleanCandidate(workspace, head);
 }
 
@@ -2104,7 +2127,12 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       batchFinal: ctx.flow.bossBatch,
     };
     await timing.measure('boss-slot-wait', undefined, async () => {
-      await waitForBoss(boss, request, ctx.signal, ctx.onProgress, ctx.waitAtCheckpoint, timing);
+      const progress = (...args) => {
+        service.flowChanges?.notify('inbox');
+        ctx.onProgress(...args);
+      };
+      await waitForBoss(boss, request, ctx.signal, progress, ctx.waitAtCheckpoint, timing);
+      service.flowChanges?.notify('inbox');
       timing.mark('boss-slot-granted');
     });
     const [finalBatch, contribution] = await timing.measure('boss-assignment', undefined, async () => [
@@ -2128,6 +2156,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       .catch((error) => {
         if (!failure) throw error;
       });
+    service.flowChanges?.notify('inbox');
   }
 }
 

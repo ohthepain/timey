@@ -127,7 +127,7 @@
           $('rename-issue').textContent = issue.title;
           $('issue-number').hidden = issue.issueNumber == null;
           $('issue-number').textContent = issue.issueNumber == null ? '' : '#' + issue.issueNumber;
-          $('issue-subtitle').textContent = 'Loading issue details…';
+          $('issue-subtitle-summary').textContent = 'Loading issue details…';
           $('workspace-empty').hidden = true;
           graph.hidden = false;
           graph.inert = true;
@@ -347,71 +347,71 @@
         <span id="project-app-status" role="status"></span>
       </div>
       <div class="project-workspace-tabs" role="tablist" aria-label="Project workspace">
-        <button
+        <a
           id="project-tab-home"
-          type="button"
+          href="/"
           role="tab"
           aria-selected="true"
           aria-controls="project-home-content"
           data-project-tab="home"
         >
           Home
-        </button>
-        <button
+        </a>
+        <a
           id="project-tab-issues"
-          type="button"
+          href="/?projectTab=issues"
           role="tab"
           aria-selected="false"
           aria-controls="project-issues"
           data-project-tab="issues"
         >
           Issues
-        </button>
-        <button
+        </a>
+        <a
           id="project-tab-review"
-          type="button"
+          href="/?projectTab=review"
           role="tab"
           aria-selected="false"
           aria-controls="project-review"
           data-project-tab="review"
         >
           Review
-        </button>
-        <button
+        </a>
+        <a
           id="project-tab-reports"
-          type="button"
+          href="/?projectTab=reports"
           role="tab"
           aria-selected="false"
           aria-controls="project-reports"
           data-project-tab="reports"
         >
           Reports
-        </button>
-        <button
+        </a>
+        <a
           id="project-tab-metrics"
-          type="button"
+          href="/?projectTab=metrics"
           role="tab"
           aria-selected="false"
           aria-controls="project-metrics"
           data-project-tab="metrics"
         >
           Metrics
-        </button>
-        <button
+        </a>
+        <a
           id="project-tab-tests"
-          type="button"
+          href="/?projectTab=tests"
           role="tab"
           aria-selected="false"
           aria-controls="project-tests"
           data-project-tab="tests"
         >
           Tests
-        </button>
+        </a>
         <div class="project-inquiry-tabs">
-          <button
+          <a
             id="project-tab-discuss"
+            href="/?projectTab=discuss"
             class="chat-icon-button"
-            type="button"
             role="tab"
             aria-selected="false"
             aria-controls="project-discuss"
@@ -420,21 +420,21 @@
             title="Project chat"
           >
             <img src="/assets/chat-icons/icon_chat_star.png" alt="" width="24" height="24" />
-          </button>
-          <button
+          </a>
+          <a
             id="project-tab-investigate"
-            type="button"
+            href="/?projectTab=investigate"
             role="tab"
             aria-selected="false"
             aria-controls="app"
             data-project-tab="investigate"
           >
             Investigate
-          </button>
+          </a>
         </div>
-        <button
+        <a
           id="project-tab-night"
-          type="button"
+          href="/?projectTab=night"
           role="tab"
           aria-selected="false"
           aria-controls="project-night"
@@ -443,27 +443,27 @@
           data-project-tab="night"
         >
           <span aria-hidden="true">☾</span>
-        </button>
-        <button
+        </a>
+        <a
           id="project-tab-automate"
-          type="button"
+          href="/?projectTab=automate"
           role="tab"
           aria-selected="false"
           aria-controls="project-automate"
           data-project-tab="automate"
         >
           Automate me
-        </button>
-        <button
+        </a>
+        <a
           id="project-tab-admin"
-          type="button"
+          href="/?projectTab=admin"
           role="tab"
           aria-selected="false"
           aria-controls="project-admin"
           data-project-tab="admin"
         >
           Admin
-        </button>
+        </a>
       </div>
       <div class="project-header-settings">
         <!-- factory-revision -->
@@ -695,10 +695,28 @@
             <summary class="sidebar-folder-row">
               <span class="folder-disclosure" aria-hidden="true"></span>Chats
             </summary>
-            <nav id="sidebar-chat-list" aria-label="Chats"></nav>
+            <nav id="sidebar-chat-shortcuts" aria-label="Chat shortcuts"></nav>
+            <div class="sidebar-chat-controls" id="sidebar-chat-controls" hidden>
+              <button type="button" id="sidebar-chat-toggle" aria-controls="sidebar-chat-list" aria-expanded="false">
+                Show more
+              </button>
+              <label id="sidebar-chat-height-control" hidden>
+                Height
+                <input
+                  id="sidebar-chat-height"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value="100"
+                  aria-label="Chat list height"
+                />
+              </label>
+            </div>
+            <nav id="sidebar-chat-list" aria-label="Recent chats"></nav>
           </details>
           <div class="sidebar-heading">
-            <button class="sidebar-issues-link" type="button" data-open-project-issues>Inbox</button>
+            <a class="sidebar-issues-link" href="/?projectTab=issues" data-open-project-issues>Inbox</a>
             <div class="inbox-heading-actions">
               <button
                 class="icon-button chat-icon-button"
@@ -825,7 +843,10 @@
                 </button>
                 <button id="issue-night-run" class="small-button" type="button" hidden>Night Run</button>
                 <span id="issue-type-label"></span>
-                <span id="issue-subtitle"></span>
+                <span id="issue-subtitle"
+                  ><span id="issue-execution-status" data-issue-execution-summary aria-live="polite" hidden></span
+                  ><span id="issue-subtitle-summary"></span
+                ></span>
                 <details id="issue-flow-picker" class="issue-flow-picker">
                   <summary id="issue-flow-menu" class="small-button" title="Choose a flow">
                     Flow <span id="issue-flow-name"></span>

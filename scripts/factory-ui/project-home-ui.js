@@ -128,7 +128,18 @@
       updateTabSelection();
       loadVisiblePanel();
     }
-    for (const button of tabs) button.addEventListener('click', () => navigateHome(button.dataset.projectTab));
+    for (const tab of tabs) {
+      tab.addEventListener('click', (event) => {
+        if (!window.timeyView.isPlainClick(event)) return;
+        event.preventDefault();
+        navigateHome(tab.dataset.projectTab);
+      });
+      tab.addEventListener('keydown', (event) => {
+        if (event.key !== ' ') return;
+        event.preventDefault();
+        tab.click();
+      });
+    }
     selectProjectTab(new URL(location.href).searchParams.get('projectTab'));
 
     function syncIssueDetailWidth() {

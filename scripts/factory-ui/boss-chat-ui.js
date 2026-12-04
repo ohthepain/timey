@@ -25,32 +25,46 @@
     icon.alt = '';
     icon.width = icon.height = 20;
     link.href = url.href;
-    link.append(icon, title);
+    const label = document.createElement('span');
+    label.textContent = title;
+    link.title = title;
+    link.append(icon, label);
     return link;
   }
 
   function showChats(request) {
     const nav = byId('sidebar-chat-list');
+    const controls = byId('sidebar-chat-controls');
+    const toggleList = byId('sidebar-chat-toggle');
+    const heightControl = byId('sidebar-chat-height-control');
+    const height = byId('sidebar-chat-height');
+    const heightKey = 'sidebar-chat-height';
+    height.value = window.timeyView.read(heightKey, 100);
+    const applyHeight = () => nav.style.setProperty('--chat-list-height', String(height.valueAsNumber / 100));
+    applyHeight();
+    height.addEventListener('input', () => {
+      applyHeight();
+      window.timeyView.write(heightKey, height.valueAsNumber);
+    });
     const pinned = [
       { kind: 'project', title: 'Project Discussion' },
       { kind: 'boss', title: 'The Boss' },
     ];
-    const initialLimit = 8;
-    const more = document.createElement('button');
-    more.type = 'button';
-    more.textContent = 'Show more';
+    byId('sidebar-chat-shortcuts').replaceChildren(...pinned.map(chatLink));
+    const initialLimit = 5;
     let chats = [];
     let expanded = false;
     const render = () => {
-      const entries = [...pinned, ...chats];
-      const visible = expanded ? entries : entries.slice(0, initialLimit);
-      nav.replaceChildren(...visible.map(chatLink));
-      if (!expanded && entries.length > initialLimit) nav.append(more);
+      nav.replaceChildren(...(expanded ? chats : chats.slice(0, initialLimit)).map(chatLink));
+      controls.hidden = chats.length <= initialLimit;
+      heightControl.hidden = !expanded;
+      nav.classList.toggle('expanded', expanded);
+      toggleList.setAttribute('aria-expanded', String(expanded));
+      toggleList.textContent = expanded ? 'Show less' : 'Show more';
     };
-    more.addEventListener('click', () => {
-      expanded = true;
+    toggleList.addEventListener('click', () => {
+      expanded = !expanded;
       render();
-      nav.children[initialLimit]?.focus();
     });
     let signature;
     const update = (entries) => {

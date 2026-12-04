@@ -4,8 +4,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { digest, git } from './factory-ui/common.mjs';
+import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
+import { bossDeliveryConfig } from './factory-ui/boss-checkpoint.mjs';
+import { BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
 import { withoutBlock } from './factory-ui/flow-block-data.mjs';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { withBrowserScenarioFixture, withProjectIssuesMode } from './flow-browser-scenario-fixture.mjs';
 
 export async function mergedIssueBrowserChecks({ page, project, service, screenshot, output, root, poll }) {
@@ -22,13 +26,11 @@ export async function mergedIssueBrowserChecks({ page, project, service, screens
 async function withResolutionFixtures({ page, project, service, screenshot, output, poll }) {
   const flows = service.flows;
   const observer = flows.observer;
-  const bossContribution = flows.bossContribution;
   const fixture = { page, project, flows, screenshot, output, poll };
   try {
     await checkResolution(fixture);
   } finally {
     flows.observer = observer;
-    flows.bossContribution = bossContribution;
     await page.clock.setSystemTime(new Date());
   }
 }
@@ -195,7 +197,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
 function expectResolved(page) {
   return page
     .locator('#issue-subtitle')
-    .filter({ hasText: /^Resolved\b/ })
+    .filter({ hasText: /^Delivered\b/ })
     .waitFor();
 }
 
@@ -228,16 +230,16 @@ async function checkDeliveryBoundaries({ page, project, flows, screenshot, obser
   await expectResolved(page);
   await page.goto('/?issue=' + unmerged);
   await page.locator('#issue-playback[data-playback-mode="close"]').waitFor();
-  assert.match(await page.locator('#issue-subtitle').innerText(), /^Ready to merge\b/i);
+  assert.match(await page.locator('#issue-subtitle').innerText(), /^Implemented\b/);
   await expectFixedBlocked(page, unmerged, screenshot);
   await page.goto('/?issue=' + batch.id);
   await page
     .locator('#issue-subtitle')
-    .filter({ hasText: /^Integrated\b/ })
+    .filter({ hasText: /^Implemented\b/ })
     .waitFor();
   await withProjectIssuesMode(page, async () => {
     await checkResolvedList(page, [id, historical], [unmerged, batch.id]);
-    batch.deliver();
+    await batch.deliver();
     await page.goto('/?issue=' + batch.id);
     await expectResolved(page);
     await checkResolvedList(page, [id, historical, batch.id], [unmerged]);
@@ -305,28 +307,36 @@ async function historicalMerge({ project, flows, observations }) {
 
 async function pendingBatch({ project, flows, observations }) {
   const id = '20261121-boss-contribution';
-  const batch = { issue: 'boss-resolution-batch', branch: 'boss/batch/resolution', status: 'Integrated' };
+  const { coordination } = await ensureProjectStores(flows.service);
+  const { repository } = bossDeliveryConfig(project);
+  const boss = new BossDelivery(coordination, repository, bossBatchTarget);
+  const attempt = 'batch-merge';
+  await boss.enable();
+  assert.equal(await boss.admission(id, attempt), true);
+  await boss.finish(attempt, { result: { pr: 94, revision: 'batch-merge' } });
+  const batch = await boss.contribution(id);
   await importResolutionIssue(project, id, 'Issue delivered through Boss');
   const flow = flows.read(flows.selected(id));
   const mergedAt = new Date().toISOString();
-  flow.destination = { branch: 'number_2', pr: 94, url: 'https://github.com/test/fixture/pull/94' };
+  flow.destination = { branch: bossBatchTarget, pr: 94, url: 'https://github.com/test/fixture/pull/94' };
   flow.blocks
     .find(({ kind }) => kind === 'merge')
     .attempts.push({
-      id: 'batch-merge',
+      id: attempt,
       status: 'completed',
       startedAt: mergedAt,
       result: { pr: 94, revision: 'batch-merge', branch: batch.branch, mergedAt, batch: { issue: batch.issue } },
     });
-  const originalBossContribution = flows.bossContribution.bind(flows);
-  flows.bossContribution = (flow) => (flow.issueId === id ? batch : originalBossContribution(flow));
   observations.set(id, {});
   await flows.store.save(flow, flow.revision);
   return {
     id,
     deliver() {
-      batch.status = 'Delivered';
-      batch.delivery = { branch: 'number_2', mergedAt: new Date().toISOString(), revision: 'final-batch-merge' };
+      return deliverBatch(boss, batch.issue, {
+        pr: 95,
+        mergedAt: new Date().toISOString(),
+        revision: 'final-batch-merge',
+      });
     },
   };
 }

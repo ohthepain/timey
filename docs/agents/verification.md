@@ -25,6 +25,12 @@ directly and compares every visible issue link with its saved membership. It
 follows the last link and saves the observations in
 `boss-batch-included-issues.json`.
 
+`node scripts/flow-browser.mjs --inbox-execution-status` compares the Inbox icon
+and label with the opened issue before selection, after selection, and after
+reload. It checks keyboard focus, hover, queued Run and Merge slots, and live
+delivery of an integrated Boss contribution. It saves the observed statuses in
+`inbox-execution-status.json`.
+
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
@@ -754,6 +760,11 @@ The observed total counts overlapping intervals once. Incomplete intervals
 and time outside observed phases appear as unknown. CI queue time requires
 a recorded queue start and the first job start for that run attempt. A required
 job can have a measured duration while its workflow interval is still open.
+
+`node scripts/flow-browser.mjs --merge-repair-rounds` runs Merge on a disposable
+issue, opens the repair history, and retries the block. The check compares the
+counts, chronological attempt dividers, suite start times, failed test names,
+and opened output. It saves the observed runs in `merge-repair-rounds.json`.
 
 Merge writes `merge-timing-live.json` in the attempt's local evidence directory
 as it observes phases, starting before Boss admission. It retains the runner

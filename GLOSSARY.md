@@ -326,6 +326,11 @@ A linked issue and separate protected PR for a demonstrated Factory defect
 that stops Work or Merge on a bug issue. The originating runner tracks the
 repair, verified restart, and continuation of the saved block.
 
+**Merge repair round**:
+A failed run of one or more test suites during a Merge attempt. The first
+failure is round one. Each failed rerun after a repair adds a round. A passing
+run adds none, and retrying the Merge block retains earlier rounds.
+
 **Deferred Boss contribution**:
 An integrated issue excluded from delivery because the combined suite identified
 its change after repair stopped, or because it requires that change. Boss keeps

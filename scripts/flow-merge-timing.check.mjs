@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from './factory-ui/common.mjs';
 import { mergeTiming, summarizeMergeTiming } from './factory-ui/flow-merge-timing.mjs';
+import { runStackVerification } from './factory-ui/flow-verification.mjs';
 
 function timingFolder(t) {
   const evidence = join(process.cwd(), '.issues/evidence');
@@ -160,6 +161,45 @@ test('Merge retains failed local checks and an interrupted handoff as separate o
   const savedEntry = intervals.find(({ id }) => id === entry.id);
   assert.equal(savedEntry.elapsedMs, 0);
   assert.equal(savedEntry.startedAt, savedEntry.finishedAt);
+});
+
+void test('Merge records each focused suite start and opens its own output after a failed run', async (t) => {
+  const folder = timingFolder(t);
+  const summary = folder + '-summary.json';
+  writeFileSync(summary, '{}');
+  t.after(() => rmSync(summary, { force: true }));
+  const passing = ['node', '--test', 'scripts/first.check.mjs'];
+  const failing = ['node', '--test', 'scripts/second.check.mjs'];
+  const observations = [];
+  await assert.rejects(
+    runStackVerification(
+      { signal: new AbortController().signal, onProgress() {} },
+      { checkout: process.cwd(), base: 'comparison-base' },
+      folder,
+      async ({ command, args, log }) => {
+        if (command === process.execPath) return 'Verification summary: ' + summary;
+        const passed = args.at(-1) === passing.at(-1);
+        writeFileSync(log, passed ? 'ok 1 - first suite' : 'not ok 1 - preserves an earlier round');
+        if (!passed) throw Object.assign(Error('Focused test failed'), { exitCode: 1 });
+        return '';
+      },
+      [passing, failing],
+      (suite) => observations.push(suite)
+    ),
+    /Focused test failed/
+  );
+  assert.deepEqual(
+    observations.map(({ command, status }) => [command, status]),
+    [
+      [passing, 'passed'],
+      [failing, 'failed'],
+    ]
+  );
+  assert.ok(observations.every(({ startedAt }) => Number.isFinite(Date.parse(startedAt))));
+  assert.deepEqual(
+    observations.map(({ log }) => readFileSync(log.path, 'utf8')),
+    ['ok 1 - first suite', 'not ok 1 - preserves an earlier round']
+  );
 });
 
 test('Merge distinguishes a protected push, pending readiness, and an interrupted operation', async (t) => {
