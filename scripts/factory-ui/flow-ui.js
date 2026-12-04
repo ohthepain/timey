@@ -436,7 +436,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         (missingFolder() ? 'This folder is unavailable. Use Back or choose a saved folder.' : '') ||
         state.connectionError ||
         (storeUnavailable() && storage?.phase !== 'refreshing'
-          ? 'Shared storage is unavailable. Browse cached history and keep local drafts; shared changes and new runs are paused.'
+          ? [
+              'Shared storage is unavailable. Browse cached history and keep local drafts; shared changes and new runs are paused.',
+              storage.postgresExplanation,
+            ]
+              .filter(Boolean)
+              .join(' ')
           : '');
     if (document.documentElement.dataset.projectIssueRequestEmbed === 'true') {
       $('request-embed-error').hidden = !message;

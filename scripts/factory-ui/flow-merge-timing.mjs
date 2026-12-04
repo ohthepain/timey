@@ -281,6 +281,12 @@ function deliveryStatus({ outcome = 'failed' } = {}) {
   return outcome;
 }
 
+function storeFailureDetails(phase, error) {
+  if (!storeUnavailable(error)) return;
+  const { code, postgresExplanation } = error;
+  return { phase, code, ...(postgresExplanation && { postgresExplanation }) };
+}
+
 function failureDetails(phase, error = {}) {
   const { code, exitCode, evidence } = error;
   const rejection = phase === 'push' ? protectedPush(error) : undefined;
@@ -290,7 +296,7 @@ function failureDetails(phase, error = {}) {
     code,
     exitCode,
     evidence,
-    storeError: storeUnavailable(error) ? { phase, code } : undefined,
+    storeError: storeFailureDetails(phase, error),
   };
 }
 
