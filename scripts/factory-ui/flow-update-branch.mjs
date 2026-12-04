@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { formatArgs, formattingFiles } from '../format-files.mjs';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
-import { unresolvedMergePaths as conflicts } from './flow-merge-state.mjs';
+import { recordLocalMergeConflict, unresolvedMergePaths as conflicts } from './flow-merge-state.mjs';
 import { permissionFailure } from './strategy-repair.mjs';
 
 const gitOperations = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'];
@@ -275,12 +275,13 @@ function fetchBranchRefspec(branch, tracking) {
   return tracking.startsWith('refs/remotes/') ? '+' + source + ':' + tracking : source;
 }
 
-export async function mergeIssueTarget(checkout, target, invoke, onConflict) {
+export async function mergeIssueTarget(checkout, target, invoke, onConflict, telemetry) {
   try {
     await invoke('git', ['merge', '--no-edit', '--no-overwrite-ignore', target]);
   } catch (error) {
     const files = conflicts(checkout);
     if (!files.length) throw error;
+    await recordLocalMergeConflict(telemetry, checkout);
     return onConflict(files, error);
   }
 }
@@ -496,7 +497,7 @@ async function reconcileBranchMerge(workspace, pending, operations, answer) {
   return evidence;
 }
 
-export async function updateIssueBranch(workspace, upstream, invoke, repair, signal, answer) {
+export async function updateIssueBranch(workspace, upstream, invoke, repair, signal, answer, telemetry) {
   const { checkout } = workspace;
   signal.throwIfAborted();
   const pending = checkedMerge(workspace, true);
@@ -508,6 +509,7 @@ export async function updateIssueBranch(workspace, upstream, invoke, repair, sig
     'The issue checkout changed while fetching the starting branch. Review it before retrying.'
   );
   const operations = { invoke, repair, signal, upstream: JSON.stringify(upstream), fetchedTarget: target };
+  if (pending) await recordLocalMergeConflict(telemetry, checkout);
   const recovered = pending ? await reconcileBranchMerge(workspace, pending, operations, answer ?? undefined) : [];
   signal.throwIfAborted();
   requireIdleCheckout(workspace);
@@ -520,11 +522,17 @@ export async function updateIssueBranch(workspace, upstream, invoke, repair, sig
   requireIdleCheckout(workspace);
   requireThat(!status(checkout), 'Files changed while saving local work. Review the issue worktree before updating.');
   const savedHead = head(checkout);
-  const evidence = await mergeIssueTarget(checkout, target, invoke, (files, error) => {
-    if (error.name === 'AbortError') throw error;
-    signal.throwIfAborted();
-    return resolveConflicts(workspace, target, files, operations);
-  });
+  const evidence = await mergeIssueTarget(
+    checkout,
+    target,
+    invoke,
+    (files, error) => {
+      if (error.name === 'AbortError') throw error;
+      signal.throwIfAborted();
+      return resolveConflicts(workspace, target, files, operations);
+    },
+    telemetry
+  );
   const result = head(checkout);
   requireThat(containsTarget(checkout, target, result), 'The issue branch does not contain the fetched commit.');
   requireThat(result !== savedHead, 'Git did not move the issue branch to the updated commit.');
