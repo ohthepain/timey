@@ -2628,7 +2628,7 @@ html[data-project-issue-request-embed='true'] .factory-header {
   white-space: nowrap;
 }
 
-.closure-fields [data-closure-retro-choice] {
+.closure-fields [data-closure-checkbox] {
   display: flex;
   align-items: center;
   gap: 8px;

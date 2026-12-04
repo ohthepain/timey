@@ -34,6 +34,22 @@ async function submitClose(dialog) {
   await dialog.waitFor({ state: 'hidden' });
 }
 
+async function checkOutstandingProof(dialog) {
+  const checkbox = dialog.getByLabel('Close with outstanding child proof');
+  const { gap, verticalOffset } = await checkbox.evaluate((input) => {
+    const box = input.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(input.nextSibling);
+    const text = range.getBoundingClientRect();
+    return {
+      gap: text.left - box.right,
+      verticalOffset: Math.abs((text.top + text.bottom - box.top - box.bottom) / 2),
+    };
+  });
+  assert.ok(gap > 0 && verticalOffset <= 2, `Checkbox label gap ${gap}px, vertical offset ${verticalOffset}px`);
+  await checkbox.check();
+}
+
 async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingProof }, previousDay = false) {
   await page.goto('/?issue=' + id);
   await page.locator('#issue-title').filter({ hasText: title }).waitFor();
@@ -57,7 +73,7 @@ async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingPr
   await page.locator('#close-with-reason').click();
   const dialog = page.getByRole('dialog', { name: 'Close this issue' });
   await dialog.getByLabel('Reason', { exact: true }).selectOption('duplicate');
-  if (closeWithOutstandingProof) await dialog.getByLabel('Close with outstanding child proof').check();
+  if (closeWithOutstandingProof) await checkOutstandingProof(dialog);
   if (previousDay) await withEarlierClosureDate(() => submitClose(dialog));
   else await submitClose(dialog);
   assert.equal(flows.selected(id).closed, true);

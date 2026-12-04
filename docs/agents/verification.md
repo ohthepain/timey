@@ -15,7 +15,8 @@ and screenshots of the rendered views.
 `node scripts/flow-browser.mjs --closure-review` exercises the daily Review
 tab in a disposable Factory project. It closes issues on two UTC dates,
 reopens with a comment, checks independent review status, and verifies that the
-reports survive permanent deletion. It saves `closure-review.json` and
+reports survive permanent deletion. It also checks that the outstanding child
+proof checkbox and label share a row in Close. It saves `closure-review.json` and
 screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
 

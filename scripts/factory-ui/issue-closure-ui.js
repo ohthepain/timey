@@ -60,7 +60,7 @@
       if (groupProof?.children.some(({ requirements }) => requirements?.some(({ status }) => status === 'unresolved')))
         panel.insertAdjacentHTML(
           'beforeend',
-          '<label><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
+          '<label data-closure-checkbox><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
         );
     }
 
@@ -120,7 +120,7 @@
         .closest('label')
         .insertAdjacentHTML(
           'afterend',
-          '<label data-closure-retro-choice><input type="checkbox" id="run-closure-retro"> Run Retro before Cleanup</label>'
+          '<label data-closure-checkbox><input type="checkbox" id="run-closure-retro"> Run Retro before Cleanup</label>'
         );
       const retro = panel.querySelector('#run-closure-retro');
       const updateRetro = () => {
