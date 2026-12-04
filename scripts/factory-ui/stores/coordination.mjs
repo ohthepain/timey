@@ -42,6 +42,12 @@ export function sameOwner(a, b) {
   return Boolean(a && b && a.token === b.token && a.attemptId === b.attemptId && a.runnerId === b.runnerId);
 }
 
+function ownerExpectation(claim, expected) {
+  return [{ key: claim.key, revision: claim.revision }].filter(
+    ({ key }) => !expected.some((record) => record.key === key)
+  );
+}
+
 const isProposalSeal = (gate) => gate?.value.role === 'delete-proposal';
 
 async function retryGate(coordination, error) {
@@ -336,7 +342,7 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
         if (options.release) updates.push({ key: claim.key, value: null });
         const saved = await this.commit(
           operation.value.id + '/confirm',
-          [...expected, { key: current.key, revision: current.revision }, { key: claim.key, revision: claim.revision }],
+          [...expected, { key: current.key, revision: current.revision }, ...ownerExpectation(claim, expected)],
           updates
         );
         return saved.records.find((record) => record.key === current.key).value;

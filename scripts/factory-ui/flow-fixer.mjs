@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { redactValue } from './activity.mjs';
 import { digest } from './common.mjs';
 import { latestCurrentAttempt } from './flow-block-data.mjs';
+import { confirmAttemptFinish, readAttemptFinish, savedAttemptFinish } from './flow-merge-recovery.mjs';
 import { retireRecoveredPending } from './flow-store.mjs';
 import { executionStarted } from './issue-execution-settings.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
@@ -162,9 +163,12 @@ function finishId(attemptId) {
   return 'finish-' + attemptId;
 }
 
-async function finishReceipt(stores, attemptId) {
-  if (!stores || !attemptId) return;
-  return (await stores.coordination.get('operations/' + finishId(attemptId)))?.value;
+async function finishReceipt(stores, issueId, attemptId) {
+  const receipt = await savedAttemptFinish(stores, attemptId);
+  if (!receipt) return;
+  const { owner = {} } = receipt.input ?? {};
+  if ([receipt.kind === 'finish-attempt', owner.issueId === issueId, owner.attemptId === attemptId].every(Boolean))
+    return receipt;
 }
 
 function completedExecution(attempt) {
@@ -201,7 +205,7 @@ async function recoveryContext(flows, { issueId, blocker }) {
   const stores = await recoveryStore(flows.service, issueId);
   const claim = await issueClaim(stores, issueId);
   const attemptId = claim?.attemptId ?? blocker.attemptId;
-  const receipt = await finishReceipt(stores, attemptId);
+  const receipt = claim ? await readAttemptFinish(stores, claim) : await finishReceipt(stores, issueId, attemptId);
   const issue = flows.selected(issueId);
   const flow = await recoveryFlow(flows, stores, issue);
   return { issue, flow, stores, claim, receipt, basis: confirmationBasis(flow, attemptId, receipt) };
@@ -223,8 +227,11 @@ async function observeRecovery(flows, assignment) {
   return { ...observed, state: flows.fixerRouteState(issue, flow, assignment.blocker, basis, state) };
 }
 
-function matchesClaim(claim, { runnerId }, { attemptId }) {
-  return claim.runnerId === runnerId && (!attemptId || claim.attemptId === attemptId);
+function matchesClaim({ claim, stores, flow, receipt }, { attemptId = claim.attemptId }) {
+  if (claim.attemptId !== attemptId) return false;
+  if (claim.runnerId === stores.runnerId) return true;
+  const { block = {} } = flowAttempt(flow, claim.attemptId);
+  return [receipt, block.kind === 'merge'].every(Boolean);
 }
 
 function localClaimedFlow(store, claim) {
@@ -232,27 +239,28 @@ function localClaimedFlow(store, claim) {
   if (sameOwner(pending?.owner, claim)) return pending.flow;
 }
 
-function recordedOutcome(receipt, claim, attempt) {
-  return sameOwner(receipt?.input.owner, claim) ? receipt.input.result : attempt;
-}
-
 function exactTerminalAttempt(store, { flow, claim, receipt }) {
   const localFlow = localClaimedFlow(store, claim);
   const { block, attempt } = flowAttempt(localFlow ?? flow, claim.attemptId);
-  const result = recordedOutcome(receipt, claim, attempt);
-  if (block && completedExecution(result)) return { block, result, localFlow };
+  const result = terminalOutcome(attempt, receipt);
+  if ([block, result].every(Boolean)) return { block, result, localFlow };
+}
+
+function terminalOutcome(attempt, receipt) {
+  if (receipt) return receipt.input.result;
+  if (completedExecution(attempt)) return attempt;
 }
 
 async function observeClaimedAttempt(store, blocker, observed) {
   const { stores, claim, basis } = observed;
-  if (!matchesClaim(claim, stores, blocker))
+  if (!matchesClaim(observed, blocker))
     return { state: state('owned', 'A different attempt or runner owns this issue.', basis) };
   if ((await stores.commands(claim)).length) return operatorPaused(basis);
   return observeDetachedResult(store, observed);
 }
 
 function observeDetachedResult(store, observed) {
-  const { claim, basis } = observed;
+  const { claim, basis, receipt } = observed;
   const terminal = exactTerminalAttempt(store, observed);
   if (!terminal) {
     return {
@@ -263,7 +271,7 @@ function observeDetachedResult(store, observed) {
       ),
     };
   }
-  if (terminal.result.status === 'stopped') return operatorPaused(basis);
+  if (!receipt && terminal.result.status === 'stopped') return operatorPaused(basis);
   return {
     ...observed,
     ...terminal,
@@ -291,6 +299,7 @@ async function resumeApprovedRoute(flows, assignment, { flow, issue, receipt, st
   if (receipt?.status === 'confirmed')
     retireRecoveredPending(flows.store, receipt.input.owner, { operationId: receipt.id });
   await stores?.refresh({ issueIds: [issue.id] });
+  if (held(flows, assignment)) return { status: 'paused', reason: operatorPaused().state.reason };
   return flows.fixerPlay(assignment, flow);
 }
 
@@ -298,9 +307,8 @@ async function confirmDetachedAttempt(flows, assignment, { issue, claim, stores,
   const operationId = finishId(claim.attemptId);
   flows.service.ownServer();
   flows.service.serverControl.allow('/api/flow-action', { action: 'play', issueId: issue.id });
-  // Pending finish receipts carry the exact input hash. Earlier local stages may
-  // have been saved before the receipt existed, so confirm those by their owner.
-  if (receipt || !localFlow) {
+  if (receipt) await confirmAttemptFinish(stores, flows.store, claim, receipt);
+  else if (!localFlow) {
     await stores.finishAttempt(claim, { operationId, result });
     retireRecoveredPending(flows.store, claim, { operationId });
     await stores.refresh({ issueIds: [issue.id] });
