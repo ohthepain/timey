@@ -4,7 +4,6 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
-import { git } from './factory-ui/common.mjs';
 
 async function setAttempt(service, entry, status, humanInput) {
   const flow = service.flows.read(service.flows.selected(entry.id));
@@ -159,9 +158,16 @@ async function checkDirectStart(service, paused, running, expectMembers, expectI
 }
 
 async function checkStatusIndicators(page, fixtures, expectIndicator, screenshot) {
-  const indicators = [];
+  const { id } = fixtures.find(({ key }) => key === 'completed');
+  const completed = page.locator(`#open-issues [data-issue="${id}"]`);
+  const completedIcon = completed.locator('[data-execution-status="implemented"]');
+  await completedIcon.waitFor();
+  assert.equal(await completedIcon.locator('svg path').getAttribute('d'), 'm3.5 8 3 3 6-6');
+  const label = completed.getByRole('tooltip', { includeHidden: true });
+  assert.equal(await label.textContent(), 'Implemented');
+  assert.equal(await completed.getAttribute('aria-describedby'), await label.getAttribute('id'));
+  const indicators = [{ id, state: 'completed', icon: 'check', accessibleName: await label.textContent() }];
   for (const [key, glyph, label] of [
-    ['completed', '✓', 'completed'],
     ['failed', '×', 'failed'],
     ['blocked', '⊘', 'blocked'],
     ['running', '◌', 'running'],
@@ -240,7 +246,16 @@ async function checkStatusCarets(page, screenshot, output, poll) {
   }
 }
 
-export async function issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, root }) {
+export async function issueStatusFoldersBrowserChecks({
+  page,
+  project,
+  service,
+  poll,
+  screenshot,
+  output,
+  candidate,
+  runner,
+}) {
   await ensureProjectStores(service);
   const { folders, fixtures, reports } = await createFixtures(project, service);
   async function members(id) {
@@ -325,8 +340,10 @@ export async function issueStatusFoldersBrowserChecks({ page, project, service, 
       join(output, 'issue-status-folders-proof.json'),
       JSON.stringify(
         {
-          sourceCommit: git(root, 'rev-parse', 'HEAD'),
-          sourceStatus: git(root, 'status', '--porcelain'),
+          sourceCommit: candidate.revision,
+          sourceTree: candidate.tree,
+          sourceClean: candidate.clean,
+          sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
           observedAt: new Date().toISOString(),
           execution:
             'Disposable project reports, saved Flow attempts, and a held executor that rejects with a terminal failure. Status transitions observed through normal browser polling.',

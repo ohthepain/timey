@@ -457,10 +457,20 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
   }
   const outline = () => page.locator('#local-note-form').evaluate((form) => getComputedStyle(form).outlineStyle);
   assert.equal(await outline(), 'solid', 'The outline remains after the draft loses focus');
-  await page.reload();
-  await field.waitFor();
-  assert.equal(await field.inputValue(), newText, 'Autosave restores the draft');
-  assert.equal(await outline(), 'solid', 'The autosaved draft still has an outline');
+  const startup = (url) => url.pathname === '/api/flow' && url.searchParams.get('view') === 'selected';
+  const request = Promise.withResolvers();
+  await page.route(startup, request.resolve, { times: 1 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const heldStartup = await request.promise;
+  let restoredOutline;
+  try {
+    await field.waitFor();
+    assert.equal(await field.inputValue(), newText, 'Autosave restores the draft');
+    restoredOutline = await outline();
+    assert.equal(restoredOutline, 'solid', 'The autosaved draft still has an outline');
+  } finally {
+    await heldStartup.continue();
+  }
   await screenshot('local-notes-draft-after-navigation');
   await checkNoteSaveTimeout(page, notes, save, field, newText);
   const preview = page.getByRole('button', { name: 'Second thought.', exact: true });
@@ -521,6 +531,7 @@ async function checkInlineEditor({ page, notes, project, poll, screenshot, outpu
         initially: 'Notes list and + Note visible, editor hidden',
         openedBlankAndFocused: ['Alt+N', '+ Note'],
         draftAfterIssueNavigation: { issues: titles, text: newText },
+        restoredOutlineWhileIssueRequestPending: restoredOutline,
         created,
         edited: saved,
         shortcut,

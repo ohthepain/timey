@@ -2668,6 +2668,9 @@ async function linksFromBoss(t, batches) {
   });
   t.after(() => dom.window.close());
   const { window } = dom;
+  window.ResizeObserver = class {
+    observe() {}
+  };
   window.timeyView = { render() {}, read() {}, write() {} };
   window.eval(readFileSync('scripts/factory-ui/issue-chat-ui.js', 'utf8'));
   window.eval(readFileSync('scripts/factory-ui/boss-chat-ui.js', 'utf8'));
