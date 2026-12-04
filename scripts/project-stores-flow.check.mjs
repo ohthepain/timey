@@ -54,7 +54,7 @@ async function fixture(t, run = async () => ({ summary: 'Completed' }), recordKi
     projectStores: project,
     lifecycleRuns: {},
     lifecycleTasks: new Map(),
-    store: { runs: [], connected: new Set() },
+    store: { directory: join(root, '.issues/answers'), runs: [], connected: new Set() },
     issueChats: { active: new Map() },
     ownServer() {},
   };
@@ -371,8 +371,14 @@ test('a disconnected Merge refreshes GitHub and completes only for the linked de
   assert.equal(await f.project.coordination.get('claims/' + f.id), null);
 });
 
-test('opening a disconnected Boss Merge completes from its saved final PR link', async (t) => {
+test('opening a disconnected Boss Merge completes from its saved final PR link', (t) => recoveredBossMerge(t, false));
+
+test('opening a disconnected Boss Merge reuses its local delivery receipt and timing tail', (t) =>
+  recoveredBossMerge(t, true));
+
+async function recoveredBossMerge(t, checkpointed) {
   const f = await fixture(t, () => assert.fail('Opening the issue started local work.'));
+  cpSync(new URL('../.issues/triage-labels.md', import.meta.url), join(f.root, '.issues/triage-labels.md'));
   const issue = f.flows.selected(f.id);
   const flow = f.flows.read(issue);
   const repository = 'fixture/timey';
@@ -406,12 +412,18 @@ test('opening a disconnected Boss Merge completes from its saved final PR link',
   const { revision: expectedRevision } = await f.flows.store.save(flow, flow.revision);
   const { id: blockId } = flow.blocks.find(({ kind }) => kind === 'merge');
   const pr = { number: 42, url: 'https://github.com/fixture/timey/pull/42' };
+  const active = {
+    id: 'attempt-boss-merge',
+    status: 'running',
+    startedAt: '2026-11-22T13:00:00Z',
+    mergePullRequest: pr,
+  };
   await f.project.beginAttempt({
     issueId: f.id,
     blockId,
     expectedRevision,
     operationId: 'start-boss-merge',
-    attempt: { id: 'attempt-boss-merge', status: 'running', mergePullRequest: pr },
+    attempt: active,
   });
   await f.project.refresh({ issueIds: [f.id] });
   f.flows.observer.observe = async () => ({ pr: { ...pr, branch: target, head } });
@@ -422,9 +434,33 @@ test('opening a disconnected Boss Merge completes from its saved final PR link',
   ]);
   assert.ok(await f.project.coordination.get('claims/' + f.id));
 
+  const folder = join(f.root, '.issues/factory-ui/flow-evidence', active.id);
+  const timing = mergeTiming(folder, active);
+  const interval = { startedAt: '2026-11-22T13:00:01Z', finishedAt: '2026-11-22T13:00:03Z' };
+  timing.record('focused-replay', interval);
+  timing.record('merge-confirmation', { startedAt: '2026-11-22T13:00:04Z' });
   const mergedAt = f.project.coordination.now();
-  f.flows.observer.observe = async () => ({ pr: { ...pr, branch: target, head, revision, mergedAt } });
-  f.flows.deliveryProvider = () => ({
+  const checkURL = 'https://github.com/fixture/timey/actions/runs/90/job/91';
+  const checks = [{ name: 'Verify', detailsUrl: checkURL, status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  const jobs = [{ name: 'Verify', runId: '90', jobId: '91', url: checkURL }];
+  const savedReceipt = JSON.stringify({
+    candidate: { commit: head, tree },
+    comparisonTarget: base,
+    delivered: { commit: revision, tree },
+    checks,
+    jobs,
+  });
+  const interruptedSaving = {
+    startedAt: '2026-11-22T13:00:05Z',
+    finishedAt: '2026-11-22T13:00:06Z',
+    status: 'failed',
+  };
+  if (checkpointed) {
+    timing.evidence();
+    timing.record('result-evidence-saving', interruptedSaving);
+    writeFileSync(join(folder, 'delivery-receipt.json'), savedReceipt);
+  }
+  const provider = {
     config: { repository },
     async findIssueBranchPR(source, number) {
       assert.equal(source, branch);
@@ -442,14 +478,130 @@ test('opening a disconnected Boss Merge completes from its saved final PR link',
     async gh() {
       return JSON.stringify({ sha: revision, tree: { sha: tree }, parents: [{ sha: base }, { sha: head }] });
     },
-  });
-  view = await f.flows.view(f.id);
+    async ready(linked, source, candidate) {
+      assert.equal(checkpointed, false, 'A matching receipt already has the exact CI observations.');
+      assert.equal(linked.number, pr.number);
+      assert.equal(source, branch);
+      assert.equal(candidate, head);
+      return {
+        target: revision,
+        merge: { revision, mergedAt, branch: target, url: pr.url },
+        checks,
+      };
+    },
+  };
+  const restart = () => {
+    const flows = createIssueFlows(f.service, {
+      executor: { run: () => assert.fail('Restarting the issue started local work.'), close() {} },
+      observer: { observe: async () => ({ pr: { ...pr, branch: target, head, revision, mergedAt } }) },
+    });
+    t.after(() => flows.close());
+    f.service.flows = flows;
+    flows.deliveryProvider = () => provider;
+    return flows;
+  };
+  const finishId = 'finish-' + active.id;
+  const finalize = f.project.coordination.finalize.bind(f.project.coordination);
+  f.project.coordination.finalize = async (operation, ...args) => {
+    if (operation.value.id === finishId) throw Error('Fixture stopped after writing the pending finish.');
+    return finalize(operation, ...args);
+  };
+  await restart().view(f.id);
+  const pending = (await f.project.coordination.get('operations/' + finishId)).value;
+  assert.equal(pending.status, 'pending');
+  assert.ok(pending.input.result.result.deliveryReceipt, 'The pending finish links the recovered receipt.');
+  assert.ok(await f.project.coordination.get('claims/' + f.id));
+
+  f.project.coordination.finalize = finalize;
+  view = await restart().view(f.id);
   const attempt = view.flow.blocks.find(({ id }) => id === blockId).attempts.at(-1);
+  assert.equal(attempt.id, active.id);
   assert.equal(attempt.status, 'completed');
   assert.equal(attempt.result.batchDelivery.revision, revision);
   assert.equal(attempt.result.batchDelivery.tested, undefined);
+  assert.deepEqual(attempt.result.deliveryReceipt, pending.input.result.result.deliveryReceipt);
+  if (checkpointed) assert.equal(attempt.result.deliveryReceipt.sha256, hash(savedReceipt));
+  assert.ok(attempt.mergeTimingTail.some(({ phase }) => phase === 'result-confirmation'));
   assert.equal(await f.project.coordination.get('claims/' + f.id), null);
-});
+  const saved = (await f.project.readIssue(f.id)).flow;
+  const { receipt, report } = await recoveredBossRetro(f, issue, saved, folder, attempt);
+  assert.partialDeepStrictEqual(receipt, {
+    candidate: { commit: head, tree },
+    comparisonTarget: base,
+    delivered: { commit: revision, tree },
+    jobs,
+  });
+  assert.equal(report.attemptId, active.id);
+  const phase = (name) => report.intervals.find(({ phase }) => phase === name);
+  assert.partialDeepStrictEqual(phase('focused-replay'), { ...interval, elapsedMs: 2000 });
+  assert.equal(phase('merge-confirmation').elapsedMs, null);
+  assert.match(phase('merge-confirmation').unknown, /missing start or finish/);
+  assert.match(phase('unattributed').unknown, /no complete phase observation/);
+  if (checkpointed) assert.partialDeepStrictEqual(phase('result-evidence-saving'), interruptedSaving);
+  t.diagnostic(
+    JSON.stringify({
+      attemptId: active.id,
+      durableReceiptCount: 1,
+      reusedCheckpoint: checkpointed,
+      candidate: receipt.candidate,
+      target: receipt.comparisonTarget,
+      delivered: receipt.delivered,
+      jobs: receipt.jobs,
+      timings: [
+        'focused-replay',
+        'merge-confirmation',
+        'unattributed',
+        'result-evidence-saving',
+        'result-confirmation',
+      ].map(phase),
+    })
+  );
+}
+
+async function recoveredBossRetro(f, issue, flow, folder, attempt) {
+  const manifest = (await f.project.coordination.get('evidence/' + f.id)).value;
+  const receipts = manifest.files.filter(({ path }) => path === join(folder, 'delivery-receipt.json'));
+  assert.equal(receipts.length, 1);
+  assert.deepEqual(receipts[0].attemptIds, [attempt.id]);
+  const timing = attempt.evidence.find(({ key }) => key === 'mergeTiming');
+  assert.deepEqual(manifest.files.find(({ sha256 }) => sha256 === timing.sha256).attemptIds, [attempt.id]);
+  rmSync(folder, { recursive: true });
+  const hydrated = await hydrateEvidence({
+    manifest,
+    artifacts: await f.project.issueArtifacts(f.id),
+    directory: join(f.root, '.issues/materialized'),
+  });
+  const release = registerEvidenceResolver(f.root, hydrated);
+  try {
+    const result = await runRetro(
+      f.service,
+      {
+        issue,
+        flow,
+        definition: { prompt: 'Review delivery.' },
+        signal: new AbortController().signal,
+      },
+      () => ({
+        async begin() {},
+        async ask() {
+          return JSON.stringify({ summary: 'Reviewed delivery.', recommendations: [] });
+        },
+        close() {},
+      })
+    );
+    const { sections } = JSON.parse(readFileSync(result.evidence[0].path));
+    const [delivery] = JSON.parse(readFileSync(sections.deliveryReceipts.path));
+    const [mergeTiming] = JSON.parse(readFileSync(sections.mergeTimings.path));
+    assert.equal(delivery.attemptId, attempt.id);
+    assert.equal(mergeTiming.attemptId, attempt.id);
+    return {
+      receipt: JSON.parse(readFileSync(delivery.receipt.path)),
+      report: JSON.parse(readFileSync(mergeTiming.timing.path)),
+    };
+  } finally {
+    release();
+  }
+}
 
 test('Merge confirmation finishes the owner when its outcome already made the issue read-only', async (t) => {
   const f = await fixture(t);

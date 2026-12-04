@@ -967,6 +967,13 @@ test('Boss batch Merge recovers its exact claim after a suite outage and runner 
         assert.equal((await current(f)).holder, null);
         assert.equal((await current(f)).writes[owner.attemptId], undefined);
         const recovered = await saved();
+        const attempt = recovered.blocks[0].attempts[0];
+        const manifest = (await other.coordination.get('evidence/' + issueId)).value;
+        const receipt = manifest.files.filter(({ path }) => path === attempt.result.deliveryReceipt.path);
+        assert.equal(receipt.length, 1);
+        assert.deepEqual(receipt[0].attemptIds, [owner.attemptId]);
+        assert.equal(attempt.result.target, identity.target);
+        assert.equal(attempt.mergeTimingTail.at(-1).phase, 'result-confirmation');
         await recoverOwnership(service, input);
         assert.equal((await saved()).revision, recovered.revision);
         return;
