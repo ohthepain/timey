@@ -987,7 +987,7 @@ try {
     await removeSidebarOverflow(ids);
   });
   await check('Status pseudo-folders track project issues without moving them', () =>
-    issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, root })
+    issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, candidate, runner })
   );
   await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
@@ -1382,7 +1382,7 @@ try {
       assert.equal(await sidebar.getByText(label, { exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'Add Folder…', exact: true }).count(), 0);
     assert.equal(await sidebar.getByRole('button', { name: 'New File', exact: true }).count(), 0);
-    await tree.locator('button[data-file-root="system-flow"][data-file-path=""]').first().click();
+    await tree.locator('a[data-file-root="system-flow"][data-file-path=""]').first().click();
     await page.getByRole('heading', { name: 'flow', exact: true }).waitFor();
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
     assert.equal(await page.locator('#graph-scroll').isVisible(), false);
@@ -1418,7 +1418,7 @@ try {
     await page.locator('#sidebar-file-submit').click();
     await page.locator('#sidebar-file-dialog').waitFor({ state: 'hidden' });
     assert.equal(readFileSync(join(project, 'user/Notes/checklist.md'), 'utf8'), '# Updated checklist');
-    await tree.locator('button[data-file-root="user"][data-file-path="Notes"]').click();
+    await tree.locator('a[data-file-root="user"][data-file-path="Notes"]').click();
     await page.getByRole('heading', { name: 'Notes', exact: true }).waitFor();
     page.once('dialog', (dialog) => void dialog.accept());
     await page.locator('#delete-sidebar-folder').click();

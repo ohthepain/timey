@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Boss batch Close retains child proof and links",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Boss batch Close retains its one child with missing feature proof|Boss batch Close retains its one child with matching feature proof|Boss batch Close retains its one child with reused feature proof)$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "source": {
+    "attemptId": "efb7efbf-293b-4ce2-b3da-ac9bf6affe2c",
+    "checkout": "54e3586c934466b5e9881e46c78bb3f4b6f745bf",
+    "tree": "8a662c4d3b3f2bccbbdddea02993fa795ad9a220"
+  },
+  "expectedTests": [
+    "Boss batch Close retains its one child with missing feature proof",
+    "Boss batch Close retains its one child with matching feature proof",
+    "Boss batch Close retains its one child with reused feature proof"
+  ]
+}

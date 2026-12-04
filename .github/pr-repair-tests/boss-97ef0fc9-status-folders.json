@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Status pseudo-folders track project issues without moving them",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--no-changes",
+    "--sidebar-scroll",
+    "--issue-status-folders"
+  ],
+  "source": {
+    "attemptId": "efb7efbf-293b-4ce2-b3da-ac9bf6affe2c",
+    "checkout": "54e3586c934466b5e9881e46c78bb3f4b6f745bf",
+    "tree": "8a662c4d3b3f2bccbbdddea02993fa795ad9a220"
+  }
+}
