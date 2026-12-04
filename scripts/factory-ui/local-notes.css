@@ -103,10 +103,6 @@
   outline: 1px solid var(--blue);
   outline-offset: -1px;
 }
-[data-note-origin-issue] {
-  display: block;
-  margin: 5px 0 0 22px;
-}
 .local-note-status {
   font-size: 11px;
   overflow-wrap: anywhere;

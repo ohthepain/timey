@@ -37,9 +37,8 @@ projects have separate stores. Non-Git projects use their supplied root.
 The folder is excluded locally through Git's exclude file before the first
 write. Already tracked notes are rejected rather than silently untracked.
 
-A new note belongs to the project page or issue where you opened its editor.
-You can save it from any page in that project. The sidebar shows the original
-issue link for notes started on an issue page.
+You can save a new note from any page in the project. If you opened its editor
+on an issue page, the note stores that issue as its origin.
 
 An exclusive write lock protects updates from concurrent CLI and server writers;
 atomic file replacement protects the saved document. Edits require the current

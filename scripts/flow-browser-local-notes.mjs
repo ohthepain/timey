@@ -90,11 +90,10 @@ export async function floatNoteBrowserChecks({ page, project, poll, screenshot, 
       .getByRole('listitem')
       .filter({ has: page.getByRole('button', { name: issueText, exact: true }) });
     await issueRow.waitFor();
-    const issueLink = issueRow.getByRole('link', { name: /^Original issue/ });
-    const savedIssueHref = await issueLink.getAttribute('href');
-    assert.equal(savedIssueHref, '/?issue=' + issueId);
-    await issueLink.click();
-    await waitForOrigin();
+    const issueRowLinks = await issueRow.getByRole('link').count();
+    assert.equal(issueRowLinks, 0);
+    const savedOriginIssueId = notes.get(await issueRow.getAttribute('data-note-id')).originIssueId;
+    assert.equal(savedOriginIssueId, issueId);
     await issueRow.getByRole('button', { name: issueText }).click();
 
     await field.fill('Discard this floating edit.');
@@ -114,7 +113,10 @@ export async function floatNoteBrowserChecks({ page, project, poll, screenshot, 
           dimensions: { initialEditor, opened, moved, resized },
           buttonBackground,
           draftAfterNavigationAndDock: docked,
-          saves: { project: text, issue: { text: issueText, href: savedIssueHref, title } },
+          saves: {
+            project: text,
+            issue: { text: issueText, originIssueId: savedOriginIssueId, rowLinks: issueRowLinks },
+          },
           cancel: { afterDiscard },
         },
         null,

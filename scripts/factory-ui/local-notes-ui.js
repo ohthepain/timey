@@ -158,12 +158,6 @@
     if (!response.ok) throw Error(result.error || 'Could not save local notes.');
     return result;
   }
-  function originIssueLink(issueId) {
-    if (!issueId) return '';
-    const number = current.issueNumbers[issueId];
-    const text = number == null ? 'Original issue' : `Original issue #${number}`;
-    return `<a data-note-origin-issue href="/?issue=${encodeURIComponent(issueId)}">${escape(text)}</a>`;
-  }
   function issueControl(note) {
     const icon = '<img src="/assets/chat-icons/chat_issue.png" alt="" width="24" height="24" draggable="false" />';
     if (!note.issueId)
@@ -186,8 +180,7 @@
       <div data-note-controls>
       <button type="button" class="icon-button chat-icon-button" data-note-action="discuss" aria-label="Discuss note" title="Discuss note"><img src="/assets/chat-icons/icon_chat_notepad.png" alt="" width="24" height="24" draggable="false" /></button>
       ${issueControl(note)}
-      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note">×</button></div></div>
-      ${originIssueLink(note.originIssueId)}</li>`
+      <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note">×</button></div></div></li>`
       )
       .join('');
   }

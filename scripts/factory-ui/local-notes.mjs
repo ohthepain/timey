@@ -83,7 +83,7 @@ export class LocalNotes {
   }
   view() {
     const notes = this.read();
-    const linkedIds = notes.flatMap(({ issueId, originIssueId }) => [issueId, originIssueId].filter(Boolean));
+    const linkedIds = notes.map(({ issueId }) => issueId).filter(Boolean);
     return {
       notes,
       basis: digest(JSON.stringify(notes)),
