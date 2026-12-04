@@ -1244,7 +1244,19 @@ try {
         await assertCleanBrowser();
       });
     } finally {
-      await removeBrowserIssue(project, id);
+      await poll(
+        async () => {
+          try {
+            await removeBrowserIssue(project, id);
+            return null;
+          } catch (error) {
+            if (error.code !== 'STORE_PENDING' || error.pending) throw error;
+            return error.message;
+          }
+        },
+        (pending) => pending === null,
+        'A pending storage operation kept the sidebar labels fixture from being deleted.'
+      );
     }
   });
   await check('Local notes capture and handoff preserve flow', async () => {
