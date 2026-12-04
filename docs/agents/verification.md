@@ -22,7 +22,9 @@ interactive walkthrough in a separate disposable project.
 
 `node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch
 directly and compares every visible issue link with its saved membership. It
-follows the last link and saves the observations in
+checks contribution PR buttons and menus with one, multiple, and zero
+associated issues. It follows the last membership link to the regular issue,
+checks its delivery PR, and saves the observations in
 `boss-batch-included-issues.json`.
 
 `node scripts/flow-browser.mjs --inbox-execution-status` compares the Inbox icon
