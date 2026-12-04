@@ -66,7 +66,7 @@ function intervalContext(interval, escape) {
     deliveryRevision,
     deliveryPR,
   } = interval;
-  const { phase: failedStage, code: storeCode } = interval.storeError ?? {};
+  const { phase: failedStage, code: storeCode, postgresExplanation } = interval.storeError ?? {};
   const references = {
     Candidate: revision,
     Tree: tree,
@@ -87,6 +87,7 @@ function intervalContext(interval, escape) {
     'Target PR': deliveryPR,
     'Failed store operation': failedStage,
     'Store error': storeCode,
+    'Database explanation': postgresExplanation,
     'Last phase': observedPhase,
   };
   return (

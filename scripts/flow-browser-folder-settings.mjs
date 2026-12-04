@@ -124,14 +124,14 @@ export async function flowFolderSettingsBrowserChecks({
     await page.goto('/');
     await page.locator('#connection-status').filter({ hasText: 'Live' }).waitFor();
     const tree = page.locator('#sidebar-file-tree');
-    await tree.locator('button[data-file-root="system-flow"][data-file-path=""]').click();
+    await tree.locator('a[data-file-root="system-flow"][data-file-path=""]').click();
     await page.getByText('System folder', { exact: true }).waitFor();
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
     assert.equal(await page.locator('#folder-settings-panel [data-settings-create]').count(), 0);
     assert.equal(await page.getByRole('button', { name: 'View assigned issues', exact: true }).count(), 0);
     assert.equal(await page.locator('#open-sidebar-folder').count(), 1);
     assert.equal(await page.locator('#delete-sidebar-folder').count(), 1);
-    await tree.locator('button[data-file-root="user"][data-file-path=""]').click();
+    await tree.locator('a[data-file-root="user"][data-file-path=""]').click();
     await page.locator('#folder-settings-panel').getByText('System folder', { exact: true }).waitFor();
     assert.equal(await page.locator('[data-settings-create]').isVisible(), true);
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
