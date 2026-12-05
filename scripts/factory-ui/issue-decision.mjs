@@ -222,13 +222,15 @@ function decisionSummary(kind, choice, dismissed, automatic) {
 }
 function applyClosure(result, choice, reason, target, dismissed, automatic) {
   if (!choice) return;
+  const attribution = automatic
+    ? { source: 'auto-close-opt-in', actor: 'factory' }
+    : { source: 'manual', actor: 'human' };
   result.closure = {
     reason: choice.id,
     label: choice.label,
     details: reason.trim(),
     at: new Date().toISOString(),
-    source: automatic ? 'auto-close-opt-in' : 'manual',
-    actor: automatic ? 'factory' : 'human',
+    ...attribution,
   };
   if (!dismissed) return;
   result.notes = `${choice.description} ${reason.trim()} Closing without completing the work. Existing checks and unfinished steps remain unchanged.`;
@@ -350,15 +352,20 @@ function validDecisionBasis(queue, issue, basis) {
   return basis === decisionBasis(queue, issue) || basis === progressBasis(queue);
 }
 
+function closingNotes(automatic) {
+  const decision = automatic
+    ? 'Factory closed the issue after Merge using the saved opt-in.'
+    : 'The user selected Close issue on the issue page and accepted the finished result.';
+  return decision + ' Original verification dates and limitations remain in the report.';
+}
+
 function decisionResult(target, kind, summary, reason, automatic) {
   const closing = kind === 'close';
   const details = closing
     ? {
         state: target,
         outcome: 'completed',
-        notes: automatic
-          ? 'Factory closed the issue after Merge using the saved opt-in.'
-          : 'The user selected Close issue on the issue page and accepted the finished result.',
+        notes: closingNotes(automatic),
       }
     : {
         state: target,

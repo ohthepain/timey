@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "Existing Close report and Night Run draft reload remain compatible",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:older final-review issue with an integrated commit can be accepted without fabricated stage history|Flow workspace exposes overnight reports and drafts only in the full view)$",
+    "scripts/factory-ui.check.mjs",
+    "scripts/flow.check.mjs"
+  ],
+  "expectedTests": [
+    "older final-review issue with an integrated commit can be accepted without fabricated stage history",
+    "Flow workspace exposes overnight reports and drafts only in the full view"
+  ],
+  "source": {
+    "runId": "47525674600",
+    "jobId": "145692053718",
+    "checkout": "4da8675f05745bcc1281b7001c3e8698f75d9ce4",
+    "tree": "739ae9a8ed5067f4c7ef2b2dd0a2041661a25ee0"
+  }
+}

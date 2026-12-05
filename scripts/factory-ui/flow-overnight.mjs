@@ -397,7 +397,7 @@ export class FlowOvernight {
     const drafts = this.drafts();
     const previous = this.editableDraft(runId, revision) || {};
     const basis = this.draftBasis(issueIds, strategy);
-    if (executionSkillId) this.skills.read(executionSkillId);
+    const override = this.draftSkillOverride(executionSkillId, previous.executionSkillId);
     const { id = randomUUID(), revision: savedRevision = 0 } = previous;
     const draft = {
       id,
@@ -405,7 +405,7 @@ export class FlowOvernight {
       status: 'draft',
       issueIds,
       strategy,
-      executionSkillId: [executionSkillId, previous.executionSkillId].find((id) => id !== undefined),
+      ...override,
       basis,
       ...(plannerProposalId && { plannerProposalId }),
       revision: savedRevision + 1,
@@ -415,6 +415,11 @@ export class FlowOvernight {
     writeJson(this.draftPath, { ...drafts, [id]: draft });
     this.flows.service.flowChanges?.notify();
     return draft;
+  }
+
+  draftSkillOverride(selected, saved) {
+    const skill = [selected, saved].find((id) => id !== undefined);
+    return skill ? { executionSkillId: this.skills.read(skill).id } : {};
   }
 
   editableDraft(id, revision) {
