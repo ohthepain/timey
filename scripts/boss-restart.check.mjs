@@ -295,7 +295,7 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
     stage: 'failed',
     attempts: { original: { id: 'blocked-103', status: 'blocked' }, continuations: [] },
     resumed: undefined,
-    restart: { status: 'failed' },
+    restart: { status: 'failed', previousStopped: true },
     messages: { draining: true, failed: true },
   };
   const before = {
@@ -315,6 +315,7 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
     [[duplicate, merge, failure], before, /exactly one saved continuation/],
     [[work, stale, failure], before, /verified replacement/],
     [[work, merge, { ...failure, resumed: work.resumed }], before, /still blocked/],
+    [[work, merge, { ...failure, restart: merge.restart }], before, /failed replacement/],
     [[work, merge, { ...failure, hosted: merge.hosted }], before, /separate|own Boss fix PR/],
     [[work, merge, failure], { ...before, repairIssueId: 'replacement-issue' }, /same issue, PR/],
   ])

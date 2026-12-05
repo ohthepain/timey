@@ -202,8 +202,15 @@ function successful(record) {
   );
 }
 
+function failedReplacement({ restart, job = {} }) {
+  const { status, readiness = {}, previousStopped } = restart ?? {};
+  if (status === 'failed') return previousStopped === true;
+  const { observed = {} } = readiness;
+  return [status === 'ready', observed.revision, observed.revision !== job.revision].every(Boolean);
+}
+
 function failed(record) {
-  const { status, stage, attempts, resumed, messages, restart } = record;
+  const { status, stage, attempts, resumed, messages } = record;
   requireThat(
     [
       status === 'failed',
@@ -213,8 +220,7 @@ function failed(record) {
       messages.draining,
       messages.failed,
       !messages.resumed,
-      restart,
-      restart?.status !== 'preparing',
+      failedReplacement(record),
     ].every(Boolean),
     'Expected a failed replacement with restart evidence and the original attempt still blocked.'
   );
