@@ -6,6 +6,7 @@ import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs';
+import { runFocusedBrowser } from './factory-ui/flow-browser-evidence.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1350,6 +1351,31 @@ test('Update Branch leaves publication of the updated candidate to Merge', async
   });
   await f.run('merge', { after: ['updated-branch'] });
   assert.ok(f.observations.some(({ operation }) => operation === 'push'));
+});
+
+test('focused browser replay retains a hash-named attachment log', async (t) => {
+  const { root, git } = fixture(t);
+  const candidate = { head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+  const folder = join(root, '.issues', 'retained-browser');
+  mkdirSync(folder);
+  const log = 'Saved browser attachment.\n';
+  const sha256 = digest(log);
+  const name = sha256 + '.log';
+  const result = await runFocusedBrowser(
+    { signal: new AbortController().signal },
+    { checkout: root },
+    folder,
+    candidate,
+    ['node', 'scripts/flow-browser.mjs', '--project-discuss'],
+    async (input) =>
+      writeBrowserEvidenceFixture(input, {
+        ...candidate,
+        scenarios: [{ name: 'Project Discuss', passed: true }],
+        files: { [name]: log },
+      })
+  );
+  assert.equal(result.files.find((file) => file.label === name)?.sha256, sha256);
+  assert.equal(readFileSync(join(folder, name), 'utf8'), log);
 });
 
 test('ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery', async (t) => {

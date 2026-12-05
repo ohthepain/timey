@@ -1037,6 +1037,8 @@ tested. Close identifies the contribution merge, batch candidate, delivered
 revision, and any later checkout observed without a rerun. Browser results
 retain their original digest, source, and repair round when available.
 The browser attachment must match its recorded verification commit and tree.
+Focused browser replay preserves hash-named attachment files and verifies
+their recorded digests when retaining them.
 A different delivery commit can reuse the result when it has the same tree.
 Hosted CI keeps its own candidate. Outstanding browser, historical, and hosted
 checks require evidence that covers the specific request. Close retains any

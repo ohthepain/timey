@@ -48,6 +48,11 @@ Postgres destination. The total covers the whole database. The list shows
 existing Factory storage tables, including their indexes, largest first.
 Select **Refresh** on a destination to read its current sizes again.
 
+Factory keeps idle Postgres connections for up to 30 seconds so periodic checks
+can reuse them. Within each Postgres record store, the runner queues writes that
+need the same database lock before checking out a connection. Reads can use the
+other connections while a write waits for the lock.
+
 When the database is unavailable, Factory explains whether it timed out waiting
 for a free connection, timed out opening one, or lost an open connection. It
 shows a general database error when it cannot identify the cause. Under

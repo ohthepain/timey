@@ -1,5 +1,5 @@
 import { createFactoryPool } from '../postgres-connection.mjs';
-import { checkExpected, verifyReceipt, retireReceipt } from './records.mjs';
+import { checkExpected, verifyReceipt, retireReceipt, storeError } from './records.mjs';
 import {
   rebuildReferenceIndex,
   referenceSchema,
@@ -88,6 +88,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
   }
   const scope = [projectId, config.id];
   let pendingIndexReady;
+  let writeTail = Promise.resolve();
+  let closing;
   function preparePendingOperations() {
     if (readOnly) return;
     pendingIndexReady ??= ensureRecordIndex(pool, pendingIndex, 'key', ' WHERE ' + pendingOperations).catch((error) => {
@@ -192,19 +194,24 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     return { records, receipts };
   }
   function writeOperation(request, change) {
-    return transaction('BEGIN', async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(scope)]);
-      const prior = await operation(client, request.operationId);
-      if (prior) return verifyReceipt(prior, request.inputDigest);
-      await change(client);
-      await client.query(
-        'INSERT INTO factory.store_operations(project_id,store_id,operation_id,receipt) VALUES($1,$2,$3,$4::jsonb)',
-        [...scope, request.operationId, serializePayload(request.receipt)]
-      );
-      if (request.receiptProjection)
-        await updateReferences(client, scope, 'receipt', request.operationId, request.receiptProjection);
-      return request.receipt;
-    });
+    if (closing) return Promise.reject(storeError('STORE_UNAVAILABLE', 'The Postgres record store is closed.'));
+    const write = writeTail.then(() =>
+      transaction('BEGIN', async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(scope)]);
+        const prior = await operation(client, request.operationId);
+        if (prior) return verifyReceipt(prior, request.inputDigest);
+        await change(client);
+        await client.query(
+          'INSERT INTO factory.store_operations(project_id,store_id,operation_id,receipt) VALUES($1,$2,$3,$4::jsonb)',
+          [...scope, request.operationId, serializePayload(request.receipt)]
+        );
+        if (request.receiptProjection)
+          await updateReferences(client, scope, 'receipt', request.operationId, request.receiptProjection);
+        return request.receipt;
+      })
+    );
+    writeTail = write.catch(() => {});
+    return write;
   }
   return {
     inlineLimit: 1_048_576,
@@ -326,6 +333,9 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         }
       });
     },
-    close: () => pool.end(),
+    close() {
+      closing ??= writeTail.then(() => pool.end());
+      return closing;
+    },
   };
 }

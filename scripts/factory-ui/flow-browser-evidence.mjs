@@ -47,7 +47,10 @@ function browserFiles(output) {
 function copyBrowserFiles(output, entries, folder) {
   return (entries ?? []).map(({ name, sha256 }) => {
     requireThat(
-      /^[\w.-]+\.(?:png|json)$/.test(name) || /^close-proof-[\w-]+\.log$/.test(name) || name === 'trace.zip',
+      /^[\w.-]+\.(?:png|json)$/.test(name) ||
+        /^close-proof-[\w-]+\.log$/.test(name) ||
+        /^[a-f0-9]{64}(?:\.[\w-]{1,10})?$/.test(name) ||
+        name === 'trace.zip',
       'Invalid browser evidence filename.'
     );
     const source = join(output, name);

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { git } from './factory-ui/common.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
@@ -191,3 +193,31 @@ test(
     context.diagnostic(proof);
   }
 );
+
+void test('Factory reuses database connections across polling intervals', { timeout: 15000 }, async (context) => {
+  const output = mkdtempSync(join(tmpdir(), 'factory-postgres-reuse-'));
+  const previousStateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = join(output, 'state');
+  context.after(() => {
+    if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousStateHome;
+    rmSync(output, { recursive: true, force: true });
+  });
+  const db = databaseFixture(context);
+  const root = projectFixture(output, await listen(db.server));
+  const pool = createFactoryPool({ urlEnv: 'FACTORY_FAILURE_TEST_URL' }, { root });
+  try {
+    const warmConnections = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));
+    for (const connection of warmConnections) connection.release();
+
+    db.setMode('connection-timeout');
+    await delay(2000);
+    const queries = await Promise.allSettled(Array.from({ length: 11 }, () => pool.query('SELECT 1')));
+    assert.deepEqual(
+      queries.map((result) => (result.status === 'fulfilled' ? result.value.command : result.reason.message)),
+      Array(11).fill('SELECT')
+    );
+  } finally {
+    await pool.end();
+  }
+});

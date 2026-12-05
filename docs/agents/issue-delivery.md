@@ -39,9 +39,11 @@ its validated protected repair merge. The tree, destination branch and commit,
 suite command, coverage, and local runner inputs must match. Coverage includes
 the Boss startup and browser preflights and any affected PR repair replay.
 Factory fingerprints the preflight manifests the verifier actually uses, including
-the installed copies when the candidate lacks a manifest. Factory verifies the
-completed summary and the hashes of its logs and artifacts in the batch checkout.
-Older or incomplete evidence triggers a fresh run.
+the installed copies when the candidate lacks a manifest. The Chrome fingerprint
+includes the executable's contents and tolerates the filesystem change timestamp
+that macOS updates when Chrome launches. Factory verifies the completed summary
+and the hashes of its logs and artifacts in the batch checkout. Older or
+incomplete evidence triggers a fresh run.
 
 The delivery receipt records the commit that actually ran the full suite.
 Factory checks formatting, Fallow, focused proof, and compatibility for the

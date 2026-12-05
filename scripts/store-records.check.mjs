@@ -1113,6 +1113,58 @@ void test('Postgres prepares its deletion index once and can recover an interrup
   assert.ok(reads.every((statement) => statement.includes(predicate)));
 });
 
+void test('Postgres reads can get a connection while writes wait for the store lock', async (t) => {
+  const firstWaiter = Promise.withResolvers();
+  const releaseLock = Promise.withResolvers();
+  const request = async (statement) => {
+    if (statement.includes('pg_advisory_xact_lock')) {
+      firstWaiter.resolve();
+      await releaseLock.promise;
+    }
+    return { rows: [] };
+  };
+  t.mock.method(pg.Client.prototype, 'connect', (callback) => queueMicrotask(callback));
+  t.mock.method(pg.Client.prototype, 'end', async (callback) => callback?.());
+  t.mock.method(pg.Client.prototype, 'ref', () => {});
+  t.mock.method(pg.Client.prototype, 'query', (statement, _values, callback) => {
+    const result = request(statement);
+    if (callback) void result.then((response) => callback(null, response), callback);
+    else return result;
+  });
+  const store = await openPostgresRecords(
+    { kind: 'postgres', id: 'coordination', connectionString: 'postgresql://fixture@localhost/factory_lock_fixture' },
+    { root: process.cwd(), projectId: 'lock-fixture' }
+  );
+  const writes = Promise.allSettled(
+    Array.from({ length: 10 }, (_, index) =>
+      store.commit({
+        operationId: 'write-' + index,
+        expected: index === 0 ? [{ key: 'claims/missing', revision: 'changed' }] : [],
+        writes: [],
+        receipt: {},
+      })
+    )
+  );
+  await firstWaiter.promise;
+  let closing;
+  let lateWrite;
+  try {
+    assert.equal(await store.get('claims/readable'), null);
+    closing = store.close();
+    lateWrite = assert.rejects(
+      store.commit({ operationId: 'late-write', expected: [], writes: [], receipt: {} }),
+      fails('STORE_UNAVAILABLE')
+    );
+  } finally {
+    releaseLock.resolve();
+    const results = await writes;
+    await (closing ?? store.close());
+    await lateWrite;
+    assert.equal(results[0].reason?.code, 'STORE_CONFLICT');
+    assert.ok(results.slice(1).every(({ status }) => status === 'fulfilled'));
+  }
+});
+
 void test('Postgres reuses verified finished operation status only for the same revision', async (t) => {
   const remembered = new Map();
   const reads = [];

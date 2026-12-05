@@ -2,7 +2,18 @@ import { resolvedDelivery } from './factory-ui/issue-resolution.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -1555,6 +1566,42 @@ const protectedRetryCases = [
     changesTarget: true,
   },
 ];
+
+for (const binaryChanged of [false, true]) {
+  const title = binaryChanged ? 'reruns after Chrome changes' : 'reuses proof when Chrome launch changes only ctime';
+  test('Protected Boss batch Retry ' + title, async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'boss-chrome-'));
+    const chrome = join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+    const originalHome = process.env.HOME;
+    process.env.HOME = home;
+    t.after(() => {
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      rmSync(home, { recursive: true, force: true });
+    });
+    mkdirSync(dirname(chrome), { recursive: true });
+    writeFileSync(chrome, 'Chrome 1', { mode: 0o755 });
+    const modified = new Date('2025-01-01T00:00:00Z');
+    utimesSync(chrome, modified, modified);
+    const state = await prepareProtectedRetry(t, {
+      amendReport() {
+        const before = statSync(chrome, { bigint: true });
+        chmodSync(chrome, 0o700);
+        chmodSync(chrome, 0o755);
+        const after = statSync(chrome, { bigint: true });
+        assert.notEqual(after.ctimeNs, before.ctimeNs);
+        assert.equal(after.mtimeNs, before.mtimeNs);
+      },
+    });
+    if (binaryChanged) {
+      writeFileSync(chrome, 'Chrome 2');
+      utimesSync(chrome, modified, modified);
+    }
+    assert.equal(state.firstError.name, 'AbortError');
+    const outcome = await retryProtectedMerge(state);
+    checkProtectedRetry(state, outcome, { reuses: !binaryChanged });
+  });
+}
 
 for (const scenario of protectedRetryCases) {
   test('Protected Boss batch Retry ' + scenario.title, async (t) => {

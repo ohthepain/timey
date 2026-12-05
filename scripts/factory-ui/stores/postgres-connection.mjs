@@ -74,7 +74,7 @@ function parsedOptions(config, env) {
       ...parsed,
       password: parsed.password,
       connectionTimeoutMillis: 5000,
-      idleTimeoutMillis: 1000,
+      idleTimeoutMillis: 30_000,
       ...(env[config.userEnv || 'FACTORY_DB_USER'] && { user: env[config.userEnv || 'FACTORY_DB_USER'] }),
       ...(env[config.passwordEnv || 'FACTORY_DB_PASSWORD'] && {
         password: env[config.passwordEnv || 'FACTORY_DB_PASSWORD'],

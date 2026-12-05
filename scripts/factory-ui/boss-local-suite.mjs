@@ -37,6 +37,13 @@ function fileStamp(path) {
   }
 }
 
+function chromeStamp(path) {
+  if (!existsSync(path)) return null;
+  const { dev, ino, mode, mtimeNs } = statSync(path, { bigint: true });
+  // Launching Chrome on macOS can update its ctime without changing the executable.
+  return [realpathSync(path), dev, ino, mode, mtimeNs, digest(readFileSync(path))].map(String);
+}
+
 function executableStamp(tool, cwd, path) {
   for (const dir of path.split(delimiter)) {
     const candidate = resolve(cwd, dir, tool);
@@ -72,7 +79,8 @@ function runtimeFiles(checkout, env) {
   const modules = join(checkout, 'node_modules');
   return [
     ...['git', 'pnpm', 'node'].map((tool) => executableStamp(tool, checkout, env.PATH ?? '/usr/bin:/bin')),
-    ...[process.execPath, join(modules, '.pnpm/lock.yaml'), join(modules, '.modules.yaml'), ...chrome].map(fileStamp),
+    ...[process.execPath, join(modules, '.pnpm/lock.yaml'), join(modules, '.modules.yaml')].map(fileStamp),
+    ...chrome.map(chromeStamp),
     ...['vp', 'tsc', 'fallow'].map((tool) => fileStamp(join(modules, '.bin', tool))),
     env.TIMEY_FALLOW_COMMAND && executableStamp(env.TIMEY_FALLOW_COMMAND, checkout, env.PATH ?? '/usr/bin:/bin'),
   ];
