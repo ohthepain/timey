@@ -158,17 +158,33 @@ function localTargetEvent(issue, work, source) {
   );
 }
 
-function closureEvents(issue, source) {
-  const closure = issue.closure;
-  if (!closure) return [];
-  return [
-    factoryEvent(
+function closureActor(closure) {
+  if (closure.source === 'auto-close-opt-in') return 'factory';
+  return closure.actor || 'factory';
+}
+
+function closureBody(closure) {
+  const details = closure.details || '';
+  return `Issue closed as ${closure.label}. ${details}`;
+}
+
+function closedIssueEvent(issue, source, closure) {
+  return {
+    ...factoryEvent(
       'issue-closure',
       [issue.id, closure.at, closure.reason],
       closure.at,
-      `Issue closed as ${closure.label}. ${closure.details || ''}`,
-      source,
+      closureBody(closure),
+      { ...source, decisionSource: closure.source },
       closure.reason
     ),
-  ];
+    actor: closureActor(closure),
+    role: 'Close',
+  };
+}
+
+function closureEvents(issue, source) {
+  const closure = issue.closure;
+  if (!closure) return [];
+  return [closedIssueEvent(issue, source, closure)];
 }

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFactory, waitFor } from './factory-deploy-transport.mjs';
-import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
+import { checkFactoryInstallation, copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { git } from './factory-ui/common.mjs';
 import { providerConfigPath } from './factory-ui/provider-config.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
@@ -21,6 +21,7 @@ function installFactory(root, checkout) {
 }
 
 async function withRunner({ checkout, project, output, label, page }, run) {
+  checkFactoryInstallation(checkout);
   const log = join(output, 'factory-version-' + label + '.log');
   const runner = startFactory(checkout, project, 0, log);
   const closed = once(runner, 'close');

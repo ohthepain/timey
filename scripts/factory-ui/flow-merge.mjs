@@ -265,6 +265,15 @@ async function repairCandidate(service, ctx, workspace, error, options, state) {
   const before = headOf(workspace);
   const tree = treeOf(workspace);
   state.evidence.push(...(error.evidence ?? []));
+  return repairCurrentCandidate(service, ctx, workspace, error, options, state, { before, tree }).catch((stop) => {
+    if (error.code === 'ci-failure')
+      stop.message =
+        'Merge check failed on ' + before.slice(0, 12) + '. ' + error.message + '\nRepair stopped: ' + stop.message;
+    throw stop;
+  });
+}
+
+async function repairCurrentCandidate(service, ctx, workspace, error, options, state, { before, tree }) {
   const attempt = reserveRepair(error, tree, state);
   state.repairs += 1;
   ctx.onProgress('Repairing this Merge blocker (' + attempt + '/' + state.workflow.repairAttempts + ').\n', true);
@@ -1708,10 +1717,9 @@ function mergeWait(state, head, now) {
 }
 
 function retainMergeFailure(error, pr, repository, evidence) {
-  const { html_url, number, head } = { ...pr };
   error.evidence = [...evidence, ...(error.evidence ?? [])];
-  if (error.humanInput)
-    error.humanInput = { ...error.humanInput, url: html_url, repository, pr: number, head: head?.sha };
+  if ([error.humanInput, pr].every(Boolean))
+    error.humanInput = { ...error.humanInput, url: pr.html_url, repository, pr: pr.number, head: pr.head?.sha };
 }
 
 async function finishMerge(ctx, state, provider, workspace, outcome, observed = outcome.result) {

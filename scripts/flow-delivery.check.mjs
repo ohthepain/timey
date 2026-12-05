@@ -14,6 +14,7 @@ import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs'
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { decideIssue } from './factory-ui/issue-decision.mjs';
 import { readQueue } from './factory-ui/data.mjs';
+import { conversationTimeline } from './factory-ui/conversation-view.mjs';
 import { decisionBasis } from './factory-ui/recorded-result.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
@@ -472,6 +473,9 @@ test('a new flow closes through the actual decision writer with immutable verifi
     issueId: f.ctx.issue.id,
   }).issues[0];
   assert.equal(closed.state, 'closed');
+  assert.equal(closed.closure.actor, 'human');
+  assert.equal(closed.closure.source, 'manual');
+  assert.equal(closed.lifecycle_history.at(-1).authorization.kind, 'direct-user');
   assert.equal(closed.accepted_result.revision, f.input.revision);
   assert.equal(closed.accepted_result.verification_rerun, false);
   assert.ok(closed.accepted_result.evidence.some(({ sha256 }) => sha256 === file.sha256));
@@ -997,7 +1001,20 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   const result = { pr: 17, head, revision: delivered, deliveryReceipt: receipt };
   f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ status: 'completed', result }] });
   await f.close({ automatic: true });
-  const [issue] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  const queue = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id });
+  const [issue] = queue.issues;
+  assert.equal(issue.closure.actor, 'factory');
+  assert.equal(issue.closure.source, 'auto-close-opt-in');
+  const lifecycle = issue.lifecycle_history.at(-1);
+  assert.equal(lifecycle.actor, 'factory');
+  assert.equal(lifecycle.authorization.kind, 'auto-close-opt-in');
+  assert.equal(lifecycle.source.kind, 'auto-close-opt-in');
+  assert.match(issue.content, /Recorded by Factory under the saved auto-close opt-in/);
+  const timeline = conversationTimeline(f.service, queue, issue);
+  const closure = timeline.find(({ kind }) => kind === 'issue-closure');
+  assert.equal(closure.role, 'Close');
+  assert.equal(closure.actor, 'factory');
+  assert.equal(closure.source.decisionSource, 'auto-close-opt-in');
   const saved = issue.accepted_result.evidence.find(({ source }) => source === join(f.folder, 'merged-delivery.json'));
   rmSync(f.workspace.checkout, { recursive: true });
   rmSync(f.folder, { recursive: true });

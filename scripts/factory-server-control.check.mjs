@@ -2,8 +2,8 @@ import { ensureProjectStores, closeProjectStores } from './factory-ui/stores/run
 import { createServer as createHTTPServer } from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync, existsSync } from 'node:fs';
-import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
+import { mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync, realpathSync, existsSync } from 'node:fs';
+import { checkFactoryInstallation, copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { gitFixture } from './git-fixture.mjs';
@@ -221,6 +221,7 @@ test('real restart changes the listener PID and preserves existing chat and prog
   mkdirSync(join(root, 'scripts/factory-ui'), { recursive: true });
   writeFileSync(join(root, 'scripts/factory-ui/flow.html'), 'wrong-project-assets');
   writeFileSync(join(root, 'scripts/factory-ui.mjs'), 'process.exit(42);');
+  checkFactoryInstallation(installed.root);
   const child = spawn(
     process.execPath,
     [join(installed.root, 'scripts/factory-ui.mjs'), '--project', root, '--port', '0'],
@@ -1137,4 +1138,17 @@ test('Flow actions describe their block purpose and operations outside blocks', 
     control.close();
     service.close();
   }
+});
+
+test('the copied Factory installation identifies a missing server module before opening a listener', (t) => {
+  const installed = gitFixture(t, 'incomplete-factory-installation-');
+  copyFactoryInstallation(installed.root);
+  writeFileSync(join(installed.root, 'package.json'), '{"type":"module"}');
+  symlinkSync(installedDependencies(), join(installed.root, 'node_modules'), 'dir');
+  rmSync(join(installed.root, 'src/server/postgres-pool.mjs'));
+
+  assert.throws(
+    () => checkFactoryInstallation(installed.root),
+    /ERR_MODULE_NOT_FOUND[\s\S]*postgres-pool\.mjs|postgres-pool\.mjs[\s\S]*ERR_MODULE_NOT_FOUND/
+  );
 });

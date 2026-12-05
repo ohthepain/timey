@@ -626,6 +626,11 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.match(pending.batchToTarget.unknown, /missing start or finish/);
   const granted = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-granted');
   const waiting = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-wait');
+  const states = pendingTiming.intervals.filter(({ phase }) => phase === 'boss-slot-state');
+  assert.equal(states.length, 1);
+  assert.equal(states[0].ownerIssue, first.issue);
+  assert.equal(states[0].operation, 'another Merge');
+  assert.ok(states[0].queuedAt && states[0].changedAt);
   assert.equal(pending.slotWait.startedAt, waiting.startedAt);
   assert.equal(pending.slotWait.finishedAt, granted.startedAt);
   assert.ok(pending.slotWait.finishedAt <= batchEntry);
@@ -1883,6 +1888,47 @@ test('Final Boss Merge opens its own PR after local verification and reuses the 
   assert.equal(polls, 2);
   assert.equal(result.result.revision, world.refs.get(target));
   assert.equal((await f.boss.batch(batch.issue)).delivery.pr, result.result.pr);
+});
+
+test('Boss Merge retains a failed compatibility check and repair output before a PR exists', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
+  world.prs.delete(finalPR.number);
+  delete finalPR.number;
+  const head = git(finalPR.checkout, 'rev-parse', 'HEAD');
+  const log = join(f.root, '.issues', 'failed-compatibility.log');
+  writeFileSync(log, 'The fixture could not import its runtime.');
+  const check = { path: log, key: 'log', label: 'Fixture runtime compatibility' };
+  const failed = Object.assign(Error('Fixture runtime compatibility failed.'), {
+    verificationFailure: {},
+    evidence: [check],
+  });
+  const reply = join(f.root, '.issues', 'repair-stop.log');
+  writeFileSync(reply, 'The worker identified the unfinished repair.');
+  const output = { path: reply, key: 'log', label: 'Repair output' };
+
+  await assert.rejects(
+    runMerge(f, world, finalPR, 'compatibility-without-pr', [], {
+      batch,
+      verifyCompatibility() {
+        throw failed;
+      },
+      repair() {
+        return { status: 'blocked', summary: 'A required repair dependency was unavailable.', evidence: [output] };
+      },
+    }),
+    (error) => {
+      assert.match(error.message, /Fixture runtime compatibility failed/);
+      assert.match(error.message, /required repair dependency was unavailable/);
+      assert.ok(error.message.includes(head.slice(0, 12)));
+      assert.ok(error.evidence.some(({ path }) => path === log));
+      assert.ok(error.evidence.some(({ path }) => path === reply));
+      return true;
+    }
+  );
+  assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), head);
+  assert.equal(world.prs.has(finalPR.number), false);
 });
 
 test('Protected Boss Merge recovers the same checked PR after a 22P05 delivery write failure', async (t) => {

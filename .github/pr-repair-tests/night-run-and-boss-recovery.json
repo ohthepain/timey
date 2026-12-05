@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "name": "Night Run recovery, Boss Merge failure evidence and Close provenance",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(?:Boss Merge retains a failed compatibility|Boss Merge retains a slot outage|published Merge requests integrate in order|a new flow closes through the actual|Close delivery record opens offline|Retro condenses unchanged Boss polling|the copied Factory installation identifies|Night Run measures standalone|Night Run executes the chosen|Night Run leaves child input)",
+    "scripts/boss-batch.check.mjs",
+    "scripts/flow-delivery.check.mjs",
+    "scripts/flow-retro.check.mjs",
+    "scripts/factory-server-control.check.mjs",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss Merge retains a failed compatibility check and repair output before a PR exists",
+    "Boss Merge retains a slot outage and a later check outage across separate retries",
+    "published Merge requests integrate in order, then final Merge retests the exact combined candidate after target movement",
+    "a new flow closes through the actual decision writer with immutable verification and merged target evidence",
+    "Close delivery record opens offline after checkout and browser fixture cleanup",
+    "Retro condenses unchanged Boss polling while retaining handoff and unknown intervals",
+    "the copied Factory installation identifies a missing server module before opening a listener",
+    "Night Run measures standalone and master delivery, worker overlap, and retry costs",
+    "Night Run executes the chosen skill and retains its exact Markdown after edits",
+    "Night Run leaves child input for separate work and retries a temporary focused check"
+  ],
+  "source": {
+    "attemptId": "25b3b3d7-76ed-47a2-b772-97a4f6140131",
+    "checkout": "a1827ab6ea5b34a74febfdc6ffbe4cb935408b29",
+    "tree": "8addc84a746184c71a6ca094f37643df9e135d44"
+  }
+}

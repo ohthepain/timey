@@ -387,8 +387,31 @@ export function mergeTiming(folder, attempt, repository, previous) {
     outages.delete(phase);
     mark('store-recovered', { ...candidate, recoveredStage: phase, sourceEventId });
   }
+  function recordSlotStatus(startedAt, granted) {
+    const status = granted ? 'granted' : 'queued';
+    record('boss-slot-request', { ...candidate, startedAt, finishedAt: now(), status });
+  }
+  function recordSlot(startedAt, granted, first) {
+    if (first || granted) recordSlotStatus(startedAt, granted);
+    recoverStore('boss-slot-request');
+    return granted;
+  }
+  function recordSlotFailure(startedAt, error) {
+    const phase = 'boss-slot-request';
+    const event = record(phase, { ...candidate, startedAt, finishedAt: now(), ...failureDetails(phase, error) });
+    if (storeUnavailable(error)) outages.set(phase, event.id);
+  }
   return {
     record,
+    async bossSlotRequest(operation, first) {
+      const startedAt = now();
+      try {
+        return recordSlot(startedAt, await operation(), first);
+      } catch (error) {
+        recordSlotFailure(startedAt, error);
+        throw error;
+      }
+    },
     bossSlotWait() {
       const wait = intervals.find(({ phase }) => phase === 'boss-slot-wait');
       const grant = intervals.find(({ phase }) => phase === 'boss-slot-granted');

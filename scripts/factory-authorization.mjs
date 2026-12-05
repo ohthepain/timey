@@ -10,9 +10,13 @@ export function planAuthorization(record, operation) {
   };
 }
 export function runAuthorization(service, subject, kind) {
+  if (savedAutoClose(subject)) return { kind: 'auto-close-opt-in', operation: 'close' };
   if (['decision', 'plan-decision', 'plan-skip'].includes(kind)) return { kind: 'direct-user', operation: kind };
   const record = activePlan(service, subject);
   return record ? planAuthorization(record, kind) : manualOperation(kind);
+}
+function savedAutoClose({ closureSource, result, authorization }) {
+  return [closureSource, result?.closure?.source, authorization?.kind].includes('auto-close-opt-in');
 }
 function activePlan(service, subject) {
   const issueId = issueIdentity(subject);
@@ -23,6 +27,7 @@ export function describeAuthorization(authorization) {
   const descriptions = {
     'approved-plan': `Continued by the issue coordinator under the approved plan ${authorization?.plan_sha256}.`,
     'direct-user': 'Recorded from an explicit user action.',
+    'auto-close-opt-in': 'Recorded by Factory under the saved auto-close opt-in.',
   };
   return descriptions[authorization?.kind] || 'Recorded by the coordinator; no new human approval is asserted.';
 }
