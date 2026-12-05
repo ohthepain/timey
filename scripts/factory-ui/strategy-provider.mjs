@@ -189,9 +189,11 @@ function strictStatusRule({ type, parameters = {} }) {
   return type === 'required_status_checks' && strict === true && checks.length > 0;
 }
 
-function readClassicTargetProtection(provider) {
+async function readClassicTargetProtection(provider) {
   const { repository, target } = provider.config;
-  return provider.gh(['api', `repos/${repository}/branches/${encodeURIComponent(target)}/protection`]).then(JSON.parse);
+  return JSON.parse(
+    await provider.gh(['api', `repos/${repository}/branches/${encodeURIComponent(target)}/protection`])
+  );
 }
 
 async function classicTargetProtection(provider) {
