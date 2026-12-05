@@ -1,0 +1,196 @@
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { hostname, release, version } from 'node:os';
+import { delimiter, dirname, join, resolve, sep } from 'node:path';
+import { flowSuiteParts, localDeliveryChecks } from '../verify-ci-suites.mjs';
+import { cleanEnvironment, digest, git, writeJson } from './common.mjs';
+import { stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
+
+const schema = 1;
+const browserParts = new Map(flowSuiteParts);
+
+function fileStamp(path) {
+  try {
+    const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+    return [realpathSync(path), dev, ino, size, mtimeNs, ctimeNs].map(String);
+  } catch {
+    return null;
+  }
+}
+
+function executableStamp(tool, cwd, path) {
+  for (const dir of path.split(delimiter)) {
+    const candidate = resolve(cwd, dir, tool);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return fileStamp(candidate);
+    } catch {}
+  }
+  return null;
+}
+
+function runnerSources() {
+  const dir = dirname(workVerificationScript);
+  return readdirSync(dir)
+    .filter((name) => /^(?:verify(?:-[\w-]+)?|format-files|audit-result)\.mjs$/.test(name))
+    .sort()
+    .map((name) => [name, digest(readFileSync(join(dir, name)))]);
+}
+
+function runtimeFiles(checkout, env) {
+  const chrome = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/opt/google/chrome/chrome'];
+  if (env.HOME) chrome.push(join(env.HOME, chrome[0].slice(1)));
+  const modules = join(checkout, 'node_modules');
+  return [
+    ...['git', 'pnpm', 'node'].map((tool) => executableStamp(tool, checkout, env.PATH ?? '/usr/bin:/bin')),
+    ...[process.execPath, join(modules, '.pnpm/lock.yaml'), join(modules, '.modules.yaml'), ...chrome].map(fileStamp),
+    ...['vp', 'tsc', 'fallow'].map((tool) => fileStamp(join(modules, '.bin', tool))),
+    env.TIMEY_FALLOW_COMMAND && executableStamp(env.TIMEY_FALLOW_COMMAND, checkout, env.PATH ?? '/usr/bin:/bin'),
+  ];
+}
+
+export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
+  try {
+    const env = cleanEnvironment();
+    // This variable selects the destination for telemetry, not the tests to run.
+    delete env.TIMEY_FACTORY_LOCAL_RESULTS;
+    const runtime = {
+      checkout: realpathSync(checkout),
+      host: [hostname(), process.platform, process.arch, release(), version()],
+      node: process.versions,
+      git: git(checkout, 'config', '--list', '--null'),
+      environment: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)),
+      files: runtimeFiles(checkout, env),
+      runner: runnerSources(),
+    };
+    return {
+      scope,
+      tree,
+      target,
+      command: [process.execPath, ...stackVerificationArgs(target)],
+      fallow: ['1', 'true'].includes(env.TIMEY_FALLOW_ENFORCE),
+      environment: digest(JSON.stringify(runtime)),
+    };
+  } catch {
+    // When the runner cannot identify its inputs, execute the suite normally.
+  }
+}
+
+function receiptPath({ checkout }, head, target) {
+  return join(checkout, '.issues/evidence/boss-local-suite', head + '-' + target + '.json');
+}
+
+function complete({ startedAt, finishedAt }) {
+  return Date.parse(startedAt) <= Date.parse(finishedAt);
+}
+
+function completedCheck(check, fallow) {
+  const skippedFallow = check.name === 'fallow' && !fallow;
+  const result = skippedFallow ? [check.skipped === true] : [check.exit === 0, !check.skipped];
+  return [complete(check), check.passed === true, Array.isArray(check.command), check.command?.length, ...result].every(
+    Boolean
+  );
+}
+
+function completeSuite(report, head, { tree, target, command, fallow }) {
+  const identity = [
+    report.revision === head,
+    report.snapshot_tree === tree,
+    report.base === target,
+    report.checkpoint === 'verification',
+    report.snapshot === 'working-tree',
+    report.passed === true,
+    !report.error,
+    complete(report),
+    JSON.stringify(report.invocation) === JSON.stringify(command),
+  ];
+  if (!identity.every(Boolean)) return false;
+  const checks = ['fallow', ...flowSuiteParts.map(([name]) => name), ...localDeliveryChecks];
+  if (report.changed_files.length) checks.unshift('format-changed');
+  return [
+    JSON.stringify(report.checks.map(({ name }) => name).sort()) === JSON.stringify(checks.sort()),
+    report.checks.every((check) => completedCheck(check, fallow)),
+    ['snapshot', 'execution-preflight'].every((name) => passedPhase(report, name)),
+  ].every(Boolean);
+}
+
+function passedPhase({ phases }, name) {
+  return phases.some((phase) => [phase.name === name, phase.passed === true, complete(phase)].every(Boolean));
+}
+
+function evidenceBody({ checkout }, path) {
+  const evidenceDir = realpathSync(join(checkout, '.issues/evidence'));
+  if (!realpathSync(path).startsWith(evidenceDir + sep) || !lstatSync(path).isFile())
+    throw Error('Boss verification evidence must be a regular file in the checkout evidence directory.');
+  return readFileSync(path);
+}
+
+function suiteFiles(workspace, path, head, inputs) {
+  const body = evidenceBody(workspace, path);
+  const report = JSON.parse(body);
+  if (!completeSuite(report, head, inputs)) throw Error('Boss verification summary is incomplete.');
+  for (const check of report.checks) validateBrowserCoverage(workspace, check, report);
+  const files = report.checks.flatMap(({ log, artifacts = [] }) => [
+    { path: log, sha256: digest(evidenceBody(workspace, log)) },
+    ...artifacts.map((file) => {
+      if (digest(evidenceBody(workspace, file.path)) !== file.sha256) throw Error('Boss suite artifact changed.');
+      return file;
+    }),
+  ]);
+  return { report: { path, sha256: digest(body) }, files };
+}
+
+function validateBrowserCoverage(workspace, { name, artifacts }, { revision, snapshot_tree }) {
+  const part = browserParts.get(name);
+  if (!part) return;
+  const results = artifacts.find(({ path }) => path.endsWith(sep + 'flow' + sep + 'results.json'));
+  const browser = JSON.parse(evidenceBody(workspace, results.path));
+  const expected = ['node', 'scripts/flow-browser.mjs', '--ci-part=' + part];
+  const passed = [
+    browser.passed === true,
+    browser.candidate.revision === revision,
+    browser.candidate.tree === snapshot_tree,
+    JSON.stringify(browser.command) === JSON.stringify(expected),
+    browser.results.length > 0,
+    browser.results.every(({ passed }) => passed === true),
+  ];
+  if (!passed.every(Boolean)) throw Error('Boss browser results do not cover the recorded shard.');
+}
+
+export function saveBossSuite(workspace, head, inputs, attempt, evidence) {
+  try {
+    const path = receiptPath(workspace, head, inputs.target);
+    const summary = evidence.find(({ key }) => key === 'report');
+    const proof = suiteFiles(workspace, summary.path, head, inputs);
+    mkdirSync(dirname(path), { recursive: true });
+    writeJson(path, { schema, inputs, head, attempt, ...proof });
+  } catch {
+    // A passing invocation may have incomplete retained evidence. Future attempts must rerun it.
+  }
+}
+
+export function readBossSuite(workspace, head, inputs, attempts) {
+  try {
+    const path = receiptPath(workspace, head, inputs.target);
+    const saved = JSON.parse(evidenceBody(workspace, path));
+    const matches = [
+      saved.schema === schema,
+      saved.head === head,
+      attempts.includes(saved.attempt),
+      JSON.stringify(saved.inputs) === JSON.stringify(inputs),
+    ];
+    if (!matches.every(Boolean)) return;
+    const actual = suiteFiles(workspace, saved.report.path, head, inputs);
+    if (JSON.stringify(actual) === JSON.stringify({ report: saved.report, files: saved.files })) return saved;
+  } catch {
+    // Missing, unreadable or incomplete evidence is a cache miss.
+  }
+}
