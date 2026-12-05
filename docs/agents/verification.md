@@ -17,7 +17,9 @@ tab in a disposable Factory project. It closes issues on two UTC dates,
 reopens with a comment, checks independent review status, and verifies that the
 reports survive permanent deletion. It also checks that the outstanding child
 proof checkbox and label share a row in Close. It saves `closure-review.json` and
-screenshots. `node --test scripts/closure-review-tutorial.check.mjs` exercises the
+screenshots. The `closure-review-after-retro` PR repair check runs Close and
+Retro before Review so the Issues tab also loads the open Retro follow-ups.
+`node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
 
 `node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch

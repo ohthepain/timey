@@ -1,3 +1,5 @@
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { mock } from 'node:test';
 import { stringify } from 'yaml';
 import { importBrowserIssue, installBrowserHumanInput } from './flow-browser-fixture.mjs';
@@ -47,6 +49,8 @@ export async function seedClosureReview({ service, project, root }) {
   const { historical, repeat, earlier, boss } = closureReviewFixtures;
   const { lifecycle } = readProjectSettings(project);
   if (!lifecycle.present) initializeProjectLifecycle(service, { digest: lifecycle.digest });
+  const preferences = join(project, '.issues/preferences.json');
+  if (!existsSync(preferences)) writeFileSync(preferences, '{"commit":true}\n');
   installBrowserHumanInput(project, root);
   await ensureProjectStores(service);
   const at = '2020-12-01T10:00:00.000Z';
