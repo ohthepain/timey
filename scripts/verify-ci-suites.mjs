@@ -10,6 +10,11 @@ export const ciSuites = {
   'timey-browser': { name: 'Timey browser', checks: ['timey-browser'] },
 };
 
+export const flowSuiteParts = Object.entries(ciSuites).flatMap(([name, { flowPart }]) =>
+  flowPart ? [[name, flowPart]] : []
+);
+export const localDeliveryChecks = ['factory', 'typecheck', 'tests', 'build'];
+
 export const ciSuiteNames = new Set([
   ...Object.values(ciSuites).map(({ name }) => name),
   'Non-browser tests (2/2)',

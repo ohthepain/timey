@@ -9,13 +9,19 @@ const manifest = '.github/pr-repair-tests.json';
 const records = '.github/pr-repair-tests';
 const caseReporter = fileURLToPath(new URL('./pr-repair-case-reporter.mjs', import.meta.url));
 const args = process.argv.slice(2);
-const base = args[0] === '--base' ? args[1] : undefined;
+const affected = args.includes('--affected');
+const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
+if (affected && !base) throw Error('Affected PR repair checks require --base.');
 const changed =
   base &&
   new Set(
-    execFileSync('git', ['diff', '--name-only', '--diff-filter=ACMR', '-z', base, 'HEAD', '--', manifest, records], {
-      encoding: 'utf8',
-    }).split('\0')
+    execFileSync(
+      'git',
+      affected
+        ? ['diff', '--cached', '--name-only', '--no-renames', '-z', base]
+        : ['diff', '--name-only', '--diff-filter=ACMR', '-z', base, 'HEAD', '--', manifest, records],
+      { encoding: 'utf8' }
+    ).split('\0')
   );
 
 function legacyTests() {
@@ -29,16 +35,18 @@ function legacyTests() {
   return tests;
 }
 
-function selected(path) {
-  return !changed || changed.has(path);
+function selected(path, command) {
+  if (!changed) return true;
+  return [changed.has(path), affected && Array.isArray(command) && command.some((arg) => changed.has(arg))].some(
+    Boolean
+  );
 }
 
 function checkLegacyCount(count) {
   if (count < 1 || count > 20) throw Error('Record 1–20 named PR repair tests using manifest version 1.');
 }
 
-function readRecord(path) {
-  const test = JSON.parse(readFileSync(path, 'utf8'));
+function validateRecord(path, test) {
   const { runId, jobId, attemptId, checkout, tree } = test.source ?? {};
   const { timeoutMs = 120_000 } = test;
   const valid = (values, pattern) => values.every((value) => typeof value === 'string' && pattern.test(value));
@@ -61,8 +69,10 @@ function recordedTests() {
     .filter((name) => name.endsWith('.json'))
     .sort()
     .map((name) => records + '/' + name)
-    .filter(selected)
-    .map(readRecord);
+    .filter((path) => affected || selected(path))
+    .map((path) => ({ path, test: JSON.parse(readFileSync(path, 'utf8')) }))
+    .filter(({ path, test }) => selected(path, test.command))
+    .map(({ path, test }) => validateRecord(path, test));
 }
 
 function validateExpectedTests(test, [command, mode, ...args]) {
@@ -106,8 +116,8 @@ function missingCases(expected, output) {
   if (missing.length) return Error(`Expected Node cases did not pass: ${missing.join(', ')}`);
 }
 
-const legacy = selected(manifest) && existsSync(manifest) ? legacyTests() : [];
-const tests = [...legacy, ...recordedTests()];
+const legacy = existsSync(manifest) && (affected || selected(manifest)) ? legacyTests() : [];
+const tests = [...legacy.filter(({ command }) => selected(manifest, command)), ...recordedTests()];
 if (!tests.length) {
   console.log('No changed PR repair test plan.');
 } else {
@@ -118,6 +128,7 @@ if (!tests.length) {
     validateExpectedTests(test, test.command);
   }
   for (const test of tests) {
+    if (affected && !test.expectedTests) continue;
     console.log('RUN PR repair: ' + test.name);
     if (test.source) {
       const { runId, jobId, attemptId, checkout, tree } = test.source;
