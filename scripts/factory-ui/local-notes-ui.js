@@ -20,6 +20,7 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
   const list = document.getElementById('local-note-list');
+  const resizeGrip = document.getElementById('sidebar-note-resize');
   const editor = document.getElementById('local-note-form');
   const field = document.getElementById('local-note-text');
   const cancel = document.getElementById('local-note-edit-cancel');
@@ -170,6 +171,7 @@
     if (current.basis === value.basis && JSON.stringify(current.issueNumbers) === JSON.stringify(value.issueNumbers))
       return;
     current = value;
+    resizeGrip.hidden = current.notes.length === 0;
     list.innerHTML = current.notes
       .map(
         (note) => `<li class="local-note" data-note-id="${note.id}"${note.done ? ' data-note-done' : ''}>

@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Investigations use ordinary flows and independent retained outputs",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--investigation-reports",
+    "--investigation-toolbar",
+    "--investigation-flows"
+  ],
+  "source": {
+    "runId": "47451193561",
+    "jobId": "145453612409",
+    "checkout": "d06d2664fc7148b2e69ee1768e9853bbbf02ee03",
+    "tree": "81025652f7d7c6a0a61777ba7ff419378205d699"
+  }
+}

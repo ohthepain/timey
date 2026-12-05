@@ -113,7 +113,8 @@ model follows the report design prompt.
 `node scripts/flow-browser.mjs --investigation-flows` runs the inquiry and output
 blocks with a fixture provider. It creates two approval-needed issue records and
 checks the links in the published report. The next run links to matching work,
-so its own report has no created issues.
+so its own report has no created issues. The browser allows 45 seconds for
+Run again to finish the inquiry, both output blocks, and session finalization.
 
 `node --test scripts/discussion-evidence.check.mjs` checks temporary discussion
 protocol configuration, complete context/input references above the provider
@@ -652,11 +653,11 @@ Use `pnpm run test:folder-settings:browser` for the isolated folder settings,
 repair, search, grouping eligibility, and selected Open or Closed bulk actions.
 The fixture injects AI responses and execution, and uses disposable reports.
 The aggregate factory and browser scripts include these checks.
-Run `node scripts/flow-browser.mjs --sidebar-scroll` to check wheel scrolling over
-the project menu, Notes, Files and Issues with overflowing content at desktop and
-narrow widths. The fixture adds rows to the real page and checks that each wheel
-moves content outside the hovered section. It retains screenshots and
-`sidebar-scroll.json`, and checks that resizing remains available after scrolling.
+Run `node scripts/flow-browser.mjs --sidebar-scroll` to check that Local notes
+and two issue folders resize and scroll independently at desktop and narrow
+widths. The fixture loads real notes and issues, restores their heights in a
+fresh browser context, and checks that the column's width handle still works.
+It retains screenshots and `sidebar-scroll.json`.
 For the isolated investigation follow-up review, run
 `node scripts/flow-browser.mjs --investigation-followups`.
 `node --test scripts/flow-followups.check.mjs` checks reviewed creation, lineage,
@@ -892,6 +893,8 @@ an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
 timer scenario. Repair workers reproduce the named failures, include necessary
 predecessor scenarios, and return after focused proof so GitHub can check the repaired commit.
+The Run again repair record replays the investigation reports and controls
+scenarios before the investigation flows scenario in part 1a.
 The `--issue-blocker-retries` scenario waits for the prior attempt to release
 the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.

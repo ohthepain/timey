@@ -70,6 +70,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
+import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -182,6 +183,7 @@ const assets = [
   'ai-text.css',
   'ai-text-bro.mjs',
   'view-state.js',
+  'sidebar-list-resize-ui.js',
   'activity-indicator-ui.js',
   'flow.html',
   'project-issues.html',
@@ -790,21 +792,84 @@ function assertGraphBounds(bounds) {
 async function seedSidebarOverflow() {
   const ids = Array.from({ length: 24 }, (_, index) => '20261120-sidebar-overflow-' + index);
   for (const [index, id] of ids.entries()) {
-    await writeBrowserIssue(project, {
+    const folder = index < 12 ? 'Overflow A' : 'Overflow B';
+    await importBrowserIssue(
+      project,
       id,
-      title: 'Overflowing issue ' + index,
-      body: 'Sidebar scrolling fixture.',
-    });
+      `---\nid: ${id}\ntitle: Overflowing issue ${index}\nstate: backlog\nfolder: ${folder}\n---\n\nSidebar scrolling fixture.\n`
+    );
   }
-  return ids;
+  const store = new LocalNotes(project);
+  const noteIds = Array.from({ length: 12 }, () => randomUUID());
+  for (const [index, id] of noteIds.entries())
+    store.action({ action: 'create', id, text: 'Overflowing local note ' + index });
+  return { ids, store, noteIds };
 }
 
-async function removeSidebarOverflow(ids) {
+async function removeSidebarOverflow({ ids, store, noteIds }) {
   for (const id of ids) await removeBrowserIssue(project, id);
+  for (const id of noteIds) store.action({ action: 'delete', id, basis: store.view().basis });
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.reload();
   await page.locator('#sidebar-file-tree details').first().waitFor();
   assert.equal(await page.locator('#open-issues [data-issue^="20261120-sidebar-overflow-"]').count(), 0);
+}
+
+async function sidebarListMeasurements(page) {
+  const labels = ['Local notes', 'Overflow A', 'Overflow B'];
+  const gripFor = (label) => page.getByRole('separator', { name: 'Resize ' + label, exact: true });
+  const targets = await Promise.all(
+    labels.map(async (label) => [label, await gripFor(label).getAttribute('aria-controls')])
+  );
+  const listFor = (id) => page.locator('[id="' + id + '"]');
+  const heights = () => Promise.all(targets.map(([, id]) => listFor(id).evaluate((list) => list.clientHeight)));
+  return { targets, heights, gripFor, listFor };
+}
+
+async function checkNestedSidebarScroll(list, page) {
+  const point = await list.evaluate((node) => {
+    node.scrollIntoView({ block: 'center', inline: 'nearest' });
+    node.scrollTop = 0;
+    const bounds = node.getBoundingClientRect();
+    return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+  });
+  assert.ok(await list.evaluate((node, { x, y }) => node.contains(document.elementFromPoint(x, y)), point));
+  await page.mouse.move(point.x, point.y);
+  const scrollTop = (element) => element.evaluate((node) => node.scrollTop);
+  const sidebar = page.locator('.sidebar-content');
+  const before = await scrollTop(sidebar);
+  const listBefore = await scrollTop(list);
+  await page.mouse.wheel(0, 100);
+  await poll(
+    () => scrollTop(list),
+    (top) => top > listBefore,
+    (await list.getAttribute('id')) + ' did not scroll'
+  );
+  assert.equal(await scrollTop(sidebar), before);
+}
+
+async function checkSidebarHeightPersistence(page, browser, baseURL) {
+  const { gripFor, heights } = await sidebarListMeasurements(page);
+  const initial = await heights();
+  for (const [index, label] of ['Local notes', 'Overflow A', 'Overflow B'].entries()) {
+    const before = await heights();
+    await gripFor(label).press(index === 2 ? 'Home' : 'ArrowUp');
+    const after = await heights();
+    assert.ok(after[index] < before[index], label + ' did not shrink');
+    assert.equal(after.filter((height, position) => height !== before[position]).length, 1);
+  }
+  const resized = await heights();
+  const storageState = await page.context().storageState();
+  const reopened = await browser.newContext({ baseURL, storageState, viewport: page.viewportSize() });
+  try {
+    const tab = await reopened.newPage();
+    await tab.goto('/');
+    const measurements = await sidebarListMeasurements(tab);
+    assert.deepEqual(await measurements.heights(), resized);
+  } finally {
+    await reopened.close();
+  }
+  return { initial, resized };
 }
 
 try {
@@ -913,78 +978,44 @@ try {
       noChangesBrowserChecks({ page, service, project, output, root, poll })
     );
   if (!process.argv.includes(flowBrowserOrderModifier)) await noChangesCheck();
-  await check('The whole sidebar scrolls over every section', async () => {
-    const ids = await seedSidebarOverflow();
-    await page.goto('/');
-    await page.locator('#sidebar-file-tree details').first().waitFor();
-    await page.evaluate(() => {
-      const notes = document.getElementById('local-note-list');
-      const files = document.getElementById('sidebar-file-tree');
-      for (let index = 0; index < 24; index++) {
-        const note = document.createElement('li');
-        note.className = 'local-note';
-        note.textContent = 'Overflowing local note ' + index;
-        notes.append(note);
-        const file = document.createElement('button');
-        file.className = 'sidebar-file-link';
-        file.textContent = 'Overflowing file ' + index + '.md';
-        files.append(file);
-      }
-    });
-    await page.locator('#open-issues [data-issue="20261120-sidebar-overflow-0"]').waitFor();
-    const observations = [];
-    for (const viewport of [
-      { width: 1440, height: 720 },
-      { width: 760, height: 600 },
-    ]) {
-      await page.setViewportSize(viewport);
-      for (const section of ['#local-note-list', '#sidebar-file-tree', '#issue-list']) {
-        const target = page.locator(section);
-        await target.scrollIntoViewIfNeeded();
-        const bounds = await target.boundingBox();
+  await check(flowBrowserScenarioNames['--sidebar-scroll'], async () => {
+    const fixture = await seedSidebarOverflow();
+    try {
+      await page.goto('/');
+      await page.locator('#sidebar-file-tree details').first().waitFor();
+      const { targets, listFor } = await sidebarListMeasurements(page);
+      const sizes = await checkSidebarHeightPersistence(page, browser, baseURL);
+      for (const viewport of [
+        { width: 1440, height: 720 },
+        { width: 760, height: 600 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await page.reload();
+        await sidebarListMeasurements(page);
+        for (const [, id] of targets) await checkNestedSidebarScroll(listFor(id), page);
+        const fileTree = page.locator('#sidebar-file-tree');
+        await fileTree.scrollIntoViewIfNeeded();
+        await fileTree.hover({ position: { x: 25, y: 8 } });
+        const sidebarScroll = () => page.locator('.sidebar-content').evaluate((node) => node.scrollTop);
+        const outerBefore = await sidebarScroll();
+        await page.mouse.wheel(0, 100);
+        await poll(sidebarScroll, (top) => top > outerBefore, 'Files still scroll with the sidebar');
+        const footer = page.locator('.sidebar-footer');
+        await footer.scrollIntoViewIfNeeded();
+        assert.ok(await footer.isVisible());
+        const resizer = await page.locator('#sidebar-resizer').boundingBox();
         const sidebar = await page.locator('.sidebar').boundingBox();
-        const y = Math.max(sidebar.y + 5, Math.min(bounds.y + 12, sidebar.y + sidebar.height - 20));
-        const x = bounds.x + Math.min(bounds.width / 2, 70);
-        assert.ok(
-          await target.evaluate((node, point) => node.contains(document.elementFromPoint(point.x, point.y)), { x, y }),
-          'Wheel pointer must be over ' + section
-        );
-        await page.mouse.move(x, y);
-        await screenshot('sidebar-scroll-' + viewport.width + '-' + section.replace(/[^a-z]/g, ''));
-        const before = await page.locator('.sidebar-footer').evaluate((node) => node.getBoundingClientRect().top);
-        await page.mouse.wheel(0, 160);
-        await poll(
-          () => page.locator('.sidebar-footer').evaluate((node) => node.getBoundingClientRect().top),
-          (top) => top < before - 20,
-          'Wheel over ' + section + ' must move content outside that section'
-        );
-        observations.push({
-          viewport,
-          section,
-          before,
-          after: await page.locator('.sidebar-footer').evaluate((node) => node.getBoundingClientRect().top),
-        });
+        assert.ok(Math.abs(resizer.y - sidebar.y) <= 1 && Math.abs(resizer.height - sidebar.height) <= 1);
+        await page.locator('#sidebar-resizer').focus();
+        const widthBefore = (await page.locator('.sidebar').boundingBox()).width;
+        await page.keyboard.press('ArrowRight');
+        assert.ok((await page.locator('.sidebar').boundingBox()).width > widthBefore);
+        await screenshot('sidebar-scroll-' + viewport.width);
       }
-      const footer = page.locator('.sidebar-footer');
-      await footer.scrollIntoViewIfNeeded();
-      assert.ok(await footer.isVisible());
-      const resizer = await page.locator('#sidebar-resizer').boundingBox();
-      const sidebar = await page.locator('.sidebar').boundingBox();
-      assert.ok(
-        Math.abs(resizer.y - sidebar.y) <= 1 && Math.abs(resizer.height - sidebar.height) <= 1,
-        'Sidebar resize handle must span the column below the header'
-      );
-      await page.locator('#sidebar-resizer').focus();
-      const widthBefore = (await page.locator('.sidebar').boundingBox()).width;
-      await page.keyboard.press('ArrowRight');
-      assert.ok(
-        (await page.locator('.sidebar').boundingBox()).width > widthBefore,
-        'Sidebar remains resizable after scrolling'
-      );
-      await screenshot('sidebar-scroll-' + viewport.width);
+      writeFileSync(join(output, 'sidebar-scroll.json'), JSON.stringify({ candidate, sizes }, null, 2));
+    } finally {
+      await removeSidebarOverflow(fixture);
     }
-    writeFileSync(join(output, 'sidebar-scroll.json'), JSON.stringify({ candidate, observations }, null, 2));
-    await removeSidebarOverflow(ids);
   });
   await check('Status pseudo-folders track project issues without moving them', () =>
     issueStatusFoldersBrowserChecks({ page, project, service, poll, screenshot, output, candidate, runner })

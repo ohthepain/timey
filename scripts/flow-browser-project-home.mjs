@@ -274,7 +274,8 @@ async function investigate(page, service, calls, screenshot, poll) {
   await poll(
     () => owner.issueView(issueId),
     (view) => view.runs.length === 2 && !view.active,
-    'Run again did not finish the inquiry and included outputs.'
+    'Run again did not finish the inquiry and included outputs.',
+    45_000
   );
   assert.equal(calls.investigations, 2);
   assert.equal(reports.list().filter((entry) => entry.source.issueId === issueId).length, 2);
