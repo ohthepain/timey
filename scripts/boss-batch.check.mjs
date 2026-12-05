@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
 import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
@@ -16,6 +17,7 @@ import { withBatchQueues } from './factory-ui/boss-batches.mjs';
 import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossSuiteInputs } from './factory-ui/boss-local-suite.mjs';
 import { bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
@@ -32,6 +34,9 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { recoverOwnership } from './factory-ui/stores/recovery.mjs';
 import { createFixerRuntime } from './factory-ui/fixer-runtime.mjs';
+import { bossBrowserChecks, bossStartupCheck, ciSuites, prRepairPaths } from './verify-ci-suites.mjs';
+import { formatArgs } from './format-files.mjs';
+import { fallowAuditScope } from './verify-scope.mjs';
 
 const repository = 'fixture/disposable';
 const target = 'number_2';
@@ -682,6 +687,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
     runMerge(restarted, world, finalPR, 'final-merge', runs, {
       batch,
       signal: interrupted.signal,
+      verifySuite: passingFullSuite,
       verifyCompatibility(head) {
         assert.ok(!runs.some((run) => run.kind === 'full' && run.head === head));
         compatibility.push(head);
@@ -1206,6 +1212,101 @@ function disposableSuite(fails) {
   };
 }
 
+function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
+  const { checkout, base } = workspace;
+  const directory = join(checkout, '.issues', 'evidence', 'test-suite-' + head + '-' + base);
+  mkdirSync(directory, { recursive: true });
+  const path = join(directory, 'stack-summary.json');
+  const changed = git(checkout, 'diff', '--name-only', base, head).split('\n').filter(Boolean);
+  const at = new Date().toISOString();
+  const completion = { passed: true, startedAt: at, finishedAt: at };
+  const checks = fixtureSuiteCommands(checkout, base, changed).map(([name, ...command]) => {
+    const log = join(directory, name + '.log');
+    writeFileSync(log, 'Disposable verification completed\n');
+    const flowPart = ciSuites[name]?.flowPart;
+    const preflight = bossBrowserChecks.some(([check]) => check === name);
+    return {
+      name,
+      command,
+      log,
+      ...completion,
+      ...(command[0] === 'skipped' ? { skipped: true } : { exit: 0 }),
+      ...(preflight && { expectedCases: ['fixture scenario'], runnerCommand: command }),
+      ...((flowPart || preflight) && { artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)] }),
+    };
+  });
+  const report = {
+    revision: head,
+    base,
+    snapshot_tree: tree,
+    checkpoint: 'verification',
+    snapshot: 'working-tree',
+    invocation: [
+      process.execPath,
+      fileURLToPath(new URL('./verify.mjs', import.meta.url)),
+      '--stack-browser-parts',
+      '--base',
+      base,
+      '--boss-browser-preflight',
+    ],
+    changed_files: changed,
+    checks,
+    phases: ['snapshot', 'execution-preflight'].map((name) => ({ name, ...completion })),
+    ...completion,
+  };
+  amend(report);
+  writeFileSync(path, JSON.stringify(report));
+  return [{ path, key: 'report', label: 'Verification summary' }];
+}
+
+function fixtureBrowserArtifact(directory, name, command, head, tree) {
+  const folder = join(directory, name, 'flow');
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, 'results.json');
+  const contents = JSON.stringify({
+    candidate: { revision: head, tree },
+    command: ['node', ...command.slice(1)],
+    passed: true,
+    results: [{ name: 'fixture scenario', passed: true }],
+  });
+  writeFileSync(path, contents);
+  return { path, sha256: digest(contents) };
+}
+
+function fixtureSuiteCommands(checkout, base, changed) {
+  const bin = (name) => join(checkout, 'node_modules', '.bin', name);
+  const enforceFallow = ['1', 'true'].includes(process.env.TIMEY_FALLOW_ENFORCE);
+  const scope = changed.length ? [fallowAuditScope(changed)] : ['--gate', 'all'];
+  return [
+    ...(changed.length ? [['format-changed', bin('vp'), 'fmt', '--check', ...formatArgs(changed)]] : []),
+    enforceFallow
+      ? [
+          'fallow',
+          process.env.TIMEY_FALLOW_COMMAND || bin('fallow'),
+          'audit',
+          '--base',
+          base,
+          '--format',
+          'json',
+          '--no-cache',
+          ...scope,
+        ]
+      : ['fallow', 'skipped'],
+    ...(changed.length && prRepairPaths.some((path) => existsSync(join(checkout, path)))
+      ? [['affected-compatibility', process.execPath, 'scripts/pr-repair-tests.mjs', '--affected', '--base', base]]
+      : []),
+    [bossStartupCheck, process.execPath, '--test', 'scripts/factory-header.check.mjs'],
+    ...bossBrowserChecks.map(([name]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--project-issues']),
+    ...Object.entries(ciSuites)
+      .filter(([, { flowPart }]) => flowPart)
+      .map(([name, { flowPart }]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--ci-part=' + flowPart]),
+    ['factory', 'pnpm', 'run', 'test:factory'],
+    ['typecheck', bin('tsc'), '--noEmit'],
+    ['tests', bin('vp'), 'test', 'run'],
+    ['build', 'pnpm', 'run', 'build'],
+  ];
+}
+
 function evidenceJson(result, label) {
   return JSON.parse(readFileSync(result.evidence.find((item) => item.label === label).path, 'utf8'));
 }
@@ -1241,102 +1342,299 @@ function observeProtectedRepair(world, finalPR, finishRepair) {
   return events;
 }
 
-for (const wrongParents of [true, false]) {
-  const outcome = wrongParents ? 'rejects wrong ordered parents' : 'reuses a checked repair';
-  test('Protected Boss batch Retry ' + outcome, async (t) => {
-    const f = await fixture(t);
-    const world = repositoryWorld(f.root);
-    const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
-    const base = world.refs.get(batch.branch);
-    const destination = addChange(f.root, 'advanced-target.txt');
-    world.refs.set(target, destination);
-    const interrupted = new AbortController();
-    const events = observeProtectedRepair(world, finalPR, (result, repair) => {
-      if (!wrongParents) {
-        interrupted.abort();
-        throw interrupted.signal.reason;
-      }
-      const { sha: head } = repair.head;
-      const tree = git(f.root, 'rev-parse', head + '^{tree}');
-      const revision = git(f.root, 'commit-tree', tree, '-p', head, '-p', base, '-m', 'Reversed repair parents');
-      world.refs.set(batch.branch, revision);
-      world.prs.get(finalPR.number).head.sha = revision;
-      repair.merge_commit_sha = revision;
-      return { ...result, revision };
+function reverseRepairParents(root, world, batch, finalPR, repair, base) {
+  const { sha: head } = repair.head;
+  const tree = git(root, 'rev-parse', head + '^{tree}');
+  const revision = git(root, 'commit-tree', tree, '-p', head, '-p', base, '-m', 'Reversed repair parents');
+  world.refs.set(batch.branch, revision);
+  world.prs.get(finalPR.number).head.sha = revision;
+  repair.merge_commit_sha = revision;
+  return { revision };
+}
+
+async function prepareProtectedRetry(t, { wrongParents, beforeRepair, amendReport }) {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+  const base = world.refs.get(batch.branch);
+  const destination = addChange(f.root, 'advanced-target.txt');
+  world.refs.set(target, destination);
+  const interrupted = new AbortController();
+  const interrupt = () => {
+    interrupted.abort();
+    throw interrupted.signal.reason;
+  };
+  const events = observeProtectedRepair(world, finalPR, (result, repair) => {
+    if (wrongParents) return reverseRepairParents(f.root, world, batch, finalPR, repair, base);
+    if (!beforeRepair && !interrupted.signal.aborted) interrupt();
+    return result;
+  });
+  if (beforeRepair)
+    world.onReady(({ head }) => {
+      if (head.ref.startsWith('boss/repair/')) interrupt();
     });
-    const runs = [];
-    const attempt = 'protected-batch-merge';
-    const firstError = await runMerge(f, world, finalPR, attempt, runs, { batch, signal: interrupted.signal }).then(
-      () => assert.fail('Merge must stop before adopting the repair result.'),
-      (error) => error
-    );
-    if (wrongParents) assert.match(firstError.message, /protected batch update did not land the prepared candidate/i);
-    else assert.equal(firstError.name, 'AbortError');
-    const repair = [...world.prs.values()].find(({ head }) => head.ref.startsWith('boss/repair/'));
-    const {
-      head: { sha: prepared },
-      merge_commit_sha: refreshed,
-    } = repair;
-    const [tree, ...parents] = git(f.root, 'show', '-s', '--format=%T %P', refreshed).split(' ');
-    assert.equal(tree, git(f.root, 'rev-parse', prepared + '^{tree}'));
-    assert.deepEqual(parents, wrongParents ? [prepared, base] : [base, prepared]);
-    assert.deepEqual(
-      runs.map(({ head }) => head),
-      [prepared]
-    );
-    assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), prepared);
-    const first = events.splice(0);
-    assert.deepEqual(
-      first.filter(({ action }) => action === 'merge request').map(({ pr }) => pr),
-      [repair.number]
-    );
+  const runs = [];
+  const attempt = 'protected-batch-merge';
+  let report;
+  const firstError = await runMerge(f, world, finalPR, attempt, runs, {
+    batch,
+    signal: interrupted.signal,
+    verifySuite(candidate) {
+      [report] = passingFullSuite(candidate, amendReport);
+      return [report];
+    },
+  }).then(
+    () => assert.fail('Merge must stop before adopting the repair result.'),
+    (error) => error
+  );
+  world.onReady(null);
+  const repair = [...world.prs.values()].find(({ head }) => head.ref.startsWith('boss/repair/'));
+  const prepared = repair.head.sha;
+  assert.deepEqual(
+    runs.map(({ head }) => head),
+    [prepared]
+  );
+  assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), prepared);
+  assert.deepEqual(
+    events.filter(({ action }) => action === 'merge request').map(({ pr }) => pr),
+    [repair.number]
+  );
+  if (!beforeRepair) {
     assert.ok(
-      first.some(
+      events.some(
         ({ action, pr, check }) =>
           action === 'checks passed' && pr === repair.number && check === 'Batch contribution checks'
       )
     );
-    const retry = runMerge(f, world, finalPR, 'protected-batch-retry', runs, {
-      batch,
-      previous: [{ id: attempt, status: wrongParents ? 'failed' : 'stopped', evidence: firstError.evidence }],
-      verifySuite({ head }) {
-        events.push({ action: 'full verification', head });
-      },
-    });
-    if (wrongParents) {
-      await assert.rejects(retry, /protected batch update did not land the prepared candidate/i);
-      assert.deepEqual(
-        runs.map(({ head }) => head),
-        [prepared]
+  }
+  return {
+    f,
+    world,
+    batch,
+    finalPR,
+    base,
+    destination,
+    repair,
+    prepared,
+    runs,
+    report,
+    events,
+    first: events.splice(0),
+    firstError,
+    previous: [{ id: attempt, status: wrongParents ? 'failed' : 'stopped', evidence: firstError.evidence }],
+  };
+}
+
+function retryProtectedMerge({ f, world, batch, finalPR, runs, events, previous }) {
+  return runMerge(f, world, finalPR, 'protected-batch-retry', runs, {
+    batch,
+    previous,
+    verifyLocal({ checkout }) {
+      events.push({ action: 'local preflight', head: git(checkout, 'rev-parse', 'HEAD') });
+    },
+    verifyCompatibility(head) {
+      events.push({ action: 'Boss compatibility', head });
+    },
+    verifySuite(candidate) {
+      events.push({ action: 'full verification', head: candidate.head });
+      return passingFullSuite(candidate);
+    },
+  });
+}
+
+test('Protected Boss batch Retry rejects wrong ordered parents', async (t) => {
+  const state = await prepareProtectedRetry(t, { wrongParents: true });
+  const { f, finalPR, base, repair, prepared, events, firstError, runs } = state;
+  const [tree, ...parents] = git(f.root, 'show', '-s', '--format=%T %P', repair.merge_commit_sha).split(' ');
+  assert.equal(tree, git(f.root, 'rev-parse', prepared + '^{tree}'));
+  assert.deepEqual(parents, [prepared, base]);
+  assert.match(firstError.message, /protected batch update did not land the prepared candidate/i);
+  await assert.rejects(retryProtectedMerge(state), /protected batch update did not land the prepared candidate/i);
+  assert.deepEqual(
+    runs.map(({ head }) => head),
+    [prepared]
+  );
+  assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), prepared);
+  assert.deepEqual(
+    events.filter(({ action }) => action === 'merge request'),
+    []
+  );
+  assert.ok(events.some(({ action, pr }) => action === 'repair lookup' && pr === repair.number));
+});
+
+const protectedRetryCases = [
+  { title: 'reuses a checked repair on its refreshed commit', reuses: true },
+  { title: 'reuses the prepared result before landing an existing repair', beforeRepair: true, reuses: true },
+  {
+    title: 'reuses a checked repair when the stopped checkout already adopted it',
+    beforeRetry(_t, { finalPR, repair }) {
+      git(finalPR.checkout, 'merge', '--ff-only', repair.merge_commit_sha);
+    },
+    reuses: true,
+  },
+  {
+    title: 'reruns after losing the full suite report',
+    beforeRetry(_t, { report }) {
+      rmSync(report.path);
+    },
+  },
+  {
+    title: 'reruns after losing a completed check log',
+    beforeRetry(_t, { report }) {
+      const { checks } = JSON.parse(readFileSync(report.path, 'utf8'));
+      rmSync(checks.at(-1).log);
+    },
+  },
+  {
+    title: 'reruns when a browser shard loses its results artifact',
+    beforeRetry(_t, { report }) {
+      const { checks } = JSON.parse(readFileSync(report.path, 'utf8'));
+      rmSync(checks.find(({ name }) => ciSuites[name]?.flowPart).artifacts[0].path);
+    },
+  },
+  {
+    title: 'reruns when coverage is incomplete',
+    amendReport(report) {
+      report.checks.pop();
+    },
+  },
+  {
+    title: 'reruns when the prior command differs',
+    amendReport(report) {
+      report.invocation[2] = '--boss-compatibility';
+    },
+  },
+  {
+    title: 'reruns after an environment change',
+    beforeRetry(t) {
+      const original = process.env.TZ;
+      process.env.TZ = original === 'Etc/GMT+7' ? 'Etc/GMT+8' : 'Etc/GMT+7';
+      t.after(() => {
+        if (original === undefined) delete process.env.TZ;
+        else process.env.TZ = original;
+      });
+    },
+  },
+  {
+    title: 'reruns after the installed dependency lock changes',
+    beforeRetry(_t, { finalPR }) {
+      const directory = join(finalPR.checkout, 'node_modules/.pnpm');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'lock.yaml'), "lockfileVersion: '9.0'\n");
+    },
+  },
+  {
+    title: 'reruns for a new unverified commit with the same tree and target',
+    beforeRetry(_t, { finalPR, repair }) {
+      git(finalPR.checkout, 'merge', '--ff-only', repair.merge_commit_sha);
+      git(finalPR.checkout, 'commit', '--allow-empty', '-m', 'Independent candidate');
+    },
+    changesHead: true,
+  },
+  {
+    title: 'reruns for a different candidate tree',
+    beforeRetry(_t, { finalPR, repair }) {
+      git(finalPR.checkout, 'merge', '--ff-only', repair.merge_commit_sha);
+      addChange(finalPR.checkout, 'repair-tree-changed.txt');
+    },
+    changesTree: true,
+  },
+  {
+    title: 'reruns for a different target commit with the same tree',
+    beforeRetry(_t, { f, world, destination }) {
+      world.refs.set(
+        target,
+        git(f.root, 'commit-tree', destination + '^{tree}', '-p', destination, '-m', 'Advance destination')
       );
-      assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), prepared);
-      assert.deepEqual(
-        events.filter(({ action }) => action === 'merge request'),
-        []
-      );
-    } else {
-      const { result } = await retry;
-      assert.deepEqual(
-        runs.map(({ head }) => head),
-        [prepared, refreshed]
-      );
-      assert.equal(result.head, refreshed);
-      assert.equal(result.batchDelivery.tested.commit, refreshed);
-      assert.deepEqual(result.batchDelivery.merge.parents, [destination, refreshed]);
-      assert.deepEqual(
-        events.filter(({ action }) => action === 'merge request'),
-        [{ action: 'merge request', pr: finalPR.number, head: refreshed }]
-      );
-    }
-    assert.ok(events.some(({ action, pr }) => action === 'repair lookup' && pr === repair.number));
-    assert.deepEqual(
-      events.filter(({ action }) => action === 'push' || action === 'publish'),
-      []
-    );
+    },
+    changesTarget: true,
+  },
+];
+
+for (const scenario of protectedRetryCases) {
+  test('Protected Boss batch Retry ' + scenario.title, async (t) => {
+    const state = await prepareProtectedRetry(t, scenario);
+    assert.equal(state.firstError.name, 'AbortError');
+    await scenario.beforeRetry?.(t, state);
+    const outcome = await retryProtectedMerge(state);
+    checkProtectedRetry(state, outcome, scenario);
     t.diagnostic(
-      JSON.stringify({ base, prepared, refreshed, parents, tree, firstError: firstError.message, first, retry: events })
+      JSON.stringify({
+        tree: outcome.result.batchDelivery.tested.tree,
+        tested: outcome.result.batchDelivery.tested,
+        runs: state.runs,
+        first: state.first,
+        retry: state.events,
+      })
     );
   });
+}
+
+function checkProtectedRetry(
+  state,
+  { result, evidence },
+  { reuses, beforeRepair, changesHead, changesTree, changesTarget }
+) {
+  const { world, finalPR, base, destination, repair, prepared, runs, report, events } = state;
+  const refreshed = world.prs.get(repair.number).merge_commit_sha;
+  const { tested, merge } = result.batchDelivery;
+  const unchanged = ![changesHead, changesTree, changesTarget].some(Boolean);
+  const [original, rerun] = runs;
+  const verification = rerun ?? original;
+  assert.deepEqual(merge.parents, [verification.base, result.head]);
+  assert.equal(tested.commit, result.head);
+  assert.equal(tested.tree, verification.tree);
+  assert.equal(tested.verificationCommit ?? tested.commit, verification.head);
+  assert.equal(runs.length, reuses ? 1 : 2);
+  assert.equal(tested.tree === original.tree, !changesTree);
+  assert.equal(verification.base === destination, !changesTarget);
+  if (unchanged) checkRetriedRepair(state, verification, refreshed, reuses, beforeRepair, evidence);
+  for (const action of ['local preflight', 'Boss compatibility'])
+    assert.ok(
+      events.some((event) => event.action === action && event.head === result.head),
+      action
+    );
+  assert.ok(
+    events.some(
+      ({ action, pr, head, check }) =>
+        action === 'checks passed' && pr === finalPR.number && head === result.head && check === 'test'
+    )
+  );
+  assert.equal(events.filter(({ action, pr }) => action === 'merge request' && pr === finalPR.number).length, 1);
+  if (!reuses) return;
+  const proofs = evidence.filter(({ key }) => key === 'reusedLocalSuite');
+  const revisions = beforeRepair ? [prepared, result.head] : [result.head];
+  assert.equal(proofs.length, revisions.length);
+  for (const [index, proof] of proofs.entries()) {
+    const saved = readFileSync(proof.path);
+    assert.equal(digest(saved), proof.sha256);
+    const { candidate, source } = JSON.parse(saved);
+    assert.deepEqual(candidate, { revision: revisions[index], tree: original.tree, target: destination });
+    assert.equal(source.head, prepared);
+    assert.equal(source.attempt, state.previous[0].id);
+    assert.deepEqual(source.report, { path: report.path, sha256: digest(readFileSync(report.path)) });
+  }
+  assert.deepEqual(merge.parents, [destination, refreshed]);
+  assert.deepEqual(git(finalPR.checkout, 'show', '-s', '--format=%P', refreshed).split(' '), [base, prepared]);
+}
+
+function checkRetriedRepair({ events, finalPR, repair }, verification, refreshed, reuses, beforeRepair, evidence) {
+  if (!reuses) {
+    assert.equal(verification.head, refreshed);
+    assert.ok(!evidence.some(({ key }) => key === 'reusedLocalSuite'));
+  }
+  assert.ok(events.some(({ action, pr }) => action === 'repair lookup' && pr === repair.number));
+  assert.deepEqual(
+    events.filter(({ action }) => action === 'push' || action === 'publish'),
+    []
+  );
+  assert.deepEqual(
+    events.filter(({ action }) => action === 'merge request'),
+    [
+      ...(beforeRepair ? [{ action: 'merge request', pr: repair.number, head: repair.head.sha }] : []),
+      { action: 'merge request', pr: finalPR.number, head: refreshed },
+    ]
+  );
 }
 
 test('Boss batch recovery repairs the original batch and verifies its exact landed tree', async (t) => {
@@ -1344,7 +1642,7 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   const world = repositoryWorld(f.root);
   const runs = [];
   const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['flaky', 'healthy'], runs);
-  const verifySuite = disposableSuite((checkout) => !existsSync(join(checkout, 'repair.txt')));
+  const failingSuite = disposableSuite(() => true);
   const verified = new Set();
   const execute = world.execute;
   world.execute = (input) => {
@@ -1355,7 +1653,9 @@ test('Boss batch recovery repairs the original batch and verifies its exact land
   const result = await runMerge(f, world, finalPR, 'successful-batch-repair', runs, {
     batch,
     verifySuite(candidate) {
-      const evidence = verifySuite(candidate);
+      const evidence = existsSync(join(candidate.workspace.checkout, 'repair.txt'))
+        ? passingFullSuite(candidate)
+        : failingSuite(candidate);
       verified.add(candidate.head);
       return evidence;
     },
@@ -1406,7 +1706,7 @@ test('Final Boss publication starts repair while an original candidate check is 
         assert.equal(head, repairs[0]);
         assert.ok(existsSync(join(workspace.checkout, 'repair.txt')));
         verifiedTree = tree;
-        return [];
+        return passingFullSuite({ head, tree, workspace });
       }
       mkdirSync(folder, { recursive: true });
       const startedAt = new Date().toISOString();
@@ -1475,7 +1775,9 @@ test('Final Boss publication starts repair while an original candidate check is 
   );
   const timing = JSON.parse(readFileSync(result.evidence.find(({ key }) => key === 'mergeTiming').path, 'utf8'));
   const request = timing.intervals.find(({ phase }) => phase === 'repair-request');
-  const late = timing.intervals.find(({ phase, name }) => phase === 'local-suite-check' && name === 'factory');
+  const late = timing.intervals.find(
+    ({ phase, name, revision }) => phase === 'local-suite-check' && name === 'factory' && revision === original
+  );
   assert.ok(late.startedAt > request.startedAt);
   assert.deepEqual([late.revision, late.tree, late.status], [original, originalTree, 'failed']);
   const {
@@ -1674,7 +1976,7 @@ test('an unrelated fixture must not run in the focused check', () => assert.fail
   const result = await runMerge(f, world, finalPR, 'publish-after-local-checks', [], {
     batch,
     publishOnly: true,
-    verifySuite({ head, workspace }) {
+    verifySuite({ head, tree, workspace }) {
       if (checks.some(({ kind }) => kind === 'full')) {
         assert.ok(
           checks.some(({ command }) => command?.includes(failedCommand[2])),
@@ -1686,7 +1988,6 @@ test('an unrelated fixture must not run in the focused check', () => assert.fail
       assert.equal(workspace.base, targetHead);
       assert.equal(git(workspace.checkout, 'merge-base', 'HEAD', targetHead), targetHead);
       if (!existsSync(join(workspace.checkout, 'test-fix.txt'))) {
-        const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
         const evidence = join(workspace.checkout, '.issues/evidence/failed-check.json');
         mkdirSync(dirname(evidence), { recursive: true });
         const nodeLog = join(dirname(evidence), 'factory.log');
@@ -1719,7 +2020,7 @@ test('an unrelated fixture must not run in the focused check', () => assert.fail
       }
       verified.add(head);
       suiteCheck.passed = true;
-      return [];
+      return passingFullSuite({ head, tree, workspace });
     },
     repair(error) {
       assert.deepEqual(writes, []);
@@ -1742,12 +2043,13 @@ test('an unrelated fixture must not run in the focused check', () => assert.fail
   const failedReplay = checks.findIndex(
     ({ kind, command }) => kind === 'focused' && JSON.stringify(command) === JSON.stringify(failedCommand)
   );
-  const passingReplay = checks.findLastIndex(
-    ({ kind, command }) => kind === 'focused' && JSON.stringify(command) === JSON.stringify(failedCommand)
+  const passingReplay = checks.findIndex(
+    ({ kind, command }, index) =>
+      index > failedReplay && kind === 'focused' && JSON.stringify(command) === JSON.stringify(failedCommand)
   );
   const finalSuite = checks.findLastIndex(({ kind }) => kind === 'full');
-  assert.equal(checks.filter(({ command }) => JSON.stringify(command) === JSON.stringify(browserCommand)).length, 3);
-  assert.equal(checks.filter(({ command }) => command === vitestCommand).length, 2);
+  assert.equal(checks.filter(({ command }) => JSON.stringify(command) === JSON.stringify(browserCommand)).length, 4);
+  assert.equal(checks.filter(({ command }) => command === vitestCommand).length, 3);
   assert.equal(checks.filter(({ kind }) => kind === 'full').length, 2);
   assert.ok(failedReplay >= 0, 'Factory replays the command from the retained failed check.');
   assert.ok(passingReplay > failedReplay, 'A materially changed repair retries the retained failed command.');
@@ -1762,17 +2064,20 @@ test('an unrelated fixture must not run in the focused check', () => assert.fail
     ({ phase, command }) => phase === 'focused-command' && JSON.stringify(command) === JSON.stringify(failedCommand)
   );
   const suiteIntervals = timing.intervals.filter(({ phase }) => /suite/.test(phase));
+  const browserIntervals = timing.intervals.filter(
+    ({ command }) => JSON.stringify(command) === JSON.stringify(browserCommand)
+  );
   assert.deepEqual(
-    timing.intervals
-      .filter(({ command }) => JSON.stringify(command) === JSON.stringify(browserCommand))
-      .map(({ status }) => status),
-    ['failed', 'passed', 'passed']
+    browserIntervals.map(({ status }) => status),
+    ['failed', 'passed', 'passed', 'passed']
   );
   assert.deepEqual(
     replayIntervals.map(({ status }) => status),
-    ['failed', 'passed']
+    ['failed', 'passed', 'passed']
   );
   assert.notEqual(replayIntervals[0].revision, replayIntervals[1].revision);
+  assert.equal(replayIntervals.at(-1).revision, result.result.head);
+  assert.equal(browserIntervals.at(-1).revision, result.result.head);
   assert.ok(suiteIntervals.some(({ status }) => status === 'failed'));
   assert.equal(checks.findLast(({ kind }) => kind === 'full').passed, true);
   t.diagnostic(JSON.stringify({ replays: replayIntervals, fullSuites: suiteIntervals }));
@@ -1859,7 +2164,7 @@ test('Boss batch recovery defers an isolated failure and its dependents, then re
   assert.equal(git(fault.checkout, 'rev-parse', 'HEAD'), batch.included.fault.head);
   assert.ok(world.prs.get(fault.number).merged_at);
   assert.equal(stored.delivery.tested.commit, world.prs.get(finalPR.number).head.sha);
-  assert.equal(stored.delivery.tested.verificationCommit, runs.at(-1).head);
+  assert.equal(stored.delivery.tested.commit, runs.at(-1).head);
   assert.equal(stored.delivery.merge.tree, runs.at(-1).tree);
   assert.equal(stored.delivery.revision, world.refs.get(target));
   assert.deepEqual(git(f.root, 'ls-tree', '--name-only', world.refs.get(target)).split('\n'), [
@@ -2504,16 +2809,32 @@ const conversationChild = {
   ].map(({ command }) => ({ check: command.join(' '), command })),
 };
 
-for (const coverage of ['missing', 'matching', 'reused']) {
+test('Boss suite reuse tracks the effective browser preflight record', (t) => {
+  const { root } = captureFixture(t);
+  const target = git(root, 'rev-parse', 'HEAD');
+  const candidate = { target, tree: git(root, 'rev-parse', 'HEAD^{tree}') };
+  const inputs = () => bossSuiteInputs({ checkout: root }, candidate, [repository])?.environment;
+  const installed = inputs();
+  assert.ok(installed);
+
+  const path = join(root, '.github/pr-repair-tests', bossBrowserChecks[0][1] + '.json');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ command: ['node', 'scripts/flow-browser.mjs', '--inbox-execution-status'] }));
+  assert.notEqual(inputs(), installed);
+  rmSync(path);
+  assert.equal(inputs(), installed);
+});
+
+for (const coverage of ['missing', 'matching', 'reused', 'refreshed-replay']) {
   test(`Boss batch Close retains its one child with ${coverage} feature proof`, { timeout: 15_000 }, async (t) => {
     const { root, service } = captureFixture(t);
     const targetRevision = git(root, 'rev-parse', 'HEAD');
     const verificationCommit = addChange(root, 'boss-conversation.txt');
     const tree = git(root, 'rev-parse', 'HEAD^{tree}');
-    const checkoutRevision =
-      coverage === 'reused'
-        ? git(root, 'commit-tree', tree, '-p', targetRevision, '-p', verificationCommit, '-m', 'Protected batch repair')
-        : verificationCommit;
+    const reusedSuite = ['reused', 'refreshed-replay'].includes(coverage);
+    const checkoutRevision = reusedSuite
+      ? git(root, 'commit-tree', tree, '-p', targetRevision, '-p', verificationCommit, '-m', 'Protected batch repair')
+      : verificationCommit;
     const revision = git(
       root,
       'commit-tree',
@@ -2527,7 +2848,7 @@ for (const coverage of ['missing', 'matching', 'reused']) {
     );
     git(root, 'branch', 'dev');
     git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
-    const candidate = { commit: checkoutRevision, tree, ...(coverage === 'reused' && { verificationCommit }) };
+    const candidate = { commit: checkoutRevision, tree, ...(reusedSuite && { verificationCommit }) };
     const result = conversationDelivery(root, candidate, revision, targetRevision, coverage);
     const closureRuns = [];
     const opts = conversationBatchOptions(result, closureRuns);
@@ -2914,15 +3235,16 @@ function conversationDelivery(root, candidate, revision, targetRevision, coverag
       },
     ];
     const scenarios = [{ name: flowBrowserScenarioNames['--boss-conversation'], passed: true }];
+    const replayHead = coverage === 'refreshed-replay' ? head : verificationCommit;
     receipt.browserReplays = [
       {
-        candidate: { head: verificationCommit, tree },
+        candidate: { head: replayHead, tree },
         command: browser,
         exit: 0,
         scenarios,
         log: retainFixture(root, 'boss-browser.log', 'Pass'),
         results: retainFixture(root, 'boss-browser.json', {
-          candidate: { revision: verificationCommit, tree, clean: true },
+          candidate: { revision: replayHead, tree, clean: true },
           command: browser,
           passed: true,
           results: scenarios,

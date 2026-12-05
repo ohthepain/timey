@@ -4,7 +4,16 @@ import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
-import { ciSuites } from './verify-ci-suites.mjs';
+import {
+  bossBrowserChecks,
+  bossStartupCheck,
+  bossStartupRecord,
+  ciSuites,
+  flowSuiteParts,
+  localDeliveryChecks,
+  prRepairPaths,
+  prRepairRecordPath,
+} from './verify-ci-suites.mjs';
 import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
 import {
   browserFixtureArgs,
@@ -55,9 +64,7 @@ const ciSuite = ciIndex < 0 ? null : args[ciIndex + 1];
 if (ciIndex >= 0 && (!Object.hasOwn(ciSuites, ciSuite) || staged || auditOnly || workChecks || step))
   throw Error('Run exactly one recognized CI suite using --ci-suite.');
 const suite = ciSuites[ciSuite];
-const stackBrowserParts = args.includes('--stack-browser-parts')
-  ? Object.entries(ciSuites).flatMap(([name, { flowPart }]) => (flowPart ? [[name, flowPart]] : []))
-  : [];
+const stackBrowserParts = args.includes('--stack-browser-parts') ? flowSuiteParts : [];
 const stackBrowserNames = new Set(stackBrowserParts.map(([name]) => name));
 const preflightBrowser = (name) => name.startsWith('boss-preflight-browser-');
 const isBrowserCheck = (name) =>
@@ -102,6 +109,7 @@ const report = {
   phases: [],
   checks: [],
   ...(ciSuite ? { ciSuite } : {}),
+  ...(stackBrowserParts.length && { invocation: [process.execPath, ...process.argv.slice(1)] }),
 };
 let failure = false;
 const cancellation = new AbortController();
@@ -124,6 +132,7 @@ function recordSkippedFallow() {
   report.phases.push({ name: 'fallow', startedAt });
   const log = join(reportDir, `${stamp}-fallow.log`);
   writeFileSync(log, 'Fallow audit skipped. Set TIMEY_FALLOW_ENFORCE=1 to enforce for this verification command.\n');
+  const finishedAt = new Date().toISOString();
   report.checks.push({
     name: 'fallow',
     passed: true,
@@ -131,10 +140,12 @@ function recordSkippedFallow() {
     command: ['skipped'],
     cwd: snapshot,
     log,
+    startedAt,
+    finishedAt,
     reasons: ['Fallow enforcement is disabled unless TIMEY_FALLOW_ENFORCE=1.'],
   });
   Object.assign(report.phases.at(-1), {
-    finishedAt: new Date().toISOString(),
+    finishedAt,
     passed: true,
     skipped: true,
   });
@@ -318,7 +329,7 @@ function verificationCommands() {
   };
   const names = ciSuite
     ? suite.checks.filter((name) => name !== 'fallow')
-    : [...(stackBrowserParts.length ? [] : ['browser']), 'factory', 'typecheck', 'tests', 'build'];
+    : [...(stackBrowserParts.length ? [] : ['browser']), ...localDeliveryChecks];
   return names.map((name) => [name, ...commands[name]]);
 }
 
@@ -357,16 +368,16 @@ async function runBatchDeliveryChecks() {
 }
 
 function savedRepair(name) {
-  const record = '.github/pr-repair-tests/' + name + '.json';
+  const record = prRepairRecordPath(name);
   const path = join(snapshot, record);
   return JSON.parse(readFileSync(existsSync(path) ? path : new URL('../' + record, import.meta.url), 'utf8'));
 }
 
 async function runBossBrowserPreflight() {
-  const listeners = savedRepair('factory-listener-fixtures');
+  const listeners = savedRepair(bossStartupRecord);
   const startup = listeners.expectedTests.find((name) => name.startsWith('Factory header '));
   await run(
-    'boss-preflight-startup',
+    bossStartupCheck,
     process.execPath,
     [
       '--test',
@@ -377,17 +388,12 @@ async function runBossBrowserPreflight() {
     ],
     { expectedCases: [startup], environment: { NODE_OPTIONS: '', NODE_TEST_CONTEXT: undefined } }
   );
-  for (const [name, manifest, environment] of [
-    ['classic-scrollbar', 'boss-97ef0fc9-project-discuss', { TIMEY_FLOW_BROWSER_CLASSIC_SCROLLBAR: '1' }],
-    ['sidebar-cleanup', 'boss-97ef0fc9-sidebar-labels-seal'],
-    ['inbox', 'boss-97ef0fc9-inbox-execution-status'],
-    ['import-readiness', 'flow-issue-nicknames'],
-  ]) {
+  for (const [name, manifest, environment] of bossBrowserChecks) {
     if (failure) break;
     const record = savedRepair(manifest);
     const [, ...args] = record.command;
     const expectedCases = args.map((arg) => flowBrowserScenarioNames[arg]).filter(Boolean);
-    await run('boss-preflight-browser-' + name, process.execPath, args, {
+    await run(name, process.execPath, args, {
       expectedCases,
       environment: { ...replayEnvironment(record.environment), ...environment },
     });
@@ -499,7 +505,7 @@ try {
     !bossCompatibility &&
     !failure &&
     report.changed_files.length &&
-    ['.github/pr-repair-tests', '.github/pr-repair-tests.json'].some((path) => existsSync(join(snapshot, path)))
+    prRepairPaths.some((path) => existsSync(join(snapshot, path)))
   )
     await run('affected-compatibility', process.execPath, [
       'scripts/pr-repair-tests.mjs',

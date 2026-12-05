@@ -15,23 +15,18 @@ const manifest = '.github/pr-repair-tests.json';
 const records = '.github/pr-repair-tests';
 const caseReporter = fileURLToPath(new URL('./pr-repair-case-reporter.mjs', import.meta.url));
 const args = process.argv.slice(2);
-const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
 const affected = args.includes('--affected');
+const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
+if (affected && !base) throw Error('Affected PR repair checks require --base.');
 const changed =
   base &&
   new Set(
     execFileSync(
       'git',
-      [
-        'diff',
-        '--name-only',
-        '--no-renames',
-        '-z',
-        ...(affected ? ['--cached', base] : [base, 'HEAD', '--', manifest, records]),
-      ],
-      {
-        encoding: 'utf8',
-      }
+      affected
+        ? ['diff', '--cached', '--name-only', '--no-renames', '-z', base]
+        : ['diff', '--name-only', '--diff-filter=ACMR', '-z', base, 'HEAD', '--', manifest, records],
+      { encoding: 'utf8' }
     ).split('\0')
   );
 

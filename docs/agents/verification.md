@@ -888,10 +888,12 @@ reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
-Work and local branch verification also select records whose manifest or test
-file changed. They validate replay arguments and run required Node cases before
-the delivery suite. Argument errors and missing cases have separate diagnostics,
-including when Node exits zero after running only the remaining cases.
+Work and local branch verification use the candidate snapshot index to select
+records whose manifest or command path changed. They validate replay arguments
+and run the required named Node cases before the delivery suite. Argument errors
+and missing cases have separate diagnostics, including when Node exits zero
+after running only the remaining cases. Browser sequences and nested Work
+checkpoints run through the delivery checks.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
 `node scripts/verify.mjs --work-checks --base <full failed base SHA>`.
 The replay keeps the failed checkpoint's base and strict checks.
