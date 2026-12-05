@@ -8,6 +8,9 @@ import { issueDependencyBlocker } from './flow-issue-dependencies.mjs';
 import { deliveryTarget, latestCurrentAttempt, requestBlock } from './flow-block-data.mjs';
 import { folderName } from './flow-store.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
+import { groupChildScopes, wasDetachedByMasterRun } from './issue-group.mjs';
+import { factoryProtocolRequirement, stackedProtocolBlocker } from './stacked-master.mjs';
+import { NightExecutionSkills } from './night-execution-skill.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { nightMergeFinishedAt, nightTimingReport, nightTimingScope, refreshNightTiming } from './flow-night-timing.mjs';
 
@@ -61,7 +64,15 @@ function recordDraft(row, result) {
 function recordMergedIssue(row, attempt, flow, merged) {
   Object.assign(row, { pr: merged.pr, url: flow.destination?.url });
   row.timing.finishedAt = nightMergeFinishedAt(attempt, merged);
-  end(row, 'merged', attempt.summary, 'Open the issue to review the result.');
+  end(row, 'merged', attempt.summary ?? 'Delivery was already confirmed.', 'Open the issue to review the result.');
+}
+
+function recordDeliveredRoute(row, flow) {
+  const delivered = mergedDelivery(flow);
+  if (!delivered) return false;
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  recordMergedIssue(row, (merge && latestCurrentAttempt(merge)) ?? {}, flow, delivered);
+  return true;
 }
 
 function recordMergeAttempt(row, block, attempt, flow) {
@@ -100,13 +111,37 @@ function blockNeedsAttention(row, block) {
 function attemptNeedsAttention(row, block) {
   const previous = latestCurrentAttempt(block);
   if (!previous) return false;
-  if (!previous.input && !unresolvedStatuses.has(previous.status)) return false;
-  end(row, 'paused', previous.summary, `Open ${block.label} to continue.`);
+  const input = pendingAttemptInput(previous);
+  if (![input, unresolvedStatuses.has(previous.status)].some(Boolean)) return false;
+  const question = input?.message;
+  end(row, 'paused', [previous.summary, question].filter(Boolean).join(' '), `Open ${block.label} to continue.`);
   return true;
 }
 
 function nextAction(block) {
   return retryableStatuses.has(latestCurrentAttempt(block)?.status) ? 'continue' : 'start';
+}
+
+function pendingAttemptInput(attempt) {
+  return attempt.input ?? attempt.result?.humanInput;
+}
+
+function shouldRetry(run, block, attempt) {
+  if (!attempt) return false;
+  const eligible = [!attempt.nightRetry, attempt.nightRunId === run.id, block.kind !== 'request'].every(Boolean);
+  return eligible && failedWithoutBlocker(attempt);
+}
+
+function failedWithoutBlocker(attempt) {
+  const { status, terminalStatus, inputRequestedAt, operationalBlocker, factoryBlocker, result } = attempt;
+  const blocked = [
+    pendingAttemptInput(attempt),
+    inputRequestedAt,
+    operationalBlocker,
+    factoryBlocker,
+    result?.mergeConfirmation,
+  ];
+  return [status, terminalStatus].includes('failed') && !blocked.some(Boolean);
 }
 
 function runKey(run) {
@@ -118,6 +153,7 @@ export class FlowOvernight {
     this.flows = flows;
     this.path = join(flows.store.directory, 'folder-night-runs.json');
     this.draftPath = join(flows.store.directory, 'project-night-drafts.json');
+    this.skills = new NightExecutionSkills(flows.service.root, flows.store.directory);
     this.plans = new Map();
     this.applyingPlans = new Set();
     this.running = new Map();
@@ -161,6 +197,7 @@ export class FlowOvernight {
     const { groups, runs } = nightTimingReport(this.observedRuns());
     return {
       folderRuns: this.currentReports(runs),
+      nightExecutionSkills: this.skills.view(),
       projectNightRuns: this.projectView(runs),
       nightTiming: { groups, history: runs.filter((run) => !run.project || run.hiddenAt).reverse() },
     };
@@ -176,6 +213,10 @@ export class FlowOvernight {
   owns(issueId, runId) {
     const owner = this.owners.get(issueId);
     return Boolean(owner && (runId === undefined || runId === owner.id));
+  }
+
+  executionSkill(runId) {
+    return runId && [...this.running.values()].find(({ id }) => id === runId)?.executionSkill;
   }
 
   attemptRunId(issueId) {
@@ -282,6 +323,9 @@ export class FlowOvernight {
     this.requireDraftAvailable(input.runId);
     const commands = {
       'project-night-save': () => this.saveDraft(input),
+      'project-night-read-skill': () => this.skills.read(input.skill),
+      'project-night-default-skill': () => this.updateSkill(() => this.skills.setDefault(input.skill)),
+      'project-night-create-skill': () => this.updateSkill(() => this.skills.create(input.name, input.markdown)),
       'project-night-close': () => this.closeTab(input.runId, input.revision),
       'project-night-delete': () => this.deleteReport(input.runId),
       'project-night-suggest': () => this.suggest(input),
@@ -290,6 +334,13 @@ export class FlowOvernight {
       'project-night-group': () => this.previewGroup(input.issueIds),
     };
     return commands[input.action]();
+  }
+
+  updateSkill(update) {
+    this.flows.service.ownServer();
+    const result = update();
+    this.flows.service.flowChanges?.notify();
+    return result;
   }
 
   requireDraftAvailable(id) {
@@ -342,10 +393,11 @@ export class FlowOvernight {
     );
   }
 
-  saveDraft({ runId, revision, issueIds, strategy }, plannerProposalId) {
+  saveDraft({ runId, revision, issueIds, strategy, executionSkillId }, plannerProposalId) {
     const drafts = this.drafts();
     const previous = this.editableDraft(runId, revision) || {};
     const basis = this.draftBasis(issueIds, strategy);
+    const override = this.draftSkillOverride(executionSkillId, previous.executionSkillId);
     const { id = randomUUID(), revision: savedRevision = 0 } = previous;
     const draft = {
       id,
@@ -353,6 +405,7 @@ export class FlowOvernight {
       status: 'draft',
       issueIds,
       strategy,
+      ...override,
       basis,
       ...(plannerProposalId && { plannerProposalId }),
       revision: savedRevision + 1,
@@ -362,6 +415,11 @@ export class FlowOvernight {
     writeJson(this.draftPath, { ...drafts, [id]: draft });
     this.flows.service.flowChanges?.notify();
     return draft;
+  }
+
+  draftSkillOverride(selected, saved) {
+    const skill = [selected, saved].find((id) => id !== undefined);
+    return skill ? { executionSkillId: this.skills.read(skill).id } : {};
   }
 
   editableDraft(id, revision) {
@@ -421,7 +479,11 @@ export class FlowOvernight {
       current.status === 'draft' && current.revision === revision && !this.running.has(id),
       'Review and save the current draft first.'
     );
-    const roster = this.roster(null, current.issueIds);
+    const roster = this.selectRoster(null, current.issueIds);
+    requireThat(
+      roster.some(({ issue }) => issue.state !== 'needs-approval'),
+      'Approve this issue before starting work.'
+    );
     requireThat(
       roster.every((entry, index) => identity(entry) === current.basis[index]),
       'A selected issue changed. Review and save the draft again before starting.'
@@ -437,6 +499,7 @@ export class FlowOvernight {
       ...(plan.project && { project: true, strategy: plan.strategy }),
       finishLine,
       status: 'running',
+      executionSkill: this.skills.read(plan.executionSkillId || undefined),
       startedAt: new Date().toISOString(),
       issues: roster.map(({ issue, flow }) => ({
         ...publicIssue(issue),
@@ -491,11 +554,34 @@ export class FlowOvernight {
       for (const row of run.issues) {
         if (!this.canAdvance(run)) break;
         await this.runIssue(run, row, basis.get(row.id));
+        this.queueDetachedChildren(run, row, basis);
       }
       if (!this.closed) this.finish(run);
     } finally {
       this.running.delete(runKey(run));
     }
+  }
+
+  queueDetachedChildren(run, row, basis) {
+    if (!this.canAdvance(run)) return;
+    const { entries } = this.flows.catalog.read();
+    for (const child of groupChildScopes(this.flows.selected(row.id))) {
+      if (
+        ![wasDetachedByMasterRun(child), child.detachedAt >= row.timing.startedAt, !basis.has(child.id)].every(Boolean)
+      )
+        continue;
+      const issue = this.flows.selected(child.id);
+      const flow = this.flows.read(issue, entries);
+      basis.set(child.id, identity({ issue, flow }));
+      run.issues.push({
+        ...publicIssue(issue),
+        status: 'queued',
+        detachedFrom: row.id,
+        detachmentReason: child.detach.reason,
+        timing: nightTimingScope(this.flows, issue, flow, entries),
+      });
+    }
+    this.save(run);
   }
 
   canAdvance(run) {
@@ -515,9 +601,9 @@ export class FlowOvernight {
   async runIssue(run, row, basis) {
     row.timing.startedAt = new Date().toISOString();
     try {
-      const [entry] = this.roster(run.folder, [row.id]);
-      requireThat(identity(entry) === basis, 'This issue changed after Night Run started.');
-      const blocker = await issueDependencyBlocker(this.flows, entry.issue, entry.flow);
+      const entry = this.unchangedEntry(run, row, basis);
+      if (recordDeliveredRoute(row, entry.flow)) return;
+      const blocker = await this.issueBlocker(row, entry);
       if (blocker) return end(row, 'paused', blocker, 'Review the issue dependencies before continuing.');
       this.owners.set(row.id, run);
       row.status = 'running';
@@ -528,6 +614,18 @@ export class FlowOvernight {
     } finally {
       this.release(run, row);
     }
+  }
+
+  unchangedEntry(run, row, basis) {
+    const [entry] = this.roster(row.detachedFrom ? null : run.folder, [row.id]);
+    requireThat(identity(entry) === basis, 'This issue changed after Night Run started.');
+    return entry;
+  }
+
+  async issueBlocker(row, { issue, flow }) {
+    const protocol =
+      row.detachedFrom && stackedProtocolBlocker({ factoryRequirement: factoryProtocolRequirement(issue.content) });
+    return protocol || issueDependencyBlocker(this.flows, issue, flow);
   }
 
   release(run, row) {
@@ -595,8 +693,15 @@ export class FlowOvernight {
       { wait: true }
     );
     if (!ran) return end(row, 'stopped', 'Queued Run stopped.', 'Resume the saved route when ready.');
-    if (this.canAdvance(run)) recordAttempt(row, block, this.flows.read(this.flows.selected(row.id), entries));
+    if (this.canAdvance(run)) this.afterBlock(run, row, block, entries);
     this.saveTiming(run, row);
+  }
+
+  afterBlock(run, row, block, entries) {
+    const flow = this.flows.read(this.flows.selected(row.id), entries);
+    const previous = savedAttempt(flow, block.id);
+    if (run.executionSkill && shouldRetry(run, block, previous)) return;
+    recordAttempt(row, block, flow);
   }
 
   restoreQueuedRun(ticket) {
@@ -649,7 +754,7 @@ export class FlowOvernight {
     await requireBossCheckpoint(this.flows.service, flow, block);
     if ([!this.canAdvance(run), blockNeedsAttention(row, block)].some(Boolean)) return;
     await this.runBlock(issue, flow, block, entries);
-    if (this.canAdvance(run)) recordAttempt(row, block, this.flows.read(this.flows.selected(row.id), entries));
+    if (this.canAdvance(run)) this.afterBlock(run, row, block, entries);
   }
 
   async runBlock(issue, flow, block, catalog) {

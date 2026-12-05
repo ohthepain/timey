@@ -17,7 +17,7 @@ import { createServer } from 'node:net';
 import { createServer as createHTTPServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
-import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
+import { checkFactoryInstallation, copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { retainReadiness } from './factory-deploy-readiness.mjs';
 import { deployFactory } from './factory-deploy.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
@@ -55,6 +55,7 @@ async function deploymentFixture(t, diagnosticFailures = false) {
   const summary = JSON.parse(readFileSync(verification, 'utf8'));
   Object.assign(summary, { base: revision, snapshot_tree: tree });
   writeFileSync(verification, JSON.stringify(summary));
+  checkFactoryInstallation(f.source.root);
   const port = await freePort(),
     url = 'http://127.0.0.1:' + port;
   const log = [];

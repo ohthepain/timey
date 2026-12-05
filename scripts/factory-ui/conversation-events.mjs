@@ -162,13 +162,17 @@ function closureEvents(issue, source) {
   const closure = issue.closure;
   if (!closure) return [];
   return [
-    factoryEvent(
-      'issue-closure',
-      [issue.id, closure.at, closure.reason],
-      closure.at,
-      `Issue closed as ${closure.label}. ${closure.details || ''}`,
-      source,
-      closure.reason
-    ),
+    {
+      ...factoryEvent(
+        'issue-closure',
+        [issue.id, closure.at, closure.reason],
+        closure.at,
+        `Issue closed as ${closure.label}. ${closure.details || ''}`,
+        { ...source, decisionSource: closure.source },
+        closure.reason
+      ),
+      actor: closure.source === 'auto-close-opt-in' ? 'factory' : closure.actor || 'factory',
+      role: 'Close',
+    },
   ];
 }

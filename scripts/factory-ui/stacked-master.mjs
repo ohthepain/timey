@@ -14,10 +14,14 @@ export function readStackReport({ evidence = [] }) {
   return JSON.parse(bytes);
 }
 
-function unavailable(child, protocol) {
-  if (!child.factoryRequirement) return null;
-  const required = Number(child.factoryRequirement);
-  if (!/^[1-9]\d*$/.test(child.factoryRequirement)) return 'The required Factory protocol is invalid.';
+export function factoryProtocolRequirement(content) {
+  return content.match(/^## Requires Factory protocol[ \t]*\r?\n(?:[ \t]*\r?\n)*([^\r\n]+)/m)?.[1].trim();
+}
+
+export function stackedProtocolBlocker({ factoryRequirement }, protocol = stackedFactoryProtocol) {
+  if (!factoryRequirement) return null;
+  const required = Number(factoryRequirement);
+  if (!/^[1-9]\d*$/.test(factoryRequirement)) return 'The required Factory protocol is invalid.';
   return required > protocol ? `Work requires Factory protocol ${required}. This run uses protocol ${protocol}.` : null;
 }
 
@@ -144,7 +148,7 @@ async function recoverByRemoval(children, integrated, io) {
 }
 
 function admissionFailure(child, protocol) {
-  return unavailable(child, protocol) ?? child.blockedReason;
+  return stackedProtocolBlocker(child, protocol) ?? child.blockedReason;
 }
 
 export async function runStackedMaster(children, io, protocol) {

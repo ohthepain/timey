@@ -220,6 +220,7 @@ export function refreshNightTiming(flows, run, row, observedUntil = now()) {
   timing.observedElapsedMs = elapsed(timing.startedAt, observedUntil);
   Object.assign(timing, workerTotals(timing.phases));
   timing.changedScope ||= timing.phases.some(({ phase }) => phase === 'detachment');
+  timing.resumed ||= timing.phases.some(({ phase }) => phase === 'work-retry');
   timing.phases.sort((a, b) => String(a.startedAt ?? '').localeCompare(b.startedAt ?? ''));
 }
 

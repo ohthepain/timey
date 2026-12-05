@@ -225,7 +225,16 @@ Starting the run uses its separate control and the saved draft's existing checks
 policy. The ordered list displays the run result and current issue status,
 with children below their master. Automatic Merge proceeds after GitHub
 confirms readiness. Human-first Merge waits for approval in the issue.
-Night Run history retains the reports from earlier runs.
+The project default is Default delivery. Choose a run override in **Plan**
+to use poteto-mode or a Markdown skill in `user/night-run-skills`. Use **Open Markdown**,
+**Copy Markdown**, or **Create project override** to inspect or customize the
+instructions. A started run retains the exact Markdown and hash it loaded.
+
+Default delivery uses the saved Retry control for a recoverable failure and
+continues the route after verification. A required approval or pending input
+pauses the affected issue while other eligible issues continue. The run lists
+children detached through Stacked Master, their retained blocker or reason,
+and the result of any independent continuation.
 See the [folder design](../plans/issue-folder-strategies.md) for the master issue's
 acceptance and detachment rules.
 

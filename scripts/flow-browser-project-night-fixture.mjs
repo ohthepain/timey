@@ -255,6 +255,33 @@ async function checkDraftTabs(page) {
   await page.locator('[data-night-tab="' + firstDraftId + '"][aria-selected="true"]').waitFor();
 }
 
+async function checkExecutionSkillControls(page, flows) {
+  const panel = page.locator('#project-night');
+  const source = page.getByRole('dialog', { name: 'Execution skill Markdown' });
+  assert.equal(await panel.locator('#night-default-skill').inputValue(), 'delivery');
+  await panel.getByRole('button', { name: 'Open Markdown' }).click();
+  await source.waitFor();
+  const markdown = await source.getByLabel('Markdown').inputValue();
+  assert.match(markdown, /Read the retained failure, checkout and evidence/);
+  await source.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await panel.getByRole('button', { name: 'Copy Markdown' }).click();
+  await panel.getByText('Markdown copied', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), markdown);
+
+  const dialog = page.getByRole('dialog', { name: 'Create project override' });
+  await panel.getByRole('button', { name: 'Create project override', exact: true }).click();
+  await dialog.getByLabel('Name', { exact: true }).fill('browser-delivery');
+  const custom = '# Browser delivery\n\nRetain test output.\n';
+  await dialog.getByLabel('Markdown', { exact: true }).fill(custom);
+  await dialog.getByRole('button', { name: 'Create and select' }).click();
+  await panel.getByText('Execution skill · browser-delivery').waitFor();
+  const id = await panel.locator('[data-night-tab][aria-selected="true"]').getAttribute('data-night-tab');
+  assert.equal(flows.overnight.projectRun(id).executionSkillId, 'project:browser-delivery');
+  assert.equal(flows.overnight.skills.read('project:browser-delivery').markdown, custom);
+  await panel.locator('#night-run-skill').selectOption('');
+}
+
 async function checkFinishedRunTab(page, flows) {
   const tab = page.locator('[data-night-tab][aria-selected="true"]');
   const id = await tab.getAttribute('data-night-tab');
@@ -538,6 +565,7 @@ export async function projectNightBrowserChecks({
     assert.equal((await moon.innerText()).trim(), '☾');
     await page.locator('#project-night').getByRole('heading', { name: 'Night Run' }).waitFor();
     await checkDraftTabs(page);
+    await checkExecutionSkillControls(page, flows);
     const rows = page.locator('#night-order > li');
     await add(page, awaitingApproval);
     await page.getByRole('button', { name: 'Save draft' }).click();

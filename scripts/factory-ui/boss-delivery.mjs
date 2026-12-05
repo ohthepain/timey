@@ -132,36 +132,61 @@ async function newMessages(store, writes) {
 }
 
 export async function waitForBoss(boss, request, signal, progress, checkpoint, timing) {
+  let previous;
   const requestSlot = () => boss.requestSlot(request);
-  const requestAdmission = () =>
-    timing
-      ? timing.measure('boss-slot-request', undefined, requestSlot, (granted) => ({
-          status: granted ? 'granted' : 'queued',
-        }))
-      : requestSlot();
-  signal.throwIfAborted();
-  if (await requestAdmission()) return;
-  await waitForAdmission(boss, false, progress);
+  const observeAdmission = async () => {
+    signal.throwIfAborted();
+    const granted = await (timing ? timing.bossSlotRequest(requestSlot, previous === undefined) : requestSlot());
+    if (granted) return true;
+    const target = (await boss.store.get(boss.key))?.value;
+    assertStoreState(
+      usesBossBatches(target) || !target?.cutoff,
+      'BOSS_CUTOFF',
+      'Morning cutoff paused Merge before it acquired the delivery slot.'
+    );
+    const wait = bossWait(target, request.attempt);
+    const signature = JSON.stringify(wait);
+    if (signature !== previous) {
+      previous = signature;
+      const changedAt = boss.store.now();
+      timing?.mark('boss-slot-state', { ...wait, changedAt, status: 'queued' });
+      progress(bossWaitMessage(wait, changedAt) + '\n', true);
+    }
+    return false;
+  };
+  if (await observeAdmission()) return;
   const wait = async () => {
     do {
       await delay(1000, undefined, { signal });
-      signal.throwIfAborted();
-      if (await requestAdmission()) return;
-      await waitForAdmission(boss, true, progress);
-    } while (true);
+    } while (!(await observeAdmission()));
   };
   if (checkpoint) await checkpoint('Waiting for the Boss Merge slot.', wait);
   else await wait();
 }
 
-async function waitForAdmission(boss, announced, progress) {
-  const { value } = await boss.store.get(boss.key);
-  assertStoreState(
-    usesBossBatches(value) || !value.cutoff,
-    'BOSS_CUTOFF',
-    'Morning cutoff paused Merge before it acquired the delivery slot.'
-  );
-  if (!announced) progress('Waiting for the Boss delivery slot.\n', true);
+function bossWait(target, attempt) {
+  const { queue = [], active = [], writes = {}, holder, hold, cutoff } = target ?? {};
+  const ownerAttempt = holder ?? active[0];
+  const ownerIssue = queue.find((item) => item.attempt === ownerAttempt)?.issue;
+  const next = queue.find((item) => item.state === 'waiting');
+  const queuedAt = queue.find((item) => item.attempt === attempt)?.queuedAt ?? null;
+  let operation = 'unknown';
+  if (Object.keys(writes).length) operation = 'GitHub write or reconciliation';
+  else if (ownerAttempt) operation = 'another Merge';
+  else if (hold) operation = 'delivery hold';
+  else if (cutoff) operation = 'morning cutoff';
+  else if (next && next.attempt !== attempt) operation = 'earlier queued contribution';
+  return { ownerAttempt: ownerAttempt ?? null, ownerIssue: ownerIssue ?? null, operation, queuedAt };
+}
+
+function bossWaitMessage({ ownerIssue, ownerAttempt, operation, queuedAt }, changedAt) {
+  const owner = ownerIssue ?? ownerAttempt;
+  const blocker = operation === 'unknown' ? 'blocking operation unknown' : operation;
+  return [
+    'Waiting for the Boss delivery slot: ' + blocker + (owner ? ' (owner ' + owner + ')' : '') + '.',
+    queuedAt ? 'Queued since ' + queuedAt + '.' : 'Queue entry time unknown.',
+    'Last observed change ' + changedAt + '.',
+  ].join(' ');
 }
 
 export async function assignmentFor(boss, attempt) {

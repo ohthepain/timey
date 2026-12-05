@@ -181,7 +181,6 @@ function exportMergeTimings(root, directory, attempts) {
 function exportMergeTiming(root, directory, { id, evidence = [], mergeTimingTail, confirmedOutcome }, name) {
   const file = evidence.find(({ key }) => key === 'mergeTiming');
   if (!file) return { unavailable: 'This Merge attempt has no retained timing evidence.' };
-  if (!mergeTimingTail?.length) return exportRepairAttachment(root, directory, file, name);
   return exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, confirmedOutcome });
 }
 
@@ -189,11 +188,31 @@ function exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, 
   try {
     const report = JSON.parse(readRetroEvidence(root, file));
     requireThat(report.attemptId === id, 'The retained timing does not match the saved Merge attempt.');
-    const timing = withMergeOutcome(report, mergeTimingTail, confirmedOutcome);
-    return { ...writeDiscussionEvidence(directory, name, JSON.stringify(timing, null, 2)), label: file.label };
+    const timing = mergeTimingTail?.length ? withMergeOutcome(report, mergeTimingTail, confirmedOutcome) : report;
+    const compact = compactBossPolls(timing);
+    return {
+      ...writeDiscussionEvidence(directory, name, JSON.stringify(compact, null, 2)),
+      sourceSha256: file.sha256,
+      label: file.label,
+    };
   } catch (error) {
     return { sha256: file.sha256, unavailable: error.message };
   }
+}
+
+function compactBossPolls(timing) {
+  const polls = timing.intervals.filter(({ phase, status }) => phase === 'boss-slot-request' && status === 'queued');
+  if (polls.length < 2) return timing;
+  const repeated = new Set(polls.slice(1));
+  return {
+    ...timing,
+    bossSlotPolling: {
+      queuedRequests: polls.length,
+      firstObservedAt: polls[0].startedAt,
+      lastObservedAt: polls.at(-1).finishedAt,
+    },
+    intervals: timing.intervals.filter((event) => !repeated.has(event)),
+  };
 }
 
 function exportDeliveryReceipts(root, directory, attempts) {

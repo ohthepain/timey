@@ -30,27 +30,37 @@ function runSummary(result, questions, run) {
 function runMessage(queue, run) {
   const result = run.result || {},
     questions = result.questions || [],
-    activity = activityForRun(run)
-      .slice(-24)
-      .map((entry) => {
-        const label = entry.kind === 'command' ? 'Command' : entry.kind === 'files' ? 'Files' : 'Assistant';
-        const text = String(entry.text || entry.command || '').trim();
-        return text ? `${label} (${entry.status || 'completed'}):\n${text}` : null;
-      })
-      .filter(Boolean)
-      .join('\n\n');
+    activity = runActivity(run);
   const summary = runSummary(result, questions, run);
   return {
     id: 'run:' + run.id,
-    actor: 'agent',
-    role: roleFor(queue, run),
+    ...runAttribution(queue, run, result.closure),
     kind: 'role-result',
     at: run.created,
     status: run.status,
-    source: { runId: run.id, threadId: run.threadId },
     body: redactValue(
       [summary, activity ? `Live work output:\n${activity}` : ''].filter(Boolean).join('\n\n').slice(0, 24000)
     ),
+  };
+}
+function runActivity(run) {
+  return activityForRun(run).slice(-24).map(describeRunActivity).filter(Boolean).join('\n\n');
+}
+function describeRunActivity(entry) {
+  const labels = { command: 'Command', files: 'Files' };
+  const label = labels[entry.kind] || 'Assistant';
+  const text = String([entry.text, entry.command].find(Boolean) ?? '').trim();
+  const status = [entry.status, 'completed'].find(Boolean);
+  return text ? `${label} (${status}):\n${text}` : null;
+}
+
+function runAttribution(queue, run, closure) {
+  const source = { runId: run.id, threadId: run.threadId };
+  if (!closure) return { actor: 'agent', role: roleFor(queue, run), source };
+  return {
+    actor: closure.source === 'auto-close-opt-in' ? 'factory' : closure.actor,
+    role: 'Close',
+    source: { ...source, decisionSource: closure.source },
   };
 }
 export function conversationTimeline(service, queue, issue) {
