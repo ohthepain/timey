@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { verifyBatch } from './boss-restart-hosted-proof.mjs';
 import { bossMessages } from './factory-ui/boss-chat.mjs';
 import { processBossRestarts } from './factory-ui/boss-restart.mjs';
 import { digest } from './factory-ui/common.mjs';
@@ -255,4 +256,68 @@ test('Factory defects on features and ordinary blockers on bugs do not request B
     await f.block(flows);
     assert.deepEqual(await flows.pendingBossRestarts(), []);
   }
+});
+
+test('hosted restart evidence requires independent repairs, a verified replacement, and a single saved retry', () => {
+  function recovered(kind, number) {
+    const revision = 'new-revision';
+    const previousRevision = 'old-revision';
+    const id = 'recovery-' + number;
+    return {
+      id,
+      kind,
+      repairIssueId: 'repair-' + number,
+      hosted: { number, revision },
+      status: 'confirmed',
+      stage: 'resumed',
+      capturedAt: '2026-12-05T12:05:00Z',
+      attempts: {
+        original: { id: 'blocked-' + number, status: 'blocked' },
+        continuations: [{ id: 'continued', status: 'completed', bossRestartId: id }],
+      },
+      resumed: { accepted: true, attemptId: 'continued' },
+      job: { revision, previousPid: 10, previousRevision },
+      restart: { status: 'ready', previous: { pid: 10, revision: previousRevision }, target: { revision }, pid: 11 },
+      observed: { outcome: 'ready', observed: { revision, pid: 11 } },
+      messages: Object.fromEntries(
+        ['request', 'repair', 'work', 'publish', 'merged', 'draining', 'restarted', 'resumed'].map((stage) => [
+          stage,
+          true,
+        ])
+      ),
+    };
+  }
+  const work = recovered('work', 101);
+  const merge = recovered('merge', 102);
+  const failure = {
+    ...recovered('merge', 103),
+    status: 'failed',
+    stage: 'failed',
+    attempts: { original: { id: 'blocked-103', status: 'blocked' }, continuations: [] },
+    resumed: undefined,
+    restart: { status: 'failed', previousStopped: true },
+    messages: { draining: true, failed: true },
+  };
+  const before = {
+    ...work,
+    status: 'pending',
+    stage: 'merged',
+    capturedAt: '2026-12-05T12:00:00Z',
+    attempts: { ...work.attempts, continuations: [] },
+  };
+  verifyBatch([work, merge, failure], before);
+  const duplicate = {
+    ...work,
+    attempts: { ...work.attempts, continuations: Array(2).fill(work.attempts.continuations[0]) },
+  };
+  const stale = { ...merge, observed: { outcome: 'ready', observed: { revision: 'old-revision', pid: 11 } } };
+  for (const [cases, checkpoint, expected] of [
+    [[duplicate, merge, failure], before, /exactly one saved continuation/],
+    [[work, stale, failure], before, /verified replacement/],
+    [[work, merge, { ...failure, resumed: work.resumed }], before, /still blocked/],
+    [[work, merge, { ...failure, restart: merge.restart }], before, /failed replacement/],
+    [[work, merge, { ...failure, hosted: merge.hosted }], before, /separate|own Boss fix PR/],
+    [[work, merge, failure], { ...before, repairIssueId: 'replacement-issue' }, /same issue, PR/],
+  ])
+    assert.throws(() => verifyBatch(cases, checkpoint), expected);
 });

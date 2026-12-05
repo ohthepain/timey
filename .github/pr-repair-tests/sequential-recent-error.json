@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Sequential Master resumes while keeping the prior blocker available",
+  "command": ["node", "scripts/flow-browser.mjs", "--sequential-master"],
+  "source": {
+    "runId": "47559943055",
+    "jobId": "145798989828",
+    "checkout": "e1b31e4d4adee5ca5485fa40b31730bb0b1aa591",
+    "tree": "4445b4b50ef62ae2f21af6533d8bb4ec708e83a3"
+  }
+}
