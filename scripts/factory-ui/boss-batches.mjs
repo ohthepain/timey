@@ -121,8 +121,9 @@ function addContribution(batch, issue, attemptId, result) {
   if (result.repaired && !batch.repairs.includes(issue)) batch.repairs.push(issue);
 }
 
-function contributionRecord(attemptId, { pr, revision, head, rejoin, mergedAt, slotWait, deliveryReceipt }) {
-  return { pr, revision, head, attemptId, mergedAt, slotWait, receiptSha256: deliveryReceipt?.sha256, rejoin };
+function contributionRecord(attemptId, { pr, revision, head, rejoin, mergedAt, slotWait, deliveryReceipt, batch }) {
+  const proof = batch?.proof;
+  return { pr, revision, head, attemptId, mergedAt, slotWait, receiptSha256: deliveryReceipt?.sha256, rejoin, proof };
 }
 
 export function assignedBatch(target, entry) {

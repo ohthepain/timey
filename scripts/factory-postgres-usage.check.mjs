@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import pg from 'pg';
@@ -47,6 +48,62 @@ async function postgresFixture(cleanup, output) {
   }
   return connectionString('usage_fixture');
 }
+
+test('a locked PostgreSQL monitor does not stall Factory connection checkout', async (context) => {
+  const output = mkdtempSync(join(tmpdir(), 'timey-postgres-monitor-lock-'));
+  const cleanup = [() => rmSync(output, { recursive: true, force: true })];
+  context.after(() => cleanup.forEach((close) => close()));
+  const connectionString = await postgresFixture(cleanup, output);
+
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+        import assert from 'node:assert/strict';
+        import { join } from 'node:path';
+        import { DatabaseSync } from 'node:sqlite';
+        import { createFactoryPool } from ${JSON.stringify(new URL('./factory-ui/stores/postgres-connection.mjs', import.meta.url).href)};
+        import { readPostgresCalls, resetPostgresCalls } from ${JSON.stringify(new URL('../src/server/postgres-call-history.mjs', import.meta.url).href)};
+
+        resetPostgresCalls();
+        const [connectionString, root] = process.argv.slice(1);
+        const pool = createFactoryPool({ connectionString, userEnv: 'FACTORY_USAGE_TEST_DB_USER' }, { root });
+        const lock = new DatabaseSync(join(process.env.XDG_STATE_HOME, 'timey', 'postgres-calls.sqlite'));
+        try {
+          const clients = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));
+          lock.exec('BEGIN EXCLUSIVE');
+          const queued = pool.query('SELECT 42 AS value');
+          const inFlight = clients.map(async (client, index) => {
+            try {
+              await Promise.all(Array.from({ length: index < 2 ? 2 : 1 }, () => client.query('SELECT 1')));
+            } finally {
+              client.release();
+            }
+          });
+          const [result, ...completed] = await Promise.allSettled([queued, ...inFlight]);
+          assert.ok(completed.every(({ status }) => status === 'fulfilled'), 'Checked-out queries must complete');
+          if (result.status === 'rejected') throw result.reason;
+          assert.equal(result.value.rows[0].value, 42);
+          lock.exec('ROLLBACK');
+          await pool.query('SELECT 1');
+          assert.equal(readPostgresCalls().calls[0].error, null, 'Monitoring resumes after the lock clears');
+        } finally {
+          lock.close();
+          await pool.end();
+        }
+      `,
+      connectionString,
+      output,
+    ],
+    {
+      env: { ...process.env, XDG_STATE_HOME: join(output, 'state'), FACTORY_USAGE_TEST_DB_USER: 'fixture' },
+      timeout: 15_000,
+      stdio: 'pipe',
+    }
+  );
+});
 
 async function makeTables(db) {
   await db.query(`CREATE SCHEMA factory;

@@ -45,6 +45,7 @@ function isSuite(interval) {
 
 function checkInsideSuite(check, suite) {
   if (check.phase !== 'local-suite-check') return false;
+  if (!['revision', 'tree', 'target'].every((key) => check[key] === suite[key])) return false;
   const start = Date.parse(check.startedAt);
   return start >= Date.parse(suite.startedAt) && start <= Date.parse(suite.finishedAt);
 }
@@ -75,11 +76,20 @@ function takeHostedJob(suite, hostedJobs) {
 function failingRuns(intervals, hostedJobs) {
   const rounds = [[]];
   const suites = new Set(suiteIntervals(intervals));
+  const aggregateRounds = [];
   for (const interval of intervals) {
     if (interval.phase === 'repair-request') rounds.push([]);
-    else appendSuite(rounds.at(-1), interval, suites, hostedJobs);
+    else {
+      const current = rounds.at(-1);
+      if (aggregateSuites.has(interval.phase)) aggregateRounds.push({ suite: interval, round: current });
+      appendSuite(suiteRound(aggregateRounds, interval, current), interval, suites, hostedJobs);
+    }
   }
   return rounds.filter((entries) => entries.some(isFailedSuite));
+}
+
+function suiteRound(aggregateRounds, interval, current) {
+  return aggregateRounds.findLast(({ suite }) => checkInsideSuite(interval, suite))?.round ?? current;
 }
 
 function appendSuite(round, interval, suites, hostedJobs) {

@@ -1,8 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { basename } from 'node:path';
+import { openLocalDiagnosticsDb } from '../../src/server/local-diagnostics-db.mjs';
 
 const context = new AsyncLocalStorage();
 const retained = 120;
@@ -64,10 +62,9 @@ function writeActivity(category, details) {
 
 function activityStore() {
   if (database) return database;
-  const directory = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'timey');
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(directory, 'diagnostics.sqlite'), { timeout: 500 });
-  db.exec(`
+  database = openLocalDiagnosticsDb(
+    'diagnostics.sqlite',
+    `
     CREATE TABLE IF NOT EXISTS diagnostic_activity (
       id INTEGER PRIMARY KEY,
       category TEXT NOT NULL,
@@ -120,9 +117,9 @@ function activityStore() {
         SELECT id FROM diagnostic_activity WHERE category = NEW.category ORDER BY id DESC LIMIT 1 OFFSET ${retained}
       );
     END;
-  `);
-  database = db;
-  return db;
+  `
+  );
+  return database;
 }
 
 export function withDiagnosticContext(root, details, operation) {
