@@ -941,7 +941,10 @@ async function exerciseSequentialRun({ page, poll, screenshot, master, rows, cal
   assert.deepEqual(new Set(calls[3].verification), new Set(order));
   assert.deepEqual(new Set(calls[3].scope), new Set(order));
   assert.deepEqual(new Set(calls.map(({ issueId }) => issueId)), new Set([master]));
-  await page.locator('#issue-blocker').waitFor({ state: 'hidden' });
+  const recentError = page.locator('#most-recent-error');
+  await recentError.getByText('Waiting for the fixture approval.', { exact: false }).waitFor();
+  await page.locator('#dismiss-recent-issue-error').click();
+  await recentError.waitFor({ state: 'hidden' });
 }
 
 async function assertSequentialWheel(page, active, inactive) {

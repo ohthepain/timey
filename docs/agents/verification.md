@@ -1963,3 +1963,59 @@ the external-chat command against a disposable server, replaces the service,
 replays the request, and reads back the saved scope and unstarted route. It checks
 project identity, preview refusal, strict request fields, and changed-request
 rejection without starting a provider turn.
+
+### Hosted Boss restart recovery proof
+
+Run this scenario on a separate Factory installation and disposable project with
+its own issue stores and port. Use a GitHub `factory-proof/` target that requires
+up-to-date checks and already contains the installed Factory revision. Configure
+the project's delivery target and GitHub App for that branch before creating any
+issues. Run the preflight from a checkout containing the proof script.
+
+```sh
+node scripts/boss-restart-hosted-proof.mjs "$project" "$repository" "$target" preflight
+```
+
+Prepare three bug issues that reproduce a controlled Factory defect: one in
+Work, one in Merge, and one that can reach a failed replacement. Reproduce
+against a fixture installation on the disposable branch. Keep each repair small,
+include the focused regression command, and leave the project's production
+installation and target untouched. The local fixture in
+`scripts/boss-restart.check.mjs` shows how to trigger each entry point. Its fake
+PR and readiness values are suitable for rehearsing the sequence locally, while
+the hosted scenario requires three real repair merges.
+
+1. Start the Work issue. Wait for Boss Chat to link the repair issue and for
+   GitHub to confirm its protected repair merge. Interrupt the isolated runner
+   after it saves `merged` and before it prepares the restart.
+   For a controlled reproduction, set a breakpoint immediately after the
+   `merged` write in `advanceDelivery` and stop the paused process.
+   Record the interruption time and old PID in the run notes. Save the pending
+   operation below, then restart the runner against the same project and
+   checkout. Let Boss finish the saved recovery and continue the original Work.
+2. Start the Merge issue. Let Boss publish, merge, drain and restart the
+   isolated listener. Wait for the new process to continue the saved Merge.
+3. Run the failed-replacement case last. After the repair checkout is prepared,
+   interrupt only the isolated replacement before it becomes ready. Retain the
+   supervisor receipt and logs. Start the prior isolated installation again
+   against the same project so Boss can record the failed receipt. Verify that
+   it leaves the original attempt blocked. Keep the evidence until verification finishes.
+
+Use the SHA-256 operation ID from the saved `boss-factory-recovery` coordination
+record for each issue. Its input identifies the source issue, Work or Merge
+block, original attempt, and linked repair issue. Capture the interrupted Work
+record before restarting its runner. After all three runs, export the proof.
+
+```sh
+script=scripts/boss-restart-hosted-proof.mjs
+node "$script" "$project" "$repository" "$target" snapshot "$work_operation" > before.json
+node "$script" "$project" "$repository" "$target" verify \
+  "$work_operation" "$merge_operation" "$failed_operation" before.json > boss-restart-proof.json
+```
+
+Keep the proof JSON and interruption notes with the issue. The export includes
+Boss Chat, the linked issues, GitHub's PR and required-check records, restart
+logs and receipts, and the original and resumed attempts. Verification checks
+that each recovery used a separate protected PR, the Work retry retained its
+original issue and PR, Work and Merge each resumed once on the verified
+replacement, and the failure left the original attempt blocked.
