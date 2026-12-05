@@ -227,7 +227,8 @@
   const sharedExplanation = 'The factory prepares a queue PR for the report. Local work is preserved.';
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
 
-  function closureProofSummary(subIssues, groupProof = {}, issueId) {
+  function closureProofSummary(subIssues, groupProof, issueId) {
+    if (!groupProof) return subIssueSummary(subIssues);
     const revisions = revisionProofSummary(groupProof.proofRevisions, issueId);
     if (groupProof.kind === 'boss-batch') return revisions + bossProofSummary(groupProof, issueId);
     return revisions + subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof.featureProof, issueId);
@@ -352,9 +353,8 @@
   }
 
   function subIssueSummary(subIssues, groupProof) {
-    const { children = [] } = groupProof;
     if (!subIssues?.length) return '';
-    const proof = new Map(children.map((row) => [row.id, row]));
+    const proof = new Map(groupProof?.children?.map((row) => [row.id, row]));
     const rows = subIssues.map((child) => subIssueRow(child, proof.get(child.id))).join('');
     return `<section aria-labelledby="closure-sub-issues"><h3 id="closure-sub-issues">Sub-issues</h3><p>Closing as Fixed also closes the attached sub-issues.</p>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
