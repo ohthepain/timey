@@ -261,7 +261,8 @@
       .filter(({ kind }) => kind !== 'work')
       .map((item) => revisionProofRow(item, issueId))
       .join('');
-    return proofSection('Delivery revisions', revisions) + proofSection('Evidence by revision', items);
+    const gap = proof.deliveryReplayGap ? `<p>${esc(proof.deliveryReplayGap)}</p>` : '';
+    return proofSection('Delivery revisions', revisions) + gap + proofSection('Evidence by revision', items);
   }
 
   const revisionProofLabels = {
@@ -270,6 +271,8 @@
     'issue-ci': 'Issue CI',
     'batch-ci': 'Batch CI',
   };
+
+  const environmentLabel = { 'browser-fixture': 'Local browser fixture' };
 
   const evidenceLabels = {
     'exact-commit': 'Exact delivered commit',
@@ -287,15 +290,25 @@
   function revisionProofRow(item, issueId) {
     const { source, command, evidence, attachmentGaps = [] } = item;
     const run = command ? ` · <code>${esc(command.join(' '))}</code>` : '';
-    const details = ciProofRows(item) + attachmentGaps.map(attachmentGapText).join('');
+    const details = scenarioRows(item) + ciProofRows(item) + attachmentGaps.map(attachmentGapText).join('');
     return `<li>${revisionProofMetadata(item)}${run}<p>${revisionText(source)}${proofLinks(issueId, evidence)}</p>${details ? `<ul>${details}</ul>` : ''}</li>`;
   }
 
-  function revisionProofMetadata({ kind, pr, status, relationship, batchRelationship, unavailable, ...item }) {
+  function revisionProofMetadata({
+    kind,
+    pr,
+    status,
+    relationship,
+    batchRelationship,
+    unavailable,
+    environment = {},
+    ...item
+  }) {
     return [
       revisionProofLabels[kind],
       pr && 'PR #' + pr,
       evidenceStatus(status),
+      environmentLabel[environment.kind],
       evidenceLabels[relationship],
       batchRelationship === 'same-tree' && 'Same tree as batch candidate',
       ...proofOrigin(item),
@@ -318,13 +331,20 @@
     return verdictLabels[status] ?? evidenceLabels[status] ?? status;
   }
 
-  function ciProofRows({ checks = [], jobs = [] }) {
-    return (checks.length ? checks : jobs).map(ciProofRow).join('');
+  function scenarioRows({ scenarios = [] }) {
+    return scenarios.map(({ name, passed }) => `<li>${esc(name)} · ${passed ? 'Passed' : 'Failed'}</li>`).join('');
   }
 
-  function ciProofRow({ name, context, conclusion, state }) {
+  function ciProofRows({ checks = [], jobs = [] }) {
+    const urls = new Map(jobs.map(({ name, url }) => [name, url]));
+    const rows = checks.length ? checks : jobs;
+    return rows.map((check) => ciProofRow({ url: urls.get(check.name ?? check.context), ...check })).join('');
+  }
+
+  function ciProofRow({ name, context, conclusion, state, url }) {
     const label = [name, context, 'CI check'].find(Boolean);
-    return `<li>${esc(label)} · ${esc(conclusion ?? state ?? 'Observed')}</li>`;
+    const reference = /^https:\/\/github\.com\//.test(url) ? `<a href="${esc(url)}">${esc(label)}</a>` : esc(label);
+    return `<li>${reference} · ${esc(conclusion ?? state ?? 'Observed')}</li>`;
   }
 
   function attachmentGapText({ file, status }) {

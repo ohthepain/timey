@@ -1,3 +1,4 @@
+import { closeDecisionAttribution } from '../factory-authorization.mjs';
 import { issueHistoryEvents } from './conversation-events.mjs';
 import { activityForRun, redactValue } from './activity.mjs';
 import { chatProgress } from './chat-progress.mjs';
@@ -57,10 +58,17 @@ function describeRunActivity(entry) {
 function runAttribution(queue, run, closure) {
   const source = { runId: run.id, threadId: run.threadId };
   if (!closure) return { actor: 'agent', role: roleFor(queue, run), source };
+  const attribution = closure.source ? closeDecisionAttribution(closure.source) : closure;
   return {
-    actor: closure.source === 'auto-close-opt-in' ? 'factory' : closure.actor,
+    actor: attribution.actor,
     role: 'Close',
-    source: { ...source, decisionSource: closure.source },
+    source: {
+      ...source,
+      decisionSource: closure.source,
+      authorization: attribution.authorization,
+      candidate: closure.candidate,
+      delivered: closure.delivered,
+    },
   };
 }
 export function conversationTimeline(service, queue, issue) {

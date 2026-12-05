@@ -1,3 +1,4 @@
+import { closeDecisionAttribution } from '../factory-authorization.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, requireThat, writeJson } from './common.mjs';
@@ -86,17 +87,12 @@ function recordAcceptanceCheck(service, queue, issue, check, revision, automatic
   }
 }
 function acceptanceDecision(automatic) {
-  return automatic
-    ? {
-        source: 'auto-close-opt-in',
-        actor: 'factory',
-        result: 'Factory accepted the recorded result under the saved auto-close opt-in.',
-      }
-    : {
-        source: 'manual',
-        actor: 'human',
-        result: 'I accept the recorded result. No verification of later source changes is implied.',
-      };
+  return {
+    ...closeDecisionAttribution(automatic ? 'auto-close-opt-in' : 'manual'),
+    result: automatic
+      ? 'Factory accepted the recorded result under the saved auto-close opt-in.'
+      : 'I accept the recorded result. No verification of later source changes is implied.',
+  };
 }
 
 function updatedChecklist(value, id, result) {
