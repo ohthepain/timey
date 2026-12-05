@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Boss repair starts on first failure and reuses the completed suite on protected Retry",
+  "expectedTests": [
+    "Protected Boss batch Retry reuses a checked repair on its refreshed commit",
+    "Final Boss publication starts repair while an original candidate check is still running"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Protected Boss batch Retry reuses a checked repair on its refreshed commit|Final Boss publication starts repair while an original candidate check is still running)$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "source": {
+    "attemptId": "7c013f29-952a-4d2f-924d-a66ce85ec823",
+    "checkout": "9d8ca83fe7d20b18f653f42a05b5c5637ba25564",
+    "tree": "0ce320d276f06ce985ce4247b7999006f557deac"
+  }
+}

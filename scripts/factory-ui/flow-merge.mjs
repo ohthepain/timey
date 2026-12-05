@@ -3,6 +3,7 @@ import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-repl
 import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
+import { bossSuiteInputs, readBossSuite, saveBossSuite } from './boss-local-suite.mjs';
 import {
   batchProvider,
   batchRepairExpectation,
@@ -805,7 +806,10 @@ function fetchBatchHead(ctx, workspace, invoke, state) {
 
 async function adoptBatchHead(ctx, workspace, pr, invoke, state) {
   const local = headOf(workspace);
-  if (local === pr.head.sha) return;
+  if (local === pr.head.sha) {
+    await recoverAdoptedRepair(ctx, workspace, state, local);
+    return;
+  }
   const remote = await fetchBatchHead(ctx, workspace, invoke, state);
   if (remote !== pr.head.sha) throw pending('Waiting for the final PR to observe the integration branch.');
   if (includesCommit(workspace, local, remote)) return;
@@ -813,6 +817,16 @@ async function adoptBatchHead(ctx, workspace, pr, invoke, state) {
   await checkRefreshedBatchRepair(ctx, workspace, state, local, remote);
   requireBatchFastForward(workspace, local, remote);
   await invoke('git', ['merge', '--ff-only', remote]);
+}
+
+async function recoverAdoptedRepair(ctx, workspace, state, head) {
+  if (state.inspectedBatchHead === head) return;
+  const {
+    parents: [, prepared],
+  } = commitIdentity(workspace, head);
+  if (prepared && savedBatchRepairExpectation(workspace, prepared))
+    await checkRefreshedBatchRepair(ctx, workspace, state, prepared, head);
+  state.inspectedBatchHead = head;
 }
 
 function requireBatchFastForward(workspace, local, remote) {
@@ -831,11 +845,13 @@ async function checkRefreshedBatchRepair(ctx, workspace, state, local, remote) {
   const expected = batchRepairExpectation(workspace, ctx, state.folder, repair, saved);
   await requireBatchRepairMerge(provider, repair.merge_commit_sha, repair, expected);
   requireThat(remote === repair.merge_commit_sha, 'The protected batch head differs from the checked repair merge.');
+  state.batchRepairSource = { head: remote, prepared: local };
+  state.inspectedBatchHead = remote;
 }
 
 async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state) {
   const { head, target, tree } = state.candidate;
-  const verified = verifiedBatchIdentity(workspace, state, head, target);
+  verifiedBatchIdentity(workspace, state, head, target);
   requireBatchLineage(state.batchFinal, workspace, head);
   const { remote } = deliveryTarget(ctx.flow);
   const base = pr.head.sha;
@@ -878,13 +894,7 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
     timing
   );
   const expected = batchRepairExpectation(workspace, ctx, state.folder, repair);
-  const actual = await requireBatchRepairMerge(provider, revision, repair, expected);
-  state.verifiedBatchUpdate = {
-    head: actual.commit,
-    tree: actual.tree,
-    target,
-    verificationCommit: verified.verificationCommit ?? verified.commit,
-  };
+  await requireBatchRepairMerge(provider, revision, repair, expected);
   throw pending('Refreshing the final PR after the protected batch update.');
 }
 
@@ -993,10 +1003,6 @@ function receiptReplays(state, commit) {
     bossContributions: state.bossContributions,
     bossChecks: state.bossContributions && records.map(({ check }) => check).filter(Boolean),
   };
-}
-
-function verifiedReplayCommit({ batchDelivery, head }) {
-  return batchDelivery?.tested?.verificationCommit ?? head;
 }
 
 function repairReplayOrigin(workspace, state, head) {
@@ -1152,7 +1158,7 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     state.repairHistory.browserProof(candidate) ?? priorRepairBrowserProof(service.root, ctx.block.attempts, candidate);
   const { checks = [], target: comparisonTarget } = result;
   const browser = state.browser.get(candidate.commit);
-  const replayCommit = verifiedReplayCommit(result);
+  const replayCommit = result.head;
   return {
     candidate,
     delivered,
@@ -1372,17 +1378,84 @@ async function checkBatchCandidate(service, ctx, workspace, options, state) {
   const { head, target } = state.candidate;
   const identity = head + ':' + target;
   if (!needsBatchVerification(state, identity)) return;
-  ctx.onProgress('Running full local batch verification after focused repair checks.\n', true);
   requireBatchLineage(state.batchFinal, workspace, head);
   const folder = join(state.folder, 'boss-batch-' + identity.replace(':', '-'));
-  const evidence = await checkBatchSuite(service, ctx, workspace, options, state, folder);
-  state.evidence.push(...evidence);
+  await checkBatchSuite(service, ctx, workspace, options, state, folder);
   if (state.rejoin) await checkRejoiningContribution(ctx, workspace, options, state, folder);
   requireCleanCandidate(workspace, head);
   state.batchChecked = identity;
 }
 
 async function checkBatchSuite(service, ctx, workspace, options, state, folder) {
+  const { head } = state.candidate;
+  const inputs = currentBossSuiteInputs(ctx, workspace, state);
+  const reused =
+    inputs &&
+    (await state.timing.measure(
+      'local-suite-evidence',
+      timingOf(state.candidate),
+      () => reuseBossSuite(ctx, workspace, state, inputs, folder),
+      (reuse) => ({ status: reuse ? 'reused' : 'unavailable' })
+    ));
+  if (reused) return;
+  ctx.onProgress('Running full local batch verification after focused repair checks.\n', true);
+  const evidence = await runBatchSuiteWithRepair(service, ctx, workspace, options, state, folder);
+  requireCleanCandidate(workspace, head);
+  saveCurrentBossSuite(ctx, workspace, state, inputs, evidence);
+  state.batchSuiteSource = undefined;
+  state.evidence.push(...evidence);
+}
+
+function saveCurrentBossSuite(ctx, workspace, state, inputs, evidence) {
+  if (inputs && JSON.stringify(inputs) === JSON.stringify(currentBossSuiteInputs(ctx, workspace, state)))
+    saveBossSuite(workspace, state.candidate.head, inputs, ctx.attempt.id, evidence);
+}
+
+function currentBossSuiteInputs(ctx, workspace, state) {
+  if (state.batchFinal)
+    return bossSuiteInputs(workspace, state.candidate, [
+      state.repository,
+      state.batchFinal.id,
+      state.workspaceBranch,
+      deliveryTarget(ctx.flow).branch,
+    ]);
+}
+
+function reuseBossSuite(ctx, workspace, state, inputs, folder) {
+  const active = ctx.block.attempts.filter(({ invalidatedAt }) => !invalidatedAt).map(({ id }) => id);
+  const attempts = [...active, ctx.attempt.id];
+  const { head } = state.candidate;
+  const repair = state.batchRepairSource;
+  const sources = repair?.head === head ? [head, repair.prepared] : [head];
+  const saved = sources.map((source) => readBossSuite(workspace, source, inputs, attempts)).find(Boolean);
+  if (!saved) return false;
+  recordBossSuiteReuse(ctx, state, saved, folder);
+  return true;
+}
+
+function recordBossSuiteReuse(ctx, state, saved, folder) {
+  const candidate = timingOf(state.candidate);
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, 'reused-local-suite.json');
+  writeJson(path, { candidate, source: saved });
+  const evidence = {
+    path,
+    sha256: digest(readFileSync(path)),
+    key: 'reusedLocalSuite',
+    label: 'Reused Boss local suite',
+  };
+  state.evidence.push(evidence, { ...saved.report, label: 'Original Boss verification summary' });
+  state.batchSuiteSource = saved.head;
+  state.timing.mark('local-suite-reused', {
+    ...candidate,
+    verificationCommit: saved.head,
+    fromAttemptId: saved.attempt,
+    evidence: [evidence],
+  });
+  ctx.onProgress('Reusing the completed Boss local suite from ' + saved.head.slice(0, 12) + '.\n', true);
+}
+
+async function runBatchSuiteWithRepair(service, ctx, workspace, options, state, folder) {
   const candidate = state.candidate;
   const verificationWorkspace = { ...workspace, base: candidate.target };
   let early;
@@ -1564,10 +1637,6 @@ function needsPublishedBatchCheck(provider, pr, state, key) {
 async function checkLocalMergeEvidence(service, ctx, workspace, options, state) {
   const { head, target } = state.candidate;
   recordVerificationGate(state, head, target);
-  if (verifiedBatchUpdate(state, head, target, state.candidate.tree)) {
-    requireCleanCandidate(workspace, head);
-    return;
-  }
   await checkMergeCandidate(ctx, workspace, options, state, head, target);
   await prepareFocusedEvidence(service, ctx, workspace, head, options, state);
   await checkBossCompatibility(ctx, workspace, options, state);
@@ -2579,18 +2648,11 @@ async function recordFinalBatch(state, ctx, workspace, provider, result) {
   );
 }
 
-function verifiedBatchUpdate(state, head, target, tree) {
-  const update = state.verifiedBatchUpdate;
-  if (!update) return;
-  if ([update.head === head, update.target === target, update.tree === tree].every(Boolean)) return update;
-}
-
 function verifiedBatchIdentity(workspace, state, head, target) {
   const identity = commitIdentity(workspace, head);
-  const update = verifiedBatchUpdate(state, head, target, identity.tree);
-  if (state.batchChecked === head + ':' + target) return identity;
-  requireThat(update, 'The landed batch has no matching full suite result.');
-  return { ...identity, verificationCommit: update.verificationCommit };
+  requireThat(state.batchChecked === head + ':' + target, 'The landed batch has no matching full suite result.');
+  const verificationCommit = state.batchSuiteSource;
+  return { ...identity, ...(verificationCommit && verificationCommit !== head && { verificationCommit }) };
 }
 
 async function confirmFinalBatch(boss, ctx, provider, result, tested) {

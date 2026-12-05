@@ -8,6 +8,13 @@ import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { commandSummary } from './checks.mjs';
 
 export const workVerificationScript = fileURLToPath(new URL('../verify.mjs', import.meta.url));
+export const stackVerificationArgs = (base, browserPreflight) => [
+  workVerificationScript,
+  '--stack-browser-parts',
+  '--base',
+  base,
+  ...(browserPreflight ? ['--boss-browser-preflight'] : []),
+];
 const dependencyRetryLimit = 3;
 const dependencyRecoveryPath = (checkout) => join(checkout, '.issues/evidence/dependency-recovery.json');
 const saveDependencyRecovery = (path, recovery) => {
@@ -244,13 +251,7 @@ async function runStackSuite(ctx, workspace, folder, invoke, onFailure, browserP
   try {
     const output = await invoke(
       process.execPath,
-      [
-        workVerificationScript,
-        '--stack-browser-parts',
-        '--base',
-        workspace.base,
-        ...(browserPreflight ? ['--boss-browser-preflight'] : []),
-      ],
+      stackVerificationArgs(workspace.base, browserPreflight),
       'Running the assembled stack full suite.',
       { factoryVerification: true, environment: notice?.environment }
     );
