@@ -27,9 +27,12 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createFactoryServer } from './factory-ui/http.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { handoffRestart, waitForPrevious } from './factory-ui/restart-process.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 
 const option = (flag) => process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : '';
 await waitForPrevious(Number(option('--after-pid')));
@@ -61,11 +64,33 @@ server.listen(Number(option('--port')), '127.0.0.1', () => {
   if (process.send) service.bossBusy = () => busy;
   process.send?.({ url: address(), instance: server.instanceId });
 });
-process.on('message', (input) => {
+process.on('message', async (input) => {
   if (input.merge) service.autoRestart.enqueue(input.merge);
+  else if (input.state) await setQueueState(input.state);
   else busy = input.busy;
   process.send({ acknowledged: true });
 });
+async function setQueueState({ target, issue, run }) {
+  const stores = await ensureProjectStores(service, { display: true });
+  const queue = bossRunQueue(stores.coordination);
+  if (target) {
+    const boss = new BossDelivery(stores.coordination, target.repository, target.branch);
+    await boss.update((value) => Object.assign(value, target));
+  }
+  if (issue) {
+    const { id, branch, revision } = issue;
+    const report = '---\\nid: ' + id + '\\ntitle: ' + id + '\\nstate: backlog\\ncreated: 2026-11-22T12:00:00Z\\n---\\n\\n## Original request\\n\\nRestart queue fixture.\\n';
+    const flow = { issueId: id, target: { remote: 'origin', branch }, destination: { branch }, blocks: [] };
+    if (revision) flow.merged = { branch, revision, pr: 1 };
+    const key = 'flows/' + id;
+    const previous = await stores.coordination.get(key);
+    if (previous) {
+      await stores.coordination.commit('test-deliver-' + id, [{ key, revision: previous.revision }], [{ key, value: flow }]);
+    } else await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
+  }
+  if (run?.issueId) await queue.request({ issueId: run.issueId });
+  if (run?.cancel) await queue.cancel(run.cancel);
+}
 process.once('SIGTERM', () => {
   service.close();
   server.closeAllConnections();
@@ -227,10 +252,10 @@ async function liveStatus(fixture, phase, reason) {
   await waitFor(async () => {
     const { pid, revision, server } = await readRuntime(fixture.url);
     if ((server.autoRestart?.phase ?? null) !== phase) return false;
+    if (reason && !reason.test(server.autoRestart.reason)) return false;
     assert.equal(pid, fixture.child.pid);
     assert.equal(revision, fixture.initial);
     assert.deepEqual(fixture.speech(), []);
-    if (reason) assert.match(server.autoRestart.reason, reason);
     return true;
   }, phase || 'no pending restart');
   return (await readRuntime(fixture.url)).server.autoRestart;
@@ -263,6 +288,53 @@ test('Restart server clears the full Auto-restart queue at the same revision and
   assert.deepEqual(JSON.parse(readFileSync(join(directory, 'boss-auto-restart.json'), 'utf8')), []);
   assert.equal(JSON.parse(readFileSync(join(directory, 'auto-restart-settings.json'), 'utf8')).autoRestart, true);
   assert.deepEqual(f.speech(), []);
+});
+
+test('Boss restarts once at the last delivered batch after every queue clears for that target', async (t) => {
+  const f = await startFixture(t);
+  const revision = updateFile(f.upstream, 'tracked.txt', 'last batch\n', 'Deliver the second batch');
+  const request = { id: 'first-batch', repository, remote: 'origin', branch, revision: f.revision };
+  const first = { included: { first: {} }, delivery: { revision: f.revision } };
+  const second = { included: { second: {} } };
+  const target = { repository, branch, managed: true, batches: [first, second] };
+  const issue = { id: 'outstanding', branch };
+  const unrelated = { id: 'another-target', branch: 'another-target' };
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
+  await f.send({ busy: true });
+  await f.send({ state: { target } });
+  await f.send({ state: { issue: unrelated, run: { issueId: unrelated.id } } });
+  await f.send({ merge: { ...request, id: 'unrelated-batch', branch: unrelated.branch } });
+  await f.send({ merge: request });
+  await f.send({ busy: false });
+  await liveStatus(f, 'pending', /remaining Boss batches/);
+
+  second.delivery = { revision };
+  target.queue = [{ issue: issue.id, state: 'paused', attempt: 'outstanding-merge' }];
+  await f.send({ state: { target } });
+  await liveStatus(f, 'pending', /merge queue/);
+
+  target.queue = [];
+  await f.send({ state: { target, issue, run: { issueId: issue.id } } });
+  await liveStatus(f, 'pending', /outstanding issues and Run requests/);
+  await f.send({ state: { run: { cancel: issue.id } } });
+  await delay(2400);
+  await liveStatus(f, 'pending', /outstanding issues and Run requests/);
+
+  await f.send({ state: { issue: { ...issue, revision }, run: { issueId: issue.id } } });
+  await delay(2400);
+  await liveStatus(f, 'pending', /outstanding issues and Run requests/);
+  await f.send({ state: { run: { cancel: issue.id } } });
+
+  await waitFor(async () => {
+    try {
+      const { pid, server } = await readRuntime(f.url, () => {}, false, { timeoutMs: 500 });
+      return pid !== f.child.pid && server.autoRestart?.branch === unrelated.branch && f.speech().length === 2;
+    } catch {
+      return false;
+    }
+  }, 'a healthy replacement at the final batch revision');
+  assert.equal((await readRuntime(f.url)).revision, revision);
+  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), revision);
 });
 
 test('Boss waits for idle, preserves blocked checkouts, and speaks across a healthy Factory replacement', async (t) => {

@@ -3842,6 +3842,15 @@ try {
   await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () =>
     bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot })
   );
+  if (process.argv.includes('--animation-frames')) {
+    await check(flowBrowserScenarioNames['--animation-frames'], () =>
+      page.waitForFunction(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
+        undefined,
+        { timeout: 5_000 }
+      )
+    );
+  }
   assert.ok(!ciPart || results.length, 'The Flow browser CI part did not execute any scenarios.');
   passed = true;
 } catch (error) {

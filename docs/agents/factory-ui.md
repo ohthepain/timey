@@ -1,19 +1,22 @@
 # Local factory UI
 
 The Factory settings gear opens **General** first. **Auto-restart** is off by
-default. Switch it on and save to restart this Factory after Boss successfully
-merges a batch, including a one-issue batch, through the existing merge flow.
-Factory displays a pending banner while Boss is busy. Once idle, Factory
-fast-forwards the installed checkout on the target branch to the confirmed
-merge commit. Boss speaks on the Factory host before shutdown and again after
-the replacement is listening. Speech uses `say` on macOS and `espeak` on other
-hosts.
+default. Switch it on and save to restart this Factory after Boss finishes
+delivery to a target branch. The pending banner shows what Factory is waiting
+for. Factory waits until every batch with contributions for that branch has a
+confirmed delivery and the branch has no outstanding issues, Run requests,
+merge queue entries, or unresolved merge writes. Issues already delivered to
+the target can stay open for acceptance. Once the branch is clear and Factory
+is idle, Factory fast-forwards its installed checkout on that branch to the
+latest confirmed batch merge. Boss speaks on the Factory host before shutdown
+and again after the replacement is listening. Speech uses `say` on macOS and
+`espeak` on other hosts.
 A blocked update keeps Factory running. The banner explains the blocker and
 offers **Retry checkout update** after it is resolved. If the checkout has
 local changes, save those changes before retrying. If Git has an unfinished
-operation, inspect it in the installed checkout. Every successful Factory startup
-clears all saved Auto-restart requests and their warnings. Use **Restart server**
-to clear the queue on the current checkout, including at the same revision.
+operation, inspect it in the installed checkout. An automatic restart clears
+the requests for the updated target. Use **Restart server** to clear all saved
+Auto-restart requests on the current checkout, including at the same revision.
 Future Boss merges can still request a restart when Auto-restart is on.
 
 The **Issues** category edits tracked execution defaults in root `folder.md`.
@@ -937,6 +940,11 @@ details, and the page shows them after closure. Reopening preserves the decision
 in history.
 Changed reports or reason lists invalidate an open decision. In Flow, manual
 Close records the decision, runs Retro if selected, then starts Cleanup.
+Close archives logs referenced by retained Work proof before Cleanup removes
+the issue checkout. It can resolve relative Work log paths under the checkout's
+`.issues/evidence/` folder. The archive keeps the Work revision and tree, checks
+any recorded SHA-256, and hashes logs that have no recorded digest. Missing
+files appear as gaps in the Close record.
 If Retro stops, open its block and choose **Retry Retro** or **Continue to
 Cleanup**. Cleanup can also be retried from its block.
 Cleanup can remove a clean Stacked Master worktree when its registered path

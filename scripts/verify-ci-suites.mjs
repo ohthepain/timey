@@ -15,6 +15,21 @@ export const flowSuiteParts = Object.entries(ciSuites).flatMap(([name, { flowPar
 );
 export const localDeliveryChecks = ['factory', 'typecheck', 'tests', 'build'];
 
+export const prRepairPaths = ['.github/pr-repair-tests', '.github/pr-repair-tests.json'];
+export const bossStartupCheck = 'boss-preflight-startup';
+export const bossStartupRecord = 'factory-listener-fixtures';
+export const prRepairRecordPath = (name) => prRepairPaths[0] + '/' + name + '.json';
+export const bossBrowserChecks = [
+  [
+    'boss-preflight-browser-classic-scrollbar',
+    'boss-97ef0fc9-project-discuss',
+    { TIMEY_FLOW_BROWSER_CLASSIC_SCROLLBAR: '1' },
+  ],
+  ['boss-preflight-browser-sidebar-cleanup', 'boss-97ef0fc9-sidebar-labels-seal'],
+  ['boss-preflight-browser-inbox', 'boss-97ef0fc9-inbox-execution-status'],
+  ['boss-preflight-browser-import-readiness', 'flow-issue-nicknames'],
+];
+
 export const ciSuiteNames = new Set([
   ...Object.values(ciSuites).map(({ name }) => name),
   'Non-browser tests (2/2)',

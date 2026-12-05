@@ -4,23 +4,38 @@ import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
-import { ciSuites, flowSuiteParts, localDeliveryChecks } from './verify-ci-suites.mjs';
 import {
+  bossBrowserChecks,
+  bossStartupCheck,
+  bossStartupRecord,
+  ciSuites,
+  flowSuiteParts,
+  localDeliveryChecks,
+  prRepairPaths,
+  prRepairRecordPath,
+} from './verify-ci-suites.mjs';
+import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+import {
+  browserFixtureArgs,
   ciResultEnvironment,
   ciTestArguments,
   flowResults,
   publishCITestResults,
   publishLocalFailures,
+  replayEnvironment,
 } from './verify-test-results.mjs';
 import { execFileSync } from 'node:child_process';
 import {
   cpSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -42,6 +57,7 @@ const requiredAudit = staged || workChecks;
 const writeFormat = workChecks && args.includes('--write-format');
 const step = args.includes('--step');
 const bossCompatibility = args.includes('--boss-compatibility');
+const bossBrowserPreflight = args.includes('--boss-browser-preflight');
 const baseIndex = args.indexOf('--base');
 const ciIndex = args.indexOf('--ci-suite');
 const ciSuite = ciIndex < 0 ? null : args[ciIndex + 1];
@@ -50,16 +66,21 @@ if (ciIndex >= 0 && (!Object.hasOwn(ciSuites, ciSuite) || staged || auditOnly ||
 const suite = ciSuites[ciSuite];
 const stackBrowserParts = args.includes('--stack-browser-parts') ? flowSuiteParts : [];
 const stackBrowserNames = new Set(stackBrowserParts.map(([name]) => name));
+const preflightBrowser = (name) => name.startsWith('boss-preflight-browser-');
 const isBrowserCheck = (name) =>
   stackBrowserNames.has(name) ||
+  preflightBrowser(name) ||
   ['browser', 'flow-browser', 'timey-browser', 'boss-merge-browser', workMergeBrowser].includes(name);
 // Preserve the source index (including an alternate hook index), but never leak
 // repository-local Git variables into the disposable clone or child checks.
 const sourceEnv = { ...process.env };
 const localResults = sourceEnv.TIMEY_FACTORY_LOCAL_RESULTS;
+const firstFailure = stackBrowserParts.length && sourceEnv.TIMEY_FACTORY_FIRST_FAILURE;
+let savedFirstFailure = false;
 const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
+delete isolatedEnv.TIMEY_FACTORY_FIRST_FAILURE;
 const localVariables = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).trim().split('\n');
 for (const key of localVariables) delete isolatedEnv[key];
 for (const key of Object.keys(isolatedEnv)) if (/^GIT_CONFIG_(KEY|VALUE)_/.test(key)) delete isolatedEnv[key];
@@ -78,7 +99,8 @@ mkdirSync(reportDir, { recursive: true });
 const stamp = new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID();
 const testResultOutput = join(snapshot, '.issues/evidence', stamp + '-tests');
 const browserOutput = join(snapshot, '.issues/evidence', stamp + '-browser');
-const browserOutputFor = (output, name) => (stackBrowserNames.has(name) ? join(output, name) : output);
+const browserOutputFor = (output, name) =>
+  stackBrowserNames.has(name) || preflightBrowser(name) ? join(output, name) : output;
 const report = {
   revision: head,
   checkpoint: ciSuite ? 'ci-suite' : workChecks ? 'work' : staged ? 'commit' : step ? 'step' : 'verification',
@@ -144,19 +166,20 @@ function browserEvidence(name) {
   };
 }
 
-function recordCheck(name, command, result) {
+function recordCheck(name, command, result, runner) {
   const log = join(reportDir, `${stamp}-${name}.log`);
   const output = [result.stdout, result.stderr, result.error].filter(Boolean).join('');
   writeFileSync(log, output);
-  const { audit, ...details } = checkAssessment(name, result);
+  const { audit, ...details } = assessSelectedCheck(name, result, runner.expectedCases, output);
   const evidence = browserEvidence(name);
   if (audit) writeFileSync(log + '.json', JSON.stringify(audit, null, 2) + '\n');
   failure ||= !details.passed;
-  report.checks.push({
+  const check = {
     name,
     ...details,
     exit: result.status,
     command,
+    ...runner,
     cwd: snapshot,
     log,
     ...evidence,
@@ -164,11 +187,41 @@ function recordCheck(name, command, result) {
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
     timedOut: result.timedOut,
-  });
+  };
+  report.checks.push(check);
   const checkName = evidence.failedScenarios?.join(', ') || name;
   console.log(`${details.passed ? 'PASS' : 'FAIL'} ${checkName}: ${log}`);
   if (!details.passed) printCheckFailure(checkName, output, log, details.reasons);
-  return details.passed;
+  return { check, output };
+}
+
+function assessSelectedCheck(name, result, selected, output) {
+  const details = checkAssessment(name, result);
+  const missing = details.passed ? missingSelectedCases(name, selected, output) : [];
+  return missing.length ? { passed: false, reasons: ['Required cases did not pass: ' + missing.join(', ')] } : details;
+}
+
+function missingSelectedCases(name, selected, output) {
+  if (!selected?.length) return [];
+  const passed = preflightBrowser(name)
+    ? flowResults(join(browserOutputFor(browserOutput, name), 'flow'))
+        .filter(({ status }) => status === 'passed')
+        .map(({ name }) => name)
+    : Array.from(output.matchAll(/^ok \d+ - (.+)$/gm), ([, name]) => name);
+  return selected.filter((name) => !passed.includes(name));
+}
+
+function saveFirstFailure(check, output) {
+  if (savedFirstFailure || cancellation.signal.aborted || !actionableCheckFailure(check, output)) return;
+  const { revision, snapshot_tree, base } = report;
+  const temporary = firstFailure + '.tmp';
+  writeFileSync(temporary, JSON.stringify({ revision, snapshot_tree, base, checks: [check] }), { mode: 0o600 });
+  renameSync(temporary, firstFailure);
+  savedFirstFailure = true;
+}
+
+function actionableCheckFailure(check, output) {
+  return !check.passed && Number.isInteger(check.exit) && !/listen (EPERM|EACCES)|PREFLIGHT_/i.test(output);
 }
 
 function printCheckFailure(name, output, log, reasons = []) {
@@ -192,29 +245,36 @@ function verificationEnvironment(name) {
   };
 }
 
-async function run(name, command, commandArgs) {
+async function run(name, command, commandArgs, { expectedCases, environment = {} } = {}) {
   if (cancellation.signal.aborted) throw Error('Verification cancelled. No remaining checks were started.');
   const startedAt = new Date().toISOString();
   const phase = { name, startedAt };
   report.phases.push(phase);
   console.log(`START ${name}: ${[command, ...commandArgs].join(' ')}`);
+  const runnerArgs = browserFixtureArgs(commandArgs, environment);
   const result = await runVerificationProcess(
     command,
-    commandArgs,
+    runnerArgs,
     {
       cwd: snapshot,
       signal: cancellation.signal,
       streamOutput: true,
       timeoutMs,
       encoding: 'utf8',
-      env: verificationEnvironment(name),
+      env: { ...verificationEnvironment(name), ...environment },
     },
     join(reportDir, `${stamp}-${name}.log`)
   );
-  const passed = recordCheck(name, [command, ...commandArgs], result);
+  const { check, output } = recordCheck(name, [command, ...commandArgs], result, {
+    environment: replayEnvironment({ ...isolatedEnv, ...environment }),
+    runnerCommand: [command, ...runnerArgs],
+    timeoutMs,
+    expectedCases,
+  });
+  if (firstFailure) saveFirstFailure(check, output);
   Object.assign(phase, {
     finishedAt: new Date().toISOString(),
-    passed,
+    passed: check.passed,
   });
   if (result.timedOut)
     throw Error(
@@ -232,7 +292,19 @@ function copySourceFile(name) {
   else cpSync(source, destination, { recursive: true, dereference: false });
 }
 
-const bin = (name) => join(root, 'node_modules', '.bin', name);
+const bin = (name) => join(firstFailure ? snapshot : root, 'node_modules', '.bin', name);
+
+function exportDependencies(workspace = '') {
+  const source = join(root, workspace, 'node_modules');
+  const destination = join(snapshot, workspace, 'node_modules');
+  if (firstFailure)
+    cpSync(realpathSync(source), destination, {
+      recursive: true,
+      verbatimSymlinks: true,
+      mode: constants.COPYFILE_FICLONE,
+    });
+  else symlinkSync(source, destination, 'dir');
+}
 
 function factoryVerificationCommand() {
   const factory = ['pnpm', 'run', 'test:factory'];
@@ -270,7 +342,9 @@ async function checkExecutionPreflight() {
 
 async function runVerificationChecks() {
   if (ciSuite !== 'early') await checkExecutionPreflight();
-  return bossCompatibility ? runBossCompatibilityChecks() : runDeliveryChecks();
+  if (bossCompatibility) return runBossCompatibilityChecks();
+  if (bossBrowserPreflight) return runBatchDeliveryChecks();
+  return runDeliveryChecks();
 }
 
 async function runWorkMergeChecks() {
@@ -286,6 +360,44 @@ async function runDeliveryChecks() {
   if (collectTestResults) mkdirSync(testResultOutput, { recursive: true });
   await runStackBrowserParts();
   for (const [name, command, ...args] of verificationCommands()) await run(name, command, args);
+}
+
+async function runBatchDeliveryChecks() {
+  await runBossBrowserPreflight();
+  if (!failure) await runDeliveryChecks();
+}
+
+function savedRepair(name) {
+  const record = prRepairRecordPath(name);
+  const path = join(snapshot, record);
+  return JSON.parse(readFileSync(existsSync(path) ? path : new URL('../' + record, import.meta.url), 'utf8'));
+}
+
+async function runBossBrowserPreflight() {
+  const listeners = savedRepair(bossStartupRecord);
+  const startup = listeners.expectedTests.find((name) => name.startsWith('Factory header '));
+  await run(
+    bossStartupCheck,
+    process.execPath,
+    [
+      '--test',
+      '--test-reporter=tap',
+      '--test-reporter-destination=stdout',
+      '--test-name-pattern=^' + startup + '$',
+      'scripts/factory-header.check.mjs',
+    ],
+    { expectedCases: [startup], environment: { NODE_OPTIONS: '', NODE_TEST_CONTEXT: undefined } }
+  );
+  for (const [name, manifest, environment] of bossBrowserChecks) {
+    if (failure) break;
+    const record = savedRepair(manifest);
+    const [, ...args] = record.command;
+    const expectedCases = args.map((arg) => flowBrowserScenarioNames[arg]).filter(Boolean);
+    await run(name, process.execPath, args, {
+      expectedCases,
+      environment: { ...replayEnvironment(record.environment), ...environment },
+    });
+  }
 }
 
 function runBossCompatibilityChecks() {
@@ -363,12 +475,10 @@ try {
   }
   const workspaces = workspacePackages(snapshot);
   dependencyPreflight(root, snapshot, workspaces);
-  symlinkSync(join(root, 'node_modules'), join(snapshot, 'node_modules'), 'dir');
+  exportDependencies();
   // Workspace-local dependency versions must follow the exported source too.
-  for (const workspace of workspaces) {
-    const installed = join(root, workspace, 'node_modules');
-    if (existsSync(installed)) symlinkSync(installed, join(snapshot, workspace, 'node_modules'), 'dir');
-  }
+  for (const workspace of workspaces)
+    if (existsSync(join(root, workspace, 'node_modules'))) exportDependencies(workspace);
   git(snapshot, 'add', '--all');
   report.snapshot_tree = git(snapshot, 'write-tree').trim();
   report.changed_files = git(snapshot, 'diff', '--cached', '--name-only', '-z', base).split('\0').filter(Boolean);
@@ -389,6 +499,20 @@ try {
     if (fallowEnforced()) await run('fallow', fallowCommand, fallowArgs);
     else recordSkippedFallow();
   }
+  if (
+    !auditOnly &&
+    !ciSuite &&
+    !bossCompatibility &&
+    !failure &&
+    report.changed_files.length &&
+    prRepairPaths.some((path) => existsSync(join(snapshot, path)))
+  )
+    await run('affected-compatibility', process.execPath, [
+      'scripts/pr-repair-tests.mjs',
+      '--affected',
+      '--base',
+      base,
+    ]);
   if (!auditOnly && !workChecks && !failure) await runVerificationChecks();
   if (!auditOnly && workMerge && !failure) await runWorkMergeChecks();
 } catch (error) {

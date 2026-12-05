@@ -1,17 +1,13 @@
-import { mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { openLocalDiagnosticsDb } from './local-diagnostics-db.mjs';
 
 const empty = { reads: 0, writes: 0, calls: [] };
 let database;
 
 function history() {
   if (database) return database;
-  const directory = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'timey');
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(directory, 'postgres-calls.sqlite'), { timeout: 500 });
-  db.exec(`
+  database = openLocalDiagnosticsDb(
+    'postgres-calls.sqlite',
+    `
     CREATE TABLE IF NOT EXISTS postgres_totals (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       reads INTEGER NOT NULL,
@@ -32,9 +28,9 @@ function history() {
       UPDATE postgres_totals SET reads = reads + (NEW.kind = 'read'), writes = writes + (NEW.kind = 'write');
       DELETE FROM postgres_calls WHERE id NOT IN (SELECT id FROM postgres_calls ORDER BY id DESC LIMIT 30);
     END;
-  `);
-  database = db;
-  return db;
+  `
+  );
+  return database;
 }
 
 export function startPostgresCall({ kind, operation, source, startedAt }) {

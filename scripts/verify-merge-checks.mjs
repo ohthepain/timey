@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { flowBrowserCiParts, flowBrowserOrderModifier, isFlowBrowserSelector } from './browser-scenario-policy.mjs';
 
 const fullFactory = 'test:factory';
+export const maximumFocusedArguments = 30;
 const aggregateScripts = new Set([fullFactory, 'test:browser', 'test:flow', 'test:flow:browser']);
 const localPath = (value) => /^(?![/-])(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+$/.test(value);
 const nodeTestFile = (value) => localPath(value) && /\.(?:mjs|cjs|js)$/.test(value);
@@ -15,7 +16,11 @@ function checkTrailingArguments(args, accepts, reject, rule, start = 0) {
 function checkNodeTests(args, reject) {
   checkTrailingArguments(
     args,
-    (arg) => nodeTestFile(arg) || arg.startsWith('--test-name-pattern='),
+    (arg) =>
+      nodeTestFile(arg) ||
+      arg.startsWith('--test-name-pattern=') ||
+      /^--test-reporter=(?:spec|tap|dot)$/.test(arg) ||
+      /^--test-reporter-destination=(?:stdout|stderr)$/.test(arg),
     reject,
     'Use a local JavaScript test file or --test-name-pattern=<pattern>.'
   );
@@ -125,7 +130,8 @@ function requireFocusedCommand(argv, commandIndex, browserPolicy) {
     const value = index < argv.length ? ` ${JSON.stringify(argv[index])}` : ' is missing';
     throw Error(`${prefix}, argument ${index + 1}${value}. ${rule}`);
   }
-  if (argv.length > 30) reject(30, 'Use at most 30 arguments per command.');
+  if (argv.length > maximumFocusedArguments)
+    reject(maximumFocusedArguments, `Use at most ${maximumFocusedArguments} arguments per command.`);
   for (const [index, arg] of argv.entries()) checkArgument(arg, index, reject);
   checkFocusedCommand(argv, reject, browserPolicy);
   return argv;
