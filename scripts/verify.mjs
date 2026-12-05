@@ -245,6 +245,15 @@ function verificationEnvironment(name) {
   };
 }
 
+function needsFactoryImportPreflight(files) {
+  return (
+    existsSync(join(snapshot, 'scripts/factory-installation-fixture.mjs')) &&
+    files.some((path) =>
+      /^(src\/server\/|scripts\/factory-ui(?:\/|\.mjs$)|scripts\/factory-installation-fixture\.mjs$)/.test(path)
+    )
+  );
+}
+
 async function run(name, command, commandArgs, { expectedCases, environment = {} } = {}) {
   if (cancellation.signal.aborted) throw Error('Verification cancelled. No remaining checks were started.');
   const startedAt = new Date().toISOString();
@@ -487,6 +496,9 @@ try {
   Object.assign(report.phases.at(-1), { finishedAt: new Date().toISOString(), passed: true });
   if (!auditOnly && (!ciSuite || ciSuite === 'early')) await checkFormatting(base);
   if (failure) throw Error('Fix changed-file formatting before continuing verification.');
+  if (workChecks && !auditOnly && needsFactoryImportPreflight(report.changed_files))
+    await run('factory-installation-import', process.execPath, ['scripts/factory-installation-fixture.mjs']);
+  if (failure) throw Error('Fix the copied Factory installation before running behavioral checks.');
   // Tests may substitute the pinned binary without changing node_modules.
   const fallowCommand = isolatedEnv.TIMEY_FALLOW_COMMAND || bin('fallow');
   const fallowArgs = ['audit', '--base', base, '--format', 'json'];

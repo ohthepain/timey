@@ -126,6 +126,7 @@
     const route = new URL(location.href).searchParams;
     let runId = route.get('run') || view.read('night-run', '');
     let issueIds = [];
+    let executionSkillId = '';
     let snapshot;
     let group;
     let chat;
@@ -157,8 +158,11 @@
       return [...(run.issueIds || run.issues.map(({ id }) => id))];
     }
 
+    const savedOverride = (run) => run?.executionSkillId || '';
+
     function restore(run) {
       snapshot = run;
+      executionSkillId = savedOverride(run);
       issueIds = run ? savedOrder(run) : [];
       $('night-strategy').value = run?.strategy || 'same-blast-radius';
       dirty = false;
@@ -257,7 +261,9 @@
 
     function resultMarkup(result, issues) {
       if (!result) return '';
-      const summary = [result.status, result.block, result.summary].filter(Boolean).join(' · ');
+      const summary = [result.status, result.block, result.summary, result.detachmentReason]
+        .filter(Boolean)
+        .join(' · ');
       return `<p>${escape(summary)}</p>${timingDetails(result.timing, issues)}`;
     }
 
@@ -284,8 +290,91 @@
       );
       renderPlanControls(editable, data.newActionsPaused);
       renderRunControls();
+      renderSkills(data.nightExecutionSkills, editable);
       renderPlanner(data.newActionsPaused);
     }
+
+    function effectiveSkillId(settings = index().nightExecutionSkills) {
+      return [snapshot?.executionSkill?.id, executionSkillId, settings?.defaultId].find(Boolean);
+    }
+
+    function renderSkills(settings, editable) {
+      $('night-skill-controls').hidden = !settings;
+      if (!settings) return;
+      const options = settings.options
+        .map(({ id, name }) => `<option value="${escape(id)}">${escape(name)}</option>`)
+        .join('');
+      const projectDefault = $('night-default-skill');
+      view.render(projectDefault, options);
+      projectDefault.value = settings.defaultId;
+      projectDefault.disabled = Boolean(pending);
+      const override = $('night-run-skill');
+      view.render(override, '<option value="">Use project default</option>' + options);
+      override.value = executionSkillId;
+      override.disabled = !editable || Boolean(pending);
+      renderSkillActions(settings, editable);
+    }
+
+    function renderSkillActions(settings, editable) {
+      const current = [snapshot?.executionSkill, settings.options.find(({ id }) => id === effectiveSkillId(settings))];
+      const skill = current.find(Boolean);
+      $('night-effective-skill').textContent = skill
+        ? 'Execution skill · ' + skill.name
+        : 'Execution skill unavailable';
+      $('night-open-skill').disabled = $('night-copy-skill').disabled = [!skill, pending].some(Boolean);
+      $('night-new-skill').disabled = [!editable, pending].some(Boolean);
+    }
+
+    function currentSkill() {
+      return snapshot?.executionSkill || flowAction('project-night-read-skill', { skill: effectiveSkillId() });
+    }
+
+    $('night-default-skill').onchange = (event) => {
+      const skill = event.target.value;
+      void perform(async () => {
+        await flowAction('project-night-default-skill', { skill });
+        await changed();
+      });
+    };
+    $('night-run-skill').onchange = (event) => {
+      executionSkillId = event.target.value;
+      dirty = true;
+      render();
+    };
+    $('night-open-skill').onclick = () =>
+      void perform(async () => {
+        const skill = await currentSkill();
+        $('night-skill-version').textContent = [skill.sourcePath, skill.sha256].join(' · ');
+        $('night-skill-markdown').value = skill.markdown;
+        $('night-skill-source').showModal();
+      });
+    $('night-copy-skill').onclick = () =>
+      void perform(async () => {
+        const skill = await currentSkill();
+        await navigator.clipboard.writeText(skill.markdown);
+        $('night-skill-status').textContent = 'Markdown copied';
+      });
+    $('night-new-skill').onclick = () =>
+      void perform(async () => {
+        const skill = await currentSkill();
+        $('night-skill-form').reset();
+        $('night-skill-new-markdown').value = skill.markdown;
+        $('night-skill-create').showModal();
+      });
+    $('night-skill-cancel').onclick = () => $('night-skill-create').close();
+    $('night-skill-form').onsubmit = (event) => {
+      event.preventDefault();
+      void perform(async () => {
+        const skill = await flowAction('project-night-create-skill', {
+          name: $('night-skill-name').value,
+          markdown: $('night-skill-new-markdown').value,
+        });
+        executionSkillId = skill.id;
+        dirty = true;
+        $('night-skill-create').close();
+        await persistDraft();
+      });
+    };
 
     function syncRun(current) {
       if (!current || pending) return;
@@ -299,7 +388,10 @@
 
     function syncStartedRun(current) {
       if (snapshot?.status === 'draft' || !snapshot) restore(current);
-      else snapshot = current;
+      else {
+        snapshot = current;
+        issueIds = savedOrder(current);
+      }
     }
 
     function runStatus() {
@@ -594,6 +686,7 @@
         revision: snapshot?.revision,
         issueIds,
         strategy: strategy(),
+        executionSkillId,
       });
       runId = saved.id;
       view.write('night-run', runId);

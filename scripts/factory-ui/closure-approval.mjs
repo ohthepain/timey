@@ -7,7 +7,7 @@ import { retainClosingRegistry } from './closure-registry.mjs';
 import { recordedResult, validateRecordedEvidence } from './recorded-result.mjs';
 import { afterReportWrite } from './stores/report-access.mjs';
 
-export function recordClosingApproval(service, queue, issue, savedArtifact) {
+export function recordClosingApproval(service, queue, issue, savedArtifact, automatic) {
   const artifact = savedArtifact || recordedResult(queue, issue);
   validateRecordedEvidence(queue, artifact);
   requireActualObservations(issue);
@@ -18,7 +18,7 @@ export function recordClosingApproval(service, queue, issue, savedArtifact) {
       const selected = latest.issues.find((entry) => entry.id === id);
       const check = (selected.human_checks || []).find(closureJudgment);
       return check
-        ? afterReportWrite(recordAcceptanceCheck(service, latest, selected, check, artifact.revision), () =>
+        ? afterReportWrite(recordAcceptanceCheck(service, latest, selected, check, artifact.revision, automatic), () =>
             next(readQueue(service.root))
           )
         : latest;
@@ -41,11 +41,16 @@ function acceptableCriterion(issue, criterion) {
   if (['passed', 'skipped'].includes(criterion.status)) return true;
   return (issue.human_checks || []).some((check) => check.id === criterion.human_check_id && closureJudgment(check));
 }
-function recordAcceptanceCheck(service, queue, issue, check, revision) {
-  const run = service.store.add({ id: 'final-acceptance' }, 'plan-decision', revision || queue.head);
+function recordAcceptanceCheck(service, queue, issue, check, revision, automatic) {
+  const choice = acceptanceDecision(automatic);
+  const run = service.store.add(
+    { id: 'final-acceptance', closureSource: choice.source },
+    'plan-decision',
+    revision || queue.head
+  );
   const path = join(service.store.directory, run.id + '-acceptance.json');
-  const result = 'I accept the recorded result. No verification of later source changes is implied.';
-  writeJson(path, { actor: 'human', issueId: issue.id, checkId: check.id, revision, result });
+  const { result } = choice;
+  writeJson(path, { ...choice, issueId: issue.id, checkId: check.id, revision });
   const record = updatedChecklist(issue.plan_verification, check.id, result);
   try {
     return afterReportWrite(
@@ -60,7 +65,7 @@ function recordAcceptanceCheck(service, queue, issue, check, revision) {
           human_check_update: {
             ...check,
             status: 'passed',
-            revision: revision || check.revision || queue.head,
+            revision: [revision, check.revision, queue.head].find(Boolean),
             result,
             evidence_refs: [path],
           },
@@ -80,6 +85,20 @@ function recordAcceptanceCheck(service, queue, issue, check, revision) {
     throw error;
   }
 }
+function acceptanceDecision(automatic) {
+  return automatic
+    ? {
+        source: 'auto-close-opt-in',
+        actor: 'factory',
+        result: 'Factory accepted the recorded result under the saved auto-close opt-in.',
+      }
+    : {
+        source: 'manual',
+        actor: 'human',
+        result: 'I accept the recorded result. No verification of later source changes is implied.',
+      };
+}
+
 function updatedChecklist(value, id, result) {
   if (!value) return null;
   const record = structuredClone(value);

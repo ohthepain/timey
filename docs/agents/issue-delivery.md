@@ -67,6 +67,11 @@ when Factory records delivery. Each message links to the PR and the issues in
 the batch at that point. Coordination outcome links open the specific reply in
 The Boss chat.
 
+The Merge progress describes the observed slot owner or blocking operation,
+when the contribution queued, and when its wait state last changed. Retrospective
+timing keeps the wait and grant boundaries, observed handoffs, and unknown spans.
+Repeated unchanged requests are summarized.
+
 ## Default draft PR handoff
 
 Implement within the approved scope, attempt relevant checks once for each changed

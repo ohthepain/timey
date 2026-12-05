@@ -1181,8 +1181,9 @@ and attachment history for issue views.
 `folder-strategies.mjs` owns strategy prompt reads, explicit copies to user Markdown,
 and folder strategy selection. `folder-operations.mjs` runs scoped AI searches and
 preview-bound per-issue Start and Archive actions, retaining individual outcomes.
-`flow-overnight.mjs` runs the approved folder selection to the Merge confirmation
-and retains the run report. After Request completes, its owning run can adopt
+`flow-overnight.mjs` runs the saved selection to each issue's configured delivery
+finish line and retains its outcomes. `night-execution-skill.mjs` resolves the
+project default or run override and snapshots the Markdown used during execution. After Request completes, its owning run can adopt
 the clarified route while manual route changes remain blocked. `flow-block-data.mjs` resolves block addresses, declared inputs and
 retained outputs. `flow-request.mjs` derives the Request fields through
 `createTextDiscussionRuntime`, which uses an isolated temporary workspace,

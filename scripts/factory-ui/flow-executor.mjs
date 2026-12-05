@@ -881,6 +881,7 @@ function modelPrompt(ctx, options) {
       },
       ...(ctx.issue.issue_group || ctx.proofChildren ? { liveProofHandoff } : {}),
       ...(factoryBugHandoff && { factoryBugHandoff }),
+      ...(ctx.attempt.nightRetry && { retainedRetry: ctx.block.attempts.at(-2)?.summary }),
       workComparisonBase: options.workBase,
       destinationRevision: options.destinationRevision,
       formatAndAuditCommand: [
@@ -1069,6 +1070,14 @@ function modelInstructions(ctx, workspace, outputExecution) {
     ctx.block.kind === 'investigate' ? liveVerificationInstructions : executionPermissionInstructions,
     chatProgressInstructions,
     blockInstruction(ctx),
+    ctx.nightExecutionSkill &&
+      ['work', 'merge', 'update-branch'].includes(ctx.block.kind) &&
+      'Night Run execution skill (' +
+        ctx.nightExecutionSkill.name +
+        ', ' +
+        ctx.nightExecutionSkill.sha256 +
+        '). Apply it within the current block, saved issue scope and existing Factory controls.\n\n' +
+        ctx.nightExecutionSkill.markdown,
     ctx.attempt.sequentialVerification
       ? 'All sub-issues completed implementation. Verify their requested proof against this shared candidate. Do not edit source, rerun implementation or open a PR. Retain proof for every attached sub-issue on the current candidate. Report any unmet proof as a blocker.'
       : '',

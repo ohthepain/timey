@@ -78,17 +78,16 @@ export function decideIssue(
   const target = decisionTarget(queue, role, kind, dismissed);
   const action = { issues: [id] };
   const shared = acquireDecisionClaim(service.sharedIssues, issue, groupClosure);
-  const prepared = prepareDecision(service, queue, issue, action, { kind, dismissed, target }, artifact);
+  const prepared = prepareDecision(service, queue, issue, action, { kind, dismissed, target, automatic }, artifact);
   return afterReportWrite(prepared, ({ queue: selectedQueue, issue: selectedIssue, accept = () => undefined }) => {
     queue = selectedQueue;
     issue = selectedIssue;
     basis = decisionBasis(queue, issue);
     const summary = decisionSummary(kind, choice, dismissed, automatic);
-    const result = decisionResult(issue, target, kind, summary, reason);
-    applyClosure(result, choice, reason, target, dismissed);
-    if (automatic && result.closure) result.closure.source = 'auto-close-opt-in';
+    const result = decisionResult(target, kind, summary, reason, automatic);
+    applyClosure(result, choice, reason, target, dismissed, automatic);
     result.accepted_result = accept(result.closure);
-    const run = service.store.add({ id }, 'decision', queue.head);
+    const run = service.store.add({ id, closureSource: result.closure?.source }, 'decision', queue.head);
     const evidence = [{ path: storedIssuePath(service.root, id, location), sha256: digest(issue.content) }];
     const destination = kind === 'close' ? 'closed' : 'open';
     const moveTo = !shared && location !== destination ? destination : null;
@@ -209,7 +208,7 @@ function prepareDecision(service, queue, issue, action, decision, suppliedArtifa
     artifact || !delivery || delivery.state === 'verified',
     'Complete independent issue PR integration verification before accepting the fix.'
   );
-  return afterReportWrite(recordClosingApproval(service, queue, issue, artifact), (queue) => {
+  return afterReportWrite(recordClosingApproval(service, queue, issue, artifact, decision.automatic), (queue) => {
     issue = progressIssue(queue, issue.id, issue.state);
     checkClosure(service, queue, issue, action);
     return { queue, issue, accept: (closure) => retainAcceptedResult(service, queue, issue, artifact, closure) };
@@ -221,14 +220,15 @@ function decisionSummary(kind, choice, dismissed, automatic) {
   if (automatic) return 'Accepted and closed after Factory Merge using the saved opt-in.';
   return 'Accepted and closed by the user.';
 }
-function applyClosure(result, choice, reason, target, dismissed) {
+function applyClosure(result, choice, reason, target, dismissed, automatic) {
   if (!choice) return;
   result.closure = {
     reason: choice.id,
     label: choice.label,
     details: reason.trim(),
     at: new Date().toISOString(),
-    actor: 'human',
+    source: automatic ? 'auto-close-opt-in' : 'manual',
+    actor: automatic ? 'factory' : 'human',
   };
   if (!dismissed) return;
   result.notes = `${choice.description} ${reason.trim()} Closing without completing the work. Existing checks and unfinished steps remain unchanged.`;
@@ -350,14 +350,15 @@ function validDecisionBasis(queue, issue, basis) {
   return basis === decisionBasis(queue, issue) || basis === progressBasis(queue);
 }
 
-function decisionResult(issue, target, kind, summary, reason) {
+function decisionResult(target, kind, summary, reason, automatic) {
   const closing = kind === 'close';
   const details = closing
     ? {
         state: target,
         outcome: 'completed',
-        notes:
-          'The user selected Close issue on the issue page. This records their acceptance of the finished result. Original verification dates and limitations remain in the report; this decision does not claim new tests or invent earlier stage history.',
+        notes: automatic
+          ? 'Factory closed the issue after Merge using the saved opt-in.'
+          : 'The user selected Close issue on the issue page and accepted the finished result.',
       }
     : {
         state: target,
@@ -367,11 +368,16 @@ function decisionResult(issue, target, kind, summary, reason) {
   return {
     outcome: 'completed',
     summary,
-    notes: reason.trim() || details.notes,
+    notes: [details.notes, reason.trim()].filter(Boolean).join(' '),
     remaining: [],
     user_decision: kind,
     stage_records: [
-      { state: details.state, outcome: details.outcome, actor: 'human', reason: reason.trim() || summary },
+      {
+        state: details.state,
+        outcome: details.outcome,
+        actor: automatic ? 'factory' : 'human',
+        reason: reason.trim() || summary,
+      },
     ],
   };
 }

@@ -14,7 +14,12 @@ import { runStackVerification } from './flow-verification.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
 import { runtimeInfo } from './runtime.mjs';
-import { readStackReport, runStackedMaster, stackedFactoryProtocol } from './stacked-master.mjs';
+import {
+  factoryProtocolRequirement,
+  readStackReport,
+  runStackedMaster,
+  stackedFactoryProtocol,
+} from './stacked-master.mjs';
 
 const checkoutHead = (checkout) => git(checkout, 'rev-parse', 'HEAD');
 const tree = (checkout) => git(checkout, 'rev-parse', 'HEAD^{tree}');
@@ -292,10 +297,6 @@ function revertIntegrations({ checkout, base }, revisions) {
   } catch (error) {
     return failed(error);
   }
-}
-
-function factoryProtocolRequirement(content) {
-  return content.match(/^## Requires Factory protocol[ \t]*\r?\n(?:[ \t]*\r?\n)*([^\r\n]+)/m)?.[1].trim();
 }
 
 function stackFactoryIdentity(service) {

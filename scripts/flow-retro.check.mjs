@@ -314,6 +314,48 @@ test('Retro recovers an uncertain Merge index and its ordered repair turns witho
   assert.match(sections('mergeTimings')[0].timing.unavailable, /no retained timing/);
 });
 
+test('Retro condenses unchanged Boss polling while retaining handoff and unknown intervals', async (t) => {
+  const id = 'queued-boss-merge';
+  const sections = await deliveryRetro(t, [], ({ root, flow }) => {
+    const at = (second) => new Date(Date.UTC(2026, 11, 5, 0, 0, second)).toISOString();
+    const intervals = [0, 1, 2, 3].map((second) => ({
+      phase: 'boss-slot-request',
+      status: 'queued',
+      startedAt: at(second),
+      finishedAt: at(second),
+    }));
+    intervals.push(
+      { phase: 'boss-slot-state', ownerIssue: 'before', changedAt: at(1) },
+      { phase: 'boss-slot-state', ownerIssue: 'after', changedAt: at(3) },
+      { phase: 'boss-slot-granted', startedAt: at(4), finishedAt: at(4) },
+      { phase: 'unattributed', startedAt: at(5), finishedAt: at(7) }
+    );
+    const file = retroFile(join(root, '.issues/evidence', 'boss-wait.json'), {
+      attemptId: id,
+      startedAt: at(0),
+      finishedAt: at(7),
+      elapsedMs: 7000,
+      intervals,
+    });
+    flow.blocks.push({
+      kind: 'merge',
+      attempts: [{ id, status: 'completed', evidence: [{ ...file, key: 'mergeTiming' }] }],
+    });
+  });
+  const [{ timing }] = sections('mergeTimings');
+  const exported = JSON.parse(readFileSync(timing.path, 'utf8'));
+  assert.equal(exported.elapsedMs, 7000);
+  assert.equal(exported.bossSlotPolling.queuedRequests, 4);
+  assert.deepEqual(
+    exported.intervals.filter(({ ownerIssue }) => ownerIssue).map(({ ownerIssue }) => ownerIssue),
+    ['before', 'after']
+  );
+  assert.deepEqual(
+    exported.intervals.map(({ phase }) => phase),
+    ['boss-slot-request', 'boss-slot-state', 'boss-slot-state', 'boss-slot-granted', 'unattributed']
+  );
+});
+
 test('Retro follows a Boss contribution receipt to the matching child repair and replay', async (t) => {
   const attemptId = 'child-merge';
   const contribution = { pr: 204, head: 'repaired-commit', revision: 'integrated-commit' };

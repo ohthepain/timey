@@ -6,12 +6,13 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { cleanEnvironment, git } from './factory-ui/common.mjs';
-import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
+import { checkFactoryInstallation, copyFactoryInstallation } from './factory-installation-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = createRequire(require.resolve('@playwright/cli/package.json'))('playwright');
 
 async function startFactory(source, project) {
+  checkFactoryInstallation(source);
   const child = spawn(process.execPath, ['scripts/factory-ui.mjs', '--preview', '--project', project], {
     cwd: source,
     env: cleanEnvironment(),
