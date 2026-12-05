@@ -14,6 +14,8 @@ import { factory, runCommand } from './factory.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { startFactoryHttp } from './factory-http-fixture.mjs';
+import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
+import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { checkCandidate } from './factory-ui/checks.mjs';
 import { disconnectedSavedRun, liveSavedRun } from './factory-saved-run-fixtures.mjs';
@@ -239,6 +241,95 @@ test('issue polling returns only the selected report and its review status', asy
   const full = await queue.json();
   assert.equal(full.coordinator.threads[0].messages[0].text, 'Retained queue discussion');
   assert.equal(full.issues.length, 2);
+});
+
+test('Issue Discuss can create one approval-needed issue from several pasted report links', async (t) => {
+  const messages = [];
+  let created;
+  const { root, service, git } = fixture(t, {
+    projectDiscuss: {
+      createProvider: (factoryService) => ({
+        async turn(_session, message) {
+          messages.push(message);
+          if (message.id !== 'create-follow-up') return { text: 'Read the linked reports.' };
+          const tools = createProjectDiscussTools(factoryService, {
+            reportContext: () => message.reportContext,
+          });
+          created = await tools.invoke('issue_create', {
+            description: 'Resolve the shared finding',
+          });
+          return { text: 'Created the follow-up.' };
+        },
+        close() {},
+      }),
+    },
+  });
+  const store = new InvestigationReports(root);
+  git('branch', 'dev');
+  const issueId = '20261022-one';
+  writeFileSync(
+    join(root, '.issues', issueId + '.md'),
+    '---\nid: 20261022-one\ntitle: One issue\nstate: backlog\n---\n'
+  );
+  const publish = (name, sourceIssue = issueId) => {
+    const report = join(root, name + '.md');
+    writeFileSync(report, 'Retained findings for ' + name);
+    return store.publish({
+      report,
+      title: name,
+      source: { issueId: sourceIssue, blockId: 'investigate', attemptId: name, revision: git('rev-parse', 'HEAD') },
+      publicationId: name,
+      attemptId: name + '-output',
+    });
+  };
+  const first = publish('first');
+  const second = publish('second', 'another-investigation');
+  const unrelated = publish('unrelated');
+  const { url, cookie } = await startFactoryHttp(t, service);
+  const post = async (input) => {
+    const result = await fetch(url + '/api/issue-discuss-action', {
+      method: 'POST',
+      headers: { cookie, origin: url, 'content-type': 'application/json', 'x-factory-action': 'manual' },
+      body: JSON.stringify({ issueId, ...input }),
+    });
+    const body = await result.json();
+    assert.equal(result.status, 200, body.error);
+    return body.selected;
+  };
+  const { id: conversationId } = await post({ action: 'create' });
+  const send = async (clientId, text) => post({ action: 'send', conversationId, clientId, text });
+  const waitForReply = async () => {
+    for (let n = 0; n < 200; n++) {
+      const saved = service.projectDiscuss.read(conversationId);
+      if (['idle', 'paused'].includes(saved.status) && saved.messages.at(-1)?.role === 'assistant') return saved;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail('Expected the Issue Discuss reply.');
+  };
+  const unavailable = '0'.repeat(64);
+  await send('read-reports', `Read ${url}/?projectTab=reports&report=${first.id}. Also ${url}/?report=${unavailable}.`);
+  await waitForReply();
+  assert.deepEqual(messages[0].reportContext.unavailable, [unavailable]);
+  assert.equal(messages[0].reportContext.reports[0].content, first.content);
+  await send(
+    'create-follow-up',
+    `Create one issue from [one](${url}/?report=${first.id}) and [two](/?report=${second.id}).
+     For comparison: ${url}/api/report-evidence?report=${first.id}&item=0 and https://example.test/?report=${unrelated.id}.`
+  );
+  const saved = await waitForReply();
+  assert.equal(saved.id, conversationId);
+  assert.equal(saved.messages.at(-1).status, 'completed', saved.messages.at(-1).error);
+  assert.deepEqual(
+    messages[1].reportContext.reports.map(({ content }) => content),
+    [first.content, second.content]
+  );
+  assert.equal(created.status, 'accepted', created.error);
+  const issue = readQueue(root).issues.find(({ id }) => id === created.issueId);
+  assert.equal(issue.state, 'needs-approval');
+  assert.match(issue.content, new RegExp(first.id));
+  assert.match(issue.content, new RegExp(second.id));
+  assert.doesNotMatch(issue.content, new RegExp(unrelated.id));
+  assert.equal(readQueue(root).issues.length, 2, 'The report request creates exactly one idle issue.');
 });
 
 test('a direct issue link embeds a read-only graph without embedding unrelated issues or executable report text', async (t) => {

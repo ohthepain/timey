@@ -633,6 +633,12 @@ responses from capture through closure. The separate **Issue Discuss** panel
 has its own history and draft. Opening or refreshing either view reads saved
 messages without starting a turn.
 
+Paste one or more local report links into Issue Discuss to include their
+retained contents in that message. Links to retained report evidence also
+identify the parent report. An explicit request can create one follow-up
+issue from several reports. The new issue starts at Needs approval and
+its description links the reports supplied with the creation request.
+
 The timeline includes the original request, reviewed decisions, work reports,
 confirmed verification, GitHub merge, local target update and closure. Factory
 events link to their evidence and preserve stable identities across reloads.

@@ -694,7 +694,7 @@ export class ProjectDiscuss {
           ...input,
           recommendation: previous.recommendation?.id === 'dnextnote' ? undefined : previous.recommendation,
           clientId: previous.id,
-          reportContext: previous.reportContext,
+          reportContext: this.resolveReportContext(input, context, previous.reportContext),
         })
       );
       this.change(id, (s) => {
@@ -770,8 +770,12 @@ export class ProjectDiscuss {
       await this.sendToBoss(session, input, clientId, context);
       return;
     }
-    this.enqueue(session, input, clientId, context.reportContext);
+    this.enqueue(session, input, clientId, context);
     this.dispatch(session.id);
+  }
+  resolveReportContext(input, context, fallback) {
+    if (!context.resolveReportContext) return fallback;
+    return context.resolveReportContext(text(input.text ?? '', Boolean(input.attachments?.length)));
   }
   bossScope({ ownership, id }, context) {
     const kind = ownership?.kind ?? 'project';
@@ -786,12 +790,12 @@ export class ProjectDiscuss {
       saved.draft = { text: '', attachments: [] };
     });
   }
-  enqueue(session, input, clientId, reportContext) {
+  enqueue(session, input, clientId, context) {
     if (containsMessage(session, clientId)) return;
     const message = this.envelope(session, {
       ...this.recommendedMessage(session, input),
       clientId,
-      reportContext,
+      reportContext: this.resolveReportContext(input, context, context.reportContext),
     });
     this.change(session.id, (saved) => {
       if (saved.title === 'New conversation') saved.title = message.text.slice(0, 80) || 'Attached files';

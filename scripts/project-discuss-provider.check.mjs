@@ -409,6 +409,14 @@ test('Issue Discuss sends the Issue chat prompt with the current request and flo
     JSON.stringify({ prompts: { issue: 'Configured Issue prompt' } })
   );
   f.session.ownership = { kind: 'issue', issueId: issue.id };
+  f.message.reportContext = {
+    kind: 'linked-reports',
+    reports: [
+      { reportId: 'first', content: 'First retained body' },
+      { reportId: 'second', content: 'Second retained body' },
+    ],
+    unavailable: ['unavailable-report'],
+  };
   await f.provider.turn(f.session, f.message, f.context);
   const started = f.calls.find(({ method }) => method === 'thread/start').params;
   assert.match(started.developerInstructions, /^Configured Issue prompt/);
@@ -418,6 +426,9 @@ test('Issue Discuss sends the Issue chat prompt with the current request and flo
   assert.match(prompt, /"id":"selected-issue"/);
   assert.match(prompt, /Preserve the original wording/);
   assert.match(prompt, /"status":"blocked","summary":"Waiting for review"/);
+  assert.match(prompt, /First retained body/);
+  assert.match(prompt, /Second retained body/);
+  assert.match(prompt, /unavailable-report/);
 });
 
 test('Folder Chat supplies the selected folder path to the provider', async (t) => {

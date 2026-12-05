@@ -1020,6 +1020,9 @@ unavailable evidence stays explicit. The reader preserves HTML scroll position
 and continues to render existing Markdown publications. Its lower
 panel reuses `project-discuss-ui.js`; `report-discussion.mjs` binds that conversation
 to the investigation and copies selected report context into each message.
+The same module resolves report links in Issue Discuss against the retained store.
+`project-discuss-tools.mjs` records the linked publications when Issue Discuss
+creates a follow-up.
 Archived inquiry execution stays guarded while retained report discussion remains
 available. `investigation-flow-controls-ui.js` supplies reusable settings, Run again,
 and direct Archive alongside the ordinary graph.

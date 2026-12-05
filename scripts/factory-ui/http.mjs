@@ -88,7 +88,7 @@ import {
 } from './project-discuss.mjs';
 import { InvestigationReports } from './investigation-reports.mjs';
 import { investigationCreatedIssues } from './investigation-history.mjs';
-import { reportDiscussionView, reportDiscussionAction } from './report-discussion.mjs';
+import { linkedReportContext, reportDiscussionView, reportDiscussionAction } from './report-discussion.mjs';
 import { LocalNotes } from './local-notes.mjs';
 import { localNoteAction } from './local-note-routes.mjs';
 import { controlServerAction } from './server-action.mjs';
@@ -323,7 +323,7 @@ function issueDiscussOwner(service, issueId) {
   return { kind: 'issue', issueId: flows(service).selected(issueId).id };
 }
 
-function issueDiscussAction(service, value) {
+function issueDiscussAction(service, value, origin) {
   const { action, issueId } = value;
   const ownership = issueDiscussOwner(service, issueId);
   requireThat(!['close', 'delete-note'].includes(action), 'Issue discussion remains attached to its issue.');
@@ -331,6 +331,7 @@ function issueDiscussAction(service, value) {
     { ...value, ...(action === 'create' && { requestId: 'issue-' + ownership.issueId }) },
     {
       ownership,
+      resolveReportContext: (text) => linkedReportContext(service.root, origin, text),
       bossScope: {
         issueNumber: flows(service).selected(ownership.issueId).issueNumber,
         runId: owningNightRun(service, ownership.issueId),
@@ -516,7 +517,7 @@ async function storeAction(service, value) {
   return result;
 }
 
-async function mutation(service, path, value, onStorageProgress) {
+async function mutation(service, path, value, onStorageProgress, origin) {
   requireLiveMutation(service, path);
   await prepareStoreMutation(service, path, value);
   requireFlowIdle(service, path, value);
@@ -531,7 +532,7 @@ async function mutation(service, path, value, onStorageProgress) {
     '/api/boss-action': () => bossAction(service, value),
     '/api/night-discuss-action': () => nightDiscussAction(service, value),
     '/api/report-discuss-action': () => reportChatAction(service, value),
-    '/api/issue-discuss-action': () => issueDiscussAction(service, value),
+    '/api/issue-discuss-action': () => issueDiscussAction(service, value, origin),
     '/api/folder-discuss-action': () => folderDiscussAction(service, value),
     '/api/investigation-report-delete': async () => {
       const reports = new InvestigationReports(service.root);
@@ -1546,7 +1547,7 @@ async function postedAction(service, request, onStorageProgress) {
     return standalone(service, value);
   }
   if (typeof value.issueId === 'string') value.issueId = resolveIssueNumber(service, value.issueId);
-  return mutation(service, request.url, value, onStorageProgress);
+  return mutation(service, request.url, value, onStorageProgress, request.headers.origin);
 }
 
 function resolveIssueNumber(service, value) {

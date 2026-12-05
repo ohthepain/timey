@@ -1,5 +1,46 @@
 import { requireThat } from './common.mjs';
 import { conversationMessages } from './conversation-store.mjs';
+import { InvestigationReports } from './investigation-reports.mjs';
+
+function reportContext(report) {
+  return {
+    reportId: report.id,
+    title: report.title,
+    publishedAt: report.publishedAt,
+    source: report.source,
+    outputAttemptId: report.attemptId,
+    content: report.content,
+    evidence: report.evidence,
+  };
+}
+
+function localReportId(link, origin) {
+  const url = URL.parse(link.replace(/[.,!?;:]+$/, ''), origin);
+  if (url?.origin !== origin || !['/', '/api/report-evidence'].includes(url.pathname)) return;
+  return url.searchParams.get('report');
+}
+
+function checkedReportContext(store, id) {
+  try {
+    const report = store.read(id);
+    if (report.contentVerified) return reportContext(report);
+  } catch {
+    // Missing or damaged publications are reported as unavailable in the turn.
+  }
+}
+
+export function linkedReportContext(root, origin, text) {
+  const links = text.match(/(?:https?:\/\/|(?<![^\s(])\/(?:api\/report-evidence)?\?)[^\s<>()[\]"`]+/g) ?? [];
+  const ids = [...new Set(links.map((link) => localReportId(link, origin)).filter((id) => /^[a-f0-9]{64}$/.test(id)))];
+  if (!ids.length) return;
+  const store = new InvestigationReports(root);
+  const resolved = ids.map((id) => ({ id, report: checkedReportContext(store, id) }));
+  return {
+    kind: 'linked-reports',
+    reports: resolved.map(({ report }) => report).filter(Boolean),
+    unavailable: resolved.filter(({ report }) => !report).map(({ id }) => id),
+  };
+}
 
 function ownership(report) {
   return { kind: 'investigation', issueId: report.source.issueId };
@@ -70,15 +111,7 @@ export async function reportDiscussionAction(discuss, investigations, report, in
   return discuss.action(discussionInput(input, existing, owner), {
     ownership: owner,
     messages,
-    reportContext: {
-      reportId: report.id,
-      title: report.title,
-      publishedAt: report.publishedAt,
-      source: report.source,
-      outputAttemptId: report.attemptId,
-      content: report.content,
-      evidence: report.evidence,
-    },
+    reportContext: reportContext(report),
   });
 }
 

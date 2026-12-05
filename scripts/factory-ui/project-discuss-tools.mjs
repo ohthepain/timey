@@ -16,10 +16,10 @@ const id = z
   .string()
   .regex(/^[\w-]+$/)
   .max(200);
-function capturedIssue(input, options) {
-  const report = options.reportContext?.();
+function capturedIssue(input, report) {
   const requestId = input.requestId || randomUUID();
   if (!report) return { ...input, requestId };
+  if (report.kind === 'linked-reports') return captureFromLinkedReports({ ...input, requestId }, report.reports);
   return {
     ...input,
     requestId,
@@ -28,6 +28,18 @@ function capturedIssue(input, options) {
     sourceAttempt: report.source.attemptId,
     description:
       input.description + '\n\n## Source report\n' + report.reportId + '\nOutput attempt: ' + report.outputAttemptId,
+  };
+}
+function captureFromLinkedReports(input, reports) {
+  if (!reports.length) return input;
+  const sources = reports.map(({ reportId, title, source, outputAttemptId }) => {
+    const label = title.replace(/\s+/g, ' ').replace(/[\[\]\\]/g, '\\$&');
+    return `- [${label}](/?projectTab=reports&report=${reportId}) · Investigation ${source.issueId}, run ${source.attemptId}, output ${outputAttemptId}`;
+  });
+  return {
+    ...input,
+    needsApproval: true,
+    description: input.description + '\n\n## Source reports\n' + sources.join('\n'),
   };
 }
 const issueDecisionTarget = {
@@ -119,6 +131,7 @@ function nightPlanTools(run) {
 export function createProjectDiscussTools(service, options = {}) {
   const home = () => options.home?.() || service.projectHome;
   const flows = () => options.flows?.() || service.flows;
+  const { reportContext = () => undefined } = options;
   const registry = {
     ...nightPlanTools(options.nightPlan),
     ...(options.annotationActor && {
@@ -197,7 +210,7 @@ export function createProjectDiscussTools(service, options = {}) {
       path: '/api/flow-action',
       run: async (input) => {
         const prepared = options.prepareIssueCreation?.(input) ?? input;
-        const capture = capturedIssue(prepared, options);
+        const capture = capturedIssue(prepared, reportContext());
         capture.storageProfile = prepared.storageProfile ?? inheritedIssueCaptureProfile(service);
         return issueCreationReceipt(await flows().capture(capture), options.issueCreated);
       },

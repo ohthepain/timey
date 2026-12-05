@@ -32,6 +32,11 @@ conversations. It shares ProjectDiscuss rendering, sending, tools, and skills.
 Each message snapshots its selected report context. Reading or discussing an
 archived source never restores it or starts inquiry work.
 
+Issue Discuss can snapshot reports explicitly linked in a message. The
+server resolves local report IDs against the retained store. Issue creation
+from those links preserves each report and output attempt in the issue
+description, including when several reports inform one issue.
+
 Idle standard legacy flows adopt the new blocks without replacing inquiry attempt
 identities. Customized layouts and unresolved active work stay unchanged.
 Historical issue completion is backed by retained outcomes, not fabricated runs.
