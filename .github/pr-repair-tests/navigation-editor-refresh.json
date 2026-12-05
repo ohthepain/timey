@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Flow navigation closes the editor and refreshes the selected issue",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=Flow navigation loads another issue",
+    "scripts/factory-refresh.check.mjs"
+  ],
+  "expectedTests": [
+    "Flow navigation loads another issue while an earlier block check is pending and rejects stale results"
+  ],
+  "source": {
+    "runId": "47559943055",
+    "jobId": "145798989824",
+    "checkout": "e1b31e4d4adee5ca5485fa40b31730bb0b1aa591",
+    "tree": "4445b4b50ef62ae2f21af6533d8bb4ec708e83a3"
+  }
+}
