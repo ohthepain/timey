@@ -33,6 +33,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
   const refreshedSidebar = Promise.withResolvers();
   let sidebarRequests = 0;
   let action;
+  let editorCloses = 0;
   t.after(async () => {
     release.resolve({ ...snapshot('one'), flow: { revision: 99, blocks: [] } });
     sidebar.resolve({ issues: [] });
@@ -93,11 +94,17 @@ test('Flow navigation loads another issue while an earlier block check is pendin
     emptyFolderSelection: () => ({}),
     folderSettingsUI: { setLocation() {} },
     projectHome: { selectTab() {} },
+    markdownEditor: {
+      close() {
+        editorCloses++;
+      },
+    },
   };
   api = new Function(
     ...Object.keys(scope),
-    'let folderSelection, folderConfig, strategyFolder;\n' +
+    'let folderSelection, folderConfig, strategyFolder, folderDiscussOpen, issueTab;\n' +
       section('  function readDestination(', '  const initialDestination') +
+      section('  function issueTabFromLocation(', '  function fixerConversationFromUrl(') +
       section('  async function waitForFlowResponse(', '  function post(') +
       section('  function postFlowAction(', '  window.createInvestigationFollowupsUI(') +
       section('  function applyView(', '  async function loadRepoFiles(') +
@@ -118,6 +125,7 @@ test('Flow navigation loads another issue while an earlier block check is pendin
   next.click();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(requests, ['/api/flow?issue=two&view=selected', '/api/flow']);
+  assert.equal(editorCloses, 1, 'Navigating to a new issue closes the Markdown editor.');
   assert.equal($('rename-issue').textContent, 'Issue two');
   assert.deepEqual(state.index.issues.map(({ title }) => title).sort(), ['Current issue two', 'Saved issue one']);
   assert.equal($('run-block').disabled, true, 'The earlier action still guards mutation controls.');
