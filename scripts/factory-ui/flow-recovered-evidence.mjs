@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, requireThat, writeJson } from './common.mjs';
 import { githubCheckRuns } from './flow-ci-evidence.mjs';
+import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { commitIdentity, mergedIdentity } from './flow-merge-identity.mjs';
 import { summarizeMergeTiming } from './flow-merge-timing.mjs';
@@ -110,13 +111,16 @@ async function recoverReceipt(flows, flow, workspace, folder, result) {
   const pr = await lookupFlowPR(provider, workspace.branch, result.pr, { metadataOnly: true });
   requireRecoveredPR(pr, result);
   const { checks } = await provider.ready(pr, workspace.branch, head);
-  writeJson(path, {
+  const receipt = {
     candidate,
     delivered,
     comparisonTarget,
     checks,
     jobs: githubCheckRuns(provider.config.repository, checks),
-  });
+    ...(flow.bossBatch && { bossContributions: result.bossContributions ?? flow.bossContributions }),
+  };
+  const recovery = flow.bossBatch && bossCloseRecovery(flow, result);
+  writeJson(path, recovery ? recoverBossProof(flows.service.root, receipt, recovery.attempts, recovery) : receipt);
   return { comparisonTarget, path, checks };
 }
 

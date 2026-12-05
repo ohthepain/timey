@@ -2,6 +2,7 @@ import { deliveryProofRevisions, proofJson, readProofAttachment } from './delive
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
+import { bossCloseRecovery } from './boss-recovered-proof.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -805,7 +806,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
         ctx.evidenceRoot,
         deliveryReceipt,
         candidate,
-        mergedDelivery(ctx.flow)?.bossContributions ?? ctx.flow.bossContributions
+        mergedDelivery(ctx.flow)?.bossContributions ?? ctx.flow.bossContributions,
+        bossCloseRecovery(ctx.flow, mergedDelivery(ctx.flow))
       )
     : undefined;
   const deliveredMergeRevision = delivered.batchDelivery?.revision ?? delivered.mergeCommit;

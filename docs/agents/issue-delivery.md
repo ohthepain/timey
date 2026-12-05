@@ -53,9 +53,15 @@ fetches it and verifies the updated combination.
 
 When GitHub confirms the final PR has already merged, Factory records the
 confirmed merge and completes Merge without rerunning the local suite. Close
-uses the retained suite and contribution evidence for that candidate. Close
-accepts a focused browser replay from the final PR head even when the full suite
-came from its verified prepared commit.
+uses the retained suite and contribution evidence for that candidate. On recovery,
+Factory can read hashed Merge timing from earlier attempts and restore the successful
+focused checks and browser results. It binds them to the delivered tree and comparison
+target. When the evidence came from the prepared parent of a protected repair merge,
+the earlier attempt must also record publication of the final PR head. Recovered checks
+retain the original attempt, command, and attachment hashes. Missing or invalid
+files and checks that still need hosted proof remain outstanding. Close likewise
+accepts a focused browser replay from the final PR head when the full suite ran
+on its verified prepared commit.
 The Boss posts a start message when Merge has the final PR and a finish message
 when Factory records delivery. Each message links to the PR and the issues in
 the batch at that point. Coordination outcome links open the specific reply in

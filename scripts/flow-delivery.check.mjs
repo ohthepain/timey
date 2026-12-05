@@ -945,6 +945,10 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   const stableSuite = keep(originalEvidence, 'stable-suite.log', 'The stable suite path check passed.');
   const changedLog = keep(originalEvidence, 'changed.log', 'Original Work log.');
   writeFileSync(changedLog.path, 'Changed Work log.');
+  const nestedCapture = keep(originalEvidence, 'nested-capture.png', 'Retained browser screenshot bytes.');
+  const browserIndex = keep(originalEvidence, 'browser-index.json', {
+    files: [join(workEvidence, basename(nestedCapture.path))],
+  });
   const retryFolder = join(workEvidence, 'merge-outage-proof');
   const retryDirectory = join(f.workspace.checkout, retryFolder);
   mkdirSync(retryDirectory);
@@ -968,6 +972,7 @@ test('Close delivery record opens offline after checkout and browser fixture cle
       { log: basename(outsideEvidence.path) },
       { evidence: join(workEvidence, 'two-runner-proof.json'), sha256: twoRunners.sha256 },
       { log: join(workEvidence, 'stable-suite.log'), sha256: stableSuite.sha256 },
+      { evidence: join(workEvidence, basename(browserIndex.path)), sha256: browserIndex.sha256 },
       { log: join(workEvidence, 'changed.log'), sha256: changedLog.sha256 },
     ],
   });
@@ -1040,7 +1045,7 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   const missingRetry = record.gaps.find(({ reference }) => reference === missingRetryLog);
   assert.equal(missingRetry?.reason, 'missing');
   assert.deepEqual({ commit: missingRetry.revision, tree: missingRetry.tree }, workRow.source);
-  for (const original of [retryAudit, ...retryChecks, twoRunners, stableSuite, proof]) {
+  for (const original of [retryAudit, ...retryChecks, twoRunners, stableSuite, browserIndex, nestedCapture, proof]) {
     const copy = record.attachments.find(({ sha256 }) => sha256 === original.sha256);
     assert.ok(copy, `Close export is missing ${original.path}`);
     assert.equal(copy.source, original.path);

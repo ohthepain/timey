@@ -3892,7 +3892,13 @@ try {
         output,
         project,
         files: readdirSync(output, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && (/\.(?:json|png)$/.test(entry.name) || entry.name === 'trace.zip'))
+          .filter(
+            (entry) =>
+              entry.isFile() &&
+              (/\.(?:json|png)$/.test(entry.name) ||
+                /^close-proof-[\w-]+\.log$/.test(entry.name) ||
+                entry.name === 'trace.zip')
+          )
           .filter(({ name }) => !['browser.log.json', 'results.json'].includes(name))
           .map(({ name }) => ({
             name,

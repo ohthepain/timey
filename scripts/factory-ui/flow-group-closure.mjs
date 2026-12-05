@@ -1,5 +1,6 @@
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
+import { bossCloseRecovery } from './boss-recovered-proof.mjs';
 import { readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
@@ -202,7 +203,13 @@ function batchClosureProof(root, flow, checkout, delivery, record) {
   const candidate = bossProofCandidate(root, delivery, checkout);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
   return {
-    ...bossClosureProof(root, receipt, candidate, delivery.bossContributions ?? flow.bossContributions),
+    ...bossClosureProof(
+      root,
+      receipt,
+      candidate,
+      delivery.bossContributions ?? flow.bossContributions,
+      bossCloseRecovery(flow, delivery)
+    ),
     proofRevisions: record ?? previewProofRevisions(root, receipt, { batchDelivery: delivery.batchDelivery }),
   };
 }

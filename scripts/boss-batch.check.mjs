@@ -18,7 +18,7 @@ import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossSuiteInputs } from './factory-ui/boss-local-suite.mjs';
-import { bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
+import { bossClosureProof, bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
@@ -3043,6 +3043,143 @@ function conversationBatchOptions(result, closureRuns) {
     },
   };
 }
+
+test('Boss Close recovers saved checks after observing delivery of a protected repair merge', (t) => {
+  const { root } = captureFixture(t);
+  const target = git(root, 'rev-parse', 'HEAD');
+  const prepared = addChange(root, 'verified-batch.txt');
+  const tree = git(root, 'rev-parse', prepared + '^{tree}');
+  const head = git(root, 'commit-tree', tree, '-p', target, '-p', prepared, '-m', 'Protected update');
+  const delivered = git(root, 'commit-tree', tree, '-p', target, '-p', head, '-m', 'Final delivery');
+  const candidate = { head, tree };
+  const receipt = {
+    candidate: { commit: head, tree, parents: [target, prepared] },
+    delivered: { commit: delivered, tree },
+    comparisonTarget: target,
+    checks: [{ name: 'test', isRequired: true, conclusion: 'SUCCESS' }],
+  };
+  const commands = [
+    ['node', '--test', 'scripts/first.check.mjs'],
+    ['node', '--test', 'scripts/second.check.mjs'],
+    ['node', 'scripts/flow-browser.mjs', '--project-issues'],
+  ];
+  const requirements = commands.map((command) => ({ check: command.join(' '), command }));
+  const hosted = { check: 'Confirm the protected restart on the live host', source: 'hosted' };
+  const caseName = flowBrowserScenarioNames['--project-issues'];
+  const screenshot = retainFixture(root, 'recovery-browser.png', 'Retained browser screenshot');
+  const browser = retainFixture(root, 'recovery-results.json', {
+    candidate: { revision: prepared, tree, clean: true },
+    command: commands[2],
+    passed: true,
+    results: [{ name: caseName, passed: true }],
+    files: [{ name: 'recovery-browser.png', sha256: screenshot.sha256 }],
+  });
+  const logs = commands.map((_, index) => retainFixture(root, 'recovery-' + index + '.log', 'passed'));
+  const published = { phase: 'publication', status: 'completed', pr: 310, revision: head, tree, target };
+  const focused = commands.map((command, index) => ({
+    command,
+    status: 'passed',
+    revision: prepared,
+    tree,
+    target,
+    phase: index === 2 ? 'focused-replay' : 'focused-command',
+    evidence: index === 2 ? [logs[index], browser] : [logs[index]],
+  }));
+  function verdict({
+    intervals = [...focused, published],
+    children = [...requirements, hosted],
+    delivery = receipt,
+  } = {}) {
+    const timing = retainFixture(root, 'recovery-timing.json', { attemptId: 'original-merge', intervals });
+    const recovery = {
+      head,
+      pr: 310,
+      attempts: [{ id: 'original-merge', status: 'blocked', evidence: [{ ...timing, key: 'mergeTiming' }] }],
+    };
+    const file = retainFixture(root, 'recovered-close.json', delivery);
+    return bossClosureProof(root, file, candidate, [{ id: 'child', requirements: children }], recovery).children[0];
+  }
+  const first = verdict();
+  assert.deepEqual(
+    first.requirements.map(({ status }) => status),
+    ['satisfied', 'satisfied', 'satisfied', 'unresolved']
+  );
+  assert.deepEqual(
+    first.requirements.slice(0, 3).map(({ result }) => result.recoveredFrom.attemptId),
+    ['original-merge', 'original-merge', 'original-merge']
+  );
+  assert.equal(first.outstandingProof, hosted.check);
+  assert.deepEqual(verdict(), first);
+  assert.equal(verdict({ children: requirements }).outstandingProof, null);
+  assert.ok(verdict({ intervals: [] }).requirements.every(({ status }) => status === 'unresolved'));
+  assert.ok(
+    verdict({ delivery: { ...receipt, delivered: { commit: delivered, tree: 'changed-tree' } } }).requirements.every(
+      ({ status }) => status === 'unresolved'
+    )
+  );
+  assert.ok(
+    verdict({ intervals: [...focused, { ...published, pr: 311 }] }).requirements.every(
+      ({ status }) => status === 'unresolved'
+    )
+  );
+  rmSync(screenshot.path);
+  assert.match(verdict().requirements[2].reason, /missing/);
+  writeFileSync(browser.path, 'corrupted');
+  rmSync(logs[1].path);
+  const gaps = verdict().requirements;
+  assert.match(gaps[1].reason, /missing/);
+  assert.match(gaps[2].reason, /hash does not match/);
+});
+
+test('Boss recovers named child requirements from a matching contribution receipt behind an observed merge', async (t) => {
+  const { root, service } = captureFixture(t);
+  await ensureProjectStores(service, { fresh: true });
+  const flows = createIssueFlows(service);
+  const head = git(root, 'rev-parse', 'HEAD');
+  const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+  const id = '20261201T115045406-a31330214cddafb0';
+  const command = ['node', 'scripts/flow-browser.mjs', '--close-feature-proof'];
+  const receipt = retainFixture(root, 'named-contribution.json', {
+    candidate: { commit: head, tree },
+    workProof: { requested: 'Verify the Close proof.', attempts: [{ focusedTests: [command] }] },
+  });
+  await writeConversationContribution(root, service, flows, {
+    child: { id, title: 'Review Close proof', requirements: [] },
+    deliveryReceipt: receipt,
+  });
+  const issueRecord = await service.projectStores.readIssue(id);
+  const flow = { ...issueRecord.flow, merged: { pr: 1, revision: head, head } };
+  const snapshotService = { root, projectStores: { readIssue: async () => ({ ...issueRecord, flow }) } };
+  const contribution = { pr: 1, revision: head, head, proof: { requirements: [] } };
+  const [child] = await bossContributionSnapshot(snapshotService, { included: { [id]: contribution } });
+  assert.equal(child.requestedProof, 'Verify the Close proof.');
+  assert.deepEqual(
+    child.requirements.map(({ command }) => command),
+    [command]
+  );
+
+  const final = addChange(root, 'combined.txt');
+  const deliveredTree = git(root, 'rev-parse', final + '^{tree}');
+  const candidate = { head: final, tree: deliveredTree };
+  const log = retainFixture(root, 'named-browser.log', 'passed');
+  const wanted = flowBrowserScenarioNames['--close-feature-proof'];
+  const unrelated = flowBrowserScenarioNames['--project-issues'];
+  function close(name) {
+    const results = retainFixture(root, 'named-browser-results.json', {
+      candidate: { revision: final, tree: deliveredTree, clean: true },
+      command,
+      passed: true,
+      results: [{ name, passed: true }],
+    });
+    const file = retainFixture(root, 'named-final.json', {
+      candidate: { commit: final, tree: deliveredTree },
+      browserReplays: [{ candidate, command, log, results, exit: 0 }],
+    });
+    return bossClosureProof(root, file, candidate, [child]).children[0];
+  }
+  assert.equal(close(wanted).outstandingProof, null);
+  assert.equal(close(unrelated).outstandingProof, command.join(' '));
+});
 
 test('Boss batch Close shows green CI alongside five sealed contributions with mixed proof', async (t) => {
   const { root, service } = captureFixture(t);

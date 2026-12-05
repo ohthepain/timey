@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "Boss recovers focused child proof and retains its Close attachments",
+  "expectedTests": [
+    "Boss Close recovers saved checks after observing delivery of a protected repair merge",
+    "Boss recovers named child requirements from a matching contribution receipt behind an observed merge",
+    "Boss batch Close shows green CI alongside five sealed contributions with mixed proof",
+    "a confirmed final Boss PR completes Merge without rerunning the local suite",
+    "opening a disconnected Boss Merge completes from its saved final PR link",
+    "opening a disconnected Boss Merge reuses its local delivery receipt and timing tail",
+    "Close delivery record opens offline after checkout and browser fixture cleanup",
+    "browser evidence retains declared proof with valid hashes and excludes nested Git repositories"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Boss Close recovers saved checks|Boss recovers named child requirements|Boss batch Close shows green CI|a confirmed final Boss PR completes Merge|opening a disconnected Boss Merge|Close delivery record opens offline|browser evidence retains declared proof)",
+    "scripts/boss-batch.check.mjs",
+    "scripts/flow-delivery.check.mjs",
+    "scripts/project-stores-flow.check.mjs",
+    "scripts/verify.check.mjs"
+  ],
+  "source": {
+    "attemptId": "b3eaa528-a03d-4578-a00a-bb15bbb984ed",
+    "checkout": "b10be8791f64521435766cf7fca9d24c3ca6fd03",
+    "tree": "84e5bf0578f530462915a99b5187f163237a5c98"
+  }
+}

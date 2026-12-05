@@ -3,6 +3,7 @@ import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-repl
 import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
+import { recoverBossProof } from './boss-recovered-proof.mjs';
 import { bossSuiteInputs, readBossSuite, saveBossSuite } from './boss-local-suite.mjs';
 import {
   batchProvider,
@@ -1146,7 +1147,11 @@ async function buildDeliveryReceipt(service, ctx, state, provider, workspace, re
   const candidate = commitIdentity(workspace, result.head);
   const repairs = [...state.previousRepairs, ...state.repairHistory.revisions()];
   const delivered = state.delivered ?? (await deliveryProofIdentity(ctx, provider, workspace, result.revision));
-  const receipt = deliveryReceipt(service, ctx, state, provider, result, candidate, delivered);
+  const current = deliveryReceipt(service, ctx, state, provider, result, candidate, delivered);
+  const receipt =
+    state.batchFinal && result.mergeOrigin === 'observed-merged'
+      ? recoverBossProof(service.root, current, ctx.block.attempts, { ...result, reopenId: ctx.flow.reopen?.id })
+      : current;
   receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
   receipt.proofRevisions = deliveryProofRevisions((file) => readProofAttachment(service.root, file), receipt);
   return receipt;
