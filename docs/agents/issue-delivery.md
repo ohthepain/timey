@@ -20,6 +20,11 @@ configured destination. The batch issue uses the same PR dropdown for each
 contribution and for its own delivery PR once it exists.
 Open the batch issue to see **Included issues**. The section lists the complete
 recorded membership with each issue's display number, title, and issue page link.
+Boss saves each contribution's receipt requirements when the PR lands and copies
+them into the sealed batch. Close lists the focused commands and shows any
+retained replay from an earlier tree. A focused command is satisfied when a
+matching passing result with retained evidence identifies the delivered
+candidate or its recorded verification commit on the delivered tree.
 
 For a sealed Boss batch, Merge fetches the destination and prepares the combined
 candidate locally before opening the final pull request. It resolves conflicts
@@ -31,7 +36,8 @@ and the prepared candidate. On Retry, Factory looks up the existing repair PR
 and repeats those checks before adopting its merge as the refreshed batch head.
 Factory can reuse a retained full local suite on the exact prepared commit or
 its validated protected repair merge. The tree, destination branch and commit,
-suite command, coverage, and local runner inputs must match. Factory verifies
+suite command, coverage, and local runner inputs must match. Coverage includes
+the Boss startup and browser preflights and any affected PR repair replay. Factory verifies
 the completed summary and the hashes of its logs and artifacts in the batch
 checkout. Older or incomplete evidence triggers a fresh run.
 

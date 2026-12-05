@@ -1700,7 +1700,7 @@ function commandResult(service, ctx, result, summary, evidence = []) {
   };
 }
 
-export function executeCommand({ command, args, cwd, log, signal, onProgress, environment }) {
+export function executeCommand({ command, args, cwd, log, signal, onProgress, environment, timeoutMs }) {
   signal.throwIfAborted();
   return new Promise((resolveResult, reject) => {
     const child = spawn(command, args, {
@@ -1717,6 +1717,13 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
         if (error.code !== 'ESRCH') reject(error);
       }
     };
+    let timedOut = false;
+    const timeout =
+      timeoutMs &&
+      setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, timeoutMs);
     signal.addEventListener('abort', stop, { once: true });
     const collect = (data) => {
       const text = redactValue(String(data));
@@ -1727,10 +1734,12 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
     child.on('error', (error) => {
+      clearTimeout(timeout);
       signal.removeEventListener('abort', stop);
       reject(error);
     });
     child.on('close', (code, termination) => {
+      clearTimeout(timeout);
       signal.removeEventListener('abort', stop);
       if (signal.aborted)
         reject(
@@ -1742,14 +1751,17 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
             }
           )
         );
-      else if (code === 0) resolveResult(output);
+      else if (code === 0 && !timedOut) resolveResult(output);
       else
         reject(
-          Object.assign(Error(`The block command failed (${termination || code}). Inspect ${log}.`), {
-            exitCode: code,
-            commandOutput: output,
-            evidence: [{ path: log, label: 'Failed command output' }],
-          })
+          Object.assign(
+            Error(`The block command ${timedOut ? 'timed out' : `failed (${termination || code})`}. Inspect ${log}.`),
+            {
+              exitCode: timedOut ? 124 : code,
+              commandOutput: output,
+              evidence: [{ path: log, label: 'Failed command output' }],
+            }
+          )
         );
     });
   });

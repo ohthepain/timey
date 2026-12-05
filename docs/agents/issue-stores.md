@@ -55,6 +55,9 @@ shows a general database error when it cannot identify the cause. Under
 elapsed time, and total, idle, and waiting pool counts at the time Factory
 observed the failure.
 
+If another process locks the local SQLite diagnostics, Factory continues serving
+database requests and may skip diagnostic entries until the lock clears.
+
 ## Prepare S3
 
 1. Use the existing private artifact bucket. Set `FACTORY_ARTIFACTS_BUCKET` to its

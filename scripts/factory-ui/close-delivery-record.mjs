@@ -80,9 +80,16 @@ function objectReference(value, key) {
   return namedFile(value, key);
 }
 
-function referenceOf(value, key) {
+function referenceOf(value, key, sha256) {
   if (typeof value !== 'string') return objectReference(value, key);
-  if (proofFields.has(key) && /\.(?:json|log|txt|png|jpe?g|zip)$/i.test(value)) return { path: value };
+  if (proofFields.has(key) && /\.(?:json|log|txt|png|jpe?g|zip)$/i.test(value)) return { path: value, sha256 };
+}
+
+function referenceDigests(value) {
+  const { sha256 } = value;
+  if (typeof sha256 !== 'string' || !digestPattern.test(sha256)) return {};
+  const fields = ['evidence', 'log'].filter((field) => value[field] != null);
+  return fields.length === 1 ? { [fields[0]]: sha256 } : {};
 }
 
 function readJson(body, path) {
@@ -116,20 +123,49 @@ function attachmentEntry(root, { path, sha256 }, { expected, parent }) {
   return { source, sha256, ...expected, ...(parent && { parent, reference: path }) };
 }
 
-function attachmentBytes(root, roots, entry, output) {
-  const local = { source: entry.source, ...sourceBytes(root, roots, entry.source, entry.sha256) };
-  if (local.body || !output || !relativeReference(entry.reference)) return local;
-  return browserOutputBytes(root, roots, entry, output, local);
+function attachmentBytes(storage, entry, context, key) {
+  let gap = { source: entry.source, reason: 'missing' };
+  for (const { source, roots } of attachmentSources(storage, entry, context, key)) {
+    const found = sourceBytes(storage.root, roots, source, entry.sha256);
+    if (found.body) return { source, ...found };
+    if (gap.reason === 'missing') gap = { source, ...found };
+  }
+  return gap;
 }
 
 function relativeReference(path) {
   return path && !isAbsolute(path);
 }
 
-function browserOutputBytes(root, roots, entry, output, local) {
-  const source = resolve(output, entry.reference);
-  const fallback = sourceBytes(root, roots, source, entry.sha256);
-  return fallback.body || local.reason === 'missing' ? { source, ...fallback } : local;
+function attachmentSources(storage, entry, context, key) {
+  const { reference } = entry;
+  const { roots } = storage;
+  const { output } = context;
+  const sources = [{ source: entry.source, roots }];
+  if (!relativeReference(reference)) return sources;
+  if (output) sources.push({ source: resolve(output, reference), roots });
+  const checkout = checkoutSource(storage, entry, checkoutScope(entry, context, key));
+  if (checkout) sources.push(checkout);
+  return sources;
+}
+
+function workLog({ sha256 }, { workProof }, key) {
+  return workProof && key === 'log' && sha256 === undefined;
+}
+
+function checkoutScope(entry, context, key) {
+  if (digestPattern.test(entry.sha256)) return [];
+  if (workLog(entry, context, key)) return ['.issues', 'evidence'];
+}
+
+function checkoutSource({ checkout, checkoutRoot }, { reference }, scope) {
+  if (!checkoutRoot || !scope) return;
+  const source = resolve(checkout, reference);
+  if (within(join(checkout, ...scope), source)) return { source, roots: [join(checkoutRoot, ...scope)] };
+}
+
+function attachmentGap(entry, { source, reason, actualSha256 }) {
+  return { ...entry, ...(actualSha256 && { source }), reason, actualSha256 };
 }
 
 function retainAttachment(directory, entry, found) {
@@ -143,32 +179,48 @@ function recordResultMismatch(gaps, entry, data, key) {
   if (mismatch) gaps.push({ ...entry, ...mismatch });
 }
 
+function availableCheckout(checkout) {
+  if (checkout && existsSync(checkout)) return realpathSync(checkout);
+}
+
+function proofKey({ path, sha256 }) {
+  return JSON.stringify([path, sha256]);
+}
+
+function savedWorkProofs(record) {
+  const attempts = record.workProof?.attempts ?? [];
+  return new Set(attempts.flatMap(({ file }) => (digestPattern.test(file?.sha256) ? [proofKey(file)] : [])));
+}
+
 function archiveAttachments(root, checkout, directory, record) {
-  const roots = [join(root, '.issues'), checkout].filter(Boolean).map((path) => realpathSync(path));
+  const checkoutRoot = availableCheckout(checkout);
+  const roots = [realpathSync(join(root, '.issues')), checkoutRoot].filter(Boolean);
+  const storage = { root, roots, checkout, checkoutRoot };
   const attachments = [];
   const gaps = [];
   const visited = new Set();
+  const workProofs = savedWorkProofs(record);
   const base = identity(record.testedIssueCandidate, {});
   function collect(reference, context, key) {
     const entry = attachmentEntry(root, reference, context);
     const id = JSON.stringify([entry, key === 'results']);
     if (visited.has(id)) return;
     visited.add(id);
-    const found = attachmentBytes(root, roots, entry, context.output);
+    const found = attachmentBytes(storage, entry, context, key);
     if (!found.body) {
-      const { reason, actualSha256 } = found;
-      gaps.push({ ...entry, reason, actualSha256 });
+      gaps.push(attachmentGap(entry, found));
       return;
     }
     const data = readJson(found.body, found.source);
     recordResultMismatch(gaps, entry, data, key);
     const expected = attachmentRevision(data, key, context.expected);
     attachments.push(retainAttachment(directory, { ...entry, ...expected }, found));
-    if (data) visit(data, { expected, parent: found.source, output: browserOutput(data) });
+    const workProof = workProofs.has(proofKey(reference));
+    if (data) visit(data, { expected, parent: found.source, output: browserOutput(data), workProof });
   }
-  function visit(value, context, key = '') {
+  function visit(value, context, key = '', sha256) {
     if (value == null) return;
-    const reference = referenceOf(value, key);
+    const reference = referenceOf(value, key, sha256);
     if (reference) return collect(reference, context, key);
     visitChildren(value, context, key);
   }
@@ -179,7 +231,8 @@ function archiveAttachments(root, checkout, directory, record) {
     }
     if (typeof value !== 'object') return;
     const child = { ...context, expected: identity(value, context.expected) };
-    for (const [field, item] of Object.entries(value)) visit(item, child, field);
+    const digests = referenceDigests(value);
+    for (const [field, item] of Object.entries(value)) visit(item, child, field, digests[field]);
   }
   visit({ ...record, files: undefined, proofRevisions: undefined }, { expected: base });
   const unique = new Map(attachments.map((entry) => [JSON.stringify([entry.source, entry.sha256]), entry]));

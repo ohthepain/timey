@@ -1,5 +1,39 @@
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const replayValues = {
+  TIMEY_FLOW_BROWSER_CLASSIC_SCROLLBAR: ['1'],
+  TIMEY_FLOW_BROWSER_FIXTURE: ['delayed-work-admission', 'missed-conversation-notification'],
+  CI: ['true'],
+};
+const replayNodeOption =
+  /^--(?:no-warnings|max[-_]old[-_]space[-_]size=\d+|test-concurrency=\d+|test-reporter=(?:spec|tap|dot)|test-reporter-destination=(?:stdout|stderr))$/;
+
+export function replayEnvironment(env = {}) {
+  const saved = Object.fromEntries(
+    Object.entries(replayValues).flatMap(([key, values]) => (values.includes(env[key]) ? [[key, env[key]]] : []))
+  );
+  if (typeof env.NODE_OPTIONS === 'string')
+    saved.NODE_OPTIONS = env.NODE_OPTIONS.split(/\s+/)
+      .filter((option) => replayNodeOption.test(option))
+      .join(' ');
+  return saved;
+}
+
+export function browserFixtureArgs(args, environment) {
+  if (args[0] !== 'scripts/flow-browser.mjs') return args;
+  if (!needsBrowserFixture(environment)) return args;
+  return ['--import', fileURLToPath(new URL('./flow-browser-replay-fixture.mjs', import.meta.url)), ...args];
+}
+
+function needsBrowserFixture(env = {}) {
+  return env.TIMEY_FLOW_BROWSER_FIXTURE || env.TIMEY_FLOW_BROWSER_CLASSIC_SCROLLBAR === '1';
+}
+
+export function hasNodeReporter(args, options = '') {
+  return options.includes('--test-reporter=') || args.some((arg) => arg.startsWith('--test-reporter='));
+}
 
 function nodeReporterTokenCount(token) {
   const [name, value] = token.replaceAll('"', '').split('=', 2);

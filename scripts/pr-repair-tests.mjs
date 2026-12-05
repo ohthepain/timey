@@ -4,6 +4,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import flowIntegration from './flow-integration-tests.json' with { type: 'json' };
 import { normalizeRepairCommand } from './verify-merge-checks.mjs';
+import {
+  browserFixtureArgs,
+  hasNodeReporter,
+  replayEnvironment,
+  withoutNodeReporters,
+} from './verify-test-results.mjs';
 
 const manifest = '.github/pr-repair-tests.json';
 const records = '.github/pr-repair-tests';
@@ -35,18 +41,20 @@ function legacyTests() {
   return tests;
 }
 
-function selected(path, command) {
+function selected(path, test = {}) {
   if (!changed) return true;
-  return [changed.has(path), affected && Array.isArray(command) && command.some((arg) => changed.has(arg))].some(
-    Boolean
-  );
+  return changed.has(path) || touchesCommand(test.command);
+}
+
+function touchesCommand(command) {
+  return affected && Array.isArray(command) && command.some((arg) => changed.has(arg));
 }
 
 function checkLegacyCount(count) {
   if (count < 1 || count > 20) throw Error('Record 1–20 named PR repair tests using manifest version 1.');
 }
 
-function validateRecord(path, test) {
+function readRecord(path, test) {
   const { runId, jobId, attemptId, checkout, tree } = test.source ?? {};
   const { timeoutMs = 120_000 } = test;
   const valid = (values, pattern) => values.every((value) => typeof value === 'string' && pattern.test(value));
@@ -60,6 +68,12 @@ function validateRecord(path, test) {
   assert.ok(Number.isInteger(timeoutMs), timeoutMessage);
   assert.ok(timeoutMs >= 120_000, timeoutMessage);
   assert.ok(timeoutMs <= 240_000, timeoutMessage);
+  if (test.environment !== undefined)
+    assert.deepEqual(
+      replayEnvironment(test.environment),
+      test.environment,
+      path + ' has unsupported replay environment settings.'
+    );
   return test;
 }
 
@@ -71,8 +85,8 @@ function recordedTests() {
     .map((name) => records + '/' + name)
     .filter((path) => affected || selected(path))
     .map((path) => ({ path, test: JSON.parse(readFileSync(path, 'utf8')) }))
-    .filter(({ path, test }) => selected(path, test.command))
-    .map(({ path, test }) => validateRecord(path, test));
+    .filter(({ path, test }) => selected(path, test))
+    .map(({ path, test }) => readRecord(path, test));
 }
 
 function validateExpectedTests(test, [command, mode, ...args]) {
@@ -88,46 +102,86 @@ function validateExpectedTests(test, [command, mode, ...args]) {
 }
 
 function isCaseName(name) {
-  return typeof name === 'string' && name.trim() && !/[\r\n]/.test(name);
+  return typeof name === 'string' && /^[^\r\n]*\S[^\r\n]*$/.test(name);
 }
 
-function replay({ expectedTests, timeoutMs: timeout = 120_000 }, [command, ...args]) {
-  const env = { ...process.env };
+function replay({ expectedTests, environment, timeoutMs: timeout = 120_000 }, [command, ...args]) {
+  const saved = replayEnvironment(environment);
+  const env = { ...process.env, NODE_OPTIONS: withoutNodeReporters(process.env.NODE_OPTIONS), ...saved };
   delete env.NODE_TEST_CONTEXT;
-  if (!expectedTests) return spawnSync(command, args, { stdio: 'inherit', timeout, env });
-  const result = spawnSync(
-    command,
-    [
-      '--test-reporter=spec',
-      '--test-reporter-destination=stderr',
-      `--test-reporter=${caseReporter}`,
-      '--test-reporter-destination=stdout',
-      ...args,
-    ],
-    { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8', timeout, env }
-  );
-  if (!result.error && result.status === 0) result.error = missingCases(expectedTests, result.stdout);
+  if (!expectedTests)
+    return spawnSync(command, browserFixtureArgs(args, saved), {
+      stdio: 'inherit',
+      timeout,
+      env: { ...process.env, ...saved, NODE_TEST_CONTEXT: undefined },
+    });
+  const savedReporter = hasNodeReporter(args, saved.NODE_OPTIONS);
+  const reporters = savedReporter
+    ? []
+    : [
+        '--test-reporter=spec',
+        '--test-reporter-destination=stderr',
+        `--test-reporter=${caseReporter}`,
+        '--test-reporter-destination=stdout',
+      ];
+  const result = spawnSync(command, [...reporters, ...args], {
+    stdio: savedReporter ? ['inherit', 'pipe', 'pipe'] : ['inherit', 'pipe', 'inherit'],
+    encoding: 'utf8',
+    timeout,
+    env,
+  });
+  return verifyNamedResult(result, expectedTests, savedReporter);
+}
+
+function verifyNamedResult(result, expectedTests, savedReporter) {
+  if (savedReporter) printSavedReporterOutput(result);
+  if (result.error || result.status !== 0) return result;
+  result.error = missingCases(expectedTests, reportedNames(result, savedReporter));
   return result;
 }
 
-function missingCases(expected, output) {
-  const passed = new Set(output.trim().split('\n').filter(Boolean).map(JSON.parse));
+function printSavedReporterOutput({ stdout, stderr }) {
+  process.stdout.write(stdout ?? '');
+  process.stderr.write(stderr ?? '');
+}
+
+function reportedNames({ stdout, stderr }, savedReporter) {
+  return savedReporter
+    ? Array.from(
+        (stdout + '\n' + stderr).matchAll(/^(?:ok \d+ - |✔ )(.+?)(?: \([\d.]+ms\))?\r?$/gm),
+        ([, name]) => name
+      )
+    : stdout.trim().split('\n').filter(Boolean).map(JSON.parse);
+}
+
+function missingCases(expected, names) {
+  const passed = new Set(names);
   const missing = expected.filter((name) => !passed.has(name));
   if (missing.length) return Error(`Expected Node cases did not pass: ${missing.join(', ')}`);
 }
 
+function validArguments(test) {
+  try {
+    assert.ok(isCaseName(test.name), 'Each PR repair test needs a single-line name.');
+    test.command = normalizeRepairCommand(test);
+    validateExpectedTests(test, test.command);
+    return true;
+  } catch (error) {
+    if (!affected) throw error;
+    console.error(`FAIL PR repair arguments for ${test.name}: ${error.message}`);
+    process.exitCode = 1;
+    return false;
+  }
+}
+
 const legacy = existsSync(manifest) && (affected || selected(manifest)) ? legacyTests() : [];
-const tests = [...legacy.filter(({ command }) => selected(manifest, command)), ...recordedTests()];
+const tests = [...legacy.filter((test) => selected(manifest, test)), ...recordedTests()];
 if (!tests.length) {
   console.log('No changed PR repair test plan.');
 } else {
-  for (const test of tests) {
-    if (typeof test.name !== 'string' || !test.name.trim() || /[\r\n]/.test(test.name))
-      throw Error('Each PR repair test needs a single-line name.');
-    test.command = normalizeRepairCommand(test);
-    validateExpectedTests(test, test.command);
-  }
-  for (const test of tests) {
+  const valid = tests.filter(validArguments);
+  for (const test of valid) {
+    // Work verifies named cases. Browser sequences and nested Work checkpoints have delivery entry points.
     if (affected && !test.expectedTests) continue;
     console.log('RUN PR repair: ' + test.name);
     if (test.source) {
@@ -139,7 +193,9 @@ if (!tests.length) {
     if (result.error || result.status !== 0) {
       console.error('FAIL PR repair: ' + test.name);
       if (result.error) console.error(result.error.message);
-      process.exit(result.status || 1);
+      if (!affected) process.exit(result.status || 1);
+      process.exitCode = 1;
+      continue;
     }
     console.log('PASS PR repair: ' + test.name);
   }

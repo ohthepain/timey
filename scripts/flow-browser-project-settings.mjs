@@ -247,8 +247,8 @@ async function checkAutoRestartSetting(page, screenshot) {
   assert.equal(await dialog.locator('[data-settings-page]').first().getAttribute('aria-current'), 'page');
   assert.equal(await toggle.isChecked(), false);
   const help = await dialog.locator('#auto-restart-help').innerText();
-  assert.match(help, /existing merge flow, including its checks and approvals/);
-  assert.match(help, /running checkout from the merged target branch, and restarts/);
+  assert.match(help, /checks GitHub’s approval policy before merging/);
+  assert.match(help, /restarts after all batches for that branch have merged and its queues are clear/);
   await toggle.check();
   await clickSave(dialog);
   await page.reload();

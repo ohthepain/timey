@@ -137,16 +137,19 @@ const serverControlUI = (() => {
     if (!banner) return;
     banner.hidden = !restart;
     if (!restart) return;
-    const { branch, phase, reason } = restart;
+    const message = banner.querySelector('[data-auto-restart-message]');
+    const text = autoRestartMessage(restart);
+    if (message.textContent !== text) message.textContent = text;
+    configureAutoRestartRetry(banner, restart.phase === 'blocked', request);
+  }
+  function autoRestartMessage({ branch, phase, reason }) {
     const messages = {
-      pending: `Factory restart pending. Boss merged a batch into ${branch}. Waiting for Boss to be idle.`,
+      pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for Boss to be idle.'}`,
       updating: `Updating the Factory checkout from ${branch}.`,
       blocked: `Factory is still running. Auto-restart is blocked. ${reason}`,
       restarting: 'Restarting Factory after the Boss batch merge.',
     };
-    const message = banner.querySelector('[data-auto-restart-message]');
-    if (message.textContent !== messages[phase]) message.textContent = messages[phase];
-    configureAutoRestartRetry(banner, phase === 'blocked', request);
+    return messages[phase];
   }
   function configureAutoRestartRetry(banner, blocked, request) {
     const retry = banner.querySelector('[data-auto-restart-retry]');

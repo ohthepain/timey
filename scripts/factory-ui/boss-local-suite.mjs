@@ -1,6 +1,7 @@
 import {
   accessSync,
   constants,
+  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -10,12 +11,19 @@ import {
 } from 'node:fs';
 import { hostname, release, version } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
-import { flowSuiteParts, localDeliveryChecks } from '../verify-ci-suites.mjs';
+import {
+  bossBrowserChecks,
+  bossStartupCheck,
+  flowSuiteParts,
+  localDeliveryChecks,
+  prRepairPaths,
+} from '../verify-ci-suites.mjs';
 import { cleanEnvironment, digest, git, writeJson } from './common.mjs';
 import { stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
 
 const schema = 1;
 const browserParts = new Map(flowSuiteParts);
+const browserPreflights = bossBrowserChecks.map(([name]) => name);
 
 function fileStamp(path) {
   try {
@@ -75,7 +83,8 @@ export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
       scope,
       tree,
       target,
-      command: [process.execPath, ...stackVerificationArgs(target)],
+      command: [process.execPath, ...stackVerificationArgs(target, true)],
+      affectedReplay: prRepairPaths.some((path) => existsSync(join(checkout, path))),
       fallow: ['1', 'true'].includes(env.TIMEY_FALLOW_ENFORCE),
       environment: digest(JSON.stringify(runtime)),
     };
@@ -100,7 +109,7 @@ function completedCheck(check, fallow) {
   );
 }
 
-function completeSuite(report, head, { tree, target, command, fallow }) {
+function completeSuite(report, head, { tree, target, command, fallow, affectedReplay }) {
   const identity = [
     report.revision === head,
     report.snapshot_tree === tree,
@@ -113,8 +122,17 @@ function completeSuite(report, head, { tree, target, command, fallow }) {
     JSON.stringify(report.invocation) === JSON.stringify(command),
   ];
   if (!identity.every(Boolean)) return false;
-  const checks = ['fallow', ...flowSuiteParts.map(([name]) => name), ...localDeliveryChecks];
-  if (report.changed_files.length) checks.unshift('format-changed');
+  const checks = [
+    'fallow',
+    bossStartupCheck,
+    ...browserPreflights,
+    ...flowSuiteParts.map(([name]) => name),
+    ...localDeliveryChecks,
+  ];
+  if (report.changed_files.length) {
+    checks.push('format-changed');
+    if (affectedReplay) checks.push('affected-compatibility');
+  }
   return [
     JSON.stringify(report.checks.map(({ name }) => name).sort()) === JSON.stringify(checks.sort()),
     report.checks.every((check) => completedCheck(check, fallow)),
@@ -148,21 +166,33 @@ function suiteFiles(workspace, path, head, inputs) {
   return { report: { path, sha256: digest(body) }, files };
 }
 
-function validateBrowserCoverage(workspace, { name, artifacts }, { revision, snapshot_tree }) {
+function browserCheckExpectation({ name, expectedCases, command }) {
   const part = browserParts.get(name);
-  if (!part) return;
-  const results = artifacts.find(({ path }) => path.endsWith(sep + 'flow' + sep + 'results.json'));
+  if (part) return { command: ['node', 'scripts/flow-browser.mjs', '--ci-part=' + part], cases: [] };
+  if (browserPreflights.includes(name)) return preflightExpectation(command, expectedCases);
+}
+
+function preflightExpectation(command, cases) {
+  if (!cases?.length) throw Error('Boss browser preflight is missing its expected cases.');
+  return { command: ['node', ...command.slice(1)], cases };
+}
+
+function validateBrowserCoverage(workspace, check, { revision, snapshot_tree }) {
+  const expected = browserCheckExpectation(check);
+  if (!expected) return;
+  const results = check.artifacts.find(({ path }) => path.endsWith(sep + 'flow' + sep + 'results.json'));
   const browser = JSON.parse(evidenceBody(workspace, results.path));
-  const expected = ['node', 'scripts/flow-browser.mjs', '--ci-part=' + part];
+  const names = new Set(browser.results.map(({ name }) => name));
   const passed = [
     browser.passed === true,
     browser.candidate.revision === revision,
     browser.candidate.tree === snapshot_tree,
-    JSON.stringify(browser.command) === JSON.stringify(expected),
-    browser.results.length > 0,
+    JSON.stringify(browser.command) === JSON.stringify(expected.command),
+    names.size > 0,
+    expected.cases.every((name) => names.has(name)),
     browser.results.every(({ passed }) => passed === true),
   ];
-  if (!passed.every(Boolean)) throw Error('Boss browser results do not cover the recorded shard.');
+  if (!passed.every(Boolean)) throw Error('Boss browser results do not cover the recorded check.');
 }
 
 export function saveBossSuite(workspace, head, inputs, attempt, evidence) {
