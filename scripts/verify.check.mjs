@@ -180,6 +180,9 @@ test('browser evidence retains declared proof with valid hashes and excludes nes
     'results.json': '{"passed":true}',
     'flow/project-discuss-styles.json': '{"messageBorderWidth":"0px"}',
     'flow/project-discuss.png': screenshot,
+    'flow/close-feature-proof.json': '{"receipt":{"path":"close-proof-delivery-exact.json"}}',
+    'flow/close-proof-delivery-exact.json': '{"log":{"path":"close-proof-merge.log"}}',
+    'flow/close-proof-merge.log': 'Retained fixture replay.',
   };
   for (const [file, bytes] of Object.entries(declared)) writeFileSync(join(output, file), bytes);
   writeFileSync(join(repository, 'fixture.png'), screenshot);
@@ -190,6 +193,7 @@ test('browser evidence retains declared proof with valid hashes and excludes nes
   symlinkSync(output, linkedOutput, 'dir');
   assert.deepEqual(retainBrowserEvidence(linkedOutput, retained), []);
   const artifacts = retainBrowserEvidence(output, retained);
+  rmSync(repository, { recursive: true });
   const files = Object.fromEntries(artifacts.map(({ path, sha256 }) => [relative(retained, path), sha256]));
   assert.deepEqual(files, Object.fromEntries(Object.entries(declared).map(([file, bytes]) => [file, digest(bytes)])));
   const retainedFiles = readdirSync(retained, { recursive: true, withFileTypes: true })

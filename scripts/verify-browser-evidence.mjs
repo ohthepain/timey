@@ -32,7 +32,11 @@ const outputRules = [
   ],
   [
     'flow',
-    (name) => screenshotOrResult(name) || /^[\w-]+-(?:styles|proof)\.json$/.test(name) || flowMeasurements.has(name),
+    (name) =>
+      screenshotOrResult(name) ||
+      /^[\w-]+-(?:styles|proof)\.json$/.test(name) ||
+      /^close-proof-[\w-]+\.(?:json|log)$/.test(name) ||
+      flowMeasurements.has(name),
   ],
   ['timey', (name) => screenshotOrResult(name) || name === 'timey-factory-return.json'],
 ];

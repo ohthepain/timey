@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { digest, git } from './factory-ui/common.mjs';
 import { writeBrowserIssue } from './flow-browser-fixture.mjs';
 
@@ -74,9 +74,47 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
     sourceStatus: candidate.clean ? '' : 'dirty',
     sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     candidate,
-    observations,
+    observations: portableObservations(output, observations),
   };
   writeFileSync(join(output, 'close-feature-proof.json'), JSON.stringify(proof, null, 2));
+}
+
+function portableAttachment(output, file, transform = (body) => body) {
+  const name = 'close-proof-' + basename(file.path);
+  try {
+    const source = readFileSync(file.path);
+    if (digest(source) !== file.sha256) return { name, expectedSha256: file.sha256, reason: 'digest-mismatch' };
+    const body = transform(source);
+    writeFileSync(join(output, name), body);
+    return { path: name, sha256: digest(body), sourceSha256: file.sha256, label: file.label };
+  } catch (error) {
+    return { name, expectedSha256: file.sha256, reason: error.code === 'ENOENT' ? 'missing' : 'unreadable' };
+  }
+}
+
+function portableObservations(output, observations) {
+  const keep = (file) => portableAttachment(output, file);
+  const replays = (records) => records.map((record) => ({ ...record, log: keep(record.log) }));
+  return Object.fromEntries(
+    Object.entries(observations).map(([name, observation]) => [
+      name,
+      {
+        ...observation,
+        focusedReplays: replays(observation.focusedReplays),
+        receipt: portableAttachment(output, observation.receipt, (body) => {
+          const receipt = JSON.parse(body);
+          const workProof = {
+            ...receipt.workProof,
+            attempts: receipt.workProof.attempts.map((attempt) => ({
+              ...attempt,
+              file: keep(attempt.file),
+            })),
+          };
+          return JSON.stringify({ ...receipt, workProof, focusedReplays: replays(receipt.focusedReplays) });
+        }),
+      },
+    ])
+  );
 }
 
 async function inspectProof(page, dialog, { head, tree, file, expectedReplay }) {

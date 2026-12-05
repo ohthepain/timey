@@ -62,9 +62,17 @@ function sourceBytes(root, roots, path, sha256) {
 }
 
 function identity(value, fallback) {
-  const { revision, head, commit, tree } = value.candidate ?? value;
+  const candidate = value.candidate;
+  const { revision, head, commit, tree } = candidate && typeof candidate === 'object' ? candidate : value;
   return {
-    revision: [value.sourceCommit, commit, head, revision, fallback.revision].find(Boolean),
+    revision: [
+      value.sourceCommit,
+      commit,
+      head,
+      revision,
+      typeof candidate === 'string' && candidate,
+      fallback.revision,
+    ].find(Boolean),
     tree: [value.sourceTree, tree, fallback.tree].find(Boolean),
   };
 }
@@ -149,13 +157,9 @@ function attachmentSources(storage, entry, context, key) {
   return sources;
 }
 
-function workLog({ sha256 }, { workProof }, key) {
-  return workProof && key === 'log' && sha256 === undefined;
-}
-
-function checkoutScope(entry, context, key) {
+function checkoutScope(entry, { workProof }, key) {
   if (digestPattern.test(entry.sha256)) return [];
-  if (workLog(entry, context, key)) return ['.issues', 'evidence'];
+  if (workProof && proofFields.has(key) && entry.sha256 === undefined) return ['.issues', 'evidence'];
 }
 
 function checkoutSource({ checkout, checkoutRoot }, { reference }, scope) {
@@ -215,8 +219,8 @@ function archiveAttachments(root, checkout, directory, record) {
     recordResultMismatch(gaps, entry, data, key);
     const expected = attachmentRevision(data, key, context.expected);
     attachments.push(retainAttachment(directory, { ...entry, ...expected }, found));
-    const workProof = workProofs.has(proofKey(reference));
-    if (data) visit(data, { expected, parent: found.source, output: browserOutput(data), workProof });
+    const workProof = context.workProof || workProofs.has(proofKey(reference));
+    if (data) visit(data, { expected, parent: found.source, output: browserOutput(data) ?? context.output, workProof });
   }
   function visit(value, context, key = '', sha256) {
     if (value == null) return;

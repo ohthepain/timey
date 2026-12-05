@@ -48,11 +48,11 @@ function browserSource({ candidate, sourceCommit, sourceTree } = {}) {
   return proofRevision(candidate ?? { commit: sourceCommit, tree: sourceTree });
 }
 
-function replayOrigin({ comparisonTarget, repairOrigin = {}, repairAttemptId, attemptId, round }) {
+function replayOrigin({ comparisonTarget, repairOrigin = {}, repairAttemptId, recoveredFrom, attemptId, round }) {
   return {
     comparisonTarget,
     repairAttemptId,
-    attemptId: repairOrigin.attemptId ?? attemptId,
+    attemptId: repairOrigin.attemptId ?? recoveredFrom?.attemptId ?? attemptId,
     round: repairOrigin.round ?? round,
   };
 }
