@@ -1228,6 +1228,7 @@ function readResource(service, request, response, owner) {
     '/ai-text-ui.js': 'ai-text-ui.js',
     '/ai-text.css': 'ai-text.css',
     '/view-state.js': 'view-state.js',
+    '/sidebar-list-resize-ui.js': 'sidebar-list-resize-ui.js',
     '/activity-indicator-ui.js': 'activity-indicator-ui.js',
     '/local-notes-ui.js': 'local-notes-ui.js',
     '/local-notes.css': 'local-notes.css',
