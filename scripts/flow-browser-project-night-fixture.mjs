@@ -257,7 +257,7 @@ async function checkDraftTabs(page) {
 
 async function checkExecutionSkillControls(page, flows) {
   const panel = page.locator('#project-night');
-  const source = panel.getByRole('dialog', { name: 'Execution skill Markdown' });
+  const source = page.getByRole('dialog', { name: 'Execution skill Markdown' });
   assert.equal(await panel.locator('#night-default-skill').inputValue(), 'delivery');
   await panel.getByRole('button', { name: 'Open Markdown' }).click();
   await source.waitFor();
@@ -269,7 +269,7 @@ async function checkExecutionSkillControls(page, flows) {
   await panel.getByText('Markdown copied', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), markdown);
 
-  const dialog = panel.getByRole('dialog', { name: 'Create project override' });
+  const dialog = page.getByRole('dialog', { name: 'Create project override' });
   await panel.getByRole('button', { name: 'Create project override', exact: true }).click();
   await dialog.getByLabel('Name', { exact: true }).fill('browser-delivery');
   const custom = '# Browser delivery\n\nRetain test output.\n';

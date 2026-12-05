@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Night Run dialogs preserve the shared workspace heading",
+  "command": ["node", "scripts/flow-browser.mjs", "--project-navigation", "--project-night"],
+  "source": {
+    "runId": "47525674600",
+    "jobId": "145692053802",
+    "checkout": "4da8675f05745bcc1281b7001c3e8698f75d9ce4",
+    "tree": "739ae9a8ed5067f4c7ef2b2dd0a2041661a25ee0"
+  }
+}

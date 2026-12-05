@@ -1535,21 +1535,6 @@
                 <button type="button" class="small-button" id="night-copy-skill">Copy Markdown</button>
                 <button type="button" class="small-button" id="night-new-skill">Create project override</button>
               </div>
-              <dialog id="night-skill-source" aria-labelledby="night-skill-title">
-                <h2 id="night-skill-title">Execution skill Markdown</h2>
-                <p id="night-skill-version"></p>
-                <label>Markdown <textarea id="night-skill-markdown" readonly rows="14"></textarea></label>
-                <form method="dialog"><button>Close</button></form>
-              </dialog>
-              <dialog id="night-skill-create" aria-labelledby="night-skill-create-title">
-                <h2 id="night-skill-create-title">Create project override</h2>
-                <form id="night-skill-form">
-                  <label>Name <input id="night-skill-name" required pattern="[a-z][a-z0-9-]*" maxlength="63" /></label>
-                  <label>Markdown <textarea id="night-skill-new-markdown" required rows="12"></textarea></label>
-                  <button type="submit">Create and select</button>
-                  <button type="button" id="night-skill-cancel">Cancel</button>
-                </form>
-              </dialog>
               <div id="night-edit" class="night-edit">
                 <div class="folder-controls">
                   <button
@@ -1969,6 +1954,22 @@
         <button class="primary-button" type="button" data-followups-create disabled>Create selected issues</button>
       </div>
     </dialog>
+    <dialog id="night-skill-source" class="modal" aria-labelledby="night-skill-title">
+      <h2 id="night-skill-title">Execution skill Markdown</h2>
+      <p id="night-skill-version"></p>
+      <label>Markdown <textarea id="night-skill-markdown" readonly rows="14"></textarea></label>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
+    <dialog id="night-skill-create" class="modal" aria-labelledby="night-skill-create-title">
+      <h2 id="night-skill-create-title">Create project override</h2>
+      <form id="night-skill-form">
+        <label>Name <input id="night-skill-name" required pattern="[a-z][a-z0-9-]*" maxlength="63" /></label>
+        <label>Markdown <textarea id="night-skill-new-markdown" required rows="12"></textarea></label>
+        <button type="submit">Create and select</button>
+        <button type="button" id="night-skill-cancel">Cancel</button>
+      </form>
+    </dialog>
+
     <dialog id="capture-dialog" class="modal capture-modal">
       <form id="capture-form">
         <div class="modal-heading">
