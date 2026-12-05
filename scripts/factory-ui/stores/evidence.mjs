@@ -56,7 +56,7 @@ function declaredReference(value, parent, root, field) {
   if (!validDigest(value.sha256) && !locators.has(field)) return null;
   const entry = locator(value.path, parent, root, value.sha256);
   // Source issue snapshots cite earlier attempts whose artifacts belong to their original issue.
-  if (value.key === 'sourceIssue') entry.leaf = true;
+  if (value.key === 'sourceIssue' || value.attachmentIndex || value.archived === true) entry.leaf = true;
   return entry;
 }
 
@@ -129,6 +129,22 @@ async function retainReference(artifacts, file, body, journal, previous) {
   return { ...file, ref };
 }
 
+function nestedReferences(bytes, path, root) {
+  let nested;
+  try {
+    nested = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    return [];
+  }
+  if (
+    ['close-delivery', 'proof-attachments'].includes(nested?.kind) &&
+    nested.version === 1 &&
+    Array.isArray(nested.attachments)
+  )
+    return references(nested.attachments, path, root).map((attachment) => ({ ...attachment, leaf: true }));
+  return references(nested?.attachmentIndex ?? nested, path, root);
+}
+
 export async function collectEvidence({
   root,
   flow,
@@ -168,17 +184,7 @@ export async function collectEvidence({
     if (existing) return;
     manifest.files.push(await retainReference(artifacts, file, bytes, journal, retained.get(fileIdentity(file))));
     if (reference.leaf || extname(reference.path) !== '.json') return;
-    let nested;
-    try {
-      nested = JSON.parse(bytes.toString('utf8'));
-    } catch {
-      return;
-    }
-    if (nested?.kind === 'close-delivery' && nested.version === 1 && Array.isArray(nested.attachments)) {
-      tasks.push(
-        ...references(nested.attachments, reference.path, root).map((attachment) => ({ ...attachment, leaf: true }))
-      );
-    } else tasks.push(...references(nested, reference.path, root));
+    tasks.push(...nestedReferences(bytes, reference.path, root));
   }
   let cursor = 0;
   while (cursor < tasks.length) {

@@ -96,7 +96,7 @@ function requireRecoveredPR(observed, result) {
   );
 }
 
-async function recoverReceipt(flows, flow, workspace, folder, result) {
+async function recoverReceipt(flows, flow, workspace, folder, result, attempt) {
   const provider = flows.deliveryProvider(flow, workspace);
   const { head, revision } = result;
   const [candidate, delivered] = await Promise.all([
@@ -119,15 +119,21 @@ async function recoverReceipt(flows, flow, workspace, folder, result) {
     jobs: githubCheckRuns(provider.config.repository, checks),
     ...(flow.bossBatch && { bossContributions: result.bossContributions ?? flow.bossContributions }),
   };
-  const recovery = flow.bossBatch && bossCloseRecovery(flow, result);
-  writeJson(path, recovery ? recoverBossProof(flows.service.root, receipt, recovery.attempts, recovery) : receipt);
+  writeJson(path, recoveredReceiptProof(flows.service.root, flow, result, receipt, attempt));
   return { comparisonTarget, path, checks };
 }
 
-function recoverResult(flows, flow, folder, result) {
+function recoveredReceiptProof(root, flow, result, receipt, attempt) {
+  const recovery = flow.bossBatch && bossCloseRecovery(flow, result);
+  if (!recovery) return receipt;
+  const attempts = [...recovery.attempts.filter(({ id }) => id !== attempt.id), attempt];
+  return recoverBossProof(root, receipt, attempts, recovery);
+}
+
+function recoverResult(flows, flow, folder, result, attempt) {
   const workspace = flowWorkspace(flows.service, flow);
   if (result.deliveryReceipt || !workspace?.branch) return result;
-  return recoverReceipt(flows, flow, workspace, folder, result).then(({ comparisonTarget, path, checks }) => ({
+  return recoverReceipt(flows, flow, workspace, folder, result, attempt).then(({ comparisonTarget, path, checks }) => ({
     ...result,
     target: comparisonTarget,
     checks,
@@ -143,8 +149,9 @@ export async function retainRecoveredMergeEvidence(flows, stores, flow, owner, o
   const { root } = flows.service;
   const resumedAt = now();
   const folder = recoveryFolder(root, owner.attemptId);
-  const result = await recoverResult(flows, flow, folder, outcome.result);
   const { file, tail } = recoverTiming(folder, outcome, resumedAt);
+  const attempt = { ...outcome, evidence: [...(outcome.evidence ?? []), file] };
+  const result = await recoverResult(flows, flow, folder, outcome.result, attempt);
   const evidence = [
     ...(outcome.evidence ?? []).filter(({ key }) => !['mergeTiming', 'deliveryReceipt'].includes(key)),
     file,

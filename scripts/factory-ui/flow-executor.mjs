@@ -1,3 +1,4 @@
+import { retainProofAttachments } from './close-delivery-record.mjs';
 import { orderedReplayMessage, orderedWorkReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { blockExecutionSettings } from './block-models.mjs';
 import { agentModel, sessionProvider } from './agent-models.mjs';
@@ -562,7 +563,7 @@ function retainModelFile(workspace, folder, { key, label }, file) {
   const bytes = readFileSync(original);
   const path = join(folder, 'artifact-' + key + '-' + basename(original).slice(-120));
   writeFileSync(path, bytes, { mode: 0o600 });
-  return { path, label, sha256: digest(bytes) };
+  return { path, label, sha256: digest(bytes), ...(key === 'proof' && { originalPath: original }) };
 }
 
 function retainRepairLogs(output, workspace, folder) {
@@ -681,6 +682,30 @@ function modelArtifacts(ctx, output, workspace, response) {
     ...(factoryBug && { factoryBug }),
     ...(recorded?.blocker === 'human-input' ? { blocker: 'human-input' } : {}),
   };
+}
+
+function retainWorkAttachments(root, { checkout }, folder, retained, candidate) {
+  const file = retained.artifacts.files.proof;
+  if (!file?.path.endsWith('.json')) return;
+  let proof;
+  try {
+    proof = JSON.parse(readFileSync(file.path));
+  } catch {
+    return;
+  }
+  if (!proof || typeof proof !== 'object') return;
+  const attachments = retainProofAttachments(
+    root,
+    checkout,
+    folder,
+    'work-attachments.json',
+    { candidate, ...proof },
+    {
+      parent: file.originalPath,
+      workProof: true,
+    }
+  );
+  if (attachments) file.attachmentIndex = attachments;
 }
 
 function commandArtifacts(definition, result) {
@@ -1423,6 +1448,8 @@ async function runModel(service, ctx, owned, options) {
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
     const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
     retainWorkCandidate(ctx.definition, retained, workCheck, head);
+    if (ctx.block.kind === 'work')
+      retainWorkAttachments(service.root, workspace, folder, retained, { head, ...candidate });
     const ordered = retainOrderedWorkReplay(ctx, outputs.at(-1), workspace, head, folder, retained);
     const replay = ordered.orderedBrowserReplay;
     return {
@@ -1449,6 +1476,7 @@ async function runModel(service, ctx, owned, options) {
         tree: candidate.tree,
         base: candidate.base,
         workspaceBase: workspace.base,
+        checkout: workspace.checkout,
         commit: head,
         uncommitted: candidate.uncommitted,
         ...workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head),

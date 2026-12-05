@@ -1,3 +1,4 @@
+import { closeDecisionAttribution } from '../factory-authorization.mjs';
 import { prepareClosureReview, retainClosureReviews } from './closure-review.mjs';
 import { requireUnmergedIssue } from './merged-issue.mjs';
 import { DeliveryStore } from '../issue-delivery-store.mjs';
@@ -79,45 +80,48 @@ export function decideIssue(
   const action = { issues: [id] };
   const shared = acquireDecisionClaim(service.sharedIssues, issue, groupClosure);
   const prepared = prepareDecision(service, queue, issue, action, { kind, dismissed, target, automatic }, artifact);
-  return afterReportWrite(prepared, ({ queue: selectedQueue, issue: selectedIssue, accept = () => undefined }) => {
-    queue = selectedQueue;
-    issue = selectedIssue;
-    basis = decisionBasis(queue, issue);
-    const summary = decisionSummary(kind, choice, dismissed, automatic);
-    const result = decisionResult(target, kind, summary, reason, automatic);
-    applyClosure(result, choice, reason, target, dismissed, automatic);
-    result.accepted_result = accept(result.closure);
-    const run = service.store.add({ id, closureSource: result.closure?.source }, 'decision', queue.head);
-    const evidence = [{ path: storedIssuePath(service.root, id, location), sha256: digest(issue.content) }];
-    const destination = kind === 'close' ? 'closed' : 'open';
-    const moveTo = !shared && location !== destination ? destination : null;
-    if (moveTo)
-      requireThat(
-        !existsSync(storedIssuePath(service.root, id, moveTo)),
-        'Another report already exists at the destination.'
-      );
-    const decision = recordDecision(service, issue, run, result, evidence, target, basis, {
-      location,
-      moveTo,
-      flowReopen,
-      artifact,
-    });
-    return afterReportWrite(decision, (decision) => {
-      if (shared) {
-        const publication = publishDecision(service.sharedIssues, issue, shared, groupClosure, destination);
-        return {
-          ...decision,
-          publication: { status: publication.status, url: publication.url, error: publication.error },
-        };
-      }
-      if (kind !== 'close') return decision;
-      if (deferCleanup) {
-        cancelIssueActionsOnClose(service, id);
-        return decision;
-      }
-      return finishIssueClosure(service, id, decision, cleanup, resolution);
-    });
-  });
+  return afterReportWrite(
+    prepared,
+    ({ queue: selectedQueue, issue: selectedIssue, accept = () => undefined, revisions }) => {
+      queue = selectedQueue;
+      issue = selectedIssue;
+      basis = decisionBasis(queue, issue);
+      const summary = decisionSummary(kind, choice, dismissed, automatic);
+      const result = decisionResult(target, kind, summary, reason, automatic);
+      applyClosure(result, choice, reason, target, { dismissed, automatic, revisions });
+      result.accepted_result = accept(result.closure);
+      const run = decisionRun(service, id, result.closure, artifact, queue.head);
+      const evidence = [{ path: storedIssuePath(service.root, id, location), sha256: digest(issue.content) }];
+      const destination = kind === 'close' ? 'closed' : 'open';
+      const moveTo = !shared && location !== destination ? destination : null;
+      if (moveTo)
+        requireThat(
+          !existsSync(storedIssuePath(service.root, id, moveTo)),
+          'Another report already exists at the destination.'
+        );
+      const decision = recordDecision(service, issue, run, result, evidence, target, basis, {
+        location,
+        moveTo,
+        flowReopen,
+        artifact,
+      });
+      return afterReportWrite(decision, (decision) => {
+        if (shared) {
+          const publication = publishDecision(service.sharedIssues, issue, shared, groupClosure, destination);
+          return {
+            ...decision,
+            publication: { status: publication.status, url: publication.url, error: publication.error },
+          };
+        }
+        if (kind !== 'close') return decision;
+        if (deferCleanup) {
+          cancelIssueActionsOnClose(service, id);
+          return decision;
+        }
+        return finishIssueClosure(service, id, decision, cleanup, resolution);
+      });
+    }
+  );
 }
 
 function validateReopen(root, issue, flowReopen) {
@@ -211,31 +215,57 @@ function prepareDecision(service, queue, issue, action, decision, suppliedArtifa
   return afterReportWrite(recordClosingApproval(service, queue, issue, artifact, decision.automatic), (queue) => {
     issue = progressIssue(queue, issue.id, issue.state);
     checkClosure(service, queue, issue, action);
-    return { queue, issue, accept: (closure) => retainAcceptedResult(service, queue, issue, artifact, closure) };
+    return closingAcceptance(service, queue, issue, artifact);
   });
 }
+
+function closingAcceptance(service, queue, issue, artifact) {
+  return {
+    queue,
+    issue,
+    revisions: closureRevisions(artifact),
+    accept: (closure) => retainAcceptedResult(service, queue, issue, artifact, closure),
+  };
+}
+
+function closureRevisions(artifact) {
+  const { issueCandidate: candidate, delivered } = artifact?.proofRevisions?.revisions ?? {};
+  return { candidate, delivered };
+}
+
 function decisionSummary(kind, choice, dismissed, automatic) {
   if (kind === 'reopen') return 'Reopened by the user for investigation.';
   if (dismissed) return `Closed by the user: ${choice.label}. No fix or acceptance is claimed.`;
   if (automatic) return 'Accepted and closed after Factory Merge using the saved opt-in.';
   return 'Accepted and closed by the user.';
 }
-function applyClosure(result, choice, reason, target, dismissed, automatic) {
+function applyClosure(result, choice, reason, target, { dismissed, automatic, revisions }) {
   if (!choice) return;
-  const attribution = automatic
-    ? { source: 'auto-close-opt-in', actor: 'factory' }
-    : { source: 'manual', actor: 'human' };
+  const attribution = closeDecisionAttribution(automatic ? 'auto-close-opt-in' : 'manual');
   result.closure = {
     reason: choice.id,
     label: choice.label,
     details: reason.trim(),
     at: new Date().toISOString(),
     ...attribution,
+    ...revisions,
   };
-  if (!dismissed) return;
+  if (dismissed) applyDismissal(result, choice, reason, target);
+  Object.assign(result.stage_records[0], {
+    actor: attribution.actor,
+    decisionSource: attribution.source,
+    ...revisions,
+  });
+}
+
+function applyDismissal(result, choice, reason, target) {
   result.notes = `${choice.description} ${reason.trim()} Closing without completing the work. Existing checks and unfinished steps remain unchanged.`;
   result.stage_records = [{ state: target, outcome: 'completed', actor: 'human', reason: result.summary }];
 }
+function decisionRun(service, id, closure, artifact, head) {
+  return service.store.add({ id, closureSource: closure?.source }, 'decision', artifact?.revision ?? head);
+}
+
 function recordDecision(
   service,
   issue,

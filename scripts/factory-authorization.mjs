@@ -10,14 +10,38 @@ export function planAuthorization(record, operation) {
   };
 }
 export function runAuthorization(service, subject, kind) {
-  if (savedAutoClose(subject)) return { kind: 'auto-close-opt-in', operation: 'close' };
+  return recordedCloseAuthorization(subject) ?? otherRunAuthorization(service, subject, kind);
+}
+
+function recordedCloseAuthorization({ result, closureSource, authorization }) {
+  const source = recordDecisionSource(result) ?? closureSource;
+  if (source) return closeDecisionAttribution(source).authorization;
+  return savedCloseAuthorization(authorization);
+}
+
+function recordDecisionSource(result) {
+  return result?.closure?.source;
+}
+
+function savedCloseAuthorization(authorization) {
+  if (authorization?.kind === 'auto-close-opt-in') return authorization;
+}
+
+function otherRunAuthorization(service, subject, kind) {
   if (['decision', 'plan-decision', 'plan-skip'].includes(kind)) return { kind: 'direct-user', operation: kind };
   const record = activePlan(service, subject);
   return record ? planAuthorization(record, kind) : manualOperation(kind);
 }
-function savedAutoClose({ closureSource, result, authorization }) {
-  return [closureSource, result?.closure?.source, authorization?.kind].includes('auto-close-opt-in');
+
+export function closeDecisionAttribution(source) {
+  const automatic = source === 'auto-close-opt-in';
+  return {
+    source,
+    actor: automatic ? 'factory' : 'human',
+    authorization: { kind: automatic ? source : 'direct-user', operation: 'close' },
+  };
 }
+
 function activePlan(service, subject) {
   const issueId = issueIdentity(subject);
   if (!service.lifecycleTasks.has(issueId)) return null;

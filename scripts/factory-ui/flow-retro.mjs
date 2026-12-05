@@ -1,4 +1,4 @@
-import { closeRecordAttachmentReader } from './close-delivery-record.mjs';
+import { closeRecordAttachmentReader, retainProofAttachments } from './close-delivery-record.mjs';
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
@@ -159,6 +159,18 @@ function retroEvidence(root, { mergeAttempts, mergeRepairs, contributions, close
       'groupClosure',
     ].map((key) => [key, writeDiscussionEvidence(directory, key + '.json', JSON.stringify(safe[key], null, 2))])
   );
+  const attempts = sections.attempts;
+  const attachments = retainProofAttachments(
+    root,
+    undefined,
+    directory,
+    'attempts-attachments.json',
+    {
+      attempts: safe.attempts,
+    },
+    { parent: attempts.path }
+  );
+  if (attachments) attempts.attachmentIndex = attachments;
   const index = { sections, coverage: safe.coverage };
   return { index, reference: writeDiscussionEvidence(directory, 'index.json', JSON.stringify(index, null, 2)) };
 }
@@ -441,24 +453,32 @@ function exportCloseDelivery(root, directory, file) {
   try {
     const bytes = readRetroEvidence(root, file);
     const record = JSON.parse(bytes);
+    const read = retroCloseReader(root, file, record);
+    const archive = (record.attachments ?? []).map((entry) => exportCloseAttachment(directory, entry, read));
     const manifest = writeDiscussionEvidence(directory, 'close-delivery.json', bytes);
-    return { manifest, ...closeDeliveryDetails(root, directory, record, file) };
+    return { manifest, archive, ...closeDeliveryDetails(root, directory, record, read) };
   } catch (error) {
     return { sha256: file.sha256, unavailable: error.message };
   }
 }
 
-function closeDeliveryDetails(root, directory, record, file) {
+function exportCloseAttachment(directory, entry, read) {
+  const { bytes, status } = read(entry);
+  if (!bytes) return { ...entry, unavailable: status };
+  return { ...entry, exported: writeDiscussionEvidence(directory, basename(entry.path), bytes) };
+}
+
+function closeDeliveryDetails(root, directory, record, read) {
   const { batchDelivery = {}, observedCheckoutRevision, verificationRerun } = record;
   const candidate = record.testedIssueCandidate ?? { commit: record.head, tree: record.candidateTree };
   const receipt = exportDeliveryReceipt(root, directory, undefined, record.deliveryReceipt, 'close');
-  const read = retroCloseReader(root, file, record);
   const rawReceipt = proofJson(read, record.deliveryReceipt).data ?? {};
   return {
     testedIssueCandidate: candidate,
     deliveredMergeRevision: batchDelivery.revision ?? record.deliveredMergeRevision,
     observedCheckoutRevision,
     verificationRerun,
+    closure: record.closure,
     proofRevisions: exportProofRevisions(directory, 'close', read, record, rawReceipt),
     issueCI: exportCloseCI(record, candidate, receipt),
     batchCI: closeBatchCI(record),
@@ -467,7 +487,7 @@ function closeDeliveryDetails(root, directory, record, file) {
 }
 
 function retroCloseReader(root, file, record) {
-  if (record.attachments) return closeRecordAttachmentReader(dirname(file.path), record);
+  if (record.attachments) return closeRecordAttachmentReader(dirname(file.path), record, root);
   return (ref) => readProofAttachment(root, ref);
 }
 

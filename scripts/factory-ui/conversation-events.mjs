@@ -1,3 +1,4 @@
+import { closeDecisionAttribution } from '../factory-authorization.mjs';
 import { join } from 'node:path';
 import { storedIssuePath } from './issue-report-storage.mjs';
 import { digest } from './common.mjs';
@@ -47,7 +48,7 @@ function factoryEvent(kind, identity, at, body, source, status) {
 function stageEvents(queue, issue, source) {
   return (issue.lifecycle_history || []).map((entry) => {
     const stage = queue.lifecycle.find((item) => item.state === entry.state);
-    return factoryEvent(
+    const event = factoryEvent(
       'stage-outcome',
       [issue.id, entry],
       entry.at,
@@ -56,11 +57,24 @@ function stageEvents(queue, issue, source) {
         ...source,
         revision: entry.revision,
         decisionSource: entry.source,
+        authorization: entry.authorization,
         evidence: [...source.evidence, ...evidencePaths(entry.evidence)],
       },
       entry.outcome
     );
+    return stageEventAttribution(event, entry);
   });
+}
+
+function stageEventAttribution(event, { decisionSource, candidate, delivered }) {
+  if (!decisionSource) return event;
+  const { actor, authorization } = closeDecisionAttribution(decisionSource);
+  return {
+    ...event,
+    actor,
+    role: 'Close',
+    source: { ...event.source, decisionSource, authorization, candidate, delivered },
+  };
 }
 
 function grillingEvents(issue, source) {
@@ -158,27 +172,33 @@ function localTargetEvent(issue, work, source) {
   );
 }
 
-function closureActor(closure) {
-  if (closure.source === 'auto-close-opt-in') return 'factory';
-  return closure.actor || 'factory';
-}
-
 function closureBody(closure) {
   const details = closure.details || '';
   return `Issue closed as ${closure.label}. ${details}`;
 }
 
+function closureEventAttribution({ source, actor = 'factory' }) {
+  return source ? closeDecisionAttribution(source) : { actor };
+}
+
 function closedIssueEvent(issue, source, closure) {
+  const attribution = closureEventAttribution(closure);
   return {
     ...factoryEvent(
       'issue-closure',
       [issue.id, closure.at, closure.reason],
       closure.at,
       closureBody(closure),
-      { ...source, decisionSource: closure.source },
+      {
+        ...source,
+        decisionSource: closure.source,
+        authorization: attribution.authorization,
+        candidate: closure.candidate,
+        delivered: closure.delivered,
+      },
       closure.reason
     ),
-    actor: closureActor(closure),
+    actor: attribution.actor,
     role: 'Close',
   };
 }

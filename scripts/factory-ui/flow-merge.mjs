@@ -978,8 +978,8 @@ async function prepareBrowserEvidence(service, ctx, workspace, directory, candid
 
 function focusedBrowserTiming(result) {
   if (!result) return { status: 'skipped' };
-  const { log, results } = result;
-  return { status: 'passed', log, evidence: [log, results].filter(Boolean) };
+  const { log, results, files = [], command } = result;
+  return { status: 'passed', command, log, evidence: [log, results, ...files].filter(Boolean), replay: result };
 }
 
 async function prepareBossEvidence(ctx, workspace, execute, state) {
