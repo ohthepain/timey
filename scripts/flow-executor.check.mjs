@@ -4323,7 +4323,7 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
 });
 
 for (const retainOutput of [true, false]) {
-  const evidence = retainOutput ? 'reuses verified output' : 'refetches missing output';
+  const evidence = retainOutput ? 'attributes only Retry time to the handoff' : 'refetches missing output';
   test('Merge Retry links the interrupted CI failure and ' + evidence, async (t) => {
     const { assertChecks } = await import('./factory-ui/strategy-readiness.mjs');
     const availableAt = new Date(Date.now() - 21 * 60_000).toISOString();

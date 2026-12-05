@@ -57,6 +57,42 @@ void test('a PR repair plan cannot select an aggregate suite as a focused regres
   assert.match(result.stderr, /Record focused test commands/);
 });
 
+void test('affected PR repair replays select staged command files and changed repair records', (t) => {
+  const { root, git } = gitFixture(t, 'pr-repair-affected-');
+  const directory = join(root, '.github/pr-repair-tests');
+  mkdirSync(directory, { recursive: true });
+  plan(root, [command('staged'), command('unrelated')]);
+  writeFileSync(join(root, 'unrelated.check.mjs'), "throw Error('An inherited replay ran outside its scope.');\n");
+  for (const name of ['staged', 'recorded', 'changed-plan']) writeFileSync(join(root, name + '.check.mjs'), '\n');
+  const record = (name, title = name) =>
+    writeFileSync(
+      join(directory, name + '.json'),
+      JSON.stringify({
+        ...command(name),
+        name: title,
+        version: 2,
+        source: { runId: '1', jobId: '2', checkout: 'a'.repeat(40), tree: 'b'.repeat(40) },
+      })
+    );
+  record('recorded');
+  record('changed-plan');
+  git('add', '.');
+  git('commit', '-qm', 'Save the destination repair plans');
+  const base = git('rev-parse', 'HEAD');
+  for (const name of ['staged', 'recorded', 'unrelated'])
+    writeFileSync(join(root, name + '.check.mjs'), "console.log('changed');\n");
+  record('changed-plan', 'Updated repair plan');
+  git('add', 'staged.check.mjs', 'recorded.check.mjs', '.github/pr-repair-tests/changed-plan.json');
+
+  const result = spawnSync(process.execPath, [runner, '--affected', '--base', base], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.match(/^PASS PR repair: .+$/gm), [
+    'PASS PR repair: staged',
+    'PASS PR repair: Updated repair plan',
+    'PASS PR repair: recorded',
+  ]);
+});
+
 void test('named PR repairs require every declared case to pass before marking the manifest passed', (t) => {
   const { root } = gitFixture(t, 'pr-repair-named-');
   writeFileSync(
