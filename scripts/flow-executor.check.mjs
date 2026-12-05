@@ -4322,114 +4322,133 @@ test('Merge downloads failed GitHub verification evidence, repairs it, pushes an
   assert.equal(interval('merge-confirmation').mergedRevision, result.result.revision);
 });
 
-test('Merge Retry links the interrupted CI failure and attributes only Retry time to the handoff', async (t) => {
-  const { assertChecks } = await import('./factory-ui/strategy-readiness.mjs');
-  const availableAt = new Date(Date.now() - 21 * 60_000).toISOString();
-  const runs = ['77', '78'];
-  const checks = runs.map((runId, index) => ({
-    __typename: 'CheckRun',
-    name: 'Verify ' + runId,
-    status: 'COMPLETED',
-    conclusion: 'FAILURE',
-    completedAt: availableAt,
-    detailsUrl: `https://github.com/test/fixture/actions/runs/${runId}/job/${88 + index}`,
-  }));
-  const downloaded = [];
-  let outage = true;
-  let repaired = false;
-  let revision;
-  const f = mergeFixture(t, {
-    onReady() {
-      if (repaired) return;
-      try {
-        assertChecks(checks);
-      } catch (error) {
-        throw Object.assign(error, { observedChecks: checks });
-      }
-    },
-    async github(args) {
-      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
-      if (args[0] === 'api') {
-        const runId = args[1].split('/').at(-1);
-        if (runId === '78' && outage) throw Object.assign(Error('TLS handshake timeout'), { transient: true });
-        return JSON.stringify({ head_sha: revision, run_attempt: 1 });
-      }
-      if (args[1] === 'download') throw Error('No verification artifact was uploaded.');
-      assert.equal(args[1], 'view');
-      assert.equal(args[args.indexOf('--attempt') + 1], '1');
-      downloaded.push(args[2]);
-      return 'Failed output for CI run ' + args[2];
-    },
-  });
-  await f.run('understand');
-  const { checkout } = f.flow.workspace;
-  const git = (...args) => f.git('-C', checkout, ...args);
-  revision = git('rev-parse', 'HEAD');
-  const comparisonTarget = f.git('rev-parse', 'dev');
-  const first = await f.run('merge');
-  assert.equal(first.status, 'blocked');
-  assert.match(first.summary, /TLS handshake timeout/);
-  const checkpoint = first.result.ciCheckpoint;
-  assert.equal(checkpoint.head, revision);
-  assert.equal(checkpoint.target, comparisonTarget);
-  assert.deepEqual(
-    checkpoint.jobs.map(({ runId, jobId }) => [runId, jobId]),
-    [
-      ['77', '88'],
-      ['78', '89'],
-    ]
-  );
-  const retained = checkpoint.retained[0].evidence[0];
-  assert.equal(digest(readFileSync(retained.path)), retained.sha256);
-  assert.deepEqual(downloaded, ['77']);
-  const turn = f.connection.turn.bind(f.connection);
-  f.connection.turn = async (...args) => {
-    const input = JSON.parse(args[2]);
-    assert.equal(input.failedRevision, revision);
+for (const retainOutput of [true, false]) {
+  const evidence = retainOutput ? 'attributes only Retry time to the handoff' : 'refetches missing output';
+  test('Merge Retry links the interrupted CI failure and ' + evidence, async (t) => {
+    const { assertChecks } = await import('./factory-ui/strategy-readiness.mjs');
+    const availableAt = new Date(Date.now() - 21 * 60_000).toISOString();
+    const runs = ['77', '78'];
+    const checks = runs.map((runId, index) => ({
+      __typename: 'CheckRun',
+      name: 'Verify ' + runId,
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      completedAt: index === 0 ? availableAt : undefined,
+      detailsUrl: `https://github.com/test/fixture/actions/runs/${runId}/job/${88 + index}`,
+    }));
+    const downloaded = [];
+    let outage = true;
+    let repaired = false;
+    let revision;
+    const f = mergeFixture(t, {
+      onReady() {
+        if (repaired) return;
+        try {
+          assertChecks(checks);
+        } catch (error) {
+          throw Object.assign(error, { observedChecks: checks });
+        }
+      },
+      async github(args) {
+        if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+        if (args[0] === 'api') {
+          const runId = args[1].split('/').at(-1);
+          if (runId === '78' && outage) throw Object.assign(Error('TLS handshake timeout'), { transient: true });
+          return JSON.stringify({ head_sha: revision, run_attempt: 1 });
+        }
+        if (args[1] === 'download') throw Error('No verification artifact was uploaded.');
+        assert.equal(args[1], 'view');
+        assert.equal(args[args.indexOf('--attempt') + 1], '1');
+        downloaded.push(args[2]);
+        return 'Failed output for CI run ' + args[2];
+      },
+    });
+    await f.run('understand');
+    const { checkout } = f.flow.workspace;
+    const git = (...args) => f.git('-C', checkout, ...args);
+    revision = git('rev-parse', 'HEAD');
+    const comparisonTarget = f.git('rev-parse', 'dev');
+    const first = await f.run('merge');
+    assert.equal(first.status, 'blocked');
+    assert.match(first.summary, /TLS handshake timeout/);
+    const checkpoint = first.result.ciCheckpoint;
+    assert.equal(checkpoint.head, revision);
+    assert.equal(checkpoint.target, comparisonTarget);
     assert.deepEqual(
-      input.ciRuns.map(({ runId, checks: [check] }) => [runId, check.jobId]),
+      checkpoint.jobs.map(({ runId, jobId }) => [runId, jobId]),
       [
         ['77', '88'],
         ['78', '89'],
       ]
     );
-    assert.deepEqual(
-      input.evidence.map(({ path }) => readFileSync(path, 'utf8')),
-      ['Failed output for CI run 77', 'Failed output for CI run 78']
-    );
-    writeFileSync(join(checkout, 'source.txt'), 'Repair the reproduced CI failure.\n');
-    git('commit', '-am', 'Repair the reproduced CI failure');
-    repaired = true;
-    return turn(...args);
-  };
-  outage = false;
-  const retry = await f.run('merge', { attempts: [{ id: 'attempt-2', ...first }] });
-  assert.equal(retry.result.revision, 'actual-merge');
-  assert.deepEqual(downloaded, runs);
+    const retained = checkpoint.retained[0].evidence[0];
+    assert.equal(digest(readFileSync(retained.path)), retained.sha256);
+    assert.deepEqual(downloaded, ['77']);
+    const turn = f.connection.turn.bind(f.connection);
+    f.connection.turn = async (...args) => {
+      const input = JSON.parse(args[2]);
+      assert.equal(input.failedRevision, revision);
+      assert.deepEqual(
+        input.ciRuns.map(({ runId, checks: [check] }) => [runId, check.jobId]),
+        [
+          ['77', '88'],
+          ['78', '89'],
+        ]
+      );
+      assert.deepEqual(
+        input.evidence.map(({ path }) => readFileSync(path, 'utf8')),
+        ['Failed output for CI run 77', 'Failed output for CI run 78']
+      );
+      writeFileSync(join(checkout, 'source.txt'), 'Repair the reproduced CI failure.\n');
+      git('commit', '-am', 'Repair the reproduced CI failure');
+      repaired = true;
+      return turn(...args);
+    };
+    if (!retainOutput) rmSync(retained.path);
+    outage = false;
+    const retry = await f.run('merge', { attempts: [{ id: 'attempt-2', ...first }] });
+    assert.equal(retry.result.revision, 'actual-merge');
+    assert.deepEqual(downloaded, retainOutput ? runs : ['77', ...runs]);
 
-  const timing = JSON.parse(readFileSync(retry.evidence.find(({ key }) => key === 'mergeTiming').path));
-  const handoffs = timing.intervals.filter(({ phase }) => phase === 'failure-evidence-available');
-  assert.equal(handoffs.length, 2);
-  for (const handoff of handoffs) {
-    assert.equal(handoff.revision, revision);
-    assert.equal(handoff.target, comparisonTarget);
-    assert.equal(handoff.availableAt, availableAt);
-    assert.deepEqual(handoff.firstObservedAttemptIds, ['attempt-2']);
-    assert.equal(handoff.handoffAttemptId, timing.attemptId);
-    assert.equal(handoff.startedAt, timing.startedAt);
-    assert.ok(handoff.elapsedMs < Date.parse(handoff.handoffAt) - Date.parse(availableAt));
-  }
-  const index = JSON.parse(readFileSync(retry.evidence.find(({ label }) => label === 'Merge repair index').path));
-  assert.deepEqual(index.attempts[0].failure.handoff, handoffs);
-  assert.equal(handoffs[0].collectedAt, checkpoint.retained[0].collectedAt);
-  assert.equal(handoffs[0].collectedAttemptId, 'attempt-2');
-  assert.equal(handoffs[0].evidence[0].sha256, retained.sha256);
-  assert.equal(handoffs[1].collectedAttemptId, timing.attemptId);
-  t.diagnostic(
-    'Retry reused retained run 77 job 88 output, collected run 78 job 89 output, and recorded both handoffs.'
-  );
-  t.diagnostic(`Original check completed at ${availableAt}. Retry timing began at ${timing.startedAt}.`);
-});
+    const timing = JSON.parse(readFileSync(retry.evidence.find(({ key }) => key === 'mergeTiming').path));
+    const handoffs = timing.intervals.filter(({ phase }) => phase === 'failure-evidence-available');
+    assert.equal(handoffs.length, 2);
+    for (const handoff of handoffs) {
+      assert.equal(handoff.revision, revision);
+      assert.equal(handoff.target, comparisonTarget);
+      assert.deepEqual(handoff.firstObservedAttemptIds, ['attempt-2']);
+      assert.equal(handoff.handoffAttemptId, timing.attemptId);
+    }
+    const known = handoffs.find(({ runId }) => runId === '77');
+    const unknown = handoffs.find(({ runId }) => runId === '78');
+    assert.equal(known.availableAt, availableAt);
+    assert.equal(known.startedAt, timing.startedAt);
+    assert.equal(known.elapsedMs, Date.parse(known.handoffAt) - Date.parse(timing.startedAt));
+    assert.equal(unknown.availableAt, null);
+    assert.equal(unknown.startedAt, null);
+    assert.equal(unknown.elapsedMs, null);
+    const index = JSON.parse(readFileSync(retry.evidence.find(({ label }) => label === 'Merge repair index').path));
+    assert.deepEqual(index.attempts[0].failure.handoff, [known, unknown]);
+    if (retainOutput) assert.equal(known.collectedAt, checkpoint.retained[0].collectedAt);
+    assert.equal(known.collectedAttemptId, retainOutput ? 'attempt-2' : timing.attemptId);
+    assert.equal(known.evidence[0].sha256, retained.sha256);
+    assert.equal(unknown.collectedAttemptId, timing.attemptId);
+    t.diagnostic(
+      JSON.stringify({
+        revision,
+        target: comparisonTarget,
+        attempt: timing.attemptId,
+        downloaded,
+        retainedOutputSha256: retained.sha256,
+        handoffs: handoffs.map(({ evidence, ...handoff }) => ({
+          ...handoff,
+          evidence: evidence.map(({ sha256 }) => sha256),
+        })),
+      })
+    );
+    t.diagnostic(`Original check completed at ${availableAt}. Retry timing began at ${timing.startedAt}.`);
+  });
+}
 
 test('Merge stops when repairs cycle back to the same failing source tree', async (t) => {
   let repairs = 0;

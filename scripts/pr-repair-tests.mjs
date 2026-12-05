@@ -15,17 +15,23 @@ const manifest = '.github/pr-repair-tests.json';
 const records = '.github/pr-repair-tests';
 const caseReporter = fileURLToPath(new URL('./pr-repair-case-reporter.mjs', import.meta.url));
 const args = process.argv.slice(2);
+const baseIndex = args.indexOf('--base');
+const base = baseIndex === -1 ? undefined : args[baseIndex + 1];
 const affected = args.includes('--affected');
-const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
-if (affected && !base) throw Error('Affected PR repair checks require --base.');
+if (baseIndex !== -1 || affected) assert.ok(base && !base.startsWith('--'), 'Pass a comparison revision with --base.');
 const changed =
   base &&
   new Set(
     execFileSync(
       'git',
-      affected
-        ? ['diff', '--cached', '--name-only', '--no-renames', '-z', base]
-        : ['diff', '--name-only', '--diff-filter=ACMR', '-z', base, 'HEAD', '--', manifest, records],
+      [
+        'diff',
+        '--name-only',
+        '-z',
+        ...(affected
+          ? ['--no-renames', '--cached', base]
+          : ['--diff-filter=ACMR', base, 'HEAD', '--', manifest, records]),
+      ],
       { encoding: 'utf8' }
     ).split('\0')
   );
@@ -41,9 +47,8 @@ function legacyTests() {
   return tests;
 }
 
-function selected(path, test = {}) {
-  if (!changed) return true;
-  return changed.has(path) || touchesCommand(test.command);
+function selected(path, command) {
+  return !changed || changed.has(path) || touchesCommand(command);
 }
 
 function touchesCommand(command) {
@@ -85,7 +90,7 @@ function recordedTests() {
     .map((name) => records + '/' + name)
     .filter((path) => affected || selected(path))
     .map((path) => ({ path, test: JSON.parse(readFileSync(path, 'utf8')) }))
-    .filter(({ path, test }) => selected(path, test))
+    .filter(({ path, test }) => selected(path, test.command))
     .map(({ path, test }) => readRecord(path, test));
 }
 
@@ -174,8 +179,11 @@ function validArguments(test) {
   }
 }
 
-const legacy = existsSync(manifest) && (affected || selected(manifest)) ? legacyTests() : [];
-const tests = [...legacy.filter((test) => selected(manifest, test)), ...recordedTests()];
+const legacy =
+  existsSync(manifest) && (affected || selected(manifest))
+    ? legacyTests().filter(({ command }) => selected(manifest, command))
+    : [];
+const tests = [...legacy, ...recordedTests()];
 if (!tests.length) {
   console.log('No changed PR repair test plan.');
 } else {
