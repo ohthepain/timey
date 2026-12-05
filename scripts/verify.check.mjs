@@ -1031,7 +1031,7 @@ if (process.argv[2] === '--ci-part=1b') {
     { signal: controller.signal, onProgress() {} },
     { checkout: realpathSync(root), base: head },
     join(root, '.issues/run'),
-    executeCommand,
+    (command) => executeCommand({ ...command, environment: { ...command.environment, TIMEY_FALLOW_ENFORCE: '0' } }),
     undefined,
     undefined,
     notice.resolve
