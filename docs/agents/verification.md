@@ -880,6 +880,9 @@ reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+The host verifier's `--affected --base <SHA>` replay uses the candidate
+snapshot index. It runs named Node cases whose record or command path changed.
+Browser sequences and nested Work checkpoints run through the delivery checks.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
 `node scripts/verify.mjs --work-checks --base <full failed base SHA>`.
 The replay keeps the failed checkpoint's base and strict checks.

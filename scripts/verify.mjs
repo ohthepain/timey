@@ -4,7 +4,7 @@ import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
-import { ciSuites } from './verify-ci-suites.mjs';
+import { ciSuites, flowSuiteParts, localDeliveryChecks } from './verify-ci-suites.mjs';
 import {
   ciResultEnvironment,
   ciTestArguments,
@@ -48,9 +48,7 @@ const ciSuite = ciIndex < 0 ? null : args[ciIndex + 1];
 if (ciIndex >= 0 && (!Object.hasOwn(ciSuites, ciSuite) || staged || auditOnly || workChecks || step))
   throw Error('Run exactly one recognized CI suite using --ci-suite.');
 const suite = ciSuites[ciSuite];
-const stackBrowserParts = args.includes('--stack-browser-parts')
-  ? Object.entries(ciSuites).flatMap(([name, { flowPart }]) => (flowPart ? [[name, flowPart]] : []))
-  : [];
+const stackBrowserParts = args.includes('--stack-browser-parts') ? flowSuiteParts : [];
 const stackBrowserNames = new Set(stackBrowserParts.map(([name]) => name));
 const isBrowserCheck = (name) =>
   stackBrowserNames.has(name) ||
@@ -89,6 +87,7 @@ const report = {
   phases: [],
   checks: [],
   ...(ciSuite ? { ciSuite } : {}),
+  ...(stackBrowserParts.length && { invocation: [process.execPath, ...process.argv.slice(1)] }),
 };
 let failure = false;
 const cancellation = new AbortController();
@@ -111,6 +110,7 @@ function recordSkippedFallow() {
   report.phases.push({ name: 'fallow', startedAt });
   const log = join(reportDir, `${stamp}-fallow.log`);
   writeFileSync(log, 'Fallow audit skipped. Set TIMEY_FALLOW_ENFORCE=1 to enforce for this verification command.\n');
+  const finishedAt = new Date().toISOString();
   report.checks.push({
     name: 'fallow',
     passed: true,
@@ -118,10 +118,12 @@ function recordSkippedFallow() {
     command: ['skipped'],
     cwd: snapshot,
     log,
+    startedAt,
+    finishedAt,
     reasons: ['Fallow enforcement is disabled unless TIMEY_FALLOW_ENFORCE=1.'],
   });
   Object.assign(report.phases.at(-1), {
-    finishedAt: new Date().toISOString(),
+    finishedAt,
     passed: true,
     skipped: true,
   });
@@ -255,7 +257,7 @@ function verificationCommands() {
   };
   const names = ciSuite
     ? suite.checks.filter((name) => name !== 'fallow')
-    : [...(stackBrowserParts.length ? [] : ['browser']), 'factory', 'typecheck', 'tests', 'build'];
+    : [...(stackBrowserParts.length ? [] : ['browser']), ...localDeliveryChecks];
   return names.map((name) => [name, ...commands[name]]);
 }
 

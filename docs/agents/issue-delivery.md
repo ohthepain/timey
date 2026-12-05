@@ -29,10 +29,19 @@ its repair branch or opens its PR. Factory checks that the repair merge preserve
 the verified tree and has exactly two parents in order, the previous batch head
 and the prepared candidate. On Retry, Factory looks up the existing repair PR
 and repeats those checks before adopting its merge as the refreshed batch head.
-Within the same attempt, Factory reuses the local results
-against the same destination commit and records the commit the checks actually ran
-on. If the destination advances, Factory fetches it and verifies the updated
-combination. GitHub's required checks still gate both protected merges.
+Factory can reuse a retained full local suite on the exact prepared commit or
+its validated protected repair merge. The tree, destination branch and commit,
+suite command, coverage, and local runner inputs must match. Factory verifies
+the completed summary and the hashes of its logs and artifacts in the batch
+checkout. Older or incomplete evidence triggers a fresh run.
+
+The delivery receipt records the commit that actually ran the full suite.
+Factory checks formatting, Fallow, focused proof, and compatibility for the
+refreshed candidate under the existing Merge rules. These checks cover
+commit-bound comparisons, replays, and delivery behavior beyond the full suite.
+GitHub still requires the repair PR's contribution checks and the final PR's
+Verify result on their own candidate heads. If the destination advances, Factory
+fetches it and verifies the updated combination.
 
 When GitHub confirms the final PR has already merged, Factory records the
 confirmed merge and completes Merge without rerunning the local suite. Close

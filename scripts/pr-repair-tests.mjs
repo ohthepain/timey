@@ -138,6 +138,7 @@ if (!tests.length) {
     validateExpectedTests(test, test.command);
   }
   for (const test of tests) {
+    if (affected && !test.expectedTests) continue;
     console.log('RUN PR repair: ' + test.name);
     if (test.source) {
       const { runId, jobId, attemptId, checkout, tree } = test.source;

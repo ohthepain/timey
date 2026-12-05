@@ -61,14 +61,21 @@ void test('affected PR repair replays select staged command files and changed re
   const { root, git } = gitFixture(t, 'pr-repair-affected-');
   const directory = join(root, '.github/pr-repair-tests');
   mkdirSync(directory, { recursive: true });
-  plan(root, [command('staged'), command('unrelated')]);
+  const named = (name) => ({
+    ...command(name),
+    expectedTests: [name],
+  });
+  plan(root, [named('staged'), named('unrelated')]);
   writeFileSync(join(root, 'unrelated.check.mjs'), "throw Error('An inherited replay ran outside its scope.');\n");
-  for (const name of ['staged', 'recorded', 'changed-plan']) writeFileSync(join(root, name + '.check.mjs'), '\n');
+  const passing = (name) => `import { test } from 'node:test';\ntest('${name}', () => {});\n`;
+  for (const name of ['staged', 'recorded', 'changed-plan']) {
+    writeFileSync(join(root, name + '.check.mjs'), passing(name));
+  }
   const record = (name, title = name) =>
     writeFileSync(
       join(directory, name + '.json'),
       JSON.stringify({
-        ...command(name),
+        ...named(name),
         name: title,
         version: 2,
         source: { runId: '1', jobId: '2', checkout: 'a'.repeat(40), tree: 'b'.repeat(40) },
@@ -80,7 +87,7 @@ void test('affected PR repair replays select staged command files and changed re
   git('commit', '-qm', 'Save the destination repair plans');
   const base = git('rev-parse', 'HEAD');
   for (const name of ['staged', 'recorded', 'unrelated'])
-    writeFileSync(join(root, name + '.check.mjs'), "console.log('changed');\n");
+    writeFileSync(join(root, name + '.check.mjs'), passing(name) + '// Candidate update\n');
   record('changed-plan', 'Updated repair plan');
   git('add', 'staged.check.mjs', 'recorded.check.mjs', '.github/pr-repair-tests/changed-plan.json');
 
@@ -91,6 +98,53 @@ void test('affected PR repair replays select staged command files and changed re
     'PASS PR repair: Updated repair plan',
     'PASS PR repair: recorded',
   ]);
+});
+
+void test('affected PR repair replay runs named cases from the staged snapshot', (t) => {
+  const { root, git } = gitFixture(t, 'pr-repair-affected-');
+  const named = (name) => ({
+    name,
+    command: ['node', '--test', '--test-name-pattern=^' + name + '$', name + '.check.mjs'],
+    expectedTests: [name],
+  });
+  const record = (name, test) =>
+    writeFileSync(
+      join(root, '.github/pr-repair-tests', name + '.json'),
+      JSON.stringify({
+        version: 2,
+        source: { runId: '1', jobId: '2', checkout: 'a'.repeat(40), tree: 'b'.repeat(40) },
+        ...test,
+      })
+    );
+  const passing = (name) => `import { test } from 'node:test';\ntest('${name}', () => {});\n`;
+  mkdirSync(join(root, '.github/pr-repair-tests'), { recursive: true });
+  mkdirSync(join(root, 'scripts'));
+  plan(root, [named('changed'), named('unrelated')]);
+  writeFileSync(join(root, 'changed.check.mjs'), passing('changed'));
+  writeFileSync(join(root, 'recorded.check.mjs'), passing('recorded'));
+  writeFileSync(join(root, 'unrelated.check.mjs'), "throw Error('Unrelated case ran');\n");
+  writeFileSync(join(root, 'scripts/flow-browser.mjs'), "throw Error('Hosted browser replay ran');\n");
+  git('add', '.');
+  git('commit', '-qm', 'Before exporting Work snapshot');
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(root, 'changed.check.mjs'), passing('changed') + '// Candidate update\n');
+  record('browser', { name: 'browser', command: ['node', 'scripts/flow-browser.mjs', '--project-issues'] });
+  record('recorded', named('recorded'));
+  git('add', '.');
+
+  const run = () =>
+    spawnSync(process.execPath, [runner, '--affected', '--base', base], { cwd: root, encoding: 'utf8' });
+  const passed = run();
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.match(passed.stdout, /PASS PR repair: changed/);
+  assert.match(passed.stdout, /PASS PR repair: recorded/);
+  assert.doesNotMatch(passed.stdout, /RUN PR repair: (unrelated|browser)/);
+
+  writeFileSync(join(root, 'changed.check.mjs'), "throw Error('Affected case failed');\n");
+  git('add', 'changed.check.mjs');
+  const failed = run();
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /Affected case failed/);
 });
 
 void test('named PR repairs require every declared case to pass before marking the manifest passed', (t) => {
