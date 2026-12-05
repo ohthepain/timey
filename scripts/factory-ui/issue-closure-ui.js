@@ -228,8 +228,107 @@
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
 
   function closureProofSummary(subIssues, groupProof, issueId) {
-    if (groupProof?.kind === 'boss-batch') return bossProofSummary(groupProof, issueId);
-    return subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof?.featureProof, issueId);
+    if (!groupProof) return subIssueSummary(subIssues);
+    const revisions = revisionProofSummary(groupProof.proofRevisions, issueId);
+    if (groupProof.kind === 'boss-batch') return revisions + bossProofSummary(groupProof, issueId);
+    return revisions + subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof.featureProof, issueId);
+  }
+
+  const revisionLabels = {
+    issueCandidate: 'Issue candidate',
+    contributionMerge: 'Contribution merge',
+    batchCandidate: 'Batch candidate',
+    verificationCandidate: 'Verification candidate',
+    delivered: 'Delivered revision',
+    observedCheckout: 'Later observed checkout',
+  };
+
+  function revisionText({ commit, tree } = {}) {
+    return `Commit <code>${esc(commit || 'Unavailable')}</code> · Tree <code>${esc(tree || 'Unavailable')}</code>`;
+  }
+
+  function revisionProofSummary(proof, issueId) {
+    if (!proof) return '';
+    const revisions = Object.entries(proof.revisions)
+      .filter(([, revision]) => revision)
+      .map(([role, revision]) => {
+        const observed =
+          role === 'observedCheckout' && proof.verificationRerun === false ? ' · No verification rerun' : '';
+        return `<li>${revisionLabels[role]} · ${revisionText(revision)}${observed}</li>`;
+      })
+      .join('');
+    const items = proof.items
+      .filter(({ kind }) => kind !== 'work')
+      .map((item) => revisionProofRow(item, issueId))
+      .join('');
+    return proofSection('Delivery revisions', revisions) + proofSection('Evidence by revision', items);
+  }
+
+  const revisionProofLabels = {
+    browser: 'Browser replay',
+    'focused-command': 'Focused command',
+    'issue-ci': 'Issue CI',
+    'batch-ci': 'Batch CI',
+  };
+
+  const evidenceLabels = {
+    'exact-commit': 'Exact delivered commit',
+    'same-tree': 'Same tree as delivery',
+    'different-tree': 'Different tree from delivery',
+    'different-candidate': 'Result identifies a different candidate',
+    'digest-mismatch': 'Attachment hash mismatch',
+    'invalid-results': 'Unreadable replay results',
+    verified: 'Verified attachment',
+    missing: 'Missing evidence',
+    unqualified: 'Unqualified observation',
+    unavailable: 'Unavailable',
+  };
+
+  function revisionProofRow(item, issueId) {
+    const { source, command, evidence, attachmentGaps = [] } = item;
+    const run = command ? ` · <code>${esc(command.join(' '))}</code>` : '';
+    const details = ciProofRows(item) + attachmentGaps.map(attachmentGapText).join('');
+    return `<li>${revisionProofMetadata(item)}${run}<p>${revisionText(source)}${proofLinks(issueId, evidence)}</p>${details ? `<ul>${details}</ul>` : ''}</li>`;
+  }
+
+  function revisionProofMetadata({ kind, pr, status, relationship, batchRelationship, unavailable, ...item }) {
+    return [
+      revisionProofLabels[kind],
+      pr && 'PR #' + pr,
+      evidenceStatus(status),
+      evidenceLabels[relationship],
+      batchRelationship === 'same-tree' && 'Same tree as batch candidate',
+      ...proofOrigin(item),
+      unavailable,
+    ]
+      .filter(Boolean)
+      .map(esc)
+      .join(' · ');
+  }
+
+  function proofOrigin({ round, attemptId, comparisonTarget }) {
+    return [
+      round && 'Repair round ' + round,
+      attemptId && 'Attempt ' + attemptId,
+      comparisonTarget && 'Comparison target ' + comparisonTarget,
+    ];
+  }
+
+  function evidenceStatus(status) {
+    return verdictLabels[status] ?? evidenceLabels[status] ?? status;
+  }
+
+  function ciProofRows({ checks = [], jobs = [] }) {
+    return (checks.length ? checks : jobs).map(ciProofRow).join('');
+  }
+
+  function ciProofRow({ name, context, conclusion, state }) {
+    const label = [name, context, 'CI check'].find(Boolean);
+    return `<li>${esc(label)} · ${esc(conclusion ?? state ?? 'Observed')}</li>`;
+  }
+
+  function attachmentGapText({ file, status }) {
+    return `<li>${esc(file.label ?? 'Browser attachment')} · ${esc(evidenceStatus(status))}</li>`;
   }
 
   function bossProofSummary(groupProof, issueId) {
@@ -255,14 +354,14 @@
 
   function subIssueSummary(subIssues, groupProof) {
     if (!subIssues?.length) return '';
-    const proof = new Map(groupProof?.children.map((row) => [row.id, row]));
+    const proof = new Map(groupProof?.children?.map((row) => [row.id, row]));
     const rows = subIssues.map((child) => subIssueRow(child, proof.get(child.id))).join('');
     return `<section aria-labelledby="closure-sub-issues"><h3 id="closure-sub-issues">Sub-issues</h3><p>Closing as Fixed also closes the attached sub-issues.</p>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
 
   function featureCheckSummary(featureProof, issueId) {
     if (!featureProof) return '';
-    const { current, retainedWork = [], outstandingHosted = [] } = featureProof;
+    const { current, retainedWork = [], outstandingHosted = [], outstandingBrowser = [] } = featureProof;
     const work = retainedWork.map((attempt) => retainedWorkRow(attempt, issueId)).join('');
     const checks = (current?.checks ?? [])
       .map(
@@ -275,6 +374,7 @@
       proofSection('Retained Work proof', work) +
       featureReplayStatus(current) +
       proofSection('Merge replay', checks) +
+      proofSection('Outstanding browser proof', outstandingBrowser.map(hostedProofRow).join('')) +
       proofSection('Outstanding hosted proof', hosted)
     );
   }
@@ -350,12 +450,18 @@
 
   function requirementSummary(requirements, issueId) {
     return requirements
-      .map(({ check, status, reason, result, evidence = [] }) => {
+      .map(({ check, status, reason, result, relationship, evidence = [] }) => {
         const label = status === 'satisfied' ? 'Satisfied' : 'Outstanding proof';
         const detail = [check, reason, result && `Exit ${result.exit}`].filter(Boolean).map(esc).join(' · ');
-        return `<p>${label} · ${detail}${proofLinks(issueId, evidence)}</p>`;
+        const source = requirementRevision(result, relationship);
+        return `<p>${label} · ${detail}${proofLinks(issueId, evidence)}</p>${source}`;
       })
       .join('');
+  }
+
+  function requirementRevision({ candidate } = {}, relationship) {
+    if (!candidate) return '';
+    return `<p>${revisionText(candidate)} · ${esc(evidenceLabels[relationship] ?? 'Recorded evidence')}</p>`;
   }
 
   function replaySummary(replay) {

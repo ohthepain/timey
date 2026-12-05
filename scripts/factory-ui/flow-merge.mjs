@@ -1,3 +1,4 @@
+import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
 import { bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
@@ -91,7 +92,7 @@ import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
 import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
-import { pendingIssueMerge } from './flow-merge-state.mjs';
+import { pendingIssueMerge, recordLocalMergeConflict } from './flow-merge-state.mjs';
 import { mergeConflictJournal, requireConflictResolution } from './flow-merge-conflicts.mjs';
 import {
   commitIdentity,
@@ -187,6 +188,7 @@ async function synchronize(workspace, target, invoke, prepare, state) {
       includesCommit(workspace, target, pendingMerge.target),
       'The checkout has a different merge in progress. Reconcile it before retrying.'
     );
+    await recordLocalMergeConflict(state.telemetry, workspace.checkout);
     state.comparisonTarget = pendingMerge.target;
     throw targetConflict(state.conflicts.capture(workspace.checkout, pendingMerge, true));
   }
@@ -205,11 +207,17 @@ function targetConflict(conflict, error) {
 
 async function mergeTarget({ checkout }, target, invoke, state) {
   try {
-    await mergeIssueTarget(checkout, target, invoke, (conflicts, error) => {
-      const conflict = state.conflicts.capture(checkout, { head: headOf({ checkout }), target, conflicts });
-      if (error.name === 'AbortError') throw error;
-      throw targetConflict(conflict, error);
-    });
+    await mergeIssueTarget(
+      checkout,
+      target,
+      invoke,
+      (conflicts, error) => {
+        const conflict = state.conflicts.capture(checkout, { head: headOf({ checkout }), target, conflicts });
+        if (error.name === 'AbortError') throw error;
+        throw targetConflict(conflict, error);
+      },
+      state.telemetry
+    );
   } catch (error) {
     if (!/^FAIL fallow: /m.test(error.commandOutput ?? '')) throw error;
     throw repairableBlocker(
@@ -1103,6 +1111,7 @@ async function buildDeliveryReceipt(service, ctx, state, provider, workspace, re
   const delivered = state.delivered ?? (await deliveryProofIdentity(ctx, provider, workspace, result.revision));
   const receipt = deliveryReceipt(service, ctx, state, provider, result, candidate, delivered);
   receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
+  receipt.proofRevisions = deliveryProofRevisions((file) => readProofAttachment(service.root, file), receipt);
   return receipt;
 }
 
@@ -2037,6 +2046,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     evidence: [],
     repairHistory: mergeRepairHistory(folder, ctx.attempt.id, log),
     conflicts: mergeConflictJournal(service.root, folder, ctx),
+    telemetry: service.telemetry,
     timing,
     repository: provider.config.repository,
     workspaceBranch: workspace.branch,

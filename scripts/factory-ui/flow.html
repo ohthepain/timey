@@ -1116,6 +1116,14 @@
               <div class="issue-flow-options">
                 <a data-pr-open target="_blank" rel="noopener noreferrer">Open</a>
                 <a data-pr-review target="_blank" rel="noopener noreferrer">Approve</a>
+                <ul
+                  class="folder-issues issue-sub-issues"
+                  data-pr-issues
+                  aria-label="Associated issues"
+                  role="list"
+                  hidden
+                ></ul>
+                <span class="muted" data-pr-issues-empty hidden>No associated issue</span>
               </div>
             </details>
           </template>

@@ -22,7 +22,9 @@ interactive walkthrough in a separate disposable project.
 
 `node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch
 directly and compares every visible issue link with its saved membership. It
-follows the last link and saves the observations in
+checks contribution PR buttons and menus with one, multiple, and zero
+associated issues. It follows the last membership link to the regular issue,
+checks its delivery PR, and saves the observations in
 `boss-batch-included-issues.json`.
 
 `node scripts/flow-browser.mjs --inbox-execution-status` compares the Inbox icon
@@ -111,7 +113,8 @@ model follows the report design prompt.
 `node scripts/flow-browser.mjs --investigation-flows` runs the inquiry and output
 blocks with a fixture provider. It creates two approval-needed issue records and
 checks the links in the published report. The next run links to matching work,
-so its own report has no created issues.
+so its own report has no created issues. The browser allows 45 seconds for
+Run again to finish the inquiry, both output blocks, and session finalization.
 
 `node --test scripts/discussion-evidence.check.mjs` checks temporary discussion
 protocol configuration, complete context/input references above the provider
@@ -890,6 +893,8 @@ an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
 timer scenario. Repair workers reproduce the named failures, include necessary
 predecessor scenarios, and return after focused proof so GitHub can check the repaired commit.
+The Run again repair record replays the investigation reports and controls
+scenarios before the investigation flows scenario in part 1a.
 The `--issue-blocker-retries` scenario waits for the prior attempt to release
 the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
@@ -1006,11 +1011,15 @@ delivery manifest, and Retro delivery receipt export link that browser proof
 with its repair round, environment, and digest. The Work proof keeps its own
 candidate identity and focused commands. For tree-changing repairs, the receipt
 records the feature replay or the evidence gap at each repaired candidate.
-Close shows retained Work proof with its source attempt, candidate commit and
-tree, and artifact link. It reports Merge replay and outstanding hosted proof
-separately. A replay applies only when its commit and tree match the delivered
-candidate. Passing CI alone does not establish that the requested feature was
-replayed.
+The receipt, Close, and Retro show the commit and tree each result actually
+tested. Close identifies the contribution merge, batch candidate, delivered
+revision, and any later checkout observed without a rerun. Browser results
+retain their original digest, source, and repair round when available.
+The browser attachment must match its recorded verification commit and tree.
+A different delivery commit can reuse the result when it has the same tree.
+Hosted CI keeps its own candidate. Outstanding browser, historical, and hosted
+checks require evidence that covers the specific request. Close retains any
+explicit exception and the outstanding checks it accepted.
 
 `node scripts/flow-browser.mjs --close-feature-proof` opens Close for a saved
 receipt, reads the linked Work log, and checks the hosted proof status. It

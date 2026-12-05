@@ -1,3 +1,5 @@
+import { closeRecordAttachmentReader } from './close-delivery-record.mjs';
+import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { writeDiscussionEvidence } from './discussion-evidence.mjs';
@@ -209,7 +211,8 @@ function exportDeliveryReceipt(root, directory, attemptId, file, position) {
   if (!file) return { attemptId, receipt: { unavailable: 'No delivery receipt was linked.' } };
   try {
     const bytes = readRetroEvidence(root, file);
-    const { candidate, delivered, comparisonTarget, jobs } = JSON.parse(bytes);
+    const data = JSON.parse(bytes);
+    const { candidate, delivered, comparisonTarget, jobs } = data;
     const receipt = writeDiscussionEvidence(directory, prefix + '-receipt.json', bytes);
     return {
       attemptId,
@@ -218,6 +221,7 @@ function exportDeliveryReceipt(root, directory, attemptId, file, position) {
       delivered,
       comparisonTarget,
       jobs: recordedDeliveryJobs(jobs),
+      proofRevisions: exportProofRevisions(directory, prefix, (file) => readProofAttachment(root, file), data),
       ...exportReceiptBrowser(root, directory, file, deliveryReplayCandidate(candidate, delivered), prefix),
     };
   } catch (error) {
@@ -419,25 +423,48 @@ function exportCloseDelivery(root, directory, file) {
     const bytes = readRetroEvidence(root, file);
     const record = JSON.parse(bytes);
     const manifest = writeDiscussionEvidence(directory, 'close-delivery.json', bytes);
-    return { manifest, ...closeDeliveryDetails(root, directory, record) };
+    return { manifest, ...closeDeliveryDetails(root, directory, record, file) };
   } catch (error) {
     return { sha256: file.sha256, unavailable: error.message };
   }
 }
 
-function closeDeliveryDetails(root, directory, record) {
-  const { batchDelivery, observedCheckoutRevision, verificationRerun } = record;
+function closeDeliveryDetails(root, directory, record, file) {
+  const { batchDelivery = {}, observedCheckoutRevision, verificationRerun } = record;
   const candidate = record.testedIssueCandidate ?? { commit: record.head, tree: record.candidateTree };
   const receipt = exportDeliveryReceipt(root, directory, undefined, record.deliveryReceipt, 'close');
+  const read = retroCloseReader(root, file, record);
+  const rawReceipt = proofJson(read, record.deliveryReceipt).data ?? {};
   return {
     testedIssueCandidate: candidate,
-    deliveredMergeRevision: batchDelivery?.revision ?? record.deliveredMergeRevision,
+    deliveredMergeRevision: batchDelivery.revision ?? record.deliveredMergeRevision,
     observedCheckoutRevision,
     verificationRerun,
+    proofRevisions: exportProofRevisions(directory, 'close', read, record, rawReceipt),
     issueCI: exportCloseCI(record, candidate, receipt),
     batchCI: closeBatchCI(record),
     ...closeBrowserEvidence(root, directory, record, receipt),
   };
+}
+
+function retroCloseReader(root, file, record) {
+  if (record.attachments) return closeRecordAttachmentReader(dirname(file.path), record);
+  return (ref) => readProofAttachment(root, ref);
+}
+
+function exportProofRevisions(directory, prefix, read, record, receipt) {
+  const proof = deliveryProofRevisions(read, record, receipt);
+  const copies = new Map();
+  function retain(file) {
+    if (!copies.has(file.sha256)) {
+      const { bytes, status } = read(file);
+      const name = `${prefix}-proof-${copies.size + 1}-${basename(file.path)}`;
+      const copy = bytes ? writeDiscussionEvidence(directory, name, bytes) : { unavailable: status };
+      copies.set(file.sha256, { ...file, exported: copy });
+    }
+    return copies.get(file.sha256);
+  }
+  return { ...proof, items: proof.items.map((row) => ({ ...row, evidence: row.evidence.map(retain) })) };
 }
 
 function closeBatchCI({ batchCI, batchDelivery, checks }) {
@@ -523,6 +550,7 @@ function exportDeliveryReplays(root, directory, attempt, prefix, operations) {
       browser,
       browserReplays = optionalReference(browser),
       candidate,
+      fullSuite,
       delivered,
       comparisonTarget,
       jobs,
@@ -533,7 +561,7 @@ function exportDeliveryReplays(root, directory, attempt, prefix, operations) {
       attemptId: attempt.id,
       operations,
       ...exportBrowserReplay(root, directory, replay, `${prefix}-browser-${index + 1}`),
-      finalCandidate: finalReplay(final, replay, source),
+      finalCandidate: finalReplay(final, replay, source, fullSuite),
       delivered: { candidate, revision: delivered, comparisonTarget, jobs },
     }));
   } catch (error) {
@@ -545,8 +573,16 @@ function optionalReference(file) {
   return file ? [file] : [];
 }
 
-function finalReplay(final, replay, { commit, tree }) {
-  return Boolean(final && replay.exit === 0 && replay.candidate.head === commit && replay.candidate.tree === tree);
+function finalReplay(final, replay, { commit, tree }, { tested = {} } = {}) {
+  const expected = replayVerificationCommit(tested, commit, tree);
+  return [Boolean(final), replay.exit === 0, replay.candidate.head === expected, replay.candidate.tree === tree].every(
+    Boolean
+  );
+}
+
+function replayVerificationCommit(tested, commit, tree) {
+  if (tested.commit === commit && tested.tree === tree) return tested.verificationCommit ?? commit;
+  return commit;
 }
 
 function legacyProofHead(path) {

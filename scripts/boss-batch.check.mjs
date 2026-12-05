@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
+import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -2463,6 +2464,121 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   assert.match(text, /Required CI · test · Passed/);
 });
 
+for (const coverage of ['missing', 'wrong-commit', 'hash-mismatch', 'matching']) {
+  test(`Boss batch Close keeps independent browser and historical proof with ${coverage} replay evidence`, async (t) => {
+    const { root, service } = captureFixture(t);
+    const targetRevision = git(root, 'rev-parse', 'HEAD');
+    const verificationCommit = addChange(root, 'focused-repair.txt');
+    const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+    const head = git(root, 'commit-tree', tree, '-p', verificationCommit, '-m', 'Verified batch candidate');
+    const revision = git(root, 'commit-tree', tree, '-p', targetRevision, '-p', head, '-m', 'Final Boss batch merge');
+    const candidate = { commit: head, tree, verificationCommit };
+    git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+    const flows = createIssueFlows(service);
+    await ensureProjectStores(service, { fresh: true });
+
+    const historical = 'Use #259’s retained failure evidence as an acceptance case.';
+    const behavior = 'Exercise a browser scenario that fails, fails after another repair, then passes.';
+    const hosted = 'Observe the required-check gate on protected branches.';
+    const id = '20261203T135331121-01b831e8dca099ae';
+    const child = {
+      id,
+      title: 'Use focused check replays during Boss batch Merge repair',
+      requestedProof: historical + ' ' + behavior,
+      hostedProof: [hosted],
+      requirements: [
+        [
+          'node',
+          '--test',
+          '--test-name-pattern=Final Boss publication resolves conflicts',
+          'scripts/boss-batch.check.mjs',
+        ],
+        ['node', '--test', '--test-name-pattern=An unresolved full suite failure', 'scripts/boss-batch.check.mjs'],
+        ['node', '--test', 'scripts/boss-hosted-retry.check.mjs'],
+      ].map((command) => ({ command })),
+    };
+    await writeConversationContribution(root, service, flows, { child });
+    const batch = generateBatch('focused-repair-proof', {
+      included: { [id]: { pr: 1, revision: verificationCommit, head: verificationCommit } },
+      issueReady: true,
+    });
+    git(root, 'branch', batch.branch, head);
+    await flows.prepareBossBatch({ repository, target, remote: 'origin' }, batch);
+    const result = conversationDelivery(root, candidate, revision, targetRevision, 'missing');
+    const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path, 'utf8'));
+    receipt.bossChecks = child.requirements.map(({ command }, index) => ({
+      candidate: { commit: verificationCommit, tree },
+      command,
+      exit: 0,
+      log: retainFixture(root, 'focused-repair-' + index + '.log', 'Pass'),
+    }));
+    const flow = flows.read(flows.selected(batch.issue));
+    const repairBrowserProof = focusedRepairBrowserProof(root, {
+      id,
+      tree,
+      verificationCommit,
+      head,
+      coverage,
+      behavior,
+    });
+    const deliveryReceipt = retainFixture(root, 'delivery-receipt.json', { ...receipt, repairBrowserProof });
+    flow.blocks.find(({ kind }) => kind === 'merge').attempts = [
+      { id: 'batch-merge', status: 'completed', result: { ...result, deliveryReceipt } },
+    ];
+    await flows.store.save(flow, flow.revision);
+
+    const { proof, text } = await bossCloseDialog(t, flows, batch.issue);
+    const requirements = proof.children[0].requirements;
+    const byCheck = new Map(requirements.map((requirement) => [requirement.check, requirement]));
+    assert.deepEqual(
+      requirements.slice(0, 3).map(({ status }) => status),
+      Array(3).fill('satisfied')
+    );
+    assert.equal(byCheck.get(historical).status, 'unresolved');
+    assert.equal(byCheck.get(hosted).status, 'unresolved');
+    const browser = byCheck.get(behavior);
+    assert.equal(browser.status, coverage === 'matching' ? 'satisfied' : 'unresolved');
+    if (coverage === 'matching') {
+      assert.equal(browser.relationship, 'same-tree');
+      assert.deepEqual(browser.result.candidate, { commit: verificationCommit, tree });
+      assert.equal(browser.result.repairOrigin.round, 2);
+      assert.match(text, /Satisfied .*Exercise a browser scenario/);
+    } else {
+      assert.match(text, /Outstanding proof .*Exercise a browser scenario/);
+    }
+    if (coverage === 'hash-mismatch') assert.match(browser.reason, /hash does not match/);
+    assert.match(proof.children[0].outstandingProof, /retained failure evidence/);
+    assert.match(text, /Required CI · test · Passed/);
+    assert.deepEqual(proof.requiredChecksCandidate, candidate);
+    t.diagnostic(
+      JSON.stringify({ coverage, browser, historical: byCheck.get(historical), hosted: byCheck.get(hosted) })
+    );
+  });
+}
+
+function focusedRepairBrowserProof(root, { id, tree, verificationCommit, head, coverage, behavior }) {
+  if (coverage === 'missing') return;
+  const sourceCommit = coverage === 'wrong-commit' ? head : verificationCommit;
+  const file = retainFixture(root, 'repair-replay.json', {
+    sourceCommit,
+    sourceTree: tree,
+    sourceClean: true,
+    sourceDiff: '',
+    command: ['node', 'scripts/flow-browser.mjs', '--merge-repair-rounds'],
+    scenarios: [{ name: 'Repair browser retry sequence', passed: true }],
+    subIssueProof: [
+      {
+        id,
+        check: behavior,
+        status: 'passed',
+        observation: 'Observed the browser fail twice and pass after a repair.',
+      },
+    ],
+  });
+  if (coverage === 'hash-mismatch') writeFileSync(file.path, 'Changed after recording');
+  return { sourceCommit, sourceTree: tree, file, attemptId: 'batch-merge', round: 2 };
+}
+
 function mixedProofDelivery(root, candidate, revision, targetRevision, children) {
   const result = conversationDelivery(root, candidate, revision, targetRevision, 'missing');
   const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path, 'utf8'));
@@ -2509,13 +2625,16 @@ Verify each greeting and retain both sides of the conversation.
   const issue = flows.selected(child.id);
   const flow = flows.read(issue);
   const request = flow.blocks.find(({ kind }) => kind === 'request');
-  request.data.fields = { ...request.data.fields, requestedProof: 'Verify the greetings and both saved transcripts.' };
+  request.data.fields = {
+    ...request.data.fields,
+    requestedProof: child.requestedProof ?? 'Verify the greetings and both saved transcripts.',
+  };
   const work = flow.blocks.find(({ kind }) => kind === 'work');
   work.attempts = [
     {
       id: 'conversation-work',
       status: 'completed',
-      result: { focusedTests: child.requirements.map(({ command }) => command) },
+      result: { focusedTests: child.requirements.map(({ command }) => command), hostedProof: child.hostedProof },
     },
   ];
   if (workspace) flow.workspace = workspace;
@@ -2564,7 +2683,7 @@ function conversationDelivery(root, candidate, revision, targetRevision, coverag
         log: retainFixture(root, 'boss-command.log', 'Pass'),
       },
     ];
-    const scenarios = [{ name: 'Boss conversation', passed: true }];
+    const scenarios = [{ name: flowBrowserScenarioNames['--boss-conversation'], passed: true }];
     receipt.browserReplays = [
       {
         candidate: { head: verificationCommit, tree },
@@ -2670,6 +2789,7 @@ async function linksFromBoss(t, batches) {
   const { window } = dom;
   window.ResizeObserver = class {
     observe() {}
+    disconnect() {}
   };
   window.timeyView = { render() {}, read() {}, write() {} };
   window.eval(readFileSync('scripts/factory-ui/issue-chat-ui.js', 'utf8'));

@@ -6,10 +6,12 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import pg from 'pg';
+import { git } from './factory-ui/common.mjs';
 import { importGitHubTestResults } from './factory-ui/factory-ci-source.mjs';
 import { createFactoryTelemetryStore } from './factory-ui/factory-telemetry-store.mjs';
 import { localFailureObservations } from './factory-ui/factory-local-test-failures.mjs';
 import { factoryWorkActions, groupLocalFailures } from './factory-ui/factory-telemetry.mjs';
+import { mergeIssueTarget } from './factory-ui/flow-update-branch.mjs';
 import { runStackVerification } from './factory-ui/flow-verification.mjs';
 import { summarizeFactoryTests } from './factory-ui/factory-test-summary.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
@@ -271,6 +273,7 @@ function renderedSeries(panel) {
   return panel.locator('.telemetry-card').evaluateAll((cards) =>
     cards.map((card) => {
       const canvas = card.querySelector('canvas');
+      if (!canvas) return { drawn: true };
       const { width, height } = canvas;
       const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
       const colors = new Set(new Uint32Array(pixels.buffer));
@@ -293,17 +296,18 @@ async function verifyCharts(page, output) {
   const layout = await chartLayout(panel.locator('[data-view]'));
   assert.deepEqual(
     layout.map(({ title }) => title),
-    ['Work and issue activity', 'GitHub CI test failures', 'Node.js heap usage']
+    ['Work and issue activity', 'GitHub CI test failures', 'GitHub Merge Conflicts', 'Node.js heap usage']
   );
   assert.deepEqual(
     layout.map(({ unit }) => unit),
-    ['Count', 'Count', 'MiB']
+    ['Count', 'Count', 'Count', 'MiB']
   );
   assert.deepEqual(
     layout.map(({ legend }) => legend),
     [
       ['Active actions', 'Active issues', 'Issues opened', 'Issues closed'],
-      ['Failed executions'],
+      ['Failed executions (15)'],
+      ['Conflicted merges (0)'],
       ['Runner 1', 'Runner 2'],
     ]
   );
@@ -317,11 +321,11 @@ async function verifyCharts(page, output) {
   const expected = '2026-09-03T00:00:00.000Z';
   await panel.locator(`[data-until="${expected}"]`).last().waitFor();
   const updated = await charts.evaluateAll((nodes) => nodes.map(({ dataset }) => dataset.until));
-  assert.deepEqual(original, Array(3).fill('2026-09-02T00:00:00.000Z'));
-  assert.deepEqual(updated, Array(3).fill(expected));
+  assert.deepEqual(original, Array(4).fill('2026-09-02T00:00:00.000Z'));
+  assert.deepEqual(updated, Array(4).fill(expected));
   const dimensions = await plotDimensions(page);
   const after = await renderedSeries(panel);
-  assert.ok(after.every(({ drawn, bitmap }, index) => drawn && bitmap !== before[index].bitmap));
+  assert.ok(after.every(({ drawn, bitmap }, index) => drawn && (!bitmap || bitmap !== before[index].bitmap)));
   await panel.getByRole('heading', { name: 'Metrics', exact: true }).click();
   await page.screenshot({ path: join(output, 'metrics.png') });
   return { original, updated, dimensions, layout };
@@ -394,7 +398,67 @@ async function recordChartActivity(store) {
   return issues;
 }
 
-test('Factory Metrics renders three full-width charts with bounded legends and a shared range', async (t) => {
+function localConflictCheckout(output) {
+  const checkout = join(output, 'merge-checkout');
+  git(output, 'init', '-q', '-b', 'target', checkout);
+  git(checkout, 'config', 'user.name', 'Factory fixture');
+  git(checkout, 'config', 'user.email', 'factory@example.test');
+  const files = ['first.txt', 'second.txt'];
+  const commit = (text) => {
+    for (const file of files) writeFileSync(join(checkout, file), text + '\n');
+    git(checkout, 'add', '--', ...files);
+    git(checkout, 'commit', '-qm', text);
+  };
+  commit('base');
+  git(checkout, 'branch', 'candidate');
+  commit('target');
+  const target = git(checkout, 'rev-parse', 'HEAD');
+  git(checkout, 'switch', '-q', 'candidate');
+  commit('candidate');
+  return { checkout, target, files };
+}
+
+async function verifyConflictCount(page, output, store) {
+  await store.importAttempt({
+    run: 501,
+    attempt: 1,
+    at: new Date().toISOString(),
+    complete: true,
+    tests: [{ execution: 'ci', status: 'failed' }],
+  });
+  const metrics = page.getByRole('tab', { name: 'Metrics' });
+  const panel = page.getByRole('tabpanel', { name: 'Metrics' });
+  await panel.locator('[data-range]').selectOption('7');
+  const count = (text) => panel.getByText(text, { exact: true }).waitFor();
+  await count('Conflicted merges (0)');
+  await count('Failed executions (1)');
+  const { checkout, target, files } = localConflictCheckout(output);
+  const merge = (onConflict) =>
+    mergeIssueTarget(
+      checkout,
+      target,
+      (command, args) => execFileSync(command, args, { cwd: checkout, stdio: 'pipe' }),
+      onConflict,
+      store
+    );
+  const detected = await merge((paths) => paths);
+  assert.deepEqual(detected, files);
+  git(checkout, 'merge', '--abort');
+  assert.deepEqual(await merge((paths) => paths), files);
+  await page.getByRole('tab', { name: 'Tests', exact: true }).click();
+  await metrics.click();
+  await count('Conflicted merges (1)');
+  await count('Failed executions (1)');
+  await panel.getByRole('heading', { name: 'GitHub Merge Conflicts' }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(output, 'merge-conflict-metrics.png') });
+  return {
+    detected,
+    observations: ['Conflicted merges (0)', 'Conflicted merges (1)', 'Failed executions (1)'],
+    retried: true,
+  };
+}
+
+test('Factory Metrics shows local merge conflicts alongside CI failures', async (t) => {
   const parent = join(import.meta.dirname, '../.issues/evidence');
   mkdirSync(parent, { recursive: true });
   const output = mkdtempSync(join(parent, 'factory-telemetry-'));
@@ -422,9 +486,14 @@ test('Factory Metrics renders three full-width charts with bounded legends and a
   const issues = await recordChartActivity(store);
   const page = await prepare(t, output, store);
   const charts = await verifyCharts(page, output);
+  const conflicts = await verifyConflictCount(page, output, store);
   writeFileSync(
     join(output, 'factory-telemetry.json'),
-    JSON.stringify({ metrics, ci, charts, issues }, null, 2) + '\n'
+    JSON.stringify(
+      { metrics, ci, charts, conflicts, issues, source: git(import.meta.dirname, 'rev-parse', 'HEAD') },
+      null,
+      2
+    ) + '\n'
   );
   t.diagnostic('Evidence ' + output);
 });

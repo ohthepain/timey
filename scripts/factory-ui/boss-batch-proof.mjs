@@ -3,16 +3,19 @@ import { join } from 'node:path';
 import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
 import { requestData, latestCurrentAttempt } from './flow-block-data.mjs';
 import { coversFocusedCommands, runFocusedBrowser } from './flow-browser-evidence.mjs';
+import { flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { permissionFailure } from './strategy-repair.mjs';
 import { reportMetadata } from './issue-report-storage.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
+import { readProofAttachment } from './delivery-proof-revisions.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 
 function bossEvidencePath(root, file) {
+  if (!file?.sha256) return;
   try {
     return retainedEvidencePath(root, file.path, file.sha256);
   } catch {
@@ -30,13 +33,16 @@ function evidenceJson(root, file) {
 }
 
 function inheritedWork(flow) {
+  const attempts = flow.blocks
+    .filter(({ kind }) => kind === 'work')
+    .map(latestCurrentAttempt)
+    .filter((attempt) => attempt?.status === 'completed');
   return {
     requested: requestData(flow).fields?.requestedProof,
-    attempts: flow.blocks
-      .filter(({ kind }) => kind === 'work')
-      .map(latestCurrentAttempt)
-      .filter((attempt) => attempt?.status === 'completed')
-      .map(({ result }) => result),
+    attempts: attempts.map(({ result }) => result ?? {}),
+    hostedProof: attempts.flatMap(({ id: attemptId, result }) =>
+      (result?.hostedProof ?? []).map((check) => ({ check, attemptId, head: result.head, tree: result.tree }))
+    ),
   };
 }
 
@@ -52,9 +58,42 @@ function retainedWork(root, receipt, flow) {
   return evidenceJson(root, receipt)?.workProof ?? inheritedWork(flow);
 }
 
-function workRequirements({ attempts = [] }) {
-  const commands = distinctCommands(attempts.flatMap((attempt) => attempt?.focusedTests ?? []));
-  return [...commands].map((command) => ({ check: command.join(' '), command }));
+export function legacyBrowserProofRequirements({ requested, attempts = [], openBrowserReplays = [] }) {
+  if (typeof requested !== 'string') return [];
+  const sentences = requested.split(/(?<=[.!?])\s+/);
+  const historical = sentences.filter((check) =>
+    /historical (?:baseline|replay)|#\d+[^.!?]*retained[^.!?]*(?:failure|replay|browser)/i.test(check)
+  );
+  const browser = workFocusedCommands(attempts).some(flowBrowserCommand) || openBrowserReplays.length;
+  const behavior = browser
+    ? []
+    : sentences.filter((check) => /\bbrowser\b/i.test(check) && !historical.includes(check));
+  return [
+    ...historical.map((check) => ({ check, source: 'historical-browser' })),
+    ...behavior.map((check) => ({ check, source: 'requested-browser' })),
+  ];
+}
+
+function commandRequirement(command) {
+  return { check: command.join(' '), command };
+}
+
+function workRequirements({ attempts = [], openBrowserReplays = [], hostedProof = [], requirements = [], requested }) {
+  return [
+    ...workFocusedCommands(attempts).map(commandRequirement),
+    ...openBrowserReplays.map(({ command }) => ({
+      ...commandRequirement(command),
+      source: 'ordered-browser',
+    })),
+    ...hostedProof.map(({ check, attemptId, head, tree }) => ({
+      check,
+      source: 'hosted',
+      attemptId,
+      candidate: { commit: head, tree },
+    })),
+    ...requirements.map(({ status, ...requirement }) => ({ ...requirement, liveStatus: status })),
+    ...legacyBrowserProofRequirements({ requested, attempts, openBrowserReplays }),
+  ];
 }
 
 async function readContribution(projectStores, id) {
@@ -93,9 +132,9 @@ function matchesCandidate(observed, candidate) {
   return Boolean(candidate.tree && observed?.commit === candidate.head && observed.tree === candidate.tree);
 }
 
-function passedScenarios(scenarios) {
+function scenarioNames(scenarios) {
   if (!Array.isArray(scenarios)) return [];
-  return scenarios.filter(({ passed }) => passed === true).map(({ name }) => name);
+  return scenarios.map(({ name }) => name);
 }
 
 function allScenariosPassed(scenarios) {
@@ -114,15 +153,29 @@ function validBrowserResult(observed, expected, command) {
   );
 }
 
-function browserRecord(root, { command, exit, candidate: { head, tree } = {}, log, results, files = [] }) {
+function browserRecord(root, replay) {
+  const {
+    command,
+    exit,
+    candidate: { head, tree } = {},
+    log,
+    results,
+    files = [],
+    repairOrigin,
+    comparisonTarget,
+  } = replay;
   const observed = evidenceJson(root, results) ?? {};
   return {
+    kind: 'browser',
     command,
     exit,
     candidate: { commit: head, tree },
-    scenarios: passedScenarios(observed.results),
+    scenarios: scenarioNames(observed.results ?? replay.scenarios),
     valid: allScenariosPassed(observed.results) && validBrowserResult(observed, [head, tree, true], command),
+    repairOrigin,
+    comparisonTarget,
     evidence: [log, results, ...files],
+    requiredEvidence: [results],
   };
 }
 
@@ -138,25 +191,39 @@ function validRepairResult(repair, observed) {
 
 function repairRecord(root, repair) {
   const observed = evidenceJson(root, repair.file) ?? {};
-  const { command = repair.command, scenarios = [] } = observed;
-  const names = passedScenarios(scenarios);
+  const { command = repair.command, scenarios = [], subIssueProof = [] } = observed;
+  const names = scenarioNames(scenarios);
   return {
+    kind: 'browser',
     candidate: { commit: repair.sourceCommit, tree: repair.sourceTree },
     command,
     scenarios: names,
     exit: allScenariosPassed(scenarios) ? 0 : 1,
     valid: validRepairResult(repair, observed),
+    childObservations: Array.isArray(subIssueProof) ? subIssueProof : [],
+    repairOrigin: { attemptId: repair.attemptId, round: repair.round },
+    comparisonTarget: repair.comparisonTarget,
     evidence: [repair.file],
   };
 }
 
-function retainedRecord(root, { evidence, valid, ...record }) {
-  const files = evidence.filter((file) => bossEvidencePath(root, file));
-  return { ...record, evidence: files, valid: valid && files.includes(evidence[0]) };
+function retainedRecord(root, { evidence, requiredEvidence = [], valid, ...record }) {
+  const statuses = new Map(
+    [evidence[0], ...requiredEvidence, ...evidence.filter(Boolean)].map((file) => [
+      file,
+      readProofAttachment(root, file).status,
+    ])
+  );
+  const evidenceGap = [...statuses.values()].find((status) => status !== 'verified');
+  const files = evidence.filter((file) => statuses.get(file) === 'verified');
+  return { ...record, evidence: files, evidenceGap, valid: valid && !evidenceGap };
 }
 
-function proofRecords(root, { browserReplays, browser, repairBrowserProof, bossChecks = [] }) {
-  const replays = browserReplays ?? [browser].filter(Boolean);
+function proofRecords(
+  root,
+  { browserReplays, browser, orderedBrowserReplays = [], repairBrowserProof, bossChecks = [] }
+) {
+  const replays = [...(browserReplays ?? [browser].filter(Boolean)), ...orderedBrowserReplays];
   return [
     ...replays.map((replay) => browserRecord(root, replay)),
     ...[repairBrowserProof].filter(Boolean).map((repair) => repairRecord(root, repair)),
@@ -165,68 +232,137 @@ function proofRecords(root, { browserReplays, browser, repairBrowserProof, bossC
 }
 
 function matchingBrowserScenarios(command, { command: observed = [], scenarios = [] }) {
-  if (!coversFocusedCommands(observed, [command])) return false;
   const names = command
     .slice(2)
     .map((flag) => flowBrowserScenarioNames[flag])
     .filter(Boolean);
-  return names.length > 0 && names.every((name) => scenarios.includes(name));
+  if (!names.length) return sameCommand(observed, command);
+  return coversFocusedCommands(observed, [command]) && names.every((name) => scenarios.includes(name));
 }
 
-function matchesRequirement({ command, check }, record) {
+function matchesRequirement({ command, check, source }, record, childId) {
+  if (source === 'requested-browser') return matchesRequestedBrowser(record, childId, check);
   if (!command) return record.scenarios?.includes(check);
-  return sameCommand(command, record.command) || matchingBrowserScenarios(command, record);
+  return matchesCommand(command, record);
+}
+
+function matchesRequestedBrowser(record, childId, check) {
+  return (
+    record.scenarios?.includes(check) || record.childObservations?.some((entry) => coversChild(entry, childId, check))
+  );
+}
+
+function matchesCommand(command, record) {
+  if (flowBrowserCommand(command)) return record.kind === 'browser' && matchingBrowserScenarios(command, record);
+  return sameCommand(command, record.command);
+}
+
+function coversChild({ id, status, observation, nextAction, check }, childId, required) {
+  return (
+    sameCommand([id, check, status, Boolean(nextAction)], [childId, required, 'passed', false]) &&
+    typeof observation === 'string' &&
+    observation.trim()
+  );
 }
 
 function proofResult(record) {
   if (!record) return {};
-  const { candidate, command, exit, evidence } = record;
-  return { result: { candidate, command, exit }, evidence };
+  const { candidate, command, exit, evidence, repairOrigin, comparisonTarget } = record;
+  const result = {
+    candidate,
+    command,
+    exit,
+    ...(repairOrigin && { repairOrigin }),
+    ...(comparisonTarget && { comparisonTarget }),
+  };
+  return { result, evidence };
 }
 
-function requirementVerdict(requirement, records, candidate) {
-  const matching = records.filter((record) => matchesRequirement(requirement, record));
-  const current = matching.filter((record) => matchesVerifiedCandidate(record.candidate, candidate));
+function requirementVerdict(requirement, records, candidate, childId) {
+  const pending = recordedRequirementGap(requirement);
+  if (pending) return { ...requirement, status: 'unresolved', reason: pending };
+  const matching = records.filter((record) => matchesRequirement(requirement, record, childId));
+  const current = matching.filter((record) => matchesVerifiedCandidate(record, candidate));
   const passed = current.findLast((record) => record.exit === 0 && record.valid);
-  if (passed) return { ...requirement, status: 'satisfied', ...proofResult(passed) };
+  if (passed) return passingRequirement(requirement, passed, candidate);
   const last = current.at(-1);
-  const reason = outstandingReason(last, matching, records, candidate);
-  return { ...requirement, status: 'unresolved', reason, ...proofResult(last ?? matching.at(-1)) };
+  return unresolvedRequirement(requirement, last, matching, records, candidate);
 }
 
-function matchesVerifiedCandidate(observed, candidate) {
-  return (
-    matchesCandidate(observed, candidate) ||
-    (candidate.verificationCommit && matchesCandidate(observed, { ...candidate, head: candidate.verificationCommit }))
-  );
+function passingRequirement(requirement, passed, candidate) {
+  const relationship = passed.candidate.commit === candidate.head ? 'exact-commit' : 'same-tree';
+  return { ...requirement, status: 'satisfied', relationship, ...proofResult(passed) };
 }
 
-function outstandingReason(current, matching, records, candidate) {
-  if (current)
-    return current.exit
-      ? 'The matching check failed on the delivered candidate.'
-      : 'The matching result has no valid retained evidence.';
+function unresolvedRequirement(requirement, current, matching, records, candidate) {
+  const reason = outstandingReason(current, matching, records, candidate, requirement.source);
+  return { ...requirement, status: 'unresolved', reason, ...proofResult(current ?? matching.at(-1)) };
+}
+
+const hostedGap = 'This requested check needs matching hosted evidence for the delivered candidate.';
+const pendingSources = {
+  'historical-browser': 'The requested historical replay has no matching retained baseline evidence.',
+  hosted: hostedGap,
+};
+
+function recordedRequirementGap({ source, liveStatus, reason = hostedGap }) {
+  return liveStatus ? reason : pendingSources[source];
+}
+
+function matchesVerifiedCandidate({ kind, candidate: observed }, candidate) {
+  const verified = { ...candidate, head: candidate.verificationCommit ?? candidate.head };
+  if (kind === 'browser') return matchesCandidate(observed, verified);
+  return matchesCandidate(observed, candidate) || matchesCandidate(observed, verified);
+}
+
+const attachmentGaps = {
+  'digest-mismatch': 'The retained evidence file hash does not match.',
+  missing: 'The retained evidence file is missing.',
+  unavailable: 'The retained evidence file is unavailable.',
+};
+
+function outstandingReason(current, matching, records, candidate, source) {
+  if (current) return matchingFailure(current);
   if (matching.length) return 'Matching evidence belongs to a different candidate commit or tree.';
-  return missingCheckReason(records, candidate);
+  return missingCheckReason(records, candidate, source);
 }
 
-function missingCheckReason(records, candidate) {
-  const replay = records.some(
-    ({ scenarios = [], candidate: identity }) => scenarios.length && matchesCandidate(identity, candidate)
-  );
+function matchingFailure({ evidenceGap, exit }) {
+  if (evidenceGap) return attachmentGaps[evidenceGap];
+  return exit
+    ? 'The matching check failed on the delivered candidate.'
+    : 'The retained result does not verify its recorded candidate or check.';
+}
+
+function browserAttachmentGap(records, source) {
+  if (source !== 'requested-browser') return;
+  const gap = records.find((record) => record.kind === 'browser' && record.evidenceGap);
+  if (gap) return 'The requested browser replay could not be verified. ' + attachmentGaps[gap.evidenceGap];
+}
+
+function missingCheckReason(records, candidate, source) {
+  const relevant = records.filter((record) => matchesVerifiedCandidate(record, candidate));
+  const gap = browserAttachmentGap(relevant, source);
+  if (gap) return gap;
+  const replay = relevant.some((record) => record.scenarios?.length);
   return replay
     ? 'The retained replay did not cover this requested check.'
     : 'No retained result matches this requested check on the delivered candidate.';
 }
 
 function contributionChecks(child, requirements) {
-  if (requirements.length) return requirements;
+  const legacy = legacyBrowserProofRequirements({
+    requested: child.requestedProof,
+    attempts: [{ focusedTests: requirements.map(({ command }) => command).filter(Boolean) }],
+  });
+  const rows = new Map([...requirements, ...legacy].map((row) => [JSON.stringify([row.check, row.source]), row]));
+  if (rows.size) return [...rows.values()];
   return [{ check: child.requestedProof || 'Requested feature proof' }];
 }
 
 function evaluateContribution({ requirements = [], ...child }, records, candidate) {
   const evaluated = contributionChecks(child, requirements).map((check) =>
-    requirementVerdict(check, records, candidate)
+    requirementVerdict(check, records, candidate, child.id)
   );
   const outstanding = evaluated.filter(({ status }) => status === 'unresolved').map(({ check }) => check);
   return { ...child, requirements: evaluated, outstandingProof: outstanding.join('\n') || null };
@@ -248,13 +384,19 @@ function matchingBatchReceipt(root, file, candidate) {
   return matchesCandidate(receipt?.candidate, candidate) ? receipt : {};
 }
 
-function batchSuite({ fullSuite, checks = [] }, candidate) {
+export function requestedBrowserVerdicts(root, receipt, candidate, requirements) {
+  if (!requirements.length) return [];
+  const records = proofRecords(root, receipt);
+  return requirements.map((requirement) => requirementVerdict(requirement, records, candidate));
+}
+
+function batchSuite({ fullSuite, checks = [], candidate: tested }, candidate) {
   const requiredChecks = checks
     .filter(({ isRequired }) => isRequired)
     .map(({ name, context, conclusion, state }) => ({ name: name ?? context, result: conclusion ?? state }));
   return {
     ...(matchesCandidate(fullSuite?.tested, candidate) && { fullSuite }),
-    ...(requiredChecks.length && { requiredChecks }),
+    ...(requiredChecks.length && { requiredChecks, requiredChecksCandidate: tested }),
   };
 }
 

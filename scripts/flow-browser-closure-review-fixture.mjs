@@ -9,7 +9,7 @@ import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 export const closureReviewFixtures = {
   historical: { id: '20261201-review-historical', title: 'Historical closure fixture' },
   repeat: { id: '20261201-review-repeat', title: 'Keyboard shortcut fixture' },
-  earlier: { id: '20261201-review-earlier', title: 'Earlier closure fixture' },
+  earlier: { id: '20261201-review-earlier', title: 'Earlier closure fixture', number: 9001 },
   boss: { id: '20261201-review-boss', title: 'Boss batch closure fixture', closeWithOutstandingProof: true },
 };
 
@@ -38,7 +38,8 @@ async function importFixture(project, issue, metadata, location = 'open') {
     project,
     issue.id,
     '---\n' + report + '---\n\n## Original request\n\n' + issue.title,
-    location
+    location,
+    issue.number
   );
 }
 

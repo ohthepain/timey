@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, lstatSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, git, requireThat, writeJson } from './common.mjs';
+import { recordLocalMergeConflict } from './flow-merge-state.mjs';
 import { selectedWorkerTurn } from './worker-turn.mjs';
 import { loadSavedChat } from './issue-work-chat.mjs';
 
@@ -80,6 +81,7 @@ async function resolveMerge(service, run, branch) {
   const workingBranch = git(run.checkout, 'symbolic-ref', 'HEAD');
   const paths = conflicts(run.checkout);
   if (paths.length) {
+    await recordLocalMergeConflict(service.telemetry, run.checkout);
     requireThat(run.threadId, 'Reconnect the issue’s existing implementation chat to resolve this merge.');
     service.store.update(run, {
       summary: 'Codex is resolving merge conflicts from ' + branch.name + '.',

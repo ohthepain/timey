@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Close shows attached and removed sub-issues from the saved master",
+  "expectedTests": ["Close shows attached and removed sub-issues from the saved master"],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Close shows attached and removed sub-issues from the saved master$",
+    "scripts/closure-menu.check.mjs"
+  ],
+  "source": {
+    "attemptId": "41010142-bb82-49da-95fb-37abe4c08640",
+    "checkout": "14182ad6d8cc920626a96bb2e02d56a3864b973d",
+    "tree": "de16f563596dbcad7f7f4146d97f33b2742bb265"
+  }
+}
