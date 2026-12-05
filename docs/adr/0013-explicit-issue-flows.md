@@ -98,8 +98,10 @@ history remains. Browsing availability and ordinary form validation do not
 replace the retained error. Fixing a cause starts no automatic retry.
 
 Saving Your words or clicking the Request wand reruns Request clarification.
-The agent derives the issue type, goal, requested proof, known facts, and
-constraints. Requested proof proposes a concrete way to demonstrate the goal
+An active Investigate annotation requires the Investigation type. Otherwise
+the agent derives the issue type within the master’s work type constraints.
+The agent also derives the goal, requested proof, known facts, and constraints.
+Requested proof proposes a concrete way to demonstrate the goal
 and honors any evidence the user asks for. If the type changes, the controller
 applies the new type's default flow. Rebuilding preserves the progress of retained blocks
 and keeps displaced blocks in history.

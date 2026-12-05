@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { desktopThreadWriter } from './factory-ui/codex-thread-writer.mjs';
 import { createProjectDiscussProvider } from './factory-ui/project-discuss-provider.mjs';
+import { applyMarkdownEdit } from './factory-ui/markdown-draft-edit.mjs';
 
 function fixture(t, hook = async () => {}, { useProjectTools = false, ...providerOptions } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'timey-discuss-provider-'));
@@ -159,6 +160,31 @@ test('project provider uses current folder, writable permission guards, conditio
   assert.equal(f.session.turnId, 'turn');
   const skills = await f.provider.skills();
   assert.equal(skills.find(({ name }) => name === 'grill-with-docs').allowImplicitInvocation, false);
+});
+
+test('Markdown chat sees the selected draft and returns an editor change with a composer prediction', async (t) => {
+  const f = fixture(
+    t,
+    async () =>
+      'Reworded the draft.\n\n```timey-markdown-edit\n"# Revised"\n```\n\n```timey-suggestion\nReview the headings\n```'
+  );
+  f.session.ownership = { kind: 'markdown', path: 'user/example.md' };
+  const draft = { text: '# Before', kind: 'skill', start: 0, end: 8, writable: true };
+  const result = await f.provider.turn(f.session, { ...f.message, markdownDraft: draft }, f.context);
+  const start = f.calls.find(({ method }) => method === 'thread/start').params;
+  assert.equal(start.sandbox, 'read-only');
+  assert.deepEqual(start.dynamicTools, []);
+  const turn = f.calls.find(({ method }) => method === 'provider/turn').params;
+  assert.match(turn.prompt, /SKILL\.md/);
+  assert.ok(turn.prompt.includes(JSON.stringify(draft)));
+  assert.deepEqual(result, {
+    text: 'Reworded the draft.',
+    markdownEdit: '# Revised',
+    suggestion: 'Review the headings',
+  });
+  assert.equal(applyMarkdownEdit('# Before', draft, result.markdownEdit), '# Revised');
+  assert.equal(applyMarkdownEdit('# Before\nUser notes', draft, result.markdownEdit), '# Revised\nUser notes');
+  assert.equal(applyMarkdownEdit('# Author edit', draft, result.markdownEdit), null);
 });
 
 test('an explicit provider change retains the old conversation and supplies handoff context', async (t) => {

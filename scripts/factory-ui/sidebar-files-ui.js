@@ -6,13 +6,13 @@
   const dialog = byId('dialog');
   const form = byId('form');
   const path = byId('path');
-  const text = byId('text');
   const nodes = new Map();
   let current;
+  let revealedFile;
 
   function markSelectedFolder() {
     const selected = new URL(location.href).searchParams;
-    for (const label of tree.querySelectorAll('[data-file-root]')) {
+    for (const label of tree.querySelectorAll('.sidebar-folder-name')) {
       if (
         label.dataset.fileRoot === selected.get('fileRoot') &&
         label.dataset.filePath === (selected.get('filePath') || '')
@@ -69,34 +69,15 @@
 
   function show(operation) {
     current = operation;
-    const { kind, name, value, file, base } = operation;
+    const { kind, name, value } = operation;
     byId('title').textContent = name;
     path.value = value || '';
-    text.value = file?.text || '';
-    text.readOnly = Boolean(file && !file.writable);
-    byId('path-label').hidden = !['add', 'directory', 'copy'].includes(kind);
     byId('path-label').firstChild.textContent = kind === 'add' ? 'Folder path' : 'Name or relative path';
-    byId('text-label').hidden = !file;
     byId('browse').hidden = kind !== 'add';
-    byId('open').hidden = kind !== 'save';
-    byId('install').hidden = kind !== 'save' || base?.root !== 'user' || !/^skills\/[\w-]+\/SKILL\.md$/.test(base.path);
-    byId('copy').hidden = kind !== 'save' || !base?.root.startsWith('system-');
-    byId('submit').hidden = Boolean(file && !file.writable);
-    byId('submit').textContent = { add: 'Add Folder', directory: 'Create Folder', copy: 'Copy File' }[kind] || 'Save';
+    byId('submit').textContent = kind === 'add' ? 'Add Folder' : 'Create Folder';
     error('');
     if (!dialog.open) dialog.showModal();
-    if (!byId('path-label').hidden) path.focus();
-    else text.focus();
-  }
-
-  async function openFile(base) {
-    try {
-      const file = await request('file', base);
-      show({ kind: 'save', name: file.name, base, file });
-      status('');
-    } catch (failure) {
-      status(failure.message);
-    }
+    path.focus();
   }
 
   function renderFolder(root, base, name) {
@@ -157,9 +138,14 @@
   }
 
   function fileButton(name, target) {
-    const button = action(name, () => openFile(target), 'sidebar-file-link');
+    const button = action(
+      name,
+      () => window.dispatchEvent(new CustomEvent('factory-open-markdown', { detail: target })),
+      'sidebar-file-link'
+    );
     button.dataset.fileRoot = target.root;
     button.dataset.filePath = target.path;
+    if (id(target) === revealedFile) button.setAttribute('aria-current', 'true');
     return button;
   }
 
@@ -231,6 +217,37 @@
     markSelectedFolder();
   }
 
+  async function expandFileParents(target) {
+    const parents = target.path.split('/').slice(0, -1);
+    for (let count = 0; count <= parents.length; count++) {
+      const entry = nodes.get(id({ root: target.root, path: parents.slice(0, count).join('/') }));
+      if (!entry?.details.isConnected) return;
+      entry.details.open = true;
+      await loadDirectory(entry);
+    }
+  }
+
+  async function revealFile(target) {
+    const key = id(target);
+    tree.querySelector('.sidebar-file-link[aria-current]')?.removeAttribute('aria-current');
+    revealedFile = key;
+    await expandFileParents(target);
+    if (revealedFile !== key) return;
+    const selector =
+      '.sidebar-file-link[data-file-root="' +
+      CSS.escape(target.root) +
+      '"][data-file-path="' +
+      CSS.escape(target.path) +
+      '"]';
+    const button = tree.querySelector(selector);
+    if (!button) return status('The Markdown file could not be found in Files.');
+    button.setAttribute('aria-current', 'true');
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: 'nearest' });
+  }
+
+  window.addEventListener('factory-reveal-markdown', ({ detail }) => void revealFile(detail));
+
   window.addEventListener('factory-folder-deleted', async (event) => {
     const selected = event.detail;
     for (const [key, entry] of nodes) {
@@ -282,45 +299,34 @@
       byId('browse').disabled = false;
     }
   });
-  byId('open').addEventListener('click', () =>
-    change({ action: 'open', ...current.base }).catch((failure) => error(failure.message))
-  );
-  byId('install').addEventListener('click', async () => {
+  window.addEventListener('factory-markdown-saved', async ({ detail: target }) => {
+    const parent = target.path.split('/').slice(0, -1);
     try {
-      await change({ action: 'install-skill', ...current.base });
-      dialog.close();
-      status('Project skill installed.');
+      for (let count = 0; count <= parent.length; count++) {
+        const entry = nodes.get(id({ root: target.root, path: parent.slice(0, count).join('/') }));
+        if (entry?.details.open) await loadDirectory(entry);
+      }
     } catch (failure) {
-      error(failure.message);
+      status(failure.message);
     }
   });
-  byId('copy').addEventListener('click', () =>
-    show({
-      kind: 'copy',
-      name: 'Copy Markdown to user/',
-      value:
-        (current.base.root === 'system-flow' ? 'flow/' : 'skills/') + current.base.path.replace(/\.md$/i, '-copy.md'),
-      base: current.base,
-    })
-  );
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const { kind, base, file } = current;
+    const { kind, base } = current;
     const input = { action: kind, ...base };
     if (kind === 'add') input.path = path.value.trim();
     if (kind === 'directory') input.path = childPath(base.path, path.value.trim());
-    if (kind === 'copy') input.destination = path.value.trim();
-    if (kind === 'save') input.revision = file.revision;
-    if (kind === 'save') input.text = text.value;
     byId('submit').disabled = true;
     try {
       const result = await change(input);
       if (kind === 'add') await refresh(result.id);
-      else if (kind !== 'save') {
-        const entry = nodes.get(id(kind === 'copy' ? { root: 'user', path: '' } : base));
-        if (entry && kind === 'directory') entry.details.open = true;
-        if (entry?.details.open) await loadDirectory(entry);
+      else {
+        const entry = nodes.get(id(base));
+        if (entry) {
+          entry.details.open = true;
+          await loadDirectory(entry);
+        }
       }
       dialog.close();
     } catch (failure) {

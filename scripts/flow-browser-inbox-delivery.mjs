@@ -106,14 +106,27 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   await fixture(project, first, 'First issue discussion');
   await fixture(project, second, 'Second issue discussion');
   const { messages, hold } = installDiscussionFixture(service);
-  const panel = page.getByRole('region', { name: 'Issue Discuss' });
+  const panel = page.getByRole('tabpanel', { name: 'Chat', exact: true });
   const composer = page.locator('#issue-discuss-draft');
   await page.goto('/?issue=' + first);
-  await page.locator('#issue-discuss-toggle').click();
+  const flow = page.getByRole('tab', { name: 'Flow', exact: true });
+  const settings = page.getByRole('tab', { name: 'Issue settings', exact: true });
+  await flow.waitFor();
+  assert.equal(await flow.getAttribute('aria-selected'), 'true');
+  assert.equal(await page.getByRole('region', { name: 'Most recent error' }).isVisible(), false);
+  await flow.press('ArrowLeft');
+  await page.getByRole('tabpanel', { name: 'Issue settings', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Expand issue area' }).click();
+  assert.equal(await page.getByRole('complementary', { name: 'Block inspector' }).isVisible(), false);
+  await settings.press('ArrowRight');
+  await page.getByRole('tabpanel', { name: 'Flow', exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Collapse issue area' }).isVisible(), true);
+  await page.getByRole('button', { name: 'Collapse issue area' }).click();
+  await page.locator('#issue-tab-chat').click();
   await panel.waitFor();
   assert.equal(await page.locator('#graph-region').isVisible(), false);
   assert.equal(await page.getByRole('complementary', { name: 'Block inspector' }).isVisible(), true);
-  await page.locator('#issue-discuss-expand').click();
+  await page.locator('#issue-expand').click();
   assert.equal(await page.getByRole('complementary', { name: 'Block inspector' }).isVisible(), false);
   assert.equal(messages.length, 0);
   await composer.fill(firstPrompt);
@@ -132,7 +145,8 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
   await page.locator('#open-issues [data-issue="' + second + '"]').click();
   await page.getByRole('heading', { name: 'Second issue discussion' }).waitFor();
   await composer.waitFor({ state: 'hidden' });
-  await page.locator('#issue-discuss-toggle').click();
+  assert.equal(await flow.getAttribute('aria-selected'), 'true');
+  await page.locator('#issue-tab-chat').click();
   await composer.waitFor();
   assert.equal(await composer.inputValue(), '');
   hold.resolve();
@@ -142,7 +156,7 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
     'First response did not finish in its own conversation.'
   );
   await page.locator('#open-issues [data-issue="' + first + '"]').click();
-  await page.locator('#issue-discuss-toggle').click();
+  await page.locator('#issue-tab-chat').click();
   await panel.getByText(firstReply, { exact: true }).waitFor();
   assert.equal(await composer.inputValue(), 'Remember the first draft');
   const userBox = await assertUserMessageBox(panel.locator('#issue-discuss-messages'), firstPrompt);
@@ -157,9 +171,9 @@ export async function issueDiscussWorkspaceChecks({ page, service, project, poll
     panel,
     composer,
   });
-  await page.locator('#issue-discuss-expand').click();
+  await page.locator('#issue-expand').click();
   assert.equal(await page.getByRole('complementary', { name: 'Block inspector' }).isVisible(), true);
-  await page.locator('#issue-discuss-flow').click();
+  await page.locator('#issue-tab-flow').click();
   await page.locator('#graph-region').waitFor();
   assert.equal(messages.length, 2);
   const discuss = service.projectDiscuss;
@@ -182,7 +196,7 @@ async function reopenInBrowser(page, id, title) {
   const reopen = page.locator('#reopen-issue');
   assert.ok((await reopen.boundingBox()).y >= headingBox.y + headingBox.height);
   await reopen.click();
-  await page.getByRole('region', { name: 'Issue Discuss' }).waitFor();
+  await page.getByRole('tabpanel', { name: 'Chat', exact: true }).waitFor();
   assert.equal(await reopen.isVisible(), false);
 }
 
@@ -1035,15 +1049,13 @@ async function checkDifferentBlock({ page, issueId, flows, poll, screenshot, don
       .blocks.find(({ id }) => id === 'other-work')
       .attempts.at(-1);
   await poll(other, (attempt) => attempt?.status === 'running', 'The different block did not start.');
-  const disclosure = page.locator('#most-recent-error');
-  await page.locator('#most-recent-error:not([open])').waitFor();
-  await screenshot('issue-error-collapsed-on-direct-start');
+  const recentError = page.getByRole('region', { name: 'Most recent error' });
+  await recentError.getByText('Fixture Work failure 4', { exact: true }).waitFor();
+  await screenshot('issue-error-visible-on-direct-start');
   done.resolve();
   await poll(other, (attempt) => attempt?.status === 'completed', 'The different block did not complete.');
   await page.reload();
-  await disclosure.locator('summary').waitFor();
-  assert.equal(await disclosure.evaluate((node) => node.open), false);
-  await disclosure.locator('summary').click();
+  await recentError.getByRole('heading', { name: 'Most recent error' }).waitFor();
   await assertBlocker(page, 'Fixture Work failure 4');
   await screenshot('issue-error-retained-after-success');
   return {
@@ -1054,7 +1066,7 @@ async function checkDifferentBlock({ page, issueId, flows, poll, screenshot, don
 }
 
 async function retryInChat(page) {
-  await page.locator('#issue-discuss-toggle').click();
+  await page.locator('#issue-tab-chat').click();
   await page.locator('#issue-discuss-draft').fill('Retry the Work block.');
   await page.locator('#issue-discuss-send').click();
   await page.getByText('Work retry started.', { exact: true }).waitFor();
@@ -1098,14 +1110,18 @@ async function exerciseBlockerRetries({ page, issueId, flows, poll, gates, scree
   for (const [index, [entry, start]] of controls.entries()) {
     await resume.waitFor();
     await start();
-    const disclosure = page.locator('#most-recent-error');
-    await page.locator('#issue-blocker').waitFor({ state: 'hidden' });
-    assert.equal(await disclosure.evaluate((node) => node.open), false);
-    const during = await disclosure.locator('summary').innerText();
+    const recentError = page.getByRole('region', { name: 'Most recent error' });
+    const retainedError = recentError.getByText('Fixture Work failure ' + (index + 1), { exact: true });
+    await retainedError.waitFor();
+    const during = await retainedError.innerText();
     const named = live.filter({ hasText: /^Retrying blocker · Work$/ });
     await named.waitFor();
     const liveStatus = await named.innerText();
     await screenshot('issue-blocker-retrying-' + entry.toLowerCase());
+    if (index === 0) {
+      await recentError.getByRole('button', { name: 'Dismiss most recent error' }).click();
+      await recentError.waitFor({ state: 'hidden' });
+    }
     gates[index + 1].resolve();
     await assertBlocker(page, 'Fixture Work failure ' + (index + 2));
     await poll(() => !flows.active.has(issueId), Boolean, 'Previous attempt still owns the issue.');

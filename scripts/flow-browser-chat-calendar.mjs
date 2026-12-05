@@ -106,7 +106,7 @@ export async function assertChatCalendar({ page, discuss, conversation, output, 
     const viewer = await context.newPage();
     await viewer.clock.setFixedTime(new Date(now));
     await viewer.goto(origin + path);
-    if (issueId) await viewer.locator('#issue-discuss-toggle').click();
+    if (issueId) await viewer.locator('#issue-tab-chat').click();
     const log = viewer.locator(selector);
     await log.getByText('Midnight fixture message 5', { exact: true }).waitFor();
     const transcript = await renderedTranscript(log);

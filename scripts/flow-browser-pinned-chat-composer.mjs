@@ -314,8 +314,8 @@ function issueSurface(page) {
     async open() {
       await openIssue();
       await page.getByRole('heading', { name: issueTitle, exact: true }).waitFor();
-      const toggle = page.locator('#issue-discuss-toggle');
-      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.press('Enter');
+      const toggle = page.locator('#issue-tab-chat');
+      if ((await toggle.getAttribute('aria-selected')) !== 'true') await toggle.press('Enter');
     },
     leave: () => page.locator('#open-issues a[data-folder="' + folderName + '"]').press('Enter'),
     destination: page.locator('#folder-workspace-title'),

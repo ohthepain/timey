@@ -6,9 +6,11 @@ import { z } from 'zod';
 import { digest, requireThat } from './common.mjs';
 import { withoutBlock } from './flow-block-data.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
+import { validBlockSkillName } from './skills.mjs';
 
 export const issueTypes = ['bug', 'feature', 'investigation'];
 const bundled = systemFlowDirectory();
+const bundledDefinitions = join(bundled, 'definitions');
 const customDirectory = 'user/flow/definitions';
 const priorCustomDirectory = 'factory/ui/flows';
 const extensionDirectory = 'user/flow/extensions';
@@ -19,6 +21,7 @@ const issueType = z.enum(issueTypes);
 const node = z.strictObject({
   id: blockId,
   block: blockId.transform((id) => (id === 'merge-target' ? 'update-branch' : id)),
+  skill: z.string().refine(validBlockSkillName, 'Use a valid block skill name.').nullable().optional(),
   after: z.array(blockId).default([]),
   lane: z.number().int().min(0).max(3).default(0),
   suggested: z.boolean().default(false),
@@ -177,7 +180,7 @@ export function readFlowDefinitions(root, catalog) {
   const errors = [];
   const sources = new Map();
   const folders = [
-    join(bundled, 'definitions'),
+    bundledDefinitions,
     ...(root ? [join(root, customDirectory), join(root, priorCustomDirectory)] : []),
   ];
   const seen = new Set();
@@ -191,7 +194,7 @@ export function readFlowDefinitions(root, catalog) {
         seen.add(id);
         const path = join(folder, file.name);
         if (file.isFile()) sources.set(id, path);
-        entries.push(loadDefinition(path, id, root, catalog));
+        entries.push({ ...loadDefinition(path, id, root, catalog), user: folder !== bundledDefinitions });
       } catch (error) {
         errors.push(`${file.name}: ${firstIssue(error)}`);
       }
@@ -241,20 +244,40 @@ export function suggestFlowExport(linked, current, occupiedIds) {
   return { flowId, directory: customDirectory };
 }
 
-export function exportFlowDefinition(root, input, flow, catalog) {
+export function draftFlowDefinition(root, input, flow, catalog) {
   const id = flowId.parse(input.flowId);
   requireThat(
-    ![join(bundled, 'definitions'), join(root, priorCustomDirectory)].some((base) =>
+    ![bundledDefinitions, join(root, priorCustomDirectory)].some((base) =>
       lstatSync(join(base, id + '.md'), { throwIfNoEntry: false })
     ),
     'That flow ID is already in use.'
   );
   const { names, blocks } = exportedNodes(flow);
   const data = definitionData.parse({ name: input.name, issueTypes: [flow.routeType], blocks });
-  const path = join(root, customDirectory, id + '.md');
+  const path = customDirectory + '/' + id + '.md';
   const source = '---\n' + stringify(data) + '---\n';
   validateFlowNodes(data.blocks, catalog);
+  requireThat(!lstatSync(join(root, path), { throwIfNoEntry: false }), 'That flow ID is already in use.');
   requireThat(Buffer.byteLength(source) <= maximumMarkdownBytes, 'Keep exported Markdown under 128 KB.');
+  return { id, path: path.slice('user/'.length), text: source, names };
+}
+
+export function previewFlowDefinition(source, catalog) {
+  requireThat(
+    typeof source === 'string' && Buffer.byteLength(source) <= maximumMarkdownBytes,
+    'Keep Markdown under 128 KB.'
+  );
+  try {
+    const { name, blocks } = definitionData.parse(document(source).fields);
+    return { name, blocks: validateFlowNodes(blocks, catalog) };
+  } catch (error) {
+    throw Error(firstIssue(error));
+  }
+}
+
+export function exportFlowDefinition(root, input, flow, catalog) {
+  const { id, path: target, text: source, names } = draftFlowDefinition(root, input, flow, catalog);
+  const path = join(root, 'user', target);
   let directory = root;
   for (const part of customDirectory.split('/')) {
     directory = join(directory, part);
@@ -272,6 +295,7 @@ function exportedNodes(flow) {
   const blocks = flow.blocks.map((block) => ({
     id: names.get(block.id),
     block: block.definition ?? block.kind,
+    ...(block.skillExplicit === true && { skill: block.skill }),
     after: block.after.map((id) => names.get(id)),
     lane: block.lane,
     suggested: block.suggested,

@@ -253,13 +253,14 @@ and report and cannot start work independently while attached.
 **Issue annotation**:
 A typed record owned by its source issue. Saved annotations retain the author,
 creation time, and first clearance in shared history. Active blocked and
-not-ready labels drive the corresponding issue badges. Flow derives the
-Investigate annotation from the issue’s current Investigation type.
+not-ready labels drive the corresponding issue badges. An active Investigate
+annotation makes Request classify the issue as Investigation. The Investigate
+badge also appears for issues already classified as Investigation.
 
 **Incoming issue reference**:
 A hold created by an active retaining annotation on another issue. Each
-retaining annotation contributes one hold. Labels, comments, ordinary
-mentions, and the derived Investigation annotation contribute zero. Archive
+retaining annotation contributes one hold. Labels, comments, and ordinary
+mentions contribute zero. Archive
 preserves holds. Permanent Delete names the holders that must be cleared.
 
 **Depends on**:
@@ -522,7 +523,8 @@ reopening is deferred. See [ADR 0020](docs/adr/0020-freeze-merged-issues.md).
 
 **Request block**:
 The required first block and owner of Your words and the derived request fields. Saving the wording
-or refreshing Request reruns clarification. A change of issue type applies that
+or refreshing Request reruns clarification. An active Investigate annotation
+sets the required issue type. A change of issue type applies that
 type's default flow.
 
 **Block attempt**:

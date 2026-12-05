@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BlockCatalog, blockExtensions } from './factory-ui/block-catalog.mjs';
+import { BlockCatalog, blockExtensions, userBlocks } from './factory-ui/block-catalog.mjs';
 import { executionBlockSkill } from './factory-ui/issue-execution-settings.mjs';
 import { readClarificationSkills } from './factory-ui/project-discuss.mjs';
 
@@ -37,7 +37,7 @@ test('Markdown extensions add personal and project skill names and sources to th
   assert.equal(executionBlockSkill({ kind: 'work', skill: null, skillExplicit: true }, work), null);
 });
 
-test('duplicate skill entries are rejected and opening an empty extension changes no definition', (t) => {
+test('duplicate skill entries are rejected and opening an unedited copy changes no definition', (t) => {
   const { root, personal } = fixture(t);
   const catalog = new BlockCatalog(root, { userSkillsDirectory: personal });
   const before = catalog.read().entries.find((entry) => entry.id === 'work');
@@ -45,6 +45,28 @@ test('duplicate skill entries are rejected and opening an empty extension change
   assert.equal(catalog.read().entries.find((entry) => entry.id === 'work').checksum, before.checksum);
   writeFileSync(path, '# Skill list\n\n- repeated\n- repeated\n');
   assert.ok(catalog.read().errors.some((error) => error.includes('unique skill name')));
+});
+
+test('a new extension starts with the existing project override and applies edits once', (t) => {
+  const { root, personal, directory } = fixture(t);
+  mkdirSync(join(root, userBlocks), { recursive: true });
+  const override = join(root, userBlocks, 'work.md');
+  const original = '# Project Work\n\nReview the patch.\n\n# System prompt\n\nUse the project prompt.\n';
+  writeFileSync(override, original);
+  const catalog = new BlockCatalog(root, { userSkillsDirectory: personal });
+  const path = catalog.openExtension('work');
+  assert.equal(path, join(directory, 'work.md'));
+  const copied = readFileSync(path, 'utf8');
+  assert.ok(copied.endsWith(original));
+
+  const edited = copied.replace('Review the patch.', 'Review the revised patch.');
+  writeFileSync(path, edited);
+  assert.equal(catalog.openExtension('work'), path);
+  assert.equal(readFileSync(path, 'utf8'), edited);
+  assert.equal(readFileSync(override, 'utf8'), original);
+  const work = catalog.read().entries.find(({ id }) => id === 'work');
+  assert.equal(work.description, 'Review the revised patch.');
+  assert.equal(work.prompt, 'Use the project prompt.');
 });
 
 test('chat grilling uses an additive Markdown extension and keeps No Grilling last', (t) => {

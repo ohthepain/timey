@@ -1,7 +1,14 @@
 import { FileReadCache } from './file-read-cache.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
 import { sameOwner } from './stores/coordination.mjs';
-import { blockDefinitionId, missingMergePR, publicationTimes, requestBlock, withoutBlock } from './flow-block-data.mjs';
+import {
+  blockDefinitionId,
+  invalidateBlocks,
+  missingMergePR,
+  publicationTimes,
+  requestBlock,
+  withoutBlock,
+} from './flow-block-data.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
 import {
   blockDependencies,
@@ -15,6 +22,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { staleObservedMerge } from './merged-issue.mjs';
+import { validBlockSkillName } from './skills.mjs';
 import { requireThat, writeJson, digest } from './common.mjs';
 
 export function requireIssueId(id) {
@@ -62,8 +70,8 @@ export function newFlow(issue, delivery, catalog = bundledCatalog.read().entries
   const type = issue.request_type || inferType(wording);
   const definition = selected?.definition ?? bundledFlow(type);
   const blocks = (selected?.nodes ?? definition.blocks).map((node) => {
-    const block = makeBlock(node.block, node.after, node.suggested, catalog);
-    return { ...block, id: node.id, flowKey: node.id, lane: node.lane };
+    const block = routeBlock(null, node, catalog);
+    return { ...block, id: node.id, flowKey: node.id, lane: node.lane, after: node.after };
   });
   blocks[0].data = { wording, fields: null, ...(issue.run_retro && { runRetro: true }) };
   const flow = {
@@ -164,6 +172,18 @@ function canRetainBlock(before, node) {
   if (!before) return false;
   return blockDefinitionId(before) === node.block || (inquiryKinds.has(before.kind) && node.block === 'investigate');
 }
+function applyRouteSkill(block, node, catalog) {
+  if (node.skill !== undefined) {
+    block.skill = node.skill;
+    block.skillExplicit = true;
+    block.skillFromFlow = true;
+  } else if (block.skillFromFlow) {
+    block.skill = catalog.find(({ id }) => id === node.block).defaultSkill;
+    block.skillExplicit = false;
+    delete block.skillFromFlow;
+  }
+}
+
 function routeBlock(before, node, catalog) {
   const block = canRetainBlock(before, node) ? { ...before } : makeBlock(node.block, [], node.suggested, catalog);
   if (block.kind === 'understand' && node.block === 'investigate') {
@@ -178,6 +198,7 @@ function routeBlock(before, node, catalog) {
     });
     delete block.definition;
   }
+  applyRouteSkill(block, node, catalog);
   return block;
 }
 export function rebuildRoute(flow, type, definition, nodes, catalog) {
@@ -185,11 +206,15 @@ export function rebuildRoute(flow, type, definition, nodes, catalog) {
   const taken = new Set([...flow.blocks, ...(flow.retiredBlocks ?? [])].map((block) => block.id));
   const ids = new Map();
   const retained = new Set();
+  const changedSkills = new Set();
   const blocks = nodes.map((node) => {
     const before = current.get(node.id);
     const block = routeBlock(before, node, catalog);
-    if (before?.id === block.id) retained.add(block.id);
-    else if (!taken.has(node.id)) block.id = node.id;
+    if (before?.id === block.id) {
+      retained.add(block.id);
+      if (before.skill !== block.skill || Boolean(before.skillExplicit) !== Boolean(block.skillExplicit))
+        changedSkills.add(block.id);
+    } else if (!taken.has(node.id)) block.id = node.id;
     taken.add(block.id);
     ids.set(node.id, block.id);
     return {
@@ -202,6 +227,7 @@ export function rebuildRoute(flow, type, definition, nodes, catalog) {
   });
   flow.retiredBlocks = [...(flow.retiredBlocks ?? []), ...flow.blocks.filter((block) => !retained.has(block.id))];
   flow.blocks = blocks;
+  invalidateBlocks(flow, changedSkills);
   flow.routeType = type;
   linkFlowDefinition(flow, definition);
   return flow;
@@ -394,7 +420,7 @@ export function insertSuggestedTargetUpdate(flow, update) {
   flow.blocks.splice(index, 0, update);
 }
 
-export function editFlow(flow, input, catalog) {
+export function editFlow(flow, input, catalog, projectSkillNames = []) {
   const next = structuredClone(flow);
   const block = next.blocks.find((item) => item.id === input.blockId);
   const actions = {
@@ -442,12 +468,15 @@ export function editFlow(flow, input, catalog) {
       if ('skill' in values)
         requireThat(
           values.skill === null ||
-            (typeof values.skill === 'string' &&
-              /^[\w.:-]{1,160}$/.test(values.skill) &&
-              catalog.find((entry) => entry.id === blockDefinitionId(block))?.skills?.includes(values.skill)),
+            (validBlockSkillName(values.skill) &&
+              (catalog.find((entry) => entry.id === blockDefinitionId(block))?.skills?.includes(values.skill) ||
+                projectSkillNames.includes(values.skill))),
           'Choose a valid installed skill.'
         );
-      if ('skill' in values) block.skillExplicit = true;
+      if ('skill' in values) {
+        block.skillExplicit = true;
+        delete block.skillFromFlow;
+      }
       if ('prompt' in values)
         requireThat(
           typeof values.prompt === 'string' && values.prompt.length <= 12000,

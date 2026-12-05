@@ -1275,11 +1275,14 @@ default skill when it creates a block. Project-defined blocks use the existing
 Work operation.
 
 The block document's `# Skill list` section defines suggested skills. Its
-`# User extensions` section gives the project-relative path to the optional file under
-`user/flow/extensions/blocks/`, which the catalog appends as display content.
+`# User extensions` section gives the project-relative path to the optional file
+under `user/flow/extensions/blocks/`. The catalog uses a marked copy as the
+project block definition and applies existing additive extensions to the active
+definition.
 
 `factory-ui/flow-definitions.mjs` loads Markdown flow definitions and project
 defaults, computes the definition checksum, and writes exported definitions.
+An optional `skill` on a block entry becomes that block’s explicit skill.
 `factory-ui/flow-builder.mjs` runs one optional prompt or skill in a temporary
 discussion to produce the block list. The controller applies the list or
 links an export through the existing revision-checked flow store.

@@ -3649,6 +3649,20 @@ test('Stop removes an investigation snapshot after the provider acknowledges int
   assert.equal(f.flow.workspace, null);
 });
 
+test('Work uses a saved user skill from the project when it is absent from the checkout', async (t) => {
+  const f = fixture(t);
+  const directory = join(f.root, 'user', 'skills', 'copied-work');
+  mkdirSync(directory, { recursive: true });
+  const path = join(directory, 'SKILL.md');
+  writeFileSync(path, '---\nname: copied-work\ndescription: A copied skill\n---\n\nFollow the copied instructions.\n');
+
+  const result = await f.run('work', { skill: 'copied-work', skillExplicit: true });
+
+  assert.equal(existsSync(join(result.workspace.checkout, 'user', 'skills', 'copied-work', 'SKILL.md')), false);
+  const turn = f.calls.find(({ method }) => method === 'turn');
+  assert.match(turn.skills[0].text, /Follow the copied instructions\./);
+});
+
 test('investigation skills use the project catalog and preserve the investigation instructions and model settings', async (t) => {
   const f = fixture(t);
   f.flow.routeType = 'investigation';

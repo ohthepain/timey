@@ -202,9 +202,7 @@ async function checkStaleFlowSave({ page, stores, issueId, owner, flow, screensh
 }
 
 async function expectIssueHome(page, poll, storeId, message) {
-  await page.locator('#issue-settings').evaluate((element) => {
-    element.open = true;
-  });
+  await page.getByRole('tab', { name: 'Issue settings' }).click();
   await poll(
     () => page.locator('#issue-store').inputValue(),
     (value) => value === storeId,
@@ -286,9 +284,7 @@ async function checkBulkStoreMove({ page, service, issue, folder, api }) {
 }
 
 async function moveFromIssueSettings(page, storeId) {
-  await page.locator('#issue-settings').evaluate((element) => {
-    element.open = true;
-  });
+  await page.getByRole('tab', { name: 'Issue settings' }).click();
   await page.locator('#issue-store').selectOption(storeId);
   assert.equal(await page.locator('#move-issue-store').count(), 0);
 }

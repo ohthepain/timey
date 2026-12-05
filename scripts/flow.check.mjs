@@ -43,6 +43,7 @@ import { BlockCatalog, blockExtensions, userBlocks } from './factory-ui/block-ca
 import { moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { deleteProjectIssues } from './factory-ui/project-issue-deletion.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
+import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { decisionBasis } from './factory-ui/recorded-result.mjs';
@@ -1724,6 +1725,60 @@ test('moving an existing issue folder preserves report membership by ID', async 
   assert.equal((await flows.view(id)).flow.folder, 'Shipping');
 });
 
+test('a Flow Markdown block skill overrides inherited defaults on capture and rebuild', async (t) => {
+  const { root, service } = fixture(t);
+  const directory = join(root, 'user/flow/definitions');
+  mkdirSync(directory, { recursive: true });
+  mkdirSync(join(root, 'user/flow/extensions'), { recursive: true });
+  writeFileSync(join(root, 'user/flow/extensions/defaults.md'), '---\ndefaults:\n  feature: single-run\n---\n');
+  const file = join(directory, 'single-run.md');
+  const source = `---
+name: Single run
+issueTypes: [feature]
+blocks:
+  - { id: request, block: request }
+  - { id: work, block: work, skill: arena, after: [request] }
+---
+`;
+  writeFileSync(file, source);
+  const flows = createIssueFlows(service);
+  const { issue, flow } = await flows.action({
+    action: 'capture',
+    folder: 'Inbox',
+    requestId: '00000000-0000-4000-8000-000000000057',
+    type: 'feature',
+    description: 'Follow the saved Flow for this change.',
+  });
+  const work = (flow) => flow.blocks.find(({ kind }) => kind === 'work');
+  assert.equal(work(flow).skill, 'arena');
+  assert.equal(work(flow).effectiveSkill, 'arena');
+  assert.equal(work(flow).skillExplicit, true);
+  const draft = await flows.action({
+    action: 'export-flow',
+    issueId: issue.id,
+    revision: flow.revision,
+    flowId: 'skill-export',
+    name: 'Skill export',
+    draft: true,
+  });
+  assert.match(draft.text, /skill: arena/);
+
+  writeFileSync(file, source.replace('skill: arena', 'skill: swarm'));
+  const updated = await flows.action({ action: 'rebuild-flow', issueId: issue.id, revision: flow.revision });
+  assert.equal(work(updated.flow).skill, 'swarm');
+  assert.equal(work(updated.flow).id, work(flow).id);
+
+  writeFileSync(file, source.replace('skill: arena', 'skill: null'));
+  const noSkill = await flows.action({ action: 'rebuild-flow', issueId: issue.id, revision: updated.flow.revision });
+  assert.equal(work(noSkill.flow).effectiveSkill, null);
+  assert.equal(work(noSkill.flow).skillExplicit, true);
+
+  writeFileSync(file, source.replace(', skill: arena', ''));
+  const reset = await flows.action({ action: 'rebuild-flow', issueId: issue.id, revision: noSkill.flow.revision });
+  assert.equal(work(reset.flow).skill, 'poteto-mode');
+  assert.equal(work(reset.flow).skillExplicit, false);
+});
+
 test('project defaults append, builders run once, and Markdown changes apply only on request', async (t) => {
   const { root, service } = fixture(t);
   const extensionDir = join(root, 'user/flow/extensions');
@@ -2725,6 +2780,32 @@ test('opening a changed definition stops active work and invalidates only its co
   assert.ok(attempt(advice.id).invalidatedAt);
   assert.equal(attempt(independent.id).invalidatedAt, undefined);
   assert.equal(calls, 1);
+});
+
+test('Request routes an active Investigate annotation and ignores it once cleared', async (t) => {
+  const { id, service } = fixture(t);
+  const choices = [];
+  const flows = createIssueFlows(service, {
+    clarify: async (_root, _definition, _attempt, _signal, _discussion, _tools, investigative) => {
+      choices.push(investigative);
+      return { artifacts: { values: { type: investigative ? 'investigation' : 'bug', goal: 'Examine Save' } } };
+    },
+  });
+  t.after(() => flows.close());
+  const annotations = issueAnnotations(service);
+  const actor = { kind: 'user', id: 'tester' };
+  const label = await annotations.mutate({ action: 'add', issueId: id, type: 'label', label: 'investigate' }, actor);
+  const run = async () => {
+    const { flow } = await flows.view(id);
+    return flows.action({ action: 'request', issueId: id, revision: flow.revision, wording: 'Fix Save' });
+  };
+  const investigated = await run();
+  assert.equal(requestData(investigated.flow).fields.type, 'investigation');
+  assert.equal(investigated.flow.routeType, 'investigation');
+  await annotations.mutate({ action: 'clear', issueId: id, annotationId: label.id }, actor);
+  const classified = await run();
+  assert.equal(classified.flow.routeType, 'bug');
+  assert.deepEqual(choices, [true, undefined]);
 });
 
 test('editing Your words invalidates every following block even when clarification criteria match', async (t) => {

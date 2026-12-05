@@ -154,6 +154,14 @@ function discussionOwnerMatches(session, ownership) {
 function reportMessageContext(input) {
   return input.reportContext ? { reportContext: copy(input.reportContext) } : {};
 }
+function editorMessageContext(session, input) {
+  return session.ownership?.kind === 'markdown' ? { markdownDraft: input.markdownDraft } : {};
+}
+
+function retainMarkdownEdit(response, message, result) {
+  if (typeof result.markdownEdit === 'string' && message.markdownDraft?.writable)
+    response.markdownEdit = result.markdownEdit;
+}
 function publicEvent(event) {
   if (
     ['item/agentMessage/delta', 'ui/transportPhase', 'ui/approval', 'serverRequest/resolved'].includes(event.method) ||
@@ -165,7 +173,7 @@ function publicEvent(event) {
 
 function exposeAssistant(message) {
   message.identity ??= assistantIdentity(message.settings);
-  message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations)[\s\S]*$/, '');
+  message.text = message.text.replace(/\n?```timey-(?:suggestion|recommendations|markdown-edit)[\s\S]*$/, '');
 }
 
 function exposeChatProgress(message) {
@@ -183,7 +191,7 @@ function restoreChatActivity(message) {
 
 function discussionPreview(text) {
   return String(text ?? '')
-    .split(/\n?```timey-(?:suggestion|recommendations)/, 1)[0]
+    .split(/\n?```timey-(?:suggestion|recommendations|markdown-edit)/, 1)[0]
     .trimEnd();
 }
 
@@ -487,6 +495,7 @@ export class ProjectDiscuss {
       attachments: this.attachments(session.id, input.attachments || []),
       status: 'queued',
       ...reportMessageContext(input),
+      ...editorMessageContext(session, input),
       recommendation: input.recommendation,
       createdAt: stamp(),
     };
@@ -955,6 +964,7 @@ export class ProjectDiscuss {
         response.text = stripChatProgress(result.text);
         delete response.stream;
         response.suggestion = result.suggestion || '';
+        retainMarkdownEdit(response, message, result);
         retainRecommendations(s, response, result);
         response.status = controller.signal.aborted ? 'stopped' : 'completed';
       });

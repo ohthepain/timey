@@ -184,12 +184,12 @@ function investigationDisclosure(page, name) {
 }
 
 async function checkInvestigationDisclosureLayout(page) {
-  const [issueSettings, ...investigation] = await controlsAboveGraph(
-    page,
-    ['Issue settings', 'Investigation settings', 'Archive'].map((name) => investigationDisclosure(page, name))
-  );
+  const [issueSettings, ...investigation] = await controlsAboveGraph(page, [
+    page.getByRole('tab', { name: 'Issue settings' }),
+    ...['Investigation settings', 'Archive'].map((name) => investigationDisclosure(page, name)),
+  ]);
   assert.ok(
-    investigation.every(({ y }) => Math.abs(y - issueSettings.y) <= 1),
+    investigation.every(({ y }) => Math.abs(y - issueSettings.y) < issueSettings.height),
     'Investigation settings and Archive sit on the same line as Issue settings.'
   );
 }
@@ -351,7 +351,7 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   await service.flows.store.save(saved, saved.revision);
   await page.reload();
   await live.waitFor();
-  await investigationDisclosure(page, 'Issue settings').waitFor();
+  await page.getByRole('tab', { name: 'Issue settings' }).waitFor();
   for (const name of ['Investigation settings', 'Archive'])
     await investigationDisclosure(page, name).waitFor({ state: 'hidden' });
 }

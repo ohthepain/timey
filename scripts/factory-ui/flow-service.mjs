@@ -1,3 +1,5 @@
+import { systemFlowDirectory } from './ui-source.mjs';
+import { projectUserSkills } from './skills.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
@@ -111,7 +113,7 @@ import { issueNickname } from './issue-nickname.mjs';
 import { decisionBasis } from './recorded-result.mjs';
 import { issueClosurePreview } from './issue-decision.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
-import { SidebarFiles } from './sidebar-files.mjs';
+import { SidebarFiles, revealMarkdownInFinder } from './sidebar-files.mjs';
 import { trashDirectory, whileTrashingDirectory } from './folder-trash.mjs';
 import { FlowGrouping } from './flow-grouping.mjs';
 import { issueRunTools } from './issue-run-tools.mjs';
@@ -191,6 +193,7 @@ import {
 } from './flow-block-data.mjs';
 import { clarifyRequest, requestGroupDetails } from './flow-request.mjs';
 import {
+  draftFlowDefinition,
   exportFlowDefinition,
   issueTypes,
   readFlowDefinitions,
@@ -336,6 +339,15 @@ const scopedFolderActions = new Set([
   'folder-night-stop',
   'project-night-delete',
 ]);
+function fileLocation(root, path) {
+  if (!path) return null;
+  const userPath = relative(join(root, 'user'), path);
+  if (!userPath.startsWith('../') && !isAbsolute(userPath)) return { root: 'user', path: userPath };
+  const systemPath = relative(systemFlowDirectory(), path);
+  if (!systemPath.startsWith('../') && !isAbsolute(systemPath)) return { root: 'system-flow', path: systemPath };
+  return null;
+}
+
 const cachedFlowActions = new Set(['agent-answer', 'cancel-confirmation', 'reveal-definition', 'open-block-extension']);
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
@@ -1570,14 +1582,14 @@ class IssueFlows {
     const artifacts = this.artifacts(flow, { fresh: false, manifest });
     return mergeRepairHistory(this.service, id, blocks, artifacts, manifest ?? null);
   }
-  async file(id, path, artifactId) {
+  async file(id, path, artifactId, options) {
     if (artifactId) {
       const { path: retainedPath } = await this.openArtifact(this.read(this.selected(id)), artifactId);
-      return readShownFile(this.service.root, retainedPath);
+      return readShownFile(this.service.root, retainedPath, options);
     }
     const root = this.fileRoot(id);
     const retained = await openProjectEvidence(this.service, id, path);
-    return retained ? readShownFile(this.service.root, retained) : readShownFile(root, path);
+    return retained ? readShownFile(this.service.root, retained, options) : readShownFile(root, path, options);
   }
   async manualClosureArtifact(id, revision) {
     await this.requireResolved(id);
@@ -2993,12 +3005,21 @@ class IssueFlows {
     const block = flow.blocks.find((item) => item.id === input.blockId);
     const definition = catalog.find((entry) => block && entry.id === blockDefinitionId(block));
     requireThat(definition, 'Choose a block with a Markdown definition.');
-    requireThat(process.platform === 'darwin', 'Finder is available on macOS.');
-    const path =
-      input.action === 'open-block-extension'
-        ? this.catalog.openExtension(definition.id)
-        : (definition.content.override ?? definition.content.bundled);
+    if (input.action === 'reveal-definition' && input.extension === true) {
+      requireThat(definition.content.extension, 'Open the user extension to create it before revealing it in Finder.');
+      return revealMarkdownInFinder(definition.content.extension);
+    }
+    const opensExtension = input.action === 'open-block-extension' && (input.editor !== true || input.extension);
+    if (!input.editor) requireThat(process.platform === 'darwin', 'Finder is available on macOS.');
+    const path = opensExtension
+      ? this.catalog.openExtension(definition.id)
+      : (definition.content.override ?? definition.content.bundled);
     requireThat(path, 'The block Markdown is unavailable.');
+    if (input.editor === true) {
+      const file = fileLocation(this.service.root, path);
+      requireThat(file, 'This Markdown file is unavailable in the editor.');
+      return { markdown: { file } };
+    }
     await promisify(execFile)('/usr/bin/open', input.action === 'reveal-definition' ? ['-R', path] : [path], {
       timeout: 5000,
     });
@@ -3011,9 +3032,12 @@ class IssueFlows {
     return {
       current: flow.definition.name ?? current?.name ?? flow.definition.id,
       exportSuggestion: suggestFlowExport(flow.definition, current, occupiedIds),
-      available: entries.filter((entry) => entry.issueTypes.includes(type)).map(({ id, name }) => ({ id, name })),
+      available: entries
+        .filter((entry) => entry.issueTypes.includes(type))
+        .map(({ id, name, user }) => ({ id, name, user })),
       updated: Boolean(current && current.checksum !== flow.definition.checksum),
       reveal: process.platform === 'darwin' && sources.has(flow.definition.id),
+      file: fileLocation(this.service.root, sources.get(flow.definition.id)),
       errors,
     };
   }
@@ -3025,6 +3049,10 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async exportFlow(issue, flow, catalog, input) {
+    if (input.draft === true) {
+      const { path, text } = draftFlowDefinition(this.service.root, input, flow, catalog);
+      return { path, text };
+    }
     const { definition, names, source } = exportFlowDefinition(this.service.root, input, flow, catalog);
     for (const block of flow.blocks) block.flowKey = names.get(block.id);
     linkFlowDefinition(flow, definition);
@@ -3039,7 +3067,11 @@ class IssueFlows {
   async flowNodes(issue, type, definition, catalog, request) {
     if (!definition.prompt && !definition.skill) return validateFlowNodes(definition.blocks, catalog);
     const nodes = await this.buildStructure({ service: this.service, issue, type, definition, catalog, request });
-    return validateFlowNodes(nodes, catalog);
+    const authored = new Map(definition.blocks.map((node) => [node.id, node]));
+    return validateFlowNodes(nodes, catalog).map((node) => {
+      const original = authored.get(node.id);
+      return original?.block === node.block && original.skill !== undefined ? { ...node, skill: original.skill } : node;
+    });
   }
   requireRouteIdle(issue, flow, afterClarification = false) {
     const service =
@@ -3215,7 +3247,11 @@ class IssueFlows {
       );
     }
     this.validateBlockFields(issue, flow, input, catalog);
-    flow = editFlow(flow, input, catalog);
+    const projectSkillNames =
+      input.action === 'update' && input.changes?.skill
+        ? projectUserSkills(this.service.root).map(({ name }) => name)
+        : [];
+    flow = editFlow(flow, input, catalog, projectSkillNames);
     if (
       input.action === 'update' &&
       input.changes.model !== undefined &&
@@ -3366,6 +3402,18 @@ class IssueFlows {
     return this.withBlockingError({ action: 'run-request', issueId: issue.id, blockId: requestBlock(flow).id }, () =>
       this.prepareRequest(issue, flow, wording, catalog, options)
     );
+  }
+  async requestInvestigation(issue, flow) {
+    const groupType = issue.issue_group && this.groups.investigative(issue, flow);
+    const annotations = await issueAnnotations(this.service).list(issue.id);
+    const investigate = annotations.some(
+      ({ type, label, cleared }) => type === 'label' && label === 'investigate' && !cleared
+    );
+    requireThat(
+      !investigate || groupType !== false,
+      'Clear the Investigate annotation before running Request on a master with a non-investigative work type.'
+    );
+    return investigate ? true : groupType;
   }
   async prepareRequest(issue, flow, wording, catalog, { keepPlaying = false, background = false, nightOwner } = {}) {
     const previousRequest = requestBlock(flow);
@@ -3863,8 +3911,10 @@ class IssueFlows {
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(block));
     requireThat(definition?.usable, 'This block’s Markdown definition is unavailable. Open Details to inspect it.');
     requireThat(
-      !block.skill || definition.skills?.includes(block.skill),
-      'Choose a skill allowed by this block’s Markdown.'
+      !block.skill ||
+        definition.skills?.includes(block.skill) ||
+        projectUserSkills(this.service.root).some(({ name }) => name === block.skill),
+      'Choose an installed user skill or a skill allowed by this block’s Markdown.'
     );
     if (isWorkBlock(block) && !stacked) {
       const blocked = await issueDependencyBlocker(this, issue, flow);
@@ -4207,7 +4257,7 @@ class IssueFlows {
               controller.signal,
               undefined,
               tools,
-              issue.issue_group && this.groups.investigative(issue, flow)
+              await this.requestInvestigation(issue, flow)
             )
           : await (
               stackedWork

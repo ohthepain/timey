@@ -167,11 +167,14 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     assert.equal(await page.locator('#issue-blocker').isVisible(), true);
     await page.locator('#run-block').click();
     await poll(
-      () => service.flows.read(issue).blocks.find((b) => b.id === work.id).attempts.length,
-      (value) => value === 2,
-      'Retry did not run.'
+      () => service.flows.read(issue).blocks.find((b) => b.id === work.id).attempts[1]?.status,
+      (value) => value === 'completed',
+      'Retry did not complete.'
     );
-    await page.locator('#issue-blocker').waitFor({ state: 'hidden' });
+    await page
+      .getByRole('region', { name: 'Most recent error' })
+      .getByText(/disabled/)
+      .waitFor();
     await screenshot('block-model-recovered');
     await block(flow.blocks.find((b) => b.kind === 'publish').id);
     assert.equal(await page.locator('#inspector-body [name="model"]').count(), 0);

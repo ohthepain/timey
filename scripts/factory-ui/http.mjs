@@ -33,6 +33,7 @@ import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
 import { readPostgresCalls, resetPostgresCalls } from '../../src/server/postgres-call-history.mjs';
 import { readOwnership, recoverOwnership } from './stores/recovery.mjs';
 import { skillSetup } from './required-skills.mjs';
+import { projectUserSkills } from './skills.mjs';
 import { simplifyAIText } from './ai-text-bro.mjs';
 import { flowOwnsIssue } from './flow-ownership.mjs';
 import { execFile } from 'node:child_process';
@@ -64,7 +65,9 @@ import { ViewSources } from './view-sources.mjs';
 import { prepareNativeChat, nativeChatStatus } from '../factory-native-chat.mjs';
 import { recoverMergedStrategyDelivery } from './strategy-delivery-recovery.mjs';
 import { createIssueFlows, prepareFlowActionStores, readInitialIssueView } from './flow-service.mjs';
-import { SidebarFiles } from './sidebar-files.mjs';
+import { SidebarFiles, revealMarkdownInFinder, skillDraft } from './sidebar-files.mjs';
+import { markdownDraft } from './markdown-discuss.mjs';
+import { previewFlowDefinition } from './flow-definitions.mjs';
 import { folderSettingsView, changeFolderSettings, folderSettingsDirectory } from './folder-settings-routes.mjs';
 import { folderStrategies, changeFolderStrategy } from './folder-strategies.mjs';
 import { defaultIssueFolder, readIssueFolderSettings, requireIssueFolder } from './issue-folder-settings.mjs';
@@ -114,6 +117,7 @@ import {
 async function body(request) {
   const limit = [
     '/api/project-discuss-action',
+    '/api/markdown-discuss-action',
     '/api/report-discuss-action',
     '/api/issue-discuss-action',
     '/api/folder-discuss-action',
@@ -248,6 +252,7 @@ function ownsLegacyControl(service, { issueId, runId }) {
 const pauseSafeActions = {
   '/api/project-app': ['stop', 'save'],
   '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
+  '/api/markdown-discuss-action': ['create', 'stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/project-discuss-action': ['stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued', 'delete-note'],
   '/api/issue-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
   '/api/folder-discuss-action': ['create', 'stop', 'answer', 'draft', 'settings', 'edit-queued', 'remove-queued'],
@@ -386,6 +391,74 @@ function folderDiscussAction(service, value) {
   );
 }
 
+async function issueMarkdownFile(service, value, options) {
+  requireThat(typeof value.path === 'string' && /\.md$/i.test(value.path), 'Choose a Markdown file.');
+  const issueId = resolveIssueNumber(service, value.issue);
+  const file =
+    value.evidence === 'project'
+      ? service.readShownFile((await openProjectEvidence(service, null, value.path)) ?? value.path, options)
+      : await flows(service).file(issueId, value.path, value.artifact, options);
+  return { file, issueId };
+}
+
+async function markdownDiscussion(service, value) {
+  let ownership;
+  if (value.issue) {
+    const { file, issueId } = await issueMarkdownFile(service, value);
+    ownership = { kind: 'markdown', path: file.path, ...(value.evidence !== 'project' && { issueId }) };
+  } else ownership = new SidebarFiles(service.root).markdownOwner(value);
+  return { ownership, title: basename(ownership.path) };
+}
+
+async function markdownFileLocation(service, value) {
+  const files = new SidebarFiles(service.root);
+  if (!value.issue) return files.markdownLocation(value);
+  const { file, issueId } = await issueMarkdownFile(service, value, { includeAbsolutePath: true });
+  return { absolutePath: file.absolutePath, sidebar: files.sidebarLocation(file.absolutePath), issueId };
+}
+
+async function revealMarkdownFile(service, value) {
+  const { absolutePath } = await markdownFileLocation(service, value);
+  return revealMarkdownInFinder(absolutePath);
+}
+
+async function markdownDiscussAction(service, value) {
+  const { ownership, title } = await markdownDiscussion(service, value);
+  requireThat(
+    ['create', 'send', 'stop', 'retry', 'resume', 'draft', 'settings', 'edit-queued', 'remove-queued'].includes(
+      value.action
+    ),
+    'Choose a Markdown chat action.'
+  );
+  return projectDiscuss(service).action(
+    {
+      ...value,
+      ...(value.action === 'create' && { requestId: 'markdown-' + digest(ownership.path) }),
+      ...(['send', 'edit-queued'].includes(value.action) && {
+        markdownDraft: markdownDraft(value.issue ? { ...value.markdownDraft, writable: false } : value.markdownDraft),
+      }),
+    },
+    { ownership, title }
+  );
+}
+
+async function markdownSidebarAction(service, value) {
+  if (value.action === 'preview-flow') return previewFlowDefinition(value.text, flows(service).catalog.read().entries);
+  if (value.action === 'reveal-markdown') return revealMarkdownFile(service, value);
+  if (value.action === 'draft-skill') {
+    const source =
+      value.skill && (await projectDiscussionSkills(projectDiscuss(service))).find(({ name }) => name === value.skill);
+    requireThat(!value.skill || source, 'Choose an available skill to copy.');
+    const stat = source && lstatSync(source.path, { throwIfNoEntry: false });
+    requireThat(!source || (stat?.isFile() && stat.size <= 128000), 'Choose a skill under 128 KB.');
+    return {
+      path: 'skills/' + value.name + '/SKILL.md',
+      text: skillDraft(value.name, source ? readFileSync(source.path, 'utf8') : undefined),
+    };
+  }
+  return new SidebarFiles(service.root).change(value);
+}
+
 function nightDiscussOwner(service, id) {
   const run = flows(service).overnight.projectRun(id);
   requireThat(!run.hiddenAt, 'Choose a visible overnight run.');
@@ -501,6 +574,7 @@ function storeReadNeeded(path, query) {
     '/api/closure-review',
     '/api/project-discuss',
     '/api/issue-discuss',
+    '/api/markdown-discuss',
     '/api/night-discuss',
     '/api/boss-chat',
     '/api/project-run-capacity',
@@ -553,7 +627,8 @@ async function mutation(service, path, value, onStorageProgress, origin) {
       return changeFolderStrategy(service.root, value);
     },
     '/api/folder-delete': () => flows(service).deleteFolder(value),
-    '/api/sidebar-files-action': () => new SidebarFiles(service.root).change(value),
+    '/api/sidebar-files-action': () => markdownSidebarAction(service, value),
+    '/api/markdown-discuss-action': () => markdownDiscussAction(service, value),
     '/api/ai-providers': () => {
       service.ownServer();
       return saveProviderSettings(service.root, value);
@@ -900,6 +975,7 @@ async function read(service, request, response, owner) {
     '/api/sidebar-files': () => new SidebarFiles(service.root).index(),
     '/api/sidebar-directory': () => new SidebarFiles(service.root).directory(Object.fromEntries(url.searchParams)),
     '/api/sidebar-file': () => new SidebarFiles(service.root).file(Object.fromEntries(url.searchParams)),
+    '/api/markdown-file-location': () => markdownFileLocation(service, Object.fromEntries(url.searchParams)),
     '/api/ai-provider-status': () =>
       readProviderConfig(service.root) ? providerSettings(service.root) : { providers: [] },
     '/api/ai-providers': () => providerSettings(service.root, { initialize: service.reviewMode !== 'preview' }),
@@ -952,6 +1028,10 @@ async function read(service, request, response, owner) {
     '/api/night-discuss': () =>
       discussView(service, conversation, nightDiscussOwner(service, url.searchParams.get('run'))),
     '/api/project-discuss': () => discussView(service, conversation),
+    '/api/markdown-discuss': async () => {
+      const { ownership } = await markdownDiscussion(service, Object.fromEntries(url.searchParams));
+      return projectDiscuss(service).view(conversation, ownership);
+    },
     '/api/project-discuss-skills': async () => {
       const skills = await projectDiscussionSkills(
         projectDiscuss(service),
@@ -961,6 +1041,7 @@ async function read(service, request, response, owner) {
       const choices = readClarificationSkills(service.root);
       return {
         skills,
+        userSkills: projectUserSkills(service.root).map(({ name }) => name),
         setup: skillSetup(
           skills,
           url.searchParams.get('all') === 'true'
@@ -1272,6 +1353,8 @@ function readResource(service, request, response, owner) {
     '/closure-review.css': 'closure-review.css',
     '/issue-folder-drag-ui.js': 'issue-folder-drag-ui.js',
     '/sidebar-files-ui.js': 'sidebar-files-ui.js',
+    '/markdown-editor-ui.js': 'markdown-editor-ui.js',
+    '/markdown-draft-edit.mjs': 'markdown-draft-edit.mjs',
     '/block-model-ui.js': 'block-model-ui.js',
     '/folder-settings-ui.js': 'folder-settings-ui.js',
     '/investigation-followups-ui.js': 'investigation-followups-ui.js',

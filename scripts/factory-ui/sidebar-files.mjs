@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { digest, requireThat, writeJson } from './common.mjs';
+import { parse, stringify } from 'yaml';
 import { requireAvailableDirectory } from './folder-trash.mjs';
 import { systemFlowDirectory, uiDirectory } from './ui-source.mjs';
 import {
@@ -68,6 +69,23 @@ function stepPath(base, parts, kind) {
     );
   }
   return path;
+}
+
+function newMarkdownFile(input) {
+  return input.action === 'copy' || input.create === true;
+}
+
+function sidebarPath(entry, absolutePath) {
+  const path = relative(entry.base, absolutePath);
+  const parts = path.split(sep);
+  return parts.every(validName) ? { root: entry.id, path: parts.join('/') } : null;
+}
+
+export async function revealMarkdownInFinder(path) {
+  requireThat(process.platform === 'darwin', 'Finder is available on macOS.');
+  requireThat(markdown.test(path) && info(path)?.isFile(), 'Save the Markdown file before revealing it in Finder.');
+  await run('/usr/bin/open', ['-R', path], { timeout: 5000 });
+  return { revealed: true };
 }
 
 export class SidebarFiles {
@@ -188,6 +206,26 @@ export class SidebarFiles {
     requireThat(markdown.test(path) && file?.isFile() && file.size <= maxRead, 'Choose a Markdown file under 2 MB.');
     const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path));
     return { name: basename(path), text, revision: digest(text), writable: entry.writable && file.size <= maxWrite };
+  }
+
+  markdownLocation(input) {
+    const { entry, path } = this.locate(input, 'file');
+    requireThat(markdown.test(path) && (info(path)?.isFile() || entry.id === 'user'), 'Choose a Markdown file.');
+    return { absolutePath: path, sidebar: { root: entry.id, path: input.path } };
+  }
+
+  markdownOwner(input) {
+    const { absolutePath } = this.markdownLocation(input);
+    return { kind: 'markdown', path: relative(this.project, absolutePath) };
+  }
+
+  sidebarLocation(absolutePath) {
+    return (
+      this.roots()
+        .sort((left, right) => right.base.length - left.base.length)
+        .map((entry) => sidebarPath(entry, absolutePath))
+        .find(Boolean) ?? null
+    );
   }
 
   change(input) {
@@ -315,6 +353,12 @@ export class SidebarFiles {
     return { opened: true };
   }
 
+  createMarkdown(input, path, text) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, { flag: 'wx' });
+    return input.action === 'copy' ? { created: true } : this.file(input);
+  }
+
   write(input) {
     const copy = input.action === 'copy';
     const directory = input.action === 'directory';
@@ -336,11 +380,7 @@ export class SidebarFiles {
     requireThat(markdown.test(target.path), 'Use a .md file name.');
     const text = copy ? this.file(input).text : input.text;
     requireThat(typeof text === 'string' && Buffer.byteLength(text) <= maxWrite, 'Keep edited Markdown under 128 KB.');
-    if (copy) {
-      mkdirSync(dirname(target.path), { recursive: true });
-      writeFileSync(target.path, text, { flag: 'wx' });
-      return { created: true };
-    }
+    if (newMarkdownFile(input)) return this.createMarkdown(input, target.path, text);
     requireThat(this.file(input).revision === input.revision, 'The file changed on disk. Reopen it before saving.');
     const temporary = target.path + '.' + randomUUID() + '.tmp';
     try {
@@ -351,4 +391,24 @@ export class SidebarFiles {
     }
     return this.file(input);
   }
+}
+
+function copiedSkill(source) {
+  const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return { body: source, fields: {} };
+  return { body: source.slice(match[0].length), fields: parse(match[1]) ?? {} };
+}
+
+export function skillDraft(name, source) {
+  requireThat(
+    typeof name === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(name),
+    'Use a lowercase skill name with letters, digits or hyphens.'
+  );
+  const { fields, body } = copiedSkill(source ?? '# Instructions\n\nExplain what to do when this skill is invoked.\n');
+  return (
+    '---\n' +
+    stringify({ ...fields, name, description: fields.description || 'Describe when to use this skill.' }) +
+    '---\n\n' +
+    body.trimStart()
+  );
 }

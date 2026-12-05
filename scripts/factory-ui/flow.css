@@ -2904,3 +2904,230 @@ details[open] ~ [data-folder-settings-save] {
 [data-server-action-button] {
   padding: 0;
 }
+
+.issue-tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 clamp(12px, 3vw, 30px);
+  border-bottom: 1px solid var(--line);
+}
+.issue-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+}
+.issue-tabs [role='tab'] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.issue-tabs [role='tab']:hover,
+.issue-tabs [aria-selected='true'] {
+  background: #262626;
+  color: #dfdfdf;
+}
+.issue-tabs [aria-selected='true'] {
+  border-bottom-color: var(--blue);
+}
+.issue-expand {
+  margin-inline-start: auto;
+}
+.workspace[data-issue-expanded] {
+  grid-template: minmax(0, 1fr) / var(--sidebar-width, 242px) minmax(0, 1fr);
+}
+.workspace[data-issue-expanded] .sidebar {
+  grid-row: 1;
+}
+.workspace[data-issue-expanded][data-investigate-view] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace[data-issue-expanded] .inspector {
+  display: none;
+}
+.issue-settings-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-inline: clamp(12px, 3vw, 30px);
+}
+.issue-recent-error {
+  margin: 12px clamp(12px, 3vw, 30px);
+  padding: 8px 12px;
+  border-inline-start: 2px solid #884341;
+  background: #302020;
+  overflow-wrap: anywhere;
+}
+.issue-recent-error h2 {
+  font-size: inherit;
+}
+.issue-recent-error-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+.issue-recent-error-heading .icon-button:hover {
+  background: transparent;
+}
+.issue-recent-error .issue-blocker {
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+@media (max-width: 540px) {
+  .workspace[data-issue-expanded]:not([data-investigate-view]) {
+    grid-template-columns: var(--sidebar-width, 124px) minmax(0, 1fr);
+  }
+}
+
+[data-markdown-open] [data-markdown-background] {
+  display: none;
+}
+
+.markdown-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px;
+}
+
+.markdown-editor-heading,
+.markdown-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.markdown-editor-heading {
+  justify-content: space-between;
+}
+
+.markdown-editor-heading h1 {
+  font-size: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
+.markdown-source,
+.markdown-rendered {
+  box-sizing: border-box;
+  flex: 1 0 auto;
+  min-height: 280px;
+  width: 100%;
+  overflow: auto;
+  padding: 12px;
+}
+
+.markdown-source {
+  font-family: ui-monospace, monospace;
+  line-height: 1.55;
+  tab-size: 2;
+}
+
+.markdown-chat-panel {
+  display: flex;
+  flex: 1 0 320px;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+}
+
+.markdown-chat-panel .project-discuss {
+  display: flex;
+  flex: 1 1 290px;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.markdown-chat-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown-validation:empty,
+[data-markdown-chat-error]:empty {
+  display: none;
+}
+
+[data-markdown-flow-graph] {
+  display: grid;
+  grid-auto-columns: minmax(150px, 1fr);
+  grid-auto-flow: column;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+[data-markdown-flow-graph] ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-markdown-flow-graph] li {
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 10px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+[data-markdown-flow-graph] span {
+  display: block;
+  margin-top: 5px;
+  font-size: 0.85rem;
+}
+
+.markdown-chat-panel h2 {
+  flex: 1;
+  font-size: 1rem;
+}
+
+textarea[data-markdown-resizable] {
+  resize: none;
+}
+
+.markdown-height-resizer {
+  position: relative;
+  flex: none;
+  height: 12px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.markdown-height-resizer::after {
+  position: absolute;
+  inset: 5px 0 auto;
+  border-top: 1px solid currentColor;
+  opacity: 0.45;
+  content: '';
+}
+
+.markdown-height-resizer:focus-visible {
+  outline: 1px solid currentColor;
+}
+
+.markdown-file-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.markdown-file-menu {
+  position: relative;
+}
+
+.markdown-file-menu summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.sidebar-file-link[aria-current] {
+  text-decoration: underline;
+}

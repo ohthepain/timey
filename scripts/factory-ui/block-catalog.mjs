@@ -1,19 +1,15 @@
-import {
-  skillEntries,
-  markdownSkillEntries,
-  readSkillExtension,
-  personalSkillExtension,
-  ensureSkillExtension,
-} from './skill-list.mjs';
+import { skillEntries, markdownSkillEntries, readSkillExtension, personalSkillExtension } from './skill-list.mjs';
 import { copyFileSync, constants, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import MarkdownIt from 'markdown-it';
 import { digest } from './common.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
+import { SidebarFiles } from './sidebar-files.mjs';
 
 export const userBlocks = 'user/flow/overrides/blocks';
 export const blockExtensions = 'user/flow/extensions/blocks';
 const bundledBlocks = join(systemFlowDirectory(), 'blocks');
+const projectDefinitionMarker = '<!-- Timey: block definition -->\n\n';
 const markdown = new MarkdownIt({ html: false });
 const colors = new Set(['neutral', 'yellow', 'orange', 'green', 'blue']);
 const fields = new Set(['label', 'color', 'order', 'defaultSkill']);
@@ -71,6 +67,27 @@ function source(path) {
 
 function skillList(path, lines) {
   return skillEntries(path, lines).map((entry) => entry.name);
+}
+
+function extensionContent(path, text, id) {
+  if (text.startsWith(projectDefinitionMarker))
+    return { ...content(path, text.slice(projectDefinitionMarker.length), false, id), projectDefinition: true };
+  return content(path, text, true, id);
+}
+
+function editedDefinition(extension, override, base) {
+  return extension?.projectDefinition && extension.text !== (override ?? base)?.text ? extension : override;
+}
+
+function blockSectionsHtml(override, base, prompt) {
+  return [
+    ['System prompt', prompt],
+    ['Details', override?.detailsSource ?? base?.detailsSource],
+    ['Artifacts', override?.artifactsSource ?? base?.artifactsSource],
+  ]
+    .filter(([, body]) => body !== undefined)
+    .map(([title, body]) => markdown.render('# ' + title + '\n\n' + body))
+    .join('');
 }
 
 function content(path, text, isExtension, id) {
@@ -237,15 +254,17 @@ export class BlockCatalog {
       if (id === 'target') continue;
       const diagnostics = [];
       const base = bundled.ids.includes(id) ? this.#content(bundledBlocks, id, diagnostics) : null;
-      const override = project.ids.includes(id) ? this.#content(project.directory, id, diagnostics) : null;
+      const originalOverride = project.ids.includes(id) ? this.#content(project.directory, id, diagnostics) : null;
+      const extensionFile = originalOverride?.extensionFile ?? base?.extensionFile ?? id + '.md';
+      const projectMarkdown = this.project ? this.#extension(id, extensionFile, project.directory, diagnostics) : null;
+      const override = editedDefinition(projectMarkdown, originalOverride, base);
+      const extension = projectMarkdown?.projectDefinition ? null : projectMarkdown;
       const visible = override?.description ? override : (base ?? override);
       const description = visible?.description || (!base && override?.prompt ? id : null);
       if (!description) {
         errors.push(...diagnostics);
         continue;
       }
-      const extensionFile = override?.extensionFile ?? base?.extensionFile ?? id + '.md';
-      const extension = this.project ? this.#extension(id, extensionFile, project.directory, diagnostics) : null;
       const extensionText = extension?.text.replace(/<!--[\s\S]*?-->/g, '').trim();
       const appliedExtension = extensionText && extensionText !== '# Skill list' ? extension : null;
       errors.push(...diagnostics);
@@ -254,16 +273,7 @@ export class BlockCatalog {
       const prompt = appliedExtension?.prompt
         ? [basePrompt, appliedExtension.prompt].filter(Boolean).join('\n\n')
         : basePrompt;
-      const detailsSource = override?.detailsSource ?? base?.detailsSource;
-      const artifactsSource = override?.artifactsSource ?? base?.artifactsSource;
-      const definitionHtml = [
-        ['System prompt', prompt],
-        ['Details', detailsSource],
-        ['Artifacts', artifactsSource],
-      ]
-        .filter(([, body]) => body !== undefined)
-        .map(([title, body]) => markdown.render('# ' + title + '\n\n' + body))
-        .join('');
+      const definitionHtml = blockSectionsHtml(override, base, prompt);
       const inherited = [
         override?.prompt === undefined ? base?.prompt : undefined,
         override?.details === undefined ? base?.details : undefined,
@@ -338,8 +348,8 @@ export class BlockCatalog {
             visible.html +
             (extension?.html ? '<details><summary>User extensions</summary>\n' + extension.html + '</details>' : ''),
           bundled: base?.path ?? null,
-          override: override?.path ?? null,
-          extension: extension?.path ?? null,
+          override: originalOverride?.path ?? null,
+          extension: projectMarkdown?.path ?? null,
           extensionPath: extensionFile ? `${blockExtensions}/${extensionFile}` : null,
         },
       });
@@ -350,13 +360,18 @@ export class BlockCatalog {
   openExtension(id) {
     const entry = this.read().entries.find((item) => item.id === id);
     if (!entry || !this.project) throw Error('Choose a block definition in a project.');
-    if (entry.content.extension) return entry.content.extension;
-    const destination = join(this.project, entry.content.extensionPath);
-    mkdirSync(join(this.project, blockExtensions), { recursive: true });
+    const { bundled, override, extension, extensionPath } = entry.content;
+    const files = new SidebarFiles(this.project);
+    const user = join(this.project, 'user');
+    const target = { root: 'user', path: extension ? relative(user, extension) : extensionPath.slice('user/'.length) };
+    const { path } = files.locate(target, 'file');
+    const destination = join(user, target.path);
+    if (lstatSync(path, { throwIfNoEntry: false })) return destination;
+    const text = projectDefinitionMarker + readFileSync(override ?? bundled, 'utf8');
     try {
-      ensureSkillExtension(destination);
+      files.write({ ...target, action: 'save', create: true, text });
     } catch (error) {
-      if (error.code !== 'EEXIST' || !lstatSync(destination).isFile()) throw error;
+      if (error.code !== 'EEXIST' || !lstatSync(path).isFile()) throw error;
     }
     return destination;
   }
@@ -396,7 +411,7 @@ export class BlockCatalog {
       const text = source(path);
       if (text === null) return null;
       if (text === cached?.text) return cached.value;
-      const value = content(path, text, isExtension, id);
+      const value = isExtension ? extensionContent(path, text, id) : content(path, text, false, id);
       this.#cache.set(path, { text, value });
       return value;
     } catch (error) {

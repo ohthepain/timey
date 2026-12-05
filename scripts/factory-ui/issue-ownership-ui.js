@@ -1,8 +1,7 @@
 (() => {
   'use strict';
-  window.createIssueOwnershipUI = ({ request, post, changed }) => {
+  window.createIssueOwnershipUI = ({ request, post, changed, openSettings }) => {
     const release = document.getElementById('release-issue-claim');
-    const settings = document.getElementById('issue-settings');
     const form = document.getElementById('issue-ownership-form');
     const description = document.getElementById('issue-ownership-description');
     const controls = document.getElementById('issue-ownership-controls');
@@ -13,7 +12,7 @@
     let key;
     let pending;
     release.addEventListener('click', () => {
-      settings.open = true;
+      openSettings();
       reason.focus();
     });
     async function render(issue, unavailable) {

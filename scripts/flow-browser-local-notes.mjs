@@ -42,6 +42,9 @@ export async function floatNoteBrowserChecks({ page, project, poll, screenshot, 
     assert.ok(controlCenters.every((center) => center === controlCenters[0]));
     const buttonBackground = await float.evaluate((button) => getComputedStyle(button).backgroundColor);
     assert.equal(buttonBackground, 'rgba(0, 0, 0, 0)');
+    await field.press('Tab');
+    assert.equal(await field.inputValue(), '  ');
+    assert.equal(await field.evaluate((editor) => document.activeElement === editor), true);
     await field.fill(text);
     await float.click();
     const opened = await floating.boundingBox();

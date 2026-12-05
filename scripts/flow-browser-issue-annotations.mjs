@@ -319,9 +319,8 @@ async function checkAnnotationToggle(page, output) {
   const appearance = await button.evaluate((element) => ({
     background: getComputedStyle(element).backgroundColor,
     text: element.textContent.trim(),
-    besideChat: element.previousElementSibling?.id === 'issue-discuss-toggle',
   }));
-  assert.deepEqual(appearance, { background: 'rgba(0, 0, 0, 0)', text: '', besideChat: true });
+  assert.deepEqual(appearance, { background: 'rgba(0, 0, 0, 0)', text: '' });
   assert.equal(await button.getAttribute('aria-controls'), 'issue-annotations');
   await button.press('Enter');
   assert.equal(await button.getAttribute('aria-expanded'), 'true');
@@ -414,6 +413,9 @@ export async function issueAnnotationBrowserChecks({
         await addAnnotation(page, 'not-ready', '');
       }
       await checkInboxFilters(page, output, candidate);
+      await openIssue(page, standalone);
+      const investigate = await addAnnotation(page, 'investigate', '');
+      await clearAnnotation(page, investigate);
       await openIssue(page, child);
       const toggle = await checkAnnotationToggle(page, output);
       writeFileSync(join(output, 'annotation-toggle.json'), JSON.stringify(toggle, null, 2) + '\n');

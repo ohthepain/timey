@@ -249,6 +249,10 @@
         editId = null;
       }
       renderSession();
+      notifySession(value.selected);
+    }
+    function notifySession(current) {
+      options.onSession?.(current, log);
     }
     function restoreConversationDraft(current) {
       const {

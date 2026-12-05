@@ -45,6 +45,23 @@
     await window.factoryIssueStartup?.ready;
     await refresh();
   }
+  function unmodifiedTab(event) {
+    return (
+      event.key === 'Tab' &&
+      ![event.defaultPrevented, event.isComposing, ...Object.keys(modifiers).map((key) => event[key])].some(Boolean)
+    );
+  }
+  document.addEventListener('keydown', (event) => {
+    if (!unmodifiedTab(event)) return;
+    const field = event.target;
+    if (!(field instanceof HTMLTextAreaElement)) return;
+    if (!field.matches('textarea[data-editor-indent]:not(:read-only)')) return;
+    event.preventDefault();
+    const { selectionStart, selectionEnd } = field;
+    field.setRangeText('  ', selectionStart, selectionStart, 'preserve');
+    field.setSelectionRange(selectionStart + 2, selectionEnd + 2);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
   window.FactoryHotkeys = { matches, apply, refresh, label };
   void loadInitialBindings().catch(() => {});
 })();

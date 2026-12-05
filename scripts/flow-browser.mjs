@@ -199,6 +199,8 @@ const assets = [
   'issue-ownership-ui.js',
   'issue-folder-drag-ui.js',
   'sidebar-files-ui.js',
+  'markdown-editor-ui.js',
+  'markdown-draft-edit.mjs',
   'block-model-ui.js',
   'folder-settings-ui.js',
   'provider-settings-ui.js',
@@ -1425,6 +1427,96 @@ try {
     await page.locator('#capture-dialog .icon-button[data-close-dialog="capture-dialog"]').click();
     assert.equal(await page.locator('#issue-list').getByText('Unfiled', { exact: true }).count(), 0);
   });
+  async function checkMarkdownFileMenu(tree) {
+    const editor = page.getByRole('region', { name: 'checklist.md' });
+    await editor.getByRole('heading', { name: 'checklist.md', exact: true }).waitFor();
+    const menu = editor.locator('#markdown-file-menu > summary');
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await menu.click();
+    await editor.getByRole('button', { name: 'Copy path', exact: true }).click();
+    await editor.getByText('Path copied', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), join(project, 'user/Notes/checklist.md'));
+    const folder = tree.locator('[data-directory-root="user"][data-directory-path="Notes"]');
+    await folder.locator('summary .folder-disclosure').click();
+    const file = folder.getByRole('button', { name: 'checklist.md', exact: true });
+    await file.waitFor({ state: 'hidden' });
+    await menu.click();
+    await editor.getByRole('button', { name: 'Reveal in project view' }).click();
+    await file.and(page.locator('[aria-current="true"]')).waitFor();
+    assert.ok(await editor.isVisible());
+    await menu.click();
+    await editor.getByRole('button', { name: 'Reveal in Finder' }).waitFor();
+    await menu.click();
+  }
+
+  async function checkMarkdownResize(form, composer) {
+    const handle = form.getByRole('separator', { name: 'Resize chat composer' });
+    assert.equal(await composer.evaluate((node) => getComputedStyle(node).resize), 'none');
+    await handle.press('End');
+    const before = await composer.boundingBox();
+    await handle.scrollIntoViewIfNeeded();
+    const edge = await handle.boundingBox();
+    await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(edge.x + edge.width / 2, edge.y - 28, { steps: 4 });
+    await page.mouse.up();
+    assert.ok((await composer.boundingBox()).height < before.height - 15);
+  }
+
+  async function checkMarkdownChat() {
+    const originalOptions = service.projectDiscussOptions;
+    service.projectDiscuss?.close();
+    service.projectDiscuss = null;
+    service.projectDiscussOptions = {
+      ...originalOptions,
+      createProvider: () => ({
+        async turn(_session, { markdownDraft }) {
+          assert.equal(markdownDraft.kind, 'markdown');
+          assert.equal(markdownDraft.text, '# Updated checklist');
+          return {
+            text: 'I revised the title.',
+            markdownEdit: '# Edited by chat',
+            suggestion: 'Review the revised title',
+          };
+        },
+        close() {},
+      }),
+    };
+    try {
+      await page.locator('#markdown-chat-toggle').click();
+      const chat = page.getByRole('region', { name: 'Markdown chat' });
+      const composerForm = chat.locator('.discuss-composer');
+      const composerPrompts = composerForm.getByRole('group', { name: 'Markdown chat suggestions' });
+      await composerPrompts.getByRole('button', { name: 'Reword', exact: true }).click();
+      const composer = chat.getByRole('textbox', { name: 'Message about checklist.md' });
+      await chat.getByText('I revised the title.').waitFor();
+      await page.locator('#markdown-status').filter({ hasText: 'Chat edited the draft' }).waitFor();
+      assert.equal(await page.locator('#markdown-source').inputValue(), '# Edited by chat');
+      assert.equal(readFileSync(join(project, 'user/Notes/checklist.md'), 'utf8'), '# Updated checklist');
+      await chat.getByText('Review the revised title', { exact: true }).waitFor();
+      await composer.press('Tab');
+      assert.equal(await composer.inputValue(), 'Review the revised title');
+      await checkMarkdownResize(composerForm, composer);
+      await page.locator('#markdown-save').click();
+      await page
+        .locator('#markdown-status')
+        .filter({ hasText: /^Saved$/ })
+        .waitFor();
+      await chat.getByRole('button', { name: 'Close Markdown chat' }).click();
+      await chat.waitFor({ state: 'hidden' });
+      assert.equal(
+        await page.locator('#markdown-chat-toggle').evaluate((node) => node === document.activeElement),
+        true
+      );
+      await page.locator('#markdown-chat-toggle').click();
+      await chat.getByText('I revised the title.').waitFor();
+    } finally {
+      service.projectDiscuss?.close();
+      service.projectDiscuss = null;
+      service.projectDiscussOptions = originalOptions;
+    }
+  }
+
   await check(flowBrowserScenarioNames['--sidebar-markdown'], async () => {
     await page.goto('/');
     const tree = page.locator('#sidebar-file-tree');
@@ -1449,9 +1541,9 @@ try {
       .first()
       .click();
     await tree.locator('.sidebar-file-link[data-file-root="system-flow"][data-file-path="defaults.md"]').click();
-    await page.getByRole('dialog', { name: 'defaults.md' }).waitFor();
-    assert.ok((await page.locator('#sidebar-file-text').getAttribute('readonly')) !== null);
-    await page.locator('#sidebar-file-close').click();
+    await page.getByRole('region', { name: 'defaults.md' }).waitFor();
+    assert.ok((await page.locator('#markdown-source').getAttribute('readonly')) !== null);
+    await page.locator('#markdown-close').click();
     await tree
       .locator('[data-directory-root="user"][data-directory-path=""] > summary > .sidebar-folder-create')
       .click();
@@ -1463,12 +1555,36 @@ try {
       .locator('[data-directory-root="user"][data-directory-path="Notes"] > summary > .folder-disclosure')
       .click();
     await tree.locator('.sidebar-file-link[data-file-root="user"][data-file-path="Notes/checklist.md"]').click();
-    await page.getByRole('dialog', { name: 'checklist.md', exact: true }).waitFor();
-    assert.equal(await page.locator('#sidebar-file-text').inputValue(), '# Checklist');
-    await page.locator('#sidebar-file-text').fill('# Updated checklist');
-    await page.locator('#sidebar-file-submit').click();
-    await page.locator('#sidebar-file-dialog').waitFor({ state: 'hidden' });
+    await page.getByRole('region', { name: 'checklist.md', exact: true }).waitFor();
+    assert.equal(await page.locator('#markdown-source').inputValue(), '# Checklist');
+    assert.equal(await page.locator('#markdown-template').inputValue(), 'none');
+    await checkMarkdownFileMenu(tree);
+    const source = page.getByRole('textbox', { name: 'Markdown source' });
+    const handle = page.getByRole('separator', { name: 'Resize Markdown source' });
+    assert.equal(await source.evaluate((node) => getComputedStyle(node).resize), 'none');
+    await handle.press('Home');
+    const originalHeight = (await source.boundingBox()).height;
+    await handle.press('ArrowDown');
+    assert.ok((await source.boundingBox()).height > originalHeight);
+
+    await source.press('End');
+    await source.press('Tab');
+    assert.equal(await source.inputValue(), '# Checklist  ');
+    assert.equal(await source.evaluate((field) => document.activeElement === field), true);
+    await source.press('Shift+Tab');
+    assert.equal(await source.evaluate((field) => document.activeElement === field), false);
+
+    await page.locator('#markdown-source').fill('# Updated checklist');
+    assert.equal(readFileSync(join(project, 'user/Notes/checklist.md'), 'utf8'), '# Checklist');
+    await page.locator('#markdown-preview-toggle').click();
+    await page.locator('#markdown-preview').getByRole('heading', { name: 'Updated checklist' }).waitFor();
+    await page.locator('#markdown-save').click();
+    await page
+      .locator('#markdown-status')
+      .filter({ hasText: /^Saved$/ })
+      .waitFor();
     assert.equal(readFileSync(join(project, 'user/Notes/checklist.md'), 'utf8'), '# Updated checklist');
+    await checkMarkdownChat();
     await tree.locator('a[data-file-root="user"][data-file-path="Notes"]').click();
     await page.getByRole('heading', { name: 'Notes', exact: true }).waitFor();
     page.once('dialog', (dialog) => void dialog.accept());
@@ -1476,7 +1592,7 @@ try {
     await page.getByText('Moved folder to Trash.', { exact: true }).waitFor();
     assert.equal(existsSync(join(project, 'user/Notes')), false);
     const trashed = readdirSync(join(output, 'Trash'));
-    assert.equal(readFileSync(join(output, 'Trash', trashed[0], 'checklist.md'), 'utf8'), '# Updated checklist');
+    assert.equal(readFileSync(join(output, 'Trash', trashed[0], 'checklist.md'), 'utf8'), '# Edited by chat');
     const external = mkdtempSync(join(tmpdir(), 'timey-sidebar-outside-'));
     writeFileSync(join(external, 'folder.md'), '# Outside folder');
     await sidebar.evaluate((element, url) => {
@@ -1486,11 +1602,11 @@ try {
     }, pathToFileURL(external).href);
     await tree.locator('.sidebar-file-link[data-file-path="folder.md"]').waitFor();
     await tree.locator('.sidebar-file-link[data-file-path="folder.md"]').click();
-    await page.getByRole('dialog', { name: 'folder.md', exact: true }).waitFor();
-    assert.equal(await page.locator('#sidebar-file-text').inputValue(), '# Outside folder');
-    assert.notEqual(await page.locator('#sidebar-file-text').getAttribute('readonly'), null);
-    assert.equal(await page.locator('#sidebar-file-install').isVisible(), false);
-    await page.locator('#sidebar-file-close').click();
+    await page.getByRole('region', { name: 'folder.md', exact: true }).waitFor();
+    assert.equal(await page.locator('#markdown-source').inputValue(), '# Outside folder');
+    assert.notEqual(await page.locator('#markdown-source').getAttribute('readonly'), null);
+    assert.equal(await page.locator('#markdown-install').isVisible(), false);
+    await page.locator('#markdown-close').click();
     rmSync(external, { recursive: true, force: true });
     await screenshot('sidebar-folders');
     await page.reload();
@@ -2011,14 +2127,18 @@ try {
     assert.equal(await subIssues.getByRole('link').count(), 2);
     assert.equal(await subIssues.locator('[data-detach-sub-issue]').count(), 2);
     assert.ok((await subIssues.boundingBox()).y > (await page.locator('#issue-title').boundingBox()).y);
-    assert.ok((await subIssues.boundingBox()).y < (await page.locator('#issue-settings').boundingBox()).y);
+    assert.ok(
+      (await subIssues.boundingBox()).y < (await page.getByRole('tab', { name: 'Issue settings' }).boundingBox()).y
+    );
     const grouping = page.getByRole('region', { name: 'Grouped issues' });
     await grouping.getByRole('heading', { name: 'Sub-issue proof' }).waitFor();
     assert.equal(await grouping.getByText('The fixture requests share save behavior.').count(), 2);
     await subIssues.locator(`[data-open-folder-issue="${issueId}"]`).click();
     const masterRow = page.getByRole('group', { name: 'Master issue', exact: true });
     await masterRow.locator(`[data-open-folder-issue="${master.issue.id}"]`).waitFor();
-    assert.ok((await masterRow.boundingBox()).y < (await page.locator('#issue-settings').boundingBox()).y);
+    assert.ok(
+      (await masterRow.boundingBox()).y < (await page.getByRole('tab', { name: 'Issue settings' }).boundingBox()).y
+    );
     assert.equal(await page.locator('#issue-playback').isVisible(), false);
     await masterRow.locator(`[data-open-folder-issue="${master.issue.id}"]`).click();
     assert.equal(await masterRow.isVisible(), false);
@@ -2029,7 +2149,7 @@ try {
     assert.equal(new URL(page.url()).searchParams.get('issue'), second.issue.id);
     assert.equal(await masterRow.isVisible(), false);
     await page.reload();
-    await page.locator('#issue-settings').waitFor();
+    await page.getByRole('tab', { name: 'Issue settings' }).waitFor();
     assert.equal(await masterRow.isVisible(), false);
     await page.goto('/?issue=' + master.issue.id);
     await subIssues.waitFor();
@@ -2038,7 +2158,7 @@ try {
     assert.equal(new URL(page.url()).searchParams.get('issue'), master.issue.id);
     await subIssues.waitFor({ state: 'hidden' });
     await page.goto('/?issue=' + issueId);
-    await page.locator('#issue-settings').waitFor();
+    await page.getByRole('tab', { name: 'Issue settings' }).waitFor();
     assert.equal(await masterRow.isVisible(), false);
 
     await openFolder();
@@ -2448,17 +2568,24 @@ try {
     await page.locator('#export-flow-form [name="name"]').fill('Team delivery');
     await page.locator('#export-flow-id').fill('team-delivery');
     assert.equal(await page.locator('#export-flow-path').textContent(), 'user/flow/definitions/team-delivery.md');
-    const result = await clickAction(page.locator('#export-flow-submit'));
-    assert.equal(result.flow.definition.id, 'team-delivery');
-    assert.equal(result.flow.blocks.find((item) => item.kind === 'work').id, workId);
+    const draft = await clickAction(page.locator('#export-flow-submit'));
+    const path = join(project, 'user', draft.path);
     await page.locator('#export-flow-dialog').waitFor({ state: 'hidden' });
-    await menu.click();
-    const switched = await clickAction(flows.locator('[data-flow-id="delivery"]'));
-    assert.equal(switched.flow.definition.id, 'delivery');
+    await page.getByRole('region', { name: 'team-delivery.md' }).waitFor();
+    assert.equal(await page.locator('#markdown-template').inputValue(), 'flow');
+    assert.equal(existsSync(path), false);
+    await page.locator('#markdown-preview-flow').click();
+    await page.locator('#markdown-flow-preview').getByRole('heading', { name: 'Team delivery' }).waitFor();
+    assert.equal(existsSync(path), false);
+    await page.locator('#markdown-save').click();
+    await page
+      .locator('#markdown-status')
+      .filter({ hasText: /^Saved$/ })
+      .waitFor();
+    await page.locator('#markdown-close').click();
     await menu.click();
     const linked = await clickAction(flows.locator('[data-flow-id="team-delivery"]'));
     assert.equal(linked.flow.definition.id, 'team-delivery');
-    const path = join(project, 'user/flow/definitions/team-delivery.md');
     const source = readFileSync(path, 'utf8');
     writeFileSync(path, source.replace('name: Team delivery', 'name: Updated team delivery'));
     const changed = await view();
@@ -2471,7 +2598,7 @@ try {
     assert.ok(updated.flow.revision > linked.flow.revision);
     const rebuilt = await clickAction(wand);
     assert.equal(rebuilt.flow.revision, updated.flow.revision);
-    for (const data of [result, switched, linked, updated, rebuilt]) {
+    for (const data of [linked, updated, rebuilt]) {
       assert.deepEqual(data.flow.blocks.find((block) => block.kind === 'request').attempts, expected);
     }
   });

@@ -395,6 +395,35 @@ create a subfolder. Drop an outside folder onto the sidebar to browse it
 in place. Files under `user/` are editable. Use **Install project skill** on
 `user/skills/<name>/SKILL.md` to make the skill visible to Codex. Custom flow
 definitions live in `user/flow/definitions/`.
+The Flow dropdown lists valid definitions for the issue’s type and shows user
+Flow names in italics.
+
+Set `skill: my-skill` on a block entry under `blocks` to override its default
+and issue-level skill. Use `skill: null` for **No skill** or omit the field to
+inherit the default. For an issue already using the Flow, use **Rebuild flow**
+to apply an edited definition.
+
+Select a Markdown file in the left column or choose **Open Markdown** from an
+issue's Flow or block menu to open it in the center column. Edit the source or
+toggle **Rendered Markdown**. The menu next to the filename copies the absolute
+path, reveals the file in Finder, or shows it in the project Files sidebar. Issue
+evidence outside the Files sidebar returns to its issue view. The template picker starts at **None** for
+existing files. **Save as user flow**, **Add user skill**, and **Save as user
+skill** open drafts with the matching template selected. Use **Save** to write
+the draft. Saved Flows and skills are available for explicit selection in their
+menus. A Flow's **Preview** reads the unsaved draft and displays its blocks and
+dependencies without starting a run. Validation feedback leaves **Save** available
+for work in progress.
+**Tab** inserts two spaces in the Markdown source, local note, and proposed
+skill editors. **Shift+Tab** moves focus out of the editor.
+
+**Chat** opens a saved conversation below the source. It uses the current draft,
+selection, and file type. The chat header has a **Close Markdown chat** control.
+**Tab** accepts a composer prediction as editable text. The composer also offers
+**Reword**, **Bro**, and **Comments please**. Drag the bottom edge of the source
+or the composer to change its height, or focus the edge and use the arrow keys. Chat edits stay in the draft until you save. If you have
+edited the same text while a reply was running, the chat shows its proposed
+replacement and preserves your draft.
 
 Select a folder and click **Chat** to open its discussion alongside the folder
 contents. Both panes start at equal height. Drag the divider or focus it and
@@ -624,16 +653,24 @@ bottom-right grip up or down to resize it, or focus the grip and use the Up and
 Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
-its chat directly from the sidebar. The banana opens Issue Discuss or the
-discussion for an investigation report. A configured folder chat opens from the
-folder icon in its heading.
+its chat directly from the sidebar. The banana opens the discussion for an
+investigation report. A configured folder chat opens from the folder icon in its
+heading.
+
+Issues open on **Flow**. Select **Chat** to open the issue conversation and its
+draft in the main issue area, or **Issue settings** to edit the issue’s
+settings. The **⤢** button at the right of the tab bar expands the area by
+hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
+the inspector. **Most recent error** shows the full message below the tabs when
+Factory has retained an issue error. Select **×** to hide that message for the
+current page session. Factory keeps the error in history and displays new errors
+as they occur.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and
-responses from capture through closure. The separate **Issue Discuss** panel
-has its own history and draft. Opening or refreshing either view reads saved
-messages without starting a turn.
+responses from capture through closure. Opening or refreshing either
+conversation view reads saved messages without starting a turn.
 
-Paste one or more local report links into Issue Discuss to include their
+Paste one or more local report links into Chat to include their
 retained contents in that message. Links to retained report evidence also
 identify the parent report. An explicit request can create one follow-up
 issue from several reports. The new issue starts at Needs approval and
@@ -1055,9 +1092,9 @@ In [shared queue mode](../plans/shared-issue-queue.md), the issue strategy claim
 
 ## Skill choices in blocks and chat
 
-The `# Skill list` in each bundled block Markdown defines its skill choices.
-Project `user/flow/extensions/blocks/<type>.md` and personal
-`~/.config/timey/flow/extensions/blocks/<type>.md` add to that list.
+The `# Skill list` in the active block Markdown defines its declared skills.
+Personal extensions in `~/.config/timey/flow/extensions/blocks/<type>.md` and
+existing additive project extensions can add to that list.
 `XDG_CONFIG_HOME` replaces `~/.config` when set. Existing project Markdown
 overrides can still replace the bundled list. Work defaults to `poteto-mode`;
 explicit selections, including No skill, remain unchanged.
@@ -1066,8 +1103,18 @@ Open Factory tabs refresh project Flow Markdown after file changes. Factory
 checks those files every two seconds while tabs are connected so an editor's
 atomic save still refreshes the view if the filesystem omits its notification.
 
-Click a block's skill label to choose a skill. **Add skill…** opens its project
-Markdown extension. For example:
+In a block’s **.md** menu, **Open extension** opens the user file in the editor.
+On first use, it copies the current block Markdown into
+`user/flow/extensions/blocks/<type>.md`. The
+`<!-- Timey: block definition -->` marker tells Factory to use the copied
+document as the project's block definition. Save edits in the Markdown editor.
+**Reveal user extension in Finder** selects the existing user file in Finder.
+
+Click a block’s skill label to see its installed declared skills and saved user
+skills in alphabetical order. Selecting a skill saves it to that block
+immediately. A skill saved with **Save as user skill…** appears the next time you
+open the picker. **Add skill…** opens the block’s project Markdown extension,
+where you can declare additional skill names and installation sources.
 
 ```markdown
 # Skill list
@@ -1079,17 +1126,17 @@ Markdown extension. For example:
 
 Local links resolve relative to the Markdown file. A link declares a source; it
 does not fetch or execute it. Use **Set up skills** to request installation through
-Project Discuss. You can also put raw block instructions under `# System prompt`
-in the extension. Opening the editor or changing a selection starts no block.
+Project Discuss. Use `# System prompt` to edit the copied block’s instructions
+or to append instructions in an existing additive extension. Opening the editor
+or changing a selection starts no block.
 
 Chat grilling uses `factory/system/chat/grilling.md`, with additive project
 `user/chat/grilling.md` and personal `~/.config/timey/chat/grilling.md` extensions.
 Its selector offers the same Add skill and setup actions. No Grilling is a
 built-in choice with no skill dependency and always appears last.
 
-Installed custom skills live in `user/skills/<name>/SKILL.md`. Required collection
-sources remain in `user/skills/requirements.json`; selector options come from
-Markdown rather than a parallel JSON list. Refresh after editing a list.
+Installed user skills live in `user/skills/<name>/SKILL.md`. Required collection
+sources remain in `user/skills/requirements.json`. Refresh after editing a list.
 
 Closure resolves issue type from its declared input, the current Request fields,
 then the saved flow type shown by the Request selector. Invalidated derived fields
@@ -1113,12 +1160,16 @@ repairs. An open PR stays linked to the issue.
 
 ## Issue annotations and blocked sub-issues
 
-Select the **Annotations** tag button beside Issue Discuss to add a blocker,
+Select the **Annotations** tag button in the issue header to add a blocker,
 readiness concern, or comment. Select it again to collapse the annotation panel. Anyone with annotation access can clear an entry. **Cleared history**
 retains the original entry and the first clearance. A badge stays visible while
 any active entry reports that label. Filter the issue list by badge or turn on
 **Attention first** to move blockers, readiness concerns, and pending approvals
 above other issues.
+
+Add **Investigate** in **Annotations** to make the next Request run classify
+the issue as Investigation and apply the Investigation flow. Clearing the
+annotation restores ordinary classification on the next Request run.
 
 For a master in Work, select the children the attempt will work on when you run
 the Work block. Factory records that scope and the checkout state before the

@@ -269,19 +269,6 @@
         flex: 1;
         min-height: 0;
       }
-      #app[data-issue-discuss-expanded] {
-        grid-template-columns: var(--sidebar-width, 242px) minmax(0, 1fr);
-      }
-      #app[data-issue-discuss-expanded][data-investigate-view] {
-        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-      }
-      #app[data-issue-discuss-expanded] .inspector {
-        display: none;
-      }
-      #app[data-issue-discuss-expanded] .issue-heading > :not(.issue-heading-banner),
-      #app[data-issue-discuss-expanded] .environment {
-        display: none;
-      }
       .issue-heading {
         grid-template-columns: minmax(0, 1fr);
       }
@@ -599,6 +586,7 @@
                 <textarea
                   id="local-note-text"
                   class="local-note-text"
+                  data-editor-indent
                   aria-label="Note text"
                   placeholder="A thought to keep…"
                   maxlength="24000"
@@ -782,6 +770,154 @@
         ></div>
       </aside>
       <main class="flow-main">
+        <section id="markdown-editor" class="markdown-editor" aria-labelledby="markdown-title" hidden>
+          <header class="markdown-editor-heading">
+            <div class="markdown-file-heading">
+              <h1 id="markdown-title"></h1>
+              <details id="markdown-file-menu" class="markdown-file-menu">
+                <summary class="small-button" aria-label="File actions">▾</summary>
+                <div class="issue-flow-options" role="group" aria-label="Markdown file actions">
+                  <button type="button" class="small-button" data-markdown-file-action="copy" disabled>
+                    Copy path
+                  </button>
+                  <button type="button" class="small-button" data-markdown-file-action="finder" disabled>
+                    Reveal in Finder
+                  </button>
+                  <button type="button" class="small-button" data-markdown-file-action="project" disabled>
+                    Reveal in project view
+                  </button>
+                </div>
+              </details>
+            </div>
+            <div class="markdown-editor-actions">
+              <button id="markdown-preview-toggle" type="button" class="small-button" aria-pressed="false">
+                Rendered Markdown
+              </button>
+              <button
+                id="markdown-preview-flow"
+                type="button"
+                class="small-button"
+                aria-controls="markdown-flow-preview"
+                hidden
+              >
+                Preview
+              </button>
+              <button
+                id="markdown-chat-toggle"
+                type="button"
+                class="small-button"
+                aria-expanded="false"
+                aria-controls="markdown-chat-panel"
+              >
+                Chat
+              </button>
+              <button id="markdown-copy" type="button" class="small-button" hidden>Copy to user/</button>
+              <button id="markdown-install" type="button" class="small-button" hidden>Install project skill</button>
+              <button id="markdown-save" type="button" class="primary-button">Save</button>
+              <button id="markdown-close" type="button" class="icon-button" aria-label="Close Markdown editor">
+                ×
+              </button>
+            </div>
+          </header>
+          <div class="markdown-editor-actions">
+            <label
+              >Template
+              <select id="markdown-template">
+                <option value="none">None</option>
+                <option value="flow">Flow</option>
+                <option value="skill">Skill</option>
+                <option value="prompt">Prompt</option>
+                <option value="markdown">Markdown</option>
+              </select>
+            </label>
+            <button type="button" id="markdown-insert-template" class="small-button">Insert template</button>
+            <p id="markdown-status" role="status"></p>
+          </div>
+          <textarea
+            id="markdown-source"
+            class="markdown-source"
+            data-markdown-resizable
+            data-editor-indent
+            aria-label="Markdown source"
+            spellcheck="false"
+          ></textarea>
+          <div
+            id="markdown-source-resizer"
+            class="markdown-height-resizer"
+            role="separator"
+            aria-label="Resize Markdown source"
+            aria-controls="markdown-source"
+            aria-orientation="horizontal"
+            aria-valuemin="280"
+            aria-valuemax="720"
+            aria-valuenow="280"
+            tabindex="0"
+          ></div>
+          <article id="markdown-preview" class="markdown-rendered" aria-label="Rendered Markdown" hidden></article>
+          <section id="markdown-flow-preview" class="markdown-rendered" aria-label="Flow preview" hidden></section>
+          <p id="markdown-validation" class="markdown-validation" role="status"></p>
+          <section id="markdown-chat-panel" class="markdown-chat-panel" aria-label="Markdown chat" hidden>
+            <header class="markdown-editor-actions">
+              <h2>Chat</h2>
+              <button id="markdown-chat-close" type="button" class="icon-button" aria-label="Close Markdown chat">
+                ×
+              </button>
+            </header>
+            <div
+              id="markdown-chat-prompts"
+              class="markdown-editor-actions"
+              role="group"
+              aria-label="Markdown chat suggestions"
+              hidden
+            >
+              <button
+                id="markdown-chat-preview-flow"
+                type="button"
+                class="small-button"
+                aria-controls="markdown-flow-preview"
+                hidden
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                class="small-button"
+                data-markdown-prompt="Reword the selected text, or the whole draft if there is no selection. Preserve its meaning and structure."
+              >
+                Reword
+              </button>
+              <button
+                type="button"
+                class="small-button"
+                data-markdown-prompt="Explain the selected text, or the whole draft if there is no selection, in plain language in chat."
+              >
+                Bro
+              </button>
+              <button
+                type="button"
+                class="small-button"
+                data-markdown-prompt="Review the selected text, or the whole draft if there is no selection. Give concise comments in chat with references to sections."
+              >
+                Comments please
+              </button>
+            </div>
+            <div
+              id="markdown-chat-resizer"
+              class="markdown-height-resizer"
+              role="separator"
+              aria-label="Resize chat composer"
+              aria-controls="markdown-chat-discuss-draft"
+              aria-orientation="horizontal"
+              aria-valuemin="82"
+              aria-valuemax="240"
+              aria-valuenow="82"
+              tabindex="0"
+              hidden
+            ></div>
+            <p id="markdown-chat-error" data-markdown-chat-error role="alert"></p>
+            <div id="markdown-chat" class="project-discuss"></div>
+          </section>
+        </section>
         <div id="project-investigate" class="project-investigate" hidden>
           <label
             >Investigation
@@ -869,17 +1005,6 @@
               </div>
             </div>
             <div class="issue-playback">
-              <button
-                class="icon-button chat-icon-button"
-                id="issue-discuss-toggle"
-                type="button"
-                aria-label="Open Issue Discuss"
-                title="Open Issue Discuss"
-                aria-pressed="false"
-                aria-controls="issue-discuss-panel"
-              >
-                <img src="/assets/chat-icons/icon_chat_banana.png" alt="" width="24" height="24" />
-              </button>
               <button
                 class="icon-button issue-annotations-toggle"
                 id="issue-annotations-toggle"
@@ -974,6 +1099,7 @@
                     <option value="factory-version">Requires Factory version</option>
                     <option value="blocked">Blocked</option>
                     <option value="not-ready">Not ready</option>
+                    <option value="investigate">Investigate</option>
                   </select></label
                 >
                 <label class="field"
@@ -992,51 +1118,70 @@
               <p id="issue-annotation-error" class="inline-error" role="alert" hidden></p>
             </form>
           </section>
-          <div id="issue-disclosures" class="folder-controls">
-            <details id="issue-settings" class="issue-settings">
-              <summary>Issue settings</summary>
-              <form id="issue-settings-form">
-                <div id="issue-settings-fields" class="folder-settings-fields"></div>
-                <button class="small-button" type="submit">Save issue settings</button>
-                <p id="issue-settings-error" class="inline-error" role="alert" hidden></p>
-              </form>
-              <form id="issue-store-form" class="folder-settings-fields">
-                <label class="field">Issue storage profile<select id="issue-store" required></select></label>
-                <p class="detail-copy">
-                  Changes save automatically. This moves the issue and its artifacts while retaining existing history.
-                </p>
-                <p class="detail-copy" id="issue-store-source"></p>
-                <button class="small-button" id="resume-issue-store" type="button" hidden>Resume storage move</button>
-                <p id="issue-store-error" class="inline-error" role="alert" hidden></p>
-              </form>
-              <p id="issue-store-progress" class="detail-copy" role="status"></p>
-              <form id="issue-ownership-form" hidden>
-                <p id="issue-ownership-description" class="detail-copy"></p>
-                <fieldset id="issue-ownership-controls">
-                  <label class="field"
-                    >Recovery reason<textarea
-                      id="issue-ownership-reason"
-                      minlength="8"
-                      maxlength="2000"
-                      required
-                    ></textarea>
-                  </label>
-                  <label
-                    ><input id="issue-ownership-confirmed" type="checkbox" required /><span
-                      id="issue-ownership-confirmation"
-                    ></span
-                  ></label>
-                  <button class="small-button" type="submit">Recover ownership</button>
-                </fieldset>
-                <p id="issue-ownership-error" class="inline-error" role="alert" hidden></p>
-              </form>
-            </details>
-            <details id="most-recent-error" class="issue-settings" hidden>
-              <summary>Most recent error</summary>
-              <p id="retained-issue-error" hidden></p>
-            </details>
-          </div>
           <p id="merged-issue-notice" class="detail-copy" role="status" hidden></p>
+        </section>
+        <div class="issue-tab-bar" id="issue-tab-bar" hidden>
+          <div class="issue-tabs" id="issue-tabs" role="tablist" aria-label="Issue view">
+            <button
+              type="button"
+              class="small-button"
+              id="issue-tab-flow"
+              role="tab"
+              data-issue-tab="flow"
+              aria-controls="graph-region"
+              aria-selected="true"
+            >
+              Flow
+            </button>
+            <button
+              type="button"
+              class="small-button"
+              id="issue-tab-chat"
+              role="tab"
+              data-issue-tab="chat"
+              aria-controls="issue-discuss-panel"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              class="small-button"
+              id="issue-tab-settings"
+              role="tab"
+              data-issue-tab="settings"
+              aria-controls="issue-settings"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Issue settings
+            </button>
+          </div>
+          <div id="issue-disclosures" class="folder-controls"></div>
+          <button
+            type="button"
+            class="icon-button issue-expand"
+            id="issue-expand"
+            aria-label="Expand issue area"
+            aria-pressed="false"
+          >
+            ⤢
+          </button>
+        </div>
+        <section class="issue-recent-error" id="most-recent-error" aria-labelledby="most-recent-error-title" hidden>
+          <div class="issue-recent-error-heading">
+            <h2 id="most-recent-error-title">Most recent error</h2>
+            <button
+              type="button"
+              class="icon-button"
+              id="dismiss-recent-issue-error"
+              aria-label="Dismiss most recent error"
+            >
+              ×
+            </button>
+          </div>
+          <p id="retained-issue-error" hidden></p>
         </section>
         <section id="issue-blocker" class="issue-results issue-blocker" aria-label="Issue blocker" hidden>
           <h2 id="issue-blocker-context"></h2>
@@ -1789,7 +1934,7 @@
             </dialog>
           </section>
         </section>
-        <div class="graph-region" id="graph-region">
+        <div class="graph-region" id="graph-region" role="tabpanel" aria-labelledby="issue-tab-flow">
           <section
             id="graph-scroll"
             class="graph-scroll"
@@ -1807,14 +1952,8 @@
           </section>
           <div id="issue-activity" class="issue-activity"></div>
         </div>
-        <section id="issue-discuss-panel" aria-label="Issue Discuss" hidden>
-          <div class="folder-controls">
-            <button type="button" class="icon-button" id="issue-discuss-expand" aria-label="Expand Issue Discuss">
-              ⤢
-            </button>
-            <button type="button" class="small-button" id="issue-discuss-flow">Back to flow</button>
-            <h2 id="issue-fixer-title" hidden></h2>
-          </div>
+        <section id="issue-discuss-panel" role="tabpanel" aria-labelledby="issue-tab-chat" hidden>
+          <h2 id="issue-fixer-title" hidden></h2>
           <p id="issue-discuss-error" role="alert" hidden></p>
           <details id="reopen-feedback" hidden>
             <summary>Save agreed follow-up feedback</summary>
@@ -1827,6 +1966,49 @@
             </form>
           </details>
           <div id="issue-discuss" class="project-discuss"></div>
+        </section>
+        <section
+          id="issue-settings"
+          class="issue-settings issue-settings-panel"
+          role="tabpanel"
+          aria-labelledby="issue-tab-settings"
+          hidden
+        >
+          <form id="issue-settings-form">
+            <div id="issue-settings-fields" class="folder-settings-fields"></div>
+            <button class="small-button" type="submit">Save issue settings</button>
+            <p id="issue-settings-error" class="inline-error" role="alert" hidden></p>
+          </form>
+          <form id="issue-store-form" class="folder-settings-fields">
+            <label class="field">Issue storage profile<select id="issue-store" required></select></label>
+            <p class="detail-copy">
+              Changes save automatically. This moves the issue and its artifacts while retaining existing history.
+            </p>
+            <p class="detail-copy" id="issue-store-source"></p>
+            <button class="small-button" id="resume-issue-store" type="button" hidden>Resume storage move</button>
+            <p id="issue-store-error" class="inline-error" role="alert" hidden></p>
+          </form>
+          <p id="issue-store-progress" class="detail-copy" role="status"></p>
+          <form id="issue-ownership-form" hidden>
+            <p id="issue-ownership-description" class="detail-copy"></p>
+            <fieldset id="issue-ownership-controls">
+              <label class="field"
+                >Recovery reason<textarea
+                  id="issue-ownership-reason"
+                  minlength="8"
+                  maxlength="2000"
+                  required
+                ></textarea>
+              </label>
+              <label
+                ><input id="issue-ownership-confirmed" type="checkbox" required /><span
+                  id="issue-ownership-confirmation"
+                ></span
+              ></label>
+              <button class="small-button" type="submit">Recover ownership</button>
+            </fieldset>
+            <p id="issue-ownership-error" class="inline-error" role="alert" hidden></p>
+          </form>
         </section>
         <footer class="flow-footer">
           <span><span class="footer-dot"></span> <span id="flow-footer-label">Changes are saved locally</span></span
@@ -2127,7 +2309,7 @@
         <p id="export-flow-error" class="inline-error" role="alert" hidden></p>
         <div class="modal-footer">
           <button class="small-button" type="button" data-close-dialog="export-flow-dialog">Cancel</button>
-          <button id="export-flow-submit" class="primary-button" type="submit">Save and link</button>
+          <button id="export-flow-submit" class="primary-button" type="submit">Open draft</button>
         </div>
       </form>
     </dialog>
@@ -2223,17 +2405,27 @@
         </div>
       </form>
     </dialog>
+    <dialog id="markdown-skill-dialog" class="modal" aria-labelledby="markdown-skill-title">
+      <form id="markdown-skill-form">
+        <h2 id="markdown-skill-title">Add user skill</h2>
+        <label class="field"
+          >Skill name
+          <input name="name" required pattern="[a-z][a-z0-9\-]{0,63}" autocomplete="off" />
+        </label>
+        <p id="markdown-skill-error" class="inline-error" role="alert" hidden></p>
+        <div class="modal-footer">
+          <button type="button" class="small-button" data-close-dialog="markdown-skill-dialog">Cancel</button>
+          <button type="submit" class="primary-button">Open draft</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="sidebar-file-dialog" class="modal" aria-labelledby="sidebar-file-title">
       <form id="sidebar-file-form">
         <h2 id="sidebar-file-title"></h2>
         <label id="sidebar-file-path-label">Path<input id="sidebar-file-path" type="text" autocomplete="off" /></label>
-        <label id="sidebar-file-text-label">Markdown<textarea id="sidebar-file-text" rows="16"></textarea></label>
         <p id="sidebar-file-error" class="inline-error" role="alert" hidden></p>
         <div class="modal-footer">
           <button type="button" id="sidebar-file-browse" class="small-button" hidden>Choose Folder…</button>
-          <button type="button" id="sidebar-file-open" class="small-button" hidden>Open in editor</button>
-          <button type="button" id="sidebar-file-install" class="small-button" hidden>Install project skill</button>
-          <button type="button" id="sidebar-file-copy" class="small-button" hidden>Copy to user/</button>
           <button type="button" id="sidebar-file-close" class="small-button">Close</button>
           <button type="submit" id="sidebar-file-submit" class="primary-button">Save</button>
         </div>
@@ -2362,7 +2554,12 @@
               readonly
             ></textarea></label
           ><label
-            >Proposed skill<textarea class="home-field-control" id="home-automate-content" rows="12"></textarea>
+            >Proposed skill<textarea
+              class="home-field-control"
+              id="home-automate-content"
+              rows="12"
+              data-editor-indent
+            ></textarea>
           </label>
         </div>
         <label class="home-activate"

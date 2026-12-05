@@ -123,7 +123,7 @@ export async function clarifyRequest(
     requireThat(issueTypes.includes(fields.type), 'Request clarification is missing a valid issue type.');
     requireThat(
       schema.properties.type.enum.includes(fields.type),
-      'Request clarification must preserve the master’s work type.'
+      'Request clarification must preserve the master’s work type or honor the Investigate annotation.'
     );
     const published = Object.fromEntries(
       values.flatMap(({ key }) => (typeof fields[key] === 'string' ? [[key, fields[key]]] : []))

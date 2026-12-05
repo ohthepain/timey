@@ -20,7 +20,7 @@ const message = z
   .string()
   .refine((value) => value.trim().length > 0, 'Enter annotation text.')
   .max(8000);
-const label = z.enum(['blocked', 'not-ready']);
+const label = z.enum(['blocked', 'not-ready', 'investigate']);
 const version = z
   .string()
   .max(150)

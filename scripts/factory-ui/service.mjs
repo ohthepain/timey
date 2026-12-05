@@ -259,8 +259,8 @@ export class FactoryUI {
   readPlan(path) {
     return readPlan(this.root, path);
   }
-  readShownFile(path) {
-    return readShownFile(this.root, path);
+  readShownFile(path, options) {
+    return readShownFile(this.root, path, options);
   }
   readChecklistEvidence(id, path) {
     return readChecklistEvidence(readQueue(this.root), id, path);

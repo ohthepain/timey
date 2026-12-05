@@ -1,3 +1,4 @@
+import { createMarkdownEditor } from './markdown-editor-ui.js';
 import { reorderedBlocks } from './flow-order.mjs';
 import { focusMergeTimingEvent, mergeTimingReport, renderMergeTiming } from './merge-timing-ui.mjs';
 import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
@@ -83,8 +84,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     storeSelection: null,
     storageMove: null,
   };
+  const markdownEditor = createMarkdownEditor({ request: json, post, onError: showError });
+  window.addEventListener('factory-open-markdown', ({ detail }) => void markdownEditor.open(detail));
+  window.addEventListener('factory-workspace-changed', () => markdownEditor.close());
   const issueStoreUI = window.createIssueStoreUI({ request: json, post, changed: () => load(true) });
-  const issueOwnershipUI = window.createIssueOwnershipUI({ request: json, post, changed: () => load(true) });
+  const issueOwnershipUI = window.createIssueOwnershipUI({
+    request: json,
+    post,
+    changed: () => load(true),
+    openSettings: () => setIssueTab('settings'),
+  });
   const excludedWorkChildren = new Map();
   const kinds = {
     request: { icon: '💬', color: '#aaa49b', description: 'The goal and the evidence that will show it is done.' },
@@ -564,10 +573,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }),
     changed: () => load(true),
   });
-  let discussOpen = initialDestination.issue && new URL(location.href).searchParams.get('chat') === 'issue';
-  let discussExpanded = false;
+  const issueTabs = [...$('issue-tabs').querySelectorAll('[data-issue-tab]')];
+  let issueTab = issueTabFromLocation(initialDestination.issue);
+  let issueExpanded = false;
   let discussIssue = null;
   let issueDiscuss = null;
+
+  function issueTabFromLocation(issue) {
+    return issue && new URL(location.href).searchParams.get('chat') === 'issue' ? 'chat' : 'flow';
+  }
 
   function fixerConversationFromUrl(url = new URL(location.href)) {
     const conversation = url.searchParams.get('conversation');
@@ -686,7 +700,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     if (kind === 'issue') {
       if (state.issueId !== ownerId) selectIssue(ownerId);
-      return setIssueDiscuss(true);
+      return setIssueTab('chat');
     }
     if (kind === 'folder') {
       const owner = state.index.folderSettings?.find(({ id }) => id === ownerId);
@@ -698,20 +712,34 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return projectHome.openNightDiscussion(ownerId, conversationId);
   }
 
-  function renderIssueDiscuss() {
-    const id = discussOpen && state.view?.issue?.id;
-    const expanded = Boolean(id && discussExpanded);
-    $('app').toggleAttribute('data-issue-discuss-expanded', expanded);
+  function renderIssueAreaSize() {
+    const expanded = Boolean(state.view?.issue && issueExpanded);
+    $('app').toggleAttribute('data-issue-expanded', expanded);
+    const button = $('issue-expand');
+    button.setAttribute('aria-pressed', String(expanded));
+    button.setAttribute('aria-label', expanded ? 'Collapse issue area' : 'Expand issue area');
+    button.textContent = expanded ? '⤡' : '⤢';
+  }
+
+  function renderIssueTabs(issue) {
+    $('issue-tab-bar').hidden = !issue;
+    $('issue-tab-settings').hidden = !state.view?.issueSettings;
+    if (issueTab === 'settings' && $('issue-tab-settings').hidden) issueTab = 'flow';
+    for (const button of issueTabs) {
+      const selected = button.dataset.issueTab === issueTab;
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    }
+    if (issue) $('graph-region').hidden = issueTab !== 'flow';
+    $('issue-settings').hidden = !issue || issueTab !== 'settings';
+    renderIssueAreaSize();
+    renderIssueDiscuss(issueTab === 'chat' ? issue?.id : null);
+  }
+
+  function renderIssueDiscuss(id) {
     $('issue-discuss-panel').hidden = !id;
     $('reopen-feedback').hidden =
       !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixerConversationFromUrl());
-    const toggle = $('issue-discuss-toggle');
-    toggle.setAttribute('aria-pressed', String(Boolean(id)));
-    toggle.title = id ? 'Show issue flow' : 'Open Issue Discuss';
-    toggle.setAttribute('aria-label', toggle.title);
-    $('issue-discuss-expand').setAttribute('aria-label', (expanded ? 'Collapse' : 'Expand') + ' Issue Discuss');
-    $('issue-discuss-expand').textContent = expanded ? '⤡' : '⤢';
-    if (id) $('graph-region').hidden = true;
     if (id === discussIssue) return;
     destroyIssueDiscuss();
     $('issue-fixer-title').hidden = true;
@@ -721,22 +749,36 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (id) void mountIssueDiscuss(id);
   }
 
-  function setIssueDiscuss(open) {
+  function setIssueTab(tab) {
     const url = new URL(location.href);
-    if (!open && fixerConversationFromUrl(url)) {
+    if (tab !== 'chat' && url.searchParams.get('chat') === 'issue') {
+      if (fixerConversationFromUrl(url)) url.searchParams.delete('conversation');
       url.searchParams.delete('chat');
-      url.searchParams.delete('conversation');
       history.replaceState(history.state, '', url);
     }
-    discussOpen = open;
+    issueTab = tab;
     render();
   }
 
-  $('issue-discuss-toggle').addEventListener('click', () => setIssueDiscuss(!discussOpen));
-  $('issue-discuss-flow').addEventListener('click', () => setIssueDiscuss(false));
-  $('issue-discuss-expand').addEventListener('click', () => {
-    discussExpanded = !discussExpanded;
-    renderIssueDiscuss();
+  for (const button of issueTabs) button.addEventListener('click', () => setIssueTab(button.dataset.issueTab));
+  $('issue-tabs').addEventListener('keydown', (event) => {
+    const available = issueTabs.filter((button) => !button.hidden);
+    const index = available.indexOf(event.target);
+    const next = {
+      ArrowLeft: (index + available.length - 1) % available.length,
+      ArrowRight: (index + 1) % available.length,
+      Home: 0,
+      End: available.length - 1,
+    }[event.key];
+    if (index < 0 || !Number.isInteger(next)) return;
+    event.preventDefault();
+    const button = available[next];
+    setIssueTab(button.dataset.issueTab);
+    button.focus();
+  });
+  $('issue-expand').addEventListener('click', () => {
+    issueExpanded = !issueExpanded;
+    renderIssueAreaSize();
   });
 
   const folderChatToggle = $('folder-chat-toggle');
@@ -1305,6 +1347,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function restoreWorkspace({ reveal = false } = {}) {
+    markdownEditor.close();
     finishInitialPreview();
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
     if (projectTab === 'investigate') selectedInvestigation = issue;
@@ -1322,7 +1365,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       render();
       return;
     }
-    discussOpen = false;
     folderDiscussOpen = false;
     state.folder = folder;
     state.fileFolder = fileFolder;
@@ -1334,7 +1376,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('folder-search-form').reset();
     $('folder-issue-view').value = 'open';
     state.issueId = issue;
-    discussOpen = Boolean(issue && new URL(location.href).searchParams.get('chat') === 'issue');
+    issueTab = issueTabFromLocation(issue);
     state.blockId = null;
     state.requestedBlock = block;
     state.issueUnavailable = false;
@@ -1960,11 +2002,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const view = state.view;
     if (!view) return;
     const settings = view.issueSettings;
-    if (!settings) {
-      $('issue-settings').hidden = true;
-      return;
-    }
-    $('issue-settings').hidden = false;
+    if (!settings) return;
     issueOwnershipUI.render(view.issue, view.storeStatus?.unavailable).catch((error) => showError(error.message));
     const fields = settings.fields || [];
     const values = settings.values || {};
@@ -2291,7 +2329,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const active = annotations.filter(({ cleared }) => !cleared);
     const attachments = annotationDependencies(active);
     const history = annotations.filter(({ cleared }) => cleared);
-    const investigate = issue?.badges?.includes('investigate');
+    const investigate = issue?.badges?.includes('investigate') && !active.some(({ label }) => label === 'investigate');
     const warning = state.view?.annotationsWarning;
     $('issue-annotation-warning').hidden = !warning;
     $('issue-annotation-warning').textContent = warning || '';
@@ -2781,6 +2819,45 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
   }
 
+  function openSkillDraftDialog(skill) {
+    const form = $('markdown-skill-form');
+    form.reset();
+    form.dataset.skill = skill || '';
+    form.elements.namedItem('name').value = skill ? skill.slice(0, 59).replace(/[^a-z0-9-]/g, '-') + '-copy' : '';
+    $('markdown-skill-title').textContent = skill ? 'Save as user skill' : 'Add user skill';
+    $('markdown-skill-error').hidden = true;
+    $('markdown-skill-dialog').showModal();
+  }
+
+  $('markdown-skill-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('[type="submit"]');
+    const error = $('markdown-skill-error');
+    error.hidden = true;
+    submit.disabled = true;
+    try {
+      const result = await post('sidebar-files-action', {
+        action: 'draft-skill',
+        name: form.elements.namedItem('name').value,
+        skill: form.dataset.skill,
+      });
+      $('markdown-skill-dialog').close();
+      markdownEditor.create({ root: 'user', path: result.path }, result.text, 'skill');
+    } catch (failure) {
+      error.textContent = failure.message;
+      error.hidden = false;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  async function openDefinitionMarkdown(blockId, extension) {
+    const result = await action('open-block-extension', { blockId, editor: true, extension });
+    if (!result?.markdown) return;
+    await markdownEditor.open(result.markdown.file);
+  }
+
   async function openBlockSkillPicker(blockId) {
     const block = state.view?.flow.blocks.find((item) => item.id === blockId);
     if (!block || block.readOnly || isRunning(block)) return;
@@ -2788,14 +2865,23 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issueId = state.issueId;
     const dialog = document.createElement('dialog');
     dialog.innerHTML =
-      '<h2>Block skill</h2><label class="field">Skill<select aria-label="Block skill"></select></label><p>Available choices and defaults come from this block type. Use Add skill… to edit this block’s user Markdown skill list.</p><form method="dialog"><button>Close</button></form>';
+      '<h2>Block skill</h2><label class="field">Skill<select aria-label="Block skill"></select></label><p>Selecting a skill saves it to this block. Use Add skill… to edit this block’s Markdown skill list.</p><form method="dialog"><button>Close</button></form>';
     document.body.append(dialog);
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     const picker = window.createSkillSelect(dialog.querySelector('select'), {
+      hideMissing: true,
       onAdd: async () => {
         if (state.issueId !== issueId) return dialog.close();
-        await action('open-block-extension', { blockId });
         dialog.close();
+        await openDefinitionMarkdown(blockId, true);
+      },
+      onCreate: () => {
+        dialog.close();
+        openSkillDraftDialog();
+      },
+      onCopy: (skill) => {
+        dialog.close();
+        openSkillDraftDialog(skill);
       },
       onChange: async (skill) => {
         if (state.issueId !== issueId) return dialog.close();
@@ -2825,18 +2911,26 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         }
       },
     });
-    picker.update(
-      [
-        ...(definition?.skills || []).map((name) => ({ kind: 'skill', name, label: name, skill: name })),
-        { kind: 'value', name: 'none', label: 'No skill' },
-      ],
-      block.effectiveSkill || block.skill || 'none'
-    );
+    const selected = block.effectiveSkill || block.skill || 'none';
+    function updateSkills(projectSkills = []) {
+      const names = new Set([...(definition?.skills || []), ...projectSkills]);
+      picker.update(
+        [
+          ...[...names]
+            .sort((a, b) => a.localeCompare(b))
+            .map((name) => ({ kind: 'skill', name, label: name, skill: name })),
+          { kind: 'value', name: 'none', label: 'No skill' },
+        ],
+        selected
+      );
+    }
+    updateSkills();
     dialog.querySelector('select').disabled = true;
     dialog.showModal();
     let available;
     try {
       available = await json('/api/project-discuss-skills');
+      updateSkills(available.userSkills);
       picker.discovered(available.skills);
       dialog.querySelector('select').disabled = false;
     } catch (error) {
@@ -3247,7 +3341,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function definitionActions(block) {
     const definition = state.index.catalog.find((entry) => entry.id === (block.definition ?? block.kind));
     const path = definition?.content;
-    return `<div class="block-actions definition-actions"><button class="small-button" type="button" data-action="refresh-definition" aria-label="Refresh block definition" title="Refresh block definition">🪄</button>${path?.bundled || path?.override ? `<details class="block-markdown-menu" data-preserve="block-markdown-menu"><summary class="small-button">.md</summary><div class="issue-flow-options"><button class="small-button" type="button" data-action="reveal-definition">Reveal Markdown in Finder</button><button class="small-button" type="button" data-action="open-block-extension">${path.extension ? 'Open extension' : 'Create extension'}</button></div></details>` : ''}</div>`;
+    return `<div class="block-actions definition-actions"><button class="small-button" type="button" data-action="refresh-definition" aria-label="Refresh block definition" title="Refresh block definition">🪄</button>${path?.bundled || path?.override ? `<details class="block-markdown-menu" data-preserve="block-markdown-menu"><summary class="small-button">.md</summary><div class="issue-flow-options"><button class="small-button" type="button" data-action="edit-definition-markdown">Open Markdown</button><button class="small-button" type="button" data-action="reveal-definition">Reveal Markdown in Finder</button><button class="small-button" type="button" data-action="open-block-extension">Open extension</button>${path.extension ? '<button class="small-button" type="button" data-action="reveal-block-extension">Reveal user extension in Finder</button>' : ''}</div></details>` : ''}</div>`;
   }
 
   function retiredHistory() {
@@ -3989,24 +4083,22 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     attempt.scrollIntoView({ block: 'center' });
   });
 
-  let previousIssueError;
   let displayedIssueError;
+  const dismissedIssueErrors = new Map();
 
-  function renderIssueErrorDisclosure(issue, history, urgent, archived) {
-    const details = $('most-recent-error');
+  function issueErrorKey(error) {
+    return JSON.stringify([error.id, error.at, error.blockId, error.operation, error.message]);
+  }
+
+  function renderRecentIssueError(latest, urgent) {
+    const recent = $('most-recent-error');
     const blocker = $('issue-blocker');
-    const latest = history?.latest;
-    const identity = [issue?.id, latest?.id || latest?.message, history?.latestStart, archived].join('|');
-    if (identity !== previousIssueError) {
-      details.open = Boolean(!archived && latest && (!history.latestStart || latest.at > history.latestStart));
-      previousIssueError = identity;
-    }
-    details.hidden = !latest;
+    recent.hidden = !latest || dismissedIssueErrors.get(state.view.issue.id) === issueErrorKey(latest);
     const retained = $('retained-issue-error');
     retained.hidden = !urgent;
     retained.textContent = urgent ? latest?.message || '' : '';
-    if (urgent && blocker.parentElement === details) $('issue-heading').after(blocker);
-    if (!urgent && blocker.parentElement !== details) details.append(blocker);
+    if (urgent && recent.previousElementSibling !== blocker) recent.before(blocker);
+    if (!urgent && blocker.parentElement !== recent) recent.append(blocker);
   }
 
   function renderBlockingError() {
@@ -4015,7 +4107,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const unavailable = state.view?.liveVerificationReviews?.find(({ error }) => error);
     const history = state.view?.issueErrorHistory;
     const archived = issue?.readOnly || ['closed', 'archive'].includes(issue?.location);
-    renderIssueErrorDisclosure(issue, history, permission || (unavailable && !archived), archived);
+    renderRecentIssueError(history?.latest, permission || (unavailable && !archived));
     const error = permission
       ? {
           blockId: permission.blockId,
@@ -4042,10 +4134,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const precedingAction = $(permission ? 'issue-permission-review' : 'waiting-block');
     if (release.previousElementSibling !== precedingAction) precedingAction.after(release);
   }
+  $('dismiss-recent-issue-error').addEventListener('click', () => {
+    const latest = state.view?.issueErrorHistory?.latest;
+    if (!latest) return;
+    dismissedIssueErrors.set(state.view.issue.id, issueErrorKey(latest));
+    $('most-recent-error').hidden = true;
+    $('issue-tabs').querySelector('[aria-selected="true"]')?.focus();
+  });
   $('issue-blocker-open').addEventListener('click', () => {
     const blockId = displayedIssueError?.blockId;
     if (!blockId) return;
     state.tab = 'details';
+    issueExpanded = false;
+    setIssueTab('flow');
     selectBlock(blockId);
     renderInspector();
     $('inspector-body')
@@ -4180,7 +4281,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderIssueTimestamps(issue);
     renderInvestigateWorkspace(issue);
     renderProjectWorkspace();
-    renderIssueDiscuss();
+    renderIssueTabs(issue);
     checkOpenPublication();
     renderInspector();
     renderErrors();
@@ -4305,10 +4406,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       ? 'Rebuild from the changed Markdown'
       : 'Rebuild from the linked Markdown';
     const selectors = definitions.available.map(
-      ({ id, name }) =>
-        `<button class="small-button" type="button" data-action="select-flow" data-flow-id="${escape(id)}"${id === current ? ' aria-current="true"' : ''}>${id === current ? '✓ ' : ''}${escape(name)}</button>`
+      ({ id, name, user }) =>
+        `<button class="small-button" type="button" data-action="select-flow" data-flow-id="${escape(id)}"${id === current ? ' aria-current="true"' : ''}>${id === current ? '✓ ' : ''}${user ? `<i>${escape(name)}</i>` : escape(name)}</button>`
     );
     const options = [];
+    if (definitions.file)
+      options.push(
+        '<button class="small-button" type="button" data-action="edit-flow-markdown">Open Markdown</button>'
+      );
     if (definitions.reveal)
       options.push('<button class="small-button" type="button" data-action="reveal-flow">Reveal in Finder</button>');
     options.push(
@@ -4327,6 +4432,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   async function flowDefinitionAction(button) {
     const name = button.dataset.action;
     $('issue-flow-picker').open = false;
+    if (name === 'edit-flow-markdown') return markdownEditor.open(state.view.flowDefinitions.file);
     if (name === 'open-export-flow') {
       const { current, exportSuggestion } = state.view.flowDefinitions;
       $('export-flow-form').elements.namedItem('name').value = current;
@@ -4771,7 +4877,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       return result;
     }
     if (['start', 'continue'].includes(name)) return startBlock(name, block);
-    if (['refresh-definition', 'open-block-extension', 'reveal-definition'].includes(name)) {
+    if (name === 'open-block-extension' || name === 'edit-definition-markdown')
+      return openDefinitionMarkdown(block.id, name === 'open-block-extension');
+    if (name === 'reveal-block-extension') return action('reveal-definition', { blockId: block.id, extension: true });
+    if (['refresh-definition', 'reveal-definition'].includes(name)) {
       await action(name, { blockId: block.id });
       return;
     }
@@ -4803,6 +4912,21 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   async function inspectFile(path, artifactId, flowFile = false, eventId) {
+    if (/\.md$/i.test(path)) {
+      const issue = state.issueId;
+      if (!artifactId && !flowFile && path.startsWith('user/'))
+        return markdownEditor.open({ root: 'user', path: path.slice('user/'.length) });
+      const location = {
+        issue,
+        path,
+        ...(artifactId ? { artifact: artifactId } : !flowFile ? { evidence: 'project' } : {}),
+      };
+      return markdownEditor.open(location, async () => {
+        const query = new URLSearchParams(location);
+        const result = await json('/api/' + (flowFile ? 'flow-file?' : 'shown-file?') + query);
+        return { text: result.content ?? result.file?.content ?? '', writable: false };
+      });
+    }
     const file = { artifactId, issueId: state.issueId, raw: '', restatement: null, request: null };
     inspectedFile = file;
     $('file-title').textContent = path;
@@ -5171,7 +5295,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       renderInspector();
       return;
     }
-    if (['select-flow', 'rebuild-flow', 'reveal-flow', 'open-export-flow'].includes(button.dataset.action))
+    if (
+      ['select-flow', 'rebuild-flow', 'reveal-flow', 'edit-flow-markdown', 'open-export-flow'].includes(
+        button.dataset.action
+      )
+    )
       return void flowDefinitionAction(button);
     if (button.dataset.action && !['save', 'comment', 'folder'].includes(button.dataset.action))
       void blockAction(button);
@@ -5560,7 +5688,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   async function reopenIssue(issueId) {
     const context = await json('/api/issue-closure?kind=reopen&issue=' + encodeURIComponent(issueId));
     await post('issue-decision', { ...context, kind: 'reopen', flowRevision: state.view.flow.revision });
-    discussOpen = true;
+    issueTab = 'chat';
     toast('Issue reopened.');
   }
 
@@ -5989,9 +6117,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(event.target));
     $('export-flow-error').hidden = true;
-    if (await action('export-flow', fields, { errorId: 'export-flow-error' })) {
+    const draft = await action('export-flow', { ...fields, draft: true }, { errorId: 'export-flow-error' });
+    if (draft) {
       $('export-flow-dialog').close();
-      toast('User flow saved and linked to this issue.');
+      markdownEditor.create({ root: 'user', path: draft.path }, draft.text, 'flow');
     }
   });
 

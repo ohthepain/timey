@@ -500,8 +500,15 @@ progress before reloading and checks that the reopened dialog shows that output.
 
 `node --test scripts/block-skills.check.mjs scripts/flow-folder-settings.check.mjs`
 checks per-block defaults, personal/project extensions and explicit skill choices.
-`node scripts/flow-browser.mjs --block-skills` drives the graph skill picker,
-missing-skill setup option, and saved No skill/skill selections in a disposable project.
+`node scripts/flow-browser.mjs --block-skills` checks alphabetical ordering,
+missing-skill setup, and persistence of No skill and copied user skill selections
+in the graph picker in a disposable project. It also checks that the Work
+extension starts as a copy of the active Markdown and that saving and reopening
+the user file applies its edited prompt.
+`node scripts/flow-browser.mjs --sidebar-markdown --float-note` checks Tab
+indentation and focus retention in the Markdown and note editors.
+`node --test --test-name-pattern='a Flow Markdown block skill' scripts/flow.check.mjs`
+checks per-block skill overrides on capture, export, rebuild, and removal.
 
 `node scripts/flow-browser.mjs --ci-part=1b --activity-indicators --chat-progress`
 checks retained issue and project chat progress. It refreshes an unsaved issue

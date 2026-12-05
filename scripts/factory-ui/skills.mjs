@@ -7,6 +7,27 @@ import { digest, requireThat } from './common.mjs';
 
 const maxSelections = 8;
 
+export function projectUserSkills(root) {
+  const directory = join(root, 'user', 'skills');
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(directory, entry.name, 'SKILL.md'))
+    .filter((path) => existsSync(path))
+    .flatMap(readProjectUserSkill);
+}
+
+function readProjectUserSkill(path) {
+  const { name, metadata } = skillMetadata(readFileSync(path, 'utf8'));
+  if (!validBlockSkillName(name)) return [];
+  if (metadata?.['note-discussion-only'] === 'true') return [];
+  return [{ name, path, source: 'Project' }];
+}
+
+export function validBlockSkillName(name) {
+  return typeof name === 'string' && /^[\w.:-]{1,160}$/.test(name);
+}
+
 export async function listAvailableSkills(connection, cwd, { noteDiscussion = false } = {}) {
   await connection.ready();
   const result = await connection.call('skills/list', { cwds: [cwd], forceReload: true });

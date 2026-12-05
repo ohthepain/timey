@@ -5,8 +5,12 @@ import { requireThat } from './common.mjs';
 
 const maxBytes = 2 * 1048576;
 
+function withLocation(result, absolutePath, includeAbsolutePath) {
+  return includeAbsolutePath ? { ...result, absolutePath } : result;
+}
+
 // A filename the issue screen already showed. Read-only, and only inside this project.
-export function readShownFile(project, input) {
+export function readShownFile(project, input, { includeAbsolutePath } = {}) {
   requireThat(
     typeof input === 'string' && input.length > 0 && input.length < 8192 && !input.includes('\0'),
     'Choose a file shown for this project.'
@@ -38,7 +42,8 @@ export function readShownFile(project, input) {
     let nulls = 0;
     for (const byte of raw) if (byte === 0) nulls += 1;
     requireThat(raw.length === 0 || nulls * 20 < raw.length, 'This file is not text.');
-    return { path: child.split('\\').join('/'), content: raw.toString('utf8').replaceAll('\0', '\uFFFD') };
+    const result = { path: child.split('\\').join('/'), content: raw.toString('utf8').replaceAll('\0', '\uFFFD') };
+    return withLocation(result, file, includeAbsolutePath);
   } catch (error) {
     if (error.code === 'ENOENT') throw Error('The file is missing. Refresh the issue and try again.');
     if (error.code === 'ELOOP') throw Error('The file cannot be a symlink.');

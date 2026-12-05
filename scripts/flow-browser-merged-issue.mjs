@@ -98,11 +98,8 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
     'External merge receipt was not saved.'
   );
   const before = readFileSync(flows.store.path(id), 'utf8');
-  assert.equal(await page.locator('#issue-blocker').isVisible(), false);
-  const errorDisclosure = page.locator('#most-recent-error > summary');
-  await errorDisclosure.click();
-  await page.locator('#issue-blocker').getByText(blocker, { exact: true }).waitFor();
-  await errorDisclosure.click();
+  const recentError = page.getByRole('region', { name: 'Most recent error' });
+  await recentError.getByText(blocker, { exact: true }).waitFor();
   assert.equal(await page.locator('#rename-issue').isDisabled(), true);
   assert.equal(await page.locator('#issue-playback').isVisible(), false);
   assert.equal(await page.locator('#rebuild-flow').isDisabled(), true);
@@ -156,7 +153,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   await dialog.waitFor({ state: 'hidden' });
   await poll(() => flows.selected(id).closed, Boolean, 'Merged issue did not close.');
   await poll(() => !flows.closureBusy(id), Boolean, 'Merged issue cleanup did not finish.');
-  assert.equal(await page.locator('#issue-blocker').isVisible(), false);
+  await recentError.getByText(blocker, { exact: true }).waitFor();
   const closed = flows.selected(id);
   assert.equal(closed.closure.reason, 'duplicate');
   const after = flows.read(closed);

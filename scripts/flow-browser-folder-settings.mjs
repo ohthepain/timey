@@ -113,7 +113,7 @@ export async function flowFolderSettingsBrowserChecks({
     };
     const checkIssueTarget = async (branch, eligible) => {
       await page.goto('/?issue=' + ids[1]);
-      await page.locator('#issue-settings summary').click();
+      await page.getByRole('tab', { name: 'Issue settings' }).click();
       await page.locator('#issue-setting-branch').selectOption(branch);
       await page.locator('#issue-settings-form button[type="submit"]').click();
       await page.getByText('Issue settings saved.', { exact: true }).waitFor();
