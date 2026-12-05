@@ -60,7 +60,7 @@ function replayOrigin({ comparisonTarget, repairOrigin = {}, repairAttemptId, re
 function replayProof(read, replay, delivered) {
   const { command, log, results, file, files = [] } = replay;
   const result = results ?? file;
-  const { source, expected, status, scenarios } = result
+  const { source, expected, status, scenarios, runner } = result
     ? browserResult(read, replay, result)
     : { source: browserSource(replay), status: commandStatus(read, replay) };
   return {
@@ -71,12 +71,29 @@ function replayProof(read, replay, delivered) {
     relationship: relationship(source, delivered),
     status,
     scenarios,
+    ...replayCoverage(replay, runner, scenarios),
+    recoveredFrom: replay.recoveredFrom,
     ...replayOrigin(replay),
-    evidence: [result, log].filter(Boolean),
+    evidence: [result, log, ...files].filter(Boolean),
     attachmentGaps: files
       .map((file) => ({ file, status: read(file).status }))
       .filter(({ status }) => status !== 'verified'),
   };
+}
+
+function replayCoverage(replay, runner, scenarios = []) {
+  return {
+    environment: [replay.environment, replay.sourceEnvironment, fixtureEnvironment(runner)].find(Boolean),
+    coverage: replay.coverage ?? scenarios.filter(({ passed }) => passed).map(({ name }) => name),
+  };
+}
+
+function fixtureEnvironment(runner) {
+  if (runner) return { kind: 'browser-fixture', runner };
+}
+
+function scenarioResults(data) {
+  return (data.results ?? data.scenarios ?? []).map(({ name, passed }) => ({ name, passed }));
 }
 
 function browserResult(read, replay, file) {
@@ -86,8 +103,9 @@ function browserResult(read, replay, file) {
   return {
     source: tested ?? expected,
     expected,
+    runner: data.runner ?? data.sourceEnvironment,
     status: browserStatus(read, { replay, data, status, joined: relationship(tested, expected) }),
-    scenarios: (data.results ?? data.scenarios ?? []).map(({ name, passed }) => ({ name, passed })),
+    scenarios: scenarioResults(data),
   };
 }
 
@@ -134,6 +152,10 @@ function workBrowserRows({ attempts = [] } = {}) {
   ]);
 }
 
+function recoveredRows({ browserReplays = [], bossChecks = [] } = {}) {
+  return [...browserReplays, ...bossChecks];
+}
+
 function replayRows(record, receipt) {
   const {
     browser,
@@ -146,6 +168,7 @@ function replayRows(record, receipt) {
   return [
     browser,
     record.browser,
+    ...recoveredRows(record.recoveryProof),
     ...browserReplays,
     ...orderedBrowserReplays,
     ...focusedReplays,
@@ -179,7 +202,7 @@ function distinctReplays(read, record, receipt, delivered) {
 function workRows(read, { attempts = [] } = {}, delivered) {
   return attempts
     .filter(({ file }) => file)
-    .map(({ file, attemptId, focusedTests, head, tree }) => {
+    .map(({ file, attemptId, focusedTests, head, tree, checkout, uncommitted }) => {
       const source = proofRevision({ head, tree });
       return {
         id: file.sha256,
@@ -188,6 +211,8 @@ function workRows(read, { attempts = [] } = {}, delivered) {
         relationship: relationship(source, delivered),
         attemptId,
         commands: focusedTests,
+        checkout,
+        uncommitted,
         status: read(file).status,
         evidence: [file],
       };
@@ -201,7 +226,9 @@ function ciRow(kind, ci, delivered) {
     {
       kind,
       source: proofRevision(candidate),
-      relationship: relationship(candidate, delivered),
+      relationship: relationship(proofRevision(candidate), delivered),
+      environment: { kind: 'hosted-ci' },
+      coverage: (jobs?.length ? jobs : checks)?.map(({ name, context }) => name ?? context),
       checks,
       jobs,
       pr,
@@ -284,12 +311,28 @@ function featureChecks({ current = {}, outstandingHosted, outstandingBrowser } =
   };
 }
 
+function onDeliveredTree({ kind, status, relationship, attachmentGaps = [] }) {
+  return [
+    kind === 'browser',
+    status === 'passed',
+    ['exact-commit', 'same-tree'].includes(relationship),
+    attachmentGaps.length === 0,
+  ].every(Boolean);
+}
+
+function deliveryReplayGap(delivered, items) {
+  if (delivered?.tree && !items.some(onDeliveredTree))
+    return 'No retained passing browser replay covers the delivered tree.';
+}
+
 export function deliveryProofRevisions(read, record, receipt = record) {
   const revisions = revisionRoles(record, receipt);
+  const items = proofItems(read, record, receipt, revisions);
   return {
     revisions,
     verificationRerun: record.verificationRerun,
-    items: proofItems(read, record, receipt, revisions),
+    items,
+    deliveryReplayGap: deliveryReplayGap(revisions.delivered, items),
     ...featureChecks(record.featureProof ?? receipt.featureProof),
     exception: (record.childProof ?? {}).proofDecision,
   };

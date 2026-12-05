@@ -1963,3 +1963,22 @@ the external-chat command against a disposable server, replaces the service,
 replays the request, and reads back the saved scope and unstarted route. It checks
 project identity, preview refusal, strict request fields, and changed-request
 rejection without starting a provider turn.
+
+Close attributes the saved report, lifecycle and conversation to the recorded
+decision source. A saved auto-close opt-in records Factory as the actor. A
+separate manual Close records the user and direct-user authority.
+
+Focused browser runs retain nested attachments before their fixture workspace
+is removed. The attachment index maps the original reference to a retained
+file and SHA-256, with a reason for files that cannot be retained. Work uses the
+same index for checkout-relative proof files and keeps the original candidate
+and uncommitted-source status. Close and Retro preserve the index and its files.
+The Close revision view distinguishes local replay coverage from hosted CI and
+shows when no retained browser replay covers the delivered tree.
+
+Boss plans focused verification from the sealed contributions and their
+matching receipts. When Merge observes an already-merged PR, it can recover
+passing checks from retained timing evidence for the same target and tree.
+A prepared revision must be tied to the acknowledged final PR head before its
+proof can be reused. Close keeps that source revision and attempt with the
+result, and still requires explicit acceptance of outstanding child checks.

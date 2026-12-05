@@ -1,3 +1,4 @@
+import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -850,6 +851,14 @@ test('Close retains exact delivery evidence when the local target checkout lags'
   }
   await f.close();
   const [closed] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  assert.deepEqual([closed.closure.source, closed.closure.actor], ['manual', 'human']);
+  assert.equal(closed.lifecycle_history.at(-1).authorization.kind, 'direct-user');
+  assert.match(closed.content, /Recorded from an explicit user action/);
+  const event = conversationTimeline(f.service, { lifecycle: [], actions: [] }, closed).find(
+    ({ kind }) => kind === 'issue-closure'
+  );
+  assert.equal(event.actor, 'human');
+  assert.equal(event.source.authorization.kind, 'direct-user');
   const accepted = closed.accepted_result;
   assert.equal(accepted.revision, head);
   assert.equal(accepted.observed_project_revision, observedCheckoutRevision);
@@ -857,6 +866,7 @@ test('Close retains exact delivery evidence when the local target checkout lags'
   const retained = new Map(accepted.evidence.map((file) => [file.source, file]));
   const manifest = JSON.parse(readFileSync(retained.get(join(f.folder, 'merged-delivery.json')).path));
   assert.equal(manifest.head, head);
+  assert.equal(manifest.closure.authorization.kind, 'direct-user');
   assert.equal(manifest.candidateTree, tree);
   assert.equal(manifest.deliveredMergeRevision, deliveredMergeRevision);
   assert.equal(manifest.observedCheckoutRevision, observedCheckoutRevision);
@@ -958,6 +968,7 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   mkdirSync(retryDirectory);
   const retryLog = (name) => keep(retryDirectory, `work-retry-${name}.log`, `Original ${name} output.\n`);
   const retryAudit = retryLog('audit');
+  const historical = keep(retryDirectory, 'historical-conflict.log', 'The historical conflict was reproduced.');
   const retryChecks = ['boss-batch', 'project-stores-flow', 'store-recovery', 'fixer'].map(retryLog);
   const retryPath = (file) => join(retryFolder, basename(file.path));
   const missingRetryLog = join(retryFolder, 'work-retry-missing.log');
@@ -973,6 +984,7 @@ test('Close delivery record opens offline after checkout and browser fixture cle
     focusedChecks: [
       ...retryChecks.map((file) => ({ log: retryPath(file) })),
       { log: missingRetryLog },
+      { log: retryPath(historical), sha256: historical.sha256 },
       { log: basename(outsideEvidence.path) },
       { evidence: join(workEvidence, 'two-runner-proof.json'), sha256: twoRunners.sha256 },
       { log: join(workEvidence, 'stable-suite.log'), sha256: stableSuite.sha256 },
@@ -987,7 +999,7 @@ test('Close delivery record opens offline after checkout and browser fixture cle
       {
         id: 'work',
         status: 'completed',
-        result: { head: workCommit, tree: workTree },
+        result: { head: workCommit, tree: workTree, uncommitted: true, checkout: f.workspace.checkout },
         artifacts: { files: { proof } },
       },
     ],
@@ -1015,6 +1027,13 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   assert.equal(closure.role, 'Close');
   assert.equal(closure.actor, 'factory');
   assert.equal(closure.source.decisionSource, 'auto-close-opt-in');
+  assert.equal(closure.source.authorization.kind, 'auto-close-opt-in');
+  const expectedRevisions = {
+    candidate: { commit: head, tree },
+    delivered: { commit: delivered, tree: deliveredTree },
+  };
+  for (const entry of [issue.closure, lifecycle, closure.source])
+    assert.deepEqual({ candidate: entry.candidate, delivered: entry.delivered }, expectedRevisions);
   const saved = issue.accepted_result.evidence.find(({ source }) => source === join(f.folder, 'merged-delivery.json'));
   rmSync(f.workspace.checkout, { recursive: true });
   rmSync(f.folder, { recursive: true });
@@ -1041,6 +1060,7 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   assert.equal(record.observedCheckoutRevision, f.queue.git('rev-parse', 'HEAD'));
   assert.equal(record.closure.source, 'auto-close-opt-in');
   assert.equal(record.closure.autoCloseOptIn, true);
+  assert.equal(record.closure.authorization.kind, 'auto-close-opt-in');
   assert.deepEqual(record.issueCI.checks, hosted);
   assert.equal(record.browser, undefined);
   const revisions = record.proofRevisions;
@@ -1054,6 +1074,8 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   assert.equal(record.workProof.attempts[0].status, 'different-tree');
   const workRow = revisions.items.find(({ id }) => id === proof.sha256);
   assert.equal(workRow.relationship, 'different-tree');
+  assert.equal(workRow.uncommitted, true);
+  assert.match(revisions.deliveryReplayGap, /delivered tree/);
   assert.deepEqual(workRow.source, { commit: workCommit, tree: workTree });
   assert.ok(!record.attachments.some(({ sha256 }) => sha256 === unrelatedLog.sha256));
   assert.ok(!record.attachments.some(({ sha256 }) => sha256 === outsideEvidence.sha256));
@@ -1062,7 +1084,16 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   const missingRetry = record.gaps.find(({ reference }) => reference === missingRetryLog);
   assert.equal(missingRetry?.reason, 'missing');
   assert.deepEqual({ commit: missingRetry.revision, tree: missingRetry.tree }, workRow.source);
-  for (const original of [retryAudit, ...retryChecks, twoRunners, stableSuite, browserIndex, nestedCapture, proof]) {
+  for (const original of [
+    retryAudit,
+    ...retryChecks,
+    historical,
+    twoRunners,
+    stableSuite,
+    browserIndex,
+    nestedCapture,
+    proof,
+  ]) {
     const copy = record.attachments.find(({ sha256 }) => sha256 === original.sha256);
     assert.ok(copy, `Close export is missing ${original.path}`);
     assert.equal(copy.source, original.path);
@@ -1097,6 +1128,84 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   assert.equal(corrupted.status, 'digest-mismatch');
   assert.equal(corrupted.revision, head);
   t.diagnostic(JSON.stringify({ ...record, postCloseCorruption: corrupted }));
+});
+
+test('Close opens a browser attachment index after the original runner workspace is removed', async (t) => {
+  const f = fixture(t);
+  const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  const inspect = f.provider.inspectExternalDelivery;
+  f.provider.inspectExternalDelivery = async (number) => ({ ...(await inspect(number)), mergeCommit: head });
+  const browserWorkspace = join(f.workspace.checkout, '.issues/evidence/browser-fixture');
+  mkdirSync(browserWorkspace, { recursive: true });
+  const put = (folder, name, data) => {
+    const path = join(folder, name);
+    const bytes = typeof data === 'string' ? data : JSON.stringify(data);
+    writeFileSync(path, bytes);
+    return { path, sha256: digest(bytes) };
+  };
+  const mergeLog = put(browserWorkspace, 'merge.log', 'Verified fixture merge');
+  const screenshot = put(browserWorkspace, 'proof.png', 'Screenshot bytes');
+  const fixtureProof = put(browserWorkspace, 'fixture-proof.json', {
+    files: [{ ...screenshot, path: basename(screenshot.path) }],
+  });
+  const observation = put(browserWorkspace, 'observation.json', { proof: fixtureProof });
+  const nestedReceipt = put(browserWorkspace, 'delivery-receipt.json', { mergeLog, observation, proof: 'absent.log' });
+  const runnerLog = put(browserWorkspace, 'runner.log', 'Browser runner output');
+  const runner = { node: process.version, playwright: 'fixture' };
+  const verified = { revision: head, tree, clean: true };
+  const rawResults = {
+    candidate: verified,
+    runner,
+    results: [{ name: 'Close fixture', passed: true, deliveryReceipt: nestedReceipt }],
+    log: runnerLog,
+    passed: true,
+  };
+  const attachmentIndex = retainProofAttachments(
+    f.root,
+    f.workspace.checkout,
+    f.folder,
+    'browser-attachments.json',
+    rawResults,
+    {
+      parent: join(browserWorkspace, 'results.json'),
+    }
+  );
+  const results = put(f.folder, 'results.json', rawResults);
+  const browser = {
+    candidate: { head, tree },
+    command: ['node', 'scripts/flow-browser.mjs', '--closure-review'],
+    exit: 0,
+    results: { ...results, attachmentIndex },
+  };
+  const result = {
+    pr: 17,
+    head,
+    revision: head,
+    deliveryReceipt: put(f.folder, 'receipt.json', {
+      candidate: { commit: head, tree },
+      delivered: { commit: head, tree },
+      browser,
+    }),
+  };
+  f.ctx.flow.blocks.push({ kind: 'merge', attempts: [{ status: 'completed', result }] });
+  rmSync(browserWorkspace, { recursive: true });
+  await f.close();
+  const [issue] = readQueue(f.root, { location: 'closed', issueId: f.ctx.issue.id }).issues;
+  const saved = issue.accepted_result.evidence.find(({ source }) => source === join(f.folder, 'merged-delivery.json'));
+  rmSync(f.workspace.checkout, { recursive: true });
+  rmSync(f.folder, { recursive: true });
+  const record = JSON.parse(readFileSync(saved.path));
+  for (const original of [results, nestedReceipt, mergeLog, runnerLog, screenshot, observation, fixtureProof]) {
+    const copy = record.attachments.find(({ sha256 }) => sha256 === original.sha256);
+    assert.ok(copy, `Missing copy of ${original.path}`);
+    assert.equal(digest(readFileSync(join(dirname(saved.path), copy.path))), original.sha256);
+  }
+  assert.ok(record.gaps.some(({ reference, reason }) => reference === 'absent.log' && reason === 'missing'));
+  const replay = record.proofRevisions.items.find(({ id }) => id === results.sha256);
+  assert.deepEqual(replay.source, { commit: head, tree });
+  assert.deepEqual(replay.environment, { kind: 'browser-fixture', runner });
+  assert.deepEqual(replay.coverage, ['Close fixture']);
+  t.diagnostic(JSON.stringify({ replay, gaps: record.gaps, attachments: record.attachments }));
 });
 
 function batchClosureFixture(f, head, deliveredMergeRevision, tested) {

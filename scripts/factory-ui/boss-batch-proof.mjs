@@ -142,9 +142,17 @@ async function contributionSnapshot(service, id, { proof, ...entry }) {
   child.number = number;
   if (!flow) return child;
   await hydrateProjectEvidence(service, id);
-  if (proof?.requirements?.length) return child;
   const recovered = bossContributionProof(contributionWork(flow, root, entry) ?? {});
-  return { ...child, ...recovered, requestedProof: recovered.requestedProof ?? child.requestedProof };
+  return mergeContributionProof(child, recovered);
+}
+
+function mergeContributionProof(child, recovered) {
+  return {
+    ...child,
+    requestedProof: recovered.requestedProof ?? child.requestedProof,
+    requirements: distinctRequirements([...(child.requirements ?? []), ...recovered.requirements]),
+    focusedReplays: recovered.focusedReplays ?? child.focusedReplays,
+  };
 }
 
 export function bossContributionSnapshot(service, batch) {
@@ -202,7 +210,7 @@ function browserRecord(root, replay) {
     comparisonTarget,
     recoveredFrom,
     evidence: [log, results, ...files],
-    requiredEvidence: [results, ...(recoveredFrom ? [recoveredFrom.timing, ...files] : [])],
+    requiredEvidence: [results, ...recoveredAttachments(recoveredFrom, files)],
   };
 }
 
@@ -247,6 +255,11 @@ function retainedRecord(root, { evidence, requiredEvidence = [], valid, ...recor
   return { ...record, evidence: files, evidenceGap, valid: valid && !evidenceGap };
 }
 
+function recoveredAttachments(origin, files = []) {
+  if (!origin) return [];
+  return [origin.timing, ...[origin.headConfirmation].filter(Boolean), ...files];
+}
+
 function proofRecords(
   root,
   { browserReplays, browser, orderedBrowserReplays = [], repairBrowserProof, bossChecks = [], focusedReplays = [] }
@@ -260,7 +273,7 @@ function proofRecords(
       ...check,
       valid: true,
       evidence: [check.log],
-      requiredEvidence: check.recoveredFrom ? [check.recoveredFrom.timing] : [],
+      requiredEvidence: recoveredAttachments(check.recoveredFrom),
     })),
   ].map((record) => retainedRecord(root, record));
 }
@@ -409,9 +422,13 @@ function contributionChecks(child, requirements) {
     requested: child.requestedProof,
     attempts: [{ focusedTests: requirements.map(({ command }) => command).filter(Boolean) }],
   });
-  const rows = new Map([...requirements, ...legacy].map((row) => [JSON.stringify([row.check, row.source]), row]));
-  if (rows.size) return [...rows.values()];
+  const rows = distinctRequirements([...requirements, ...legacy]);
+  if (rows.length) return rows;
   return [{ check: child.requestedProof || 'Requested feature proof' }];
+}
+
+function distinctRequirements(requirements) {
+  return [...new Map(requirements.map((row) => [JSON.stringify([row.check, row.source]), row])).values()];
 }
 
 function evaluateContribution(root, { requirements = [], focusedReplays = [], ...child }, records, candidate) {
@@ -498,9 +515,12 @@ export async function replayBossContributions(ctx, workspace, folder, candidate,
 }
 
 function replayTiming({ browser, check }) {
-  const replay = browser ?? check;
-  const evidence = [replay.log, browser?.results].filter(Boolean);
-  return { status: replay.exit === 0 ? 'passed' : 'failed', evidence };
+  if (browser) return { ...timedCheck(browser, [browser.log, browser.results, ...browser.files]), replay: browser };
+  return timedCheck(check, [check.log]);
+}
+
+function timedCheck({ exit }, evidence) {
+  return { status: exit === 0 ? 'passed' : 'failed', evidence: evidence.filter(Boolean) };
 }
 
 function supportedCommand(command, policy) {

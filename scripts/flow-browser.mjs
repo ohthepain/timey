@@ -1,3 +1,4 @@
+import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
@@ -4008,8 +4009,41 @@ try {
   service.close();
   if (traceFailures && !passed) writeFileSync(join(output, 'server.log.json'), JSON.stringify(serverLog, null, 2));
   writeFileSync(join(output, 'browser.log.json'), JSON.stringify(logs, null, 2));
+  const files = readdirSync(output, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        (/\.(?:json|png)$/.test(entry.name) ||
+          /^close-proof-[\w-]+\.log$/.test(entry.name) ||
+          entry.name === 'trace.zip')
+    )
+    .filter(({ name }) => name !== 'results.json')
+    .map(({ name }) => ({
+      name,
+      sha256: createHash('sha256')
+        .update(readFileSync(join(output, name)))
+        .digest('hex'),
+    }));
+  const path = join(output, 'results.json');
+  const attachments = retainProofAttachments(
+    project,
+    output,
+    output,
+    'browser-attachments.json',
+    {
+      candidate,
+      files,
+      results,
+    },
+    { parent: path, output }
+  );
+  if (attachments) {
+    const index = JSON.parse(readFileSync(attachments.path));
+    for (const { path: name, sha256 } of index.attachments) files.push({ name, sha256 });
+    files.push({ name: 'browser-attachments.json', sha256: attachments.sha256 });
+  }
   writeFileSync(
-    join(output, 'results.json'),
+    path,
     JSON.stringify(
       {
         candidate,
@@ -4018,21 +4052,8 @@ try {
         elapsedMs: Math.round(performance.now() - runStarted),
         output,
         project,
-        files: readdirSync(output, { withFileTypes: true })
-          .filter(
-            (entry) =>
-              entry.isFile() &&
-              (/\.(?:json|png)$/.test(entry.name) ||
-                /^close-proof-[\w-]+\.log$/.test(entry.name) ||
-                entry.name === 'trace.zip')
-          )
-          .filter(({ name }) => !['browser.log.json', 'results.json'].includes(name))
-          .map(({ name }) => ({
-            name,
-            sha256: createHash('sha256')
-              .update(readFileSync(join(output, name)))
-              .digest('hex'),
-          })),
+        files: [...new Map(files.map((file) => [file.name, file])).values()],
+        ...(attachments && { attachmentIndex: { path: 'browser-attachments.json', sha256: attachments.sha256 } }),
         results,
         passed,
         failure,
