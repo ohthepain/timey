@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Folder settings inherit, repair, search and act on selected open or closed issues",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1",
+    "--no-changes",
+    "--issue-scrollbar",
+    "--folder-settings"
+  ],
+  "source": {
+    "attemptId": "efb7efbf-293b-4ce2-b3da-ac9bf6affe2c",
+    "checkout": "54e3586c934466b5e9881e46c78bb3f4b6f745bf",
+    "tree": "8a662c4d3b3f2bccbbdddea02993fa795ad9a220"
+  }
+}

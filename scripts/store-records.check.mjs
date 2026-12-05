@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { EventEmitter } from 'node:events';
 import { join, dirname } from 'node:path';
 import pg from 'pg';
 import {
@@ -25,6 +26,10 @@ import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 const providers = (process.env.TIMEY_STORE_TEST_PROVIDERS || 'files,git').split(',');
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 const fails = (code) => (error) => error.code === code;
+
+function mockPostgresClient(query) {
+  return Object.assign(new EventEmitter(), { query, release() {} });
+}
 
 test('S3 upload registration survives a rejected Git metadata transaction', async (t) => {
   const f = await fixture(t, 'git');
@@ -716,7 +721,7 @@ test('read-only Postgres providers query existing storage without initializing t
     return { rows: [] };
   };
   t.mock.method(pg.Pool.prototype, 'query', query);
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'connect', async () => mockPostgresClient(query));
   const config = {
     kind: 'postgres',
     id: 'readonly',
@@ -758,8 +763,8 @@ test('Postgres display snapshots batch exact Flow and report reads', async (t) =
     put('coordination', 'commands/' + id + '/stop', { issueId: id, status: 'requested' });
   }
   const selects = [];
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({
-    async query(statement, args) {
+  t.mock.method(pg.Pool.prototype, 'connect', async () =>
+    mockPostgresClient(async (statement, args) => {
       if (!statement.trimStart().startsWith('SELECT')) return { rows: [] };
       selects.push(statement);
       const [, store, keys] = args;
@@ -773,9 +778,8 @@ test('Postgres display snapshots batch exact Flow and report reads', async (t) =
       if (statement.includes('starts_with'))
         return { rows: [...rows.values()].filter((row) => row.store === store && row.key.startsWith(keys)) };
       return { rows: [rows.get(store + ':' + keys)].filter(Boolean) };
-    },
-    release() {},
-  }));
+    })
+  );
   const config = { kind: 'postgres', connectionString: 'postgresql://fixture@localhost/factory_display_fixture' };
   const options = { root, projectId: 'display', readOnly: true };
   const records = await openRecordStore({ ...config, id: 'coordination' }, options);
@@ -861,7 +865,7 @@ test('read-only Postgres reference scans visit all pages within one snapshot', a
     }
     return { rows: pages.get(table + ':' + args[2]) };
   };
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'connect', async () => mockPostgresClient(query));
   const store = await openRecordStore(
     { kind: 'postgres', id: 'readonly', connectionString: 'postgresql://fixture@localhost/factory_readonly_fixture' },
     { root: process.cwd(), projectId: 'readonly-fixture', readOnly: true }
@@ -981,7 +985,7 @@ test('a projected Postgres scan returns matching operations across snapshot page
       rows: operations.filter(({ key }) => key.startsWith(args[3]) && key > args[2]).slice(0, 1),
     };
   };
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'connect', async () => mockPostgresClient(query));
   const store = await openRecordStore(
     { kind: 'postgres', id: 'readonly', connectionString: 'postgresql://fixture@localhost/factory_readonly_fixture' },
     { root: process.cwd(), projectId: 'readonly-fixture', readOnly: true }
@@ -1008,7 +1012,7 @@ test('Postgres reads indexed deletion payloads concurrently and visits them in i
           }))
         : [],
   });
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'connect', async () => mockPostgresClient(query));
   const store = await openRecordStore(
     { kind: 'postgres', id: 'readonly', connectionString: 'postgresql://fixture@localhost/factory_readonly_fixture' },
     {
@@ -1084,7 +1088,7 @@ void test('Postgres prepares its deletion index once and can recover an interrup
     return { rows: [] };
   };
   t.mock.method(pg.Pool.prototype, 'query', query);
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'connect', async () => mockPostgresClient(query));
   const records = await openPostgresRecords(
     { kind: 'postgres', id: 'index', connectionString: 'postgresql://fixture@localhost/factory_index_fixture' },
     { root: process.cwd(), projectId: 'index-fixture' }
@@ -1129,7 +1133,7 @@ void test('Postgres reuses verified finished operation status only for the same 
     return { rows: [] };
   };
   t.mock.method(pg.Pool.prototype, 'query', query);
-  t.mock.method(pg.Pool.prototype, 'connect', async () => ({ query, release() {} }));
+  t.mock.method(pg.Pool.prototype, 'connect', async () => mockPostgresClient(query));
   const store = await openRecordStore(
     { kind: 'postgres', id: 'finished', connectionString: 'postgresql://fixture@localhost/factory_index_fixture' },
     {

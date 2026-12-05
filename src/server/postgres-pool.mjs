@@ -14,9 +14,10 @@ function queryError(error) {
  * Observe the client used by both pool.query and checked-out transaction clients.
  * @param {import('pg').PoolConfig} options
  * @param {'Factory' | 'Timey domain' | 'Timey auth'} source
+ * @param {typeof pg.Pool} Pool
  * @returns {import('pg').Pool}
  */
-export function createMonitoredPostgresPool(options, source) {
+export function createMonitoredPostgresPool(options, source, Pool = pg.Pool) {
   class MonitoredClient extends pg.Client {
     query(config, values, callback) {
       const start = performance.now();
@@ -31,7 +32,7 @@ export function createMonitoredPostgresPool(options, source) {
     }
   }
 
-  return new pg.Pool({ ...options, Client: MonitoredClient });
+  return new Pool({ ...options, Client: MonitoredClient });
 }
 
 function observeQuery(query, config, values, callback, finish) {
