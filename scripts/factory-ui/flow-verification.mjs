@@ -209,12 +209,21 @@ function timingEntry(phase, { name, command, startedAt, finishedAt, passed, log:
   };
 }
 
-export async function runStackVerification(ctx, workspace, folder, execute, focused, observeCheck) {
+export async function runStackVerification(
+  ctx,
+  workspace,
+  folder,
+  execute,
+  focused,
+  observeCheck,
+  onFailure,
+  browserPreflight
+) {
   const { invoke, log } = await verificationCommand(ctx, workspace.checkout, folder, execute);
   return stackCheck(ctx, workspace, log, () =>
     focused
       ? runStackFocused(ctx, workspace, folder, execute, invoke, focused, observeCheck)
-      : runStackSuite(workspace, invoke)
+      : runStackSuite(ctx, workspace, folder, invoke, onFailure, browserPreflight)
   );
 }
 
@@ -230,14 +239,43 @@ export async function runBossCompatibility(ctx, workspace, folder, execute) {
   });
 }
 
-async function runStackSuite(workspace, invoke) {
-  const output = await invoke(
-    process.execPath,
-    [workVerificationScript, '--stack-browser-parts', '--base', workspace.base],
-    'Running the assembled stack full suite.',
-    { factoryVerification: true }
-  );
-  return [summaryEvidence(commandSummary(workspace.checkout, output))];
+async function runStackSuite(ctx, workspace, folder, invoke, onFailure, browserPreflight) {
+  const notice = onFailure && watchStackFailure(ctx, folder, onFailure);
+  try {
+    const output = await invoke(
+      process.execPath,
+      [
+        workVerificationScript,
+        '--stack-browser-parts',
+        '--base',
+        workspace.base,
+        ...(browserPreflight ? ['--boss-browser-preflight'] : []),
+      ],
+      'Running the assembled stack full suite.',
+      { factoryVerification: true, environment: notice?.environment }
+    );
+    return [summaryEvidence(commandSummary(workspace.checkout, output))];
+  } finally {
+    notice?.stop();
+  }
+}
+
+function watchStackFailure(ctx, folder, onFailure) {
+  const path = join(mkdtempSync(join(folder, 'first-failure-')), 'report.json');
+  const timer = setInterval(() => {
+    if (ctx.signal.aborted || !existsSync(path)) return;
+    clearInterval(timer);
+    onFailure(
+      Object.assign(Error('A local check failed while the full suite was running.'), {
+        verificationFailure: { summaries: [path] },
+        evidence: [summaryEvidence(path)],
+      })
+    );
+  }, 100);
+  return {
+    environment: { TIMEY_FACTORY_FIRST_FAILURE: path },
+    stop: () => clearInterval(timer),
+  };
 }
 
 async function stackCheck(ctx, workspace, log, run) {

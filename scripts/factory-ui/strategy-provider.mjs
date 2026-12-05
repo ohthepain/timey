@@ -168,6 +168,10 @@ async function activeTargetRules(provider) {
       '--slurp',
     ])
   );
+  requireThat(
+    Array.isArray(pages) && pages.length && pages.every(Array.isArray),
+    'GitHub did not return the active branch rules.'
+  );
   return pages.flat();
 }
 
@@ -185,16 +189,76 @@ function strictStatusRule({ type, parameters = {} }) {
   return type === 'required_status_checks' && strict === true && checks.length > 0;
 }
 
-async function classicTargetProtection(provider) {
+function readClassicTargetProtection(provider) {
   const { repository, target } = provider.config;
+  return provider.gh(['api', `repos/${repository}/branches/${encodeURIComponent(target)}/protection`]).then(JSON.parse);
+}
+
+async function classicTargetProtection(provider) {
   try {
-    return JSON.parse(
-      await provider.gh(['api', `repos/${repository}/branches/${encodeURIComponent(target)}/protection`])
-    );
+    return await readClassicTargetProtection(provider);
   } catch (error) {
     if (error.githubStatus !== 404 && !/HTTP 404/.test(error.message)) throw error;
     return {};
   }
+}
+
+export async function bossTargetRequiresApproval(provider) {
+  const [classic, rules] = await Promise.all([classicApprovalSettings(provider), activeTargetRules(provider)]);
+  requireThat(
+    rules.every((rule) => typeof rule?.type === 'string'),
+    'GitHub did not return complete active branch rules.'
+  );
+  const requiredByRules = rules
+    .filter(({ type }) => type === 'pull_request')
+    .map(({ parameters }) => approvalRequired(parameters, 'require_code_owner_review'));
+  return classic || requiredByRules.includes(true);
+}
+
+async function classicApprovalSettings(provider) {
+  try {
+    return classicApprovalRequired(await readClassicTargetProtection(provider));
+  } catch (error) {
+    if (explicitlyUnprotected(error)) return false;
+    throw error;
+  }
+}
+
+function classicApprovalRequired(settings) {
+  requireThat(typeof settings?.url === 'string', 'GitHub did not return classic branch protection settings.');
+  const reviews = settings.required_pull_request_reviews;
+  if (reviews == null) return false;
+  return approvalRequired({ require_last_push_approval: false, ...reviews }, 'require_code_owner_reviews');
+}
+
+function explicitlyUnprotected(error) {
+  if (error.githubStatus === 404) return error.githubResponse?.message === 'Branch not protected';
+  return /^gh: Branch not protected \(HTTP 404\)$/m.test(error.stderr ?? '');
+}
+
+function approvalRequired(settings, codeOwnerField) {
+  const {
+    required_approving_review_count: count,
+    require_last_push_approval: lastPush,
+    required_reviewers = [],
+  } = settings ?? {};
+  const codeOwners = settings?.[codeOwnerField];
+  requireThat(
+    [validApprovalCount(count), typeof codeOwners === 'boolean', typeof lastPush === 'boolean'].every(Boolean),
+    'GitHub did not return complete review settings.'
+  );
+  return [count > 0, codeOwners, lastPush, teamApprovalRequired(required_reviewers)].some(Boolean);
+}
+
+function teamApprovalRequired(reviewers) {
+  requireThat(Array.isArray(reviewers), 'GitHub did not return complete required reviewer settings.');
+  const counts = reviewers.map((reviewer) => reviewer?.minimum_approvals);
+  requireThat(counts.every(validApprovalCount), 'GitHub did not return complete required reviewer settings.');
+  return counts.some((count) => count > 0);
+}
+
+function validApprovalCount(count) {
+  return Number.isSafeInteger(count) && count >= 0;
 }
 
 function classicStrictChecks({ enforce_admins: admins = {}, required_status_checks: statuses = {} }) {

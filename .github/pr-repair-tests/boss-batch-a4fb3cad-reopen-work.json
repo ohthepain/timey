@@ -1,6 +1,7 @@
 {
   "version": 2,
   "name": "Closed and archived issues reopen in Issue Discuss and retain merged history",
+  "environment": { "TIMEY_FLOW_BROWSER_FIXTURE": "delayed-work-admission" },
   "command": [
     "node",
     "scripts/flow-browser.mjs",

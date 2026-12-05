@@ -689,6 +689,10 @@ function failedCheckRecords(reports, retain, retained) {
       .map((check) => ({
         name: check.name,
         command: check.command,
+        originalCwd: check.cwd,
+        environment: check.environment,
+        timeoutMs: check.timeoutMs,
+        expectedCases: check.expectedCases,
         exit: check.exit,
         reasons: check.reasons,
         log: check.log && retain({ path: check.log, label: `Failed ${check.name} check` }),

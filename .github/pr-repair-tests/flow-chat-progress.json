@@ -1,6 +1,7 @@
 {
   "version": 2,
   "name": "Issue and project chats retain semantic progress",
+  "environment": { "TIMEY_FLOW_BROWSER_FIXTURE": "missed-conversation-notification", "CI": "true" },
   "command": [
     "node",
     "scripts/flow-browser.mjs",

@@ -53,6 +53,7 @@ export const flowBrowserScenarioNames = {
   '--workspace-header': 'Workspace tabs and details reclaim the breadcrumb space and still update automatically',
   '--project-navigation': 'The shared Factory header keeps every project tab and relocated control usable',
   '--server-heap': 'The Factory header refreshes live server heap usage and shows an unavailable reading',
+  '--animation-frames': 'The shared browser page still runs normal animation frames',
   '--project-discuss': 'Project Discuss retains independent conversations, settings and explicit controls',
   '--boss-queue-messages': 'Boss queue replies identify the issue that received or is waiting for the merge slot',
   '--boss-batch-queues': 'Boss refreshes both queues for each batch as issues join, change status, and leave',
