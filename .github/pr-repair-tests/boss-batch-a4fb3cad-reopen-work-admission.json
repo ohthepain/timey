@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Reopened issue waits for delayed Work admission",
+  "environment": { "TIMEY_FLOW_BROWSER_FIXTURE": "delayed-work-admission" },
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a", "--issue-reopen"],
+  "source": {
+    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
+    "checkout": "b1aa53409fff4059a6fb3e58527833842d22499a",
+    "tree": "22eec62e94d62aaf54fba15852aecbc806693556"
+  }
+}

@@ -1,5 +1,6 @@
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
+import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
@@ -431,8 +432,10 @@ async function writePublication(service, ctx, workspace, folder, options, prepar
   const completed = [];
   try {
     requirePublicationHead(workspace, candidate.head);
-    if (preview.status === 'confirm')
+    if (preview.status === 'confirm') {
       service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+      evidence.push(...(await prePublishBrowserEvidence(ctx, workspace, candidate, folder, options.execute)));
+    }
     if (preview.push) {
       await pushPublication(ctx, workspace, options, prepared, log);
       completed.push('Pushed the issue commit.');

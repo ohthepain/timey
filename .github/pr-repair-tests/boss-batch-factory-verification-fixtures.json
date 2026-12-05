@@ -1,6 +1,7 @@
 {
   "version": 2,
   "name": "Selected deletion and nested verification reporter isolation",
+  "environment": { "NODE_OPTIONS": "--test-reporter=tap" },
   "expectedTests": [
     "Delete selected rejects overlapping batches and stops after a paused deletion",
     "formatting handles changed symbolic links while still checking changed target source",

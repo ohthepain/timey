@@ -35,7 +35,12 @@ continue to apply to the current PR head and target.
 Boss delivers sealed batches in order. If you request Merge before an earlier
 batch finishes, Factory reports the queue dependency before it starts a Merge
 attempt. A manual Merge on an eligible batch prepares its batch checkout when
-needed.
+needed. Before sending the batch merge request, Factory reads the target
+branch’s classic protection and active rules from GitHub. If those settings
+require review approval or Factory cannot confirm them, the Merge block waits
+for human action and keeps its PR and check results. Once all batches with
+contributions have confirmed delivery, Auto-restart still waits for the
+target’s issue, Run, and merge queues to clear.
 
 Once Boss grants the slot, Merge fetches the effective destination and merges
 that commit into the managed issue checkout. This is the delivery branch for
@@ -88,8 +93,17 @@ must report a pass for each selected case. A failed replay returns directly to
 repair, and all required replays run again on the next repaired commit. Factory
 reruns the full suite after those checks and the compatibility checks pass. If
 the failure output identifies no specific case or supported command, the full
-suite supplies the next verdict. Repair history retains each replay and its
-candidate.
+suite supplies the next verdict. Repair history retains the original command,
+selected cases, runner settings, candidate commit and tree, and results.
+Saved browser records can replay preceding scenarios in the same process and
+select fixtures that delay Work admission or drop a filesystem notification.
+
+Before each full assembled batch suite, the local verifier checks a copied
+Factory installation, then runs the saved classic-scrollbar, sidebar cleanup,
+Inbox and nickname-import scenarios. The preflight records the time and outcome
+of each check against the candidate. A failed preflight enters the existing
+Merge repair path. A passing preflight continues through the full local suite
+and hosted required checks.
 
 For a hosted failure, Factory asks GitHub to rerun only failed jobs when the
 saved PR head still matches the failed candidate. GitHub keeps successful jobs

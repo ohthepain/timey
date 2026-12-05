@@ -736,6 +736,14 @@ aggregate result while the other required checks still run and report separately
 Stacked Work runs the Flow browser scenarios in the same four shards as GitHub
 Actions. Each shard gets its own browser project, deadline, log and evidence
 directory. A failure in any shard fails the assembled verification.
+For final Boss batch verification, the first completed actionable failure saves
+its log and a report with the tested commit, tree, and target. Factory can start
+one repair from that report while the original suite continues against its
+exported source and dependency copies. The original suite retains its full
+report. Checks that finish during repair stay with that suite in the repair
+history. After the original suite and repair finish, Factory replays applicable
+focused checks and requires full verification of the repaired candidate before
+publication.
 `node --test scripts/flow-stacked-master.check.mjs` covers Night Run repairing
 a failed GitHub check and resolving a target conflict during Stacked Master
 Merge. Both cases check that the full suite passes on the updated candidate
@@ -880,6 +888,10 @@ reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+Work and local branch verification also select records whose manifest or test
+file changed. They validate replay arguments and run required Node cases before
+the delivery suite. Argument errors and missing cases have separate diagnostics,
+including when Node exits zero after running only the remaining cases.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
 `node scripts/verify.mjs --work-checks --base <full failed base SHA>`.
 The replay keeps the failed checkpoint's base and strict checks.
@@ -1044,9 +1056,10 @@ finishes; removing those routes immediately can release a request before its
 handler fulfills it.
 
 When closing a delivered flow, the delivery manifest records the verified
-candidate tree and the upstream Work blocks' requested proof. It retains proof
-whose hash and recorded Work tree match the delivered candidate. The manifest
-records missing or unavailable proof and proof from a different tree as gaps.
+candidate tree and the upstream Work blocks' requested proof. The Close export
+copies checkout-relative files linked from Work proof by SHA-256. Each copy
+keeps its original commit and tree, and Close marks proof from a different tree
+as `different-tree`. Missing files and digest mismatches remain evidence gaps.
 
 Work runs `verify -- --work-checks --write-format --base REF` to format
 issue files and check Fallow before running focused tests for the changed
@@ -1729,7 +1742,11 @@ and text fit across successive heap updates at each fixed viewport width.
 The layout check uses a separate browser context so its paused clock leaves
 animation frames running for later scenarios. The focused repair check runs
 `--ci-part=1a --server-heap --project-investigate --inbox-flow` to verify the
-Inbox after the heap and investigation checks.
+Inbox after the heap and investigation checks. Publish PR uses this saved command
+when the heap fixture changes. For other clock and shared browser changes,
+Publish runs the affected scenarios followed by a normal animation-frame check.
+It retains the selected cases and their outcomes with the exact candidate before
+pushing.
 The scenario configures the
 fixture queue. Run `node scripts/flow-browser.mjs --ci-part=1 --manual-close --server-heap --project-navigation --sidebar-labels --local-notes`
 to check the sidebar console after the intentional Close and heap errors. Each
