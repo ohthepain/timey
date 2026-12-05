@@ -7,10 +7,12 @@ import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
 import {
   bossBrowserChecks,
   bossStartupCheck,
+  bossStartupRecord,
   ciSuites,
   flowSuiteParts,
   localDeliveryChecks,
   prRepairPaths,
+  prRepairRecordPath,
 } from './verify-ci-suites.mjs';
 import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
 import {
@@ -366,13 +368,13 @@ async function runBatchDeliveryChecks() {
 }
 
 function savedRepair(name) {
-  const record = '.github/pr-repair-tests/' + name + '.json';
+  const record = prRepairRecordPath(name);
   const path = join(snapshot, record);
   return JSON.parse(readFileSync(existsSync(path) ? path : new URL('../' + record, import.meta.url), 'utf8'));
 }
 
 async function runBossBrowserPreflight() {
-  const listeners = savedRepair('factory-listener-fixtures');
+  const listeners = savedRepair(bossStartupRecord);
   const startup = listeners.expectedTests.find((name) => name.startsWith('Factory header '));
   await run(
     bossStartupCheck,

@@ -204,6 +204,7 @@ function repairRecord(root, repair) {
   const names = scenarioNames(scenarios);
   return {
     kind: 'browser',
+    repairArtifact: true,
     candidate: { commit: repair.sourceCommit, tree: repair.sourceTree },
     command,
     scenarios: names,
@@ -334,9 +335,9 @@ function recordedRequirementGap({ source, liveStatus, reason = hostedGap }) {
   return liveStatus ? reason : pendingSources[source];
 }
 
-function matchesVerifiedCandidate({ kind, candidate: observed }, candidate) {
+function matchesVerifiedCandidate({ repairArtifact, candidate: observed }, candidate) {
   const verified = { ...candidate, head: candidate.verificationCommit ?? candidate.head };
-  if (kind === 'browser') return matchesCandidate(observed, verified);
+  if (repairArtifact) return matchesCandidate(observed, verified);
   return matchesCandidate(observed, candidate) || matchesCandidate(observed, verified);
 }
 

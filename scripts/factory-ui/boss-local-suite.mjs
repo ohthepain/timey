@@ -14,9 +14,11 @@ import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import {
   bossBrowserChecks,
   bossStartupCheck,
+  bossStartupRecord,
   flowSuiteParts,
   localDeliveryChecks,
   prRepairPaths,
+  prRepairRecordPath,
 } from '../verify-ci-suites.mjs';
 import { cleanEnvironment, digest, git, writeJson } from './common.mjs';
 import { stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
@@ -24,6 +26,7 @@ import { stackVerificationArgs, workVerificationScript } from './flow-verificati
 const schema = 1;
 const browserParts = new Map(flowSuiteParts);
 const browserPreflights = bossBrowserChecks.map(([name]) => name);
+const preflightRecords = [bossStartupRecord, ...bossBrowserChecks.map(([, record]) => record)];
 
 function fileStamp(path) {
   try {
@@ -48,9 +51,19 @@ function executableStamp(tool, cwd, path) {
 function runnerSources() {
   const dir = dirname(workVerificationScript);
   return readdirSync(dir)
-    .filter((name) => /^(?:verify(?:-[\w-]+)?|format-files|audit-result)\.mjs$/.test(name))
+    .filter((name) => /^(?:verify(?:-[\w-]+)?|format-files|audit-result|browser-scenario-policy)\.mjs$/.test(name))
     .sort()
     .map((name) => [name, digest(readFileSync(join(dir, name)))]);
+}
+
+function preflightInputs(checkout) {
+  const installed = dirname(dirname(workVerificationScript));
+  return preflightRecords.map((name) => {
+    const record = prRepairRecordPath(name);
+    const candidate = join(checkout, record);
+    const path = existsSync(candidate) ? candidate : join(installed, record);
+    return [record, digest(readFileSync(path))];
+  });
 }
 
 function runtimeFiles(checkout, env) {
@@ -78,6 +91,7 @@ export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
       environment: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)),
       files: runtimeFiles(checkout, env),
       runner: runnerSources(),
+      preflight: preflightInputs(checkout),
     };
     return {
       scope,

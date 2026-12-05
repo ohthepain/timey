@@ -17,6 +17,8 @@ export const localDeliveryChecks = ['factory', 'typecheck', 'tests', 'build'];
 
 export const prRepairPaths = ['.github/pr-repair-tests', '.github/pr-repair-tests.json'];
 export const bossStartupCheck = 'boss-preflight-startup';
+export const bossStartupRecord = 'factory-listener-fixtures';
+export const prRepairRecordPath = (name) => prRepairPaths[0] + '/' + name + '.json';
 export const bossBrowserChecks = [
   [
     'boss-preflight-browser-classic-scrollbar',

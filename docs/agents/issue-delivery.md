@@ -37,9 +37,11 @@ and repeats those checks before adopting its merge as the refreshed batch head.
 Factory can reuse a retained full local suite on the exact prepared commit or
 its validated protected repair merge. The tree, destination branch and commit,
 suite command, coverage, and local runner inputs must match. Coverage includes
-the Boss startup and browser preflights and any affected PR repair replay. Factory verifies
-the completed summary and the hashes of its logs and artifacts in the batch
-checkout. Older or incomplete evidence triggers a fresh run.
+the Boss startup and browser preflights and any affected PR repair replay.
+Factory fingerprints the preflight manifests the verifier actually uses, including
+the installed copies when the candidate lacks a manifest. Factory verifies the
+completed summary and the hashes of its logs and artifacts in the batch checkout.
+Older or incomplete evidence triggers a fresh run.
 
 The delivery receipt records the commit that actually ran the full suite.
 Factory checks formatting, Fallow, focused proof, and compatibility for the
@@ -51,7 +53,9 @@ fetches it and verifies the updated combination.
 
 When GitHub confirms the final PR has already merged, Factory records the
 confirmed merge and completes Merge without rerunning the local suite. Close
-uses the retained suite and contribution evidence for that candidate.
+uses the retained suite and contribution evidence for that candidate. Close
+accepts a focused browser replay from the final PR head even when the full suite
+came from its verified prepared commit.
 The Boss posts a start message when Merge has the final PR and a finish message
 when Factory records delivery. Each message links to the PR and the issues in
 the batch at that point. Coordination outcome links open the specific reply in

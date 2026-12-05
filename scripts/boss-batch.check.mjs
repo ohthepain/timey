@@ -17,6 +17,7 @@ import { withBatchQueues } from './factory-ui/boss-batches.mjs';
 import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossSuiteInputs } from './factory-ui/boss-local-suite.mjs';
 import { bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
@@ -2808,16 +2809,32 @@ const conversationChild = {
   ].map(({ command }) => ({ check: command.join(' '), command })),
 };
 
-for (const coverage of ['missing', 'matching', 'reused']) {
+test('Boss suite reuse tracks the effective browser preflight record', (t) => {
+  const { root } = captureFixture(t);
+  const target = git(root, 'rev-parse', 'HEAD');
+  const candidate = { target, tree: git(root, 'rev-parse', 'HEAD^{tree}') };
+  const inputs = () => bossSuiteInputs({ checkout: root }, candidate, [repository])?.environment;
+  const installed = inputs();
+  assert.ok(installed);
+
+  const path = join(root, '.github/pr-repair-tests', bossBrowserChecks[0][1] + '.json');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ command: ['node', 'scripts/flow-browser.mjs', '--inbox-execution-status'] }));
+  assert.notEqual(inputs(), installed);
+  rmSync(path);
+  assert.equal(inputs(), installed);
+});
+
+for (const coverage of ['missing', 'matching', 'reused', 'refreshed-replay']) {
   test(`Boss batch Close retains its one child with ${coverage} feature proof`, { timeout: 15_000 }, async (t) => {
     const { root, service } = captureFixture(t);
     const targetRevision = git(root, 'rev-parse', 'HEAD');
     const verificationCommit = addChange(root, 'boss-conversation.txt');
     const tree = git(root, 'rev-parse', 'HEAD^{tree}');
-    const checkoutRevision =
-      coverage === 'reused'
-        ? git(root, 'commit-tree', tree, '-p', targetRevision, '-p', verificationCommit, '-m', 'Protected batch repair')
-        : verificationCommit;
+    const reusedSuite = ['reused', 'refreshed-replay'].includes(coverage);
+    const checkoutRevision = reusedSuite
+      ? git(root, 'commit-tree', tree, '-p', targetRevision, '-p', verificationCommit, '-m', 'Protected batch repair')
+      : verificationCommit;
     const revision = git(
       root,
       'commit-tree',
@@ -2831,7 +2848,7 @@ for (const coverage of ['missing', 'matching', 'reused']) {
     );
     git(root, 'branch', 'dev');
     git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
-    const candidate = { commit: checkoutRevision, tree, ...(coverage === 'reused' && { verificationCommit }) };
+    const candidate = { commit: checkoutRevision, tree, ...(reusedSuite && { verificationCommit }) };
     const result = conversationDelivery(root, candidate, revision, targetRevision, coverage);
     const closureRuns = [];
     const opts = conversationBatchOptions(result, closureRuns);
@@ -3218,15 +3235,16 @@ function conversationDelivery(root, candidate, revision, targetRevision, coverag
       },
     ];
     const scenarios = [{ name: flowBrowserScenarioNames['--boss-conversation'], passed: true }];
+    const replayHead = coverage === 'refreshed-replay' ? head : verificationCommit;
     receipt.browserReplays = [
       {
-        candidate: { head: verificationCommit, tree },
+        candidate: { head: replayHead, tree },
         command: browser,
         exit: 0,
         scenarios,
         log: retainFixture(root, 'boss-browser.log', 'Pass'),
         results: retainFixture(root, 'boss-browser.json', {
-          candidate: { revision: verificationCommit, tree, clean: true },
+          candidate: { revision: replayHead, tree, clean: true },
           command: browser,
           passed: true,
           results: scenarios,
