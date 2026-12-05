@@ -1422,6 +1422,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (result) await load(true);
   });
 
+  function sidebarIssueList({ id, label, content, hidden, placeholder = '' }) {
+    const listId = escape(id);
+    const grip = content
+      ? `<div data-sidebar-list-grip role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="${listId}" aria-label="Resize ${escape(label)}" aria-valuemax="520" aria-valuenow="260" title="Drag to resize this folder, or press Up and Down"></div>`
+      : '';
+    return `<div data-sidebar-list-region${hidden ? ' hidden' : ''}><div id="${listId}" class="folder-items" data-sidebar-list data-view-scroll style="${window.sidebarListResize.listStyle(id)}">${content || placeholder}</div>${grip}</div>`;
+  }
+
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
@@ -1469,16 +1477,21 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         const active = children.find((issue) => issue.activeBlock);
         const name = escape(folder);
         const selected = state.folder === folder;
-        return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div><div class="folder-items"${collapsed ? ' hidden' : ''}>${rows(children)}</div></section>`;
+        const id = 'sidebar-folder-' + encodeURIComponent(folder);
+        const list = sidebarIssueList({ id, label: folder, content: rows(children), hidden: collapsed });
+        return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div>${list}</section>`;
       })
       .join('');
     const closed = issues.filter((issue) => issue.status === 'closed');
     $('inbox-count').textContent = issues.length - closed.length;
     $('migrate-issue-folders').hidden = !(state.index.legacyFolders || []).length;
     const archive = (state.archivedIssues || []).filter(matches);
-    const collection = (id, name, content) =>
-      `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${filtering || !state.collapsedCollections.has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure">${name}</summary><div class="folder-items">${content}</div></details>`;
     const empty = '<p class="sidebar-empty">No matching issues.</p>';
+    const collection = (id, name, content, { count, placeholder = empty } = {}) => {
+      const list = sidebarIssueList({ id: id + '-list', label: name, content, placeholder });
+      const badge = count == null ? '' : `<span class="folder-count">${count}</span>`;
+      return `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${filtering || !state.collapsedCollections.has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure">${name}${badge}</summary>${list}</details>`;
+    };
     const statusCollections = [
       { id: 'in-progress-issues', name: 'In progress', matches: (issue) => issue.status === 'running' },
       {
@@ -1491,20 +1504,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       },
     ].map(({ id, name, matches }) => {
       const members = issues.filter((issue) => !issue.paused && issue.status !== 'closed' && matches(issue));
-      return collection(id, `${name}<span class="folder-count">${members.length}</span>`, rows(members, id) || empty);
+      return collection(id, name, rows(members, id), { count: members.length });
     });
     view.render(
       $('issue-list'),
       statusCollections.join('') +
         `<div id="open-issues">${groups || empty}</div>` +
-        collection('closed-issues', 'Closed', rows(closed, 'closed-issues') || empty) +
-        collection(
-          'archived-issues',
-          'Archived',
-          state.archivedIssues
-            ? rows(archive, 'archived-issues') || empty
-            : '<p class="sidebar-empty">Open Archived to load its reports.</p>'
-        ),
+        collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
+        collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
+          placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
+        }),
       'flow-sidebar:' + state.index.project
     );
   }
@@ -5012,7 +5021,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!state.search && !state.badgeFilter) view.write('flow-collapsed-folders', [...collapsedFolders]);
     button.setAttribute('aria-expanded', String(expanded));
     button.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${folder}`);
-    button.closest('.issue-folder').querySelector('.folder-items').hidden = !expanded;
+    button.closest('.issue-folder').querySelector('[data-sidebar-list-region]').hidden = !expanded;
   });
 
   $('folder-workspace').addEventListener('click', (event) => {

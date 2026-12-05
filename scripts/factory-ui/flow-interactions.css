@@ -73,8 +73,8 @@ a[data-folder],
 a.sidebar-folder-name {
   text-decoration: none;
 }
-:where(#sidebar-chat-list) {
-  max-height: min(var(--chat-list-height, 130px), clamp(130px, 55dvh, 520px));
+[data-sidebar-list] {
+  max-height: min(var(--sidebar-list-height, 260px), clamp(130px, 55dvh, 520px));
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
@@ -86,7 +86,7 @@ a.sidebar-folder-name {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:where(#sidebar-chat-resize) {
+:where([data-sidebar-list-grip]) {
   position: relative;
   width: 26px;
   height: 20px;
@@ -95,7 +95,7 @@ a.sidebar-folder-name {
   cursor: ns-resize;
   touch-action: none;
 }
-:where(#sidebar-chat-resize)::after {
+:where([data-sidebar-list-grip])::after {
   content: '';
   position: absolute;
   inset: auto 3px 4px auto;
@@ -110,6 +110,6 @@ a.sidebar-folder-name {
     transparent 77%
   );
 }
-:where(#sidebar-chat-resize):focus-visible {
+:where([data-sidebar-list-grip]):focus-visible {
   outline: 2px solid var(--blue);
 }

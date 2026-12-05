@@ -378,8 +378,10 @@ Unmatched assignment kinds stay visible under Other work.
 
 ### Files and issue folders
 
-Local notes, Files, and Issues scroll together in the left column. The resize
-handle stays at the column edge, and the shared header stays above the column.
+The left column scrolls as a whole. Inside it, Local notes and each issue folder
+also have their own scroll region. Drag the bottom-right grip or focus it and use
+the Up and Down arrow keys to change that list's height. Each height is saved
+across browser sessions. The column's width handle stays at its outer edge.
 If Factory does not confirm a note save within ten seconds, the editor keeps
 the draft and enables Save again. Retrying a new note uses the same note ID,
 so a lost response after a successful save does not create a duplicate.
@@ -616,7 +618,7 @@ Descriptions follow the current [OpenAI model-selection guidance](https://develo
 The sidebar keeps Project Discussion and The Boss as shortcuts above the recent
 chats. The recent list starts at five rows and scrolls independently. Drag its
 bottom-right grip up or down to resize it, or focus the grip and use the Up and
-Down arrow keys. The current browser tab remembers the chosen height.
+Down arrow keys. The browser remembers the chosen height after you close and reopen it.
 
 The chat buttons have transparent backgrounds. The notepad on each note row opens
 its chat directly from the sidebar. The banana opens Issue Discuss or the

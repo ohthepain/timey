@@ -217,6 +217,7 @@
     <link rel="stylesheet" href="/issue-group.css" />
     <script src="/issue-group-ui.js" defer></script>
     <script src="/view-state.js" defer></script>
+    <script src="/sidebar-list-resize-ui.js" defer></script>
     <script src="/github-calls-ui.js" defer></script>
     <script src="/postgres-calls-ui.js" defer></script>
     <script src="/activity-indicator-ui.js" defer></script>
@@ -683,7 +684,20 @@
                   </button>
                 </div>
               </form>
-              <ul id="local-note-list" class="local-note-list"></ul>
+              <ul id="local-note-list" class="local-note-list" data-sidebar-list></ul>
+              <div
+                id="sidebar-note-resize"
+                data-sidebar-list-grip
+                role="separator"
+                tabindex="0"
+                aria-orientation="horizontal"
+                aria-controls="local-note-list"
+                aria-label="Resize Local notes"
+                aria-valuemax="520"
+                aria-valuenow="260"
+                title="Drag to resize notes, or press Up and Down"
+                hidden
+              ></div>
               <p id="local-note-status" class="local-note-status" role="status" aria-live="polite"></p>
             </div>
           </section>
@@ -696,15 +710,15 @@
               <span class="folder-disclosure" aria-hidden="true"></span>Chats
             </summary>
             <nav id="sidebar-chat-shortcuts" aria-label="Chat shortcuts"></nav>
-            <nav id="sidebar-chat-list" aria-label="Recent chats"></nav>
+            <nav id="sidebar-chat-list" aria-label="Recent chats" data-sidebar-list></nav>
             <div
               id="sidebar-chat-resize"
+              data-sidebar-list-grip
               role="separator"
               tabindex="0"
               aria-orientation="horizontal"
               aria-controls="sidebar-chat-list"
               aria-label="Resize chat list"
-              aria-valuemin="52"
               aria-valuemax="520"
               aria-valuenow="130"
               title="Drag to resize chats, or press Up and Down"
