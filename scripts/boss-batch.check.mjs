@@ -1369,6 +1369,99 @@ test('Final Boss Merge opens its own PR after local verification and reuses the 
   assert.equal((await f.boss.batch(batch.issue)).delivery.pr, result.result.pr);
 });
 
+test('Protected Boss Merge recovers the same checked PR after a 22P05 delivery write failure', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+  const head = git(finalPR.checkout, 'rev-parse', 'HEAD');
+  const tree = git(finalPR.checkout, 'rev-parse', 'HEAD^{tree}');
+  const destination = world.refs.get(target);
+  const checks = [
+    {
+      name: 'test',
+      isRequired: true,
+      status: 'COMPLETED',
+      conclusion: 'SUCCESS',
+      detailsUrl: 'https://github.com/' + repository + '/actions/runs/50/job/51',
+      checkSuite: { status: 'COMPLETED', workflowRun: { runAttempt: 1 } },
+    },
+  ];
+  const ready = world.provider.ready;
+  world.provider.ready = async function (...args) {
+    return { ...(await ready.apply(this, args)), checks };
+  };
+  const merges = [];
+  world.afterMerge((pr) => merges.push(pr.number));
+  const attempts = [];
+  const commit = f.boss.store.commit.bind(f.boss.store);
+  const failure = Object.assign(Error('The dedicated Factory database operation failed (22P05).'), { code: '22P05' });
+  t.mock.method(f.boss.store, 'commit', (operation, expected, writes) => {
+    const delivery = writes
+      .find(({ key }) => key === f.boss.key)
+      ?.value.batches.find(({ id }) => id === batch.id)?.delivery;
+    if (delivery && !attempts.length) {
+      attempts.push({ operation, delivery });
+      throw failure;
+    }
+    return commit(operation, expected, writes);
+  });
+
+  const runs = [];
+  const attempt = 'before-delivery-write';
+  const verifySuite = disposableSuite(() => false);
+  await assert.rejects(runMerge(f, world, finalPR, attempt, runs, { batch, verifySuite }), failure);
+  const delivered = world.prs.get(finalPR.number).merge_commit_sha;
+  assert.equal(attempts[0].delivery.revision, delivered);
+  assert.deepEqual(attempts[0].delivery.tested, {
+    commit: head,
+    tree,
+    parents: git(finalPR.checkout, 'show', '-s', '--format=%P', head).split(' '),
+  });
+  assert.equal(attempts[0].delivery.target, destination);
+  assert.equal((await f.boss.batch(batch.issue)).delivery, undefined);
+  const { value: interrupted } = await f.boss.store.get(f.boss.key);
+  assert.equal(interrupted.writes[attempt].pr, finalPR.number);
+
+  const pullRequests = [...world.prs.keys()];
+  world.provider.publish = () => assert.fail('Retry must reconcile the existing PR.');
+  const result = await runMerge(f, world, finalPR, 'retry-delivery-write', runs, {
+    batch,
+    previous: [{ id: attempt, status: 'blocked', evidence: failure.evidence }],
+    verifySuite,
+  });
+  assert.deepEqual(
+    runs.map(({ head, tree, base }) => ({ head, tree, base })),
+    [{ head, tree, base: destination }]
+  );
+  assert.deepEqual([...world.prs.keys()], pullRequests);
+  assert.deepEqual(merges, [finalPR.number]);
+  assert.equal(result.result.revision, delivered);
+  const saved = (await f.boss.batch(batch.issue)).delivery;
+  assert.deepEqual(saved, attempts[0].delivery);
+  const receipt = evidenceJson(result, 'Candidate delivery receipt');
+  assert.deepEqual(receipt.candidate, saved.tested);
+  assert.deepEqual(
+    receipt.jobs.map(({ runId, jobId }) => [runId, jobId]),
+    [['50', '51']]
+  );
+  assert.deepEqual(receipt.checks, checks);
+  const { value: completed } = await f.boss.store.get(f.boss.key);
+  assert.equal(completed.writes[attempt], undefined);
+  t.diagnostic(
+    JSON.stringify({
+      attempt,
+      failedOperation: attempts[0].operation,
+      finalPR: finalPR.number,
+      head,
+      tree,
+      target: destination,
+      delivered,
+      jobs: receipt.jobs,
+      localSuiteRuns: runs.length,
+    })
+  );
+});
+
 test('Final Boss publication resolves conflicts and passes the full suite before pushing a repair or opening its PR', async (t) => {
   const f = await fixture(t);
   const replayTest = 'scripts/disposable-repair.check.mjs';
