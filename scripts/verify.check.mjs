@@ -365,6 +365,9 @@ function copySourceSeparation(root) {
     'diagnostic-activity.mjs',
   ])
     writeFileSync(join(root, 'scripts/factory-ui', name), readFileSync(join('scripts/factory-ui', name)));
+  mkdirSync(join(root, 'src/server'), { recursive: true });
+  const diagnostics = 'src/server/local-diagnostics-db.mjs';
+  writeFileSync(join(root, diagnostics), readFileSync(diagnostics));
 }
 
 test('staged formatter checks issue reports from an in-repository snapshot', (t) => {
@@ -1103,7 +1106,7 @@ test('failed checks print assertion details for every failed test in the CI cons
       error: (line) => lines.push(line),
     }
   );
-  record('factory', ['node', '--test'], { stdout: failed.stdout, stderr: failed.stderr, status: 1 });
+  record('factory', ['node', '--test'], { stdout: failed.stdout, stderr: failed.stderr, status: 1 }, {});
   const printed = lines.join('\n');
   assert.match(printed, /actual-0/);
   assert.match(printed, /expected-15/);
@@ -1111,14 +1114,16 @@ test('failed checks print assertion details for every failed test in the CI cons
   assert.match(printed, /at /);
   assert.doesNotMatch(printed, /more failure lines/);
   lines.length = 0;
-  record('factory', ['node', '--test'], {
-    stdout: failed.stdout + '\n✖ failing tests:\nsecond command failed',
-    status: 1,
-  });
+  record(
+    'factory',
+    ['node', '--test'],
+    { stdout: failed.stdout + '\n✖ failing tests:\nsecond command failed', status: 1 },
+    {}
+  );
   assert.match(lines.join('\n'), /expected-0/);
   assert.match(lines.join('\n'), /second command failed/);
   lines.length = 0;
-  record('build', ['build'], { stderr: 'Error: Cannot resolve dependency\n  at build.mjs:12:4', status: 1 });
+  record('build', ['build'], { stderr: 'Error: Cannot resolve dependency\n  at build.mjs:12:4', status: 1 }, {});
   assert.match(lines.join('\n'), /Cannot resolve dependency\n  at build.mjs:12:4/);
 });
 
