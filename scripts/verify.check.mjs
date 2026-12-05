@@ -19,6 +19,8 @@ import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 import { normalizeFocusedTests } from './verify-merge-checks.mjs';
 import { validateSummary } from './factory-ui/checks.mjs';
+import { executeCommand } from './factory-ui/flow-executor.mjs';
+import { runStackVerification } from './factory-ui/flow-verification.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { ciSuites } from './verify-ci-suites.mjs';
 import { assembleCIEvidence } from './verify-ci-evidence.mjs';
@@ -363,6 +365,9 @@ function copySourceSeparation(root) {
     'diagnostic-activity.mjs',
   ])
     writeFileSync(join(root, 'scripts/factory-ui', name), readFileSync(join('scripts/factory-ui', name)));
+  mkdirSync(join(root, 'src/server'), { recursive: true });
+  const diagnostics = 'src/server/local-diagnostics-db.mjs';
+  writeFileSync(join(root, diagnostics), readFileSync(diagnostics));
 }
 
 test('staged formatter checks issue reports from an in-repository snapshot', (t) => {
@@ -910,6 +915,47 @@ test('browser interaction failures block aggregate verification while remaining 
   assert.equal(summary.checks.find((check) => check.name === 'build').passed, true);
 });
 
+test('branch verification reports missing saved cases and oversized filters before the full suite', (t) => {
+  const { root, run, interfacePath } = aggregateFixture(t);
+  for (const script of ['pr-repair-tests.mjs', 'pr-repair-case-reporter.mjs', 'flow-integration-tests.json']) {
+    writeFileSync(join(root, 'scripts', script), readFileSync(join('scripts', script)));
+    formatFixtureFile(root, join('scripts', script));
+  }
+  const directory = '.github/pr-repair-tests';
+  mkdirSync(join(root, directory), { recursive: true });
+  const record = {
+    version: 2,
+    name: 'Named compatibility cases',
+    expectedTests: ['present', 'missing'],
+    command: ['node', '--test', '--test-name-pattern=^(present|missing)$', 'scripts/factory-interface.check.mjs'],
+    source: { runId: '1', jobId: '2', checkout: 'a'.repeat(40), tree: 'b'.repeat(40) },
+  };
+  writeFileSync(interfacePath, "import { test } from 'node:test';\ntest('present', () => {});\n");
+  const named = directory + '/named.json';
+  const oversized = directory + '/oversized.json';
+  writeFileSync(join(root, named), JSON.stringify(record));
+  writeFileSync(
+    join(root, oversized),
+    JSON.stringify({
+      ...record,
+      name: 'Oversized filter',
+      command: record.command.with(2, '--test-name-pattern=' + 'x'.repeat(501)),
+    })
+  );
+  for (const path of [record.command.at(-1), named, oversized]) formatFixtureFile(root, path);
+  const { result, summary } = run();
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  const check = summary.checks.find(({ name }) => name === 'affected-compatibility');
+  assert.ok(check, result.stdout + result.stderr);
+  const output = readFileSync(check.log, 'utf8');
+  assert.match(output, /Oversized filter.*at most 500 characters/);
+  assert.match(output, /Expected Node cases did not pass: missing/);
+  assert.equal(
+    summary.checks.some(({ name }) => name === 'factory'),
+    false
+  );
+});
+
 test('stack verification runs every browser shard with separate retained evidence', (t) => {
   const { root, run } = aggregateFixture(t);
   writeFileSync(
@@ -938,6 +984,79 @@ if (part === '--ci-part=1b') process.exitCode = 1;
     '--ci-part=1b': false,
     '--ci-part=2a': true,
     '--ci-part=2b': true,
+  });
+});
+
+test('stack verification saves its first failure and keeps the original source and dependencies for later checks', async (t) => {
+  const { root, git } = auditFixture(t);
+  const dependencies = join(root, 'node_modules');
+  unlinkSync(dependencies);
+  for (const dir of ['.pnpm', '.bin']) mkdirSync(join(dependencies, dir), { recursive: true });
+  const lock = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8')
+    .split(/(?:^|\n)---\s*\n/)
+    .filter(Boolean)
+    .at(-1);
+  writeFileSync(join(dependencies, '.pnpm/lock.yaml'), lock);
+  for (const name of ['vp', 'tsc'])
+    writeFileSync(join(dependencies, '.bin', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const manifestPath = join(root, 'package.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  Object.assign(manifest.scripts, { 'test:factory': 'node index.js', build: 'node index.js' });
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const release = join(root, '.issues/release');
+  const installed = join(dependencies, 'version.txt');
+  writeFileSync(installed, 'original');
+  writeFileSync(
+    join(root, 'scripts/flow-browser.mjs'),
+    `import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+if (process.argv[2] === '--ci-part=1a') throw Error('Fast browser failure');
+if (process.argv[2] === '--ci-part=1b') {
+  const deadline = Date.now() + 5000;
+  while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);
+  assert.ok(existsSync(${JSON.stringify(release)}), 'Repair did not start while this check waited.');
+  assert.match(readFileSync('index.js', 'utf8'), /baseline/);
+  assert.equal(readFileSync('node_modules/version.txt', 'utf8'), 'original');
+}`
+  );
+  git('add', '.');
+  git('commit', '-qm', 'stack fixture');
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const notice = Promise.withResolvers();
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const execution = runStackVerification(
+    { signal: controller.signal, onProgress() {} },
+    { checkout: realpathSync(root), base: head },
+    join(root, '.issues/run'),
+    (command) => executeCommand({ ...command, environment: { ...command.environment, TIMEY_FALLOW_ENFORCE: '0' } }),
+    undefined,
+    undefined,
+    notice.resolve
+  );
+  const failure = await Promise.race([notice.promise, execution]);
+  const first = JSON.parse(readFileSync(failure.verificationFailure.summaries[0], 'utf8'));
+  assert.deepEqual([first.revision, first.snapshot_tree, first.base], [head, tree, head]);
+  assert.deepEqual(
+    first.checks.map(({ name }) => name),
+    ['flow-browser-1']
+  );
+  assert.match(readFileSync(first.checks[0].log, 'utf8'), /Fast browser failure/);
+  writeFileSync(join(root, 'index.js'), 'console.log("repaired");\n');
+  git('add', 'index.js');
+  git('commit', '-qm', 'repair');
+  writeFileSync(installed, 'replaced');
+  writeFileSync(release, '');
+
+  await assert.rejects(execution, (error) => {
+    const report = JSON.parse(readFileSync(error.verificationFailure.summaries[0], 'utf8'));
+    assert.deepEqual([report.revision, report.snapshot_tree, report.base], [head, tree, head]);
+    assert.equal(report.checks.find(({ name }) => name === 'flow-browser-1b').passed, true);
+    assert.equal(report.checks.find(({ name }) => name === 'build').passed, true);
+    assert.equal(report.passed, false);
+    return true;
   });
 });
 
@@ -987,7 +1106,7 @@ test('failed checks print assertion details for every failed test in the CI cons
       error: (line) => lines.push(line),
     }
   );
-  record('factory', ['node', '--test'], { stdout: failed.stdout, stderr: failed.stderr, status: 1 });
+  record('factory', ['node', '--test'], { stdout: failed.stdout, stderr: failed.stderr, status: 1 }, {});
   const printed = lines.join('\n');
   assert.match(printed, /actual-0/);
   assert.match(printed, /expected-15/);
@@ -995,14 +1114,16 @@ test('failed checks print assertion details for every failed test in the CI cons
   assert.match(printed, /at /);
   assert.doesNotMatch(printed, /more failure lines/);
   lines.length = 0;
-  record('factory', ['node', '--test'], {
-    stdout: failed.stdout + '\n✖ failing tests:\nsecond command failed',
-    status: 1,
-  });
+  record(
+    'factory',
+    ['node', '--test'],
+    { stdout: failed.stdout + '\n✖ failing tests:\nsecond command failed', status: 1 },
+    {}
+  );
   assert.match(lines.join('\n'), /expected-0/);
   assert.match(lines.join('\n'), /second command failed/);
   lines.length = 0;
-  record('build', ['build'], { stderr: 'Error: Cannot resolve dependency\n  at build.mjs:12:4', status: 1 });
+  record('build', ['build'], { stderr: 'Error: Cannot resolve dependency\n  at build.mjs:12:4', status: 1 }, {});
   assert.match(lines.join('\n'), /Cannot resolve dependency\n  at build.mjs:12:4/);
 });
 

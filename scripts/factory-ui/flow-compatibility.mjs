@@ -7,12 +7,13 @@ import sidebar from '../../.github/pr-repair-tests/flow-sidebar-labels.json' wit
 import discussionSkills from '../../.github/pr-repair-tests/temporary-discussion-skills.json' with { type: 'json' };
 import blockModels from '../../.github/pr-repair-tests/flow-block-models.json' with { type: 'json' };
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
-import { withoutNodeReporters } from '../verify-test-results.mjs';
+import { hasNodeReporter, replayEnvironment, withoutNodeReporters } from '../verify-test-results.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import { affectedCIRecords } from './flow-ci-preflight.mjs';
 import { commandLogError } from './flow-command-error.mjs';
+import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 
 const surfaces = [
@@ -188,7 +189,13 @@ function readRepairCheck(checkout, head, manifest, record = JSON.parse(git(check
     tool === 'node' && ['--test', 'scripts/flow-browser.mjs', 'scripts/verify.mjs'].includes(script),
     `${manifest} must declare a focused Node or Flow browser check or a Work checkpoint.`
   );
-  const check = { name: record.name, source: record.source, command };
+  const check = {
+    name: record.name,
+    source: record.source,
+    command,
+    environment: replayEnvironment(record.environment),
+    timeoutMs: record.timeoutMs,
+  };
   if (script !== '--test') return check;
   return { ...check, expectedCases: expectedNodeCases(record, args) };
 }
@@ -256,7 +263,7 @@ function compatibilityBrowserReasons(result) {
 }
 
 async function runCompatibilityBrowser(ctx, workspace, folder, candidate, record, execute) {
-  const result = await runFocusedBrowser(ctx, workspace, folder, candidate, record.command, execute);
+  const result = await runFocusedBrowser(ctx, workspace, folder, candidate, record.command, execute, record);
   return {
     ...result,
     ...record,
@@ -268,7 +275,7 @@ async function runCompatibilityBrowser(ctx, workspace, folder, candidate, record
 }
 
 function nodeCaseReason(expectedCases, output) {
-  const passed = new Set(Array.from(output.matchAll(/^ok \d+ - (.+)$/gm), ([, name]) => name));
+  const passed = observedFocusedPasses(output);
   const missing = expectedCases.filter((test) => !passed.has(test));
   if (missing.length) return 'Node test output did not confirm passing cases: ' + missing.join(', ');
 }
@@ -287,21 +294,25 @@ function compatibilityNodeEnvironment(args, expectedCases) {
   return env;
 }
 
-async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
-  const [command, ...args] = record.command;
-  const runnerArgs = record.expectedCases
+function compatibilityNodeArgs(args, { expectedCases, environment = {} }) {
+  return expectedCases && !hasNodeReporter(args, environment.NODE_OPTIONS)
     ? ['--test', '--test-reporter=tap', '--test-reporter-destination=stdout', ...args.slice(1)]
     : args;
+}
+
+async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
+  const [command, ...args] = record.command;
   const log = join(folder, 'check.log');
   writeFileSync(log, '', { mode: 0o600 });
   const exit = await execute({
     command,
-    args: runnerArgs,
+    args: compatibilityNodeArgs(args, record),
     cwd: workspace.checkout,
     log,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
-    environment: compatibilityNodeEnvironment(args, record.expectedCases),
+    timeoutMs: record.timeoutMs,
+    environment: { ...compatibilityNodeEnvironment(args, record.expectedCases), ...record.environment },
   }).then(
     () => 0,
     (error) => {

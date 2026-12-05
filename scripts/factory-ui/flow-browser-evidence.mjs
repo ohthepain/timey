@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { digest, git, requireThat } from './common.mjs';
+import { digest, git, requireThat, writeJson } from './common.mjs';
+import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
+import { browserFixtureArgs, replayEnvironment } from '../verify-test-results.mjs';
+import { ensureWorkDependencies } from './flow-verification.mjs';
 import { upstreamBlocks } from './flow-block-data.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { applicableFocusedCommands, flowBrowserCommand, focusedEnvironment } from './flow-focused-evidence.mjs';
@@ -87,18 +90,25 @@ function commandExit(signal, error) {
   return error.exitCode;
 }
 
-export async function runFocusedBrowser(ctx, workspace, folder, candidate, [command, ...args], execute) {
+export async function runFocusedBrowser(ctx, workspace, folder, candidate, [command, ...args], execute, record = {}) {
   const log = join(folder, 'focused-browser.log');
   const output = join(workspace.checkout, '.issues/evidence', 'flow-browser-' + randomUUID());
+  const environment = replayEnvironment(record.environment);
+  const runnerArgs = browserFixtureArgs(args, environment);
   const exit = await execute({
     command,
-    args,
+    args: runnerArgs,
     cwd: workspace.checkout,
     log,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
     factoryVerification: true,
-    environment: { TIMEY_FLOW_BROWSER_OUTPUT: output, TIMEY_FLOW_BROWSER_TRACE: '1' },
+    timeoutMs: record.timeoutMs,
+    environment: {
+      ...environment,
+      TIMEY_FLOW_BROWSER_OUTPUT: output,
+      TIMEY_FLOW_BROWSER_TRACE: '1',
+    },
   }).then(
     () => 0,
     (error) => commandExit(ctx.signal, error)
@@ -108,11 +118,111 @@ export async function runFocusedBrowser(ctx, workspace, folder, candidate, [comm
   return {
     candidate,
     command: [command, ...args],
+    runnerCommand: [command, ...runnerArgs],
+    runnerEnvironment: environment,
     exit,
     log: existsSync(log) ? retainedFile(log, 'Focused browser command output') : undefined,
     files: [],
     ...browser,
   };
+}
+
+const heapReplay = '.github/pr-repair-tests/flow-inbox-drag-after-heap.json';
+const sharedBrowserFixture = /^scripts\/flow-browser-(?:fixture|routes|scenario-fixture)\.mjs$/;
+const browserStateChange = String.raw`\.clock\.|\.(route|unroute|addInitScript|setDefaultTimeout|setViewportSize|bringToFront)\(|page\.(on|off)\(`;
+
+function publicationBrowserCommands(workspace, candidate, policy) {
+  const { checkout } = workspace;
+  const diff = (pattern) =>
+    git(checkout, 'diff', '--name-only', '-z', ...pattern, candidate.base, candidate.head)
+      .split('\0')
+      .filter(Boolean);
+  const changed = diff([]);
+  const stateChanges = diff(['-G', browserStateChange]).filter((path) => /^scripts\/flow-browser.*\.mjs$/.test(path));
+  const browser = [...changed.filter((path) => sharedBrowserFixture.test(path)), ...stateChanges];
+  const heap = heapBrowserRecord(checkout, candidate.head, changed);
+  return [heap, ...sharedBrowserRecords(browser, policy)].filter(Boolean);
+}
+
+function heapBrowserRecord(checkout, head, changed) {
+  if (!changed.includes(heapReplay) && !changed.includes('scripts/flow-browser-server-heap.mjs')) return;
+  const saved = existsSync(join(checkout, heapReplay))
+    ? git(checkout, 'show', `${head}:${heapReplay}`)
+    : readFileSync(new URL('../../' + heapReplay, import.meta.url), 'utf8');
+  return { ...JSON.parse(saved), heap: true };
+}
+
+const browserModuleSelectors = {
+  'actions-menu': '--actions-menu',
+  activity: '--activity-indicators',
+  'boss-chat': '--boss-conversation',
+  'chat-calendar': '--issue-discuss',
+  'inbox-status': '--inbox-execution-status',
+  inbox: '--inbox-flow',
+  'issue-folders': '--folder-workspace-grouping',
+  'project-night-fixture': '--project-night',
+  'provider-settings': '--ai-providers',
+};
+
+function sharedBrowserRecords(browser, policy) {
+  const selectors = browser
+    .filter((path) => path !== 'scripts/flow-browser-server-heap.mjs')
+    .map(browserStateSelector)
+    .filter(policy.isSelector);
+  return [...new Set(selectors)].map((selector) => ({
+    command: ['node', 'scripts/flow-browser.mjs', selector, '--animation-frames'],
+    timeoutMs: 120_000,
+  }));
+}
+
+function browserStateSelector(path) {
+  if (path === 'scripts/flow-browser.mjs') return '--block-inspection';
+  if (sharedBrowserFixture.test(path)) return '--workspace-open';
+  const module = path.replace(/^scripts\/flow-browser-/, '').replace(/\.mjs$/, '');
+  return browserModuleSelectors[module] ?? '--' + module;
+}
+
+function publicationBrowserCommand(record, policy) {
+  if (!record.heap) return normalizeRepairCommand(record, policy);
+  // The saved heap sequence predates registration of the middle selector.
+  return normalizeRepairCommand(record, {
+    ...policy,
+    isSelector: (flag) => flag === '--project-investigate' || policy.isSelector(flag),
+  });
+}
+
+export async function prePublishBrowserEvidence(ctx, workspace, candidate, folder, execute) {
+  const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
+  const records = publicationBrowserCommands(workspace, candidate, policy);
+  if (!records.length) return [];
+  await ensureWorkDependencies(ctx, workspace.checkout, folder, execute);
+  const evidence = [];
+  for (const [index, record] of records.entries()) {
+    const directory = join(folder, 'pre-publish-browser-' + (index + 1));
+    mkdirSync(directory, { recursive: true });
+    const command = publicationBrowserCommand(record, policy);
+    const result = await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute, record);
+    const failure = retainPublicationBrowserResult(directory, result, policy, evidence);
+    if (failure) throw Object.assign(Error('Pre-publish browser replay failed: ' + failure), { evidence });
+  }
+  return evidence;
+}
+
+function retainPublicationBrowserResult(directory, result, policy, evidence) {
+  const selectedCases = [...new Set(result.command.filter(policy.isSelector).map(policy.scenarioName))];
+  const observed = new Set((result.scenarios ?? []).filter(({ passed }) => passed).map(({ name }) => name));
+  const missing = selectedCases.filter((name) => !observed.has(name));
+  const path = join(directory, 'pre-publish.json');
+  const passed = result.exit === 0 && !missing.length;
+  writeJson(path, { ...result, selectedCases, missing, passed });
+  evidence.push(
+    ...[retainedFile(path, 'Pre-publish browser replay'), result.log, result.results, ...result.files].filter(Boolean)
+  );
+  if (!passed) return publicationBrowserFailure(result, missing);
+}
+
+function publicationBrowserFailure(result, missing) {
+  return browserFailure(result).assertion ?? (missing.join(', ') || 'Browser command failed.');
 }
 
 function replayChildCommands(ctx, root, replay, observed) {

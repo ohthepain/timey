@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import YAML from 'yaml';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
@@ -229,6 +229,71 @@ test('Publish pushes the committed candidate without replaying focused Work brow
     f.calls.filter((call) => call !== 'credentials'),
     ['push', 'publish']
   );
+});
+
+test('Publish retains heap and drag outcomes before making any remote write', async (t) => {
+  const f = fixture(t);
+  const checkout = f.workspace.checkout;
+  const manifest = '.github/pr-repair-tests/flow-inbox-drag-after-heap.json';
+  const registry = 'scripts/browser-scenario-policy.mjs';
+  mkdirSync(join(checkout, dirname(manifest)), { recursive: true });
+  mkdirSync(join(checkout, dirname(registry)), { recursive: true });
+  const command = ['node', 'scripts/flow-browser.mjs', '--ci-part=1a', '--server-heap', '--inbox-flow'];
+  writeFileSync(join(checkout, manifest), JSON.stringify({ version: 2, command }));
+  writeFileSync(
+    join(checkout, registry),
+    "const flowBrowserScenarioNames = { '--server-heap': 'Heap', '--inbox-flow': 'Drag' };"
+  );
+  writeFileSync(join(checkout, 'pnpm-lock.yaml'), 'lock\n');
+  f.source.git('add', manifest, registry, 'pnpm-lock.yaml');
+  f.source.git('commit', '-m', 'Change the heap replay');
+  mkdirSync(join(checkout, 'node_modules/.pnpm'), { recursive: true });
+  writeFileSync(join(checkout, 'node_modules/.pnpm/lock.yaml'), 'lock\n');
+  writeFileSync(join(checkout, '.git/info/exclude'), '/node_modules/\n/.issues/\n');
+  const head = f.source.git('rev-parse', 'HEAD');
+  const tree = f.source.git('rev-parse', 'HEAD^{tree}');
+  f.input.revision = head;
+  const execute = f.options.execute;
+  let dragPassed = false;
+  f.options.execute = async (input) => {
+    if (input.command === 'git') return execute(input);
+    assert.deepEqual([input.command, ...input.args], command);
+    assert.equal(f.calls.includes('push'), false);
+    const output = input.environment.TIMEY_FLOW_BROWSER_OUTPUT;
+    mkdirSync(output, { recursive: true });
+    writeFileSync(
+      join(output, 'results.json'),
+      JSON.stringify({
+        candidate: { revision: head, tree, clean: true },
+        results: [
+          { name: 'Heap', passed: true },
+          { name: 'Drag', passed: dragPassed, error: 'Missing connections' },
+        ],
+      })
+    );
+    writeFileSync(input.log, 'Heap and drag outcomes\n');
+    if (!dragPassed) throw Object.assign(Error('Missing connections'), { exitCode: 1 });
+  };
+  await assert.rejects(f.publish(), (error) => {
+    const record = JSON.parse(
+      readFileSync(error.evidence.find(({ label }) => label === 'Pre-publish browser replay').path)
+    );
+    assert.deepEqual(
+      record.scenarios.map(({ name, passed }) => [name, passed]),
+      [
+        ['Heap', true],
+        ['Drag', false],
+      ]
+    );
+    assert.equal(record.candidate.tree, tree);
+    return true;
+  });
+  assert.equal(f.calls.includes('push'), false);
+  assert.equal(f.calls.includes('publish'), false);
+  dragPassed = true;
+  const accepted = await f.publish();
+  assert.ok(accepted.evidence.some(({ label }) => label === 'Pre-publish browser replay'));
+  assert.ok(f.calls.includes('push'));
 });
 
 test('Publish ignores failed test evidence and leaves the committed source unchanged', async (t) => {
@@ -867,9 +932,56 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   });
   const replayCandidate = { head: delivered, tree: deliveredTree };
   const browser = { candidate: replayCandidate, exit: 0, log, results };
+  const unrelatedLog = keep(f.workspace.checkout, 'browser.log', 'Log from an unrelated checkout command.');
   const otherResults = keep(f.folder, 'other-results.json', {
     passed: true,
     candidate: { revision: head, tree, clean: true },
+    log: 'browser.log',
+  });
+  const workEvidence = '.issues/evidence';
+  const originalEvidence = join(f.workspace.checkout, workEvidence);
+  mkdirSync(originalEvidence, { recursive: true });
+  const twoRunners = keep(originalEvidence, 'two-runner-proof.json', { runners: 2, observations: 2 });
+  const stableSuite = keep(originalEvidence, 'stable-suite.log', 'The stable suite path check passed.');
+  const changedLog = keep(originalEvidence, 'changed.log', 'Original Work log.');
+  writeFileSync(changedLog.path, 'Changed Work log.');
+  const retryFolder = join(workEvidence, 'merge-outage-proof');
+  const retryDirectory = join(f.workspace.checkout, retryFolder);
+  mkdirSync(retryDirectory);
+  const retryLog = (name) => keep(retryDirectory, `work-retry-${name}.log`, `Original ${name} output.\n`);
+  const retryAudit = retryLog('audit');
+  const retryChecks = ['boss-batch', 'project-stores-flow', 'store-recovery', 'fixer'].map(retryLog);
+  const retryPath = (file) => join(retryFolder, basename(file.path));
+  const missingRetryLog = join(retryFolder, 'work-retry-missing.log');
+  const outsideEvidence = keep(f.workspace.checkout, 'outside-evidence.log', 'Unrelated checkout file.');
+  const workCommit = f.workspace.base;
+  const workTree = f.source.git('rev-parse', workCommit + '^{tree}');
+  assert.notEqual(workTree, tree);
+  assert.notEqual(workTree, deliveredTree);
+  const proof = keep(f.folder, 'work-proof.json', {
+    candidate: workCommit,
+    tree: workTree,
+    formatAndAudit: { log: retryPath(retryAudit) },
+    focusedChecks: [
+      ...retryChecks.map((file) => ({ log: retryPath(file) })),
+      { log: missingRetryLog },
+      { log: basename(outsideEvidence.path) },
+      { evidence: join(workEvidence, 'two-runner-proof.json'), sha256: twoRunners.sha256 },
+      { log: join(workEvidence, 'stable-suite.log'), sha256: stableSuite.sha256 },
+      { log: join(workEvidence, 'changed.log'), sha256: changedLog.sha256 },
+    ],
+  });
+  f.ctx.flow.blocks.push({
+    kind: 'work',
+    id: 'work',
+    attempts: [
+      {
+        id: 'work',
+        status: 'completed',
+        result: { head: workCommit, tree: workTree },
+        artifacts: { files: { proof } },
+      },
+    ],
   });
   const receipt = keep(f.folder, 'receipt.json', {
     candidate: { commit: head, tree },
@@ -909,17 +1021,38 @@ test('Close delivery record opens offline after checkout and browser fixture cle
   assert.equal(record.closure.autoCloseOptIn, true);
   assert.deepEqual(record.issueCI.checks, hosted);
   assert.equal(record.browser, undefined);
-  const proof = record.proofRevisions;
-  assert.deepEqual(proof.revisions.observedCheckout, {
+  const revisions = record.proofRevisions;
+  assert.deepEqual(revisions.revisions.observedCheckout, {
     commit: record.observedCheckoutRevision,
     tree: f.queue.git('rev-parse', 'HEAD^{tree}'),
   });
-  assert.equal(proof.verificationRerun, false);
-  assert.equal(proof.items.find(({ id }) => id === results.sha256).source.commit, head);
-  assert.equal(proof.items.find(({ id }) => id === results.sha256).status, 'different-candidate');
+  assert.equal(revisions.verificationRerun, false);
+  assert.equal(revisions.items.find(({ id }) => id === results.sha256).source.commit, head);
+  assert.equal(revisions.items.find(({ id }) => id === results.sha256).status, 'different-candidate');
+  assert.equal(record.workProof.attempts[0].status, 'different-tree');
+  const workRow = revisions.items.find(({ id }) => id === proof.sha256);
+  assert.equal(workRow.relationship, 'different-tree');
+  assert.deepEqual(workRow.source, { commit: workCommit, tree: workTree });
+  assert.ok(!record.attachments.some(({ sha256 }) => sha256 === unrelatedLog.sha256));
+  assert.ok(!record.attachments.some(({ sha256 }) => sha256 === outsideEvidence.sha256));
+  const retryPaths = [retryAudit, ...retryChecks].map(retryPath);
+  assert.ok(!record.gaps.some(({ reference }) => retryPaths.includes(reference)));
+  const missingRetry = record.gaps.find(({ reference }) => reference === missingRetryLog);
+  assert.equal(missingRetry?.reason, 'missing');
+  assert.deepEqual({ commit: missingRetry.revision, tree: missingRetry.tree }, workRow.source);
+  for (const original of [retryAudit, ...retryChecks, twoRunners, stableSuite, proof]) {
+    const copy = record.attachments.find(({ sha256 }) => sha256 === original.sha256);
+    assert.ok(copy, `Close export is missing ${original.path}`);
+    assert.equal(copy.source, original.path);
+    assert.equal(copy.status, 'verified');
+    assert.ok(copy.path.startsWith(original.sha256 + '.'));
+    assert.deepEqual({ commit: copy.revision, tree: copy.tree }, workRow.source);
+    assert.equal(digest(readFileSync(join(dirname(saved.path), copy.path))), original.sha256);
+  }
   for (const [file, reason, revision] of [
     [missing, 'missing', head],
     [changed, 'digest-mismatch', head],
+    [changedLog, 'digest-mismatch', workCommit],
     [results, 'different-candidate', delivered],
     [otherResults, 'different-candidate', delivered],
   ]) {
