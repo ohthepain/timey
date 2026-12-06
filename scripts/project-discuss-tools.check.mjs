@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
@@ -7,7 +8,7 @@ import { gitFixture } from './git-fixture.mjs';
 import { listAvailableSkills, skillInputs } from './factory-ui/skills.mjs';
 
 function fixture(t) {
-  const { root } = gitFixture(t, 'project-tool-');
+  const { root, git } = gitFixture(t, 'project-tool-');
   mkdirSync(join(root, '.issues/closed'), { recursive: true });
   writeFileSync(join(root, '.issues/triage-labels.md'), '| role | state |\n| closed | closed |\n');
   const calls = [];
@@ -46,7 +47,7 @@ function fixture(t) {
     },
   };
   const tools = createProjectDiscussTools(service, { home: () => home, flows: () => flows });
-  return { root, calls, service, tools, home, flows };
+  return { root, git, calls, service, tools, home, flows };
 }
 
 test('registry exposes callable Home operations and delegates commands to existing controls without issue transcripts', async (t) => {
@@ -98,6 +99,17 @@ test('invalid names, arguments, previews and paused new work are refused before 
     blockId: 'work',
   });
   assert.equal(stopped.action, 'stop');
+});
+
+test('chat can list issue folders with a binary diff larger than the Git output buffer', async (t) => {
+  const f = fixture(t);
+  const asset = join(f.root, 'tracked.bin');
+  writeFileSync(asset, randomBytes(1024 * 1024));
+  f.git('add', 'tracked.bin');
+  f.git('commit', '-qm', 'Track a binary asset');
+  writeFileSync(asset, randomBytes(1024 * 1024));
+  const { folders } = await f.tools.invoke('issues_list', {});
+  assert.ok(folders.some(({ name }) => name === 'Inbox'));
 });
 
 test('explicit closed-issue query and archive use the real storage controls in a disposable project', async (t) => {

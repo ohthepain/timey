@@ -82,6 +82,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     annotationSubmissions: new Map(),
     draggedIssueId: null,
     collapsedFolders: new Set(view.read('flow-collapsed-folders', [])),
+    expandedGitHubFolders: new Set(view.read('flow-expanded-github-folders', [])),
     collapsedIssueSources: readCollapsedIssueSources(),
     collapsedCollections: new Set(view.read('flow-collapsed-collections', ['closed-issues', 'archived-issues'])),
     archivedIssues: null,
@@ -168,6 +169,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     localFolders: () => state.index.folders.filter((folder) => !githubRepository(folder)),
     reload: () => load(true),
     notify: toast,
+    sidebarChanged: renderSidebar,
     showWorkflow: (issue) => navigateWorkspace({ issue }, { replace: true }),
   });
 
@@ -1518,6 +1520,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return block ? activeSpinner(block) : '';
   }
 
+  function issueStatusIndicator(issue, master, descriptionId) {
+    const execution = executionStatusMarkup(issue.executionStatus, descriptionId);
+    if (execution) return { icon: execution, descriptionId };
+    if (master && !master.subIssueOrder) return { icon: '' };
+    const status = issueRowStatus(issue);
+    const progress = issueProgress(issue, master);
+    if (progress) return { icon: progress };
+    if (status === 'running') return { icon: activeSpinner({ kind: 'issue' }) };
+    return { icon: statusIcon(status, status === 'failed' ? '×' : undefined) };
+  }
+
   function sequentialChildBlock(issue, master) {
     const block = master?.activeBlock;
     return block?.sequentialChildId === issue.id ? block : null;
@@ -1579,24 +1592,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     ];
     const { issueGroups, issueBadges } = window.issueGroupUI;
     const row = (issue, collectionId, subIssue = false) => {
-      const status = issueRowStatus(issue);
       const master = progressMaster(issue);
       const locked = master && !master.subIssueOrder;
-      const descriptionId = `${collectionId}-status-${issue.id}`;
-      const execution = executionStatusMarkup(issue.executionStatus, descriptionId);
-      const icon =
-        execution ||
-        (locked ? '' : issueProgress(issue, master) || statusIcon(status, status === 'failed' ? '×' : undefined));
+      const { icon, descriptionId } = issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`);
       const nameId = `${descriptionId}-name`;
-      const description = execution
+      const description = descriptionId
         ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
         : `title="${escape(issue.title)}"`;
-      const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${execution ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></a>`;
+      const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></a>`;
       return locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
         : row;
     };
-    const rows = (items, collectionId = 'open-issues') =>
+    const rows = (items, collectionId) =>
       issueGroups(items, state.attentionFirst)
         .map(
           ({ issue, children }) =>
@@ -1616,7 +1624,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         const name = escape(folder);
         const selected = state.folder === folder;
         const id = 'sidebar-folder-' + encodeURIComponent(folder);
-        const list = sidebarIssueList({ id, label: folder, content: rows(children), hidden: collapsed });
+        const list = sidebarIssueList({ id, label: folder, content: rows(children, id), hidden: collapsed });
         return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div>${list}</section>`;
       })
       .join('');
@@ -1660,8 +1668,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (filtering && !folder.toLowerCase().includes(state.search.toLowerCase())) return '';
     const name = escape(folder);
     const selected = state.folder === folder ? ' aria-current="page"' : '';
-    const repository = escape(githubRepository(folder));
-    return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repository}">${repository}</small></div></section>`;
+    const repository = githubRepository(folder);
+    const repo = escape(repository);
+    const id = 'sidebar-folder-' + encodeURIComponent(folder);
+    const expanded = state.expandedGitHubFolders.has(folder) && !state.collapsedIssueSources.has('github');
+    const content = expanded ? githubIssues.sidebarFolderIssues(folder, repository) : '';
+    const list = sidebarIssueList({ id, label: folder, content, hidden: !expanded });
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small></div>${list}</section>`;
   }
 
   function canMoveSidebarIssue(id, target) {
@@ -1781,6 +1794,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   window.addEventListener('factory-archive-updated', loadArchive);
 
   $('issue-list').addEventListener('click', (event) => {
+    const githubFolder = event.target.closest('[data-toggle-github-folder]');
+    if (githubFolder) {
+      const folder = githubFolder.dataset.toggleGithubFolder;
+      if (!state.expandedGitHubFolders.delete(folder)) state.expandedGitHubFolders.add(folder);
+      view.write('flow-expanded-github-folders', [...state.expandedGitHubFolders]);
+      renderSidebar();
+      $('issue-list')
+        .querySelector(`[data-toggle-github-folder="${CSS.escape(folder)}"]`)
+        ?.focus();
+      return;
+    }
     const toggle = event.target.closest('[data-toggle-issue-source]');
     if (toggle) {
       const source = toggle.dataset.toggleIssueSource;
@@ -1805,8 +1829,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `${issue.issueNumber == null ? '' : `#${issue.issueNumber} `}${issue.title ?? issue.id}`;
   }
 
-  function issueLink(issue) {
-    return `<a href="?issue=${encodeURIComponent(issue.id)}" data-open-folder-issue="${escape(issue.id)}" data-issue="${escape(issue.id)}" draggable="true">${escape(issueLabel(issue))}</a>`;
+  function issueLink(issue, indicator) {
+    const label = escape(issueLabel(issue));
+    const id = indicator?.descriptionId;
+    const description = id ? ` aria-label="${label}" aria-describedby="${escape(id)}"` : '';
+    return `<a href="?issue=${encodeURIComponent(issue.id)}" data-open-folder-issue="${escape(issue.id)}" data-issue="${escape(issue.id)}" draggable="true"${description}>${id ? indicator.icon + ' ' : ''}${label}</a>`;
   }
 
   const folderMarkup = new WeakMap();
@@ -1821,9 +1848,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function folderIssueRow(issue, reason, field, children = '') {
     const check = `<input type="checkbox" name="${field}" value="${escape(issue.id)}" id="${field}-${escape(issue.id)}"${field === 'member' ? (folderSelection.issueIds.has(issue.id) ? ' checked' : '') : ' checked'} aria-label="Select ${escape(issueLabel(issue))}" />`;
-    const progress =
-      issueProgress(issue) || (issueRowStatus(issue) === 'running' ? activeSpinner({ kind: 'issue' }) : '');
-    return `<li>${check}<div>${progress} ${issueLink(issue)} ${window.issueGroupUI.issueBadges(issue)}${reason ? `<p>${escape(reason)}</p>` : ''}${children}</div></li>`;
+    const master = progressMaster(issue);
+    const lock = master && !master.subIssueOrder ? progressLock(issue, master) : '';
+    const indicator = issueStatusIndicator(issue, master, `folder-${field}-status-${issue.id}`);
+    const status = indicator.descriptionId ? '' : indicator.icon;
+    return `<li>${check}<div>${lock}${status} ${issueLink(issue, indicator)} ${window.issueGroupUI.issueBadges(issue)}${reason ? `<p>${escape(reason)}</p>` : ''}${children}</div></li>`;
   }
 
   function folderMemberRows(members, reasons) {
@@ -2174,8 +2203,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('graph-scroll').hidden = selected;
     $('graph-region').hidden = selected;
     const repository = !missing && githubRepository(state.folder);
-    const githubIssue = new URL(location.href).searchParams.get('githubIssue');
-    githubIssues.setFolder(state.folder, repository, githubIssue);
+    githubIssues.setFolder(state.folder, repository);
     $('issue-folder-content').hidden = !state.folder || missing || Boolean(repository);
     renderFolderDiscuss();
     renderFolderChat(selected && !missing);

@@ -12,6 +12,17 @@ import { annotationToolSchema, annotationTool, annotationTools, issueAnnotations
 import { discussIssueDecision } from './project-discuss-issue-decision.mjs';
 
 const text = z.string().max(16000);
+const folderRemovalTarget = z.union([
+  z.object({ folder: z.string().trim().min(1).max(500) }).strict(),
+  z.object({ userPath: z.string().trim().min(1).max(500) }).strict(),
+]);
+
+function folderRemovalSelection(target) {
+  if ('userPath' in target) return { root: 'user', path: target.userPath };
+  requireThat(target.folder !== '/user', 'Choose a folder inside user, not the user root.');
+  return target;
+}
+
 const id = z
   .string()
   .regex(/^[\w-]+$/)
@@ -221,6 +232,19 @@ export function createProjectDiscussTools(service, options = {}) {
       schema: z.object({ issueId: id, revision: z.number().int().nonnegative(), folder: text.min(1) }).strict(),
       path: '/api/flow-action',
       run: async (input) => receipt(await flows().action({ ...input, action: 'folder' }), 'folder'),
+    },
+    folder_remove_preview: {
+      description:
+        'Check an explicitly named project folder before removal. Pass its exact sidebar issue-folder name, or its path relative to user/ for a regular project folder. Returns the existing removal checks and the basis required by folder_remove. Ask the person to identify the folder if its name is ambiguous.',
+      schema: z.object({ target: folderRemovalTarget }).strict(),
+      run: ({ target }) => flows().previewFolderDeletion(folderRemovalSelection(target)),
+    },
+    folder_remove: {
+      description:
+        'Move a project folder and its contents to Trash only when the person explicitly asks to remove that exact folder. First call folder_remove_preview for the same target and pass its current basis only if canDelete is true. Assigned Factory issues and the default folder are protected. A GitHub-backed folder is removed locally, and issues in its GitHub repository are unaffected. Report the actual result.',
+      schema: z.object({ target: folderRemovalTarget, basis: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+      path: '/api/folder-delete',
+      run: ({ target, basis }) => flows().deleteFolder({ ...folderRemovalSelection(target), basis }),
     },
     issue_group_preview: {
       description:

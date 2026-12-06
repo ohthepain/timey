@@ -26,12 +26,20 @@ runs:
         node-version-file: .nvmrc
         cache: pnpm
     - name: Install dependencies
+      id: install-dependencies
       shell: bash
-      run: pnpm install --frozen-lockfile
+      run: |
+        started=$(node -p 'Date.now()')
+        pnpm install --frozen-lockfile
+        printf 'duration-ms=%s\n' "$(( $(node -p 'Date.now()') - started ))" >> "$GITHUB_OUTPUT"
     - name: Install browser
+      id: install-browser
       if: ${{ !startsWith(inputs.suite, 'non-browser-') }}
       shell: bash
-      run: pnpm exec playwright-cli install-browser chromium --with-deps
+      run: |
+        started=$(node -p 'Date.now()')
+        pnpm exec playwright-cli install-browser chromium --with-deps
+        printf 'duration-ms=%s\n' "$(( $(node -p 'Date.now()') - started ))" >> "$GITHUB_OUTPUT"
     - name: Resolve comparison base
       id: base
       shell: bash
@@ -64,6 +72,9 @@ runs:
       env:
         AUDIT_BASE: ${{ steps.base.outputs.revision }}
         VERIFY_SUITE: ${{ inputs.suite }}
+        TIMEY_CI_DEPENDENCY_INSTALL_MS: ${{ steps.install-dependencies.outputs.duration-ms }}
+        TIMEY_CI_BROWSER_INSTALL_MS: ${{ steps.install-browser.outputs.duration-ms }}
+        TIMEY_CI_COVERAGE_OUTPUT: ${{ github.workspace }}/.issues/evidence/coverage/${{ inputs.suite }}
         TIMEY_FALLOW_ENFORCE: '1'
         TIMEY_FALLOW_WARNINGS: error
       run: |
@@ -82,6 +93,25 @@ runs:
           printf 'duration-ms=%s\n' "${elapsed/./}" >> "$GITHUB_OUTPUT"
         fi
         exit "$status"
+    - name: Retain PR repair coverage
+      if: always() && inputs.suite == 'early'
+      continue-on-error: true
+      shell: bash
+      run: |
+        source="$GITHUB_WORKSPACE/.issues/repair-first-coverage"
+        output="$GITHUB_WORKSPACE/.issues/evidence/coverage/early"
+        if [ -d "$source" ]; then
+          mkdir -p "$output/node"
+          cp -R "$source/." "$output/node/"
+          node --input-type=module - "$output" <<'JS'
+        import { realpathSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        writeFileSync(join(process.argv[2], 'snapshot.json'), JSON.stringify({
+          root: realpathSync(process.env.GITHUB_WORKSPACE),
+          revision: process.env.GITHUB_SHA,
+        }));
+        JS
+        fi
     - name: Collect verification command duration
       id: timing
       if: always()
@@ -94,6 +124,16 @@ runs:
           elapsed=$((10#${REPAIR_DURATION_MS:-0} + 10#${VERIFY_DURATION_MS:-0}))
           printf 'duration-ms=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"
         fi
+    - name: Retain Flow browser timings
+      if: always() && startsWith(inputs.suite, 'flow-browser-')
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: verify-browser-timings-${{ inputs.suite }}-${{ github.run_attempt }}
+        path: .issues/verify-timing/flow-browser.json
+        include-hidden-files: true
+        if-no-files-found: warn
+
     - name: Show exact verification failures
       if: failure()
       shell: bash

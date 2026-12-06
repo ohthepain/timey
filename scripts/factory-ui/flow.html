@@ -251,6 +251,13 @@
     <script src="/sidebar-files-ui.js" defer></script>
     <script src="/view-inspection.js" defer></script>
     <style>
+      [data-github-issue-view] .folder-landing-heading,
+      [data-github-issue-view] #folder-settings-panel,
+      [data-github-issue-view] #github-folder-toolbar,
+      [data-github-issue-view] #github-issue-move,
+      [data-github-issue-view] #github-issue-list {
+        display: none;
+      }
       .sidebar-folder-row .issue-source-toggle {
         width: auto;
       }
@@ -1373,7 +1380,8 @@
                 aria-label="Folder settings"
               ></section>
               <section id="github-issue-folder" class="folder-details" aria-label="GitHub issues" hidden>
-                <div class="folder-controls">
+                <a id="github-issue-back" class="small-button" hidden>Back to folder</a>
+                <div id="github-folder-toolbar" class="folder-controls">
                   <a id="github-issue-repository" target="_blank" rel="noopener noreferrer"></a>
                   <button class="small-button" id="github-issue-refresh" type="button">Refresh GitHub issues</button>
                   <button class="small-button" id="github-issue-create" type="button">New GitHub issue</button>
