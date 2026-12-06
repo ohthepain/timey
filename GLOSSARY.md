@@ -211,8 +211,12 @@ number.
 
 **Issue folder**:
 A project folder configured to show assigned issues and issue actions alongside
-its files. Every issue belongs to a folder, and its report lives in the queue.
+its files. Factory issue reports live in the queue.
 _Avoid_: Issue group
+
+**GitHub-backed issue folder**:
+An issue folder whose `folder.md` names one GitHub repository. GitHub stores its
+issues, comments, and parent-child links.
 
 **Project Issues view**:
 A project-level view of issues across issue folders, with filtering and bulk

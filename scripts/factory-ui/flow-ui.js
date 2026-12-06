@@ -140,6 +140,22 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   let inspectorRender;
   let folderConfig = null;
   let strategyFolder = null;
+  const githubIssues = window.createGitHubIssuesUI({
+    $,
+    post,
+    escape,
+    localFolders: () => state.index.folders.filter((folder) => !githubRepository(folder)),
+    reload: () => load(true),
+    notify: toast,
+  });
+
+  function githubRepository(folder) {
+    if (!folder) return;
+    const repositories = state.index.githubIssueFolders || {};
+    if (Object.hasOwn(repositories, folder)) return repositories[folder];
+    if (folderConfig?.folder?.name === folder) return folderConfig.folder.githubRepository;
+  }
+
   const folderSettingsUI = window.createFolderSettingsUI({
     container: $('folder-settings-panel'),
     omitFields: ['selection_strategy'],
@@ -991,7 +1007,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders } = await waitForFlowResponse((signal) => json('/api/flow', { signal }), 15_000);
+      const { issues, folders, githubIssueFolders } = await waitForFlowResponse(
+        (signal) => json('/api/flow', { signal }),
+        15_000
+      );
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1001,6 +1020,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         return;
       state.index.issues = withSelectedRow(issues, state.view);
       state.index.folders = folders;
+      state.index.githubIssueFolders = githubIssueFolders;
       render();
     } catch {
       return;
@@ -1543,6 +1563,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         .join('');
     const groups = folders
       .map((folder) => {
+        if (githubRepository(folder)) return githubSidebarFolder(folder, filtering);
         const children = issues
           .filter((issue) => issue.folder === folder && issue.status !== 'closed')
           .sort((a, b) => (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || b.id.localeCompare(a.id));
@@ -1592,11 +1613,22 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
   }
 
+  function githubSidebarFolder(folder, filtering) {
+    if (filtering && !folder.toLowerCase().includes(state.search.toLowerCase())) return '';
+    const name = escape(folder);
+    const selected = state.folder === folder ? ' aria-current="page"' : '';
+    return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a></div></section>`;
+  }
+
   function canMoveSidebarIssue(id, target) {
+    if (githubIssues.isGitHubRow(id)) return githubIssues.canDrop(target);
     const issue = state.index.issues.find((row) => row.id === id);
-    if (state.pending || !issue || issue.status === 'closed' || issue.readOnly) return false;
+    if (state.pending || !issue || issue.readOnly) return false;
     if (issue.activeBlock && (!issue.groupingStarted || (target && !target.issueMasterDrop))) return false;
     if (!target) return true;
+    const folder = target.issueFolderDrop;
+    if (folder && githubRepository(folder)) return !issue.folderLocked;
+    if (issue.status === 'closed') return false;
     if (target.issueNightDrop !== undefined) return projectHome.canAddNightIssue(id);
     if (target.issueMasterDrop) {
       const master = state.index.issues.find((row) => row.id === target.issueMasterDrop);
@@ -1610,7 +1642,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         master.folder === issue.folder
       );
     }
-    const folder = target.issueFolderDrop;
     return (
       Boolean(folder) && (issue.masterId || issue.folder !== folder) && (!issue.folderLocked || issue.folder === folder)
     );
@@ -1618,11 +1649,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function moveSidebarIssue(issueId, target) {
     if (!canMoveSidebarIssue(issueId, target)) return;
+    const folder = target.issueFolderDrop;
+    if (githubIssues.isGitHubRow(issueId)) return githubIssues.moveRow(issueId, folder);
+    if (folder && githubRepository(folder)) {
+      const issueIds = folderSelection.issueIds.has(issueId) ? [...folderSelection.issueIds] : [issueId];
+      return githubIssues.reviewMove({ folder, issueIds });
+    }
     if (target.issueNightDrop !== undefined) return projectHome.addNightIssue(issueId);
     const issue = state.index.issues.find((row) => row.id === issueId);
     const master = state.index.issues.find((row) => row.id === target.issueMasterDrop);
     const source = state.index.issues.find((row) => row.id === issue.masterId);
-    const folder = target.issueFolderDrop;
     let result;
     if (source) {
       result = await action(
@@ -2000,7 +2036,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function loadFolderStrategies() {
     const folder = state.folder;
-    if (!folder || folderConfig?.kind === 'broken' || strategyFolder === folder) return;
+    if (!folder || githubRepository(folder) || folderConfig?.kind === 'broken' || strategyFolder === folder) return;
     strategyFolder = folder;
     try {
       const result = await json('/api/folder-strategies?' + new URLSearchParams({ folder }));
@@ -2083,13 +2119,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     workspace.closest('.workspace').querySelector('.inspector').hidden = selected;
     $('graph-scroll').hidden = selected;
     $('graph-region').hidden = selected;
-    $('issue-folder-content').hidden = !state.folder || missing;
+    const repository = !missing && githubRepository(state.folder);
+    githubIssues.setFolder(state.folder, repository);
+    $('issue-folder-content').hidden = !state.folder || missing || Boolean(repository);
     renderFolderDiscuss();
     renderFolderChat(selected && !missing);
     if (!selected) return;
-    $('folder-workspace-title').textContent = folderConfig?.folder?.label || state.fileFolder?.name || state.folder;
+    const title = $('folder-workspace-title');
+    title.textContent = folderConfig?.folder?.label || state.fileFolder?.name || state.folder;
+    title.toggleAttribute('data-github-backed', Boolean(repository));
     if (missing) return;
     folderSettingsUI.setLocation(folderLocation());
+    if (repository) return;
     $('issue-folder-content').hidden = !state.folder || folderConfig?.kind === 'plain';
     if (!state.folder || folderConfig?.kind === 'plain') return;
     const { issues, folders } = state.index;
@@ -3405,7 +3446,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const flow = state.view.flow;
     const values = { ...block.data, ...draft() };
     const last = latest(block);
-    const folders = [...new Set([...(state.index.folders || []), ...(flow.folder ? [flow.folder] : [])])];
+    const folders = [...new Set([...(state.index.folders || []), ...(flow.folder ? [flow.folder] : [])])].filter(
+      (folder) => !githubRepository(folder)
+    );
     const definition = state.index.catalog.find((entry) => entry.id === (block.definition ?? block.kind));
     const open = state.view.issue.status !== 'closed';
     const disabled = open ? '' : ' disabled';
@@ -4504,7 +4547,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
             ? state.index.defaultFolder
             : state.index.defaultFolder?.name) ||
           '';
-    const options = state.index.folders || [];
+    const options = state.index.folders.filter((name) => !githubRepository(name));
     $('capture-folder').innerHTML =
       '<option value="" disabled>Choose a folder</option>' +
       options.map((name) => `<option value="${escape(name)}">${escape(name)}</option>`).join('');

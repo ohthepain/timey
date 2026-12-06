@@ -157,7 +157,7 @@ import {
   initializeFolderSettings,
   readFolderSettings,
   readIssueFolderSettings,
-  requireIssueFolder,
+  requireLocalIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
 import { groupChildScopes, groupChildren } from './issue-group.mjs';
@@ -537,7 +537,7 @@ function autoCloseMerge(block, outcome, flow) {
 }
 
 function capturedFolderMetadata(root, folder) {
-  return { folder_id: requireIssueFolder(root, folder).id };
+  return { folder_id: requireLocalIssueFolder(root, folder).id };
 }
 
 function selectedFlowRow(issues, id) {
@@ -1214,6 +1214,11 @@ class IssueFlows {
         ]),
       ],
       issueFolders: folderSettings.map(({ name }) => name),
+      githubIssueFolders: Object.fromEntries(
+        folderSettings
+          .filter(({ githubRepository }) => githubRepository)
+          .map(({ name, githubRepository }) => [name, githubRepository])
+      ),
       folderSettings: requestOnly
         ? []
         : folderSettings.map((folder) => this.folderSettingsView(folder, folderSnapshot)),
@@ -2951,7 +2956,7 @@ class IssueFlows {
   }
   async moveIssueToFolder(issue, flow, name) {
     requireThat(!issue.closed && !issueHasActiveWork(this.service, issue.id), 'Choose an idle, open issue.');
-    const folder = requireIssueFolder(this.service.root, name);
+    const folder = requireLocalIssueFolder(this.service.root, name);
     if (flow.folder === name && issue.folder_id === folder.id) return;
     if (this.service.sharedIssues) this.service.sharedIssues.moveFolder(issue, folder.id);
     else await updateStoredIssueMetadata(this.service.root, issue, { folder_id: folder.id });
@@ -4777,7 +4782,7 @@ class IssueFlows {
     return this.view();
   }
   async capture(input, grouping = null, storage = null) {
-    const folder = requireIssueFolder(
+    const folder = requireLocalIssueFolder(
       this.service.root,
       input.folder || defaultIssueFolder(this.service.root).name
     ).name;

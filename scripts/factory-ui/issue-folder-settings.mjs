@@ -26,6 +26,7 @@ export { validateSettingValue } from './folder-settings-schema.mjs';
 const settingsName = 'folder.md';
 export const inboxFolderId = '759bf44b-f95a-417b-99e3-b4a1dd31555c';
 const folderId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
+const githubRepository = /^[a-z\d][a-z\d-]*\/(?!\.{1,2}$)[a-z\d_.-]+$/i;
 const stat = (path) => lstatSync(path, { throwIfNoEntry: false });
 const skipped = new Set(['node_modules', '.git', '.issues', '.aws', '.ssh']);
 const installed = [resolve(uiDirectory(), '../../factory/system'), resolve(uiDirectory(), '../../.agents/skills')];
@@ -112,15 +113,35 @@ function basicSettings(directory) {
     const matches = [...(record.header?.[2] || '').matchAll(/^id:\s*["']?([\da-f-]{36})["']?\s*(?:#.*)?$/gm)];
     id = matches.length === 1 && folderId.test(matches[0][1]) ? matches[0][1] : null;
   }
+  const github = githubFolderSetting(record.data);
   return {
     id,
     description: record.data?.description,
+    ...github.value,
     isDefaultFolder: record.data?.is_default_folder === true,
     settingsErrors: [
       ...record.errors,
+      ...github.errors,
       ...(!id ? [{ key: 'id', message: 'Restore the stable folder ID before assigning issues.' }] : []),
     ],
   };
+}
+
+function githubFolderSetting({ github_repository: repository, is_default_folder: isDefault } = {}) {
+  if (repository === undefined) return { value: {}, errors: [] };
+  if (!validRepository(repository))
+    return {
+      value: { githubRepository: null },
+      errors: [{ key: 'github_repository', message: 'Set github_repository to one GitHub owner/repository.' }],
+    };
+  return {
+    value: { githubRepository: repository },
+    errors: isDefault === true ? [{ key: 'is_default_folder', message: 'Choose a local folder as the default.' }] : [],
+  };
+}
+
+function validRepository(repository) {
+  return typeof repository === 'string' && githubRepository.test(repository);
 }
 
 function roots(root) {
@@ -260,7 +281,8 @@ export function readFolderSettings(project, directory, { branchChoices = true, s
   const fields = snapshot?.fields ?? folderSettingsFields(root, { branchChoices });
   const record = canConfigure ? readDocument(location.directory) : { exists: false, source: '', errors: [] };
   const basic = record.exists ? basicSettings(location.directory) : null;
-  const folder = descriptor(root, location.directory, basic?.id);
+  const github = githubFolderSetting(record.data);
+  const folder = { ...descriptor(root, location.directory, basic?.id), ...github.value };
   const revision = digest(JSON.stringify([location.directory, record.source]));
   if (!record.exists)
     return {
@@ -279,6 +301,7 @@ export function readFolderSettings(project, directory, { branchChoices = true, s
   const folders = snapshot?.folders ?? readIssueFolderSettings(root, { includeCopies: true, includeBroken: true });
   const errors = [
     ...record.errors,
+    ...github.errors,
     ...fieldErrors(record.data || {}, fields),
     ...inherited.errors,
     ...metadataErrors(record, folder, folders, root),
@@ -437,10 +460,15 @@ export function updateFolderSettings(project, { directory, revision, changes = {
     requireThat(view.revision === revision, 'The settings changed. Reopen them before saving.');
     requireThat(view.kind !== 'plain', 'Create folder.md before editing settings.');
     const record = applyChanges(root, target, view, changes);
-    changeDefault(root, target, record, makeDefault);
+    changeDefault(root, target, record, permittedDefault(record, makeDefault));
     replaceDocument(record, record.doc);
     return readFolderSettings(root, target);
   });
+}
+
+function permittedDefault(record, makeDefault) {
+  requireThat(!makeDefault || record.data.github_repository === undefined, 'Choose a local folder as the default.');
+  return makeDefault;
 }
 
 export function previewFolderRepair(project, directory) {
@@ -479,6 +507,15 @@ export function requireIssueFolder(project, name, folders) {
   );
   requireThat(folder, 'Choose an existing issue folder.');
   requireAvailableDirectory(folder.directory);
+  return folder;
+}
+
+export function requireLocalIssueFolder(project, name, folders) {
+  const folder = requireIssueFolder(project, name, folders);
+  requireThat(
+    !Object.hasOwn(folder, 'githubRepository'),
+    'Use the GitHub folder move or create controls for this folder.'
+  );
   return folder;
 }
 

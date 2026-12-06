@@ -44,6 +44,7 @@ import { outputHistory } from './output-history.mjs';
 import { changePriority } from './issue-priority.mjs';
 import { changeImplementationOrder } from './implementation-order-route.mjs';
 import { assignIssueFolder, createIssueFolder } from './issue-folders.mjs';
+import { GitHubIssueFolders } from './github-issues.mjs';
 import { editProjectIssues } from './project-issues-bulk.mjs';
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
@@ -616,6 +617,8 @@ async function mutation(service, path, value, onStorageProgress, origin) {
   await requireEditableMutation(service, path, value);
   if (!mayFinishWhilePaused(path, value)) service.serverControl?.allow(path, value);
   const routes = {
+    '/api/github-issues': () =>
+      (service.githubIssueFolders ??= new GitHubIssueFolders(service, { flows: () => flows(service) })).action(value),
     '/api/issue-store-recovery': () => recoverOwnership(service, value),
     '/api/issue-store-action': () => storeAction(service, value),
     '/api/ai-text-bro': () => simplifyAIText(service, value),
@@ -1370,6 +1373,7 @@ function readResource(service, request, response, owner) {
     '/project-home.css': 'project-home.css',
     '/closure-review.css': 'closure-review.css',
     '/issue-folder-drag-ui.js': 'issue-folder-drag-ui.js',
+    '/github-issues-ui.js': 'github-issues-ui.js',
     '/sidebar-files-ui.js': 'sidebar-files-ui.js',
     '/markdown-editor-ui.js': 'markdown-editor-ui.js',
     '/markdown-draft-edit.mjs': 'markdown-draft-edit.mjs',

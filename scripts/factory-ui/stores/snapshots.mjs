@@ -15,7 +15,7 @@ import { cleanupDeletedCache } from './deletion-cache.mjs';
 import { validIdentity, assertStoreState, inputDigest } from './coordination.mjs';
 import { fileGeneration } from '../file-read-cache.mjs';
 
-const locations = { open: '.issues', closed: '.issues/closed', archive: '.issues/archive' };
+const locations = { open: '.issues', closed: '.issues/closed', archive: '.issues/archive', github: '.issues/github' };
 const snapshotPath = (root) => join(root, '.issues/store-runtime/snapshot.json');
 const bytesHash = (body) => createHash('sha256').update(body).digest('hex');
 const snapshotCache = new Map();

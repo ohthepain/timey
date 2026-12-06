@@ -100,7 +100,7 @@ function issueProvider(records) {
         typeof operationId === 'string' && operationId.length > 0,
         'An issue write requires its operation identity.'
       );
-      assertStore(['open', 'closed', 'archive'].includes(location), 'Invalid issue location.');
+      assertStore(['open', 'closed', 'archive', 'github'].includes(location), 'Invalid issue location.');
       assertStore(
         typeof report === 'string' || Buffer.isBuffer(report) || report instanceof Uint8Array,
         'An issue report must contain exact text or bytes.'
