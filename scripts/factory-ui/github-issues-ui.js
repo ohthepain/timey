@@ -113,7 +113,7 @@ function createGitHubIssueMove({ $, post, escape, moved, notify }) {
   };
 }
 
-window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }) => {
+window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, sidebarChanged }) => {
   const panel = $('github-issue-folder');
   const list = $('github-issue-list');
   const detail = $('github-issue-detail');
@@ -125,8 +125,39 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
   const create = $('github-issue-create');
   let active;
   let location;
+  const sidebar = new Map();
+  const folderKey = (folder, repository) => JSON.stringify([folder, repository]);
   const dragId = (number) => 'github-issue:' + number;
   const label = ({ number, title }) => `#${number} ${title}`;
+  const githubMark =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub issue" focusable="false"><use href="#github-mark"></use></svg>';
+
+  function sidebarFolderIssues(folder, repository) {
+    const key = folderKey(folder, repository);
+    if (!sidebar.has(key)) void loadSidebarFolder(key, folder);
+    const { issues, message } = sidebar.get(key);
+    return (
+      issues.map((issue) => sidebarIssue(folder, issue)).join('') || `<p class="sidebar-empty">${escape(message)}</p>`
+    );
+  }
+
+  async function loadSidebarFolder(key, folder) {
+    const loading = { issues: [], message: 'Loading saved issues…' };
+    sidebar.set(key, loading);
+    const result = await post('github-issues', { action: 'view', folder }).then(
+      ({ issues }) => ({ issues, message: 'No saved issues.' }),
+      (error) => ({ issues: [], message: error.message })
+    );
+    if (sidebar.get(key) !== loading) return;
+    sidebar.set(key, result);
+    sidebarChanged();
+  }
+
+  function sidebarIssue(folder, issue) {
+    const query = new URLSearchParams({ folder, githubIssue: issue.number });
+    const issueState = issue.state === 'closed' ? 'Closed' : 'Open';
+    return `<a class="issue-row" href="?${escape(query.toString())}">${githubMark}<span class="issue-name">${escape(label(issue))}</span><small class="muted">${issueState}</small></a>`;
+  }
 
   function showError(message) {
     error.textContent = message;
@@ -146,6 +177,8 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
 
   function replaceIssues(current, result) {
     current.issues = result.issues;
+    sidebar.set(current.key, { issues: result.issues, message: 'No saved issues.' });
+    sidebarChanged();
     const existing = new Set(current.issues.map(({ number }) => number));
     current.selected = new Set([...current.selected].filter((number) => existing.has(number)));
     if (current.number && !existing.has(current.number)) {
@@ -169,7 +202,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     const { number, state } = issue;
     return `<li data-issue="${escape(dragId(number))}" data-github-issue-row draggable="true">
       <input type="checkbox" value="${escape(number)}" aria-label="Select ${escape(label(issue))}"${selected.has(number) ? ' checked' : ''} />
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub issue" focusable="false"><use href="#github-mark"></use></svg>
+      ${githubMark}
       <button class="small-button" type="button" data-github-number="${escape(number)}">${escape(label(issue))}</button>
       <span class="muted">${state === 'closed' ? 'Closed' : 'Open'}${parent ? ` · Sub-issue of #${escape(parent)}` : ''}</span>
     </li>`;
@@ -207,11 +240,11 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
   }
 
   function setFolder(folder, repository) {
-    const key = JSON.stringify([folder, repository]);
+    const key = folderKey(folder, repository);
     if (key === location) return;
     location = key;
     panel.hidden = !repository;
-    active = repository ? { folder, issues: [], selected: new Set() } : null;
+    active = repository ? { key, folder, issues: [], selected: new Set() } : null;
     if (!active) return;
     panel.removeAttribute('aria-busy');
     detail.hidden = moveForm.hidden = true;
@@ -219,7 +252,14 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     const link = $('github-issue-repository');
     link.textContent = repository;
     link.href = 'https://github.com/' + repository.split('/').map(encodeURIComponent).join('/');
-    void act(readIssues, 'Loading saved issues…');
+    void act(readFolder, 'Loading saved issues…');
+  }
+
+  async function readFolder(current, request) {
+    await readIssues(current, request);
+    const number = Number(new URLSearchParams(window.location.search).get('githubIssue'));
+    if (active === current && current.issues.some((issue) => issue.number === number))
+      await readDetails(current, request, number);
   }
 
   function fields(issue = {}) {
@@ -370,6 +410,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     escape,
     notify,
     moved: async (folder) => {
+      sidebar.clear();
       await reload();
       if (folder && active?.folder === folder) await act(readIssues, 'Loading saved issues…');
     },
@@ -416,6 +457,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
 
   return {
     setFolder,
+    sidebarFolderIssues,
     reviewMove,
     isGitHubRow: (id) => id.startsWith('github-issue:'),
     canDrop: (target) => !active?.pending && (!target || localFolders().includes(target.issueFolderDrop)),

@@ -118,9 +118,23 @@ async function refreshIssues(page) {
   const sidebar = page.locator('#issue-list');
   const link = sidebar.getByRole('link', { name: folder, exact: true });
   assert.equal(await link.locator('em').evaluate((node) => getComputedStyle(node).fontStyle), 'italic');
-  await link.click();
+  const caret = sidebar.getByRole('button', { name: 'Expand ' + folder, exact: true });
+  const factoryFolder = sidebar.getByRole('link', { name: new RegExp('^' + localFolder) });
+  const factoryName = await factoryFolder.locator('.issue-folder-name').boundingBox();
+  assert.equal((await link.locator('.issue-folder-name').boundingBox()).x, factoryName.x);
+  await caret.click();
+  const sidebarIssue = sidebar.getByRole('link', { name: /#11 Native parent/ });
+  await sidebarIssue.waitFor();
+  await sidebar.getByRole('button', { name: 'Collapse ' + folder, exact: true }).click();
+  assert.equal(await sidebarIssue.isVisible(), false);
+  await caret.click();
+  await sidebarIssue.click();
   const panel = page.getByRole('region', { name: 'GitHub issues', exact: true });
-  await panel.getByText('Stale issue', { exact: false }).waitFor();
+  await row(page, 99).waitFor();
+  await page
+    .locator('#github-issue-detail')
+    .getByRole('heading', { name: /Native parent/ })
+    .waitFor();
   assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
   assert.match(await row(page, 11).innerText(), /Open/);
   assert.match(await row(page, 12).innerText(), /Closed/);
@@ -134,12 +148,14 @@ async function refreshIssues(page) {
   await refresh.click();
   await row(page, 13).waitFor();
   await row(page, 99).waitFor({ state: 'detached' });
+  await page.locator('#github-issue-folder[aria-busy="false"]').waitFor();
   assert.equal(await panel.getByRole('alert').isVisible(), false);
   assert.match(await row(page, 12).innerText(), /Closed/);
 }
 
 async function editIssue(page, calls) {
   await row(page, 11).getByRole('button').click();
+  await page.locator('#github-issue-folder[aria-busy="false"]').waitFor();
   const detail = page.getByRole('region', { name: 'GitHub issue details' });
   const newTitle = 'Edited GitHub parent';
   const fields = {

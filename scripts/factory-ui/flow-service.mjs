@@ -4754,6 +4754,7 @@ class IssueFlows {
       await this.trashDirectory(target.path);
       const files = new SidebarFiles(this.service.root);
       if (files.pins().some(({ id }) => id === input.root)) files.change({ action: 'remove', root: input.root });
+      this.service.flowChanges?.notify('inbox');
       return { trashed: true };
     });
   }

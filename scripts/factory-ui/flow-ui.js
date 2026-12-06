@@ -82,6 +82,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     annotationSubmissions: new Map(),
     draggedIssueId: null,
     collapsedFolders: new Set(view.read('flow-collapsed-folders', [])),
+    expandedGitHubFolders: new Set(view.read('flow-expanded-github-folders', [])),
     collapsedIssueSources: readCollapsedIssueSources(),
     collapsedCollections: new Set(view.read('flow-collapsed-collections', ['closed-issues', 'archived-issues'])),
     archivedIssues: null,
@@ -168,6 +169,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     localFolders: () => state.index.folders.filter((folder) => !githubRepository(folder)),
     reload: () => load(true),
     notify: toast,
+    sidebarChanged: renderSidebar,
   });
 
   function githubRepository(folder) {
@@ -1403,6 +1405,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       issue,
       block,
       folder,
+      githubIssue: null,
       fileRoot: fileFolder?.root,
       filePath: fileFolder?.path,
       projectTab: projectTab === 'home' ? null : projectTab,
@@ -1653,8 +1656,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (filtering && !folder.toLowerCase().includes(state.search.toLowerCase())) return '';
     const name = escape(folder);
     const selected = state.folder === folder ? ' aria-current="page"' : '';
-    const repository = escape(githubRepository(folder));
-    return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repository}">${repository}</small></div></section>`;
+    const repository = githubRepository(folder);
+    const repo = escape(repository);
+    const id = 'sidebar-folder-' + encodeURIComponent(folder);
+    const expanded = state.expandedGitHubFolders.has(folder) && !state.collapsedIssueSources.has('github');
+    const content = expanded ? githubIssues.sidebarFolderIssues(folder, repository) : '';
+    const list = sidebarIssueList({ id, label: folder, content, hidden: !expanded });
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small></div>${list}</section>`;
   }
 
   function canMoveSidebarIssue(id, target) {
@@ -1774,6 +1782,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   window.addEventListener('factory-archive-updated', loadArchive);
 
   $('issue-list').addEventListener('click', (event) => {
+    const githubFolder = event.target.closest('[data-toggle-github-folder]');
+    if (githubFolder) {
+      const folder = githubFolder.dataset.toggleGithubFolder;
+      if (!state.expandedGitHubFolders.delete(folder)) state.expandedGitHubFolders.add(folder);
+      view.write('flow-expanded-github-folders', [...state.expandedGitHubFolders]);
+      renderSidebar();
+      $('issue-list')
+        .querySelector(`[data-toggle-github-folder="${CSS.escape(folder)}"]`)
+        ?.focus();
+      return;
+    }
     const toggle = event.target.closest('[data-toggle-issue-source]');
     if (toggle) {
       const source = toggle.dataset.toggleIssueSource;
