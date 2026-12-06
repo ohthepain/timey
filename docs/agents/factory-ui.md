@@ -728,6 +728,14 @@ note conversation offers actions based on the saved note and its neighbors.
 The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
+In Project Discuss, click **New folder** beside **Factory Issues**, enter a
+folder name, and click **Create folder**. You can also ask in chat, for example,
+“Create an issue folder named Release planning.”
+Both methods create a top-level issue folder that inherits the project's folder
+settings. You can select the new folder as an issue destination immediately.
+When an older Codex chat resumes, Discuss keeps its transcript and starts a
+provider thread that has the folder tool.
+
 In Project Discuss, name an open, approved issue and a configured reason to close
 it. You can include details to save with the reason. If required child proof is
 outstanding, Discuss shows the issue, reason, and outstanding checks. Select

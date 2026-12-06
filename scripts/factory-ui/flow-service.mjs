@@ -4786,11 +4786,12 @@ class IssueFlows {
     if (existsSync(path)) unlinkSync(path);
     return { migratedFolders: [...ids.keys()], migratedIssues: legacy.length, ...(await this.view()) };
   }
-  createFolder(input) {
+  async createFolder(input) {
     const name = folderName(input.name);
     requireThat(name, 'Enter a folder name.');
-    createIssueFolderSettings(this.service.root, name, { repository: input.repository ?? null });
-    return this.view();
+    if (input.topLevel) requireThat(!name.includes('/'), 'Enter a folder name without a path.');
+    const { id } = createIssueFolderSettings(this.service.root, name, { repository: input.repository ?? null });
+    return { ...(await this.view()), createdFolder: { id, name } };
   }
   async capture(input, grouping = null, storage = null) {
     const folder = requireLocalIssueFolder(
