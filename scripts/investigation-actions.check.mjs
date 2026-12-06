@@ -196,6 +196,7 @@ void test('Investigate reads exact-attempt job phases and retained partial Flow 
     revision: '1'.repeat(40),
     tree: '2'.repeat(40),
     part: '2b',
+    setupMs: { dependencyInstall: 30000, browserInstall: 45000 },
     elapsedMs: 92,
     completed: false,
     scenarios: [
@@ -255,6 +256,13 @@ void test('Investigate reads exact-attempt job phases and retained partial Flow 
   const runPath = '/repos/example/factory/actions/runs/' + request.runId;
   const artifactPath = runPath + '/artifacts?name=' + artifact.name;
   assert.deepEqual(reads, [runPath + '/attempts/2/jobs?per_page=100', artifactPath, artifactPath]);
+
+  writeFileSync(join(bin, 'flow-browser.json'), JSON.stringify({ ...timing, setupMs: undefined }));
+  const secondRead = createInvestigationActions(service, { signal: new AbortController().signal });
+  const withoutSetup = await secondRead.tools.invoke('github_actions_read', input);
+  assert.equal(withoutSetup.status, 'ok');
+  assert.deepEqual(withoutSetup.value.timing.setupMs, { dependencyInstall: null, browserInstall: null });
+  assert.deepEqual(withoutSetup.value.timing.scenarios, timing.scenarios);
 
   retained = [{ ...artifact, name: 'verify-browser-timings-flow-browser-2b-1', expired: true }];
   const old = await invoke({ ...input, attempt: 1 });

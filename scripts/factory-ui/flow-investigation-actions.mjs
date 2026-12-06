@@ -167,6 +167,9 @@ const browserTimingsSchema = z.object({
   revision: gitOid,
   tree: gitOid,
   part: z.enum(flowSuiteParts.map(([, part]) => part)),
+  setupMs: z
+    .object({ dependencyInstall: milliseconds.nullable(), browserInstall: milliseconds.nullable() })
+    .default({ dependencyInstall: null, browserInstall: null }),
   elapsedMs: milliseconds,
   completed: z.boolean(),
   scenarios: z

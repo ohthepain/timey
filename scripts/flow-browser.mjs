@@ -267,6 +267,11 @@ const runStarted = performance.now();
 const results = [];
 const timingsFile = process.env.TIMEY_CI_FLOW_TIMINGS;
 const scenarioTimings = [];
+const { TIMEY_CI_DEPENDENCY_INSTALL_MS: dependencyInstall, TIMEY_CI_BROWSER_INSTALL_MS: browserInstall } = process.env;
+const setupMs = {
+  dependencyInstall: dependencyInstall ? Number(dependencyInstall) : null,
+  browserInstall: browserInstall ? Number(browserInstall) : null,
+};
 
 function saveTimings(completed = false) {
   if (!timingsFile) return;
@@ -275,6 +280,7 @@ function saveTimings(completed = false) {
     revision,
     tree,
     part: ciPart?.split('=')[1],
+    setupMs,
     elapsedMs: Math.round(performance.now() - timingStarted),
     completed,
     scenarios: scenarioTimings,
