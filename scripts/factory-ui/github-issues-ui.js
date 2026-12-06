@@ -115,6 +115,7 @@ function createGitHubIssueMove({ $, post, escape, moved, notify }) {
 
 window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, sidebarChanged }) => {
   const panel = $('github-issue-folder');
+  const back = $('github-issue-back');
   const list = $('github-issue-list');
   const detail = $('github-issue-detail');
   const moveForm = $('github-issue-move');
@@ -239,12 +240,26 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
     if (active === current) replaceIssues(current, result);
   }
 
+  function requestedGitHubIssue() {
+    const number = Number(new URLSearchParams(window.location.search).get('githubIssue'));
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
+  }
+
+  function showIssueRoute(folder, repository, requested) {
+    panel.closest('#folder-workspace').toggleAttribute('data-github-issue-view', Boolean(repository && requested));
+    back.hidden = !requested;
+    back.href = '?' + new URLSearchParams({ folder });
+  }
+
   function setFolder(folder, repository) {
     const key = folderKey(folder, repository);
-    if (key === location) return;
-    location = key;
+    const requested = requestedGitHubIssue();
+    const destination = JSON.stringify([key, requested]);
+    if (destination === location) return;
+    location = destination;
+    showIssueRoute(folder, repository, requested);
     panel.hidden = !repository;
-    active = repository ? { key, folder, issues: [], selected: new Set() } : null;
+    active = repository ? { key, folder, requested, issues: [], selected: new Set() } : null;
     if (!active) return;
     panel.removeAttribute('aria-busy');
     detail.hidden = moveForm.hidden = true;
@@ -257,9 +272,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
 
   async function readFolder(current, request) {
     await readIssues(current, request);
-    const number = Number(new URLSearchParams(window.location.search).get('githubIssue'));
-    if (active === current && current.issues.some((issue) => issue.number === number))
-      await readDetails(current, request, number);
+    if (active === current && current.requested) await openIssue(current, request, current.requested);
   }
 
   function fields(issue = {}) {
@@ -336,6 +349,14 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
     current.number = number;
     detail.hidden = false;
     detail.innerHTML = issueDetails(current, issue, comments);
+  }
+
+  async function openIssue(current, request, number) {
+    await readDetails(current, request, number);
+    if (active !== current) return;
+    const heading = detail.querySelector('h2');
+    heading.tabIndex = -1;
+    heading.focus();
   }
 
   function issueDetails(current, issue, comments) {
@@ -433,10 +454,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
   panel.addEventListener('click', (event) => {
     const button = event.target.closest('[data-github-number]');
     if (!button) return;
-    void act(
-      (current, request) => readDetails(current, request, Number(button.dataset.githubNumber)),
-      'Loading issue…'
-    );
+    void act((current, request) => openIssue(current, request, Number(button.dataset.githubNumber)), 'Loading issue…');
   });
   list.addEventListener('change', (event) => {
     const checkbox = event.target;

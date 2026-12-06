@@ -129,12 +129,13 @@ async function refreshIssues(page) {
   assert.equal(await sidebarIssue.isVisible(), false);
   await caret.click();
   await sidebarIssue.click();
+  const issueHeading = page.locator('#github-issue-detail').getByRole('heading', { name: /Native parent/ });
+  await issueHeading.waitFor();
+  assert.equal(await issueHeading.evaluate((heading) => document.activeElement === heading), true);
+  assert.equal(await page.locator('#github-issue-list').isVisible(), false);
+  await page.getByRole('link', { name: 'Back to folder' }).click();
   const panel = page.getByRole('region', { name: 'GitHub issues', exact: true });
   await row(page, 99).waitFor();
-  await page
-    .locator('#github-issue-detail')
-    .getByRole('heading', { name: /Native parent/ })
-    .waitFor();
   assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
   assert.match(await row(page, 11).innerText(), /Open/);
   assert.match(await row(page, 12).innerText(), /Closed/);
