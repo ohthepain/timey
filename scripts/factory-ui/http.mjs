@@ -1,4 +1,5 @@
 import { chatContext } from './chat-context.mjs';
+import { mergeStoreFailures } from './merge-store-failures.mjs';
 import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { individualBossContribution } from './merged-issue.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
@@ -558,6 +559,7 @@ const independentActions = new Set([
 ]);
 
 const localActions = new Map([
+  ['/api/github-issues', ['view-all']],
   ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen']],
@@ -1136,6 +1138,13 @@ async function read(service, request, response, owner) {
     '/api/project-tests': () => service.telemetry.tests(url.searchParams),
     '/api/project-local-failures': () => service.telemetry.localFailures(url.searchParams),
     '/api/diagnostic-activity': readDiagnosticActivity,
+    '/api/merge-store-failures': () =>
+      mergeStoreFailures(
+        service.root,
+        service.projectStores?.coordination,
+        url.searchParams.get('attempt'),
+        url.searchParams.get('operation')
+      ),
     '/api/codex-quota': async () => {
       if (!providerIsActive(service.root, 'codex')) return { status: 'disabled' };
       const quota = await readCodexQuota({ force: url.searchParams.has('refresh') });

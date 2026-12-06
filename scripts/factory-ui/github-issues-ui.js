@@ -113,10 +113,11 @@ function createGitHubIssueMove({ $, post, escape, moved, notify }) {
   };
 }
 
-window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }) => {
+window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, updated }) => {
   const panel = $('github-issue-folder');
   const list = $('github-issue-list');
   const detail = $('github-issue-detail');
+  const draft = $('github-issue-draft');
   const moveForm = $('github-issue-move');
   const moveFolder = $('github-issue-move-folder');
   const error = $('github-issue-error');
@@ -214,7 +215,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     active = repository ? { folder, issues: [], selected: new Set() } : null;
     if (!active) return;
     panel.removeAttribute('aria-busy');
-    detail.hidden = moveForm.hidden = true;
+    detail.hidden = draft.hidden = moveForm.hidden = true;
     list.replaceChildren();
     const link = $('github-issue-repository');
     link.textContent = repository;
@@ -345,23 +346,25 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     return active && !active.pending && localFolders().includes(folder);
   }
 
-  function nextNumber(current, updated) {
-    return (
-      current.number ??
-      updated.find((issue) => !current.issues.some((previous) => previous.number === issue.number))?.number
-    );
-  }
-
   async function saveIssue(current, request, form) {
     const action = form.dataset.githubAction;
     const result = await request(action === 'state' ? 'edit' : action, {
       number: current.number,
       ...mutations[action](form),
     });
+    updated(current.folder, result);
     if (active !== current) return;
-    const number = nextNumber(current, result.issues);
-    replaceIssues(current, result);
-    if (number) await readDetails(current, request, number);
+    if (action === 'create') return closeDraft();
+    return refreshSelectedIssue(current, request);
+  }
+
+  function closeDraft() {
+    draft.hidden = true;
+    draft.replaceChildren();
+  }
+
+  function refreshSelectedIssue(current, request) {
+    if (current.number) return readDetails(current, request, current.number);
   }
 
   const reviewMove = createGitHubIssueMove({
@@ -378,16 +381,15 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     'click',
     () =>
       void act(async (current, request) => {
-        await readIssues(current, request, 'refresh');
+        updated(current.folder, await request('refresh'));
         if (current.number) await readDetails(current, request, current.number);
       }, 'Refreshing GitHub issues…')
   );
   create.addEventListener('click', () => {
     if (!active || active.pending) return;
-    active.number = null;
-    detail.hidden = false;
-    detail.innerHTML = `<h2>New GitHub issue</h2><form data-github-action="create">${fields()}<button class="small-button" type="submit">Create issue</button></form>`;
-    detail.querySelector('input').focus();
+    draft.hidden = false;
+    draft.innerHTML = `<h2>New GitHub issue</h2><form data-github-action="create">${fields()}<button class="small-button" type="submit">Create issue</button></form>`;
+    draft.querySelector('input').focus();
   });
   panel.addEventListener('click', (event) => {
     const button = event.target.closest('[data-github-number]');
@@ -409,13 +411,17 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     event.preventDefault();
     moveSelection(moveFolder.value);
   });
-  detail.addEventListener('submit', (event) => {
+  panel.addEventListener('submit', (event) => {
+    if (!event.target.dataset.githubAction) return;
     event.preventDefault();
     void act((current, request) => saveIssue(current, request, event.target), 'Saving to GitHub…');
   });
 
   return {
     setFolder,
+    updateSnapshots(folders) {
+      if (active && folders[active.folder]) replaceIssues(active, folders[active.folder]);
+    },
     reviewMove,
     isGitHubRow: (id) => id.startsWith('github-issue:'),
     canDrop: (target) => !active?.pending && (!target || localFolders().includes(target.issueFolderDrop)),

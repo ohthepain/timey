@@ -207,6 +207,18 @@ test('complete refresh imports open and closed issues, drops stale entries and r
     (await action('view')).issues.map(({ title }) => title),
     ['Open', 'Closed']
   );
+  const created = await action('create', { fields: { title: 'Confirmed creation' } });
+  assert.ok(created.issues.some(({ title }) => title === 'Confirmed creation'));
+  assert.ok(
+    (await action('view-all')).folders['GitHub Issues'].issues.some(({ title }) => title === 'Confirmed creation')
+  );
+
+  remote.failList('GitHub unreachable');
+  await second.client.create({ title: 'Remote update' });
+  const result = await action('refresh-all');
+  assert.deepEqual(result.errors, ['GitHub Issues: GitHub unreachable']);
+  assert.ok(result.folders['GitHub Issues'].issues.some(({ title }) => title === 'Confirmed creation'));
+  assert.ok(result.folders['Factory GitHub'].issues.some(({ title }) => title === 'Remote update'));
 });
 
 test('GitHub alone reconstructs a Factory master, its child, their metadata and comments in a clean destination', async (t) => {

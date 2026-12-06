@@ -103,10 +103,20 @@
     </details>`;
   }
 
+  function historicalSkill(skill) {
+    if (!skill) return '';
+    return `<details data-view-key="execution-skill"><summary>Execution skill · ${escape(skill.name)}</summary>
+      <p>${escape(skill.sha256)}</p>
+      <textarea aria-label="Retained skill Markdown" rows="8" readonly>
+${escape(skill.markdown)}</textarea>
+    </details>`;
+  }
+
   function historicalRun(run, issues) {
     const time = new Date(run.startedAt ?? run.updatedAt).toLocaleString();
     return `<details data-view-key="${escape(run.id)}">
       <summary>${escape([run.folder, time, run.status].filter(Boolean).join(' · '))}</summary>
+      ${historicalSkill(run.executionSkill)}
       <ul>${run.issues
         .map(
           (row) => `<li><p>${escape([label(row), row.status, row.summary].filter(Boolean).join(' · '))}</p>
