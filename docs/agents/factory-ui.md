@@ -510,7 +510,12 @@ store assignments on the issue reports. The sidebar lists **GitHub Issues** abov
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
 repository in the creation dialog. Factory shows that repository beside the
 folder name and puts the GitHub logo beside each GitHub issue. Expand a GitHub
-folder to see its saved issues. Select an issue to open its details in Factory.
+folder to see its saved issues. Select an issue to open the full Factory issue
+page with Flow, Chat, Issue settings, Start, Rebuild flow, and the same approval
+checks. Opening the page keeps the issue on GitHub and starts no work. **Open
+on GitHub** opens the authoritative issue. Factory retains its own flow, approval
+and conversation history under a stable ID. Titles, request text, and Close and
+Reopen decisions made from the issue page are saved to GitHub.
 **In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,

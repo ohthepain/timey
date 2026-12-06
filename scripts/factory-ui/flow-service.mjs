@@ -42,6 +42,11 @@ import { discardableWork, discardWorkId } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
+import {
+  githubWorkflowLink,
+  requireCurrentGitHubWorkflow,
+  writeGitHubWorkflowField,
+} from './github-workflow-fields.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
 import { closeDeliveryReference } from './flow-retro-delivery.mjs';
 import {
@@ -850,6 +855,19 @@ class IssueFlows {
     requireThat(issue, 'This issue no longer exists. Choose a saved issue.');
     return issue;
   }
+
+  async refreshGitHubWorkflowRequest(id) {
+    const issue = this.selected(id);
+    if (issue.closed || issueHasActiveWork(this.service, id) || !existsSync(this.store.path(id))) return;
+    const flow = this.read(issue);
+    if (mergedDelivery(flow)) return;
+    const request = requestBlock(flow);
+    const wording = issue.github_issue?.body || issue.title;
+    if (request.data.wording === wording) return;
+    request.data.wording = wording;
+    request.data.wordingChanged = true;
+    await this.saveEdit(flow, new Set(flow.blocks.map(({ id }) => id)), false);
+  }
   read(
     issue,
     catalog = this.catalog.read().entries,
@@ -951,11 +969,13 @@ class IssueFlows {
         readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id && claim.attemptId)
       );
     const approvals = this.agentApprovals(issue.id);
+    const github = githubWorkflowLink(issue);
     return {
       id: issue.id,
       title: issue.title,
       nickname: issueNickname(issue),
-      issueNumber: issue.issueNumber,
+      issueNumber: github?.number ?? issue.issueNumber,
+      github,
       created: issue.created,
       updated: issue.updated,
       state: issue.state,
@@ -1283,7 +1303,8 @@ class IssueFlows {
         title: issue.title,
         nickname: selectedRow.nickname,
         customNickname: issue.nickname ?? null,
-        issueNumber: issue.issueNumber,
+        issueNumber: selectedRow.issueNumber,
+        github: selectedRow.github,
         created: issue.created,
         updated: issue.updated,
         state: issue.state,
@@ -2640,6 +2661,7 @@ class IssueFlows {
       return await this.decidePendingIssue(issue, flow, input);
     }
     this.requireAvailableAction(issue, flow, input.action);
+    await this.requireCurrentWorkflowIssue(issue, input);
     if (input.action === 'pause' || input.action === 'cancel-confirmation') return this.pausePlayback(issue.id, input);
     if (branchActions.has(input.action)) return this.branchOperation(issue, flow, input);
     if (input.action === 'restate-artifact') return this.restateArtifact(flow, input);
@@ -2673,17 +2695,24 @@ class IssueFlows {
     if (['rename-issue', 'edit-issue-nickname'].includes(input.action)) return this.editIssueName(issue, flow, input);
     return this.dispatchBlockAction(issue, flow, input, catalog);
   }
-  dispatchRequestAction(issue, flow, input, catalog) {
+  async dispatchRequestAction(issue, flow, input, catalog) {
     const request = requestBlock(flow);
     const wording = input.action === 'request' ? input.wording : request.data.wording;
     requireThat(
       typeof wording === 'string' && wording.trim() && wording.length <= 24000,
       'Enter Your words in up to 24,000 characters.'
     );
+    if (input.action === 'request' && wording !== request.data.wording)
+      issue = await this.saveGitHubRequestBody(issue, wording);
     if (input.action !== 'run-request')
-      return this.refreshRequest(issue, flow, wording, catalog, { background: input.background === true });
+      return this.refreshRequest(issue, flow, wording, catalog, {
+        background: input.background === true,
+      });
     requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
-    if (input[admittedRunAction]) return this.refreshRequest(issue, flow, wording, catalog, { background: true });
+    if (input[admittedRunAction])
+      return this.refreshRequest(issue, flow, wording, catalog, {
+        background: true,
+      });
     void this.refreshRequest(issue, flow, wording, catalog).catch((error) =>
       this.pause(issue.id, redactValue(error.message))
     );
@@ -2797,6 +2826,7 @@ class IssueFlows {
     requireThat(input.previousTitle === issue.title, 'The issue title changed. Refresh before renaming.');
     if (title !== issue.title) {
       if (!existsSync(this.store.path(issue.id))) await this.store.save(flow, flow.revision);
+      await writeGitHubWorkflowField(this.service, issue, 'title', title);
       await renameStoredIssue(this.service.root, issue, title);
       this.service.flowChanges?.notify('flow', issue.id);
     }
@@ -2873,6 +2903,14 @@ class IssueFlows {
     if (input.action === 'save-reopen-feedback') return this.saveReopenFeedback(input, issue, flow);
     return this.editRequest(issue, flow, input, catalog);
   }
+  async saveGitHubRequestBody(issue, wording) {
+    if (!issue.github_issue?.workflow) return issue;
+    await writeGitHubWorkflowField(this.service, issue, 'body', wording);
+    await updateStoredIssueMetadata(this.service.root, issue, {
+      github_issue: { ...issue.github_issue, body: wording },
+    });
+    return this.selected(issue.id);
+  }
   async editRequest(issue, flow, input, catalog) {
     requireThat(!issue.closed, 'Reopen this issue before editing its request.');
     const editsWording = input.wording !== undefined;
@@ -2891,6 +2929,7 @@ class IssueFlows {
         'Enter Your words in up to 24,000 characters.'
       );
       if (input.wording !== requestBlock(flow).data.wording) {
+        issue = await this.saveGitHubRequestBody(issue, input.wording);
         await this.refreshRequest(issue, flow, input.wording, catalog);
         flow = this.read(this.selected(issue.id), catalog);
       }
@@ -2962,6 +3001,10 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async moveIssueToFolder(issue, flow, name) {
+    requireThat(
+      !issue.github_issue?.workflow,
+      'Use the GitHub folder’s reviewed move to change where this issue is stored.'
+    );
     requireThat(!issue.closed && !issueHasActiveWork(this.service, issue.id), 'Choose an idle, open issue.');
     const folder = requireLocalIssueFolder(this.service.root, name);
     if (flow.folder === name && issue.folder_id === folder.id) return;
@@ -2969,6 +3012,10 @@ class IssueFlows {
     else await updateStoredIssueMetadata(this.service.root, issue, { folder_id: folder.id });
     flow.folder = name;
     await this.store.save(flow, flow.revision);
+  }
+  requireCurrentWorkflowIssue(issue, input) {
+    if (['play', 'start', 'continue', 'run-request'].includes(input.action))
+      return requireCurrentGitHubWorkflow(this.service, issue);
   }
   async dispatchBlockAction(issue, flow, input, catalog) {
     if (input.blockId?.startsWith('target-') && !flow.blocks.some((block) => block.id === input.blockId)) {

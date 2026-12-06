@@ -170,6 +170,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     reload: () => load(true),
     notify: toast,
     sidebarChanged: renderSidebar,
+    showWorkflow: (issue) => navigateWorkspace({ issue }, { replace: true }),
   });
 
   function githubRepository(folder) {
@@ -1416,7 +1417,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     if (conversation) url.searchParams.set('conversation', conversation);
     if (url.href === location.href) return;
-    history.pushState(null, '', url);
+    if (options?.replace) history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
     restoreWorkspace(options);
   }
 
@@ -4403,6 +4405,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issueNumber = $('issue-number');
     issueNumber.hidden = issue?.issueNumber == null;
     issueNumber.textContent = issueNumber.hidden ? '' : `#${issue.issueNumber}`;
+    const githubLink = $('open-issue-on-github');
+    githubLink.hidden = !issue?.github;
+    if (issue?.github) githubLink.href = issue.github.url;
+    else githubLink.removeAttribute('href');
     $('rename-issue').textContent = issue?.title || '';
     $('issue-master-badge').hidden = !issue?.isMaster;
     $('issue-night-run').hidden = !issue?.isMaster;

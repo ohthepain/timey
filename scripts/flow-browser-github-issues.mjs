@@ -10,6 +10,7 @@ const folder = 'GitHub issues fixture';
 const repository = 'fixture/issues';
 const localFolder = 'GitHub transfer destination';
 const localId = '20261206-github-issue-transfer-fixture';
+const githubWorkflowId = '20261206-github-issue-workflow-fixture';
 const parentTitle = 'Native parent';
 const childTitle = 'Native child';
 const standaloneTitle = 'Another open issue';
@@ -65,6 +66,10 @@ function issueFixture() {
   const view = () => ({ repository, issues: [...issues.values()] });
   const commands = {
     view,
+    'open-workflow': ({ number }) => {
+      assert.equal(number, 11);
+      return { issueId: githubWorkflowId };
+    },
     refresh() {
       issues.delete(99);
       issues.set(13, sample(13, standaloneTitle));
@@ -129,11 +134,23 @@ async function refreshIssues(page) {
   assert.equal(await sidebarIssue.isVisible(), false);
   await caret.click();
   await sidebarIssue.click();
-  const issueHeading = page.locator('#github-issue-detail').getByRole('heading', { name: /Native parent/ });
-  await issueHeading.waitFor();
-  assert.equal(await issueHeading.evaluate((heading) => document.activeElement === heading), true);
+  await page
+    .locator('#issue-heading')
+    .getByRole('heading', { name: /Native parent/ })
+    .waitFor();
+  await page.getByRole('tab', { name: 'Flow', exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'Chat', exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'Issue settings', exact: true }).click();
+  await page.locator('#issue-settings').waitFor();
+  await page.getByRole('tab', { name: 'Flow', exact: true }).click();
+  await page.getByRole('button', { name: 'Rebuild flow' }).waitFor();
+  await page.locator('#issue-playback').getByText('Start').waitFor();
+  assert.equal(
+    await page.getByRole('link', { name: 'Open on GitHub' }).getAttribute('href'),
+    'https://github.com/fixture/issues/issues/11'
+  );
   assert.equal(await page.locator('#github-issue-list').isVisible(), false);
-  await page.getByRole('link', { name: 'Back to folder' }).click();
+  await page.locator('#issue-list').getByRole('link', { name: folder, exact: true }).click();
   const panel = page.getByRole('region', { name: 'GitHub issues', exact: true });
   await row(page, 99).waitFor();
   assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
@@ -200,20 +217,6 @@ async function editIssue(page, calls) {
   assert.doesNotMatch(await row(page, 12).innerText(), /Sub-issue of/);
   await attach();
 
-  await detail.getByRole('button', { name: 'Close issue', exact: true }).click();
-  await detail.getByRole('button', { name: 'Reopen issue', exact: true }).waitFor();
-  assert.match(await row(page, 12).innerText(), /Closed · Sub-issue of #11/);
-  await detail.getByRole('button', { name: 'Reopen issue', exact: true }).click();
-  await detail.getByRole('button', { name: 'Close issue', exact: true }).waitFor();
-  assert.deepEqual(
-    calls
-      .filter(({ action, fields }) => action === 'edit' && fields.state)
-      .map(({ number, fields }) => [number, fields.state]),
-    [
-      [11, 'closed'],
-      [11, 'open'],
-    ]
-  );
   assert.match(await row(page, 12).innerText(), /Closed · Sub-issue of #11/);
   return newTitle;
 }
@@ -325,6 +328,12 @@ export async function gitHubIssuesBrowserChecks({ page, project, output, candida
       localId,
       `---\nid: ${localId}\ntitle: Local issue for GitHub\nstate: backlog\nfolder_id: ${folderId}\n---\n\nBrowser fixture.\n`
     );
+    const githubFolder = readIssueFolderSettings(project).find(({ name }) => name === folder);
+    await importBrowserIssue(
+      project,
+      githubWorkflowId,
+      `---\nid: ${githubWorkflowId}\ntitle: ${parentTitle}\nstate: backlog\nfolder_id: ${githubFolder.id}\ngithub_issue:\n  workflow: true\n  number: 11\n  repository: ${repository}\n  body: Original description\n---\n\nOriginal description.\n`
+    );
     await page.goto('/');
     await refreshIssues(page);
     const title = await editIssue(page, fixture.calls);
@@ -338,6 +347,7 @@ export async function gitHubIssuesBrowserChecks({ page, project, output, candida
     await page.goto('about:blank');
     await stop();
     await removeBrowserIssue(project, localId);
+    await removeBrowserIssue(project, githubWorkflowId);
     rmSync(join(project, 'user', folder), { recursive: true, force: true });
     rmSync(join(project, 'user', localFolder), { recursive: true, force: true });
   }

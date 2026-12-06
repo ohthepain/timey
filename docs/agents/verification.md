@@ -398,8 +398,8 @@ checks also reject grouping after its preview's settings change.
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
 the sidebar, reads their `folder.md` files, and checks collapse persistence,
 status views, and the logo beside open and closed GitHub issues. It expands an
-indented GitHub folder, opens the issue in its own view with keyboard focus on
-the issue heading, and returns to the folder. It uses fixture
+indented GitHub folder, opens the full Factory issue page with Flow, Chat,
+Start, and Open on GitHub, and returns to the folder. It uses fixture
 GitHub responses for refresh, edits, and moves.
 The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
 tools against a disposable project, including blocked removal, stale review,
