@@ -2058,7 +2058,7 @@ try {
     await page.locator('#request-form').waitFor();
   });
   await check(folderWorkspaceGroupingCheck, async () => {
-    await ensureBrowserFolderIssue();
+    await ensureBrowserFolderIssue('feature');
     const openFolder = async () => {
       await page.locator('#issue-list a[data-folder="Browser folder"]').click();
       await page.getByRole('heading', { name: 'Browser folder', exact: true }).waitFor();
@@ -2083,6 +2083,7 @@ try {
     await clickAction(page.locator('#folder-form button[type="submit"]'));
     await page.locator('#issue-list [data-create-folder-issue="Scan source"]').click();
     await page.locator('#capture-description').fill('Keep the save button visible after reload.');
+    await page.locator('#capture-type').selectOption('feature');
     const second = await clickAction(page.locator('#capture-submit'));
     await clickAction(page.locator('#issue-folder-locked'));
 
