@@ -199,6 +199,14 @@ prior context. The original conversation's history remains available.
 An explicit request to reconsider an issue's agreed work, retained for review
 before continuing under an approved plan. It is separate from a comment or approval.
 
+**Factory issue**:
+An issue whose authoritative record and lifecycle belong to Factory. Use
+**issue** where the context already makes that ownership clear.
+_Avoid_: Local issue
+
+**GitHub issue**:
+An issue whose authoritative record and lifecycle belong to a GitHub repository.
+
 **Issue priority**:
 The relative urgency of an issue, independent of its lifecycle stage. The
 project’s ordered Issue Priorities list defines adjacent levels and colors;
@@ -210,8 +218,8 @@ the report ID, never reused after deletion, and distinct from a GitHub pull requ
 number.
 
 **Issue folder**:
-A project folder configured to show assigned issues and issue actions alongside
-its files. Factory issue reports live in the queue.
+A project folder for issues from one source, either Factory or a GitHub
+repository.
 _Avoid_: Issue group
 
 **GitHub-backed issue folder**:

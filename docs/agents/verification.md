@@ -395,6 +395,11 @@ own folder settings snapshot, issue overrides stay separate, edits appear in the
 next view, and started work retains its frozen settings. The folder-settings
 checks also reject grouping after its preview's settings change.
 
+`node scripts/flow-browser.mjs --github-issues` creates both folder types through
+the sidebar, reads their `folder.md` files, and checks collapse persistence,
+status views, and the logo beside open and closed GitHub issues. It uses fixture
+GitHub responses for refresh, edits, and moves.
+
 `node --test scripts/factory-server-control.check.mjs` checks that No new actions
 allows chat requests across issue, project, report, temporary, and coordinator
 conversations while work dispatch stays paused. Its HTTP Discuss regression

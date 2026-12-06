@@ -1170,6 +1170,18 @@ class IssueFlows {
     }
   }
 
+  issueFolderIndex(folderSettings) {
+    return {
+      issueFolders: folderSettings.map(({ name }) => name),
+      projectGitHubRepository: bossDeliveryConfig(this.service.root)?.repository ?? null,
+      githubIssueFolders: Object.fromEntries(
+        folderSettings
+          .filter(({ githubRepository }) => githubRepository)
+          .map(({ name, githubRepository }) => [name, githubRepository])
+      ),
+    };
+  }
+
   async view(id, { requestOnly = false, selectedOnly = false, refresh = false } = {}) {
     const { ownership, ...storage } = await this.storageView(id, { refresh });
     const issues = this.issues();
@@ -1213,12 +1225,7 @@ class IssueFlows {
           ...index.map((issue) => issue.folder).filter(Boolean),
         ]),
       ],
-      issueFolders: folderSettings.map(({ name }) => name),
-      githubIssueFolders: Object.fromEntries(
-        folderSettings
-          .filter(({ githubRepository }) => githubRepository)
-          .map(({ name, githubRepository }) => [name, githubRepository])
-      ),
+      ...this.issueFolderIndex(folderSettings),
       folderSettings: requestOnly
         ? []
         : folderSettings.map((folder) => this.folderSettingsView(folder, folderSnapshot)),
@@ -4778,7 +4785,7 @@ class IssueFlows {
   createFolder(input) {
     const name = folderName(input.name);
     requireThat(name, 'Enter a folder name.');
-    createIssueFolderSettings(this.service.root, name);
+    createIssueFolderSettings(this.service.root, name, { repository: input.repository ?? null });
     return this.view();
   }
   async capture(input, grouping = null, storage = null) {

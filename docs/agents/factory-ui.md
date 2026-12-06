@@ -500,11 +500,14 @@ deleting it. Choose a replacement before deleting the default issue folder.
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
-store assignments on the issue reports. **Issues** lists open issue folders
-directly, including configured project folders, followed by the
-**Closed** and **Archived** collections. Each folder shows its
-assigned issues and count. Expand or collapse it with the arrow, select its name
-to open its actions, or use its plus button to create an issue there. Drag an
+store assignments on the issue reports. The sidebar lists **GitHub Issues** above
+**Factory Issues**. Each section remembers its collapsed state. Its **+** creates
+a folder and writes a description in `folder.md`. For GitHub folders, confirm the
+repository in the creation dialog. Factory shows that repository beside the
+folder name and puts the GitHub logo beside each GitHub issue. **In progress**,
+**Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
+folder shows its assigned issues and count. Expand or collapse it with the arrow,
+select its name to open its actions, or use its plus button to create an issue there. Drag an
 open issue onto a folder heading to move it. Every issue belongs to a folder.
 The New issue dialog uses the project's default issue folder. A folder's plus
 button explicitly chooses that folder. Older reports without an assignment belong to

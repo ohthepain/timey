@@ -83,3 +83,6 @@ choices also include Markdown files under `user/selection-strategies/`.
 `is_default_folder` is folder-specific metadata and is deliberately excluded from
 the inherited fields. It never inherits. A missing flag means false. Stable folder
 `id` and optional `description` are also metadata, rather than inherited settings.
+`github_repository` belongs to the individual folder. Use one GitHub
+`owner/repository` to configure a GitHub-backed issue folder. An issue folder
+without `github_repository` contains Factory issues.

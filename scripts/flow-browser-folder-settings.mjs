@@ -176,7 +176,7 @@ export async function flowFolderSettingsBrowserChecks({
     await checkIssueTarget('recent', true);
 
     let source = readFileSync(settingsPath, 'utf8').replace(/^skill:.*\n/m, '');
-    source = source.replace(/\n---\n$/, '\n# Keep this comment.\ncustom_field: retain-me\n---\n');
+    source = source.replace('\n---\n', '\n# Keep this comment.\ncustom_field: retain-me\n---\n');
     writeFileSync(settingsPath, source);
     await page.reload();
     await page.locator('#folder-defaults summary').click();
@@ -186,6 +186,7 @@ export async function flowFolderSettingsBrowserChecks({
     await confirmRepair(/skill: default/);
     source = readFileSync(settingsPath, 'utf8');
     assert.match(source, /# Keep this comment\./);
+    assert.match(source, /This folder contains Factory issues\./);
     assert.equal(metadata(settingsPath).custom_field, 'retain-me');
     assert.equal(metadata(settingsPath).skill, 'default');
     assert.equal(metadata(settingsPath).id, folderId);

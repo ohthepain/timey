@@ -351,8 +351,31 @@ function newSettings(fields, id, values = {}) {
   return lines.join('\n') + '\n---\n';
 }
 
-export function createIssueFolderSettings(project, name, { id: requestedId } = {}) {
+function newIssueFolderSettings(fields, id, repository) {
+  if (!repository) return `${newSettings(fields, id)}\nThis folder contains Factory issues.\n`;
+  const settings = newSettings([{ key: 'github_repository' }, ...fields], id, { github_repository: repository });
+  return `${settings}\nIssues in this folder come from [${repository}](https://github.com/${repository}/issues). Issue edits are saved to GitHub.\n`;
+}
+
+function reuseIssueFolderSettings(root, directory, configured, repository) {
+  requireThat(
+    configured.id && !configured.settingsErrors.length,
+    'Repair the existing folder.md rather than replacing it.'
+  );
+  requireThat(
+    repository === undefined || (configured.githubRepository ?? null) === repository,
+    'This folder already uses a different issue source or GitHub repository.'
+  );
+  requireThat(
+    readIssueFolderSettings(root).some((folder) => folder.id === configured.id),
+    'This folder shares its ID with another folder. Give the copy a new ID.'
+  );
+  return { ...descriptor(root, directory, configured.id), ...configured };
+}
+
+export function createIssueFolderSettings(project, name, { id: requestedId, repository } = {}) {
   const root = realpathSync(project);
+  requireThat(repository == null || validRepository(repository), 'Enter a GitHub repository as owner/repository.');
   requireThat(
     requestedId === undefined || (typeof requestedId === 'string' && folderId.test(requestedId)),
     'Use a valid stable folder ID.'
@@ -365,19 +388,11 @@ export function createIssueFolderSettings(project, name, { id: requestedId } = {
   requireAvailableDirectory(directory);
   mkdirSync(directory, { recursive: true });
   const configured = basicSettings(directory);
-  if (configured) {
-    requireThat(
-      configured.id && !configured.settingsErrors.length,
-      'Repair the existing folder.md rather than replacing it.'
-    );
-    requireThat(
-      readIssueFolderSettings(root).some((folder) => folder.id === configured.id),
-      'This folder shares its ID with another folder. Give the copy a new ID.'
-    );
-    return { ...descriptor(root, directory, configured.id), ...configured };
-  }
+  if (configured) return reuseIssueFolderSettings(root, directory, configured, repository);
   const id = requestedId || (name === 'Inbox' ? inboxFolderId : randomUUID());
-  writeFileSync(join(directory, settingsName), newSettings(folderSettingsFields(root), id), { flag: 'wx' });
+  writeFileSync(join(directory, settingsName), newIssueFolderSettings(folderSettingsFields(root), id, repository), {
+    flag: 'wx',
+  });
   return { ...descriptor(root, directory, id), id };
 }
 

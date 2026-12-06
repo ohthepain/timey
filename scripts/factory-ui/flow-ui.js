@@ -10,12 +10,32 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   const view = window.timeyView;
   const startup = window.factoryIssueStartup;
   const inboxFiltersKey = 'factory.inbox.filters';
+  const issueSourceSectionsKey = 'factory.issue-source-sections';
+  const issueSourceSections = { github: 'GitHub Issues', factory: 'Factory Issues' };
 
   function readInboxFilters() {
     try {
       return JSON.parse(localStorage.getItem(inboxFiltersKey)) ?? {};
     } catch {
       return {};
+    }
+  }
+  function readCollapsedIssueSources() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(issueSourceSectionsKey));
+      return new Set(Array.isArray(saved) ? saved : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function setIssueSourceCollapsed(source, collapsed) {
+    if (collapsed) state.collapsedIssueSources.add(source);
+    else state.collapsedIssueSources.delete(source);
+    try {
+      localStorage.setItem(issueSourceSectionsKey, JSON.stringify([...state.collapsedIssueSources]));
+    } catch {
+      // Collapse still works when browser storage is unavailable.
     }
   }
   function readFileFolder(root, path) {
@@ -62,6 +82,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     annotationSubmissions: new Map(),
     draggedIssueId: null,
     collapsedFolders: new Set(view.read('flow-collapsed-folders', [])),
+    collapsedIssueSources: readCollapsedIssueSources(),
     collapsedCollections: new Set(view.read('flow-collapsed-collections', ['closed-issues', 'archived-issues'])),
     archivedIssues: null,
     collapsedSearchFolders: new Set(),
@@ -1009,7 +1030,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders } = await waitForFlowResponse(
+      const { issues, folders, githubIssueFolders, projectGitHubRepository } = await waitForFlowResponse(
         (signal) => json('/api/flow', { signal }),
         15_000
       );
@@ -1023,6 +1044,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.issues = withSelectedRow(issues, state.view);
       state.index.folders = folders;
       state.index.githubIssueFolders = githubIssueFolders;
+      state.index.projectGitHubRepository = projectGitHubRepository;
       render();
     } catch {
       return;
@@ -1526,6 +1548,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div data-sidebar-list-region${hidden ? ' hidden' : ''}><div id="${listId}" class="folder-items" data-sidebar-list data-view-scroll style="${window.sidebarListResize.listStyle(id)}">${content || placeholder}</div>${grip}</div>`;
   }
 
+  function issueSourceSection(source, folders) {
+    const title = issueSourceSections[source];
+    const collapsed = state.collapsedIssueSources.has(source);
+    const group = `${source}-issue-folders`;
+    const createId = source === 'factory' ? 'new-folder' : 'new-github-folder';
+    return `<section aria-label="${title}"><div class="sidebar-folder-row">
+      <button class="folder-toggle folder-disclosure issue-source-toggle" type="button" data-toggle-issue-source="${source}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${title}" aria-expanded="${!collapsed}" aria-controls="${group}">${title}</button>
+      <button class="icon-button" type="button" id="${createId}" data-create-issue-source="${source}" aria-label="New folder in ${title}" title="New folder in ${title}">＋</button>
+      </div><div id="${group}"${collapsed ? ' hidden' : ''}>${folders}</div></section>`;
+  }
+
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
@@ -1563,9 +1596,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
             row(issue, collectionId) + children.map((child) => row(child, collectionId, true)).join('')
         )
         .join('');
+    const githubFolders = folders.filter((folder) => githubRepository(folder));
     const groups = folders
+      .filter((folder) => !githubRepository(folder))
       .map((folder) => {
-        if (githubRepository(folder)) return githubSidebarFolder(folder, filtering);
         const children = issues
           .filter((issue) => issue.folder === folder && issue.status !== 'closed')
           .sort((a, b) => (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0) || b.id.localeCompare(a.id));
@@ -1606,7 +1640,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     view.render(
       $('issue-list'),
       statusCollections.join('') +
-        `<div id="open-issues">${groups || empty}</div>` +
+        `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
         collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
         collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
           placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
@@ -1619,7 +1653,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (filtering && !folder.toLowerCase().includes(state.search.toLowerCase())) return '';
     const name = escape(folder);
     const selected = state.folder === folder ? ' aria-current="page"' : '';
-    return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a></div></section>`;
+    const repository = escape(githubRepository(folder));
+    return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repository}">${repository}</small></div></section>`;
   }
 
   function canMoveSidebarIssue(id, target) {
@@ -1739,6 +1774,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   window.addEventListener('factory-archive-updated', loadArchive);
 
   $('issue-list').addEventListener('click', (event) => {
+    const toggle = event.target.closest('[data-toggle-issue-source]');
+    if (toggle) {
+      const source = toggle.dataset.toggleIssueSource;
+      setIssueSourceCollapsed(source, toggle.getAttribute('aria-expanded') === 'true');
+      renderSidebar();
+      $('issue-list').querySelector(`[data-toggle-issue-source="${source}"]`)?.focus();
+      return;
+    }
+    const create = event.target.closest('[data-create-issue-source]');
+    if (create) return openIssueFolderDialog(create.dataset.createIssueSource);
     const collection = event.target.closest('summary')?.parentElement;
     if (!collection?.hasAttribute('data-collection')) return;
     if (collection.open) state.collapsedCollections.add(collection.id);
@@ -6124,11 +6169,20 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     saveInboxFilters();
     renderSidebar();
   });
-  $('new-folder').addEventListener('click', () => {
+  function openIssueFolderDialog(source) {
+    const github = source === 'github';
+    if (github && state.index.projectGitHubRepository === undefined)
+      return toast('Restart Factory to enable GitHub folder creation.');
+    const repository = $('folder-repository');
+    $('folder-dialog-title').textContent = `New folder in ${issueSourceSections[source]}`;
+    $('folder-repository-field').hidden = !github;
+    repository.disabled = !github;
+    repository.required = github;
+    repository.value = github ? state.index.projectGitHubRepository || '' : '';
     $('folder-error').hidden = true;
     $('folder-dialog').showModal();
     $('folder-name').focus();
-  });
+  }
 
   async function runIssueStorageMove(move) {
     if (state.pending || state.storageMove) return;
@@ -6236,8 +6290,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const name = $('folder-name').value.trim();
     if (!name || state.pending) return;
     $('folder-error').hidden = true;
-    const result = await action('create-folder', { name }, { global: true, errorId: 'folder-error' });
+    const field = $('folder-repository');
+    const repository = field.disabled ? null : field.value.trim();
+    const result = await action('create-folder', { name, repository }, { global: true, errorId: 'folder-error' });
     if (!result) return;
+    setIssueSourceCollapsed(repository ? 'github' : 'factory', false);
     window.dispatchEvent(new CustomEvent('factory-issue-folder-created', { detail: name }));
     $('folder-name').value = '';
     $('folder-dialog').close();

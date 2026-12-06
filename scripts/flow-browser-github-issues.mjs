@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
+import { readIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { fixtureRoute } from './flow-browser-routes.mjs';
 
@@ -124,6 +124,8 @@ async function refreshIssues(page) {
   assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
   assert.match(await row(page, 11).innerText(), /Open/);
   assert.match(await row(page, 12).innerText(), /Closed/);
+  await row(page, 11).getByRole('img', { name: 'GitHub issue' }).waitFor();
+  await row(page, 12).getByRole('img', { name: 'GitHub issue' }).waitFor();
 
   const refresh = panel.getByRole('button', { name: 'Refresh GitHub issues' });
   await refresh.click();
@@ -259,25 +261,53 @@ async function dragLocalIssue(page, calls) {
   assert.equal(move.confirmed, false);
 }
 
+async function createIssueFolders(page, project) {
+  await page.goto('/');
+  const sidebar = page.locator('#issue-list');
+  const github = sidebar.getByRole('region', { name: 'GitHub Issues', exact: true });
+  const factory = sidebar.getByRole('region', { name: 'Factory Issues', exact: true });
+  const dialog = page.locator('#folder-dialog');
+  const repositoryField = dialog.getByLabel('GitHub repository');
+  await github.getByRole('button', { name: 'Collapse GitHub Issues' }).click();
+  await page.reload();
+  await github.getByRole('button', { name: 'Expand GitHub Issues' }).waitFor();
+  await factory.getByRole('button', { name: 'Collapse Factory Issues' }).waitFor();
+  await github.getByRole('button', { name: 'New folder in GitHub Issues' }).click();
+  assert.equal(await repositoryField.inputValue(), 'test/fixture');
+  await repositoryField.fill(repository);
+  await dialog.getByLabel('Folder name').fill(folder);
+  await dialog.getByRole('button', { name: 'Create folder' }).click();
+  await github.getByRole('link', { name: folder, exact: true }).waitFor();
+  await github.getByText(repository, { exact: true }).waitFor();
+  await factory.getByRole('button', { name: 'Collapse Factory Issues' }).click();
+  assert.equal(await factory.locator('#factory-issue-folders').isVisible(), false);
+  assert.equal(await github.getByRole('link', { name: folder, exact: true }).isVisible(), true);
+  await sidebar.locator('#in-progress-issues > summary').waitFor();
+  await sidebar.locator('#closed-issues > summary').waitFor();
+  await factory.getByRole('button', { name: 'New folder in Factory Issues' }).click();
+  assert.equal(await repositoryField.isVisible(), false);
+  await dialog.getByLabel('Folder name').fill(localFolder);
+  await dialog.getByRole('button', { name: 'Create folder' }).click();
+  await factory.getByRole('link', { name: localFolder }).waitFor();
+  const settings = readIssueFolderSettings(project);
+  assert.equal(settings.find(({ name }) => name === folder).githubRepository, repository);
+  assert.match(readFileSync(join(project, 'user', folder, 'folder.md'), 'utf8'), /Issues in this folder come from/);
+  const local = settings.find(({ name }) => name === localFolder);
+  assert.equal(local.githubRepository, undefined);
+  assert.match(readFileSync(join(local.directory, 'folder.md'), 'utf8'), /This folder contains Factory issues/);
+  return local.id;
+}
+
 export async function gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot }) {
-  const { directory } = createIssueFolderSettings(project, folder);
-  const local = createIssueFolderSettings(project, localFolder);
-  const markdown = join(directory, 'folder.md');
-  writeFileSync(
-    markdown,
-    readFileSync(markdown, 'utf8').replace(
-      '\n---\n',
-      `\ngithub_repository: ${repository}\n---\n\nIssues come from ${repository} on GitHub.\n`
-    )
-  );
-  await importBrowserIssue(
-    project,
-    localId,
-    `---\nid: ${localId}\ntitle: Local issue for GitHub\nstate: backlog\nfolder_id: ${local.id}\n---\n\nBrowser fixture.\n`
-  );
   const fixture = issueFixture();
   const stop = await fixtureRoute(page, '**/api/github-issues', fixture.route);
   try {
+    const folderId = await createIssueFolders(page, project);
+    await importBrowserIssue(
+      project,
+      localId,
+      `---\nid: ${localId}\ntitle: Local issue for GitHub\nstate: backlog\nfolder_id: ${folderId}\n---\n\nBrowser fixture.\n`
+    );
     await page.goto('/');
     await refreshIssues(page);
     const title = await editIssue(page, fixture.calls);
@@ -291,7 +321,7 @@ export async function gitHubIssuesBrowserChecks({ page, project, output, candida
     await page.goto('about:blank');
     await stop();
     await removeBrowserIssue(project, localId);
-    rmSync(directory, { recursive: true });
-    rmSync(local.directory, { recursive: true });
+    rmSync(join(project, 'user', folder), { recursive: true, force: true });
+    rmSync(join(project, 'user', localFolder), { recursive: true, force: true });
   }
 }

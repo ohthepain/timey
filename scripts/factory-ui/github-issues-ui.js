@@ -169,6 +169,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     const { number, state } = issue;
     return `<li data-issue="${escape(dragId(number))}" data-github-issue-row draggable="true">
       <input type="checkbox" value="${escape(number)}" aria-label="Select ${escape(label(issue))}"${selected.has(number) ? ' checked' : ''} />
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub issue" focusable="false"><use href="#github-mark"></use></svg>
       <button class="small-button" type="button" data-github-number="${escape(number)}">${escape(label(issue))}</button>
       <span class="muted">${state === 'closed' ? 'Closed' : 'Open'}${parent ? ` · Sub-issue of #${escape(parent)}` : ''}</span>
     </li>`;
