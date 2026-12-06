@@ -151,7 +151,10 @@ function inquiryConnection(proposal, sandboxes) {
     },
     async start(_cwd, sandbox, retain, _issueId, _root, instructions, tools) {
       assert.match(instructions, /Investigate is read-only/);
-      assert.equal(tools, undefined);
+      assert.deepEqual(
+        tools?.map(({ name }) => name),
+        ['github_actions_read']
+      );
       sandboxes.push(sandbox);
       retain({ status: 'ready', threadId: 'live-verification-inquiry-' + sandboxes.length });
       return 'live-verification-inquiry-' + sandboxes.length;
