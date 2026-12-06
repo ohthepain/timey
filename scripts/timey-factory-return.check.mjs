@@ -10,6 +10,7 @@ import autoprefixer from 'autoprefixer';
 import tailwindcss from 'tailwindcss';
 import { createServer } from 'vite-plus';
 import { git } from './factory-ui/common.mjs';
+import { browserCoverage } from './verify-browser-coverage.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -89,8 +90,10 @@ test('Timey opens the matching local Factory and hides the link when it is unava
   process.chdir(project);
   let timey, browser, unrelated;
   const matching = startFactory(project);
+  const coverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR);
   try {
     const matchingOrigin = await matching.origin();
+    coverage?.addOrigin(matchingOrigin, 'factory');
     const discovery = JSON.parse(readFileSync(discoveryPath(project), 'utf8'));
     assert.equal(discovery.port, Number(new URL(matchingOrigin).port));
 
@@ -119,7 +122,9 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     });
     await timey.listen();
     const timeyOrigin = new URL(timey.resolvedUrls.local[0]).origin;
+    coverage?.addOrigin(timeyOrigin, 'vite');
     browser = await chromium.launch({ channel: process.env.TIMEY_BROWSER_CHANNEL || 'chromium' });
+    coverage?.watch(browser);
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ['midi-sysex'] });
     const page = await context.newPage();
     const observer = await context.newPage();
@@ -134,6 +139,7 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     assert.equal(new URL(href).origin, matchingOrigin);
     await page.screenshot({ path: join(output, 'timey-factory-link.png') });
 
+    await coverage?.checkpoint(page);
     await Promise.all([page.waitForURL(new URL('/', matchingOrigin).href), factory.click()]);
     await page.getByRole('heading', { name: basename(project), exact: true }).waitFor();
     const workspace = await page.request.get(matchingOrigin + '/api/runtime');
@@ -154,7 +160,10 @@ test('Timey opens the matching local Factory and hides the link when it is unava
       discoveryPath(project),
       JSON.stringify({ ...discovery, port: Number(new URL(unrelatedOrigin).port) })
     );
-    const [status] = await Promise.all([nextDiscovery(observer), observer.reload()]);
+    const discoveryAfterReload = observer
+      .waitForEvent('framenavigated', (frame) => frame === observer.mainFrame())
+      .then(() => nextDiscovery(observer));
+    const [status] = await Promise.all([discoveryAfterReload, observer.reload()]);
     assert.equal(status.status(), 200);
     assert.deepEqual(await status.json(), { url: null });
     await nextDiscovery(observer);
@@ -184,6 +193,7 @@ test('Timey opens the matching local Factory and hides the link when it is unava
     );
     console.log(`Timey Factory return browser evidence: ${proof}`);
   } finally {
+    await coverage?.save();
     await Promise.all([browser?.close(), timey?.close(), matching.close(), unrelated?.close()]);
     process.chdir(previousDirectory);
   }

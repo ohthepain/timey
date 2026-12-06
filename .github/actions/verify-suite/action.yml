@@ -64,6 +64,7 @@ runs:
       env:
         AUDIT_BASE: ${{ steps.base.outputs.revision }}
         VERIFY_SUITE: ${{ inputs.suite }}
+        TIMEY_CI_COVERAGE_OUTPUT: ${{ github.workspace }}/.issues/evidence/coverage/${{ inputs.suite }}
         TIMEY_FALLOW_ENFORCE: '1'
         TIMEY_FALLOW_WARNINGS: error
       run: |
@@ -82,6 +83,25 @@ runs:
           printf 'duration-ms=%s\n' "${elapsed/./}" >> "$GITHUB_OUTPUT"
         fi
         exit "$status"
+    - name: Retain PR repair coverage
+      if: always() && inputs.suite == 'early'
+      continue-on-error: true
+      shell: bash
+      run: |
+        source="$GITHUB_WORKSPACE/.issues/repair-first-coverage"
+        output="$GITHUB_WORKSPACE/.issues/evidence/coverage/early"
+        if [ -d "$source" ]; then
+          mkdir -p "$output/node"
+          cp -R "$source/." "$output/node/"
+          node --input-type=module - "$output" <<'JS'
+        import { realpathSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        writeFileSync(join(process.argv[2], 'snapshot.json'), JSON.stringify({
+          root: realpathSync(process.env.GITHUB_WORKSPACE),
+          revision: process.env.GITHUB_SHA,
+        }));
+        JS
+        fi
     - name: Collect verification command duration
       id: timing
       if: always()
