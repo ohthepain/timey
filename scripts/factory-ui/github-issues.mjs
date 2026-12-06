@@ -23,7 +23,6 @@ const issueFields = z
     body: z.string(),
     labels: z.array(z.string().trim().min(1)),
     assignees: z.array(z.string().trim().min(1)),
-    state: z.enum(['open', 'closed']),
   })
   .partial();
 const issueActions = new Set(['create', 'edit', 'comment', 'edit-comment', 'attach', 'detach']);
@@ -35,7 +34,6 @@ function checkedFields(input, { create = false } = {}) {
   const parsed = issueFields.safeParse(input.fields);
   requireThat(parsed.success, 'Supply valid GitHub issue fields.');
   requireThat(create ? parsed.data.title : Object.keys(parsed.data).length, 'Supply GitHub issue changes.');
-  if (create) requireThat(parsed.data.state === undefined, 'New GitHub issues start open.');
   return parsed.data;
 }
 
@@ -501,13 +499,29 @@ export class GitHubIssueFolders {
   }
 
   async dispatch(input) {
-    if (input.action === 'refresh-all') return this.refreshAll();
     if (moveActions.has(input.action)) return this.move(input);
     const folder = this.folder(input.folder);
     const client = this.connect(folder);
+    if (input.action === 'open-workflow') return this.openWorkflow(folder, input.number, client);
     if (input.action === 'refresh') return cacheView(await this.load(folder, client));
     requireThat(issueActions.has(input.action), 'Choose a GitHub issue action.');
     return this.edit(input.action, folder, input, client);
+  }
+
+  async openWorkflow(folder, number, client) {
+    const issue = checkedIssue(await client.get(number));
+    const record = preservedIssueId(issue) ? readGitHubFactoryRecord(issue, await client.comments(number)) : null;
+    const flows = this.flows();
+    const issueId = await this.records(this.service, flows).openWorkflow(
+      { ...visibleIssue(issue), repository: folder.githubRepository },
+      folder,
+      record
+    );
+    this.install(folder, replaceCachedIssue(this.cached(folder), issue));
+    await flows.refreshGitHubWorkflowRequest(issueId);
+    await flows.syncGitHubProgress(issueId);
+    this.service.flowChanges?.notify('flow', issueId);
+    return { issueId };
   }
 
   async action(input) {
@@ -516,6 +530,7 @@ export class GitHubIssueFolders {
     requireThat(!this.active, 'Wait for the current GitHub issue operation to finish.');
     this.active = true;
     try {
+      if (input.action === 'refresh-all') return await this.refreshAll();
       return await this.dispatch(input);
     } finally {
       this.active = false;

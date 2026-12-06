@@ -227,6 +227,7 @@ jobs:
           process.exitCode = Number(suites.some(([, { result }]) => result !== 'success'));
           JS
       - name: Select evidence from the suite job outputs
+        if: ${{ !cancelled() }}
         id: evidence
         env:
           SUITES: ${{ toJSON(needs) }}
@@ -239,7 +240,7 @@ jobs:
           if (ids.length) appendFileSync(process.env.GITHUB_OUTPUT, 'ids=' + ids.join(',') + '\n');
           JS
       - name: Download suite evidence
-        if: steps.evidence.outputs.ids != ''
+        if: ${{ !cancelled() && steps.evidence.outputs.ids != '' }}
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ steps.evidence.outputs.ids }}
@@ -254,8 +255,33 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: verification-evidence
-          path: .issues/evidence/
+          path: |
+            .issues/evidence/
+            !.issues/evidence/coverage/**
           include-hidden-files: true
+          overwrite: true
+          if-no-files-found: ignore
+      - name: Set up pnpm for coverage reporting
+        if: ${{ !cancelled() && steps.evidence.outputs.ids != '' }}
+        id: coverage-pnpm
+        continue-on-error: true
+        uses: pnpm/action-setup@v4
+      - name: Report test coverage
+        if: ${{ !cancelled() && steps.coverage-pnpm.outcome == 'success' }}
+        id: coverage
+        continue-on-error: true
+        env:
+          SUITES: ${{ toJSON(needs) }}
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/verify-ci-coverage.mjs .issues/evidence/coverage coverage
+      - name: Preserve test coverage report
+        if: ${{ !cancelled() && steps.coverage.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-coverage
+          path: coverage/
           overwrite: true
           if-no-files-found: ignore
   terraform:

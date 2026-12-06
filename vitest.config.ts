@@ -18,14 +18,9 @@ export default defineConfig({
       '**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*',
     ],
     coverage: {
-      provider: 'v8', // or 'c8'
-      exclude: [
-        '**/*.d.ts',
-        '**/*.tsx', // 👈 exclude all .tsx files
-        '**/test/**',
-        '**/__tests__/**',
-        'vitest.config.ts',
-      ],
+      provider: 'v8',
+      include: ['src/**/*.{js,jsx,ts,tsx}', 'domain/**/*.ts'],
+      exclude: ['**/node_modules/**', '**/*.d.ts', '**/*.test.*', '**/*.gen.*', '**/test/**', '**/__tests__/**'],
     },
   },
 });

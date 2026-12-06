@@ -260,6 +260,7 @@ test('a failed replacement retains the original Merge blocker and startup eviden
 test('ordinary blockers and pending approvals do not request Boss recovery', async (t) => {
   for (const input of [
     { kind: 'work', type: 'feature' },
+    { kind: 'work', classification: {} },
     { kind: 'merge', classification: {} },
     { kind: 'investigate', type: 'investigation', classification: {} },
     { kind: 'investigate', type: 'investigation', classification: { factoryBug, result: { liveVerification: {} } } },

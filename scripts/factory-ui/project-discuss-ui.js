@@ -181,8 +181,6 @@
     }
     function remember() {
       if (!selectedId || form.hidden) return;
-      view.remember(log);
-      view.remember(draft);
       const value = { text: draft.value, attachments, skills: skillComposer.skills() };
       localDrafts.set(localKey(selectedId), value);
       try {

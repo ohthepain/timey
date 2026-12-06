@@ -19,7 +19,7 @@ async function createMaster(service, { id, title, resolution, label, details }) 
   const flows = service.flows;
   const child = { id: id + '-child', title: childTitle, requestedProof: check };
   await importBrowserIssue(project, child.id, report({ id: child.id, title: child.title }));
-  await importBrowserIssue(project, id, report({ id, title, issue_group: { children: [child] } }));
+  await importBrowserIssue(project, id, report({ id, title, issue_group: { stacked: true, children: [child] } }));
 
   const checkout = join(project, '.issues/issue-work', id);
   const branch = 'codex/' + id;

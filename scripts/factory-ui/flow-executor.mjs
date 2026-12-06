@@ -9,7 +9,7 @@ import { chatProgressInstructions } from './chat-progress.mjs';
 import { singleRunMaster } from './master-run-progress.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
-import { blockDefinitionId, deliveryTarget, startingPoint } from './flow-block-data.mjs';
+import { blockDefinitionId, deliveryTarget, modelManifest, startingPoint } from './flow-block-data.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -60,7 +60,12 @@ import { mergeFlowPR } from './flow-merge.mjs';
 import { runWorkVerification, resumeWorkDependencies, workVerificationScript } from './flow-verification.mjs';
 import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBranch } from './flow-update-branch.mjs';
 import { runRetro } from './flow-retro.mjs';
-import { groupProofRequest, sequentialProofBlocker, withGroupProof } from './flow-group-proof.mjs';
+import {
+  groupProofRequest,
+  retainInquiryGroupProof,
+  sequentialProofBlocker,
+  withGroupProof,
+} from './flow-group-proof.mjs';
 import { sourceObservation } from './flow-group-scope.mjs';
 import { liveProofRequirementKey, reportedLiveProofRequirements } from './flow-live-proof.mjs';
 import {
@@ -534,7 +539,7 @@ function blockInput(ctx, extra = {}) {
       notes: (ctx.block.comments || []).slice(-20).map((comment) => comment.text),
       ...(ctx.sourceEvidence && { sourceIssue: ctx.sourceEvidence }),
       ...(ctx.relatedMergeEvidence && { relatedMergeEvidence: ctx.relatedMergeEvidence }),
-      ...(ctx.issue.issue_group && { subIssues: groupProofRequest(ctx.issue, ctx.attempt.groupIssueIds) }),
+      ...(ctx.issue.issue_group && { subIssues: groupProofRequest(ctx) }),
       ...(ctx.block.kind === 'work' && { deferredBatch: deferredWorkInput(ctx.flow) }),
       ...extra,
     },
@@ -621,11 +626,6 @@ function trackModelTurns(ctx, options, retain, folder) {
   };
 }
 
-export function modelManifest(output) {
-  const manifest = output.match(/```flow-result\s*\n([\s\S]*?)\n```\s*$/i)?.[1];
-  return manifest ? JSON.parse(manifest) : {};
-}
-
 function workFocusedResult(kind, output, checkout, head) {
   if (kind !== 'work') return {};
   const { focusedTests, hostedProof } = modelManifest(output) ?? {};
@@ -680,13 +680,15 @@ function modelArtifacts(ctx, output, workspace, response) {
   }
   const failure = typeof recorded?.failure === 'string' && recorded.failure.trim();
   const factoryBug = reportedFactoryBug(ctx, recorded);
-  return {
+  const retained = {
     artifacts: { values, files },
     evidence: [response, ...Object.values(files).filter((item) => item !== response)],
     ...(failure ? { status: 'blocked', summary: failure.slice(0, 1200) } : {}),
     ...(factoryBug && { factoryBug }),
     ...(recorded?.blocker === 'human-input' ? { blocker: 'human-input' } : {}),
   };
+  retainInquiryGroupProof(ctx, recorded, retained, dirname(response.path));
+  return retained;
 }
 
 function retainWorkAttachments(root, { checkout }, folder, retained, candidate) {

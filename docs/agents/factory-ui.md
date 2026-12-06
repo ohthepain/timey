@@ -505,6 +505,11 @@ Installed folders use the same action and identify their role in Factory in the
 confirmation. Move assigned issues out of a folder and its subfolders before
 deleting it. Choose a replacement before deleting the default issue folder.
 
+In a Factory chat, ask to remove a named folder to move it and its files to Trash.
+The chat checks the same default-folder and assigned-issue rules as the sidebar.
+Removing a GitHub-backed folder removes its local configuration. The repository
+and its GitHub issues remain on GitHub.
+
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
@@ -512,7 +517,14 @@ store assignments on the issue reports. The sidebar lists **GitHub Issues** abov
 **Factory Issues**. Each section remembers its collapsed state. Its **+** creates
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
 repository in the creation dialog. Factory shows that repository beside the
-folder name and puts the GitHub logo beside each GitHub issue. **In progress**,
+folder name and puts the GitHub logo beside each GitHub issue. Expand a GitHub
+folder to see its saved issues. Select an issue to open the full Factory issue
+page with Flow, Chat, Issue settings, Start, Rebuild flow, and the same approval
+checks. Opening the page keeps the issue on GitHub and starts no work. **Open
+on GitHub** opens the authoritative issue. Factory retains its own flow, approval
+and conversation history under a stable ID. Titles, request text, and Close and
+Reopen decisions made from the issue page are saved to GitHub.
+**In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,
 select its name to open its actions, or use its plus button to create an issue there. Drag an
@@ -523,6 +535,21 @@ button explicitly chooses that folder. Older reports without an assignment belon
 and active-work checks still apply. See the
 [sidebar folder design](../plans/factory-sidebar-folders.md) for the planned
 report storage migration.
+
+### GitHub issue workflows
+
+Open a repository issue in Factory to use the normal approval and Start controls.
+Factory refreshes the issue body and comments before each attempt and pins the
+inputs in its Details. A failed refresh prevents the attempt from starting.
+GitHub status appears beside the issue link. An incoming Todo leaves Factory
+approval in place.
+
+Factory updates a single progress comment with run state, blockers, input requests,
+and GitHub links. Repository-native statuses are used when available. They do not
+require a GitHub Project. Closing the issue in GitHub cancels queued work and
+requests a safe stop for active work. The previous attempts and evidence remain
+in Factory, and Factory checks the GitHub issue again before publishing or merging.
+Reopen in GitHub and explicitly start or resume in Factory when ready.
 
 ### Folder settings
 
@@ -535,14 +562,16 @@ the resolved value and its source. The reference is excluded from folder discove
 **Issue defaults** shows target branch, skill, model, and effort. **Folder
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
-Folder views indent sub-issues under their master without divider lines.
+Folder views indent sub-issues under their master without divider lines. Each
+issue shows its current status beside its title, using the same indicators as
+the sidebar. Running work shows a spinner. Implemented issues show a green
+checkmark, and delivered issues show a gold ribbon.
 
 Use **Delete selected** in a folder to review the selected issues. The dialog
 lists the open issues eligible for permanent deletion. Use Tab or Shift+Tab to
 reach a blocked issue and Enter to open its reason. Cancel to keep the selection
 or confirm to delete the listed issues. Factory checks eligibility again and
 reports any issues it kept.
-The issue list shows a spinner beside active issues and clears it when work stops.
 
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
@@ -1124,7 +1153,13 @@ Keep the private key outside the repository. No client secret or permanent token
 is needed. The server discovers the installation, limits tokens to the configured
 repository and refreshes them before expiry. Delivery uses those tokens for
 GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
-job, history and Verify timing artifact checks. Installation authentication does not use
+job, history and Verify timing artifact checks. Use `github_actions_read` with
+`kind: "browser-timings"`, a `runId`, an `attempt`, and the Verify suite ID
+(`flow-browser-1`, `flow-browser-1b`, `flow-browser-2`, or `flow-browser-2b`).
+The result includes the job's runner labels and step timestamps for that attempt.
+`timing: null` means the matching job exists and its scenario timing artifact is
+unavailable. The `timings` operation still reads the aggregate Verify durations.
+Installation authentication does not use
 `gh auth login` or the user identity endpoint. A configured app failure stops
 rather than falling back to personal credentials.
 

@@ -2791,10 +2791,12 @@ details[open] ~ [data-folder-settings-save] {
 [data-execution-status='implemented'] {
   color: var(--green);
 }
-.issue-row[aria-describedby] {
+.issue-row[aria-describedby],
+[data-open-folder-issue][aria-describedby] {
   position: relative;
 }
-.issue-row > [role='tooltip'] {
+.issue-row > [role='tooltip'],
+[data-open-folder-issue] > [role='tooltip'] {
   position: absolute;
   z-index: 1;
   inset-block-start: 100%;
@@ -2809,7 +2811,9 @@ details[open] ~ [data-folder-settings-save] {
   visibility: var(--issue-status-tooltip, hidden);
 }
 .issue-row:hover,
-.issue-row:focus-visible {
+.issue-row:focus-visible,
+[data-open-folder-issue]:hover,
+[data-open-folder-issue]:focus-visible {
   --issue-status-tooltip: visible;
 }
 [data-issue-execution-summary] {

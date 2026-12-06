@@ -252,6 +252,9 @@ importers:
         specifier: 5.0.3
         version: 5.0.3(@types/react@19.0.12)(immer@10.1.1)(react@19.0.0)(use-sync-external-store@1.7.0(react@19.0.0))
     devDependencies:
+      '@bcoe/v8-coverage':
+        specifier: 1.0.2
+        version: 1.0.2
       '@playwright/cli':
         specifier: 0.1.22
         version: 0.1.22
@@ -288,6 +291,15 @@ importers:
       '@vitest/coverage-v8':
         specifier: 'catalog:'
         version: 5.0.5(@vitest/browser@5.0.5)(vitest@5.0.5)
+      '@vitest/istanbul-lib-coverage':
+        specifier: 1.0.2
+        version: 1.0.2
+      '@vitest/istanbul-lib-report':
+        specifier: 1.0.2
+        version: 1.0.2
+      ast-v8-to-istanbul:
+        specifier: 1.0.7
+        version: 1.0.7
       autoprefixer:
         specifier: 10.4.21
         version: 10.4.21(postcss@8.5.3)

@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { appendMessage, conversationMessages } from './factory-ui/conversation-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { GitHubIssueFolders } from './factory-ui/github-issues.mjs';
 import { restorePreservedIssue } from './factory-ui/github-issue-envelope.mjs';
 import { groupChildren } from './factory-ui/issue-group.mjs';
+import { decideIssue, issueClosurePreview } from './factory-ui/issue-decision.mjs';
 import { reportMetadata, storedIssuePath, updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
 import { gitFixture } from './git-fixture.mjs';
 
@@ -24,6 +26,9 @@ function remoteFixture() {
   let listingError;
   let childrenError;
   let deletionError;
+  let commentsError;
+  let lostCommentResponse;
+  const writes = [];
   const client = {
     async list() {
       if (listingError) throw Error(listingError);
@@ -55,7 +60,16 @@ function remoteFixture() {
       return client.get(number);
     },
     async update(number, changes) {
-      const { labels, assignees, ...fields } = changes;
+      writes.push({ number, ...changes });
+      const { labels, assignees, status, ...fields } = changes;
+      if (status) {
+        const reason = { Done: 'completed', Duplicate: 'duplicate', 'Not planned': 'not_planned' }[status];
+        Object.assign(fields, {
+          status: { id: status, name: status },
+          state: reason ? 'closed' : 'open',
+          state_reason: reason ?? null,
+        });
+      }
       Object.assign(
         issues.get(number),
         fields,
@@ -64,12 +78,25 @@ function remoteFixture() {
       );
       return client.get(number);
     },
+    async viewer() {
+      return { id: 1, login: 'author' };
+    },
+    async duplicateOf(id) {
+      const duplicate = [...issues.values()].find((issue) => issue.node_id === id);
+      const original = [...issues.values()].find((issue) => issue.id === duplicate.duplicate_issue_id);
+      return original && { url: original.html_url, number: original.number };
+    },
     async comments(number) {
+      if (commentsError) throw Error(commentsError);
       return structuredClone(issueComments.get(number) ?? []);
     },
     async comment(number, body) {
       const comment = { id: nextComment++, body, created_at: stamp, user: { id: 1, login: 'author' } };
       issueComments.set(number, [...(await client.comments(number)), comment]);
+      if (lostCommentResponse) {
+        lostCommentResponse = false;
+        throw Error('Comment response was lost.');
+      }
       return comment;
     },
     async updateComment(id, body) {
@@ -102,6 +129,13 @@ function remoteFixture() {
     client,
     issues,
     deletions,
+    writes,
+    failComments: (error) => {
+      commentsError = error;
+    },
+    loseNextCommentResponse: () => {
+      lostCommentResponse = true;
+    },
     failList: (error) => {
       listingError = error;
     },
@@ -122,10 +156,18 @@ function fixture(t, remote, options = {}) {
   const service = {
     root,
     lifecycleTasks: new Map(),
-    store: { runs: [], connected: new Set() },
+    store: {
+      runs: [],
+      connected: new Set(),
+      add: () => ({ id: randomUUID() }),
+      update() {},
+    },
     ownServer() {},
+    guard() {},
   };
+  service.store.directory = join(root, '.issues', 'evidence');
   const flows = createIssueFlows(service, {
+    ...(options.executor && { executor: { run: options.executor, close() {} } }),
     observer: {
       async observe() {
         return {};
@@ -154,6 +196,7 @@ function fixture(t, remote, options = {}) {
     flows: () => flows,
     records: options.records,
   });
+  service.githubIssueFolders = folders;
   const action = (action, input = {}) => folders.action({ folder: 'GitHub Issues', ...input, action });
   const capture = async (title) =>
     (
@@ -170,6 +213,252 @@ function fixture(t, remote, options = {}) {
 async function applyMove(action, input) {
   const preview = await action('preview-move', input);
   return action('move', { ...input, basis: preview.basis, confirmed: Boolean(input.sourceFolder) });
+}
+
+test('opens a GitHub issue in the normal Flow and retains the same issue identity and settings', async (t) => {
+  const remote = remoteFixture();
+  const { action, flows } = fixture(t, remote);
+  const { number } = await remote.client.create({
+    title: 'Update the menu',
+    body: '## Details\nShow the active section.',
+  });
+  const { issueId } = await action('open-workflow', { number });
+  let view = await flows.view(issueId);
+  assert.equal(view.issue.title, 'Update the menu');
+  assert.equal(view.issue.github.number, number);
+  assert.equal(view.issue.github.url, `https://github.com/${repository}/issues/${number}`);
+  assert.equal(view.flow.blocks[0].data.wording, '## Details\nShow the active section.');
+  assert.equal(view.autoplay.mode, 'paused');
+  assert.equal(
+    view.flow.blocks.every(({ attempts }) => attempts.length === 0),
+    true
+  );
+
+  view = await flows.action({
+    action: 'rename-issue',
+    issueId,
+    previousTitle: view.issue.title,
+    title: 'Update the sidebar menu',
+    revision: view.flow.revision,
+  });
+  assert.equal((await remote.client.get(number)).title, 'Update the sidebar menu');
+  view = await flows.action({
+    action: 'issue-settings',
+    issueId,
+    revision: view.flow.revision,
+    changes: { effort: 'default' },
+  });
+  assert.equal(view.flow.settings.effort, 'default');
+
+  await remote.client.update(number, { body: 'Changed on GitHub.' });
+  assert.deepEqual(await action('open-workflow', { number }), { issueId });
+  const refreshed = await flows.view(issueId);
+  assert.equal(refreshed.flow.blocks[0].data.wording, 'Changed on GitHub.');
+  assert.equal(refreshed.flow.settings.effort, 'default');
+  assert.equal(refreshed.autoplay.mode, 'paused');
+  assert.equal(remote.issues.size, 1);
+  await assert.rejects(action('edit', { number, fields: { state: 'closed' } }), /valid GitHub issue fields/);
+  const pending = flows.selected(issueId);
+  await updateStoredIssueMetadata(flows.service.root, pending, { state: 'needs-approval' });
+  await assert.rejects(flows.action({ action: 'play', issueId, revision: refreshed.flow.revision }), /approve/i);
+});
+
+test('closes the GitHub issue through the normal Factory decision', async (t) => {
+  const remote = remoteFixture();
+  const { action, flows } = fixture(t, remote);
+  const { number } = await remote.client.create({ title: 'Update the menu' });
+  const { issueId } = await action('open-workflow', { number });
+  const service = flows.service;
+  const { state, basis } = issueClosurePreview(service, flows.selected(issueId));
+  await decideIssue(service, issueId, state, 'close', basis, 'Could not reproduce.', 'cannot-reproduce');
+  assert.equal((await remote.client.get(number)).state, 'closed');
+  assert.equal(flows.selected(issueId).location, 'closed');
+  assert.equal(flows.selected(issueId).closure.reason, 'cannot-reproduce');
+  assert.deepEqual(await action('open-workflow', { number }), { issueId });
+});
+
+test('GitHub workflow uses fresh Start and Resume inputs, publishes one comment, and stops safely', async (t) => {
+  const remote = remoteFixture();
+  const observed = [];
+  const release = Promise.withResolvers();
+  const { action, flows } = fixture(t, remote, {
+    async executor({ details, signal, onInputRequired, onProgress }) {
+      observed.push(details.githubContext);
+      if (observed.length === 1) {
+        onInputRequired();
+        await release.promise;
+        return {
+          status: 'blocked',
+          summary: 'The service account needs repository access.',
+          result: {
+            humanInput: { message: 'Grant repository access.', url: 'https://github.com/fixture/project/pull/42' },
+          },
+          evidence: [{ path: 'retained-proof.txt', label: 'Observed error' }],
+        };
+      }
+      onProgress('Partial output survives closure.');
+      await new Promise((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  const { number } = await remote.client.create({ title: 'Update the menu', body: 'Old body', status: null });
+  const { issueId } = await action('open-workflow', { number });
+  const initial = flows.selected(issueId);
+  assert.equal((await remote.client.get(number)).status.name, 'Todo');
+  const flow = flows.read(initial);
+  flow.blocks.find(({ kind }) => kind === 'request').data.fields = { type: 'feature', goal: 'Update the menu' };
+  await flows.store.save(flow, flow.revision);
+  const work = flow.blocks.find(({ kind }) => kind === 'work');
+  const current = () => flows.read(flows.selected(issueId)).blocks.find(({ id }) => id === work.id).attempts;
+  const run = (action) =>
+    flows.action({ issueId, revision: flows.read(flows.selected(issueId)).revision, action, blockId: work.id });
+  await flows.view(issueId);
+  const human = await remote.client.comment(number, 'Old comment');
+  await remote.client.update(number, { body: 'Body for Start' });
+  await remote.client.updateComment(human.id, 'Comment for Start');
+  remote.failComments('GitHub comments unavailable.');
+  await assert.rejects(run('start'), /GitHub comments unavailable/);
+  assert.equal(current().length, 0);
+  remote.failComments();
+  remote.loseNextCommentResponse();
+  await run('start');
+  const started = flows.active.get(issueId).task;
+  await waitFor(() => observed.length === 1);
+  assert.equal(observed[0].body, 'Body for Start');
+  assert.deepEqual(
+    observed[0].comments.map(({ body }) => body),
+    ['Comment for Start']
+  );
+  assert.equal((await remote.client.get(number)).status.name, 'In progress');
+  await flows.syncGitHubWorkflows();
+  const [, startedComment] = await remote.client.comments(number);
+  assert.match(startedComment.body, /Needs input/);
+  await remote.client.update(number, { status: 'Todo' });
+  release.resolve();
+  await started;
+  await flows.syncGitHubWorkflows();
+  const [unchanged, blockedComment] = await remote.client.comments(number);
+  assert.equal(unchanged.body, 'Comment for Start');
+  assert.equal(blockedComment.id, startedComment.id);
+  assert.match(blockedComment.body, /service account needs repository access/);
+  assert.match(blockedComment.body, /Next: Grant repository access/);
+  assert.match(blockedComment.body, /https:\/\/github\.com\/fixture\/project\/pull\/42/);
+  assert.equal((await remote.client.get(number)).status.name, 'Todo');
+  await remote.client.update(number, { status: 'Not planned' });
+  await flows.syncGitHubWorkflows();
+  assert.equal((await flows.view(issueId)).issue.github.reason, 'not_planned');
+  assert.equal(current()[0].status, 'blocked');
+  assert.equal(current()[0].evidence[0].label, 'Observed error');
+  await assert.rejects(run('continue'), { code: 'GITHUB_ISSUE_CLOSED' });
+  await remote.client.update(number, { status: 'Todo', body: 'Body after reopen' });
+  await remote.client.updateComment(human.id, 'Comment after reopen');
+  await run('continue');
+  const resumed = flows.active.get(issueId).task;
+  await waitFor(() => observed.length === 2);
+  assert.equal(observed[1].body, 'Body after reopen');
+  assert.deepEqual(
+    observed[1].comments.map(({ body }) => body),
+    ['Comment after reopen']
+  );
+  assert.deepEqual(
+    current().map(({ details }) => details.find(({ key }) => key === 'githubContext').value.body),
+    ['Body for Start', 'Body after reopen']
+  );
+  const original = await remote.client.create({ title: 'Original issue' });
+  await remote.client.update(number, { status: 'Duplicate', duplicate_issue_id: original.id });
+  await flows.syncGitHubWorkflows();
+  await resumed;
+  assert.deepEqual(
+    current().map(({ status }) => status),
+    ['blocked', 'stopped']
+  );
+  assert.equal(current()[1].output, 'Partial output survives closure.');
+  assert.equal((await flows.view(issueId)).issue.github.original, original.html_url);
+});
+
+test('GitHub workflow maps Factory approval, a single-run master, delivery and closure milestones', async (t) => {
+  const remote = remoteFixture();
+  const { action, flows, capture, root } = fixture(t, remote, {
+    async executor() {
+      return { summary: 'Work complete.' };
+    },
+  });
+  async function open(title) {
+    const issue = await remote.client.create({ title, status: null });
+    const { issueId } = await action('open-workflow', { number: issue.number });
+    return { ...issue, issueId };
+  }
+  const getStatus = async ({ number }) => (await remote.client.get(number)).status.name;
+  const master = await open('A single-run Master');
+  const child = await capture('The sub-issue');
+  await updateStoredIssueMetadata(root, flows.selected(master.issueId), {
+    state: 'needs-approval',
+    issue_group: { children: [{ id: child, title: 'The sub-issue', wording: 'Update the menu', type: 'feature' }] },
+  });
+  await flows.syncGitHubWorkflows();
+  assert.equal(await getStatus(master), 'Backlog');
+  await remote.client.update(master.number, { status: 'Todo' });
+  await flows.syncGitHubWorkflows();
+  let view = await flows.view(master.issueId);
+  assert.equal(view.issue.github.status, 'Todo');
+  assert.equal(view.issue.state, 'needs-approval');
+  await assert.rejects(
+    flows.action({ issueId: master.issueId, action: 'play', revision: view.flow.revision }),
+    /Approve/
+  );
+  view = await flows.action({ issueId: master.issueId, action: 'approve-issue', revision: view.flow.revision });
+  assert.equal(await getStatus(master), 'Todo');
+  const masterFlow = flows.read(flows.selected(master.issueId));
+  masterFlow.blocks.find(({ kind }) => kind === 'request').data.fields = { type: 'feature', goal: 'Update the menu' };
+  await flows.store.save(masterFlow, masterFlow.revision);
+  await flows.action({
+    issueId: master.issueId,
+    action: 'start',
+    blockId: masterFlow.blocks.find(({ kind }) => kind === 'work').id,
+    revision: flows.read(flows.selected(master.issueId)).revision,
+  });
+  await flows.active.get(master.issueId)?.task;
+  assert.equal(await getStatus(master), 'In progress');
+
+  const fixed = await open('A delivered issue');
+  const issue = flows.selected(fixed.issueId);
+  const delivered = flows.read(issue);
+  const revision = 'a'.repeat(40);
+  delivered.merged = { pr: 42, branch: delivered.target.branch, revision, mergedAt: new Date().toISOString() };
+  await flows.store.save(delivered, delivered.revision);
+  await flows.syncGitHubWorkflows();
+  assert.equal(await getStatus(fixed), 'In review');
+  const close = (id, resolution, details, proof) => {
+    const { state, basis } = issueClosurePreview(flows.service, flows.selected(id));
+    return decideIssue(flows.service, id, state, 'close', basis, details, resolution, null, proof);
+  };
+  await close(fixed.issueId, 'fixed', 'Accepted the checked change.', { revision, checkout: root, evidence: [] });
+  assert.equal(await getStatus(fixed), 'Done');
+  assert.equal(flows.selected(fixed.issueId).closure.reason, 'fixed');
+
+  const duplicate = await open('A duplicate issue');
+  await close(duplicate.issueId, 'duplicate', `See #${fixed.number}.`);
+  assert.equal(await getStatus(duplicate), 'Duplicate');
+  assert.equal((await remote.client.get(duplicate.number)).duplicate_issue_id, fixed.id);
+  assert.match((await remote.client.comments(duplicate.number))[0].body, new RegExp(fixed.html_url));
+
+  for (const reason of ['wont-do', 'obsolete']) {
+    const declined = await open('A declined issue');
+    await close(declined.issueId, reason, 'The reason supplied with the decision.');
+    assert.equal(await getStatus(declined), 'Not planned');
+    assert.equal((await flows.view(declined.issueId)).issue.github.reason, reason);
+    assert.match((await remote.client.comments(declined.number))[0].body, new RegExp(reason));
+  }
+});
+
+async function waitFor(condition) {
+  for (let count = 0; count < 100; count++) {
+    if (condition()) return;
+    await delay(10);
+  }
+  assert.fail('The Factory executor did not start.');
 }
 
 test('complete refresh imports open and closed issues, drops stale entries and retains prior results on failures', async (t) => {
@@ -278,11 +567,9 @@ test('GitHub alone reconstructs a Factory master, its child, their metadata and 
       body: 'Edited description',
       labels: ['bug'],
       assignees: ['owner'],
-      state: 'closed',
     },
   });
   assert.equal((await remote.client.get(child.number)).state, 'open');
-  await destination.action('edit', { number: parent.number, fields: { state: 'open' } });
   const edited = await remote.client.get(parent.number);
   assert.equal(edited.title, 'Edited master');
   assert.equal(edited.state, 'open');
