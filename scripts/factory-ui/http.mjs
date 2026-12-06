@@ -9,7 +9,7 @@ import { createBossAutoRestart } from './boss-auto-restart.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
-import { BossDelivery, canRemoveBossEntry } from './boss-delivery.mjs';
+import { BossDelivery, bossQueueWait, canRemoveBossEntry } from './boss-delivery.mjs';
 import { validIdentity } from './stores/coordination.mjs';
 import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart } from './boss-chat.mjs';
 import { createFixerRuntime } from './fixer-runtime.mjs';
@@ -1476,7 +1476,7 @@ async function bossView(service) {
   return {
     run: { limit: run.limit, entries: runEntries },
     targets: withBatchQueues(
-      targets.map((target) => bossTargetView(service.root, target)),
+      targets.map((target) => bossTargetView(service.root, target, store.now())),
       runEntries
     ),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
@@ -1488,9 +1488,10 @@ function closedBossIssue(root, issueId) {
   return ['closed', 'archive'].some((location) => existsSync(storedIssuePath(root, issueId, location)));
 }
 
-function bossTargetView(root, target) {
+function bossTargetView(root, target, now) {
   const queue = target.queue.map((entry) => ({
     ...entry,
+    wait: entry.state === 'waiting' ? bossQueueWait(target, entry, now) : undefined,
     removable: canRemoveBossEntry(target, entry, entry.state === 'active' && closedBossIssue(root, entry.issue)),
   }));
   return { ...target, queue };
