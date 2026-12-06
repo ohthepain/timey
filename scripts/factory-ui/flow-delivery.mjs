@@ -8,6 +8,7 @@ import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
+import { singleRunMaster } from './issue-group.mjs';
 import { issueTypes } from './flow-definitions.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import {
@@ -627,6 +628,13 @@ function outstandingHostedWork(work) {
   );
 }
 
+function closureWorkProof(ctx, candidate, deliveredTree) {
+  const proof = deliveryWorkProof(ctx, candidate, deliveredTree);
+  if (!singleRunMaster(ctx.issue)) return proof;
+  const { requirements: _requirements, groupAttempts: _groupAttempts, ...masterProof } = proof;
+  return masterProof;
+}
+
 export function deliveryWorkProof(ctx, candidate, deliveredTree, orderedReplays) {
   const proofTree = deliveredTree ?? candidate.tree;
   const requested = activeGroupRequest(ctx.issue, ctx.flow).fields?.requestedProof;
@@ -819,13 +827,14 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     closeDeliveryTree(workspace.checkout, provider, identity, ctx.signal),
   ]);
   ctx.signal.throwIfAborted();
-  const workProof = deliveryWorkProof(ctx, candidate, identity?.tree);
+  const workProof = closureWorkProof(ctx, candidate, identity?.tree);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
   const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
   const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate, {
     delivered: identity,
     workProof,
     repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
+    includeChildRequirements: !singleRunMaster(ctx.issue),
   });
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
@@ -933,7 +942,7 @@ async function resolveClosureDelivery(ctx, workspace, provider, revision, receip
 }
 
 function focusedClosureProof(featureProof) {
-  return (featureProof?.current.checks ?? [])
+  return (featureProof?.current?.checks ?? [])
     .filter(({ status, replay }) => status === 'passed' && replay && !replay.results)
     .flatMap(({ replay }) => [replay.log, replay.file].filter(Boolean));
 }

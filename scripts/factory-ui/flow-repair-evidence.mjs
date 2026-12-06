@@ -165,19 +165,33 @@ function parseRepairChildren(rows) {
   return [];
 }
 
-export function receiptFeatureProof(root, receipt, { head, tree }, { delivered, workProof, repairs } = {}) {
+export function receiptFeatureProof(
+  root,
+  receipt,
+  { head, tree },
+  { delivered, workProof, repairs, includeChildRequirements = true } = {}
+) {
   const candidate = { commit: head, tree };
   const data = matchingFeatureReceipt(root, receipt, candidate);
-  return deliveryFeatureProof(
+  const summary = deliveryFeatureProof(
     root,
     {
       ...data,
       candidate,
       delivered: delivered ?? data.delivered,
-      workProof: data.workProof ?? workProof,
+      workProof: featureWorkProof(data.workProof ?? workProof, includeChildRequirements),
     },
     recordedFeatureRepairs(data, repairs)
   );
+  return summary ?? emptyFeatureSummary(data, includeChildRequirements);
+}
+
+function featureWorkProof(workProof, includeChildRequirements) {
+  return workProof && !includeChildRequirements ? { ...workProof, requirements: [] } : workProof;
+}
+
+function emptyFeatureSummary(receipt, includeChildRequirements) {
+  if (!includeChildRequirements && receipt.featureProof) return { outstandingHosted: [] };
 }
 
 function matchingFeatureReceipt(root, receipt, { commit, tree }) {

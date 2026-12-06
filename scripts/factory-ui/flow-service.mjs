@@ -145,7 +145,7 @@ import {
 import { flowHumanInput } from './flow-human-input.mjs';
 import { liveProofSummary, saveLiveProof } from './flow-live-proof.mjs';
 import { liveVerificationReviews } from './flow-live-verification.mjs';
-import { groupClosureProof, outstandingChildProof } from './flow-group-closure.mjs';
+import { groupClosureSnapshot, outstandingChildProof } from './flow-group-closure.mjs';
 import { FolderOperations } from './folder-operations.mjs';
 import {
   executionBlockSkill,
@@ -165,7 +165,7 @@ import {
   requireLocalIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
-import { groupChildScopes, groupChildren } from './issue-group.mjs';
+import { closesAttachedSubIssues, groupChildScopes, groupChildren } from './issue-group.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
@@ -1686,9 +1686,15 @@ class IssueFlows {
     const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, undefined, batchDelivery?.merge, {
-      batchDelivery,
-    });
+    const { groupProof } = groupClosureSnapshot(
+      this.service.root,
+      issue,
+      flow,
+      checkout,
+      undefined,
+      batchDelivery?.merge,
+      { batchDelivery }
+    );
     return { ...preview, resolved, ...(groupProof && { groupProof }) };
   }
   closurePending(id) {
@@ -1719,7 +1725,7 @@ class IssueFlows {
     if (issue.issue_group || flow.bossBatch) await hydrateProjectEvidence(this.service, issue.id);
     const proofFlow = await this.withBossContributions(flow);
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
-    const groupProof = groupClosureProof(
+    const { groupProof, childProof } = groupClosureSnapshot(
       this.service.root,
       issue,
       proofFlow,
@@ -1743,6 +1749,7 @@ class IssueFlows {
       id: randomUUID(),
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
+      ...((input.resolution ?? 'fixed') === 'fixed' && childProof?.length && { childProof }),
       ...(groupProof && {
         groupProof: {
           ...groupProof,
@@ -1986,7 +1993,7 @@ class IssueFlows {
   }
   async finishClosureGroup(issue, retry) {
     const children = groupChildren(issue);
-    if (retry && issue.closure?.reason === 'fixed' && children.length)
+    if (retry && children.length && closesAttachedSubIssues(issue))
       await this.service.projectStores?.refresh({ issueIds: children.map(({ id }) => id) });
     await this.groups.finish(issue);
   }
@@ -2020,6 +2027,7 @@ class IssueFlows {
     const { close, retro, cleanup } = closureBlocks(flow, catalog);
     const latestForClosure = (block) => block?.attempts.findLast((attempt) => attempt.closureId === closing.id);
     if (!latestForClosure(close)) {
+      delete closing.childProof;
       const deliveryRecord = closeDeliveryReference(issue, []);
       close.suggested = false;
       close.attempts.push({

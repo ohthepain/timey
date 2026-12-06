@@ -1072,6 +1072,11 @@ receipt, reads the linked Work log, and checks the hosted proof status. It
 exercises absent replays, including when Work passed on the same candidate,
 replays for another commit or tree, and a passing replay for the delivered candidate.
 
+`node --test --test-name-pattern='single-run master closes' scripts/closure-menu.check.mjs`
+checks that Close hides a child live requirement from an earlier delivery receipt.
+It closes the master as Fixed without a proof exception and reads the unresolved
+check back from the child's closure record.
+
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.
 Run `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --sidebar-labels --local-notes`
