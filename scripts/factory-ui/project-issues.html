@@ -43,6 +43,14 @@
       window.addEventListener('DOMContentLoaded', () => {
         let data;
         let refreshing = false;
+        let githubFolders = {};
+
+        function showGitHubIssues(folders) {
+          githubFolders = folders;
+          if (data) render();
+        }
+
+        window.parent.addEventListener('factory-github-issues', (event) => showGitHubIssues(event.detail));
         const $ = (id) => document.getElementById(id);
         const esc = (value) =>
           String(value ?? '').replace(
@@ -884,14 +892,34 @@
           return `<div class="issue-sidebar-item has-selector" data-issue-row="${id}"${subIssue ? ' data-sub-issue' : ''}${draggable ? ' draggable="true"' : ''}>
       ${selection}
       <a class="issue-sidebar-link" href="/?issue=${encodeURIComponent(item.id)}" target="_top" aria-label="#${number} ${title}${item.isMaster ? ', Master' : ''}" aria-describedby="issue-sidebar-status-${id}">
-        <span>#${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
+        <span>${window.issueGroupUI.sourceIcon('factory')} #${number} · ${title} ${window.issueGroupUI.issueBadges(item)}</span>
         <small id="issue-sidebar-status-${id}">${esc(issueSidebarStatus(item))}</small>
       </a>
     </div>`;
         }
 
+        function githubIssueRows() {
+          if (projectIssueMode !== 'open' || queueFilters.badge) return '';
+          const query = queueFilters.search.trim().toLowerCase();
+          const { sourceIcon, githubIssueUrl } = window.issueGroupUI;
+          return Object.values(githubFolders)
+            .flatMap(({ repository, issues }) =>
+              issues
+                .filter(
+                  ({ number, title, state }) =>
+                    state === 'open' && `#${number} ${title} ${repository}`.toLowerCase().includes(query)
+                )
+                .map(
+                  ({ number, title }) =>
+                    `<div class="issue-sidebar-item" data-github-project-issue><a class="issue-sidebar-link" href="${esc(githubIssueUrl(repository, number))}" target="_blank" rel="noopener noreferrer"><span>${sourceIcon('github')} #${esc(number)} · ${esc(title)}</span><small>${esc(repository)}</small></a></div>`
+                )
+            )
+            .join('');
+        }
+
         function issueSidebar() {
           const issues = queueIssues();
+          const github = githubIssueRows();
           const rows = window.issueGroupUI
             .issueGroups(issues, queueFilters.attentionFirst)
             .flatMap(({ issue, children }) => [{ item: issue }, ...children.map((item) => ({ item, subIssue: true }))]);
@@ -907,7 +935,7 @@
       </form><div class="toolbar">${queueSortUI.controls(queueFilters)}</div>
       ${window.issueGroupUI.badgeControls(queueFilters.badge, queueFilters.attentionFirst)}
       ${issueRoleControls()}</div>
-      ${rows.length ? `<nav aria-label="Issues">${selection}${rows.map(issueRow).join('')}</nav>` : '<p class="issue-sidebar-empty">No issues yet.</p>'}
+      ${rows.length || github ? `<nav aria-label="Issues">${rows.length ? selection : ''}${rows.map(issueRow).join('')}${github}</nav>` : '<p class="issue-sidebar-empty">No issues yet.</p>'}
     </aside>`;
         }
 
@@ -963,6 +991,14 @@
           if ($('close-resolved-dismiss').disabled) event.preventDefault();
         });
         void refresh();
+        const initialGitHubFolders = githubFolders;
+        request('github-issues', { action: 'view-all' })
+          .then(({ folders }) => {
+            if (githubFolders === initialGitHubFolders) showGitHubIssues(folders);
+          })
+          .catch((error) => {
+            $('error').textContent = error.message;
+          });
         setInterval(refresh, 4000);
       });
     </script>

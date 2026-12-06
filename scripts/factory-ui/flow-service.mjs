@@ -1,3 +1,4 @@
+import { observeMergeStore } from './merge-store-failures.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { projectUserSkills } from './skills.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
@@ -4264,6 +4265,9 @@ class IssueFlows {
     const timing = this.active.get(issue.id)?.timing;
     const stopCheckpoint = this.attemptCheckpoints(issue, owner, controller, {
       heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
+      observe: timing
+        ? (run) => observeMergeStore(this.service.root, attemptId, 'coordination-checkpoint', run)
+        : (run) => run(),
       onSuccess: () => timing?.recoverStore('coordination-checkpoint'),
       onError: (error) => {
         timing?.storeFailure('coordination-checkpoint', error);
@@ -4522,7 +4526,7 @@ class IssueFlows {
     const issueArtifacts = stores.artifactStores.get(issue.artifactStoreId);
     return [coordinationArtifacts, issueArtifacts].some((store) => store?.kind === 's3') ? 180_000 : 30_000;
   }
-  attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess }) {
+  attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess, observe = (run) => run() }) {
     const interval = this.checkpointInterval(issue, owner);
     let publishAt = Date.now() + interval;
     let pending;
@@ -4530,12 +4534,12 @@ class IssueFlows {
       if (pending) return;
       const started = Date.now();
       const publish = started >= publishAt;
-      pending = (async () => {
+      pending = observe(async () => {
         heartbeat?.();
         if (owner) await this.synchronizeAttempt(issue, owner, controller, { publish });
         onSuccess?.();
         if (publish) publishAt = started + interval;
-      })()
+      })
         .catch((error) => {
           if (!owner) clearInterval(timer);
           onError(error);
@@ -4602,7 +4606,10 @@ class IssueFlows {
   saveAttemptEvidence(issue, owner, outcome, block) {
     const save = () => prepareAttemptCommit(this, issue, owner, outcome, block);
     const timing = this.active.get(issue.id)?.timing;
-    return timing ? timing.measure('result-evidence-saving', undefined, save) : save();
+    if (!timing) return save();
+    return timing.measure('result-evidence-saving', undefined, () =>
+      observeMergeStore(this.service.root, owner.attemptId, 'result-evidence-saving', save)
+    );
   }
   async confirmAttemptState(issue, owner, outcome, block, assignment) {
     const stores = this.service.projectStores;

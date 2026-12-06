@@ -1,3 +1,4 @@
+import { observeMergeStore } from './merge-store-failures.mjs';
 import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { usesBossBatches } from './boss-batches.mjs';
@@ -2369,7 +2370,9 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
         service.flowChanges?.notify('inbox');
         ctx.onProgress(...args);
       };
-      await waitForBoss(boss, request, ctx.signal, progress, ctx.waitAtCheckpoint, timing);
+      await observeMergeStore(service.root, attempt, 'boss-slot-wait', () =>
+        waitForBoss(boss, request, ctx.signal, progress, ctx.waitAtCheckpoint, timing)
+      );
       service.flowChanges?.notify('inbox');
       timing.mark('boss-slot-granted');
     });
@@ -2389,7 +2392,9 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
   } finally {
     await timing
       .measure('boss-slot-release', undefined, () =>
-        boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt))
+        observeMergeStore(service.root, attempt, 'boss-slot-release', () =>
+          boss.finish(attempt, deliveryRelease(result, ctx.attempt.startedAt))
+        )
       )
       .catch((error) => {
         if (!failure) throw error;
