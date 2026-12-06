@@ -1039,6 +1039,9 @@ Merge repair index links each failure to its committed candidate, verification
 summaries, and ordered conversation entries. The regression in
 `scripts/flow-executor.check.mjs` checks three rounds with repeated artifact
 names and verifies the retained hashes after the final round.
+If repair stops before PR publication, the blocked attempt keeps the failed
+check and repair stop reason in its summary. Open the full check log and
+**Merge repair result** from the attempt to see the failure and repair outcome.
 GitHub artifact downloads have a two-minute transfer deadline; ordinary GitHub
 CLI requests retain their 30-second deadline. This lets large failure evidence
 finish transferring before the repair worker is invoked.
