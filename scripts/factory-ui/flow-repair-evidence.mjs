@@ -1,3 +1,4 @@
+import { proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { legacyBrowserProofRequirements, requestedBrowserVerdicts } from './boss-batch-proof.mjs';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
@@ -580,15 +581,71 @@ function commandExitStatus({ exit }) {
   return Number.isInteger(exit) ? 'failed' : 'missing';
 }
 
-export function exactDeliveryReceipt(root, flow, { head, tree, pr, revision }) {
-  const attempts = mergeAttempts(flow).filter(({ status }) => status === 'completed');
-  const results = [flow.merged, ...attempts.map(({ result }) => result)]
-    .filter(Boolean)
-    .filter((result) => result.pr === pr && result.head === head && result.revision === revision);
-  const match = results.findLast(({ deliveryReceipt }) =>
-    receiptMatches(readEvidence(root, deliveryReceipt)?.candidate, head, tree)
+function localOperationResult(root, id) {
+  if (!/^[\w-]{1,120}$/.test(id)) return;
+  try {
+    const path = join(realpathSync(root), '.issues/factory-ui/flow-evidence', id, 'result.json');
+    if ([lstatSync(path).isFile(), realpathSync(path) === path].every(Boolean)) return JSON.parse(readFileSync(path));
+  } catch {
+    // The executing runner may no longer have its local operation result.
+  }
+}
+
+function observedDeliveryResult(root, { id, result }) {
+  if (result.mergeOrigin !== 'observed-merged') return;
+  const saved = localOperationResult(root, id) ?? {};
+  if ([saved.mergeOrigin === 'factory-confirmed', saved.url === result.url].every(Boolean)) return saved;
+}
+
+function matchesDeliveryResult(result, { head, pr, revision, batchIssueId }) {
+  const { batch = {} } = result;
+  return [
+    result.pr === pr,
+    result.head === head,
+    result.revision === revision,
+    !batchIssueId || batch.issue === batchIssueId,
+  ].every(Boolean);
+}
+
+function deliveryReceiptMismatch(data, { head, tree, revision }) {
+  if (!receiptMatches(data.candidate, head, tree)) return 'Delivery receipt candidate commit or tree differs.';
+  if (data.delivered && data.delivered.commit !== revision) return 'Delivery receipt revision differs.';
+}
+
+function checkDeliveryReceipt(root, result, expected) {
+  const file = result.deliveryReceipt;
+  if (!file) return { unavailable: 'The matching Merge has no linked delivery receipt.' };
+  const mismatch = expected.receiptSha256 && expected.receiptSha256 !== file.sha256;
+  if (mismatch) return { file, unavailable: 'The recorded delivery receipt digest differs.' };
+  return checkReceiptContents(root, file, { ...expected, revision: result.revision });
+}
+
+function checkReceiptContents(root, file, expected) {
+  const { status, data } = proofJson((ref) => readProofAttachment(root, ref), file);
+  if (status !== 'verified' || !data) return { file, unavailable: 'Delivery receipt ' + status + '.' };
+  const unavailable = deliveryReceiptMismatch(data, expected);
+  return unavailable ? { file, unavailable } : { file, data };
+}
+
+export function resolveDeliveryReceipt(root, flow, expected) {
+  const attempts = mergeAttempts(flow).filter(({ status, result }) => status === 'completed' && result);
+  const sources = [...attempts].reverse().flatMap((attempt) => [
+    { result: attempt.result, attempt },
+    { result: observedDeliveryResult(root, attempt), attempt },
+  ]);
+  sources.push({ result: flow.merged });
+  const matches = sources.filter(({ result }) => result && matchesDeliveryResult(result, expected));
+  const checked = matches.map((source) => ({ ...source, ...checkDeliveryReceipt(root, source.result, expected) }));
+  return (
+    checked.find(({ data }) => data) ??
+    checked.find(({ file }) => file) ??
+    checked[0] ?? { unavailable: 'No completed Merge matches the recorded PR, head and delivery revision.' }
   );
-  return match?.deliveryReceipt;
+}
+
+export function exactDeliveryReceipt(root, flow, expected) {
+  const receipt = resolveDeliveryReceipt(root, flow, expected);
+  if (receipt.data) return receipt.file;
 }
 
 export function receiptBrowserReplay(root, receipt, { head, tree }) {

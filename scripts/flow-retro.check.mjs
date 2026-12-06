@@ -358,7 +358,7 @@ test('Retro condenses unchanged Boss polling while retaining handoff and unknown
 
 test('Retro follows a Boss contribution receipt to the matching child repair and replay', async (t) => {
   const attemptId = 'child-merge';
-  const contribution = { pr: 204, head: 'repaired-commit', revision: 'integrated-commit' };
+  const contribution = { pr: 204, head: 'repaired-commit', revision: 'integrated-commit', tree: 'repaired-tree' };
   const sections = await deliveryRetro(t, [], ({ root, flow, id }) => {
     const issueId = 'child-issue';
     const candidate = { commit: contribution.head, tree: 'repaired-tree' };
@@ -368,12 +368,19 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
       passed: true,
       candidate: { revision: candidate.commit, tree: candidate.tree, clean: true },
     });
+    const repairAttemptId = 'prior-child-merge';
+    const repairOrigin = {
+      attemptId: repairAttemptId,
+      round: 1,
+      threadId: 'child-thread',
+      turnId: 'child-repair-turn',
+    };
     const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
       candidate,
-      browser: { candidate: { head: candidate.commit, tree: candidate.tree }, exit: 0, log, results },
+      browser: { candidate: { head: candidate.commit, tree: candidate.tree }, exit: 0, log, results, repairOrigin },
     });
-    const index = retroFile(join(directory, 'repair-index.json'), {
-      attemptId,
+    const index = retroFile(join(directory, 'prior-repair-index.json'), {
+      attemptId: repairAttemptId,
       attempts: [
         {
           round: 1,
@@ -386,10 +393,11 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
         },
       ],
     });
+    const previous = { id: repairAttemptId, status: 'blocked', evidence: [{ ...index, label: 'Merge repair index' }] };
     const attempt = {
       id: attemptId,
       status: 'completed',
-      evidence: [{ ...index, label: 'Merge repair index' }],
+      evidence: [],
       result: { ...contribution, batch: { issue: id }, deliveryReceipt },
     };
     flow.target = { branch: 'dev' };
@@ -409,6 +417,7 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
                 {
                   kind: 'merge',
                   attempts: [
+                    previous,
                     attempt,
                     {
                       ...attempt,
@@ -427,7 +436,7 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
   const [repair] = sections('mergeRepairs');
   assert.equal(repair.contribution.issueId, 'child-issue');
   assert.equal(repair.contribution.pr, 204);
-  assert.equal(repair.attemptId, attemptId);
+  assert.equal(repair.attemptId, 'prior-child-merge');
   const [round] = repair.attempts;
   assert.equal(round.conversation.turnId, 'child-repair-turn');
   assert.equal(round.failure.revision.commit, 'failed-commit');
@@ -435,6 +444,11 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
   assert.equal(round.replay.candidate.head, round.repairedRevision.commit);
   assert.equal(readFileSync(round.replay.log.path, 'utf8'), 'Passing focused browser replay.');
   assert.equal(sections('deliveryReceipts')[0].reportedRevision, 'integrated-commit');
+  const [history] = sections('batchContributions');
+  assert.equal(history.attemptId, attemptId);
+  assert.equal(history.repairs[0].attemptId, repair.attemptId);
+  assert.equal(history.repaired, true);
+  assert.match(history.timing.batchToTarget.unknown, /missing/);
 });
 
 test('Retro shows the tested issue, delivered batch and observed checkout from legacy Close evidence', async (t) => {
