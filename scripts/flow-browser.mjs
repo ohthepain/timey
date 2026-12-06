@@ -72,6 +72,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
+import { browserCoverage } from './verify-browser-coverage.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
@@ -130,6 +131,7 @@ import {
 import { issueStoresBrowserChecks } from './flow-browser-stores.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const ciCoverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR);
 const ciPart = process.argv.find((argument) => argument.startsWith('--ci-part='));
 assert.ok(
   !ciPart || flowBrowserCiParts.has(ciPart),
@@ -881,7 +883,9 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const baseURL = 'http://127.0.0.1:' + server.address().port;
+  ciCoverage?.addOrigin(baseURL, 'factory');
   browser = await chromium.launch({ headless: true, channel: 'chrome', ignoreDefaultArgs: ['--hide-scrollbars'] });
+  ciCoverage?.watch(browser);
   runner.browser = browser.version();
   const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
   if (traceFailures) {
@@ -889,7 +893,7 @@ try {
     tracing = context.tracing;
   }
   page = await context.newPage();
-  if (process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
+  if (!ciCoverage && process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
   page.setDefaultTimeout(15000);
   page.on('console', (message) =>
     logs.console.push({
@@ -3997,7 +4001,8 @@ try {
   await tracing?.stop(passed ? {} : { path: join(output, 'trace.zip') }).catch((error) => {
     console.error('Unable to finish the browser trace: ' + error.message);
   });
-  if (page && process.env.NODE_V8_COVERAGE) {
+  if (ciCoverage) await ciCoverage.save();
+  else if (page && process.env.NODE_V8_COVERAGE) {
     const scripts = await page.coverage.stopJSCoverage().catch(() => []);
     const result = scripts.flatMap((script) => {
       const filename = new URL(script.url).pathname;

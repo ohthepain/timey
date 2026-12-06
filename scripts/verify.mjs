@@ -75,12 +75,14 @@ const isBrowserCheck = (name) =>
 // repository-local Git variables into the disposable clone or child checks.
 const sourceEnv = { ...process.env };
 const localResults = sourceEnv.TIMEY_FACTORY_LOCAL_RESULTS;
+const coverageOutput = ciSuite && sourceEnv.TIMEY_CI_COVERAGE_OUTPUT;
 const firstFailure = stackBrowserParts.length && sourceEnv.TIMEY_FACTORY_FIRST_FAILURE;
 let savedFirstFailure = false;
 const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
 delete isolatedEnv.TIMEY_FACTORY_FIRST_FAILURE;
+delete isolatedEnv.TIMEY_CI_COVERAGE_OUTPUT;
 const localVariables = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).trim().split('\n');
 for (const key of localVariables) delete isolatedEnv[key];
 for (const key of Object.keys(isolatedEnv)) if (/^GIT_CONFIG_(KEY|VALUE)_/.test(key)) delete isolatedEnv[key];
@@ -233,8 +235,19 @@ function printCheckFailure(name, output, log, reasons = []) {
   console.error('::endgroup::');
   if (reasons.length) console.error([name + ':', ...reasons.map((reason) => '  - ' + reason)].join('\n'));
 }
+function coverageEnvironment(name) {
+  if (!coverageOutput) return {};
+  const node = { NODE_V8_COVERAGE: join(coverageOutput, 'node') };
+  if (name === 'factory') return node;
+  if (isBrowserCheck(name)) return { ...node, TIMEY_CI_COVERAGE_DIR: coverageOutput };
+  return {};
+}
+
 function verificationEnvironment(name) {
-  const env = ciResultEnvironment(collectTestResults, name, isolatedEnv, snapshot, testResultOutput);
+  const env = {
+    ...ciResultEnvironment(collectTestResults, name, isolatedEnv, snapshot, testResultOutput),
+    ...coverageEnvironment(name),
+  };
   if (!isBrowserCheck(name)) return env;
   const output = browserOutputFor(browserOutput, name);
   return {
@@ -327,13 +340,21 @@ function flowVerificationCommand() {
 }
 
 function verificationCommands() {
+  const vitestCoverageArgs = coverageOutput
+    ? [
+        '--coverage.enabled',
+        '--coverage.reportOnFailure',
+        '--coverage.reporter=json',
+        '--coverage.reportsDirectory=' + join(coverageOutput, 'vitest'),
+      ]
+    : [];
   const commands = {
     browser: ['pnpm', 'run', 'test:browser'],
     'flow-browser': flowVerificationCommand(),
     'timey-browser': [process.execPath, '--test', 'scripts/timey-factory-return.check.mjs'],
     factory: factoryVerificationCommand(),
     typecheck: [bin('tsc'), '--noEmit'],
-    tests: [bin('vp'), 'test', 'run', ...ciTestArguments(collectTestResults, testResultOutput)],
+    tests: [bin('vp'), 'test', 'run', ...ciTestArguments(collectTestResults, testResultOutput), ...vitestCoverageArgs],
     build: ['pnpm', 'run', 'build'],
   };
   const names = ciSuite
@@ -346,6 +367,13 @@ async function checkExecutionPreflight() {
   const preflight = { name: 'execution-preflight', startedAt: new Date().toISOString(), passed: false };
   report.phases.push(preflight);
   await listenerPreflight();
+  if (coverageOutput) {
+    mkdirSync(coverageOutput, { recursive: true });
+    writeFileSync(
+      join(coverageOutput, 'snapshot.json'),
+      JSON.stringify({ root: realpathSync(snapshot), revision: head })
+    );
+  }
   Object.assign(preflight, { finishedAt: new Date().toISOString(), passed: true });
 }
 
