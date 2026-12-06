@@ -159,12 +159,13 @@ async function editIssue(page, calls) {
 
   await detail.getByLabel('New comment').fill('Comment sent from Factory');
   await detail.getByRole('button', { name: 'Add comment' }).click();
-  await detail.getByText('Comment sent from Factory', { exact: true }).waitFor();
+  const comments = detail.locator('[data-github-comment]');
+  await comments.filter({ hasText: /^Comment sent from Factory$/ }).waitFor();
   await detail.getByText('Edit comment', { exact: true }).first().click();
   const edit = detail.locator('form[data-comment-id="21"]');
-  await edit.getByLabel('Comment', { exact: true }).fill('Edited first comment');
+  await edit.getByRole('textbox').fill('Edited first comment');
   await edit.getByRole('button', { name: 'Save comment' }).click();
-  await detail.getByText('Edited first comment', { exact: true }).waitFor();
+  await comments.filter({ hasText: /^Edited first comment$/ }).waitFor();
   assert.equal(calls.find(({ action }) => action === 'comment').body, 'Comment sent from Factory');
   assert.equal(calls.find(({ action }) => action === 'edit-comment').commentId, 21);
 
