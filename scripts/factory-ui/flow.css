@@ -3131,3 +3131,14 @@ textarea[data-markdown-resizable] {
 .sidebar-file-link[aria-current] {
   text-decoration: underline;
 }
+
+[data-github-backed] {
+  font-style: italic;
+}
+[data-github-comment] {
+  white-space: pre-wrap;
+}
+li[data-github-issue-row] {
+  cursor: grab;
+  align-items: center;
+}

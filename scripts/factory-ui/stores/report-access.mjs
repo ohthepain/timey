@@ -211,7 +211,12 @@ async function initialPublication(stores, root, issue, payload, operationId, pat
 
 function localCommit(root, issue, report, location) {
   requireThat(/^[\w-]+$/.test(issue.id), 'Choose a valid saved issue ID.');
-  const directories = { open: '.issues', closed: '.issues/closed', archive: '.issues/archive' };
+  const directories = {
+    open: '.issues',
+    closed: '.issues/closed',
+    archive: '.issues/archive',
+    github: '.issues/github',
+  };
   requireThat(Object.hasOwn(directories, location), 'Choose a valid issue location.');
   const path = join(root, directories[location], issue.id + '.md');
   for (const directory of new Set([join(root, '.issues'), dirname(path)]))

@@ -37,6 +37,7 @@ import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
 import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
+import { gitHubIssuesBrowserChecks, gitHubRefreshFailure } from './flow-browser-github-issues.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
 import { mergeStateBrowserChecks } from './flow-browser-merge-state.mjs';
@@ -199,6 +200,7 @@ const assets = [
   'issue-store-ui.js',
   'issue-ownership-ui.js',
   'issue-folder-drag-ui.js',
+  'github-issues-ui.js',
   'sidebar-files-ui.js',
   'markdown-editor-ui.js',
   'markdown-draft-edit.mjs',
@@ -1029,6 +1031,10 @@ try {
   await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
     folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command })
   );
+  await check(flowBrowserScenarioNames['--github-issues'], () => {
+    expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
+    return gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot });
+  });
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
       page,
@@ -2052,7 +2058,7 @@ try {
     await page.locator('#request-form').waitFor();
   });
   await check(folderWorkspaceGroupingCheck, async () => {
-    await ensureBrowserFolderIssue();
+    await ensureBrowserFolderIssue('feature');
     const openFolder = async () => {
       await page.locator('#issue-list a[data-folder="Browser folder"]').click();
       await page.getByRole('heading', { name: 'Browser folder', exact: true }).waitFor();
@@ -2077,6 +2083,7 @@ try {
     await clickAction(page.locator('#folder-form button[type="submit"]'));
     await page.locator('#issue-list [data-create-folder-issue="Scan source"]').click();
     await page.locator('#capture-description').fill('Keep the save button visible after reload.');
+    await page.locator('#capture-type').selectOption('feature');
     const second = await clickAction(page.locator('#capture-submit'));
     await clickAction(page.locator('#issue-folder-locked'));
 

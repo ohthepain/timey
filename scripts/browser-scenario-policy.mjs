@@ -15,6 +15,7 @@ export const flowBrowserScenarioNames = {
   '--issue-status-folders': 'Status pseudo-folders track project issues without moving them',
   '--folder-issue-progress': 'Folder issue spinners follow active work',
   '--folder-delete-selection': 'Folder deletion reviews the selection, explains blockers and rechecks on confirmation',
+  '--github-issues': 'GitHub issue folders edit issues and review linked selections before moving them',
   '--inbox-group-drag': 'Inbox drag and drop attaches, transfers and detaches sub-issues',
   '--master-issues': 'Master issue hierarchy and badges across the workspace',
   '--manual-sub-issue-removal': 'Manual removal clears the sub-issue master links and badge',
