@@ -219,6 +219,8 @@ merge confirmation. The queue interval starts at GitHub's workflow creation
 for an initial run. The execution interval spans observed jobs. The record
 labels missing endpoints and unattributed time, and counts overlapping
 intervals once when reconciling total elapsed time. Retro links to this record.
+Retro summarizes unchanged queued requests with a count and the first and last
+poll times. It retains blocker changes, the grant, and unknown intervals.
 
 When a connection interruption pauses Merge, Retry links the CI jobs already
 observed for the same PR, head, and comparison target. It validates retained
@@ -842,6 +844,10 @@ unknown if either boundary is missing. The contribution's saved trace has an
 open delivery interval. The final batch's trace and delivery receipt report
 the intervals for each included issue. These intervals are separate from
 Merge attempt elapsed time.
+The Boss delivery queue shows the current owner or blocking operation, elapsed
+time since queue entry, and the last recorded change in the wait. The elapsed
+time advances while the queue is open. An older queue entry may have no recorded
+change timestamp.
 When a final batch fails local verification before it has a PR, Merge retains
 the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
@@ -1033,6 +1039,9 @@ Merge repair index links each failure to its committed candidate, verification
 summaries, and ordered conversation entries. The regression in
 `scripts/flow-executor.check.mjs` checks three rounds with repeated artifact
 names and verifies the retained hashes after the final round.
+If repair stops before PR publication, the blocked attempt keeps the failed
+check and repair stop reason in its summary. Open the full check log and
+**Merge repair result** from the attempt to see the failure and repair outcome.
 GitHub artifact downloads have a two-minute transfer deadline; ordinary GitHub
 CLI requests retain their 30-second deadline. This lets large failure evidence
 finish transferring before the repair worker is invoked.

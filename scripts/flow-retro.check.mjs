@@ -316,26 +316,36 @@ test('Retro recovers an uncertain Merge index and its ordered repair turns witho
 
 test('Retro condenses unchanged Boss polling while retaining handoff and unknown intervals', async (t) => {
   const id = 'queued-boss-merge';
+  const at = (second) => new Date(Date.UTC(2026, 11, 5, 0, 0, second)).toISOString();
+  const interval = (phase, start, finish, details = {}) => ({
+    phase,
+    startedAt: at(start),
+    finishedAt: at(finish),
+    ...details,
+  });
+  const queued = (second, details) => interval('boss-slot-request', second, second, { status: 'queued', ...details });
+  const firstOwner = interval('boss-slot-state', 1, 1, { ownerIssue: 'before', changedAt: at(1) });
+  const nextOwner = interval('boss-slot-state', 61, 61, { ownerIssue: 'after', changedAt: at(61) });
+  const grant = interval('boss-slot-granted', 122, 122);
+  const gap = interval('unattributed', 122, 124, { unknown: 'no complete phase observation covers this time' });
+  const wait = interval('boss-slot-wait', 1, 122, { elapsedMs: 121_000 });
   const sections = await deliveryRetro(t, [], ({ root, flow }) => {
-    const at = (second) => new Date(Date.UTC(2026, 11, 5, 0, 0, second)).toISOString();
-    const intervals = [0, 1, 2, 3].map((second) => ({
-      phase: 'boss-slot-request',
-      status: 'queued',
-      startedAt: at(second),
-      finishedAt: at(second),
-    }));
-    intervals.push(
-      { phase: 'boss-slot-state', ownerIssue: 'before', changedAt: at(1) },
-      { phase: 'boss-slot-state', ownerIssue: 'after', changedAt: at(3) },
-      { phase: 'boss-slot-granted', startedAt: at(4), finishedAt: at(4) },
-      { phase: 'unattributed', startedAt: at(5), finishedAt: at(7) }
-    );
     const file = retroFile(join(root, '.issues/evidence', 'boss-wait.json'), {
       attemptId: id,
       startedAt: at(0),
-      finishedAt: at(7),
-      elapsedMs: 7000,
-      intervals,
+      finishedAt: at(124),
+      elapsedMs: 124_000,
+      intervals: [
+        wait,
+        firstOwner,
+        ...Array.from({ length: 60 }, (_, index) => queued(index + 1)),
+        nextOwner,
+        ...Array.from({ length: 59 }, (_, index) => queued(index + 61)),
+        queued(120, { operation: 'GitHub write or reconciliation' }),
+        queued(121, { operation: 'GitHub write or reconciliation' }),
+        grant,
+        gap,
+      ],
     });
     flow.blocks.push({
       kind: 'merge',
@@ -344,16 +354,28 @@ test('Retro condenses unchanged Boss polling while retaining handoff and unknown
   });
   const [{ timing }] = sections('mergeTimings');
   const exported = JSON.parse(readFileSync(timing.path, 'utf8'));
-  assert.equal(exported.elapsedMs, 7000);
-  assert.equal(exported.bossSlotPolling.queuedRequests, 4);
+  assert.equal(exported.elapsedMs, 124_000);
+  assert.deepEqual(exported.bossSlotPolling, {
+    queuedRequests: 121,
+    firstObservedAt: at(1),
+    lastObservedAt: at(121),
+  });
   assert.deepEqual(
-    exported.intervals.filter(({ ownerIssue }) => ownerIssue).map(({ ownerIssue }) => ownerIssue),
-    ['before', 'after']
+    exported.intervals.filter(({ phase }) => phase !== 'boss-slot-request'),
+    [wait, firstOwner, nextOwner, grant, gap]
   );
   assert.deepEqual(
-    exported.intervals.map(({ phase }) => phase),
-    ['boss-slot-request', 'boss-slot-state', 'boss-slot-state', 'boss-slot-granted', 'unattributed']
+    exported.intervals.filter(({ phase }) => phase === 'boss-slot-request'),
+    [
+      { ...queued(1), polling: { queuedRequests: 60, firstObservedAt: at(1), lastObservedAt: at(60) } },
+      { ...queued(61), polling: { queuedRequests: 59, firstObservedAt: at(61), lastObservedAt: at(119) } },
+      {
+        ...queued(120, { operation: 'GitHub write or reconciliation' }),
+        polling: { queuedRequests: 2, firstObservedAt: at(120), lastObservedAt: at(121) },
+      },
+    ]
   );
+  t.diagnostic(JSON.stringify(exported));
 });
 
 test('Retro follows a Boss contribution receipt to the matching child repair and replay', async (t) => {

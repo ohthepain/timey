@@ -12,6 +12,7 @@ const changingRun = 'batch-run-changing';
 const otherRun = 'other-batch-run';
 const stableDelivery = 'batch-delivery-stable';
 const changingDelivery = 'batch-delivery-changing';
+const nextDelivery = 'batch-delivery-next';
 const otherDelivery = 'other-batch-delivery';
 const queued = 'Queued · Waiting for Run capacity.';
 
@@ -22,7 +23,7 @@ async function prepareBatches(boss) {
   await boss.finish('other-batch-landed', { result: { revision: 'other-batch-tip' } });
   const affected = await boss.reserveWorkBatch(stableRun, stableRun);
   assert.notEqual(affected.id, other.id);
-  for (const issue of [changingRun, stableDelivery, changingDelivery]) {
+  for (const issue of [changingRun, stableDelivery, nextDelivery, changingDelivery]) {
     assert.equal((await boss.reserveWorkBatch(issue, issue)).id, affected.id);
   }
   const {
@@ -45,10 +46,11 @@ function visibleQueues(page, batches) {
       return [...section.querySelectorAll('li')].map((row) => {
         const link = row.querySelector('a');
         const issue = new URL(link.href).searchParams.get('issue');
-        const status = row.innerText
-          .slice(link.innerText.length)
-          .replace(/^\s*·\s*/, '')
-          .replace(/\s*×$/, '');
+        const status = [...row.childNodes]
+          .filter((child) => child.nodeType === Node.TEXT_NODE)
+          .map((child) => child.textContent)
+          .join('')
+          .replace(/^\s*·\s*/, '');
         return [issue, status];
       });
     }
@@ -85,14 +87,87 @@ async function observeUpdates({ boss, run, request, session, page, poll, screens
   assert.equal(await run.transition(slot), true);
   await observe('Run leave', steadyRun, steadyDelivery);
 
+  const deliveryWait = await observeDelivery({ boss, page, poll, screenshot, batch: batches.affected }, (event, rows) =>
+    observe(event, steadyRun, rows)
+  );
+  return { observed, deliveryWait };
+}
+
+function visibleDeliveryWait(row) {
+  return row.evaluate((node) => {
+    const details = node.querySelector('[data-boss-wait]');
+    if (!details?.getClientRects().length) return null;
+    const elapsed = details.querySelector('[data-boss-queued-at]');
+    return {
+      text: details.innerText,
+      queuedAt: elapsed.dataset.bossQueuedAt,
+      elapsed: elapsed.innerText,
+      changedAt: details.querySelector('time')?.dateTime,
+    };
+  });
+}
+
+async function observeOwner(row, poll, owner) {
+  const wait = await poll(
+    () => visibleDeliveryWait(row),
+    (current) => current?.text.includes('Slot owner ' + owner),
+    'The queued contribution did not show slot owner ' + owner
+  );
+  assert.match(wait.text, /Blocking operation another Merge/);
+  assert.match(wait.text, /Queued for .*\d+ s/);
+  assert.match(wait.text, /Last state change \d/);
+  assert.ok(Date.parse(wait.changedAt) >= Date.parse(wait.queuedAt));
+  return wait;
+}
+
+async function observeDelivery({ boss, page, poll, screenshot, batch }, observe) {
+  const row = page
+    .locator('#boss-batch-' + batch)
+    .getByRole('region', { name: 'Delivery queue' })
+    .getByRole('link', { name: changingDelivery, exact: true })
+    .locator('..');
+  const active = [
+    [stableDelivery, 'active'],
+    [nextDelivery, 'waiting'],
+  ];
+  const waiting = [changingDelivery, 'waiting'];
+  assert.equal(await boss.admission(nextDelivery, nextDelivery), false);
   assert.equal(await boss.admission(changingDelivery, changingDelivery), false);
-  await observe('Delivery join', steadyRun, [...steadyDelivery, [changingDelivery, 'waiting']]);
+  await observe('Delivery join', [...active, waiting]);
   await boss.finish(changingDelivery, { paused: true });
-  await observe('Delivery status change', steadyRun, [...steadyDelivery, [changingDelivery, 'paused']]);
+  await observe('Delivery status change', [...active, [changingDelivery, 'paused']]);
   await screenshot('boss-batch-queues');
+  assert.equal(await boss.admission(changingDelivery, changingDelivery), false);
+  await observe('Delivery resumed', [...active, waiting]);
+  const before = await observeOwner(row, poll, stableDelivery);
+  await row.scrollIntoViewIfNeeded();
+  await screenshot('boss-delivery-wait-first-owner');
+
+  assert.equal(await boss.admission(changingDelivery, changingDelivery), false);
+  const ticked = await poll(
+    () => visibleDeliveryWait(row),
+    (current) => current?.elapsed && current.elapsed !== before.elapsed,
+    'The displayed queue time did not advance while the same owner held the slot.'
+  );
+  assert.equal(ticked.changedAt, before.changedAt);
+
+  await boss.finish(stableDelivery);
+  assert.equal(await boss.admission(nextDelivery, nextDelivery), true);
+  await observe('Slot handoff', [[nextDelivery, 'active'], waiting]);
+  const after = await observeOwner(row, poll, nextDelivery);
+  assert.equal(after.queuedAt, before.queuedAt);
+  assert.ok(Date.parse(after.changedAt) > Date.parse(before.changedAt));
+  await row.scrollIntoViewIfNeeded();
+  await screenshot('boss-delivery-wait-after-handoff');
+
+  await boss.finish(nextDelivery);
+  assert.equal(await boss.admission(changingDelivery, changingDelivery), true);
+  await observe('Delivery grant', [[changingDelivery, 'active']]);
+  const granted = await row.innerText();
+  assert.doesNotMatch(granted, /Queued for|Slot owner|Last state change/);
   await boss.finish(changingDelivery);
-  await observe('Delivery leave', steadyRun, steadyDelivery);
-  return observed;
+  await observe('Delivery leave', []);
+  return { before, ticked, after, granted };
 }
 
 export async function bossBatchQueueBrowserChecks({ page, service, poll, screenshot, output, candidate }) {
@@ -106,14 +181,14 @@ export async function bossBatchQueueBrowserChecks({ page, service, poll, screens
     await request(stableRun);
     await request(otherRun);
     await page.goto('/?projectTab=boss');
-    const observed = await observeUpdates({ boss, run, request, session, page, poll, screenshot, batches });
+    const proof = await observeUpdates({ boss, run, request, session, page, poll, screenshot, batches });
     writeFileSync(
       join(output, 'boss-batch-queues.json'),
-      JSON.stringify({ candidate, batches, observed }, null, 2) + '\n'
+      JSON.stringify({ candidate, batches, ...proof }, null, 2) + '\n'
     );
   } finally {
     for (const issue of [stableRun, changingRun, otherRun]) await run.cancel(issue);
-    for (const attempt of [stableDelivery, changingDelivery, otherDelivery]) await boss.finish(attempt);
+    for (const attempt of [stableDelivery, nextDelivery, changingDelivery, otherDelivery]) await boss.finish(attempt);
     await boss.update((target) => (target.managed = false));
   }
 }
