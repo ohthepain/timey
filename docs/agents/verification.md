@@ -73,6 +73,11 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+The `project-discuss-note-fixture-polling` PR repair check runs Project Discuss,
+issue disposition, and paused Inbox Discuss in the order used by Merge
+compatibility. The Boss sidebar fixture yields between note writes so the
+running browser can continue to read server health and heap usage.
+
 `node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
 folder with **New folder** and another through a chat turn with a fixture
 provider. It checks both folders in the Discuss sidebar, compares their
