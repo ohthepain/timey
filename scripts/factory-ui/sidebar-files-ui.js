@@ -176,7 +176,7 @@
       const { rows, issueFolder } = await request('directory', base);
       if (!details.isConnected || !details.open) return;
       const fragment = document.createDocumentFragment();
-      details.querySelector('summary .sidebar-folder-name').classList.toggle('issue-folder-name', Boolean(issueFolder));
+      markIssueFolder(details, issueFolder);
       const actions = directoryActions({ root, base, body, details });
       if (actions.childElementCount) fragment.append(actions);
       for (const row of rows) {
@@ -192,6 +192,12 @@
     } catch (failure) {
       if (details.isConnected) body.replaceChildren(node('p', failure.message, 'sidebar-empty'));
     }
+  }
+
+  function markIssueFolder(details, issueFolder) {
+    const label = details.querySelector('summary .sidebar-folder-name');
+    label.classList.toggle('issue-folder-name', Boolean(issueFolder));
+    label.toggleAttribute('data-github-backed', Boolean(issueFolder?.githubRepository));
   }
 
   async function refresh(openRoot) {

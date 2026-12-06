@@ -1,5 +1,5 @@
 import { readClarificationSkills } from './project-discuss.mjs';
-import { defaultIssueFolder, initializeFolderSettings, requireIssueFolder } from './issue-folder-settings.mjs';
+import { defaultIssueFolder, initializeFolderSettings, requireLocalIssueFolder } from './issue-folder-settings.mjs';
 import { storedIssuePath } from './issue-report-storage.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { readModelSettings, saveIssueModelSettings } from './model-settings.mjs';
@@ -101,7 +101,7 @@ export function createCaptures(service, options = {}) {
     );
     initializeFolderSettings(service.root);
     input.folder ||= defaultIssueFolder(service.root).name;
-    requireIssueFolder(service.root, input.folder);
+    requireLocalIssueFolder(service.root, input.folder);
     input.storage = await captureStorage(service, input);
     validateModel(service.root, input.model);
     validateGrillingSkill(service.root, input);
@@ -267,7 +267,7 @@ function allocate(queue, input, assessment, basis, random) {
       updated: at,
       grill_later: false,
       autonomy: 'ask',
-      folder_id: requireIssueFolder(queue.root, input.folder).id,
+      folder_id: requireLocalIssueFolder(queue.root, input.folder).id,
       category: proposal.category,
       capture_intent: {
         grill: input.grill,

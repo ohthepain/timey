@@ -1153,6 +1153,9 @@ revision-checked YAML edits, project-default migration, and parent inheritance.
 `factory/system/folder.md` reference. Root `folder.md` supplies tracked project
 defaults. `folder-settings-routes.mjs` binds settings operations to validated sidebar
 locations. `folder-settings-ui.js` renders the shared settings form and repair UI.
+`github-issues.mjs` owns the GitHub folder cache and reviewed moves.
+`github-issue-records.mjs` publishes and restores Factory records through the
+Issue store, and `github-issues-client.mjs` calls GitHub's issue APIs.
 Flow capture saves the selected folder ID on each new report.
 The issue read path projects older reports without membership into Inbox using
 a stable ID. It does not create tracked files. Flow startup and explicit setup

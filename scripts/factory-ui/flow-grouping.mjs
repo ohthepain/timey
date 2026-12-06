@@ -35,7 +35,7 @@ import {
   updateStoredIssueMetadata,
 } from './issue-report-storage.mjs';
 import { afterReportWrite, registeredProjectStores } from './stores/report-access.mjs';
-import { requireIssueFolder, resolveFolderSettings } from './issue-folder-settings.mjs';
+import { requireLocalIssueFolder, resolveFolderSettings } from './issue-folder-settings.mjs';
 import { isInvestigation } from './investigation-records.mjs';
 
 const previewLifetime = 10 * 60 * 1000;
@@ -499,7 +499,7 @@ export class FlowGrouping {
 
   folderDestination(folder, issue, flow) {
     requireThat(!flow.folderLocked || flow.folder === folder, 'This issue is protected from moves into folders.');
-    const target = requireIssueFolder(this.service.root, folder);
+    const target = requireLocalIssueFolder(this.service.root, folder);
     return { issue, changes: { folder_id: target.id } };
   }
 

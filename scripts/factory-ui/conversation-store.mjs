@@ -1,4 +1,14 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { requireThat, writeJson } from './common.mjs';
 import { readProgress } from '../factory-progress.mjs';
@@ -58,6 +68,31 @@ export function appendMessage(root, issueId, message) {
   const entry = { ...message, at: message.at || new Date().toISOString() };
   appendFileSync(log, JSON.stringify(entry) + '\n', { mode: 0o600 });
   return entry;
+}
+export function restoreIssueComments(root, issueId, comments) {
+  if (!comments.length) return;
+  const { directory, log } = conversationFiles(root, issueId);
+  const saved = new Map(conversationMessages(root, issueId).map((comment) => [comment.id, comment]));
+  for (const comment of comments) restoreComment(saved, comment);
+  mkdirSync(directory, { recursive: true });
+  const pending = log + '-' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(pending, [...saved.values()].map((message) => JSON.stringify(message) + '\n').join(''), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    renameSync(pending, log);
+  } finally {
+    rmSync(pending, { force: true });
+  }
+}
+function restoreComment(saved, { original, message }) {
+  const current = saved.get(message.id);
+  requireThat(
+    !current || current.body === original?.body || current.body === message.body,
+    'A local Factory comment changed since the issue moved to GitHub.'
+  );
+  saved.set(message.id, message);
 }
 export function conversationState(root, issueId) {
   const { state } = conversationFiles(root, issueId);

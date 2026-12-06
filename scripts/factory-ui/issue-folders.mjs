@@ -96,7 +96,9 @@ export function assignIssueFolder(root, issues, input) {
     'The selected issue no longer exists.'
   );
   requireThat(
-    readIssueFolders(root, []).folders.some((folder) => folder.id === input.folderId),
+    readIssueFolders(root, []).folders.some(
+      (folder) => folder.id === input.folderId && !Object.hasOwn(folder, 'githubRepository')
+    ),
     'Choose a current issue folder.'
   );
   if (registeredProjectStores(root)) {

@@ -24,7 +24,7 @@ import {
   registeredProjectStores,
 } from './stores/report-access.mjs';
 
-const directories = { open: '.issues', closed: '.issues/closed', archive: '.issues/archive' };
+const directories = { open: '.issues', closed: '.issues/closed', archive: '.issues/archive', github: '.issues/github' };
 
 function stat(path) {
   try {

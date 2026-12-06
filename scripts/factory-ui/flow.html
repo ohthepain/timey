@@ -231,6 +231,7 @@
     <script src="/server-control-ui.js" defer></script>
     <script src="/issue-closure-ui.js" defer></script>
     <script src="/issue-folder-drag-ui.js" defer></script>
+    <script src="/github-issues-ui.js" defer></script>
     <script src="/block-model-ui.js" defer></script>
     <script src="/folder-settings-ui.js" defer></script>
     <script src="/investigation-followups-ui.js" defer></script>
@@ -1355,6 +1356,27 @@
                 class="folder-settings-panel folder-details"
                 aria-label="Folder settings"
               ></section>
+              <section id="github-issue-folder" class="folder-details" aria-label="GitHub issues" hidden>
+                <div class="folder-controls">
+                  <a id="github-issue-repository" target="_blank" rel="noopener noreferrer"></a>
+                  <button class="small-button" id="github-issue-refresh" type="button">Refresh GitHub issues</button>
+                  <button class="small-button" id="github-issue-create" type="button">New GitHub issue</button>
+                </div>
+                <p id="github-issue-status" class="muted" role="status"></p>
+                <p id="github-issue-error" class="inline-error" role="alert" hidden></p>
+                <form id="github-issue-move" class="folder-controls" hidden>
+                  <label for="github-issue-move-folder">Move selected to</label>
+                  <select id="github-issue-move-folder" required></select>
+                  <button class="small-button" type="submit">Review move</button>
+                </form>
+                <ul id="github-issue-list" class="folder-issues" aria-label="Issues in this repository"></ul>
+                <section
+                  id="github-issue-detail"
+                  class="folder-preview"
+                  aria-label="GitHub issue details"
+                  hidden
+                ></section>
+              </section>
               <div id="issue-folder-content" class="folder-details">
                 <div class="folder-controls">
                   <label for="folder-selection-strategy">Selection strategy</label>
@@ -2220,6 +2242,26 @@
         <button class="small-button danger-button" id="folder-delete-confirm" type="button" hidden>
           Delete permanently
         </button>
+      </form>
+    </dialog>
+    <dialog id="github-issue-move-review" class="modal" aria-labelledby="github-issue-move-heading">
+      <h2 id="github-issue-move-heading">Review issue move</h2>
+      <p id="github-issue-move-status" role="status"></p>
+      <section id="github-issue-move-links" hidden>
+        <h3>Affected parent and sub-issue links</h3>
+        <ul></ul>
+        <label class="folder-check"
+          ><input id="github-issue-move-related" type="checkbox" /> Include related issues</label
+        >
+      </section>
+      <section id="github-issue-move-deletions" hidden>
+        <h3>Permanently delete from GitHub after saving locally</h3>
+        <ul></ul>
+      </section>
+      <ul id="github-issue-move-results" aria-label="Move results" hidden></ul>
+      <form method="dialog" class="modal-footer">
+        <button class="small-button" id="github-issue-move-cancel" autofocus>Cancel</button>
+        <button class="small-button" id="github-issue-move-confirm" type="button" hidden>Move selected issues</button>
       </form>
     </dialog>
     <dialog id="issue-closure-dialog" class="modal" aria-labelledby="issue-closure-heading">
