@@ -1,3 +1,4 @@
+import { mergeStoreContext } from './merge-store-failures.mjs';
 import {
   assignBatch,
   assignedBatch,
@@ -448,9 +449,11 @@ export class BossDelivery {
   requestSlot(request) {
     const id = slotRequestId(this.scope, request.attempt);
     const now = this.store.now();
-    return this.update(
-      (target) => admit(target, request, this.store.now(), id),
-      (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted)
+    return mergeStoreContext({ phase: 'boss-slot-request', receiptId: 'boss/messages/' + id }, () =>
+      this.update(
+        (target) => admit(target, request, this.store.now(), id),
+        (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted)
+      )
     );
   }
 

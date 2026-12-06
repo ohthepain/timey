@@ -228,7 +228,8 @@ confirms readiness. Human-first Merge waits for approval in the issue.
 The project default is Default delivery. Choose a run override in **Plan**
 to use poteto-mode or a Markdown skill in `user/night-run-skills`. Use **Open Markdown**,
 **Copy Markdown**, or **Create project override** to inspect or customize the
-instructions. A started run retains the exact Markdown and hash it loaded.
+instructions. A started run retains the exact Markdown and hash it loaded. Open
+the run in **Delivery timing history** to read that version after closing its tab.
 
 Default delivery uses the saved Retry control for a recoverable failure and
 continues the route after verification. A required approval or pending input
@@ -1248,3 +1249,25 @@ serving project. Archiving or deleting the issue preserves these records.
 Run `node scripts/closure-review-tutorial.mjs` to try the workflow in a guided,
 disposable Factory project. The guide opens in Chrome and uses fixture issues,
 including one you can permanently delete.
+
+### GitHub issue refresh
+
+The refresh icon beside **GitHub Issues** reloads every configured GitHub
+folder. The left column and the Issues page use the same confirmed snapshots.
+Creating an issue adds its row as soon as GitHub confirms it and preserves the
+current selection. The GitHub and Factory rows identify their sources.
+
+### PostgreSQL evidence for Merge attempts
+
+Merge keeps up to 64 redacted PostgreSQL failure observations per attempt in
+`.issues/factory-ui/flow-evidence/<attempt>/merge-store-failures.json`. It keeps
+the first 32 and most recent 32 observations and records how many it dropped.
+Preserve the project's `.issues` volume when replacing the runner. This
+journal uses that volume during a PostgreSQL outage and remains readable
+independently of the rolling diagnostic activity.
+
+Read `/api/merge-store-failures?attempt=<attempt>` to correlate with available
+Coordination receipts. Add `operation=<operation-or-receipt-id>` to narrow the
+result. A missing pool sample is null. A receipt can be matched, unmatched, or
+unavailable if Coordination cannot be read. The diagnostic captures the logical
+store role even when the stores share a PostgreSQL server.

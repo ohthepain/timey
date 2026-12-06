@@ -161,14 +161,62 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   let inspectorRender;
   let folderConfig = null;
   let strategyFolder = null;
+  let githubSnapshots = {};
+  let githubFolderBasis;
+  let refreshingGitHub = false;
   const githubIssues = window.createGitHubIssuesUI({
     $,
     post,
     escape,
     localFolders: () => state.index.folders.filter((folder) => !githubRepository(folder)),
-    reload: () => load(true),
+    reload: async () => {
+      await load(true);
+      await readGitHubSnapshots();
+    },
     notify: toast,
+    updated: (folder, snapshot) => installGitHubSnapshots({ ...githubSnapshots, [folder]: snapshot }),
   });
+
+  function installGitHubSnapshots(snapshots) {
+    githubSnapshots = snapshots;
+    githubIssues.updateSnapshots(snapshots);
+    window.dispatchEvent(new CustomEvent('factory-github-issues', { detail: snapshots }));
+    renderSidebar();
+  }
+
+  async function readGitHubSnapshots() {
+    const previous = githubSnapshots;
+    try {
+      const { folders } = await post('github-issues', { action: 'view-all' });
+      if (previous === githubSnapshots) installGitHubSnapshots(folders);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  async function refreshGitHubSnapshots() {
+    if (refreshingGitHub) return;
+    refreshingGitHub = true;
+    renderSidebar();
+    try {
+      const { folders, errors } = await post('github-issues', { action: 'refresh-all' });
+      installGitHubSnapshots(folders);
+      if (errors.length) toast(errors.join('\n'));
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      refreshingGitHub = false;
+      renderSidebar();
+    }
+  }
+
+  function observeGitHubFolders() {
+    const repositories = state.index.githubIssueFolders ?? {};
+    const basis = JSON.stringify(repositories);
+    if (basis === githubFolderBasis) return;
+    githubFolderBasis = basis;
+    if (Object.keys(repositories).length) void readGitHubSnapshots();
+  }
 
   function githubRepository(folder) {
     if (!folder) return;
@@ -1557,9 +1605,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const collapsed = state.collapsedIssueSources.has(source);
     const group = `${source}-issue-folders`;
     const createId = source === 'factory' ? 'new-folder' : 'new-github-folder';
+    const refresh =
+      source === 'github'
+        ? `<button class="icon-button" type="button" id="refresh-github-sidebar" aria-label="Refresh GitHub issues" title="Refresh GitHub issues"${refreshingGitHub ? ' disabled' : ''}>↻</button>`
+        : '';
     const showLabel = source === 'factory' && isProjectDiscussion();
     return `<section aria-label="${title}"><div class="sidebar-folder-row">
-      <button class="folder-toggle folder-disclosure issue-source-toggle" type="button" data-toggle-issue-source="${source}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${title}" aria-expanded="${!collapsed}" aria-controls="${group}">${title}</button>
+      <button class="folder-toggle folder-disclosure issue-source-toggle" type="button" data-toggle-issue-source="${source}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${title}" aria-expanded="${!collapsed}" aria-controls="${group}">${title}</button>${refresh}
       <button class="${showLabel ? 'small-button' : 'icon-button'}" type="button" id="${createId}" data-create-issue-source="${source}" aria-label="New folder in ${title}" title="New folder in ${title}">${showLabel ? 'New folder' : '＋'}</button>
       </div><div id="${group}"${collapsed ? ' hidden' : ''}>${folders}</div></section>`;
   }
@@ -1567,6 +1619,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
+    observeGitHubFolders();
     const matches = (issue) =>
       `${issue.title} ${issue.issueNumber || ''}`.toLowerCase().includes(state.search.toLowerCase()) &&
       (!state.badgeFilter || issue.badges?.includes(state.badgeFilter));
@@ -1655,11 +1708,28 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function githubSidebarFolder(folder, filtering) {
-    if (filtering && !folder.toLowerCase().includes(state.search.toLowerCase())) return '';
+    const query = state.search.toLowerCase();
+    const matchingFolder = folder.toLowerCase().includes(query);
+    const issues = (githubSnapshots[folder]?.issues ?? []).filter(
+      ({ number, title, state: status }) =>
+        status === 'open' &&
+        !state.badgeFilter &&
+        (matchingFolder || `#${number} ${title}`.toLowerCase().includes(query))
+    );
+    if (filtering && !matchingFolder && !issues.length) return '';
     const name = escape(folder);
     const selected = state.folder === folder ? ' aria-current="page"' : '';
-    const repository = escape(githubRepository(folder));
-    return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repository}">${repository}</small></div></section>`;
+    const repository = githubRepository(folder);
+    const rows = issues.map((issue) => githubSidebarRow(repository, issue)).join('');
+    const list = rows
+      ? sidebarIssueList({ id: 'sidebar-github-' + encodeURIComponent(folder), label: folder, content: rows })
+      : '';
+    return `<section class="issue-folder"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${escape(repository)}">${escape(repository)}</small></div>${list}</section>`;
+  }
+
+  function githubSidebarRow(repository, { number, title }) {
+    const { sourceIcon, githubIssueUrl } = window.issueGroupUI;
+    return `<a class="issue-row" href="${escape(githubIssueUrl(repository, number))}" target="_blank" rel="noopener noreferrer">${sourceIcon('github')}<span class="issue-name"><span class="issue-title-text">#${escape(number)} ${escape(title)}</span></span></a>`;
   }
 
   function canMoveSidebarIssue(id, target) {
@@ -5310,6 +5380,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
+    if (button.id === 'refresh-github-sidebar') return void refreshGitHubSnapshots();
     if (!button.dataset.toggleFolder) return;
     const folder = button.dataset.toggleFolder;
     const collapsedFolders = sidebarCollapsedFolders();
