@@ -17,6 +17,14 @@ A new inquiry creates a run. Output-only executions stay attached to their sourc
 run. Retry preserves publication identity and saved issue receipts even if a skill
 is replaced. A deliberate generation receives a fresh publication identity.
 
+For historical Merge investigations, Factory resolves named attempt IDs,
+canonical issue links, and PR numbers with a matching saved GitHub observation.
+It reads the timings and finish receipts from the coordinator and gives
+Investigate a bounded, redacted snapshot with a digest. The read-only worker
+uses the snapshot even when its source checkout has no runner history.
+Use canonical issue links or attempt IDs in follow-ups. Display issue numbers
+can differ between saved reports and the current queue.
+
 Skills choose how to save their originals. Guarded output tools register retained
 reports and approval-needed issue creations. Timey copies report content and
 supporting evidence before deleting the disposable inquiry checkout. Evidence

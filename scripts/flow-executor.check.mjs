@@ -818,6 +818,94 @@ test('Understand receives retained source publication attempts from the coordina
   assert.match(selected.sourceIssue.unavailable, /recorded source attempt is unavailable/);
 });
 
+void test('Investigate receives coordinator Merge evidence for named attempts and linked issues', async (t) => {
+  const f = fixture(t);
+  f.flow.routeType = 'investigation';
+  const named = 'f139c83e-3d49-4ccb-83af-601b7272b48c';
+  const linked = 'aaa1b60d-c5bd-4ff9-a832-d40fbf258dee';
+  const delivery = 'b3eaa528-a03d-4578-a00a-bb15bbb984ed';
+  const unrelated = '084c487e-9dee-4195-bd74-99e685beba7d';
+  f.issue.content = 'Trace attempt f139c83e, [the linked issue](/?issue=boss-batch), and PR #310.';
+  const flowDirectory = join(f.root, '.issues/flows/boss-batch');
+  mkdirSync(flowDirectory, { recursive: true });
+  writeFileSync(
+    join(flowDirectory, 'flow.json'),
+    JSON.stringify({
+      issueId: 'boss-batch',
+      blocks: [{ kind: 'merge', attempts: [{ id: linked }] }],
+    })
+  );
+  const deliveryFlow = join(f.root, '.issues/flows/delivery-batch');
+  mkdirSync(deliveryFlow, { recursive: true });
+  writeFileSync(
+    join(deliveryFlow, 'flow.json'),
+    JSON.stringify({
+      issueId: 'delivery-batch',
+      blocks: [{ kind: 'merge', attempts: [{ id: delivery }] }],
+    })
+  );
+  const observations = join(f.root, '.issues/store-runtime/github-observations');
+  mkdirSync(observations, { recursive: true });
+  writeFileSync(join(f.root, '.issues/issue-delivery-config.json'), JSON.stringify({ repository: 'example/factory' }));
+  writeFileSync(
+    join(observations, digest('delivery-batch') + '.json'),
+    JSON.stringify({
+      repository: 'example/factory',
+      value: { pr: { number: 310 } },
+    })
+  );
+  for (const attemptId of [named, linked, delivery, unrelated]) {
+    const directory = join(f.root, '.issues/factory-ui/flow-evidence', attemptId);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      join(directory, 'merge-timing-live.json'),
+      JSON.stringify({
+        attemptId,
+        terminalStatus: 'blocked',
+        intervals: [
+          { phase: 'boss-slot-request', status: 'queued' },
+          { phase: 'result-evidence-saving', status: 'failed', storeError: { code: 'STORE_UNAVAILABLE' } },
+        ],
+        privateRunnerData: 'internal adapter data',
+      })
+    );
+  }
+  f.service.projectStores = {
+    coordination: {
+      async get(key) {
+        if (key !== 'operations/finish-' + named) return null;
+        return {
+          value: {
+            kind: 'finish-attempt',
+            status: 'confirmed',
+            confirmedAt: '2026-12-04T09:40:06.204Z',
+            input: { owner: { issueId: 'origin-issue', attemptId: named }, result: { status: 'blocked' } },
+            token: 'internal receipt data',
+          },
+        };
+      },
+    },
+  };
+
+  const result = await f.run('investigate');
+  const { prompt, cwd } = f.calls.find(({ method }) => method === 'turn');
+  const record = JSON.parse(prompt).relatedMergeEvidence;
+  assert.deepEqual(
+    record.attempts.map(({ attemptId }) => attemptId),
+    [named, linked, delivery]
+  );
+  assert.equal(record.attempts[0].issueId, 'origin-issue');
+  assert.equal(record.attempts[0].finish.confirmedAt, '2026-12-04T09:40:06.204Z');
+  assert.equal(record.attempts[0].timing.events[0].storeError.code, 'STORE_UNAVAILABLE');
+  assert.equal(record.attempts[1].issueId, 'boss-batch');
+  assert.equal(record.attempts[2].issueId, 'delivery-batch');
+  assert.doesNotMatch(prompt, /internal (adapter|receipt) data/);
+  assert.equal(f.calls.find(({ method }) => method === 'start').sandbox, 'read-only');
+  assert.equal(existsSync(join(cwd, '.issues/factory-ui/flow-evidence', named)), false);
+  const snapshot = result.evidence.find(({ key }) => key === 'relatedMergeEvidence');
+  assert.equal(digest(readFileSync(snapshot.path)), snapshot.sha256);
+});
+
 test('legacy work and queued prompts prevent model or checkout startup', async (t) => {
   const f = fixture(t);
   f.service.lifecycleTasks.set(f.issue.id, Promise.resolve());
