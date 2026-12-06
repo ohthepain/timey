@@ -309,7 +309,9 @@ async function investigate(page, service, calls, screenshot, poll) {
 }
 async function checkReportIssueLinks(page, firstReport, secondReport, createdIssues, screenshot) {
   await page.goto('/?projectTab=reports&report=' + firstReport);
-  const section = page.getByRole('region', { name: 'Created issues' });
+  const issuesTab = page.getByRole('tab', { name: 'Created issues' });
+  await issuesTab.click();
+  const section = page.getByRole('tabpanel', { name: 'Created issues' });
   for (const { id, title } of createdIssues) {
     const link = section.getByRole('link', { name: title, exact: true });
     await link.waitFor();
@@ -319,7 +321,9 @@ async function checkReportIssueLinks(page, firstReport, secondReport, createdIss
   await screenshot('investigation-report-created-issues');
   await page.locator('[data-report-run]').selectOption(secondReport);
   await page.waitForURL((url) => url.searchParams.get('report') === secondReport);
-  await section.waitFor({ state: 'hidden' });
+  await section.getByText('This run created no issues.', { exact: true }).waitFor();
+  assert.equal(await issuesTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await section.getByRole('link').count(), 0);
 }
 async function prepareHome(page, service) {
   const labels = join(service.root, '.issues/triage-labels.md');
