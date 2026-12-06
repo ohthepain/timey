@@ -997,6 +997,9 @@ The factory's `archive` skill submits issue numbers to the existing archive tool
 in one batch. Storage controls resolve numbers from one registry read, deduplicate
 the selection, and retain per-issue outcomes and existing publication safeguards.
 `investigation-execution.mjs` binds output attempts to successful inquiry snapshots.
+`flow-investigation-actions.mjs` owns the repository-bound Actions read tool,
+retained Verify timings and short-window retry. `flow-fixer.mjs` and
+`fixer-runtime.mjs` keep the saved probe and resume the exact inquiry.
 `investigation-adoption.mjs` recognizes idle standard legacy layouts and preserves
 original inquiry IDs and saved creation receipts. Execution order uses the saved
 block array. Output dependencies point to the inquiry, so report presentation
@@ -1252,8 +1255,8 @@ and target revision. `flow-merge-github.mjs` bounds transient GitHub observation
 and merge retries, reconciling uncertain writes before repeating them. Merge
 uses GitHub's configured checks and reviews for the exact PR head. Close
 records the merged PR receipt and the candidate tree alongside Work proof.
-`flow-factory-blocker.mjs` recognizes an explicit `factoryBug` diagnosis on a
-blocked bug issue's Work or Merge. It retains the attempt, evidence, and
+`flow-factory-blocker.mjs` recognizes an explicit `factoryBug` diagnosis in
+Investigate and in Work or Merge on a bug issue. It retains the blocked attempt, evidence, and
 originating runner. `boss-restart.mjs` saves the recovery operation and Boss
 Chat outcomes. `boss-repair-issue.mjs` uses the normal Work, Publish, and
 protected Merge blocks for the linked repair. `boss-restart-process.mjs`

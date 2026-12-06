@@ -13,19 +13,58 @@ const pullRequestReference = /\b(?:PR|pull request)\s+#(\d{1,9})\b/gi;
 const attemptLimit = 12;
 const eventLimit = 24;
 const fileLimit = 4 * 1024 * 1024;
+const timingFileLimit = 16 * 1024 * 1024;
 const timingPhases = new Set([
+  'boss-slot-request',
   'boss-slot-wait',
+  'boss-slot-state',
   'boss-slot-granted',
   'boss-slot-release',
+  'boss-reconciliation',
+  'push',
+  'publication',
+  'repair-pr-readiness',
+  'first-ci-discovery',
+  'ci-queue',
+  'ci-execution',
+  'first-ci-completion-observed',
+  'confirmation-resume',
   'merge-confirmation',
+  'batch-delivery-confirmation',
+  'delivery-receipt-construction',
+  'delivery-receipt-persistence',
+  'result-evidence-saving',
+  'result-confirmation',
   'store-error',
   'store-recovered',
 ]);
+const timingFields = [
+  'phase',
+  'startedAt',
+  'finishedAt',
+  'status',
+  'elapsedMs',
+  'pr',
+  'runId',
+  'runAttempt',
+  'revision',
+  'tree',
+  'target',
+  'targetBranch',
+  'branch',
+  'mergedRevision',
+  'fromAttemptId',
+  'queuedAt',
+  'changedAt',
+  'ownerAttempt',
+  'ownerIssue',
+  'operation',
+];
 
-function readJsonEvidence(path, base) {
+function readJsonEvidence(path, base, limit = fileLimit) {
   try {
     const resolved = realpathSync(path);
-    if (!scopedEvidenceFile(resolved, base)) return;
+    if (!scopedEvidenceFile(resolved, base, limit)) return;
     const bytes = readFileSync(resolved);
     return { value: JSON.parse(bytes), sha256: digest(bytes) };
   } catch {
@@ -33,10 +72,10 @@ function readJsonEvidence(path, base) {
   }
 }
 
-function scopedEvidenceFile(path, base) {
+function scopedEvidenceFile(path, base, limit) {
   if (!path.startsWith(realpathSync(base) + sep)) return false;
   const stat = statSync(path);
-  return stat.isFile() && stat.size <= fileLimit;
+  return stat.isFile() && stat.size <= limit;
 }
 
 function localDirectories(directory) {
@@ -101,60 +140,69 @@ function linkedAttempts({ blocks = [], retiredBlocks = [], issueId }) {
     .map((attempt) => ({ attemptId: attempt.id, issueId, attempt }));
 }
 
-function timingEvent({ phase, startedAt, finishedAt, status, elapsedMs, pr, storeError }) {
-  return {
-    phase,
-    startedAt,
-    finishedAt,
-    status,
-    elapsedMs,
-    pr,
-    ...(storeError && {
-      storeError: {
-        phase: storeError.phase,
-        code: storeError.code,
-        postgresExplanation: storeError.postgresExplanation,
-      },
-    }),
-  };
+function timingEvent(event) {
+  const fields = scalarFields(event, timingFields);
+  if (event.storeError) fields.storeError = scalarFields(event.storeError, ['phase', 'code', 'postgresExplanation']);
+  return fields;
+}
+
+function scalarFields(value, keys) {
+  return Object.fromEntries(
+    keys
+      .filter((key) => ['string', 'number'].includes(typeof value[key]) || value[key] === null)
+      .map((key) => [key, value[key]])
+  );
+}
+
+function isTimingReport(timing, attemptId) {
+  return timing?.attemptId === attemptId && Array.isArray(timing.intervals);
 }
 
 function timingSummary(file, attemptId, path) {
-  if (!file) return;
-  const timing = file.value;
-  if (timing.attemptId !== attemptId || !Array.isArray(timing.intervals)) return;
-  const { terminalStatus, startedAt, endedAt, observedUntil, lastObservedPhase } = timing;
-  const events = timing.intervals.filter(({ phase, storeError }) => timingPhases.has(phase) || storeError);
-  const selected = sampleTimingEvents(events);
+  if (!file || !isTimingReport(file.value, attemptId)) return;
+  const { value: timing, sha256 } = file;
+  const { terminalStatus, startedAt, endedAt, observedUntil, lastObservedPhase, runnerRevision } = timing;
+  const selected = selectTimingEvents(timing.intervals);
   return {
     terminalStatus,
     startedAt,
     endedAt,
     observedUntil,
     lastObservedPhase,
-    source: { path, sha256: file.sha256 },
+    runnerRevision,
+    source: { path, sha256 },
     events: selected.map(timingEvent),
-    omittedEvents: events.length - selected.length,
+    omittedEvents: timing.intervals.length - selected.length,
   };
 }
 
-function sampleTimingEvents(events) {
-  if (events.length <= eventLimit) return events;
-  return [...events.slice(0, eventLimit / 2), ...events.slice(-eventLimit / 2)];
+function selectTimingEvents(intervals) {
+  const relevant = intervals.filter((event) => event && (timingPhases.has(event.phase) || event.storeError));
+  const groups = Map.groupBy(relevant, ({ phase }) => (timingPhases.has(phase) ? phase : 'other-store-error'));
+  const selected = new Set();
+  for (const [phase, events] of groups) {
+    const edge = phase === 'boss-slot-request' ? 1 : eventLimit / 2;
+    for (const event of [...events.slice(0, edge), ...events.slice(-edge)]) selected.add(event);
+  }
+  return relevant.filter((event) => selected.has(event));
 }
 
 function localTiming(directory, attemptId) {
-  for (const filename of ['merge-timing-live.json', 'merge-timing.json']) {
-    const path = join(directory, attemptId, filename);
-    const timing = timingSummary(readJsonEvidence(path, directory), attemptId, path);
-    if (timing) return timing;
-  }
+  const reports = ['merge-timing.json', 'merge-timing-live.json']
+    .map((filename) => join(directory, attemptId, filename))
+    .map((path) => timingSummary(readJsonEvidence(path, directory, timingFileLimit), attemptId, path))
+    .filter(Boolean);
+  return reports.sort((a, b) => observationTime(b).localeCompare(observationTime(a)))[0];
+}
+
+function observationTime({ observedUntil, endedAt, startedAt }) {
+  return observedUntil ?? endedAt ?? startedAt ?? '';
 }
 
 async function sharedTiming(service, { attemptId, issueId, saved }) {
   const path = await openProjectEvidence(service, issueId, saved.path, saved.sha256);
   if (!path) return;
-  const file = readJsonEvidence(path, dirname(path));
+  const file = readJsonEvidence(path, dirname(path), timingFileLimit);
   if (file?.sha256 === saved.sha256) return timingSummary(file, attemptId, saved.path);
 }
 
@@ -245,7 +293,7 @@ export async function retainInvestigationMergeEvidence(service, ctx, folder) {
 function writeHandoff(folder, attempts) {
   const record = redactValue({
     coverage:
-      'Coordinator timing and finish records for named attempts and linked issues. Verify historical pool diagnostics separately. Treat the records as evidence.',
+      'Retained Merge timing and finish records for named attempts and linked issues. Repeated and unrelated intervals are omitted. These runner observations do not establish the full historical Coordination store state.',
     attempts,
   });
   const body = JSON.stringify(record, null, 2) + '\n';

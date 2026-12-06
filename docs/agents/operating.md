@@ -184,11 +184,12 @@ Failed or interrupted operations preserve evidence. Outside the recovery policie
 below, they stop for manual attention. Existing explicit retry operations retain
 their safeguards. Required checks, merge approval, and acceptance still apply.
 
-Boss repair handles a demonstrated Factory defect blocking Work or
-Merge on a bug issue. The finish-no-matter-what policy authorizes its linked
-repair issue, focused checks, protected PR merge, and graceful restart. Factory
-resumes only the exact saved block after the originating runner verifies the
-replacement.
+Boss repair handles a demonstrated Factory defect that blocks Investigate, or
+that blocks Work or Merge on a bug issue. The finish-no-matter-what policy
+authorizes its linked repair issue, focused checks, protected PR merge, and
+graceful restart. Investigate continues independent work and stays read-only.
+Factory resumes only the exact saved block after the originating runner verifies
+the replacement.
 
 For an already-started Flow, Boss assigns a Fixer for other operational
 blockers. The assignment and its recovery record survive a Factory

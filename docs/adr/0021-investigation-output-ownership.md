@@ -22,8 +22,30 @@ canonical issue links, and PR numbers with a matching saved GitHub observation.
 It reads the timings and finish receipts from the coordinator and gives
 Investigate a bounded, redacted snapshot with a digest. The read-only worker
 uses the snapshot even when its source checkout has no runner history.
+The handoff keeps the first and last slot requests and samples repeated events
+by phase so polling cannot crowd out slot, CI, and confirmation boundaries. It
+uses the local trace with the latest recorded observation when both a live
+checkpoint and a retained export are available. Runner observations and finish
+receipts support partial timelines when historical Coordination store revisions
+are unavailable.
 Use canonical issue links or attempt IDs in follow-ups. Display issue numbers
 can differ between saved reports and the current queue.
+
+Investigate can ask Boss to repair a demonstrated Factory defect that prevents
+the inquiry from finishing. Boss owns the separate repair, its focused checks,
+protected merge, and graceful restart. After the originating runner verifies the
+replacement, Factory continues the saved Investigate block once. Live
+verification and other permission requests retain their existing approval rules.
+
+Investigate can read Actions run, job, workflow history and retained Verify
+timing data for the configured repository through Factory's GitHub App. The
+worker receives the observations without the App token or any write access.
+When an Actions read fails temporarily, the worker can finish independent work
+and save its response before Factory spends the remainder of a 15-minute window
+retrying the read. The Fixer can probe the exact saved reads for up to another
+hour and continue the blocked Investigate block once access returns. Missing
+permissions, empty history, and absent or expired evidence are reported as
+observations. They do not start automatic recovery.
 
 Skills choose how to save their originals. Guarded output tools register retained
 reports and approval-needed issue creations. Timey copies report content and

@@ -15,17 +15,17 @@ const prNumber = 42;
 const prUrl = 'https://github.com/' + repository + '/pull/42';
 const focusedTests = [['node', '--test', 'scripts/factory-guard.check.mjs']];
 const proof = { path: '/saved/focused-checks.log', sha256: 'b'.repeat(64) };
-const sourceIssue = { id: 'original-issue', request_type: 'bug' };
 const sourceAttempt = {
   id: 'original-attempt',
   status: 'blocked',
   factoryBlocker: { reason: 'The Factory worktree guard rejects a valid managed checkout.', runnerId: 'fixture' },
   endedAt: '2026-12-01T17:47:55.735Z',
 };
-const sourceFlow = { blocks: [{ id: 'work', kind: 'work', attempts: [sourceAttempt] }] };
-const request = factoryRestartRequest(sourceIssue, sourceFlow, sourceFlow.blocks[0], sourceAttempt, 'fixture');
-
-function fixture(t) {
+function fixture(t, sourceKind = 'work') {
+  const sourceIssue = { id: 'original-issue', request_type: sourceKind === 'investigate' ? 'investigation' : 'bug' };
+  const block = { id: 'work', kind: sourceKind, attempts: [sourceAttempt] };
+  const sourceFlow = { blocks: [block] };
+  const request = factoryRestartRequest(sourceIssue, sourceFlow, block, sourceAttempt, 'fixture');
   const { root, git } = factoryGitFixture(t, 'boss-repair-');
   mkdirSync(join(root, '.issues'), { recursive: true });
   writeFileSync(
@@ -111,6 +111,7 @@ function fixture(t) {
   controller.service.flows = controller;
   return {
     input,
+    request,
     controller,
     operations,
     started,
@@ -131,15 +132,17 @@ function attempt(flow, id, result, status = 'completed') {
   flow.blocks.find((block) => block.id === id).attempts.push({ id: id + '-attempt', status, result, artifacts });
 }
 
-test('Boss carries one linked repair issue through focused Work, one PR and protected merge confirmation', async (t) => {
-  const f = fixture(t);
+test('Boss carries one Investigate repair through focused Work, one PR and protected merge confirmation', async (t) => {
+  const f = fixture(t, 'investigate');
+  const { request } = f;
   await f.advance();
   await f.advance();
   const { flow } = f.input();
   const issue = f.controller.selected(request.repairIssueId);
   assert.equal(issue.source_issue, request.issueId);
   assert.equal(issue.source_attempt, request.attemptId);
-  assert.match(issue.title, /^Boss fix Factory Work failure/);
+  assert.match(issue.title, /^Boss fix Factory Investigate failure/);
+  assert.match(flow.blocks[0].data.fields.goal, /blocked Investigate/);
   assert.match(flow.blocks[0].data.fields.knownFacts, /rejects a valid managed checkout/);
   assert.equal(flow.destination.branch, target);
   assert.equal(f.operations.size, 2);
@@ -182,6 +185,7 @@ test('Boss carries one linked repair issue through focused Work, one PR and prot
 
 test('only the exact live recovery operation grants repair Merge policy', async (t) => {
   const f = fixture(t);
+  const { request } = f;
   await f.advance();
   const { flow } = f.input();
   const issue = f.controller.selected(request.repairIssueId);

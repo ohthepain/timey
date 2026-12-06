@@ -13,7 +13,14 @@ import { sameOwner } from './stores/coordination.mjs';
 import { ensureProjectStores } from './stores/runtime.mjs';
 import { readSnapshot } from './stores/snapshots.mjs';
 
-const explicitOperationalCodes = new Set(['STORE_UNAVAILABLE', 'CONNECTIVITY_FAILURE', 'FLOW_STALLED', 'FACTORY_BUG']);
+const actionsUnavailable = 'GITHUB_ACTIONS_UNAVAILABLE';
+const explicitOperationalCodes = new Set([
+  'STORE_UNAVAILABLE',
+  'CONNECTIVITY_FAILURE',
+  'FLOW_STALLED',
+  'FACTORY_BUG',
+  actionsUnavailable,
+]);
 const operationalFailures = [
   { code: 'CONNECTIVITY_FAILURE', matches: (error) => error.deliveryRecovery || infrastructureFailure(error) },
   { code: 'FACTORY_BUG', matches: (error) => error instanceof ReferenceError || error instanceof TypeError },
@@ -86,8 +93,9 @@ function blockAnchor({ id: blockId, kind: blockKind } = {}, { id: attemptId } = 
 export function reportFlowBlocker(flows, issue, flow, block, attempt, error, code = operationalFlowFailure(error)) {
   const { service } = flows;
   if (![service.fixer, code, eligibleIssue(service, issue, flow, attempt)].every(Boolean)) return;
+  const details = code === actionsUnavailable ? actionsBlockerDetails(issue, block, attempt) : {};
   const runId = runForBlocker(flows, flow, attempt, code);
-  if (!runId) return;
+  if (![runId, details].every(Boolean)) return;
   service.fixer.report({
     runId,
     issueId: issue.id,
@@ -96,8 +104,19 @@ export function reportFlowBlocker(flows, issue, flow, block, attempt, error, cod
     ...blockAnchor(block, attempt),
     code,
     message: redactValue(error.message),
+    ...details,
   });
   return true;
+}
+
+function validActionsRecovery({ requests, deadline, retryAt } = {}) {
+  return [Array.isArray(requests), Number.isFinite(deadline), Number.isFinite(retryAt)].every(Boolean);
+}
+
+function actionsBlockerDetails(issue, { kind } = {}, { status, result = {} } = {}) {
+  const { githubActionsRecovery } = result;
+  const eligible = [issue.location !== 'archive', kind === 'investigate', status === 'blocked'];
+  if (eligible.every(Boolean) && validActionsRecovery(githubActionsRecovery)) return { githubActionsRecovery };
 }
 
 function cachedStore(service) {
@@ -223,8 +242,35 @@ async function observeRecovery(flows, assignment) {
   const observed = await recoveryContext(flows, assignment);
   if (held(flows, assignment)) return operatorPaused(observed.basis);
   if (observed.claim) return observeClaimedAttempt(flows.store, assignment.blocker, observed);
+  return { ...observed, state: routeRecoveryState(flows, assignment.blocker, observed) };
+}
+
+function routeRecoveryState(flows, blocker, observed) {
   const { issue, flow, basis } = observed;
-  return { ...observed, state: flows.fixerRouteState(issue, flow, assignment.blocker, basis, state) };
+  if (blocker.githubActionsRecovery) return githubActionsRouteState(flows, issue, flow, blocker, basis);
+  return flows.fixerRouteState(issue, flow, blocker, basis, state);
+}
+
+function githubActionsRouteState(flows, issue, flow, blocker, basis) {
+  const changed = changedActionsAttempt(flow, blocker, basis);
+  if (changed) return changed;
+  const current = flows.fixerRouteState(issue, flow, blocker, basis, state);
+  if (current.status === 'retryable' && current.nextAttemptId !== blocker.attemptId)
+    return state('exhausted', 'The saved Investigate attempt is no longer next in the route.', basis);
+  return current;
+}
+
+function currentRecoveryAttempt(flow, blockId) {
+  const block = flow.blocks.find(({ id }) => id === blockId);
+  return block && latestCurrentAttempt(block);
+}
+
+function changedActionsAttempt(flow, blocker, basis) {
+  const { id, status } = currentRecoveryAttempt(flow, blocker.blockId) ?? {};
+  if (id === blocker.attemptId) return;
+  return status === 'completed'
+    ? state('finished', 'The saved Investigate block finished.', basis)
+    : state('exhausted', 'The saved Investigate attempt was replaced. Review its latest result.', basis);
 }
 
 function matchesClaim({ claim, stores, flow, receipt }, { attemptId = claim.attemptId }) {

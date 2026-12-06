@@ -494,6 +494,30 @@ test('Work retains a model-reported Factory defect for Boss recovery on a bug is
   assert.match(JSON.parse(turns[0].prompt).factoryBugHandoff, /demonstrated Factory defect/);
 });
 
+void test('Investigate can report a Factory defect while retaining its read-only sandbox', async (t) => {
+  const defect = 'Factory drops retained evidence when an archived Flow is read.';
+  const manifest = { failure: 'The investigation cannot read its source evidence.', factoryBug: defect };
+  const f = fixture(t, {
+    respond(prompt) {
+      assert.match(JSON.parse(prompt).factoryBugHandoff ?? '', /demonstrated Factory defect/);
+      return '```flow-result\n' + JSON.stringify(manifest) + '\n```';
+    },
+  });
+  f.flow.routeType = 'investigation';
+  f.issue.request_type = 'investigation';
+  const result = await f.run('investigate');
+
+  assert.equal(f.calls.find(({ method }) => method === 'start').sandbox, 'read-only');
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.factoryBug, defect);
+  assert.match(readFileSync(result.evidence[0].path, 'utf8'), /Factory drops retained evidence/);
+
+  manifest.liveVerification = { operation: 'full-send-late-target' };
+  const awaitingApproval = await f.run('investigate');
+  assert.equal(awaitingApproval.factoryBug, undefined);
+  assert.ok(awaitingApproval.result.verificationRequestError);
+});
+
 test('first Work uses the current selected local branch and retains its checkout when the branch moves', async (t) => {
   const f = fixture(t);
   const destination = f.git('rev-parse', 'dev');
@@ -896,7 +920,10 @@ void test('Investigate receives coordinator Merge evidence for named attempts an
   );
   assert.equal(record.attempts[0].issueId, 'origin-issue');
   assert.equal(record.attempts[0].finish.confirmedAt, '2026-12-04T09:40:06.204Z');
-  assert.equal(record.attempts[0].timing.events[0].storeError.code, 'STORE_UNAVAILABLE');
+  assert.equal(
+    record.attempts[0].timing.events.find(({ storeError }) => storeError)?.storeError.code,
+    'STORE_UNAVAILABLE'
+  );
   assert.equal(record.attempts[1].issueId, 'boss-batch');
   assert.equal(record.attempts[2].issueId, 'delivery-batch');
   assert.doesNotMatch(prompt, /internal (adapter|receipt) data/);
@@ -904,6 +931,98 @@ void test('Investigate receives coordinator Merge evidence for named attempts an
   assert.equal(existsSync(join(cwd, '.issues/factory-ui/flow-evidence', named)), false);
   const snapshot = result.evidence.find(({ key }) => key === 'relatedMergeEvidence');
   assert.equal(digest(readFileSync(snapshot.path)), snapshot.sha256);
+});
+
+void test('Investigate keeps long Boss slot waits and final CI boundaries in the evidence handoff', async (t) => {
+  const f = fixture(t);
+  f.flow.routeType = 'investigation';
+  const attemptId = '68420b0c-8eac-44cf-ad4a-5d6ed76be5c0';
+  f.issue.content = `Recover slot and CI timing for attempt ${attemptId}.`;
+  const directory = join(f.root, '.issues/factory-ui/flow-evidence', attemptId);
+  mkdirSync(directory, { recursive: true });
+  const requests = Array.from({ length: 10_012 }, (_, poll) => ({
+    attemptId,
+    phase: 'boss-slot-request',
+    startedAt: new Date(Date.UTC(2026, 11, 4, 19, 51, 1, poll * 1000)).toISOString(),
+    finishedAt: new Date(Date.UTC(2026, 11, 4, 19, 51, 1, poll * 1000 + 56)).toISOString(),
+    elapsedMs: 56,
+    status: 'queued',
+    targetBranch: 'dev',
+    revision: 'a'.repeat(40),
+    tree: 'b'.repeat(40),
+    id: `${attemptId}:poll:${poll}`,
+  }));
+  const ownerAttempt = 'ca712c32-743b-4c9b-b29e-5a23f19f025d';
+  const intervals = [
+    ...requests,
+    { phase: 'boss-slot-state', ownerAttempt, operation: 'another Merge' },
+    { phase: 'boss-slot-granted', startedAt: '2026-12-04T22:50:25.647Z' },
+    { phase: 'first-ci-discovery', pr: 301, runId: '12345' },
+    { phase: 'ci-execution', finishedAt: '2026-12-04T23:01:00Z' },
+    { phase: 'merge-confirmation' },
+    { phase: 'boss-slot-release' },
+  ];
+  const trace = JSON.stringify({ attemptId, terminalStatus: 'completed', intervals }, null, 2);
+  assert.ok(Buffer.byteLength(trace) > 4 * 1024 * 1024);
+  writeFileSync(join(directory, 'merge-timing.json'), trace);
+  writeFileSync(
+    join(directory, 'merge-timing-live.json'),
+    JSON.stringify({ attemptId, intervals: requests.slice(0, 1) })
+  );
+
+  const result = await f.run('investigate');
+  const snapshot = result.evidence.find(({ key }) => key === 'relatedMergeEvidence');
+  const { attempts } = JSON.parse(readFileSync(snapshot.path, 'utf8'));
+  const { timing } = attempts[0];
+  assert.equal(timing.source.sha256, digest(trace));
+  const events = timing.events;
+  assert.equal(events.find(({ phase }) => phase === 'boss-slot-request').startedAt, requests[0].startedAt);
+  assert.equal(events.find(({ phase }) => phase === 'boss-slot-state').ownerAttempt, ownerAttempt);
+  assert.equal(events.find(({ phase }) => phase === 'first-ci-discovery').runId, '12345');
+  assert.ok(events.some(({ phase }) => phase === 'ci-execution'));
+  assert.ok(events.some(({ phase }) => phase === 'boss-slot-release'));
+  assert.ok(events.length < 24);
+  assert.equal(timing.omittedEvents, intervals.length - events.length);
+});
+
+void test('Investigate continues its read-only turn after Factory recovers an Actions read', async (t) => {
+  const request = { kind: 'run', runId: 46285675698 };
+  let reads = 0;
+  const f = fixture(t, {
+    investigationActions: {
+      read(repository, actual) {
+        assert.equal(repository, 'example/factory');
+        assert.deepEqual(actual, request);
+        if (++reads === 1) throw Object.assign(Error('GitHub is temporarily unavailable.'), { transient: true });
+        return { id: request.runId, conclusion: 'success' };
+      },
+    },
+    async respond(prompt) {
+      const { definitions, invoke } = f.connection.blockTools;
+      assert.deepEqual(
+        definitions.map(({ name }) => name),
+        ['github_actions_read']
+      );
+      const read = await invoke('github_actions_read', request);
+      if (read.status === 'retrying')
+        return 'Independent fixture checks passed.\n```flow-result\n{"failure":"Awaiting GitHub Actions run metadata.","githubActionsPending":true}\n```';
+      assert.match(prompt, /Factory retried the read-only GitHub Actions requests/);
+      assert.equal(read.value.conclusion, 'success');
+      return 'Retained GitHub Actions metadata confirms the run passed.';
+    },
+  });
+  f.flow.routeType = 'investigation';
+  writeFileSync(
+    join(f.root, '.issues/issue-delivery-config.json'),
+    JSON.stringify({ provider: 'github', repository: 'example/factory' })
+  );
+  const result = await f.run('investigate');
+  assert.equal(f.calls.find(({ method }) => method === 'start').sandbox, 'read-only');
+  assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 2);
+  assert.equal(result.operationalBlocker, undefined);
+  assert.notEqual(result.status, 'blocked');
+  assert.match(result.output, /Independent fixture checks passed[\s\S]+run passed/);
+  assert.equal(reads, 2);
 });
 
 test('legacy work and queued prompts prevent model or checkout startup', async (t) => {

@@ -16,7 +16,7 @@ const factoryBug = 'Factory could not read the saved block because the flow deco
 const repairRevision = 'c'.repeat(40);
 const repairPR = 'https://github.com/fixture/factory/pull/42';
 
-function fixture(t, { kind, type = 'bug', classification = { factoryBug } }) {
+function fixture(t, { kind, type = 'bug', classification = { factoryBug }, investigation }) {
   const { root, git } = gitFixture(t, 'boss-restart-');
   git('commit', '--allow-empty', '-qm', 'Factory restart fixture');
   git('branch', 'dev');
@@ -69,13 +69,24 @@ Fix the broken save button.
     const records = await openFilesRecords({ id: 'coordination' }, { root, projectId: 'restart-fixture' });
     return createCoordination(recordStore(records, null));
   }
+  function sourceBlock(flow) {
+    return flow.blocks.find((block) => block.kind === kind);
+  }
   function attempts(flows) {
-    return flows.read(flows.selected(issueId)).blocks.find(({ id }) => id === kind).attempts;
+    return sourceBlock(flows.read(flows.selected(issueId))).attempts;
   }
   async function block(flows) {
     const issue = flows.selected(issueId);
     const { entries } = flows.catalog.read();
-    const saved = await flows.start(issue, flows.read(issue), { action: 'start', blockId: kind }, entries);
+    const flow = flows.read(issue);
+    if (kind === 'investigate')
+      flow.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: git('rev-parse', 'dev') };
+    const saved = await flows.start(
+      issue,
+      flow,
+      { action: 'start', blockId: sourceBlock(flow).id, investigation },
+      entries
+    );
     await flows.active.get(issueId)?.task;
     assert.equal(attempts(flows)[0].status, 'blocked');
     assert.equal(attempts(flows)[0].id, saved.attemptId);
@@ -135,9 +146,9 @@ async function chatText(store) {
   return (await bossMessages(store)).map(({ message }) => message.text);
 }
 
-for (const kind of ['work', 'merge']) {
+for (const kind of ['work', 'merge', 'investigate']) {
   test(`Boss restarts for ${kind} and continues its saved block once after verified replacement`, async (t) => {
-    const f = fixture(t, { kind });
+    const f = fixture(t, { kind, ...(kind === 'investigate' && { type: 'investigation' }) });
     const flows = f.openFlows();
     const attemptId = await f.block(flows);
     const [request] = await flows.pendingBossRestarts();
@@ -206,7 +217,7 @@ for (const kind of ['work', 'merge']) {
       repairPR,
       'merge',
       'restart',
-      'resum',
+      'resumed the saved ' + kind + ' block',
     ])
       assert.match(chat.join('\n'), new RegExp(expected, 'i'));
     for (const message of chat) t.diagnostic(message.replaceAll('\n', ' '));
@@ -246,10 +257,13 @@ test('a failed replacement retains the original Merge blocker and startup eviden
   t.diagnostic(chat.find((message) => message.includes(error)).replaceAll('\n', ' '));
 });
 
-test('Factory defects on features and ordinary blockers on bugs do not request Boss recovery', async (t) => {
+test('ordinary blockers and pending approvals do not request Boss recovery', async (t) => {
   for (const input of [
     { kind: 'work', type: 'feature' },
     { kind: 'merge', classification: {} },
+    { kind: 'investigate', type: 'investigation', classification: {} },
+    { kind: 'investigate', type: 'investigation', classification: { factoryBug, result: { liveVerification: {} } } },
+    { kind: 'investigate', type: 'investigation', investigation: { mode: 'discussion' } },
   ]) {
     const f = fixture(t, input);
     const flows = f.openFlows();

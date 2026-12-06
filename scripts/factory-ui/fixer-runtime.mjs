@@ -10,6 +10,7 @@ import { inheritedIssueCaptureProfile } from './stores/settings.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
 
 const assignmentLifetime = 12 * 60 * 60 * 1000;
+const actionsProbeInterval = 60_000;
 const decisionLimit = 5;
 const terminal = new Set(['finished', 'stopped', 'exhausted']);
 const waiting = new Set(['paused', 'stopped', 'running', 'waiting']);
@@ -258,13 +259,71 @@ class FixerRuntime {
     const flows = this.openFlows();
     const state = await flows.fixerState(assignment);
     if (this.isHeld(assignment.id)) return;
+    if (assignment.blocker.githubActionsRecovery) return this.advanceActionsRecovery(assignment, state, signal);
     this.observe(assignment, statusText(state));
+    return this.advanceFlowRecovery(assignment, state, signal);
+  }
+
+  advanceFlowRecovery(assignment, state, signal) {
     this.reconcile(assignment, state);
     if (state.status === 'finished') return this.complete(assignment);
     if (this.now() - assignment.createdAt > assignmentLifetime) {
       return this.exhaust(assignment, 'The recovery time limit was reached. ' + statusText(state));
     }
     return this.applyRecovery(assignment, state, signal);
+  }
+
+  advanceActionsRecovery(assignment, state, signal) {
+    this.reconcile(assignment, state);
+    if (state.status === 'finished') return this.complete(assignment);
+    if (state.status === 'exhausted') return this.exhaust(assignment, state.reason);
+    if (this.actionsRecoveryExpired(assignment)) return this.exhaustActionsRecovery(assignment);
+    return this.recoverActionsIfReady(assignment, state, signal);
+  }
+
+  recoverActionsIfReady(assignment, state, signal) {
+    if (state.status !== 'retryable') return this.observe(assignment, statusText(state));
+    if (!this.mayResume(assignment, state)) return;
+    if (state.operation) return this.resume(assignment, state, signal);
+    return this.scheduleActionsProbe(assignment, state, signal);
+  }
+
+  scheduleActionsProbe(assignment, state, signal) {
+    const { deadline, retryAt } = assignment.blocker.githubActionsRecovery;
+    const nextCheck = assignment.nextActionsCheckAt ?? retryAt;
+    if (this.now() < nextCheck) return this.observeActionsWait(assignment, Math.min(nextCheck, deadline));
+    return this.probeActionsRecovery(assignment, state, signal);
+  }
+
+  observeActionsWait(assignment, nextCheck) {
+    this.observe(
+      assignment,
+      'Waiting for GitHub Actions read access. Next check by ' + new Date(nextCheck).toISOString() + '.'
+    );
+  }
+
+  async probeActionsRecovery(assignment, state, signal) {
+    const recovery = assignment.blocker.githubActionsRecovery;
+    const probe = await this.openFlows().fixerProbeActions(recovery, signal);
+    if (this.isHeld(assignment.id)) return;
+    if (this.actionsRecoveryExpired(assignment)) return this.exhaustActionsRecovery(assignment);
+    return this.applyActionsProbe(assignment, state, probe, signal);
+  }
+
+  actionsRecoveryExpired(assignment) {
+    return this.now() >= assignment.blocker.githubActionsRecovery.deadline;
+  }
+
+  exhaustActionsRecovery(assignment) {
+    return this.exhaust(assignment, 'The GitHub Actions recovery window expired.');
+  }
+
+  applyActionsProbe(assignment, state, probe, signal) {
+    if (probe.status === 'ready') return this.resume(assignment, state, signal);
+    if (probe.status === 'blocked') return this.exhaust(assignment, probe.reason);
+    const { deadline } = assignment.blocker.githubActionsRecovery;
+    assignment.nextActionsCheckAt = Math.max(this.now() + actionsProbeInterval, probe.retryAt);
+    this.observeActionsWait(assignment, Math.min(assignment.nextActionsCheckAt, deadline));
   }
 
   applyRecovery(assignment, state, signal) {

@@ -75,15 +75,19 @@ function fixtureProject(t, issues) {
   }
   const catalog = new BlockCatalog(root).read().entries;
   for (const { id, title, block = 'work', approval } of issues) {
-    const content = `---\nid: ${id}\ntitle: ${title}\nstate: backlog\ncreated: 2026-12-01T10:00:00Z\n---\n\n## Original request\n\n${title}.\n`;
+    const requestType = block === 'investigate' ? 'investigation' : 'feature';
+    const content = `---\nid: ${id}\ntitle: ${title}\nstate: backlog\ncreated: 2026-12-01T10:00:00Z\nrequest_type: ${requestType}\n---\n\n## Original request\n\n${title}.\n`;
     const flow = newFlow(
-      { id, title, content, request_type: 'feature' },
+      { id, title, content, request_type: requestType },
       { remote: 'origin', branch: 'dev', base: null },
       catalog
     );
     flow.blocks = flow.blocks.filter(({ kind }) => ['request', block].includes(kind));
-    flow.blocks[0].data.fields = { type: 'feature', goal: title };
+    flow.blocks[0].data.fields = { type: requestType, goal: title };
     flow.blocks[1].after = ['request'];
+    if (requestType === 'investigation') {
+      flow.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: git('rev-parse', 'dev') };
+    }
     if (approval) flow.blocks[1].attempts.push(approval);
     flow.executionSettings = { values: { branch: 'dev' }, sources: {}, basis: 'fixture' };
     const directory = join(root, '.issues/flows', id);
@@ -94,12 +98,13 @@ function fixtureProject(t, issues) {
   return { root, servers };
 }
 
-async function startFactory(fixture, run, { beforeListen, ...options } = {}) {
+async function startFactory(fixture, run, { beforeListen, actionsRecoveryProbe, ...options } = {}) {
   const { root } = fixture;
   const service = new FactoryUI(root);
   service.flows = createIssueFlows(service, {
     executor: { run, close() {} },
     observer: { observe: async () => ({}) },
+    actionsRecoveryProbe,
   });
   const stores = await ensureProjectStores(service, { fresh: true });
   beforeListen?.(stores);
@@ -572,3 +577,102 @@ test('a later Fixer gets its own worker while another diagnosis is pending', { t
   assert.notEqual(assignments[0].id, assignments[1].id);
   saveProof('fixer-concurrency-proof.json', { events });
 });
+
+const investigateIssue = {
+  id: '20261201-actions-proof',
+  title: 'Verify hosted timings',
+  number: 61,
+  block: 'investigate',
+};
+const actionsRead = { kind: 'run', runId: 46285675698 };
+const minute = 60_000;
+
+function actionsBlock(retryAt, deadline) {
+  return {
+    status: 'blocked',
+    summary: 'GitHub Actions remains temporarily unavailable.',
+    operationalBlocker: 'GITHUB_ACTIONS_UNAVAILABLE',
+    result: { githubActionsRecovery: { requests: [actionsRead], retryAt, deadline } },
+  };
+}
+
+function forbidDiagnosis() {
+  assert.fail('A typed GitHub outage must only run the deterministic read probe.');
+}
+
+void test('GitHub Actions Fixer retains the next check across restart and continues the exact Investigate once', async (t) => {
+  const fixture = fixtureProject(t, [investigateIssue]);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const nextCheck = now + 5 * minute;
+  const first = await startFactory(fixture, () => actionsBlock(now, now + 60 * minute), {
+    fixer: { manual: true, advise: forbidDiagnosis },
+    actionsRecoveryProbe: () => ({ status: 'waiting', retryAt: nextCheck }),
+  });
+  const initial = await startBlock(first, investigateIssue);
+  await first.service.flows.active.get(investigateIssue.id)?.task;
+  await first.service.fixer.tick();
+  const [retained] = first.service.fixer.assignments();
+  assert.equal(retained.nextActionsCheckAt, nextCheck);
+  assert.equal(retained.blocker.attemptId, initial.attemptId);
+  await first.close();
+
+  const probes = [];
+  const resumedAttempts = [];
+  const second = await startFactory(
+    fixture,
+    (ctx) => {
+      assert.equal(ctx.block.kind, 'investigate');
+      assert.equal(ctx.actionsRecoveryResume, true);
+      resumedAttempts.push(ctx.attempt.id);
+      return { status: 'completed', summary: 'Hosted timings verified.' };
+    },
+    {
+      fixer: { manual: true, advise: forbidDiagnosis },
+      actionsRecoveryProbe: (_service, request) => {
+        probes.push(request.requests);
+        return { status: 'ready' };
+      },
+    }
+  );
+  await second.service.fixer.tick();
+  assert.deepEqual(probes, []);
+  now = nextCheck;
+  await second.service.fixer.tick();
+  await second.service.flows.active.get(investigateIssue.id)?.task;
+  await second.service.fixer.tick();
+  assert.deepEqual(probes, [[actionsRead]]);
+  assert.equal(resumedAttempts.length, 1);
+  const { flow } = await issueFlow(second, investigateIssue);
+  const attempts = flow.blocks.find(({ kind }) => kind === 'investigate').attempts;
+  assert.deepEqual(
+    attempts.map(({ id, status }) => [id, status]),
+    [
+      [initial.attemptId, 'blocked'],
+      [resumedAttempts[0], 'completed'],
+    ]
+  );
+  assert.equal(second.service.fixer.assignments()[0].status, 'finished');
+});
+
+for (const action of ['pause', 'stop', 'expire']) {
+  void test(`GitHub Actions Fixer does not probe after ${action}`, async (t) => {
+    const fixture = fixtureProject(t, [investigateIssue]);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const deadline = now + 60 * minute;
+    const factory = await startFactory(fixture, () => actionsBlock(now + minute, deadline), {
+      fixer: { manual: true, advise: forbidDiagnosis },
+      actionsRecoveryProbe: () => assert.fail('A held or expired assignment must not make another read.'),
+    });
+    const initial = await startBlock(factory, investigateIssue);
+    await factory.service.flows.active.get(investigateIssue.id)?.task;
+    if (action !== 'expire') await factory.request('flow-action', { ...initial, action });
+    now = deadline;
+    await factory.service.fixer.tick();
+    assert.equal(
+      factory.service.fixer.assignments()[0].status,
+      { pause: 'paused', stop: 'stopped', expire: 'exhausted' }[action]
+    );
+  });
+}

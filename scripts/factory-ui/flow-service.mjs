@@ -67,6 +67,7 @@ import { confirmedBossBatchMerge, finishSavedMerge, recoverDisconnectedMerge } f
 import { abortPendingMerge, pendingBranchDecision } from './flow-update-branch.mjs';
 import { BranchRepairs } from './branch-repair.mjs';
 import { observeDisconnectedFlow } from './flow-reconciliation.mjs';
+import { probeInvestigationActions } from './flow-investigation-actions.mjs';
 import {
   inspectFlowRecovery,
   operationalFlowFailure,
@@ -744,6 +745,7 @@ class IssueFlows {
     });
     this.catalog = new BlockCatalog(service.root);
     this.deliveryOptions = options.deliveryOptions || {};
+    this.actionsRecoveryProbe = options.actionsRecoveryProbe ?? probeInvestigationActions;
     this.trashDirectory = options.trashDirectory || trashDirectory;
     this.observer = options.observer || createFlowObserver(service, { provider: this.deliveryOptions.provider });
     this.executor = options.executor || createFlowExecutor(service, this.deliveryOptions);
@@ -1859,7 +1861,7 @@ class IssueFlows {
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
     const block = flow.blocks.find((entry) => entry.id === blockId);
-    requireThat(block, 'The blocked Work or Merge block was removed.');
+    requireThat(block, 'The blocked Factory step was removed.');
     const resumed = block.attempts.find((attempt) => attempt.bossRestartId === id);
     if (resumed) {
       requireThat(
@@ -2196,6 +2198,9 @@ class IssueFlows {
   fixerState(assignment) {
     return inspectFlowRecovery(this, assignment);
   }
+  fixerProbeActions(recovery, signal) {
+    return this.actionsRecoveryProbe(this.service, recovery, signal);
+  }
   async fixerResume(assignment, observed) {
     try {
       return await resumeFlowRecovery(this, assignment, observed);
@@ -2256,6 +2261,7 @@ class IssueFlows {
     );
   }
   async fixerPlay(assignment, flow) {
+    if (assignment.blocker.githubActionsRecovery) return this.fixerContinueInvestigation(assignment, flow);
     const { issueId, runId } = assignment;
     this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId });
     await this.action(
@@ -2263,6 +2269,28 @@ class IssueFlows {
       { storesReady: true }
     );
     return { status: 'resumed', runId };
+  }
+  async fixerContinueInvestigation(assignment, flow) {
+    const {
+      issueId,
+      runId,
+      blocker: { blockId },
+    } = assignment;
+    this.service.serverControl?.allow('/api/flow-action', { action: 'continue', issueId });
+    const outcome = await this.action(
+      {
+        action: 'continue',
+        issueId,
+        blockId,
+        revision: flow.revision,
+        [recoveryPlayback]: assignment,
+        [admittedRunAction]: true,
+      },
+      { storesReady: true }
+    );
+    return outcome?.accepted
+      ? { status: 'resumed', runId, attemptId: outcome.attemptId }
+      : { status: 'blocked', reason: 'The exact Investigate attempt could not be continued.' };
   }
   async fixerConfirm(issue, block, owner, outcome, assignment) {
     this.service.ownServer();
@@ -3848,8 +3876,27 @@ class IssueFlows {
 
   async startManualBlock(issue, flow, input, catalog) {
     const started = await this.start(issue, flow, input, catalog);
-    if (!this.autoplay.get(issue.id)?.userPaused) this.service.fixer?.control(issue.id, 'start');
+    if (!input[recoveryPlayback] && !this.autoplay.get(issue.id)?.userPaused)
+      this.service.fixer?.control(issue.id, 'start');
     return started;
+  }
+
+  requireActionsRecovery(flow, block, assignment) {
+    if (!assignment?.blocker.githubActionsRecovery) return;
+    const { blocker } = assignment;
+    const attempt = latestCurrentAttempt(block);
+    requireThat(!this.service.fixer?.isHeld(assignment.id), 'The operator paused or stopped this run.');
+    requireThat(Date.now() < blocker.githubActionsRecovery.deadline, 'The GitHub Actions recovery window expired.');
+    requireThat(
+      [
+        block.kind === 'investigate',
+        blocker.blockId === block.id,
+        blocker.attemptId === attempt?.id,
+        attempt?.status === 'blocked',
+        flow.revision === this.read(this.selected(flow.issueId)).revision,
+      ].every(Boolean),
+      'The saved Investigate attempt changed before Fixer could continue it.'
+    );
   }
 
   freezeExecutionSettings(issue, flow, block, closureId) {
@@ -3931,6 +3978,7 @@ class IssueFlows {
     await prepareInvestigationBlock(this, issue, flow, block, input);
     await prepareMissingBatchWorkspace(this.service, flow, block.kind);
     const sequential = await this.sequentialAdmission(issue, flow, block, input);
+    this.requireActionsRecovery(flow, block, input[recoveryPlayback]);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
     if (input[bossRestart]) attempt.bossRestartId = input[bossRestart];
@@ -4283,6 +4331,8 @@ class IssueFlows {
               nightExecutionSkill: this.overnight.executionSkill(attempt.nightRunId),
               signal: controller.signal,
               continuing: input.action === 'continue',
+              actionsRecoveryResume: Boolean(input[recoveryPlayback]?.blocker?.githubActionsRecovery),
+              actionsRecoveryPaused: () => Boolean(this.autoplay.get(issue.id)?.userPaused),
               waitAtCheckpoint: (reason, wait) => this.runCapacity.checkpoint(runSlot, controller.signal, reason, wait),
               tools,
               onWorkSource: (phase, observation) =>
@@ -4626,23 +4676,7 @@ class IssueFlows {
       this.autoplay.get(flow.issueId).userPaused = true;
       return { stopping: false, queuedStopped: true };
     }
-    if (!active && input[offlineFixerControl]) {
-      this.service.fixer.control(flow.issueId, 'stop');
-      this.autoplay.set(flow.issueId, { mode: 'paused', userPaused: true });
-      this.service.flowChanges?.notify('flow', flow.issueId);
-      return { stopping: false, fixerStopped: true };
-    }
-    if (!active && this.service.projectStores) {
-      const claim = await this.service.projectStores.coordination.get('claims/' + flow.issueId);
-      requireThat(claim?.value.attemptId, 'This issue has no running attempt.');
-      this.service.fixer?.control(flow.issueId, 'stop');
-      return this.service.projectStores.requestStop({
-        issueId: flow.issueId,
-        attemptId: claim.value.attemptId,
-        ownerToken: claim.value.token,
-        operationId: input.operationId || 'stop-' + randomUUID(),
-      });
-    }
+    if (!active) return this.stopInactive(flow, input);
     requireThat(active?.blockId === input.blockId, 'This block is no longer running. Refresh its saved result.');
     this.service.fixer?.control(flow.issueId, 'stop');
     this.changeAttempt(this.selected(flow.issueId), input.blockId, active.attemptId, (attempt) => {
@@ -4655,6 +4689,26 @@ class IssueFlows {
     this.service.flowChanges?.notify('flow', flow.issueId);
     active.controller.abort();
     return { stopping: true };
+  }
+  async stopInactive(flow, input) {
+    const { issueId } = flow;
+    const claim = input[offlineFixerControl]
+      ? undefined
+      : await this.service.projectStores?.coordination.get('claims/' + issueId);
+    if (claim?.value.attemptId) {
+      this.service.fixer?.control(issueId, 'stop');
+      return this.service.projectStores.requestStop({
+        issueId,
+        attemptId: claim.value.attemptId,
+        ownerToken: claim.value.token,
+        operationId: input.operationId || 'stop-' + randomUUID(),
+      });
+    }
+    requireThat(this.canHoldOfflineFixer({ ...input, issueId }), 'This issue has no running attempt.');
+    this.service.fixer.control(issueId, 'stop');
+    this.autoplay.set(issueId, { mode: 'paused', userPaused: true });
+    this.service.flowChanges?.notify('flow', issueId);
+    return { stopping: false, fixerStopped: true };
   }
   previewFolderDeletion(input) {
     const target = new SidebarFiles(this.service.root).deletionTarget(input);

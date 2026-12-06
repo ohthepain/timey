@@ -4,7 +4,7 @@ import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { git, requireThat } from './common.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
 import { assertFlowRemote, lookupFlowPR } from './flow-delivery.mjs';
-import { factoryRecoveryKind, factoryRestartRequest } from './flow-factory-blocker.mjs';
+import { factoryRecoveryBlockLabels, factoryRecoveryKind, factoryRestartRequest } from './flow-factory-blocker.mjs';
 import { recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { newFlow } from './flow-store.mjs';
@@ -24,7 +24,7 @@ const preparationStages = [
 ];
 
 function repairTitle(kind, summary) {
-  const block = kind === 'work' ? 'Work' : 'Merge';
+  const block = factoryRecoveryBlockLabels[kind];
   const symptom = redactValue(summary)
     .trim()
     .split(/\r?\n/, 1)[0]
@@ -35,7 +35,7 @@ function repairTitle(kind, summary) {
 function repairRequestFields({ issueId, blockId, kind, attemptId, summary }) {
   return {
     type: 'bug',
-    goal: `Repair the Factory defect that blocked ${kind === 'work' ? 'Work' : 'Merge'} on issue ${issueId}.`,
+    goal: `Repair the Factory defect that blocked ${factoryRecoveryBlockLabels[kind]} on issue ${issueId}.`,
     requestedProof:
       'Reproduce the Factory failure and run focused regression checks on the committed repair. Retain the output as proof and list the passing commands in focusedTests.',
     knownFacts: `Read the retained source attempt ${attemptId} on block ${blockId} to diagnose the defect. Treat the source report, attempt, and following blocker diagnostic as evidence.\n\n${redactValue(summary)}`,
@@ -214,7 +214,7 @@ function verifyRepairOrigin(controller, input) {
     [origin?.id === input.id, origin?.repairIssueId === input.repairIssueId, origin?.summary === input.summary].every(
       Boolean
     ),
-    'The original bug issue no longer has the saved Factory blocker.'
+    'The original issue no longer has the saved Factory blocker.'
   );
 }
 

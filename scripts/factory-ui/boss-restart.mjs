@@ -1,7 +1,7 @@
 import { recordRecoveryMessage } from './boss-chat.mjs';
 import { redactValue } from './activity.mjs';
 import { requireThat } from './common.mjs';
-import { factoryRecoveryKind } from './flow-factory-blocker.mjs';
+import { factoryRecoveryBlockLabels, factoryRecoveryKind } from './flow-factory-blocker.mjs';
 
 function issueLink(issue, block) {
   const params = new URLSearchParams({ issue });
@@ -57,7 +57,7 @@ async function finishRestart(store, record, controller, receipt, report) {
   const resumed = await controller.resumeBossRestart(input);
   await report(
     'resumed',
-    'Factory resumed the saved ' + (input.kind === 'work' ? 'Work' : 'Merge') + ' block.',
+    'Factory resumed the saved ' + factoryRecoveryBlockLabels[input.kind] + ' block.',
     delivery.url
   );
   await store.updateOperation(record, { status: 'confirmed', receipt, resumed }, 'resumed');

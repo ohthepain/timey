@@ -954,9 +954,11 @@ same port. It installs no build. Saved chats, pending questions and progress
 remain in the project. The button is hidden on preview copies and while a restart
 is already in progress.
 
-When Work or Merge reports a demonstrated Factory defect on a bug issue, Boss
-Chat records **Restart required for issue** with links to the blocked block and
-the repair issue. Boss runs the linked repair through Work, Publish, and Merge.
+When Investigate reports a demonstrated Factory defect that blocks its inquiry,
+Boss can repair it through a linked issue while Investigate stays read-only.
+Work and Merge on bug issues use the same path. Boss Chat records **Restart
+required for issue** with links to the blocked block and the repair issue.
+Boss runs the linked repair through Work, Publish, and Merge.
 Work retains focused check results. The separate **Boss fix** PR uses the
 protected destination and its required checks.
 
@@ -1082,9 +1084,9 @@ personal `gh` login.
 
 Keep the private key outside the repository. No client secret or permanent token
 is needed. The server discovers the installation, limits tokens to the configured
-repository and refreshes them before expiry. It passes the token only to the
-strategy provider's GitHub CLI calls; personal Git/SourceTree credentials and
-worker publication are unchanged. Installation authentication does not use
+repository and refreshes them before expiry. Delivery uses those tokens for
+GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
+job, history and Verify timing artifact checks. Installation authentication does not use
 `gh auth login` or the user identity endpoint. A configured app failure stops
 rather than falling back to personal credentials.
 
@@ -1093,7 +1095,8 @@ Actions and Administration read-only, and install only on the intended repositor
 Grant PR-only bypass of review rules, and no bypass of the separate strict CI
 ruleset requiring the existing GitHub Actions `test` check. Owner bypass can remain
 for personal direct pushes. Reload through `pnpm factory:restart` after changing
-credentials; restarting never retries an issue automatically.
+credentials. An active Actions read recovery assignment can resume after a
+restart within its saved Fixer window.
 
 ## Shared issue queue
 
