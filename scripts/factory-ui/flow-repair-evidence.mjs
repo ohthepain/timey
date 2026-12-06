@@ -174,20 +174,39 @@ function parseRepairChildren(rows) {
   return [];
 }
 
-export function receiptFeatureProof(root, receipt, { head, tree }, { delivered, workProof, repairs, boss } = {}) {
+export function receiptFeatureProof(
+  root,
+  receipt,
+  { head, tree },
+  { delivered, workProof, repairs, boss, includeChildRequirements = true } = {}
+) {
   const candidate = { commit: head, tree };
   const data = matchingFeatureReceipt(root, receipt, candidate);
-  return deliveryFeatureProof(
+  const proof = receiptWorkProof(workProof, data.workProof, boss);
+  const summary = deliveryFeatureProof(
     root,
     {
       ...data,
       candidate,
       delivered: delivered ?? data.delivered,
-      workProof: boss ? bossWorkRequirements(workProof, data.workProof, boss.commands) : (data.workProof ?? workProof),
+      workProof: featureWorkProof(proof, includeChildRequirements),
     },
     recordedFeatureRepairs(data, repairs),
     boss
   );
+  return summary ?? emptyFeatureSummary(data, includeChildRequirements);
+}
+
+function receiptWorkProof(workProof, recorded, boss) {
+  return boss ? bossWorkRequirements(workProof, recorded, boss.commands) : (recorded ?? workProof);
+}
+
+function featureWorkProof(workProof, includeChildRequirements) {
+  return workProof && !includeChildRequirements ? { ...workProof, requirements: [] } : workProof;
+}
+
+function emptyFeatureSummary(receipt, includeChildRequirements) {
+  if (!includeChildRequirements && receipt.featureProof) return { outstandingHosted: [] };
 }
 
 function bossWorkRequirements(work = {}, recorded = {}, commands) {

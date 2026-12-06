@@ -33,6 +33,7 @@ import {
 } from './factory-ui/issue-folder-settings.mjs';
 import { FlowStore, newFlow, editFlow, makeBlock } from './factory-ui/flow-store.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { createProjectDiscussTools } from './factory-ui/project-discuss-tools.mjs';
 import { createFlowObserver } from './factory-ui/flow-observer.mjs';
 import { discardResources, planDiscard } from './factory-ui/flow-discard.mjs';
 import { updateIssueBranch } from './factory-ui/flow-update-branch.mjs';
@@ -1653,13 +1654,18 @@ test('folder deletion preserves assigned issues and blocks new assignments durin
   assert.equal(inbox.canDelete, false);
   await assert.rejects(flows.deleteFolder({ root: 'user', path: 'Inbox', basis: inbox.basis }), /assigned issues/);
   assert.equal(flows.previewFolderDeletion({ root: 'system-flow', path: '' }).installed, true);
+  const tools = createProjectDiscussTools(service, { flows: () => flows });
+  const inboxTarget = { folder: 'Inbox' };
+  const blocked = await tools.invoke('folder_remove_preview', { target: inboxTarget });
+  await assert.rejects(tools.invoke('folder_remove', { target: inboxTarget, basis: blocked.basis }), /assigned issues/);
+  await assert.rejects(tools.invoke('folder_remove_preview', { target: { userPath: '../' } }), /within this sidebar/);
   await flows.action({ action: 'create-folder', name: 'Empty folder' });
-  const selection = { root: 'user', path: 'Empty folder' };
-  const preview = flows.previewFolderDeletion(selection);
+  const target = { userPath: 'Empty folder' };
+  const preview = await tools.invoke('folder_remove_preview', { target });
   writeFileSync(join(root, 'user/Empty folder/notes.md'), '# Keep these notes');
-  await assert.rejects(flows.deleteFolder({ ...selection, basis: preview.basis }), /folder changed/);
-  const current = flows.previewFolderDeletion(selection);
-  const deletion = flows.deleteFolder({ ...selection, basis: current.basis });
+  await assert.rejects(tools.invoke('folder_remove', { target, basis: preview.basis }), /folder changed/);
+  const current = await tools.invoke('folder_remove_preview', { target });
+  const deletion = tools.invoke('folder_remove', { target, basis: current.basis });
   await begun.promise;
   try {
     const view = await flows.view(id);
@@ -1674,6 +1680,24 @@ test('folder deletion preserves assigned issues and blocks new assignments durin
   assert.equal(readFileSync(join(destination, 'notes.md'), 'utf8'), '# Keep these notes');
   assert.equal(existsSync(join(root, 'user/Empty folder')), false);
   assert.equal((await flows.view(id)).flow.folder, 'Inbox');
+});
+
+test('chat can move a GitHub folder to Trash without opening its repository', async (t) => {
+  const { root, service } = fixture(t);
+  const destination = join(root, 'Trashed GitHub folder');
+  const flows = createIssueFlows(service, {
+    executor: executor(async () => ({})),
+    trashDirectory: async (path) => renameSync(path, destination),
+  });
+  t.after(() => flows.close());
+  await flows.action({ action: 'create-folder', name: 'GitHub folder', repository: 'fixture/issues' });
+  const tools = createProjectDiscussTools(service, { flows: () => flows });
+  const target = { folder: 'GitHub folder' };
+  const { basis, canDelete } = await tools.invoke('folder_remove_preview', { target });
+  assert.equal(canDelete, true);
+  assert.deepEqual(await tools.invoke('folder_remove', { target, basis }), { trashed: true });
+  assert.equal(existsSync(join(root, 'user', target.folder)), false);
+  assert.match(readFileSync(join(destination, 'folder.md'), 'utf8'), /github_repository: "fixture\/issues"/);
 });
 
 test('folder migration assigns older open, closed and archived reports to Inbox', async (t) => {

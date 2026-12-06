@@ -86,9 +86,11 @@ type mismatch before submission. The server checks current work, types and membe
 before saving an attachment or reattaching a removed sub-issue.
 Requested proof and review actions appear in the inspector.
 You can detach an individual sub-issue while the master is idle, including after
-a partial fix. If the master closes for a reason other than Fixed, release all
-attached sub-issues for independent work. Keep their reports open and link to any
-relevant evidence from the master. See [acceptance through a master issue](../adr/0014-accept-sub-issues-through-the-master.md).
+a partial fix. When you close a single-run master for a reason other than Fixed,
+Factory closes its attached sub-issues with the same reason. Each sub-issue
+counts toward the closed issue total. Stacked and Sequential masters release
+their attached sub-issues for independent work when closed for a reason other
+than Fixed. See [acceptance through a master issue](../adr/0014-accept-sub-issues-through-the-master.md).
 
 ## Find issues to add
 

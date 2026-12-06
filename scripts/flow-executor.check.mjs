@@ -26,7 +26,8 @@ import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createFlowExecutor, executeCommand } from './factory-ui/flow-executor.mjs';
 import { digest } from './factory-ui/common.mjs';
-import { groupProofRows } from './factory-ui/flow-group-proof.mjs';
+import { groupProofRows, requireGroupProof } from './factory-ui/flow-group-proof.mjs';
+import { groupClosureSnapshot } from './factory-ui/flow-group-closure.mjs';
 import { reportedLiveProofRequirements, saveLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
@@ -155,8 +156,8 @@ function fixture(t, options = {}) {
   const progress = [];
   const attempts = [];
   let n = 0;
-  function run(kind = 'work', changes = {}) {
-    const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [] };
+  function run(kind = 'work', { attempt: attemptFields, ...changes } = {}) {
+    const attempt = { id: 'attempt-' + ++n, status: 'running', details: changes.details ?? [], ...attemptFields };
     attempts.push(attempt);
     const block = {
       id: 'block-' + kind,
@@ -785,6 +786,106 @@ test('read-only Understand is told that Factory retains its response without a w
     /Factory automatically saves your final response/
   );
   assert.equal(existsSync(result.artifacts.files.response.path), true);
+});
+
+test('a read-only investigation master retains child proof and requires complete coverage', async (t) => {
+  const first = { id: 'first', status: 'passed', observation: 'Read the retained run and confirmed its revision.' };
+  const second = { id: 'second', status: 'passed', observation: 'Compared the receipt with the saved observation.' };
+  const unmet = {
+    ...second,
+    status: 'failed',
+    observation: 'The receipt has no raw log.',
+    nextAction: 'Recover the log.',
+  };
+  const cases = [
+    { name: 'complete', manifest: { subIssueProof: [first, second] }, saved: [first, second] },
+    { name: 'omitted', manifest: {}, blocked: true, saved: [] },
+    { name: 'partial', manifest: { subIssueProof: [first] }, blocked: true, saved: [first] },
+    {
+      name: 'inconsistent',
+      manifest: { subIssueProof: [first, { ...second, nextAction: 'Find the matching log.' }] },
+      blocked: true,
+      saved: [first],
+    },
+    { name: 'duplicate', manifest: { subIssueProof: [first, first, second] }, blocked: true, saved: [second] },
+    {
+      name: 'out-of-scope',
+      manifest: { subIssueProof: [first, second, { ...second, id: 'detached' }] },
+      blocked: true,
+      saved: [first, second],
+    },
+    {
+      name: 'unmet',
+      manifest: { subIssueProof: [first, unmet], failure: 'The original log is unavailable.' },
+      blocked: true,
+      saved: [first, unmet],
+    },
+  ];
+  for (const { name, manifest, blocked, saved } of cases) {
+    await t.test(name, async (t) => {
+      const output = 'Findings.\n\n```flow-result\n' + JSON.stringify(manifest) + '\n```';
+      const f = fixture(t, {
+        respond(input) {
+          const { subIssues } = JSON.parse(input);
+          assert.match(subIssues.task, /flow-result/);
+          assert.deepEqual(
+            subIssues.attached.map(({ id }) => id),
+            ['first', 'second']
+          );
+          return output;
+        },
+      });
+      f.issue.request_type = f.flow.routeType = 'investigation';
+      f.issue.issue_group = {
+        children: [
+          { id: 'first', title: 'Run history', requestedProof: 'Confirm the inspected revision.' },
+          { id: 'second', title: 'Receipt', requestedProof: 'Retain the matching log.' },
+          { id: 'detached', title: 'Detached', detachedAt: '2026-12-01' },
+        ],
+      };
+      const result = await f.run('investigate', { attempt: { groupIssueIds: ['first', 'second'] } });
+      assert.equal(f.calls.find(({ method }) => method === 'start').sandbox, 'read-only');
+      assert.equal(existsSync(result.result.checkout), false);
+      assert.equal(result.status, blocked ? 'blocked' : undefined);
+      if (manifest.failure) assert.equal(result.summary, manifest.failure);
+      const proof = result.artifacts.files.subIssueProof;
+      if (saved.length) {
+        const bytes = readFileSync(proof.path);
+        assert.deepEqual(JSON.parse(bytes), saved);
+        assert.equal(digest(bytes), proof.sha256);
+        assert.ok(result.evidence.some(({ sha256 }) => sha256 === proof.sha256));
+      }
+
+      const attempt = { ...f.attempts[0], ...result, status: result.status ?? 'completed' };
+      f.flow.blocks = [{ id: 'block-investigate', kind: 'investigate', attempts: [attempt] }];
+      const displayed = groupProofRows(f.flow, undefined, {}, f.root);
+      assert.deepEqual(
+        [...displayed.keys()],
+        saved.map(({ id }) => id)
+      );
+      const required = () => requireGroupProof(f.issue, f.flow, result.result.tree, {}, f.root);
+      if (blocked) assert.throws(required, { code: 'GROUP_PROOF_REQUIRED' });
+      else assert.deepEqual(required(), [proof]);
+
+      if (name === 'complete' || name === 'unmet') {
+        const { response } = result.artifacts.files;
+        delete attempt.artifacts.files.subIssueProof;
+        const { childProof } = groupClosureSnapshot(f.root, f.issue, f.flow, undefined, result.result.head);
+        assert.deepEqual(
+          childProof.map(({ id, verdict }) => [id, verdict?.status]),
+          saved.map(({ id, status }) => [id, status])
+        );
+        if (blocked) {
+          assert.equal(groupProofRows(f.flow, undefined, {}, f.root).get('second').nextAction, unmet.nextAction);
+        } else {
+          assert.deepEqual(required(), [response]);
+          assert.ok(childProof.every(({ outstandingProof }) => !outstandingProof));
+        }
+        writeFileSync(response.path, output + '\nChanged after retention.');
+        assert.equal(groupProofRows(f.flow, undefined, {}, f.root).size, 0);
+      }
+    });
+  }
 });
 
 test('Understand receives retained source publication attempts from the coordinator instead of its empty checkout', async (t) => {

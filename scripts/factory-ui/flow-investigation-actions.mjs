@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
+import { ciSuites, flowSuiteParts } from '../verify-ci-suites.mjs';
 import { cleanEnvironment, readJson, requireThat } from './common.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { runGitHubCli } from './github-cli.mjs';
@@ -17,8 +18,17 @@ const timingArtifact = 'verify-job-timings';
 const artifactLimit = 64 * 1024;
 const requestLimit = 6;
 const positiveInteger = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const browserSuites = flowSuiteParts.map(([suite]) => suite);
 const requestSchema = z.union([
   z.object({ kind: z.enum(['run', 'jobs', 'timings']), runId: positiveInteger }).strict(),
+  z
+    .object({
+      kind: z.literal('browser-timings'),
+      runId: positiveInteger,
+      attempt: positiveInteger,
+      suite: z.enum(browserSuites),
+    })
+    .strict(),
   z
     .object({
       kind: z.literal('runs'),
@@ -36,7 +46,7 @@ const definition = {
   type: 'function',
   name: toolName,
   description:
-    'Read GitHub Actions for the configured project repository. Use run for metadata, jobs for job outcomes, runs for a page of workflow history, and timings for a run’s retained Verify command durations. Results do not include the rendered GitHub job summary. If a read is retrying, continue independent work and identify the remaining dependency in the Block response.',
+    'Read GitHub Actions for the configured project repository. Use run for metadata, jobs for job outcomes, runs for workflow history, timings for retained Verify command durations, and browser-timings for one Flow browser suite in an exact run attempt. Browser timings include job step timestamps and a scenario artifact when retained. Null scenario duration means it was still running at the last observation. If a read is retrying, continue independent work and identify the remaining dependency in the Block response.',
   inputSchema: z.toJSONSchema(requestSchema, { target: 'draft-7' }),
 };
 
@@ -150,35 +160,102 @@ async function actionsApi(repository, session, path, signal) {
   return response.json();
 }
 
-function availableTiming(artifacts) {
-  const artifact = artifacts.find(({ name, expired }) => name === timingArtifact && !expired);
-  requireThat(artifact, 'This run has no retained Verify timing artifact.');
-  requireThat(artifact.size_in_bytes <= artifactLimit, 'The Verify timing artifact exceeds the read limit.');
-  return artifact;
-}
-
 const timingsSchema = z.record(z.string().regex(/^[\w-]{1,80}$/), z.number().int().nonnegative());
+const milliseconds = z.number().int().nonnegative();
+const gitOid = z.string().regex(/^[0-9a-f]{40}$/);
+const browserTimingsSchema = z.object({
+  revision: gitOid,
+  tree: gitOid,
+  part: z.enum(flowSuiteParts.map(([, part]) => part)),
+  setupMs: z
+    .object({ dependencyInstall: milliseconds.nullable(), browserInstall: milliseconds.nullable() })
+    .default({ dependencyInstall: null, browserInstall: null }),
+  elapsedMs: milliseconds,
+  completed: z.boolean(),
+  scenarios: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(240),
+        offsetMs: milliseconds,
+        elapsedMs: milliseconds.nullable(),
+        passed: z.boolean().nullable(),
+      })
+    )
+    .max(250),
+});
 
-async function downloadTimings(repository, session, runId, artifact, signal) {
+async function downloadTimings(repository, session, runId, { name, filename, schema }, signal) {
   const directory = mkdtempSync(join(tmpdir(), 'timey-actions-timings-'));
   const env = { ...cleanEnvironment(), GH_TOKEN: session.token, GH_HOST: 'github.com' };
   try {
     await runGitHubCli(
-      ['run', 'download', String(runId), '--repo', repository, '--name', timingArtifact, '--dir', directory],
+      ['run', 'download', String(runId), '--repo', repository, '--name', name, '--dir', directory],
       { env, encoding: 'utf8', timeout: 8000, maxBuffer: artifactLimit, signal },
       repository
     ).catch((error) => {
       signal.throwIfAborted();
       throw safeGitHubFailure(error, /HTTP (\d{3})/.exec(error.stderr ?? '')?.[1], session);
     });
-    const path = join(directory, 'timings.json');
+    const path = join(directory, filename);
     const stat = lstatSync(path);
     requireThat(stat.isFile() && stat.size <= artifactLimit, 'The Verify timings are not a bounded regular file.');
     const bytes = readFileSync(path, 'utf8');
-    return { artifactId: artifact.id, durationsMs: timingsSchema.parse(JSON.parse(bytes)) };
+    return schema.parse(JSON.parse(bytes));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+function timingReads(repository, session, signal, api) {
+  const findArtifact = async (runId, name) => {
+    const { artifacts } = await api('runs/' + runId + '/artifacts?name=' + name);
+    return artifacts.find((artifact) => artifact.name === name && !artifact.expired);
+  };
+  const readTimings = async (runId, artifact, filename, schema) => {
+    requireThat(artifact.size_in_bytes <= artifactLimit, 'The Verify timing artifact exceeds the read limit.');
+    const { name, id: artifactId } = artifact;
+    const values = await downloadTimings(repository, session, runId, { name, filename, schema }, signal);
+    const current = await findArtifact(runId, name);
+    requireThat(artifactId === current?.id, 'The Verify timing artifact changed during download.');
+    return { artifactId, values };
+  };
+  const readBrowserTiming = async (runId, artifact, part) => {
+    if (!artifact) return null;
+    const { artifactId, values } = await readTimings(runId, artifact, 'flow-browser.json', browserTimingsSchema);
+    requireThat(values.part === part, 'The timing artifact names a different shard.');
+    return { artifactId, ...values };
+  };
+  return {
+    timings: async ({ runId }) => {
+      const artifact = await findArtifact(runId, timingArtifact);
+      requireThat(artifact, 'This run has no retained Verify timing artifact.');
+      const { artifactId, values } = await readTimings(runId, artifact, 'timings.json', timingsSchema);
+      return { artifactId, durationsMs: values };
+    },
+    'browser-timings': async ({ runId, attempt, suite }) => {
+      const [{ jobs }, artifact] = await Promise.all([
+        api(`runs/${runId}/attempts/${attempt}/jobs?per_page=100`),
+        findArtifact(runId, `verify-browser-timings-${suite}-${attempt}`),
+      ]);
+      const job = jobs.find(({ name }) => name === ciSuites[suite].name);
+      requireThat(job, 'This run attempt has no job for the requested Flow browser suite.');
+      return {
+        runId,
+        attempt,
+        suite,
+        job: jobFields(job),
+        runnerLabels: job.labels ?? [],
+        steps: (job.steps ?? []).map(({ name, number, conclusion, started_at, completed_at }) => ({
+          name,
+          number,
+          conclusion,
+          started_at,
+          completed_at,
+        })),
+        timing: await readBrowserTiming(runId, artifact, ciSuites[suite].flowPart),
+      };
+    },
+  };
 }
 
 function runOperations(repository, session, signal) {
@@ -193,14 +270,7 @@ function runOperations(repository, session, signal) {
       const { total_count, workflow_runs } = await api(workflowRunsPath(request));
       return { total_count, runs: workflow_runs.map(runFields) };
     },
-    timings: async ({ runId }) => {
-      const artifactPath = 'runs/' + runId + '/artifacts?name=' + timingArtifact;
-      const { artifacts } = await api(artifactPath);
-      const timing = await downloadTimings(repository, session, runId, availableTiming(artifacts), signal);
-      const current = availableTiming((await api(artifactPath)).artifacts);
-      requireThat(timing.artifactId === current.id, 'The Verify timing artifact changed during download.');
-      return timing;
-    },
+    ...timingReads(repository, session, signal, api),
   };
 }
 

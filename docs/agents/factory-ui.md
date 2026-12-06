@@ -191,6 +191,13 @@ master, the lock on a sub-issue identifies where Factory tracks its progress.
 Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
 
+A single-run master shows live Codex progress and keeps its commentary after
+the run. An attached sub-issue shows updates tagged with its full issue ID,
+the shared **Master delivery** status, and a link to the master's full feed.
+Individual verification remains under **Sub-issue proof** on the master.
+Codex can address an update to multiple attached issues by listing their IDs
+in `[Issues: first-id, second-id]` after the progress marker.
+
 The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
 from the sidebar or add them with the picker. Order the issues and save the
 draft. The **×** confirms removal of a draft or hides a finished run while
@@ -228,7 +235,8 @@ confirms readiness. Human-first Merge waits for approval in the issue.
 The project default is Default delivery. Choose a run override in **Plan**
 to use poteto-mode or a Markdown skill in `user/night-run-skills`. Use **Open Markdown**,
 **Copy Markdown**, or **Create project override** to inspect or customize the
-instructions. A started run retains the exact Markdown and hash it loaded.
+instructions. A started run retains the exact Markdown and hash it loaded. Open
+the run in **Delivery timing history** to read that version after closing its tab.
 
 Default delivery uses the saved Retry control for a recoverable failure and
 continues the route after verification. A required approval or pending input
@@ -497,6 +505,11 @@ Installed folders use the same action and identify their role in Factory in the
 confirmation. Move assigned issues out of a folder and its subfolders before
 deleting it. Choose a replacement before deleting the default issue folder.
 
+In a Factory chat, ask to remove a named folder to move it and its files to Trash.
+The chat checks the same default-folder and assigned-issue rules as the sidebar.
+Removing a GitHub-backed folder removes its local configuration. The repository
+and its GitHub issues remain on GitHub.
+
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
@@ -504,7 +517,14 @@ store assignments on the issue reports. The sidebar lists **GitHub Issues** abov
 **Factory Issues**. Each section remembers its collapsed state. Its **+** creates
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
 repository in the creation dialog. Factory shows that repository beside the
-folder name and puts the GitHub logo beside each GitHub issue. **In progress**,
+folder name and puts the GitHub logo beside each GitHub issue. Expand a GitHub
+folder to see its saved issues. Select an issue to open the full Factory issue
+page with Flow, Chat, Issue settings, Start, Rebuild flow, and the same approval
+checks. Opening the page keeps the issue on GitHub and starts no work. **Open
+on GitHub** opens the authoritative issue. Factory retains its own flow, approval
+and conversation history under a stable ID. Titles, request text, and Close and
+Reopen decisions made from the issue page are saved to GitHub.
+**In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,
 select its name to open its actions, or use its plus button to create an issue there. Drag an
@@ -515,6 +535,21 @@ button explicitly chooses that folder. Older reports without an assignment belon
 and active-work checks still apply. See the
 [sidebar folder design](../plans/factory-sidebar-folders.md) for the planned
 report storage migration.
+
+### GitHub issue workflows
+
+Open a repository issue in Factory to use the normal approval and Start controls.
+Factory refreshes the issue body and comments before each attempt and pins the
+inputs in its Details. A failed refresh prevents the attempt from starting.
+GitHub status appears beside the issue link. An incoming Todo leaves Factory
+approval in place.
+
+Factory updates a single progress comment with run state, blockers, input requests,
+and GitHub links. Repository-native statuses are used when available. They do not
+require a GitHub Project. Closing the issue in GitHub cancels queued work and
+requests a safe stop for active work. The previous attempts and evidence remain
+in Factory, and Factory checks the GitHub issue again before publishing or merging.
+Reopen in GitHub and explicitly start or resume in Factory when ready.
 
 ### Folder settings
 
@@ -527,14 +562,16 @@ the resolved value and its source. The reference is excluded from folder discove
 **Issue defaults** shows target branch, skill, model, and effort. **Folder
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
-Folder views indent sub-issues under their master without divider lines.
+Folder views indent sub-issues under their master without divider lines. Each
+issue shows its current status beside its title, using the same indicators as
+the sidebar. Running work shows a spinner. Implemented issues show a green
+checkmark, and delivered issues show a gold ribbon.
 
 Use **Delete selected** in a folder to review the selected issues. The dialog
 lists the open issues eligible for permanent deletion. Use Tab or Shift+Tab to
 reach a blocked issue and Enter to open its reason. Cancel to keep the selection
 or confirm to delete the listed issues. Factory checks eligibility again and
 reports any issues it kept.
-The issue list shows a spinner beside active issues and clears it when work stops.
 
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
@@ -721,6 +758,13 @@ preserves the reader’s position when they scroll up.
 Discuss saves the draft text, attachments, and selected skills together.
 If the saved model is unavailable, the draft still saves. Choose an available
 model to send it.
+
+The context button next to dictation shows the latest provider-reported token
+count and percentage when the context limit is known. Open it for expandable
+messages, instructions, files, tool results, and summaries. Unsent drafts and
+queued messages are excluded. Codex uses the current provider history, including
+replacement history after compaction. Category counts are estimates, and content
+and limits that a provider does not expose are marked unavailable.
 
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
@@ -1109,7 +1153,13 @@ Keep the private key outside the repository. No client secret or permanent token
 is needed. The server discovers the installation, limits tokens to the configured
 repository and refreshes them before expiry. Delivery uses those tokens for
 GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
-job, history and Verify timing artifact checks. Installation authentication does not use
+job, history and Verify timing artifact checks. Use `github_actions_read` with
+`kind: "browser-timings"`, a `runId`, an `attempt`, and the Verify suite ID
+(`flow-browser-1`, `flow-browser-1b`, `flow-browser-2`, or `flow-browser-2b`).
+The result includes the job's runner labels and step timestamps for that attempt.
+`timing: null` means the matching job exists and its scenario timing artifact is
+unavailable. The `timings` operation still reads the aggregate Verify durations.
+Installation authentication does not use
 `gh auth login` or the user identity endpoint. A configured app failure stops
 rather than falling back to personal credentials.
 
@@ -1248,3 +1298,25 @@ serving project. Archiving or deleting the issue preserves these records.
 Run `node scripts/closure-review-tutorial.mjs` to try the workflow in a guided,
 disposable Factory project. The guide opens in Chrome and uses fixture issues,
 including one you can permanently delete.
+
+### GitHub issue refresh
+
+The refresh icon beside **GitHub Issues** reloads every configured GitHub
+folder. The left column and the Issues page use the same confirmed snapshots.
+Creating an issue adds its row as soon as GitHub confirms it and preserves the
+current selection. The GitHub and Factory rows identify their sources.
+
+### PostgreSQL evidence for Merge attempts
+
+Merge keeps up to 64 redacted PostgreSQL failure observations per attempt in
+`.issues/factory-ui/flow-evidence/<attempt>/merge-store-failures.json`. It keeps
+the first 32 and most recent 32 observations and records how many it dropped.
+Preserve the project's `.issues` volume when replacing the runner. This
+journal uses that volume during a PostgreSQL outage and remains readable
+independently of the rolling diagnostic activity.
+
+Read `/api/merge-store-failures?attempt=<attempt>` to correlate with available
+Coordination receipts. Add `operation=<operation-or-receipt-id>` to narrow the
+result. A missing pool sample is null. A receipt can be matched, unmatched, or
+unavailable if Coordination cannot be read. The diagnostic captures the logical
+store role even when the stores share a PostgreSQL server.

@@ -8,7 +8,7 @@ import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildren, singleRunMaster } from './issue-group.mjs';
 import { issueTypes } from './flow-definitions.mjs';
 import { individualBossContribution, mergedDelivery } from './merged-issue.mjs';
 import {
@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
+import { requireOpenGitHubWorkflow } from './github-workflow-fields.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
@@ -52,6 +53,17 @@ import {
 } from './delivery-connection.mjs';
 
 const execute = promisify(execFile);
+
+export async function requireOpenDeliveryIssues(service, { issue, signal }, related = []) {
+  const ids = new Set([...groupChildren(issue).map(({ id }) => id), ...related]);
+  ids.delete(issue.id);
+  const issues = [issue, ...[...ids].flatMap((id) => service.flows?.issues(id) ?? [])];
+  for (const deliveryIssue of issues) {
+    signal.throwIfAborted();
+    await requireOpenGitHubWorkflow(service, deliveryIssue);
+  }
+  signal.throwIfAborted();
+}
 
 export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
   requireThat(
@@ -364,7 +376,8 @@ function retainPublicationFailure(error, { ctx, candidate, preview, folder, evid
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
     const prepared = await preparePublicationAttempt(service, ctx, workspace, options);
-    return await writePublication(service, ctx, workspace, folder, options, prepared);
+    const authorize = () => requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
+    return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
     if (!error.deliveryRecovery) throw error;
     return pausedPublication(error, workspace, error.evidence ?? []);
@@ -413,6 +426,7 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
       requirePublicationHead(workspace, candidate.head);
       validateRemote();
       if (replaying) await confirmPublicationPush(workspace, prepared);
+      await prepared.authorize();
     },
     resume: resumeDeliveryWrite(ctx, 'Git push'),
   });
@@ -556,7 +570,7 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
     async validate() {
       requirePublicationHead(workspace, preview.head);
       if (previous) await assertPublicationIdle(provider, previous, workspace.branch, preview.target);
-      ctx.signal.throwIfAborted();
+      await prepared.authorize();
     },
     write: () =>
       previous
@@ -628,6 +642,13 @@ function outstandingHostedWork(work) {
       tree: attempt.result.tree,
     }))
   );
+}
+
+function closureWorkProof(ctx, candidate, deliveredTree) {
+  const proof = deliveryWorkProof(ctx, candidate, deliveredTree);
+  if (!singleRunMaster(ctx.issue)) return proof;
+  const { requirements: _requirements, groupAttempts: _groupAttempts, ...masterProof } = proof;
+  return masterProof;
 }
 
 export function deliveryWorkProof(ctx, candidate, deliveredTree, orderedReplays) {
@@ -912,7 +933,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     closeDeliveryTree(workspace.checkout, provider, identity, ctx.signal),
   ]);
   ctx.signal.throwIfAborted();
-  const workProof = deliveryWorkProof(ctx, candidate, identity?.tree);
+  const workProof = closureWorkProof(ctx, candidate, identity?.tree);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
   const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
   const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate, {
@@ -920,6 +941,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     workProof,
     repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
     boss,
+    includeChildRequirements: !singleRunMaster(ctx.issue),
   });
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
@@ -1035,7 +1057,7 @@ async function resolveClosureDelivery(ctx, workspace, provider, revision, receip
 }
 
 function focusedClosureProof(featureProof) {
-  return (featureProof?.current.checks ?? [])
+  return (featureProof?.current?.checks ?? [])
     .filter(({ status }) => status === 'passed')
     .flatMap(({ replay = {}, workAttempt }) =>
       [workAttempt?.file, replay.log, replay.file, replay.results, ...(replay.files ?? [])].filter(Boolean)

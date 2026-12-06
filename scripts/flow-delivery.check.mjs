@@ -1722,7 +1722,7 @@ test('Boss individual Fixed cannot use manual child confirmation to waive focuse
   await assertBossIssueRemainsOpen(fixture);
 });
 
-test('Close accepts a merged master through Flow without a separate child proof file', async (t) => {
+test('Close accepts a merged master through Flow and records proof on its child', async (t) => {
   const f = fixture(t);
   githubClosureFixture(f, [{ ...failedCheck, conclusion: 'SUCCESS', isRequired: true }]);
   f.edit((metadata) => {
@@ -1760,8 +1760,10 @@ test('Close accepts a merged master through Flow without a separate child proof 
   await flows.active.get(id)?.task;
 
   assert.equal(flows.selected(id).closed, true);
-  assert.equal(flows.selected(child.id).closure.fixed_by, id);
-  assert.equal(flows.selected(child.id).closure.reason, 'fixed-by');
+  const childClosure = flows.selected(child.id).closure;
+  assert.equal(childClosure.fixed_by, id);
+  assert.equal(childClosure.reason, 'fixed-by');
+  assert.equal(childClosure.proof.id, child.id);
   const saved = readQueue(f.root, { location: 'closed', issueId: id }).issues[0];
   const manifest = saved.accepted_result.evidence.find(
     ({ source }) => source === join(f.folder, 'merged-delivery.json')
@@ -1769,8 +1771,12 @@ test('Close accepts a merged master through Flow without a separate child proof 
   const record = JSON.parse(readFileSync(manifest.path));
   assert.equal(record.closure.source, 'manual');
   assert.equal(record.closure.autoCloseOptIn, false);
-  assert.equal(record.childProof.children[0].id, child.id);
-  const close = flows.read(flows.selected(id)).blocks.find(({ kind }) => kind === 'close');
+  assert.deepEqual(record.childProof.children, []);
+  assert.equal(record.workProof.requirements, undefined);
+  assert.equal(record.workProof.groupAttempts, undefined);
+  const closedFlow = flows.read(flows.selected(id));
+  assert.equal(closedFlow.closing.childProof, undefined);
+  const close = closedFlow.blocks.find(({ kind }) => kind === 'close');
   assert.ok(close.attempts.at(-1).evidence.some(({ sha256 }) => sha256 === manifest.sha256));
 });
 
@@ -1938,6 +1944,40 @@ test('publication authorized by starting the route creates the PR without a prev
   assert.deepEqual(
     f.calls.filter((call) => call !== 'credentials'),
     ['push', 'publish']
+  );
+});
+
+test('Publish rechecks the linked GitHub issue before pushing and again before creating a PR', async (t) => {
+  const f = fixture(t);
+  const source = { workflow: true, repository: 'test/fixture', number: 42, id: 'github-issue-id' };
+  f.ctx.issue.github_issue = source;
+  f.ctx.input = { automaticPublication: true };
+  let state = 'closed';
+  f.service.githubIssueFolders = {
+    client: () => ({
+      async get(number) {
+        assert.equal(number, source.number);
+        return { node_id: source.id, state, state_reason: state === 'closed' ? 'completed' : null };
+      },
+    }),
+  };
+  const publish = () => publishFlowPR(f.service, f.ctx, f.workspace, f.folder, f.options);
+  await assert.rejects(publish(), /GitHub.*closed/i);
+  assert.ok(!f.calls.includes('push') && !f.calls.includes('publish'));
+
+  state = 'open';
+  const push = f.options.execute;
+  f.options.execute = async (input) => {
+    await push(input);
+    state = 'closed';
+  };
+  const stopped = await publish();
+  assert.equal(stopped.status, 'blocked');
+  assert.match(stopped.summary, /GitHub.*closed/i);
+  assert.ok(stopped.evidence.some(({ key }) => key === 'log'));
+  assert.deepEqual(
+    f.calls.filter((call) => call === 'push' || call === 'publish'),
+    ['push']
   );
 });
 

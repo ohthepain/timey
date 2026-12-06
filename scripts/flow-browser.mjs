@@ -16,6 +16,7 @@ import { blockModelsBrowserChecks } from './flow-browser-block-models.mjs';
 import { providerSettingsBrowserChecks } from './flow-browser-provider-settings.mjs';
 import { activityBrowserChecks } from './flow-browser-activity.mjs';
 import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
+import { chatContextBrowserChecks } from './flow-browser-chat-context.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
 import { inboxStatusBrowserChecks } from './flow-browser-inbox-status.mjs';
 import { mergeRepairRoundsBrowserCheck } from './flow-browser-merge-repair-rounds.mjs';
@@ -72,6 +73,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
+import { browserCoverage } from './verify-browser-coverage.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
@@ -130,7 +132,9 @@ import {
 } from './flow-browser-fixture.mjs';
 import { issueStoresBrowserChecks } from './flow-browser-stores.mjs';
 
+const timingStarted = performance.now();
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const ciCoverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR);
 const ciPart = process.argv.find((argument) => argument.startsWith('--ci-part='));
 assert.ok(
   !ciPart || flowBrowserCiParts.has(ciPart),
@@ -229,9 +233,11 @@ const assets = [
   'project-discuss-ui.js',
   'chat-composer-dock.js',
   'project-reports-ui.js',
+  'report-pdf.js',
   'project-reports.css',
   'project-discuss.css',
   'chat-progress.css',
+  'chat-context-ui.js',
   'local-notes-ui.js',
   'local-notes.css',
   'issue-chat-ui.js',
@@ -263,6 +269,36 @@ const candidate = {
 const command = ['node', 'scripts/flow-browser.mjs', ...process.argv.slice(2)];
 const runStarted = performance.now();
 const results = [];
+const timingsFile = process.env.TIMEY_CI_FLOW_TIMINGS;
+const scenarioTimings = [];
+const { TIMEY_CI_DEPENDENCY_INSTALL_MS: dependencyInstall, TIMEY_CI_BROWSER_INSTALL_MS: browserInstall } = process.env;
+const setupMs = {
+  dependencyInstall: dependencyInstall ? Number(dependencyInstall) : null,
+  browserInstall: browserInstall ? Number(browserInstall) : null,
+};
+
+function saveTimings(completed = false) {
+  if (!timingsFile) return;
+  const { revision, tree } = candidate;
+  const record = {
+    revision,
+    tree,
+    part: ciPart?.split('=')[1],
+    setupMs,
+    elapsedMs: Math.round(performance.now() - timingStarted),
+    completed,
+    scenarios: scenarioTimings,
+  };
+  try {
+    mkdirSync(dirname(timingsFile), { recursive: true });
+    writeFileSync(timingsFile + '.tmp', JSON.stringify(record) + '\n');
+    renameSync(timingsFile + '.tmp', timingsFile);
+  } catch (error) {
+    console.warn('Could not retain Flow browser timings: ' + error.message);
+  }
+}
+
+saveTimings();
 const {
   '--master-issues': masterIssuesCheck,
   '--manual-sub-issue-removal': manualSubIssueRemovalCheck,
@@ -606,19 +642,28 @@ function checkSelected(name) {
 
 async function check(name, run) {
   if (!checkSelected(name)) return;
-  const startedAt = Date.now();
+  const startedAt = Date.now(),
+    started = performance.now();
+  const timing = { name, offsetMs: Math.round(started - timingStarted), elapsedMs: null, passed: null };
+  scenarioTimings.push(timing);
+  saveTimings();
   activeScenario = name;
   console.log('START ' + name);
   try {
     await run();
-    results.push({ name, passed: true, startedAt, elapsedMs: Date.now() - startedAt });
+    timing.elapsedMs = Math.round(performance.now() - started);
+    timing.passed = true;
+    results.push({ name, passed: true, startedAt, elapsedMs: timing.elapsedMs });
     console.log('PASS ' + name);
   } catch (error) {
-    results.push({ name, passed: false, startedAt, elapsedMs: Date.now() - startedAt, error: error.stack });
+    timing.elapsedMs = Math.round(performance.now() - started);
+    timing.passed = false;
+    results.push({ name, passed: false, startedAt, elapsedMs: timing.elapsedMs, error: error.stack });
     console.error('FAIL ' + name);
     throw error;
   } finally {
     activeScenario = null;
+    saveTimings();
   }
 }
 async function view() {
@@ -882,7 +927,9 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const baseURL = 'http://127.0.0.1:' + server.address().port;
+  ciCoverage?.addOrigin(baseURL, 'factory');
   browser = await chromium.launch({ headless: true, channel: 'chrome', ignoreDefaultArgs: ['--hide-scrollbars'] });
+  ciCoverage?.watch(browser);
   runner.browser = browser.version();
   const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
   if (traceFailures) {
@@ -890,7 +937,7 @@ try {
     tracing = context.tracing;
   }
   page = await context.newPage();
-  if (process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
+  if (!ciCoverage && process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
   page.setDefaultTimeout(15000);
   page.on('console', (message) =>
     logs.console.push({
@@ -1034,7 +1081,7 @@ try {
   );
   await check(flowBrowserScenarioNames['--github-issues'], () => {
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
-    return gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot });
+    return gitHubIssuesBrowserChecks({ page, project, root, service, output, candidate, runner, poll, screenshot });
   });
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
@@ -1328,6 +1375,9 @@ try {
       []
     );
   });
+  await check(flowBrowserScenarioNames['--chat-context'], () =>
+    chatContextBrowserChecks({ page, project, service, poll, screenshot, output })
+  );
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {
@@ -4002,7 +4052,8 @@ try {
   await tracing?.stop(passed ? {} : { path: join(output, 'trace.zip') }).catch((error) => {
     console.error('Unable to finish the browser trace: ' + error.message);
   });
-  if (page && process.env.NODE_V8_COVERAGE) {
+  if (ciCoverage) await ciCoverage.save();
+  else if (page && process.env.NODE_V8_COVERAGE) {
     const scripts = await page.coverage.stopJSCoverage().catch(() => []);
     const result = scripts.flatMap((script) => {
       const filename = new URL(script.url).pathname;
@@ -4019,6 +4070,7 @@ try {
   server.closeAllConnections();
   if (server.listening) await new Promise((done) => server.close(done));
   service.close();
+  saveTimings(true);
   if (traceFailures && !passed) writeFileSync(join(output, 'server.log.json'), JSON.stringify(serverLog, null, 2));
   writeFileSync(join(output, 'browser.log.json'), JSON.stringify(logs, null, 2));
   const files = readdirSync(output, { withFileTypes: true })

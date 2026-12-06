@@ -131,8 +131,9 @@ model follows the report design prompt.
 
 `node scripts/flow-browser.mjs --investigation-flows` runs the inquiry and output
 blocks with a fixture provider. It creates two approval-needed issue records and
-checks the links in the published report. The next run links to matching work,
-so its own report has no created issues. The browser allows 45 seconds for
+checks the links on the published report's Created issues tab. The next run links
+to matching work. Switching to that run keeps the tab selected and displays its
+empty state. The browser allows 45 seconds for
 Run again to finish the inquiry, both output blocks, and session finalization.
 
 `node --test scripts/discussion-evidence.check.mjs` checks temporary discussion
@@ -199,6 +200,16 @@ starts at the Issue Results scenario, which creates its own issue.
 The browser runner logs each scenario before it starts so a shard deadline
 identifies where progress stopped. The aggregate `test` check requires all jobs
 and combines evidence for the same candidate.
+
+Each hosted Flow browser job uploads `verify-browser-timings-<suite>-<attempt>`
+with the tested revision and tree, dependency and browser install durations, the
+shard's elapsed time, and scenario offsets, durations, and outcomes. The runner saves at scenario start and end
+outside Verify's disposable checkout. A partial record keeps earlier timings and
+leaves the active scenario's duration and outcome empty if Verify stops it at
+the command deadline. A canceled GitHub job can prevent the upload. The first
+scenario offset measures browser-runner setup. GitHub job step timestamps
+provide additional job boundaries. See
+[Investigate's Actions reader](factory-ui.md#factory-github-app-credentials) for readback.
 
 `node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
@@ -410,8 +421,19 @@ checks also reject grouping after its preview's settings change.
 
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
 the sidebar, reads their `folder.md` files, and checks collapse persistence,
-status views, and the logo beside open and closed GitHub issues. It uses fixture
-GitHub responses for refresh, edits, and moves.
+status views, and the logo beside open and closed GitHub issues. It expands an
+indented GitHub folder, opens the full Factory issue page with Flow, Chat,
+Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
+responses for refresh, edits, and moves. The scenario also changes the GitHub
+body and comments while the issue is open and checks the inputs retained by Start
+and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
+comment ownership, and progress on a repository issue with no GitHub Project.
+The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
+tools against a disposable project, including blocked removal, stale review,
+and the assignment guard while the directory moves to a fixture Trash location.
+`scripts/project-discuss-provider.check.mjs` verifies folder removal tool
+availability on a retained Discuss thread. `scripts/project-discuss-tools.check.mjs`
+lists folders with a binary Git diff larger than the normal command buffer.
 
 `node --test scripts/factory-server-control.check.mjs` checks that No new actions
 allows chat requests across issue, project, report, temporary, and coordinator
@@ -1084,6 +1106,11 @@ receipt, reads the linked Work log, and checks the hosted proof status. It
 exercises absent replays, including when Work passed on the same candidate,
 replays for another commit or tree, and a passing replay for the delivered candidate.
 
+`node --test --test-name-pattern='single-run master closes' scripts/closure-menu.check.mjs`
+checks that Close hides a child live requirement from an earlier delivery receipt.
+It closes the master as Fixed without a proof exception and reads the unresolved
+check back from the child's closure record.
+
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.
 Run `node scripts/flow-browser.mjs --ci-part=1b --project-discuss --sidebar-labels --local-notes`
@@ -1227,6 +1254,16 @@ runs triggered by pushes to `main`, including in pull request summaries.
 The series lists runs from oldest to newest. A dash marks a missing timing,
 which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
+
+The **JavaScript and TypeScript coverage** table in the Verify run summary
+combines the app Vitest tests, both Factory test shards, all four Flow browser
+shards, and the Timey browser check. Download the `verify-coverage` artifact and
+open `index.html` for the file-level report. The artifact also includes LCOV and
+JSON totals. The report counts tracked JavaScript and TypeScript sources in
+`src/`, `domain/`, and `scripts/`, including files the tests never load. It
+excludes `node_modules`, test files, browser test runners, and generated files. Terraform and shell
+checks have their own results in Verify. Missing coverage from a test job marks
+the report incomplete. Coverage has no pass/fail threshold.
 
 Factory formats issue reports when it captures an issue, saves report metadata
 or a lifecycle result, or completes archive. Captured original wording keeps
@@ -1754,8 +1791,10 @@ and Blocked sidebar collections with disposable reports in multiple folders. Sav
 attempts and an injected active registry entry cover running, blocked, human input,
 approval, interrupted and stopped states. It checks live polling after status
 changes and explicit Pause, collection order, foreign-project exclusion, unchanged
-report bytes and folder assignments. It checks the Implemented checkmark and
-accessible label for a completed Work route with delivery pending.
+report bytes and folder assignments. It compares the icons in folder rows with
+their sidebar counterparts, checks the Implemented checkmark and accessible
+label for completed Work, and observes the Delivered ribbon replace it in the
+open folder after delivery.
 It saves `issue-status-folders-proof.json` with the source commit, tree, and runner
 environment, and `issue-status-folders.png` in the reported evidence directory.
 It starts no model.
@@ -1932,7 +1971,8 @@ this does not establish live model entitlements or output quality.
 
 The PR repair-first step records V8 coverage under `.issues/repair-first-coverage`.
 The early suite's Fallow audit consumes that coverage when the directory exists.
-The parallel test suites run without the early job's coverage settings.
+Verify also includes the replay's available coverage in the report. The parallel
+test suites collect their own coverage and upload it with their suite evidence.
 With no changed repair plan, the focused step skips.
 Work runs affected PR repair checks against its staged verification snapshot.
 It selects a replay when its manifest or a file named in its command changed

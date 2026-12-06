@@ -12,7 +12,7 @@ import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs'
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { issueAnnotations } from './factory-ui/issue-annotations.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
-import { git } from './factory-ui/common.mjs';
+import { digest, git } from './factory-ui/common.mjs';
 import { gitFixture } from './git-fixture.mjs';
 import { repairableBlocker } from './factory-ui/strategy-repair.mjs';
 
@@ -901,14 +901,47 @@ test('Stacked Work detaches a child with its own checkout and preserves its comm
   assert.equal(f.flows.selected(child).closed, false);
 });
 
+async function independentNightWork(checkout, { flow, signal }) {
+  const test = 'fixture/independent.check.mjs';
+  const marker = 'recover-independently';
+  const log = join(checkout, '.issues', 'independent-check.log');
+  writeFileSync(join(checkout, marker), 'Recovered independent issue.\n');
+  writeFileSync(
+    join(checkout, test),
+    `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { test } from 'node:test';
+    test('retains the independent repair', () =>
+      assert.equal(readFileSync('${marker}', 'utf8').trim(), 'Recovered independent issue.'));
+  `
+  );
+  git(checkout, 'add', '--', marker, test);
+  git(checkout, 'commit', '-qm', 'Recover independent issue');
+  mkdirSync(join(checkout, '.issues'), { recursive: true });
+  await executeCommand({ command: 'node', args: ['--test', test], cwd: checkout, log, signal, onProgress() {} });
+  return {
+    workspace: flow.workspace,
+    result: {
+      head: git(checkout, 'rev-parse', 'HEAD'),
+      tree: git(checkout, 'rev-parse', 'HEAD^{tree}'),
+      focusedTests: [['node', '--test', test]],
+    },
+    artifacts: { files: { proof: { path: log, sha256: digest(readFileSync(log)) } }, values: {} },
+  };
+}
+
 test('Night Run leaves child input for separate work and retries a temporary focused check', async (t) => {
   let checks = 0;
   const f = await project(t, {
-    policy: 'human-first',
     beforeFocused() {
       if (++checks === 1) throw Object.assign(Error('Fixture connection timed out.'), { code: 'ETIMEDOUT' });
     },
-    async work(name) {
+    async work(name, checkout, ctx) {
+      if (name === 'recover-independently') {
+        if (ctx.attempt.stackedChildOf) return { status: 'failed', summary: 'Fixture cannot use the shared stack.' };
+        return independentNightWork(checkout, ctx);
+      }
       if (name === 'needs-input')
         return { status: 'blocked', summary: 'A child decision is needed.', input: { message: 'Choose an option.' } };
     },
@@ -916,13 +949,14 @@ test('Night Run leaves child input for separate work and retries a temporary foc
   const blocked = await f.capture('needs-input');
   const dependent = await f.capture('dependent', dependency(blocked));
   const sibling = await f.capture('sibling');
-  const master = await f.group([blocked, dependent, sibling], 'stacked');
+  const independent = await f.capture('recover-independently');
+  const master = await f.group([blocked, dependent, sibling, independent], 'stacked');
   const run = await f.runNight(master.id);
-  assert.equal(run.issues[0].status, 'ready', run.issues[0].summary);
+  assert.equal(run.issues[0].status, 'merged', run.issues[0].summary);
   const outcome = f.readWork(master.id);
   assert.deepEqual(
     outcome.report.children.map(({ status }) => status),
-    ['detached', 'detached', 'integrated']
+    ['detached', 'detached', 'integrated', 'detached']
   );
   assert.match(outcome.report.children[0].reason, /needs human input/);
   const child = f.flows.read(f.flows.selected(blocked));
@@ -933,7 +967,18 @@ test('Night Run leaves child input for separate work and retries a temporary foc
   assert.match(run.issues.find(({ id }) => id === dependent).summary, /Blocked by needs-input/);
   assert.equal(checks, 2);
   assert.equal(f.events.filter(({ event, name }) => event === 'work' && name === 'sibling').length, 1);
-  assert.equal(f.remote.prs.length, 2);
+  const recovered = run.issues.find(({ id }) => id === independent);
+  assert.equal(recovered.detachedFrom, master.id);
+  assert.equal(recovered.status, 'merged', recovered.summary);
+  assert.doesNotMatch(recovered.summary, /Delivery verification pending/);
+  assert.equal(f.remote.prs.length, 3);
+  t.diagnostic(
+    JSON.stringify({
+      run: run.id,
+      issues: run.issues.map(({ title, status, summary, detachedFrom }) => ({ title, status, summary, detachedFrom })),
+      checks,
+    })
+  );
 });
 
 test('Retry reuses the saved stack and child commits after a focused runner error', async (t) => {

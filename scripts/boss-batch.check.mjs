@@ -336,8 +336,10 @@ function mergeContext(
 
 function runMerge(f, world, pr, id, runs, setup) {
   const ctx = mergeContext(f, pr, id, setup);
+  if (setup?.githubIssue) ctx.issue.github_issue = setup.githubIssue;
   const service = {
     root: f.root,
+    githubIssueFolders: setup?.githubIssueFolders,
     autoRestart: setup?.autoRestart,
     sharedIssues: setup?.sharedIssues,
     guard() {},
@@ -372,6 +374,36 @@ function runMerge(f, world, pr, id, runs, setup) {
     },
   });
 }
+
+test('Boss Merge rechecks the linked GitHub issue immediately before the merge write', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const pr = pullRequest(f, world, 'github-linked', 1, published[0]);
+  const githubIssue = { workflow: true, repository, number: 42, id: 'linked-issue-id' };
+  let state = 'open';
+  const merge = world.provider.merge;
+  world.provider.merge = function (...args) {
+    state = 'closed';
+    return merge.apply(this, args);
+  };
+  await assert.rejects(
+    runMerge(f, world, pr, 'github-closure-before-merge', [], {
+      githubIssue,
+      githubIssueFolders: {
+        client: () => ({
+          async get(number) {
+            assert.equal(number, githubIssue.number);
+            return { node_id: githubIssue.id, state, state_reason: state === 'closed' ? 'completed' : null };
+          },
+        }),
+      },
+    }),
+    /GitHub.*closed/i
+  );
+  assert.equal(world.prs.get(pr.number).state, 'open');
+  assert.ok(!world.prs.get(pr.number).merged_at);
+  assert.equal(world.refs.get(target), pr.base);
+});
 
 test('Boss only publishes verified contributions, directly to the batch after earlier issues land', async (t) => {
   const f = await fixture(t);

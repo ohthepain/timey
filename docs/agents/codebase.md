@@ -1022,9 +1022,10 @@ issues created by the selected run using provenance from saved issue records.
 Complete HTML reports render in a script-disabled iframe with isolated styles and a
 restrictive resource policy. Evidence links resolve to verified retained copies;
 unavailable evidence stays explicit. The reader preserves HTML scroll position
-and continues to render existing Markdown publications. Its lower
-panel reuses `project-discuss-ui.js`; `report-discussion.mjs` binds that conversation
-to the investigation and copies selected report context into each message.
+and continues to render existing Markdown publications. Its Discussion tab reuses
+`project-discuss-ui.js`. `report-discussion.mjs` binds that conversation to the
+investigation, copies selected report context into each message, and supplies
+recommendations for the selected report and latest exchange.
 The same module resolves report links in Issue Discuss against the retained store.
 `project-discuss-tools.mjs` records the linked publications when Issue Discuss
 creates a follow-up.

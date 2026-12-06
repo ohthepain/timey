@@ -924,3 +924,65 @@
   background: #414545;
   color: #fff;
 }
+
+[data-discuss-context] {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-context-breakdown] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: min(436px, calc(100vw - 24px));
+  max-height: min(420px, 60dvh);
+  overflow: auto;
+  border: 1px solid #454848;
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: #eee;
+  background: #262828;
+  box-shadow: 0 12px 30px #0007;
+  font-size: 13px;
+}
+
+[data-context-breakdown] p {
+  margin: 0 0 8px;
+  color: #c6c6c6;
+}
+
+[data-context-breakdown] summary {
+  cursor: pointer;
+  padding: 4px;
+}
+
+[data-context-breakdown] [data-context-category] {
+  margin-block: 4px;
+  padding-inline-start: 7px;
+  border-inline-start: 3px solid var(--context-color);
+}
+
+[data-context-breakdown] [data-context-category='messages'] {
+  --context-color: #83b9fe;
+}
+[data-context-breakdown] [data-context-category='instructions'] {
+  --context-color: #cfadf6;
+}
+[data-context-breakdown] [data-context-category='files'] {
+  --context-color: #8ad5a6;
+}
+[data-context-breakdown] [data-context-category='tools'] {
+  --context-color: #ffc184;
+}
+[data-context-breakdown] [data-context-category='summaries'] {
+  --context-color: #f7a9be;
+}
+
+[data-context-breakdown] pre {
+  padding: 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  background: #1a1b1b;
+}

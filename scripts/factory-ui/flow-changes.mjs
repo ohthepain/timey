@@ -54,6 +54,14 @@ function sendChanges(response, events) {
   events.clear();
 }
 
+function includesIssue({ issue: selected, relatedIssue }, issue) {
+  return !issue || !selected || selected === issue || relatedIssue === issue;
+}
+
+function changedCheckout(selection, issue, path, relatedIssue) {
+  return selection.issue === issue && (selection.checkout !== path || selection.relatedIssue !== relatedIssue);
+}
+
 export function createFlowChanges(root, onSourceFileChange) {
   const streams = new Map();
   const watchers = new Map();
@@ -85,7 +93,7 @@ export function createFlowChanges(root, onSourceFileChange) {
   function notify(topic = 'flow', issue) {
     const events = changeEvents[topic];
     for (const [response, selection] of streams) {
-      if (issue && selection.issue && selection.issue !== issue) continue;
+      if (!includesIssue(selection, issue)) continue;
       pending.add(response);
       events.forEach((event) => selection.events.add(event));
     }
@@ -224,11 +232,12 @@ export function createFlowChanges(root, onSourceFileChange) {
     response.write('retry: 3000\n\n: connected\n\n');
   }
 
-  function checkout(issue, path) {
+  function checkout(issue, path, relatedIssue) {
     let changed = false;
     for (const selection of streams.values()) {
-      if (selection.issue !== issue || selection.checkout === path) continue;
+      if (!changedCheckout(selection, issue, path, relatedIssue)) continue;
       selection.checkout = path;
+      selection.relatedIssue = relatedIssue;
       changed = true;
     }
     if (changed) {

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { z } from 'zod';
 import { redactValue } from './activity.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
 import { githubFetch } from './github-http.mjs';
@@ -10,6 +11,15 @@ const incomplete = 'GitHub returned an incomplete issue response. Refresh and tr
 const deleteIssue = `mutation DeleteFactoryIssue($issueId: ID!) {
   deleteIssue(input: { issueId: $issueId }) { repository { nameWithOwner } }
 }`;
+const duplicateTarget = `query FactoryIssueDuplicateTarget($issueId: ID!) {
+  node(id: $issueId) { ... on Issue { duplicateOf { number url } } }
+}`;
+const duplicateTargetResponse = z.object({
+  data: z.object({
+    node: z.object({ duplicateOf: z.object({ number: z.int().positive(), url: z.string() }).nullable() }),
+  }),
+  errors: z.array(z.unknown()).max(0).optional(),
+});
 
 async function githubToken(root) {
   try {
@@ -62,6 +72,11 @@ function commentFields(comment) {
   return comment;
 }
 
+function viewerFields(user) {
+  requireThat(positiveInteger(user?.id) && isString(user.login), incomplete);
+  return { id: user.id, login: user.login };
+}
+
 function sameNames(requested, actual) {
   const normalize = (entries) => [...new Set(entries.map((name) => name.toLowerCase()))].sort();
   return JSON.stringify(normalize(requested)) === JSON.stringify(normalize(actual));
@@ -80,8 +95,19 @@ function confirmIssueUpdate(value, fields) {
       `GitHub did not apply the requested ${field}. Check repository permissions and refresh the issue.`
     );
   }
-  requireThat(!fields.state || issue.state === fields.state, 'GitHub did not apply the requested issue state.');
+  confirmIssueState(issue, fields);
   return issue;
+}
+
+function confirmIssueState(issue, fields) {
+  const expected = [
+    [fields.state, issue.state, 'issue state.'],
+    [fields.state_reason, issue.state_reason, 'issue state reason.'],
+    [fields.status, issue.status?.name, 'issue status. Check repository permissions and issue status availability.'],
+  ];
+  for (const [requested, actual, detail] of expected) {
+    requireThat(requested === undefined || actual === requested, `GitHub did not apply the requested ${detail}`);
+  }
 }
 
 function requestError(status, message, token) {
@@ -184,6 +210,12 @@ function issueClient(repository, read, write) {
     get(number) {
       return write(issue(number), 'GET').then(issueFields);
     },
+    viewer() {
+      return write('/user', 'GET').then(viewerFields);
+    },
+    duplicateOf(issueNodeId) {
+      return readDuplicateTarget(write, issueNodeId);
+    },
     comments(number) {
       return read(`${comments(number)}?per_page=100`, commentFields);
     },
@@ -212,6 +244,14 @@ function issueClient(repository, read, write) {
       return removeIssue(write, repository, issueNodeId);
     },
   };
+}
+
+async function readDuplicateTarget(write, issueId) {
+  requireThat(isString(issueId) && issueId.length, 'Choose a valid GitHub issue ID.');
+  const result = await write('/graphql', 'POST', { query: duplicateTarget, variables: { issueId } });
+  const parsed = duplicateTargetResponse.safeParse(result);
+  requireThat(parsed.success, 'GitHub did not return the duplicate issue target.');
+  return parsed.data.data.node.duplicateOf;
 }
 
 async function removeIssue(write, repository, issueNodeId) {

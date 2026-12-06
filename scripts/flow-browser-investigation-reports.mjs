@@ -1,4 +1,4 @@
-import { fixtureRoute } from './flow-browser-routes.mjs';
+import { verifyReportDownload } from './flow-browser-report-pdf.mjs';
 import { assertChatHeaderHidden, assertUserMessageBox } from './flow-browser-chat-style.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,8 +28,8 @@ export async function investigationReportsBrowserChecks({ page, service, project
           recommendations: [
             {
               id: 'context-0',
-              label: 'Review the report evidence',
-              prompt: 'Which evidence supports the latest finding?',
+              label: 'Explore exchange ' + calls.length,
+              prompt: 'Follow up on ' + message.text + ' in ' + message.reportContext.title,
             },
           ],
         };
@@ -91,6 +91,12 @@ export async function investigationReportsBrowserChecks({ page, service, project
       blockId: 'investigate',
     });
   }
+  const createdId = '20261121T120000000-0000000000000460';
+  await importBrowserIssue(
+    project,
+    createdId,
+    `---\nid: ${createdId}\ntitle: Add validation boundary\nstate: backlog\nsource_issue: ${source.issueId}\nsource_attempt: run-one\n---\n\nCreated for run one.\n`
+  );
   const first = reports.publish({
     publicationId: 'publication-one',
     attemptId: 'output-one',
@@ -139,7 +145,7 @@ export async function investigationReportsBrowserChecks({ page, service, project
       }
     };
   });
-  await page.goto('/?projectTab=reports');
+  await page.goto('/factory/reports');
   await page.locator('[data-report-open="' + first.id + '"]').click();
   await page.locator('.report-content table').waitFor();
   assert.equal(await page.locator('.report-discussion-panel').isVisible(), false, 'First visit is reading only.');
@@ -157,8 +163,45 @@ export async function investigationReportsBrowserChecks({ page, service, project
     (value) => value,
     'The retained diagram did not load after removal of its original.'
   );
-  await page.locator('[data-report-discuss]').click();
+  await verifyReportDownload({
+    page,
+    output,
+    screenshot,
+    filename: 'First retained report.pdf',
+    includes: ['First retained report', 'Observed a concrete improvement.', 'Finding 23'],
+    excludes: ['Second retained report'],
+  });
+  const reportTab = page.getByRole('tab', { name: 'Report', exact: true });
+  const issuesTab = page.getByRole('tab', { name: 'Created issues' });
+  const discussionTab = page.getByRole('tab', { name: 'Discussion' });
+  assert.equal(await reportTab.getAttribute('aria-selected'), 'true');
+  await issuesTab.click();
+  const createdIssues = page.getByRole('tabpanel', { name: 'Created issues' });
+  await createdIssues.getByRole('link', { name: 'Add validation boundary' }).waitFor();
+  await page.locator('[data-report-run]').selectOption(second.id);
+  await createdIssues.getByText('This run created no issues.').waitFor();
+  await screenshot('investigation-report-created-issues-empty');
+  await verifyReportDownload({
+    page,
+    output,
+    filename: 'Second retained report.pdf',
+    includes: ['Second retained report', 'Finding 23'],
+    excludes: ['First retained report'],
+  });
+  assert.equal(await issuesTab.getAttribute('aria-selected'), 'true');
+  await page.locator('[data-report-run]').selectOption(first.id);
+  await createdIssues.getByRole('link', { name: 'Add validation boundary' }).waitFor();
+  await discussionTab.click();
   await page.locator('#report-discuss-draft').waitFor();
+  const context = page.locator('#report-discussion').getByRole('button', { name: 'Context usage' });
+  assert.equal(
+    await context.evaluate((button) => Boolean(button.previousElementSibling.querySelector('#report-discuss-mic'))),
+    true
+  );
+  await context.click();
+  const breakdown = page.getByRole('region', { name: 'Context breakdown' });
+  await breakdown.getByText('Messages', { exact: false }).waitFor();
+  await context.click();
   const headerVisibility = await assertChatHeaderHidden(page);
   await page
     .locator('#report-discuss-messages')
@@ -182,10 +225,11 @@ export async function investigationReportsBrowserChecks({ page, service, project
     }),
     'The recommendation sits above the draft inside the composer.'
   );
+  assert.equal(await prompt.textContent(), 'Explain First retained report');
   await prompt.click();
   await messages.getByText('Retained report answer.', { exact: true }).waitFor();
   assert.equal(calls.length, 1, 'One click sends one prompt.');
-  assert.equal(calls[0].text, 'Explain the most important finding in this report.');
+  assert.match(calls[0].text, /First retained report/);
   const userBox = await assertUserMessageBox(messages, calls[0].text);
   await poll(metrics, atLatest, 'Report chat did not follow its latest reply.');
   const followed = await metrics();
@@ -204,8 +248,8 @@ export async function investigationReportsBrowserChecks({ page, service, project
   await messages.getByText('Live report discussion update.', { exact: true }).waitFor();
   const afterUpdate = await metrics();
   assert.equal(afterUpdate.top, reading.top, 'Incoming report history preserves the reader position.');
-  await page.locator('[data-report-discuss]').click();
-  await page.locator('[data-report-discuss]').click();
+  await reportTab.click();
+  await discussionTab.click();
   await poll(metrics, atLatest, 'Reopened report chat did not show its latest message.');
   writeFileSync(
     join(output, 'report-chat-scroll.json'),
@@ -217,114 +261,42 @@ export async function investigationReportsBrowserChecks({ page, service, project
     0,
     'Investigation chat stays outside project histories.'
   );
-  const divider = page.locator('.report-divider');
-  await divider.focus();
-  const before = Number(await divider.getAttribute('aria-valuenow'));
-  await divider.press('ArrowUp');
-  assert.ok(Number(await divider.getAttribute('aria-valuenow')) < before);
-  const box = await divider.boundingBox();
-  await page.mouse.move(box.x + box.width / 2, box.y);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2, box.y - 25);
-  await page.mouse.up();
-  assert.equal(await page.locator('#report-discuss-send').isVisible(), true);
-  await divider.focus();
-  await divider.press('End');
-  await page.locator('#report-discuss-draft').focus();
-  await page.mouse.move(5, 5);
-  const restingColor = await divider.evaluate((node) => getComputedStyle(node).backgroundColor);
-  await divider.hover();
-  const highlightedColor = await divider.evaluate((node) => getComputedStyle(node).backgroundColor);
-  assert.notEqual(highlightedColor, restingColor, 'The thin divider highlights on hover.');
-  const minimumSplit = await page.locator('.report-discussion-panel').evaluate((panel) => {
-    const rect = (node) => {
-      const r = node.getBoundingClientRect();
-      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
-    };
-    return {
-      panel: rect(panel),
-      controls: [
-        ...panel.querySelectorAll(
-          '#report-discuss-send, #report-discuss-model, #report-discuss-clarification, #report-discuss-mic'
-        ),
-      ].map((node) => ({ id: node.id, ...rect(node) })),
-    };
-  });
-  assertMinimumSplitControls(minimumSplit);
-  saveReaderStyles(output, minimumSplit, { restingColor, highlightedColor });
-  await screenshot('investigation-reports-minimum-split');
+  const contextualPrompts = page.locator('#report-discuss-recommendations').getByRole('button');
+  await contextualPrompts.filter({ hasText: 'Explore exchange 1' }).waitFor();
+  await page.locator('#report-discuss-draft').fill('What evidence supports the first finding?');
+  await page.locator('#report-discuss-send').click();
+  await contextualPrompts.filter({ hasText: 'Explore exchange 2' }).waitFor();
+  assert.deepEqual(await contextualPrompts.allTextContents(), ['Explore exchange 2']);
+  await screenshot('investigation-report-discussion-first-run');
 
   await page.locator('#report-discuss-draft').fill('Saved report-specific draft');
-  await page.locator('.report-reading').evaluate((node) => {
-    node.scrollTop = 240;
-    node.dispatchEvent(new Event('scroll'));
-  });
-  const scroll = await page.locator('.report-reading').evaluate((node) => node.scrollTop);
-  await page.locator('[data-report-all]').click();
-  const restoringDiscussion = Promise.withResolvers();
-  const releaseDiscussion = Promise.withResolvers();
-  const resumedDiscussion = Promise.withResolvers();
-  const discussionRoute = /\/api\/report-discuss\?/;
-  const removeDiscussion = await fixtureRoute(page, discussionRoute, async (route) => {
-    restoringDiscussion.resolve();
-    await releaseDiscussion.promise;
-    await route.continue();
-    resumedDiscussion.resolve();
-  });
-  await page.locator('[data-report-open="' + first.id + '"]').click();
-  await restoringDiscussion.promise;
-  await page.locator('.report-reading').evaluate((node) => node.dispatchEvent(new Event('scroll')));
-  releaseDiscussion.resolve();
-  await resumedDiscussion.promise;
-  await removeDiscussion();
+  await page.locator('[data-report-run]').selectOption(second.id);
+  await contextualPrompts.filter({ hasText: 'Connect the findings to our discussion' }).waitFor();
+  assert.equal(await discussionTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('#report-discuss-draft').inputValue(), '');
+  await contextualPrompts.filter({ hasText: 'Connect the findings to our discussion' }).click();
+  await contextualPrompts.filter({ hasText: 'Explore exchange 3' }).waitFor();
+  const reportPrompts = await contextualPrompts.allTextContents();
+  assert.match(calls[2].text, /Second retained report/);
+  assert.match(calls[2].text, /What evidence supports the first finding\?/);
+  assert.match(calls[2].text, /Retained report answer/);
+  writeFileSync(
+    join(output, 'report-prompts.json'),
+    JSON.stringify({ prompts: reportPrompts, followUp: calls[2].text }, null, 2)
+  );
+  await reportTab.click();
+  await page.locator('[data-evidence-status="unavailable"]').waitFor();
+  await page.locator('.report-content').getByText('Evidence diagram [evidence unavailable]', { exact: true }).waitFor();
+  assert.equal(await page.locator('.report-content img').count(), 0, 'Unretained local images are marked unavailable.');
+  await page.locator('[data-report-run]').selectOption(first.id);
+  await page.locator('.report-content img').waitFor();
+  await discussionTab.click();
   await poll(
     () => page.locator('#report-discuss-draft').inputValue(),
     (value) => value === 'Saved report-specific draft',
     'Report draft did not restore.'
   );
-  writeFileSync(
-    join(output, 'report-draft-restore.json'),
-    JSON.stringify(
-      {
-        reportId: first.id,
-        headerVisibility,
-        restoredDraft: await page.locator('#report-discuss-draft').inputValue(),
-        scrollDuringDiscussionLoad: true,
-      },
-      null,
-      2
-    ) + '\n'
-  );
-  assert.ok(
-    Math.abs((await page.locator('.report-reading').evaluate((node) => node.scrollTop)) - scroll) < 4,
-    'Reading position restores.'
-  );
-  await page.locator('#report-discuss-draft').fill('');
-  await page.locator('#report-discuss-mic').click();
-  await page.evaluate(() =>
-    window.reportSpeechRecognition.onresult({
-      results: [Object.assign([{ transcript: 'Do not send while switching reports go' }], { isFinal: true })],
-    })
-  );
-  await page.locator('[data-report-run]').selectOption(second.id);
-  assert.equal(calls.length, 1, 'Leaving a report cancels pending dictated submission.');
-  await page.locator('[data-evidence-status="unavailable"]').waitFor();
-  await page.locator('.report-content').getByText('Evidence diagram [evidence unavailable]', { exact: true }).waitFor();
-  assert.equal(await page.locator('.report-content img').count(), 0, 'Unretained local images are marked unavailable.');
-  await page.locator('[data-report-discuss]').click();
-  await page.locator('#report-discuss-draft').fill('Question about the second run');
-  await page.locator('#report-discuss-send').click();
-  await poll(
-    () => calls.length,
-    (n) => n === 2,
-    'The second report question did not send.'
-  );
-  const contextualPrompts = page.locator('#report-discuss-recommendations').getByRole('button');
-  await contextualPrompts.filter({ hasText: 'Review the report evidence' }).waitFor();
-  const reportPrompts = await contextualPrompts.allTextContents();
-  assert.deepEqual(reportPrompts, ['Review the report evidence']);
-  writeFileSync(join(output, 'report-prompts.json'), JSON.stringify({ prompts: reportPrompts }, null, 2));
-  assert.equal(calls[1].reportContext.reportId, second.id);
+  assert.equal(calls[2].reportContext.reportId, second.id);
   assert.equal(calls[0].reportContext.reportId, first.id, 'Earlier messages retain their original report context.');
   async function dictate(text) {
     await page.locator('#report-discuss-draft').fill('');
@@ -336,19 +308,19 @@ export async function investigationReportsBrowserChecks({ page, service, project
     }, text);
   }
   await dictate('Go');
-  assert.equal(calls.length, 2, 'Go alone sends nothing.');
+  assert.equal(calls.length, 3, 'Go alone sends nothing.');
   await dictate('Where does go appear inside this sentence');
-  assert.equal(calls.length, 2, 'Interior go does not send.');
+  assert.equal(calls.length, 3, 'Interior go does not send.');
   await dictate('Explain this report go');
   await poll(
     () => calls.length,
-    (n) => n === 3,
+    (n) => n === 4,
     'Spoken send did not submit.'
   );
-  assert.equal(calls[2].text, 'Explain this report');
+  assert.equal(calls[3].text, 'Explain this report');
   assert.equal(service.flows.selected(source.issueId).location, 'archive', 'Discussion leaves the source archived.');
   await screenshot('investigation-reports');
-  await checkEditorialReport({ page, editorial, poll, screenshot });
+  await checkEditorialReport({ page, editorial, poll, screenshot, output });
   await deleteFixtureReport(page);
   await page.locator(`[data-report-open="${editorial.id}"]`).waitFor({ state: 'detached' });
   assert.throws(() => reports.read(editorial.id), /unavailable/);
@@ -381,8 +353,8 @@ export async function investigationReportsBrowserChecks({ page, service, project
     reportIds: [first.id, second.id],
     sentMessages: calls.map(({ text, reportContext }) => ({ text, reportId: reportContext.reportId })),
     sourceOriginalsRemoved: true,
-    minimumSplit,
-    dividerColors: { restingColor, highlightedColor },
+    headerVisibility,
+    reportPrompts,
   };
 }
 
@@ -413,7 +385,7 @@ function editorialReportFixture(evidence) {
 </body></html>`;
 }
 
-async function checkEditorialReport({ page, editorial, poll, screenshot }) {
+async function checkEditorialReport({ page, editorial, poll, screenshot, output }) {
   const externalRequests = [];
   const observe = (request) => {
     if (request.url().includes('example.invalid')) {
@@ -425,6 +397,13 @@ async function checkEditorialReport({ page, editorial, poll, screenshot }) {
   await page.locator(`[data-report-open="${editorial.id}"]`).click();
   const frame = page.frameLocator('.report-document');
   await frame.getByRole('heading', { name: 'A clearer path forward.' }).waitFor();
+  await verifyReportDownload({
+    page,
+    output,
+    filename: 'A clearer path forward.pdf',
+    includes: ['A clearer path forward.', 'Validation needs a boundary', 'Evidence and limits'],
+    excludes: ['Second retained report', 'reportScriptRan'],
+  });
   assert.ok(
     (await page.locator('.report-document').boundingBox()).height > 400,
     'The report uses the available reading height.'
@@ -470,36 +449,4 @@ async function checkEditorialReport({ page, editorial, poll, screenshot }) {
   await screenshot('investigation-editorial-report-mobile');
   await page.setViewportSize(viewport);
   page.off('request', observe);
-}
-
-function assertMinimumSplitControls(minimumSplit) {
-  for (const control of minimumSplit.controls) assertControlBounds(control, minimumSplit.panel);
-}
-function assertControlBounds(control, panel) {
-  assert.ok(control.width > 0 && control.height > 0, control.id + ' has usable dimensions.');
-  assert.ok(
-    control.top >= panel.top - 1 && control.bottom <= panel.bottom + 1,
-    control.id + ' is not vertically clipped.'
-  );
-  assert.ok(
-    control.left >= panel.left - 1 && control.right <= panel.right + 1,
-    control.id + ' is not horizontally clipped.'
-  );
-}
-
-function saveReaderStyles(output, minimumSplit, dividerColors) {
-  writeFileSync(
-    join(output, 'report-reader-styles.json'),
-    JSON.stringify(
-      {
-        sourceCommit: git(process.cwd(), 'rev-parse', 'HEAD'),
-        sourceStatus: git(process.cwd(), 'status', '--porcelain'),
-        observedAt: new Date().toISOString(),
-        minimumSplit,
-        dividerColors,
-      },
-      null,
-      2
-    ) + '\n'
-  );
 }

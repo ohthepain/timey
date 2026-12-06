@@ -293,6 +293,12 @@ async function checkFinishedRunTab(page, flows) {
   await page.reload();
   await page.locator('#night-new').waitFor();
   assert.equal(await page.locator('[data-night-tab="' + id + '"]').count(), 0);
+  const history = page.locator('#night-timing-history');
+  if ((await history.getAttribute('open')) === null) await history.locator(':scope > summary').click();
+  const entry = history.locator('[data-view-key="' + id + '"]');
+  await entry.locator(':scope > summary').click();
+  await entry.getByText('Execution skill · ' + retained.executionSkill.name, { exact: true }).click();
+  assert.equal(await entry.getByLabel('Retained skill Markdown').inputValue(), retained.executionSkill.markdown);
   return { id, status: retained.status, retainedIssues: retained.issues.length };
 }
 
