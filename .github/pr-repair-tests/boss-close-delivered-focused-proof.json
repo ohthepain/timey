@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Boss individual Close checks retained focused and browser proof",
+  "expectedTests": [
+    "Boss individual Fixed accepts manual Close with complete delivered-tree focused proof",
+    "Boss individual Fixed requires observed browser coverage on a verified same-tree commit"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(Boss individual Fixed accepts manual Close with complete delivered-tree focused proof|Boss individual Fixed requires observed browser coverage on a verified same-tree commit)$",
+    "scripts/flow-delivery.check.mjs"
+  ],
+  "source": {
+    "attemptId": "303eacd8-8005-4198-81a5-ce80a416b990",
+    "checkout": "75beaacd940e054915deb1eecc0ceb9a0c1a3e95",
+    "tree": "2a5467560a22943d484a7185f29c81a881b2424a"
+  }
+}

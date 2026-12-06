@@ -73,6 +73,17 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+The `project-discuss-note-fixture-polling` PR repair check runs Project Discuss,
+issue disposition, and paused Inbox Discuss in the order used by Merge
+compatibility. The Boss sidebar fixture yields between note writes so the
+running browser can continue to read server health and heap usage.
+
+`node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
+folder with **New folder** and another through a chat turn with a fixture
+provider. It checks both folders in the Discuss sidebar, compares their
+inherited settings with the project settings, and creates an issue in each
+without reloading the page. It saves `project-discuss-folders.json` and screenshots.
+
 `node scripts/flow-browser.mjs --boss-batch-queues` opens The Boss with two
 batches. It checks every visible entry and status in both queues after a join,
 status change, and departure in each queue. The page stays open during the six
@@ -219,6 +230,8 @@ merge confirmation. The queue interval starts at GitHub's workflow creation
 for an initial run. The execution interval spans observed jobs. The record
 labels missing endpoints and unattributed time, and counts overlapping
 intervals once when reconciling total elapsed time. Retro links to this record.
+Retro summarizes unchanged queued requests with a count and the first and last
+poll times. It retains blocker changes, the grant, and unknown intervals.
 
 When a connection interruption pauses Merge, Retry links the CI jobs already
 observed for the same PR, head, and comparison target. It validates retained
@@ -842,6 +855,10 @@ unknown if either boundary is missing. The contribution's saved trace has an
 open delivery interval. The final batch's trace and delivery receipt report
 the intervals for each included issue. These intervals are separate from
 Merge attempt elapsed time.
+The Boss delivery queue shows the current owner or blocking operation, elapsed
+time since queue entry, and the last recorded change in the wait. The elapsed
+time advances while the queue is open. An older queue entry may have no recorded
+change timestamp.
 When a final batch fails local verification before it has a PR, Merge retains
 the verification failure and its evidence without requiring PR metadata.
 When Merge disconnects after GitHub has landed the linked PR, opening the issue
@@ -1033,6 +1050,9 @@ Merge repair index links each failure to its committed candidate, verification
 summaries, and ordered conversation entries. The regression in
 `scripts/flow-executor.check.mjs` checks three rounds with repeated artifact
 names and verifies the retained hashes after the final round.
+If repair stops before PR publication, the blocked attempt keeps the failed
+check and repair stop reason in its summary. Open the full check log and
+**Merge repair result** from the attempt to see the failure and repair outcome.
 GitHub artifact downloads have a two-minute transfer deadline; ordinary GitHub
 CLI requests retain their 30-second deadline. This lets large failure evidence
 finish transferring before the repair worker is invoked.
@@ -2084,3 +2104,12 @@ logs and receipts, and the original and resumed attempts. Verification checks
 that each recovery used a separate protected PR, the Work retry retained its
 original issue and PR, Work and Merge each resumed once on the verified
 replacement, and the failure left the original attempt blocked.
+
+Boss batch reports follow each contribution's final receipt back to the recorded
+repair attempt and turn. Close saves the contribution receipt and the enclosing
+batch receipt with their separate candidate identities. Retro follows those same
+links, including legacy Close records, and retains the triggering failure, repair
+diff and replay with their original revisions. Receipt or attachment gaps retain
+the recorded digest and a reason. Contribution timing uses the saved slot wait
+and PR merge timestamps. Missing boundaries leave the corresponding interval
+unknown.

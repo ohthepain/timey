@@ -215,6 +215,17 @@ export function createProjectDiscussTools(service, options = {}) {
         return issueCreationReceipt(await flows().capture(capture), options.issueCreated);
       },
     },
+    issue_folder_create: {
+      description:
+        'Create a top-level Factory issue folder when the person explicitly asks for one. Pass its name without a path. The folder inherits project settings and is available for issue assignment immediately. Report the returned folder name.',
+      schema: z.object({ name: z.string().trim().min(1).max(80) }).strict(),
+      path: '/api/flow-action',
+      run: async ({ name }) => {
+        const { createdFolder } = await flows().action({ action: 'create-folder', name, topLevel: true });
+        service.flowChanges?.notify('inbox');
+        return { folder: createdFolder };
+      },
+    },
     issue_move_folder: {
       description:
         'Move an open, idle issue to a named issue folder when requested. Read issues_list for the current folders and query the issue for its revision. Moving folders keeps the issue’s saved storage destinations and starts no work.',

@@ -370,6 +370,7 @@ function finishRepairTiming(finish, state, record, repair, outcome, error) {
 }
 
 function prepareRepairHandoff(service, ctx, workspace, error, record, state, identity) {
+  error.failedRevision ??= identity.revision;
   const finish = state.timing.begin('repair-handoff', identity);
   try {
     const evidence = retainMergeRepairEvidence(
@@ -454,6 +455,7 @@ async function continuePausedRepair(service, ctx, workspace, provider, pr, { tar
   state.failedJobs = (failure.ciRuns ?? []).flatMap(({ checks }) => checks);
   error.ciFailure = failure.ciFailure;
   error.retainedChecks = failure.checks;
+  error.skipFocusedReplay = failure.skipFocusedReplay;
   await repairCandidate(service, ctx, workspace, error, options, state);
 }
 
@@ -512,7 +514,6 @@ async function attemptRepair(error, operation) {
     return await operation();
   } catch (failure) {
     if (!error.verificationFailure || failure.name === 'AbortError') throw failure;
-    failure.message = error.message + ' Repair stopped: ' + failure.message;
     failure.verificationFailure = error.verificationFailure;
     failure.evidence = [error.evidence, failure.evidence].flat().filter(Boolean);
     throw failure;
@@ -1937,7 +1938,7 @@ async function deferFailingContribution(service, ctx, workspace, options, state,
   if (!Object.keys(state.batchFinal.included).length)
     return {
       result: { pr: state.pr?.number, ...failure },
-      summary: 'Boss deferred every contribution in this batch.',
+      summary: 'Boss deferred every contribution in this batch. ' + stop.message,
       ...(!state.pr && { status: 'blocked' }),
     };
 }
@@ -1984,7 +1985,7 @@ function retainBatchIsolation(state, failure, isolation, error, stop) {
   requireThat(
     [culprit, rebuilt].every(Boolean),
     'Boss held the batch after repair stopped. The failed check could not be isolated to one contribution. ' +
-      (isolation.diagnostic ?? '')
+      [isolation.diagnostic, stop.message].filter(Boolean).join('\n')
   );
   return { ...decision, file };
 }

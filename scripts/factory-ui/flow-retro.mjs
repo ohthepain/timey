@@ -19,6 +19,7 @@ import { digest, git, requireThat } from './common.mjs';
 import { exportRetroThread, groupVerificationTurns, repairTurns } from './flow-retro-thread.mjs';
 import { deliveryReplayCandidate, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { groupClosureProof } from './flow-group-closure.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { withMergeOutcome } from './flow-merge-timing.mjs';
@@ -27,6 +28,7 @@ import {
   readRetroEvidence,
   retroBatchContributions,
   retroRepairIndex,
+  withRepairDiffs,
 } from './flow-retro-delivery.mjs';
 
 function closureSnapshot(root, issue, flow) {
@@ -56,9 +58,13 @@ async function retroHistory(service, { issue, flow, signal }) {
     .filter((block) => block.kind !== 'retro')
     .flatMap((block) => block.attempts.map((attempt) => ({ block: block.label, kind: block.kind, ...attempt })))
     .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
-  const contributions = await retroBatchContributions(service, issue.id, flow);
+  const closeDelivery = closeDeliveryReference(report, attempts);
+  const histories = await retroBatchContributions(service, issue.id, flow, closeDelivery);
+  const contributions = histories
+    .flatMap((entry) => [linkedMergeAttempt(entry), linkedMergeAttempt(entry.enclosing)])
+    .filter(Boolean);
   const mergeAttempts = await Promise.all(
-    [...attempts.filter(isMergeEvidenceAttempt), ...contributions.filter(({ id }) => id)].map(async (attempt) => ({
+    uniqueAttempts([...attempts.filter(isMergeEvidenceAttempt), ...contributions]).map(async (attempt) => ({
       ...attempt,
       confirmedOutcome: await confirmedMergeOutcome(
         service.projectStores,
@@ -67,7 +73,13 @@ async function retroHistory(service, { issue, flow, signal }) {
       ),
     }))
   );
-  const mergeRepairs = mergeAttempts.flatMap((attempt) => optionalReference(retroRepairIndex(service.root, attempt)));
+  const linkedRepairs = histories.flatMap(({ history }) => [...history.repairs, ...(history.batch?.repairs ?? [])]);
+  const looseRepairs = attempts
+    .filter(isMergeEvidenceAttempt)
+    .flatMap((attempt) => optionalReference(retroRepairIndex(service.root, attempt)));
+  const mergeRepairs = [
+    ...new Map([...looseRepairs, ...linkedRepairs].map((entry) => [entry.attemptId, entry])).values(),
+  ];
   const threadAttempts = withIndexedRepairTurns(attempts, mergeAttempts, mergeRepairs);
   const threadIds = new Set(
     [
@@ -87,12 +99,28 @@ async function retroHistory(service, { issue, flow, signal }) {
     mergeAttempts,
     mergeRepairs,
     contributions,
-    closeDelivery: closeDeliveryReference(report, attempts),
+    histories,
+    closeDelivery,
     threads: threads.toSorted((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity)),
     groupClosure: closureSnapshot(service.root, issue, flow),
     coverage:
       'The report and histories available to this runner are included. Other runners may have local records this runner cannot see.',
   };
+}
+
+function linkedMergeAttempt(entry) {
+  if (!entry?.attempt) return;
+  const { attempt, contribution, history, result } = entry;
+  return {
+    ...attempt,
+    kind: 'merge',
+    contribution,
+    result: { ...result, deliveryReceipt: history.unavailable ? undefined : history.deliveryReceipt },
+  };
+}
+
+function uniqueAttempts(attempts) {
+  return [...new Map(attempts.map((entry) => [entry.id, entry])).values()];
 }
 
 async function confirmedMergeOutcome(stores, issueId, { id, mergeTimingTail }) {
@@ -118,7 +146,9 @@ function isMergeEvidenceAttempt({ kind, evidence = [] }) {
 
 function withIndexedRepairTurns(attempts, mergeAttempts, indexes) {
   const turns = new Map(indexes.map(({ attemptId, attempts = [] }) => [attemptId, attempts]));
-  return [...attempts, ...mergeAttempts.filter(({ contribution }) => contribution)].map((attempt) => {
+  const sources = new Map([...attempts, ...mergeAttempts].map((attempt) => [attempt.id, attempt]));
+  for (const id of turns.keys()) if (!sources.has(id)) sources.set(id, { id });
+  return [...sources.values()].map((attempt) => {
     const recorded = repairTurns(attempt);
     const recovered = (turns.get(attempt.id) ?? []).flatMap(({ round, conversation }) => {
       const id = `${attempt.id}-repair-${round}`;
@@ -129,21 +159,28 @@ function withIndexedRepairTurns(attempts, mergeAttempts, indexes) {
   });
 }
 
-function retroEvidence(root, { mergeAttempts, mergeRepairs, contributions, closeDelivery, ...history }) {
+function retroEvidence(root, { mergeAttempts, mergeRepairs, contributions, histories, closeDelivery, ...history }) {
   const directory = join(root, '.issues/factory-ui/flow-evidence', 'retro-' + randomUUID());
   const safe = redactValue({
     ...history,
     repairs: exportRepairEvidence(root, directory, [...history.attempts, ...contributions]),
     mergeRepairs: mergeRepairs.map((entry, index) =>
-      exportMergeRepair(root, directory, entry, index + 1, history.threads, mergeAttempts)
+      exportMergeRepair(
+        root,
+        directory,
+        withRepairDiffs(root, directory, entry),
+        index + 1,
+        history.threads,
+        mergeAttempts
+      )
     ),
     mergeTimings: exportMergeTimings(root, directory, mergeAttempts),
     deliveryReceipts: exportDeliveryReceipts(root, directory, mergeAttempts),
-    batchContributions: contributions.map(({ id: attemptId, contribution, unavailable, evidenceUnavailable }) => ({
+    batchContributions: histories.map(({ contribution, history }) => ({
       ...contribution,
-      attemptId,
-      unavailable,
-      evidenceUnavailable,
+      ...history,
+      repairs: repairLinks(history.repairs),
+      batch: history.batch && { ...history.batch, repairs: repairLinks(history.batch.repairs) },
     })),
     closeDelivery: exportCloseDelivery(root, directory, closeDelivery, history.groupClosure),
     groupVerifications: exportGroupVerifications(root, directory, history),
@@ -178,6 +215,15 @@ function retroEvidence(root, { mergeAttempts, mergeRepairs, contributions, close
   if (attachments) attempts.attachmentIndex = attachments;
   const index = { sections, coverage: safe.coverage };
   return { index, reference: writeDiscussionEvidence(directory, 'index.json', JSON.stringify(index, null, 2)) };
+}
+
+function repairLinks(repairs = []) {
+  return repairs.map(({ attemptId, file, attempts, unavailable }) => ({
+    attemptId,
+    file,
+    rounds: attempts?.map(({ round, conversation }) => ({ round, conversation })),
+    unavailable,
+  }));
 }
 
 function exportRepairEvidence(root, directory, attempts) {
@@ -218,9 +264,8 @@ function exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, 
 }
 
 function compactBossPolls(timing) {
-  const polls = timing.intervals.filter(({ phase, status }) => phase === 'boss-slot-request' && status === 'queued');
+  const polls = timing.intervals.filter(isQueuedBossPoll);
   if (polls.length < 2) return timing;
-  const repeated = new Set(polls.slice(1));
   return {
     ...timing,
     bossSlotPolling: {
@@ -228,8 +273,40 @@ function compactBossPolls(timing) {
       firstObservedAt: polls[0].startedAt,
       lastObservedAt: polls.at(-1).finishedAt,
     },
-    intervals: timing.intervals.filter((event) => !repeated.has(event)),
+    intervals: compactBossPollIntervals(timing.intervals),
   };
+}
+
+function isQueuedBossPoll({ phase, status }) {
+  return phase === 'boss-slot-request' && status === 'queued';
+}
+
+const isCompactableBossPoll = (event) => isQueuedBossPoll(event) && !event.unknown;
+
+function compactBossPollIntervals(events) {
+  const intervals = [];
+  let run;
+  for (const event of events) {
+    if (isCompactableBossPoll(event)) {
+      run = recordBossPoll(intervals, run, event);
+    } else {
+      intervals.push(event);
+      if (event.phase !== 'unattributed') run = undefined;
+    }
+  }
+  return intervals;
+}
+
+function recordBossPoll(intervals, run, event) {
+  const { id, startedAt, finishedAt, elapsedMs, ...state } = event;
+  if (run && isDeepStrictEqual(run.state, state)) {
+    run.polling.queuedRequests += 1;
+    run.polling.lastObservedAt = finishedAt;
+    return run;
+  }
+  const polling = { queuedRequests: 1, firstObservedAt: startedAt, lastObservedAt: finishedAt };
+  intervals.push({ ...event, polling });
+  return { state, polling };
 }
 
 function exportDeliveryReceipts(root, directory, attempts) {
@@ -289,13 +366,13 @@ function exportOptionalReplay(root, directory, replay, prefix) {
 function exportMergeRepair(
   root,
   directory,
-  { attemptId, attempts, delivery, contribution, file, unavailable },
+  { attemptId, attempts, delivery, contribution, file, unavailable, receipt: linkedReceipt },
   position,
   threads,
   mergeAttempts
 ) {
   if (unavailable) return { attemptId, contribution, sha256: file?.sha256, unavailable };
-  const receipt = mergeAttemptReceipt(mergeAttempts, attemptId);
+  const receipt = [linkedReceipt, mergeAttemptReceipt(mergeAttempts, attemptId)].find(Boolean);
   const prefix = `merge-repair-${position}`;
   const saved = new Map();
   const copy = (source, parentPath = file.path) => {
@@ -327,9 +404,11 @@ function mergeAttemptReceipt(attempts, attemptId) {
   return attempts.find(({ id }) => id === attemptId)?.result?.deliveryReceipt;
 }
 
-function exportRoundReplay(root, directory, receipt, { repairedRevision, round }, prefix) {
+function exportRoundReplay(root, directory, receipt, { repairedRevision, round, passingBrowser }, prefix) {
   if (!repairedRevision) return;
-  const replay = receiptBrowserReplay(root, receipt, { head: repairedRevision.commit, tree: repairedRevision.tree });
+  const replay =
+    passingBrowser ??
+    receiptBrowserReplay(root, receipt, { head: repairedRevision.commit, tree: repairedRevision.tree });
   return exportOptionalReplay(root, directory, replay, `${prefix}-round-${round}-browser`);
 }
 
@@ -410,7 +489,13 @@ function copyObservationLog(refs, path, copy, parentPath) {
     : { unavailable: 'No retained hash-verified log named ' + basename(path) };
 }
 
-function exportRepairAttempt(root, { result, log, failure, browserProof, ...attempt }, copy, parentPath, threads) {
+function exportRepairAttempt(
+  root,
+  { result, log, failure, browserProof, replays, passingBrowser, ...attempt },
+  copy,
+  parentPath,
+  threads
+) {
   const outcome = repairOutcome(root, result, parentPath);
   const attachments = outcome.evidence ?? [];
   const { items = [] } = findProofTurn(threads, attempt.conversation ?? {}) ?? {};
@@ -421,6 +506,12 @@ function exportRepairAttempt(root, { result, log, failure, browserProof, ...atte
     attachments: attachments.map((reference) => copy(reference, result.path)),
     browserObservations: repairBrowserObservations(root, attachments, copy, parentPath, items),
     browserProof: exportRepairProof(browserProof, copy),
+    replays: replays?.map(({ log, results, files, ...replay }) => ({
+      ...replay,
+      log: copyReference(log, copy),
+      results: copyReference(results, copy),
+      files: files?.map((file) => copy(file)),
+    })),
     log: copyReference(log, copy),
     failure: exportRepairFailure(failure, copy),
   };
@@ -449,7 +540,8 @@ function exportRepairAttachment(root, directory, file, name, parentPath) {
     const bytes = readRetroEvidence(root, file, parentPath);
     return { ...writeDiscussionEvidence(directory, name, bytes), label: file.label };
   } catch (error) {
-    return { sha256: file.sha256, unavailable: error.message };
+    const { status } = readProofAttachment(root, file);
+    return { path: file.path, sha256: file.sha256, status, unavailable: error.message };
   }
 }
 
@@ -502,11 +594,21 @@ function closeDeliveryDetails(root, directory, record, read) {
     observedCheckoutRevision,
     verificationRerun,
     closure: record.closure,
+    bossDeliveryHistory: record.bossDeliveryHistory,
+    receipt: closeReceiptCopy(directory, read, record.deliveryReceipt),
+    attachmentGaps: record.gaps,
     proofRevisions: exportProofRevisions(directory, 'close', read, record, rawReceipt),
     issueCI: exportCloseCI(record, candidate, receipt),
     batchCI: closeBatchCI(record),
     ...closeBrowserEvidence(root, directory, record, receipt),
   };
+}
+
+function closeReceiptCopy(directory, read, file) {
+  if (!file) return { unavailable: 'No Close delivery receipt was linked.' };
+  const { bytes, status } = read(file);
+  if (bytes) return writeDiscussionEvidence(directory, 'close-candidate-receipt.json', bytes);
+  return { ...file, unavailable: status };
 }
 
 function retroCloseReader(root, file, record) {

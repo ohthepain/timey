@@ -596,10 +596,6 @@ function batchProofReceipt(root, file, candidate, recovery) {
   return recovery ? recoverBossProof(root, current, recovery.attempts, recovery) : current;
 }
 
-function batchProofContributions(sealed, { bossContributions }) {
-  return sealed?.length ? sealed : (bossContributions ?? sealed);
-}
-
 function batchProofTarget(candidate, delivered, fullSuite) {
   if (delivered?.tree && delivered.tree !== candidate.tree)
     return { head: delivered.commit, tree: delivered.tree, deliveredReplayOnly: true };
@@ -608,6 +604,19 @@ function batchProofTarget(candidate, delivered, fullSuite) {
 
 export function bossContributionClosureProof(root, child, receipt, candidate) {
   return evaluateContribution(root, child, proofRecords(root, receipt), candidate);
+}
+
+function batchProofContributions(sealed, { bossContributions: verified }) {
+  if (!sealed?.length) return verified;
+  return contributionIdentities(sealed) === contributionIdentities(verified) ? verified : sealed;
+}
+
+function contributionIdentities(contributions) {
+  if (!Array.isArray(contributions)) return;
+  return contributions
+    .map(({ id, pr, head, revision }) => JSON.stringify([id, pr, head, revision]))
+    .sort()
+    .join('\n');
 }
 
 function matchingBatchReceipt(root, file, candidate) {
