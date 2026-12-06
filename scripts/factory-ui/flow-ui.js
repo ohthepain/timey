@@ -301,9 +301,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return block?.suggested ? 'suggested' : 'ready';
   }
 
+  const closureBlockKinds = new Set(['close', 'retro', 'cleanup']);
+
   function routeComplete(blocks) {
     if (!blocks.length) return false;
-    const closureStart = blocks.findIndex((block) => ['close', 'retro', 'cleanup'].includes(block.kind));
+    const closureStart = blocks.findIndex((block) => closureBlockKinds.has(block.kind));
     const routeBlocks = closureStart < 0 ? blocks : blocks.slice(0, closureStart);
     return routeBlocks.every(
       (block) =>
@@ -4185,13 +4187,24 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!urgent && blocker.parentElement !== recent) recent.append(blocker);
   }
 
+  function recentIssueError(archived) {
+    if (!archived) return state.view?.issueErrorHistory?.latest;
+    const error = state.view.lastBlockingError;
+    const block = state.view.flow?.blocks.find(({ id }) => id === error?.blockId);
+    if (error?.operation === 'Close' || closureBlockKinds.has(block?.kind)) return error;
+  }
+
+  function issueWorkReadOnly(issue) {
+    return issue?.readOnly || ['closed', 'archive'].includes(issue?.location);
+  }
+
   function renderBlockingError() {
     const issue = state.view?.issue;
     const [permission] = currentPermissions();
     const unavailable = state.view?.liveVerificationReviews?.find(({ error }) => error);
-    const history = state.view?.issueErrorHistory;
-    const archived = issue?.readOnly || ['closed', 'archive'].includes(issue?.location);
-    renderRecentIssueError(history?.latest, permission || (unavailable && !archived));
+    const archived = issueWorkReadOnly(issue);
+    const recent = recentIssueError(archived);
+    renderRecentIssueError(recent, permission || (unavailable && !archived));
     const error = permission
       ? {
           blockId: permission.blockId,
@@ -4199,7 +4212,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         }
       : unavailable && !archived
         ? { ...unavailable, message: unavailable.error }
-        : history?.latest;
+        : recent;
     displayedIssueError = error;
     $('issue-blocker').hidden = !error;
     $('issue-blocker-message').hidden = Boolean(permission);
@@ -4219,7 +4232,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (release.previousElementSibling !== precedingAction) precedingAction.after(release);
   }
   $('dismiss-recent-issue-error').addEventListener('click', () => {
-    const latest = state.view?.issueErrorHistory?.latest;
+    const latest = recentIssueError(issueWorkReadOnly(state.view?.issue));
     if (!latest) return;
     dismissedIssueErrors.set(state.view.issue.id, issueErrorKey(latest));
     $('most-recent-error').hidden = true;

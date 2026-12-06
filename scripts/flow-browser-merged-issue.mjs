@@ -63,6 +63,13 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
     ],
   });
   const flow = flows.read(flows.selected(id));
+  const workError = 'The comparison revision does not register the new Work browser scenario.';
+  flow.blocks
+    .find(({ kind }) => kind === 'work')
+    .attempts.push(
+      { id: 'blocked-work', status: 'blocked', summary: workError, startedAt: '2026-11-20T23:57:00Z' },
+      { id: 'completed-work', status: 'completed', startedAt: '2026-11-20T23:59:00Z' }
+    );
   const blocker = 'The issue checkout changed. Commit or preserve its changes before retrying Merge.';
   const pr = { number: 91, url: 'https://github.com/test/fixture/pull/91', head: 'verified-head', branch: 'dev' };
   flow.destination = { branch: pr.branch, pr: pr.number, url: pr.url };
@@ -99,7 +106,12 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   );
   const before = readFileSync(flows.store.path(id), 'utf8');
   const recentError = page.getByRole('region', { name: 'Most recent error' });
-  await recentError.getByText(blocker, { exact: true }).waitFor();
+  assert.equal(await recentError.isVisible(), false);
+  assert.equal(await page.locator('#issue-blocker').isVisible(), false);
+  await page.locator('[data-block="work"]').click();
+  const workHistory = page.locator('#inspector-body details.attempt-history');
+  await workHistory.locator('summary').click();
+  await workHistory.getByText(workError, { exact: true }).waitFor();
   assert.equal(await page.locator('#rename-issue').isDisabled(), true);
   assert.equal(await page.locator('#issue-playback').isVisible(), false);
   assert.equal(await page.locator('#rebuild-flow').isDisabled(), true);
@@ -131,6 +143,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   assert.equal(readFileSync(otherReport, 'utf8'), otherText);
   await page.reload();
   await expectResolved(page);
+  assert.equal(await recentError.isVisible(), false);
   await checkRecoveredDelivery(page, pr.url);
   assert.equal(readFileSync(flows.store.path(id), 'utf8'), before);
   assert.match(readFileSync(report, 'utf8'), /state: backlog/);
@@ -153,7 +166,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   await dialog.waitFor({ state: 'hidden' });
   await poll(() => flows.selected(id).closed, Boolean, 'Merged issue did not close.');
   await poll(() => !flows.closureBusy(id), Boolean, 'Merged issue cleanup did not finish.');
-  await recentError.getByText(blocker, { exact: true }).waitFor();
+  assert.equal(await recentError.isVisible(), false);
   const closed = flows.selected(id);
   assert.equal(closed.closure.reason, 'duplicate');
   const after = flows.read(closed);

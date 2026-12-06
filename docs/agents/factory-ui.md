@@ -679,9 +679,10 @@ draft in the main issue area, or **Issue settings** to edit the issue’s
 settings. The **⤢** button at the right of the tab bar expands the area by
 hiding the block inspector. Switch tabs while expanded or use **⤡** to restore
 the inspector. **Most recent error** shows the full message below the tabs when
-Factory has retained an issue error. Select **×** to hide that message for the
-current page session. Factory keeps the error in history and displays new errors
-as they occur.
+Factory has retained an issue error. When delivery makes Work read-only, earlier
+errors remain in their block attempts. The banner can still show a current Close,
+Retro, or Cleanup error. Select **×** to hide the banner for the current page
+session.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and
 responses from capture through closure. Opening or refreshing either

@@ -467,7 +467,9 @@ The branch-reuse checks in `scripts/flow.check.mjs` and
 delivery for a later issue, while an explicitly linked PR remains available.
 `node scripts/flow-browser.mjs --merged-issue` checks the transition after a GitHub
 merge, including recovered Publish PR and Merge cards, preserved attempt history,
-and hidden Resume and blocker controls. It drives direct HTTP
+and hidden Resume and blocker controls. It opens Work attempt history to read an
+earlier error and checks that the banner stays hidden on reload and after Close.
+It drives direct HTTP
 guards, bulk preflight, history after reload, Close, Cleanup and the
 deferred reopen guard in a disposable project. It saves a screenshot and
 `merged-issue-readonly.json` under its reported evidence directory and starts no
