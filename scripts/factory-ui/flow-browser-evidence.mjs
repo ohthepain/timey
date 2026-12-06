@@ -1,6 +1,7 @@
+import { retainProofAttachments } from './close-delivery-record.mjs';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
 import { browserFixtureArgs, replayEnvironment } from '../verify-test-results.mjs';
@@ -39,7 +40,7 @@ function retainedFile(path, label) {
 
 function browserFiles(output) {
   return readdirSync(output, { withFileTypes: true })
-    .filter(({ name }) => name.endsWith('.png') || name === 'asset-storage-observations.json')
+    .filter(({ name }) => name.endsWith('.png') || (name.endsWith('.json') && name !== 'results.json'))
     .filter((entry) => entry.isFile())
     .map(({ name }) => ({ name, sha256: digest(readFileSync(join(output, name))) }));
 }
@@ -81,13 +82,37 @@ function collectBrowserResult(workspace, folder, candidate, output) {
   requireBrowserCandidate(workspace, candidate, data.candidate);
   const path = join(folder, 'results.json');
   copyFileSync(source, path);
+  const files = copyBrowserFiles(output, data.files ?? browserFiles(output), folder);
+  const results = retainedFile(path, 'Focused browser results');
+  const retained = retainedBrowserAttachments(workspace, folder, { data, output, source, results, files });
   return {
     scenarios: data.results,
     runner: data.runner,
     failure: data.failure,
     firstUnexpectedResponse: data.firstUnexpectedResponse,
-    results: retainedFile(path, 'Focused browser results'),
-    files: copyBrowserFiles(output, data.files ?? browserFiles(output), folder),
+    ...retained,
+  };
+}
+
+function retainedBrowserAttachments(workspace, folder, { data, output, source, results, files }) {
+  const indexName = data.attachmentIndex?.path;
+  if (!indexName) {
+    results.attachmentIndex = retainProofAttachments(
+      workspace.checkout,
+      output,
+      folder,
+      'browser-attachments.json',
+      data,
+      {
+        parent: source,
+        output,
+      }
+    );
+  }
+  const archived = Boolean(indexName ?? results.attachmentIndex);
+  return {
+    results,
+    files: files.map((file) => ({ ...file, archived: archived && basename(file.path) !== indexName })),
   };
 }
 
@@ -126,6 +151,7 @@ export async function runFocusedBrowser(ctx, workspace, folder, candidate, [comm
     command: [command, ...args],
     runnerCommand: [command, ...runnerArgs],
     runnerEnvironment: environment,
+    environment: { ...focusedEnvironment, kind: 'browser-fixture', runner: browser.runner },
     exit,
     log: existsSync(log) ? retainedFile(log, 'Focused browser command output') : undefined,
     files: [],

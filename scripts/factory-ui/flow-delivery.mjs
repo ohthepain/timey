@@ -2,7 +2,7 @@ import { deliveryProofRevisions, proofJson, readProofAttachment } from './delive
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof } from './boss-batch-proof.mjs';
-import { bossCloseRecovery } from './boss-recovered-proof.mjs';
+import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
@@ -653,12 +653,12 @@ export function deliveryWorkProof(ctx, candidate, deliveredTree, orderedReplays)
         .map((attempt) => retainedGroupAttempt(ctx.evidenceRoot, attempt)),
     }),
     attempts: work.flatMap((block) =>
-      currentGroupAttempts(block).map((attempt) => retainedWorkProof(ctx.evidenceRoot, block.id, attempt, proofTree))
+      currentGroupAttempts(block).map((attempt) => retainedWorkProof(ctx, block.id, attempt, proofTree))
     ),
   };
 }
 
-function retainedWorkProof(root, blockId, attempt, candidateTree) {
+function retainedWorkProof({ evidenceRoot: root, flow }, blockId, attempt, candidateTree) {
   const file = attempt?.artifacts?.files?.proof;
   const tree = attempt?.result?.tree;
   const record = {
@@ -666,6 +666,8 @@ function retainedWorkProof(root, blockId, attempt, candidateTree) {
     attemptId: attempt?.id,
     head: attempt?.result?.head,
     tree,
+    checkout: attempt?.result?.checkout ?? flow.workspace?.checkout,
+    uncommitted: attempt?.result?.uncommitted,
     orderedBrowserReplay: attempt?.result?.orderedBrowserReplay,
     focusedTests: attempt?.status === 'completed' ? attempt.result?.focusedTests : undefined,
   };
@@ -851,8 +853,10 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
   const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
-  const proofRevisions = deliveryProofRevisions(read, record, proofJson(read, deliveryReceipt).data ?? {});
-  writeJson(path, { ...record, proofRevisions });
+  const retained = closeReceiptProof(ctx, deliveryReceipt, read);
+  const snapshot = { ...record, ...retained.recovered };
+  const proofRevisions = deliveryProofRevisions(read, snapshot, retained.receipt);
+  writeJson(path, { ...snapshot, proofRevisions });
   const deliveryRecord = { path, label: 'Close delivery evidence', sha256: digest(readFileSync(path)) };
   return {
     revision: candidate.head,
@@ -881,6 +885,14 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
       deliveryRecord,
     ],
   };
+}
+
+function closeReceiptProof(ctx, deliveryReceipt, read) {
+  const receipt = proofJson(read, deliveryReceipt).data ?? {};
+  const recovery = ctx.flow.bossBatch && bossCloseRecovery(ctx.flow, mergedDelivery(ctx.flow));
+  if (!recovery) return { receipt };
+  const { browserReplays, bossChecks } = recoverBossProof(ctx.evidenceRoot, receipt, recovery.attempts, recovery);
+  return { receipt, recovered: { recoveryProof: { browserReplays, bossChecks } } };
 }
 
 function closureMergeEvidence(flow, { head, tree }, { number, mergeCommit }, receipt) {

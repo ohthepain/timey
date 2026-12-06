@@ -6,7 +6,7 @@ import { recordStage } from './factory-ui/lifecycle.mjs';
 import { requireThat } from './factory-ui/common.mjs';
 import { storedIssuePath } from './factory-ui/issue-report-storage.mjs';
 import { formatIssueReport } from './factory-ui/issue-report-format.mjs';
-import { describeAuthorization } from './factory-authorization.mjs';
+import { closeDecisionAttribution, describeAuthorization } from './factory-authorization.mjs';
 import { commitStoredReport, registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 export function appendCompletion(root, issue, result, run, evidence, target, options = {}) {
   if (registeredProjectStores(root))
@@ -48,10 +48,16 @@ function completedReport(issue, result, run, evidence, target) {
   recordAcceptedMetadata(doc, result);
   recordClosureMetadata(doc, result);
   if (target) doc.set('state', target);
+  run = completionAuthority(result.closure, run);
   recordStage(doc, issue, target, result, run, evidence);
   const notes = `\n\n## ${reviewHeading(result)} — ${new Date().toISOString()}\n\n${result.summary}\n\n${result.notes}\n\n${recordedBy(run)}\n\nEvidence:\n${formatReviewEvidence(evidence)}\n\nRemaining work:\n${result.remaining.map((text) => '- ' + text).join('\n') || 'No additional task identified by this review. Human acceptance remains separate.'}\n${transitionNote(issue, target, result)}`;
   const next = '---\n' + doc.toString() + '---' + content.slice(match[0].length) + notes;
   return formatIssueReport(next);
+}
+
+function completionAuthority(closure, run) {
+  if (closure?.source) return { ...run, authorization: closeDecisionAttribution(closure.source).authorization };
+  return run;
 }
 
 function recordedBy(run) {
