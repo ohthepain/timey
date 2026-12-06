@@ -240,9 +240,20 @@ function previewProofRevisions(root, receipt, record) {
 
 function closureProof(
   root,
-  { issue, flow, candidate, receipt, delivered, children, proofRevisions, contributionMerge, batchDelivery }
+  {
+    issue,
+    flow,
+    candidate,
+    receipt,
+    delivered,
+    children,
+    proofRevisions,
+    contributionMerge,
+    batchDelivery,
+    bossFocusedProof,
+  }
 ) {
-  const featureProof = closureFeatureProof({ root, issue, flow, candidate, receipt, delivered });
+  const featureProof = bossFocusedProof ?? closureFeatureProof({ root, issue, flow, candidate, receipt, delivered });
   if (![children.length, featureProof, receipt, proofRevisions].some(Boolean)) return null;
   const { commit: head, tree } = deliveryReplayCandidate({ commit: candidate.head, tree: candidate.tree }, delivered);
   return {

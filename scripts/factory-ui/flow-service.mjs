@@ -220,6 +220,7 @@ import {
   lookupFlowPR,
   observePublicationPR,
   prepareFlowPublication,
+  requireBossFocusedProof,
 } from './flow-delivery.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
 import { openWorkFolder } from './open-issue-work-folder.mjs';
@@ -1689,7 +1690,10 @@ class IssueFlows {
     requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
-    if ((input.resolution ?? 'fixed') === 'fixed') await this.requireResolved(issue.id);
+    if ((input.resolution ?? 'fixed') === 'fixed') {
+      await this.requireResolved(issue.id);
+      requireBossFocusedProof(flow, artifact);
+    }
     if (groupChildren(issue).length && (input.resolution ?? 'fixed') === 'fixed') {
       requireThat(!input.automatic, 'Accept the master issue explicitly before closing its attached sub-issues.');
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
@@ -1705,7 +1709,7 @@ class IssueFlows {
       checkout,
       artifact?.revision,
       artifact?.delivered,
-      { proofRevisions: artifact?.proofRevisions }
+      { proofRevisions: artifact?.proofRevisions, bossFocusedProof: artifact?.bossFocusedProof }
     );
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);

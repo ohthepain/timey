@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import YAML from 'yaml';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
@@ -13,12 +13,14 @@ import { flowClosureArtifact, prepareFlowPublication, publishFlowPR } from './fa
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { reportedLiveProofRequirements } from './factory-ui/flow-live-proof.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { decideIssueAndCleanup } from './factory-ui/http.mjs';
 import { decideIssue } from './factory-ui/issue-decision.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { conversationTimeline } from './factory-ui/conversation-view.mjs';
 import { decisionBasis } from './factory-ui/recorded-result.mjs';
 import { digest } from './factory-ui/common.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
+import { installSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { gitFixture } from './git-fixture.mjs';
 
 function fixture(t, { sourceChange = true } = {}) {
@@ -1208,18 +1210,25 @@ test('Close opens a browser attachment index after the original runner workspace
   t.diagnostic(JSON.stringify({ replay, gaps: record.gaps, attachments: record.attachments }));
 });
 
-function batchClosureFixture(f, head, deliveredMergeRevision, tested) {
+function batchClosureFixture(f, head, deliveredMergeRevision, tested, target = 'dev') {
   const issue = f.ctx.issue.id;
   const included = { pr: 216, revision: tested.parents[0], head };
   const batch = { issue: 'boss-batch', branch: 'boss/batch/fixture' };
   const delivery = { pr: 220, revision: deliveredMergeRevision, tested };
   const coordination = {
     async get(key) {
-      assert.equal(key, new BossDelivery(coordination, f.provider.config.repository, 'dev').key);
-      return { value: { batches: [{ ...batch, included: { [issue]: included }, delivery }] } };
+      if (key !== new BossDelivery(coordination, f.provider.config.repository, target).key) return;
+      return {
+        value: {
+          managed: true,
+          branch: target,
+          queue: [],
+          batches: [{ ...batch, issueReady: true, included: { [issue]: included }, delivery }],
+        },
+      };
     },
   };
-  f.service.projectStores = { coordination };
+  f.service.projectStores = { coordination, refresh: async () => {} };
   const repository = { full_name: f.provider.config.repository };
   f.provider.inspect = async (number) => ({
     number,
@@ -1352,6 +1361,342 @@ function githubClosureFixture(f, checks) {
 }
 
 const failedCheck = { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE' };
+
+const bossWorkCommands = [
+  ['node', '--test', 'scripts/boss-batch.check.mjs'],
+  ['node', '--test', 'scripts/flow-delivery.check.mjs'],
+];
+const bossBrowserCommand = ['node', 'scripts/flow-browser.mjs', '--boss-close-fixture'];
+const bossBrowserScenario = 'Boss Close fixture';
+
+function bossFinalCI(f, target, tested, delivered, conclusion) {
+  const config = { ...f.provider.config, target };
+  const provider = new StrategyProvider(f.workspace.checkout, config);
+  const repository = { full_name: config.repository };
+  provider.inspect = async (number) => {
+    if (number === 216) return f.provider.inspect(number);
+    assert.equal(number, 220);
+    return {
+      state: 'closed',
+      merged_at: '2026-12-01T22:29:00Z',
+      merge_commit_sha: delivered,
+      head: { ref: 'boss/final-fixture', sha: tested.commit, repo: repository },
+      base: { ref: target, repo: repository },
+    };
+  };
+  provider.gh = async ([command, resource]) => {
+    if (command === 'pr') return JSON.stringify({ files: [{ path: 'batch.js' }] });
+    if (resource.includes('/compare/')) {
+      assert.equal(resource, `repos/${config.repository}/compare/${delivered}...${delivered}`);
+      return JSON.stringify({ status: 'identical', behind_by: 0 });
+    }
+    assert.equal(resource, 'graphql');
+    const checks = [{ ...failedCheck, conclusion, isRequired: true }];
+    const pullRequest = {
+      headRefOid: tested.commit,
+      baseRefName: target,
+      baseRefOid: delivered,
+      baseRef: { target: { oid: delivered } },
+      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: checks } } } }] },
+    };
+    return JSON.stringify([{ data: { repository: { pullRequest } } }]);
+  };
+  return provider;
+}
+
+function bossCloseRevisions(f, target) {
+  const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
+  const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
+  writeFileSync(join(f.source.root, 'batch.js'), 'export const batch = true;\n');
+  mkdirSync(join(f.source.root, 'scripts'));
+  const registry = 'scripts/browser-scenario-policy.mjs';
+  writeFileSync(
+    join(f.source.root, registry),
+    `export const flowBrowserScenarioNames = { '${bossBrowserCommand[2]}': '${bossBrowserScenario}' };\n`
+  );
+  f.source.git('add', 'batch.js', registry);
+  const deliveredTree = f.source.git('write-tree');
+  const batchHead = f.source.git('commit-tree', deliveredTree, '-p', contribution, '-m', 'Verify batch candidate');
+  const delivered = f.source.git('commit-tree', deliveredTree, '-p', batchHead, '-m', 'Deliver batch');
+  const directory = join(realpathSync(f.root), '.issues', 'issue-work');
+  mkdirSync(directory);
+  const checkout = join(directory, f.ctx.issue.id);
+  f.workspace.branch = 'codex/boss-close-fixture';
+  f.queue.git('fetch', f.source.root, delivered);
+  f.queue.git('update-ref', 'refs/heads/dev', 'HEAD');
+  f.queue.git('branch', target, delivered);
+  f.queue.git('worktree', 'add', '-b', f.workspace.branch, checkout, head);
+  assert.notEqual(tree, deliveredTree);
+  assert.notEqual(delivered, batchHead);
+  return {
+    checkout,
+    candidate: { commit: head, tree },
+    delivered: { commit: delivered, tree: deliveredTree },
+    tested: { commit: batchHead, tree: deliveredTree, parents: [contribution] },
+  };
+}
+
+function bossFocusedReceipts(f, { candidate, delivered, tested }, proof, browserProof) {
+  const keep = (name, value) => {
+    const path = join(f.folder, name);
+    const bytes = typeof value === 'string' ? value : JSON.stringify(value);
+    writeFileSync(path, bytes);
+    return { path, sha256: digest(bytes) };
+  };
+  const replay = (source, index, exit = 0) => ({
+    candidate: { head: source.commit, tree: source.tree },
+    command: bossWorkCommands[index],
+    exit,
+    log: keep(`focused-${source.commit}-${index}.log`, exit ? 'Focused check failed.\n' : 'Focused check passed.\n'),
+  });
+  const contributionProof = bossWorkCommands.map((_command, index) => replay(candidate, index));
+  const exact = replay(delivered, 0);
+  const second = {
+    failed: () => replay(delivered, 1, 1),
+    'wrong tree': () => replay({ commit: tested.parents[0], tree: candidate.tree }, 1),
+    'wrong identity': () => replay({ commit: candidate.commit, tree: delivered.tree }, 1),
+    passed: () => replay(tested, 1),
+  }[proof]?.();
+  const contribution = keep('boss-receipt.json', {
+    candidate,
+    checks: [{ name: 'test', conclusion: 'SUCCESS' }],
+    focusedReplays: [...contributionProof, exact, ...[!browserProof && second].filter(Boolean)],
+  });
+  if (!browserProof) return { contribution };
+  const browser = bossFixtureBrowserProof(keep, tested, browserProof);
+  const batch = keep('final-batch-receipt.json', {
+    candidate: { commit: tested.commit, tree: tested.tree },
+    focusedReplays: [second, browser],
+  });
+  return { contribution, batch };
+}
+
+function bossFixtureBrowserProof(keep, tested, browserProof) {
+  const name = browserProof === 'wrong coverage' ? 'Other scenario' : bossBrowserScenario;
+  const results = [{ name, passed: true }];
+  return {
+    candidate: { head: tested.commit, tree: tested.tree },
+    command: bossBrowserCommand,
+    exit: 0,
+    scenarios: results,
+    coverage: [{ command: bossBrowserCommand, scenarios: [bossBrowserScenario] }],
+    log: keep('boss-browser.log', `PASS browser scenario: ${name}\n`),
+    results: keep('boss-browser-results.json', {
+      passed: true,
+      command: bossBrowserCommand,
+      candidate: { revision: tested.commit, tree: tested.tree, clean: true },
+      results,
+    }),
+  };
+}
+
+function retainBossBatchReceipt(f, merge, revisions, deliveryReceipt) {
+  f.service.projectStores.readIssue = async (id) => {
+    assert.equal(id, merge.batch.issue);
+    const result = {
+      pr: 220,
+      head: revisions.tested.commit,
+      revision: revisions.delivered.commit,
+      deliveryReceipt,
+    };
+    return { flow: { blocks: [{ kind: 'merge', attempts: [{ status: 'completed', result }] }] } };
+  };
+}
+
+async function bossIndividualClose(
+  t,
+  { proof, route = 'manual', conclusion = 'SUCCESS', childProof, noArtifact, browserProof, declaration }
+) {
+  const f = fixture(t);
+  f.edit((metadata) => {
+    metadata.title = 'Deliver a Boss contribution';
+    metadata.request_type = 'feature';
+  });
+  const id = f.ctx.issue.id;
+  const target = 'number_2';
+  const revisions = bossCloseRevisions(f, target);
+  const { candidate, delivered, tested, checkout } = revisions;
+  const provider = bossFinalCI(f, target, tested, delivered.commit, conclusion);
+  const flows = createIssueFlows(f.service, { deliveryOptions: { provider } });
+  const { issue: child } = childProof
+    ? await flows.action({ action: 'capture', requestId: randomUUID(), description: 'Check the attached behavior.' })
+    : {};
+  if (child) {
+    f.edit((metadata) => {
+      metadata.issue_group = {
+        children: [{ id: child.id, title: child.title, wording: child.title, requestedProof: child.title }],
+      };
+    });
+  }
+  installSnapshot(f.root, {
+    version: 1,
+    issues: readQueue(f.root).issues.map(({ id, content, issueNumber }) => ({
+      id,
+      number: issueNumber,
+      report: content,
+      catalog: {},
+    })),
+  });
+  const merge = batchClosureFixture(f, candidate.commit, delivered.commit, tested, target);
+  const { contribution, batch } = bossFocusedReceipts(f, revisions, proof, browserProof);
+  merge.deliveryReceipt = contribution;
+  if (batch) retainBossBatchReceipt(f, merge, revisions, batch);
+  const issue = flows.selected(id);
+  const flow = flows.read(issue);
+  flow.target = { branch: target, remote: 'origin' };
+  flow.resolvedBranch = target;
+  flow.blocks.find(({ kind }) => kind === 'request').data.fields = {
+    type: 'feature',
+    requestedProof: declaration
+      ? 'Confirm the final Boss PR delivered the accepted contribution.'
+      : 'Run the recorded focused checks on the delivered tree.',
+  };
+  flow.workspace = noArtifact ? null : { ...f.workspace, checkout };
+  flow.autoClose = route === 'automatic';
+  const focusedTests = browserProof ? [...bossWorkCommands, bossBrowserCommand] : bossWorkCommands;
+  flow.blocks
+    .find(({ kind }) => kind === 'work')
+    .attempts.push({
+      id: 'focused-work',
+      status: 'completed',
+      result: {
+        head: candidate.commit,
+        tree: candidate.tree,
+        ...(declaration !== 'omitted' && { focusedTests: declaration === 'empty' ? [] : focusedTests }),
+        ...(child && { liveProofRequirements: [{ id: child.id, check: 'Check attached behavior' }] }),
+      },
+    });
+  flow.blocks
+    .find(({ kind }) => kind === 'merge')
+    .attempts.push({
+      id: 'contribution-merge',
+      status: 'completed',
+      result: merge,
+    });
+  const saved = await flows.store.save(flow, flow.revision);
+  const queue = readQueue(f.root, { issueId: id });
+  const input = {
+    issueId: id,
+    kind: 'close',
+    state: issue.state,
+    basis: decisionBasis(queue, issue),
+    resolution: 'fixed',
+    ...(route === 'without revision' ? {} : { flowRevision: saved.revision }),
+  };
+  assert.equal(await flows.issueResolved(flows.selected(id)), true);
+  return { f, flows, id, input, revisions };
+}
+
+async function assertBossIssueRemainsOpen({ f, flows, id, revisions }) {
+  assert.equal(flows.selected(id).closed, false);
+  assert.equal(await flows.issueResolved(flows.selected(id)), true);
+  assert.equal(flows.read(flows.selected(id)).closing, undefined);
+  assert.equal(flows.closureBusy(id), false);
+  assert.equal(f.service.issueCleanupTasks?.has(id) ?? false, false);
+  assert.ok(existsSync(revisions.checkout));
+  assert.deepEqual(readQueue(f.root, { location: 'closed', issueId: id }).issues, []);
+}
+
+for (const route of ['manual', 'automatic', 'without revision']) {
+  for (const proof of ['missing', 'failed', 'wrong tree', 'wrong identity']) {
+    test(`Boss individual Fixed blocks ${route} Close with ${proof} focused proof`, async (t) => {
+      const fixture = await bossIndividualClose(t, { route, proof });
+      const { f, flows, id, input } = fixture;
+      const affected = /flow-delivery\.check\.mjs/;
+      if (route === 'automatic') {
+        await flows.autoClose(id);
+        assert.match(flows.autoplay.get(id).reason, affected);
+      } else {
+        await assert.rejects(decideIssueAndCleanup(f.service, input), affected);
+      }
+      await assertBossIssueRemainsOpen(fixture);
+    });
+  }
+
+  test(`Boss individual Fixed accepts ${route} Close with complete delivered-tree focused proof`, async (t) => {
+    const browserProof = route === 'manual' ? 'passed' : undefined;
+    const { f, flows, id, input, revisions } = await bossIndividualClose(t, { route, proof: 'passed', browserProof });
+    if (route === 'automatic') await flows.autoClose(id);
+    else await decideIssueAndCleanup(f.service, input);
+    await flows.closureTasks.get(id);
+    await flows.active.get(id)?.task;
+    const [closed] = readQueue(f.root, { location: 'closed', issueId: id }).issues;
+    assert.equal(closed.closure.reason, 'fixed');
+    assert.equal(closed.closure.source, route === 'automatic' ? 'auto-close-opt-in' : 'manual');
+    const evidence = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
+    assert.ok(evidence, 'Fixed retains the Close delivery record');
+    const record = JSON.parse(readFileSync(evidence.path, 'utf8'));
+    assert.deepEqual(record.delivered, revisions.delivered);
+    assert.equal(record.batchCI.checks[0].conclusion, 'SUCCESS');
+    const commands = browserProof ? [...bossWorkCommands, bossBrowserCommand] : bossWorkCommands;
+    assert.deepEqual(
+      record.featureProof.current.checks.map(({ command, status }) => ({ command, status })),
+      commands.map((command) => ({ command, status: 'passed' }))
+    );
+    if (browserProof) {
+      const replay = record.featureProof.current.checks.at(-1).replay;
+      assert.deepEqual(replay.candidate, { head: revisions.tested.commit, tree: revisions.delivered.tree });
+      assert.ok(closed.accepted_result.evidence.some(({ sha256 }) => sha256 === replay.results.sha256));
+    }
+    t.diagnostic(JSON.stringify({ delivered: revisions.delivered, sameTreeProof: revisions.tested }));
+  });
+}
+
+test('Boss individual Fixed requires observed browser coverage on a verified same-tree commit', async (t) => {
+  const fixture = await bossIndividualClose(t, { proof: 'passed', browserProof: 'wrong coverage' });
+  const { f, input } = fixture;
+  await assert.rejects(decideIssueAndCleanup(f.service, input), /--boss-close-fixture/);
+  await assertBossIssueRemainsOpen(fixture);
+});
+
+test('Boss individual Fixed accepts an explicit declaration of zero required focused checks', async (t) => {
+  const { f, flows, id, input } = await bossIndividualClose(t, { proof: 'missing', declaration: 'empty' });
+  await decideIssueAndCleanup(f.service, input);
+  await flows.closureTasks.get(id);
+  await flows.active.get(id)?.task;
+  assert.equal(flows.selected(id).closure.reason, 'fixed');
+});
+
+test('Boss individual Fixed blocks when required focused check declarations are unavailable', async (t) => {
+  const fixture = await bossIndividualClose(t, { proof: 'missing', declaration: 'omitted' });
+  const { f, input } = fixture;
+  await assert.rejects(decideIssueAndCleanup(f.service, input), /required focused checks are unavailable/);
+  await assertBossIssueRemainsOpen(fixture);
+});
+
+test('Boss individual Fixed blocks manual Close without a closure artifact', async (t) => {
+  const fixture = await bossIndividualClose(t, { proof: 'passed', noArtifact: true, route: 'without revision' });
+  const { f, input } = fixture;
+  await assert.rejects(
+    decideIssueAndCleanup(f.service, input),
+    /(?:proof|evidence|artifact).*(?:unavailable|missing)/i
+  );
+  await assertBossIssueRemainsOpen(fixture);
+});
+
+test('Boss individual Fixed still requires passing final GitHub CI', async (t) => {
+  const fixture = await bossIndividualClose(t, { proof: 'passed', conclusion: 'FAILURE' });
+  const { f, input } = fixture;
+  await assert.rejects(decideIssueAndCleanup(f.service, input), /Failed checks.*test/);
+  await assertBossIssueRemainsOpen(fixture);
+});
+
+test('Boss individual Fixed still requires manual confirmation for outstanding child proof', async (t) => {
+  const fixture = await bossIndividualClose(t, { proof: 'passed', childProof: true });
+  const { f, input } = fixture;
+  await assert.rejects(decideIssueAndCleanup(f.service, input), /outstanding child proof/);
+  await assertBossIssueRemainsOpen(fixture);
+});
+
+test('Boss individual Fixed cannot use manual child confirmation to waive focused proof', async (t) => {
+  const fixture = await bossIndividualClose(t, { proof: 'missing', childProof: true });
+  const { f, input } = fixture;
+  await assert.rejects(
+    decideIssueAndCleanup(f.service, { ...input, closeWithUnresolvedProof: true }),
+    /flow-delivery\.check\.mjs/
+  );
+  await assertBossIssueRemainsOpen(fixture);
+});
 
 test('Close accepts a merged master through Flow without a separate child proof file', async (t) => {
   const f = fixture(t);

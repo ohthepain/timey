@@ -1,4 +1,5 @@
 import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution.mjs';
+import { individualBossContribution } from './merged-issue.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
@@ -66,6 +67,7 @@ import { ViewSources } from './view-sources.mjs';
 import { prepareNativeChat, nativeChatStatus } from '../factory-native-chat.mjs';
 import { recoverMergedStrategyDelivery } from './strategy-delivery-recovery.mjs';
 import { createIssueFlows, prepareFlowActionStores, readInitialIssueView } from './flow-service.mjs';
+import { requireIssueId } from './flow-store.mjs';
 import { SidebarFiles, revealMarkdownInFinder, skillDraft } from './sidebar-files.mjs';
 import { markdownDraft } from './markdown-discuss.mjs';
 import { previewFlowDefinition } from './flow-definitions.mjs';
@@ -146,6 +148,7 @@ function isFlowDecision(value, kind) {
 
 export async function decideIssueAndCleanup(service, value, reviewProof) {
   if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+  value = bossClosureInput(service, value);
   if (value.flowRevision !== undefined) {
     requireThat(!flowOwnsIssue(service, value.issueId), 'Wait for the running block or stop it before closing.');
     service.serverControl?.allow('/api/issue-decision', value);
@@ -162,6 +165,15 @@ export async function decideIssueAndCleanup(service, value, reviewProof) {
   }
   if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact, reviewProof);
   return decideWithoutFlowClosure(service, value, artifact);
+}
+
+function bossClosureInput(service, value) {
+  if (value.flowRevision !== undefined || !isFixedAcceptance(value)) return value;
+  requireIssueId(value.issueId);
+  if (!existsSync(join(service.root, '.issues/flows', value.issueId, 'flow.json'))) return value;
+  const workflow = flows(service);
+  const flow = workflow.read(workflow.selected(value.issueId));
+  return individualBossContribution(flow) ? { ...value, flowRevision: flow.revision } : value;
 }
 
 async function decideWithoutFlowClosure(service, value, artifact) {
