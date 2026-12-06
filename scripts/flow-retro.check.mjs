@@ -520,3 +520,46 @@ test('Retro retains both browser replays on the batch verification commit', asyn
     assert.ok(existsSync(replay.evidence[0].exported.path));
   }
 });
+
+test('Retro exports an attached delivered replay alongside the saved Close decision', async (t) => {
+  const close = { id: 'close-attempt', evidence: [] };
+  const delivered = { commit: 'batch-landing', tree: 'delivered-tree' };
+  const decision = { resolution: 'fixed', reason: 'Close with outstanding proof.' };
+  const candidate = { commit: 'contribution-work', tree: 'contribution-tree' };
+  const outstanding = { check: 'Check the child', status: 'unresolved', candidate };
+  const child = { id: 'child', requirements: [outstanding, { ...outstanding, check: 'Check another behavior' }] };
+  const childProof = { delivered, proofDecision: decision, children: [child] };
+  const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root, flow }) => {
+    const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
+    close.evidence.push(
+      retroFile(join(directory, 'merged-delivery.json'), {
+        kind: 'close-delivery',
+        version: 1,
+        delivered,
+        closure: decision,
+        childProof,
+        attachments: [],
+      })
+    );
+    const log = retroFile(join(directory, 'authorized-replay.log'), 'The delivered check passed.');
+    const result = { candidate: delivered, authorizationId: 'approved-child-check', exit: 0, evidence: [log] };
+    const requirements = [{ ...outstanding, status: 'satisfied', result }, child.requirements[1]];
+    flow.closing = { groupProof: { ...childProof, children: [{ ...child, requirements }] } };
+  });
+  const result = sections('closeDelivery');
+  const saved = JSON.parse(readFileSync(close.evidence[0].path, 'utf8'));
+  const exported = JSON.parse(readFileSync(result.manifest.path, 'utf8'));
+  assert.deepEqual(saved.childProof, childProof);
+  assert.deepEqual(exported.closure, decision);
+  assert.deepEqual(exported.childProof.proofDecision, decision);
+  const [checked, untouched] = exported.childProof.children[0].requirements;
+  assert.equal(checked.status, 'satisfied');
+  assert.deepEqual(checked.candidate, candidate);
+  assert.deepEqual(checked.result.candidate, delivered);
+  assert.deepEqual(untouched, child.requirements[1]);
+  assert.deepEqual(exported.gaps, []);
+  const [attachment] = result.archive;
+  assert.equal(attachment.revision, delivered.commit);
+  assert.equal(attachment.tree, delivered.tree);
+  assert.equal(readFileSync(attachment.exported.path, 'utf8'), 'The delivered check passed.');
+});

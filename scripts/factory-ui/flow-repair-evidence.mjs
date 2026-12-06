@@ -78,12 +78,13 @@ export function previousRepairRevisions(root, attempts) {
 }
 
 function attemptRepairRevisions(root, attempt) {
-  const history = readEvidence(root, repairIndexes([attempt]).at(-1));
+  const file = repairIndexes([attempt]).at(-1);
+  const history = readEvidence(root, file);
   if (!history || history.attemptId !== attempt.id) return [];
-  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair));
+  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair, file));
 }
 
-function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }) {
+function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }, file) {
   if (!repairedRevision || repairedRevision.tree === failure.revision.tree) return [];
   const { threadId, turnId } = conversation ?? {};
   return [
@@ -91,6 +92,7 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       attemptId,
       round,
       repairAttemptId: attemptId + '-repair-' + round,
+      evidence: [file].filter(Boolean),
       before: failure.revision,
       failedChecks: failure.checks,
       candidate: repairedRevision,
@@ -108,7 +110,8 @@ export function pausedMergeRepair(root, attempts = [], head) {
 
 function pausedRepairFromAttempt(root, attempt, head) {
   if (attempt.invalidatedAt) return;
-  const history = readEvidence(root, repairIndexes([attempt]).at(-1));
+  const file = repairIndexes([attempt]).at(-1);
+  const history = readEvidence(root, file);
   if (history?.attemptId === attempt.id) return pausedRepairFailure(history.attempts.at(-1), head, attempt.id);
 }
 
