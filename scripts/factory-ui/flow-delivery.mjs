@@ -40,7 +40,7 @@ import {
   savedDeliveryIdentity,
 } from './flow-repair-evidence.mjs';
 import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
-import { hydrateProjectEvidence } from './stores/runtime.mjs';
+import { bossContributionDelivery, closeBossHistory } from './flow-retro-delivery.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
 import {
   deliveryConnection,
@@ -766,24 +766,27 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     ),
   };
   const commands = (contribution.proof?.requirements ?? []).flatMap(({ command }) => (command ? [command] : []));
-  const receipt = await finalBatchProofReceipt(service, workspace, merged.batch.issue, finalPR, batch.delivery);
-  return { delivered, boss: { checkout: workspace.checkout, commands, receipt } };
-}
-
-async function finalBatchProofReceipt(service, workspace, id, finalPR, delivery) {
-  const { root, projectStores } = service;
-  const record = await projectStores.readIssue?.(id).catch((error) => {
-    if (error.code !== 'STORE_ISSUE_MISSING') throw error;
-  });
-  if (!record?.flow) return {};
-  const head = finalPR.head;
-  const tree =
-    localDeliveryIdentity(workspace.checkout, head).tree ??
-    (delivery.merge?.parents?.[1] === head ? delivery.merge.tree : undefined);
-  if (!tree) return {};
-  await hydrateProjectEvidence(service, id);
-  const file = exactDeliveryReceipt(root, record.flow, { head, tree, pr: finalPR.number, revision: delivery.revision });
-  return proofJson((ref) => readProofAttachment(root, ref), file).data ?? {};
+  const tree = localDeliveryIdentity(workspace.checkout, contribution.head)?.tree;
+  const history = await bossContributionDelivery(
+    service,
+    ctx.flow,
+    ctx.issue.id,
+    merged,
+    {
+      ...batch,
+      included: { ...batch.included, [ctx.issue.id]: { ...contribution, mergedAt: pr.merged_at } },
+    },
+    tree
+  );
+  return {
+    delivered,
+    boss: {
+      checkout: workspace.checkout,
+      commands,
+      receipt: batch.delivery.tested?.commit === finalPR.head ? (history.enclosing.data ?? {}) : {},
+      history,
+    },
+  };
 }
 
 function assertMatchingDelivery(flow, workspace, number, delivered, merged) {
@@ -839,11 +842,15 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   };
   ctx.signal.throwIfAborted();
   const path = join(folder, 'merged-delivery.json');
-  const deliveryReceipt = exactDeliveryReceipt(ctx.evidenceRoot, ctx.flow, {
-    ...candidate,
-    pr: delivered.number,
-    revision: delivered.mergeCommit,
-  });
+  const deliveryReceipt = boss
+    ? boss.history.history.unavailable
+      ? undefined
+      : boss.history.history.deliveryReceipt
+    : exactDeliveryReceipt(ctx.evidenceRoot, ctx.flow, {
+        ...candidate,
+        pr: delivered.number,
+        revision: delivered.mergeCommit,
+      });
   const testedIssueCandidate = { commit: candidate.head, tree: candidate.tree };
   const bossProof = ctx.flow.bossBatch
     ? bossClosureProof(
@@ -881,6 +888,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
   const record = {
     ...delivered,
+    ...(boss && { bossDeliveryHistory: closeBossHistory(ctx.evidenceRoot, folder, boss.history) }),
     candidateTree: candidate.tree,
     testedIssueCandidate,
     observedCheckoutRevision: observedCheckout.commit,

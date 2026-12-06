@@ -37,15 +37,23 @@ function timed(interval) {
   };
 }
 
+export function recordedBossSlotWait(intervals) {
+  const wait = intervals.find(({ phase }) => phase === 'boss-slot-wait');
+  const grant = intervals.find(({ phase }) => phase === 'boss-slot-granted');
+  return { startedAt: wait?.startedAt, finishedAt: grant?.startedAt };
+}
+
 export function bossDeliveryTiming(issueId, batchIssueId, contribution, delivery) {
-  const { pr, revision, attemptId, receiptSha256, slotWait, mergedAt } = contribution;
+  const { pr, revision, attemptId, receiptSha256, slotWait = {}, mergedAt } = contribution;
+  const { mergedAt: deliveredAt } = delivery ?? {};
   return {
     issueId,
     batchIssueId,
     contribution: { pr, revision, attemptId, receiptSha256 },
     delivery: delivery ? { pr: delivery.pr, revision: delivery.revision, branch: delivery.branch } : null,
-    slotWait: timed(slotWait ?? {}),
-    batchToTarget: timed({ startedAt: mergedAt, finishedAt: delivery?.mergedAt }),
+    slotWait: timed(slotWait),
+    batchToTarget: timed({ startedAt: mergedAt, finishedAt: deliveredAt }),
+    slotToTarget: timed({ startedAt: slotWait.startedAt, finishedAt: deliveredAt }),
   };
 }
 
@@ -413,9 +421,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
       }
     },
     bossSlotWait() {
-      const wait = intervals.find(({ phase }) => phase === 'boss-slot-wait');
-      const grant = intervals.find(({ phase }) => phase === 'boss-slot-granted');
-      return { startedAt: wait?.startedAt, finishedAt: grant?.startedAt };
+      return recordedBossSlotWait(intervals);
     },
     bossDelivery(entries) {
       bossDelivery = entries;

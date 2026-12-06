@@ -2078,3 +2078,12 @@ logs and receipts, and the original and resumed attempts. Verification checks
 that each recovery used a separate protected PR, the Work retry retained its
 original issue and PR, Work and Merge each resumed once on the verified
 replacement, and the failure left the original attempt blocked.
+
+Boss batch reports follow each contribution's final receipt back to the recorded
+repair attempt and turn. Close saves the contribution receipt and the enclosing
+batch receipt with their separate candidate identities. Retro follows those same
+links, including legacy Close records, and retains the triggering failure, repair
+diff and replay with their original revisions. Receipt or attachment gaps retain
+the recorded digest and a reason. Contribution timing uses the saved slot wait
+and PR merge timestamps. Missing boundaries leave the corresponding interval
+unknown.

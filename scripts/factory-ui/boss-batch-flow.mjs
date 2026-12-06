@@ -1,3 +1,4 @@
+import { bossBatchContributionHistory } from './flow-retro-delivery.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -48,7 +49,8 @@ async function batchIssueInput(controller, config, batch) {
     run_retro: true,
     folder_id: folder.id,
   };
-  const wording = batchWording(title, batch);
+  const contributions = await bossBatchContributionHistory(controller.service, batch);
+  const wording = batchWording(title, batch, contributions);
   const report = formatIssueReport('---\n' + stringify(metadata) + '---\n\n' + originalRequestSection(wording) + '\n');
   const catalog = controller.catalog.read().entries;
   const target = { ...flowTarget(root), remote: config.remote, branch: config.target };
@@ -67,7 +69,7 @@ async function batchIssueInput(controller, config, batch) {
   return { id: batch.issue, report, flow, ...resolveIssueStorage(root, { folder: batchFolder }) };
 }
 
-function batchWording(title, { branch, included, rolledOver, repairs, reason }) {
+function batchWording(title, { branch, included, rolledOver, repairs, reason }, contributions) {
   const list = (items) =>
     items.map((id) => '[' + id + '](/?issue=' + encodeURIComponent(id) + ')').join(', ') || 'None';
   return [
@@ -76,8 +78,41 @@ function batchWording(title, { branch, included, rolledOver, repairs, reason }) 
     'Sealed by ' + reason + '.',
     'Integrated issues: ' + list(Object.keys(included)),
     'Rolled over at sealing: ' + list(rolledOver),
-    'Contribution merges that needed repair: ' + list(repairs),
+    'Contribution merges that needed repair: ' +
+      list([
+        ...new Set([
+          ...repairs,
+          ...contributions
+            .filter(({ contribution }) => contribution.repaired)
+            .map(({ contribution }) => contribution.issueId),
+        ]),
+      ]),
+    ...contributions.map(contributionWording),
   ].join('\n\n');
+}
+
+function contributionWording({ contribution, history }) {
+  const { pr, revision } = contribution;
+  const repairs = history.repairs.flatMap(({ attemptId, attempts = [], unavailable }) => [
+    ...attempts.map((round) => repairWording(attemptId, round)),
+    ...(unavailable ? [unavailable] : []),
+  ]);
+  const status = [history.unavailable, !contribution.repaired && 'No recorded repair.'].find(Boolean);
+  return ['PR #' + pr + ' contributed `' + revision + '`.', status, ...repairs].filter(Boolean).join(' ');
+}
+
+function repairWording(attemptId, { failure, repairedRevision = {}, round, conversation = {}, passingBrowser = {} }) {
+  const { commit, comparisonTarget } = failure.revision ?? {};
+  const recorded = Object.entries({
+    'failed head': commit,
+    'comparison target': comparisonTarget,
+    'repair candidate': repairedRevision.commit,
+    turn: conversation.turnId,
+    'passing browser replay': passingBrowser.candidate?.head,
+  })
+    .filter(([, value]) => value)
+    .map(([label, value]) => label + ' `' + value + '`');
+  return ['Repair `' + attemptId + '-repair-' + round + '`', ...recorded].join(', ');
 }
 
 export async function prepareBatchWorkspace(service, flow, config, batch) {
