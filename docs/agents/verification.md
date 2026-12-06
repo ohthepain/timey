@@ -19,6 +19,8 @@ reports survive permanent deletion. It also checks that the outstanding child
 proof checkbox and label share a row in Close. It saves `closure-review.json` and
 screenshots. The `closure-review-after-retro` PR repair check runs Close and
 Retro before Review so the Issues tab also loads the open Retro follow-ups.
+The `closure-review-flow-browser-2b` repair check runs Retro and Review in their
+shard order. It retains the archive response and permanent deletion assertions.
 `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
 
