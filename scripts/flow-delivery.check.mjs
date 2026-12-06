@@ -1923,6 +1923,40 @@ test('publication authorized by starting the route creates the PR without a prev
   );
 });
 
+test('Publish rechecks the linked GitHub issue before pushing and again before creating a PR', async (t) => {
+  const f = fixture(t);
+  const source = { workflow: true, repository: 'test/fixture', number: 42, id: 'github-issue-id' };
+  f.ctx.issue.github_issue = source;
+  f.ctx.input = { automaticPublication: true };
+  let state = 'closed';
+  f.service.githubIssueFolders = {
+    client: () => ({
+      async get(number) {
+        assert.equal(number, source.number);
+        return { node_id: source.id, state, state_reason: state === 'closed' ? 'completed' : null };
+      },
+    }),
+  };
+  const publish = () => publishFlowPR(f.service, f.ctx, f.workspace, f.folder, f.options);
+  await assert.rejects(publish(), /GitHub.*closed/i);
+  assert.ok(!f.calls.includes('push') && !f.calls.includes('publish'));
+
+  state = 'open';
+  const push = f.options.execute;
+  f.options.execute = async (input) => {
+    await push(input);
+    state = 'closed';
+  };
+  const stopped = await publish();
+  assert.equal(stopped.status, 'blocked');
+  assert.match(stopped.summary, /GitHub.*closed/i);
+  assert.ok(stopped.evidence.some(({ key }) => key === 'log'));
+  assert.deepEqual(
+    f.calls.filter((call) => call === 'push' || call === 'publish'),
+    ['push']
+  );
+});
+
 for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
   for (const failure of ['temporary', 'lost reply', 'extended outage']) {
     test(`Publish connection recovery over ${transport}: ${failure}`, async (t) => {

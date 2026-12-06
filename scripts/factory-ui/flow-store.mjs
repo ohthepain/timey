@@ -58,6 +58,7 @@ export function makeBlock(kind, after = [], suggested = false, catalog = bundled
   };
 }
 function originalWording(issue) {
+  if (issue.github_issue?.workflow) return issue.github_issue.body || issue.title;
   return (
     issue.content
       .match(/^## (?:Original request|Relevant original wording)\s*\n([\s\S]*?)(?=^## |$(?![\s\S]))/m)?.[1]

@@ -168,6 +168,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     localFolders: () => state.index.folders.filter((folder) => !githubRepository(folder)),
     reload: () => load(true),
     notify: toast,
+    showWorkflow: (issue) => navigateWorkspace({ issue }, { replace: true }),
   });
 
   function githubRepository(folder) {
@@ -1340,8 +1341,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const playback = state.view?.autoplay;
     const mode = playbackAction(state.view?.flow?.blocks || []);
     const issue = state.view?.issue;
+    const starting = ['start', 'resume'].includes(mode);
     const routeAction = ['start', 'resume', 'pause'].includes(mode);
     const closed = issue?.location === 'closed' || issue?.status === 'closed';
+    const githubClosed = issue?.github?.state === 'closed';
     const showArchive = mode === 'archive';
     const pending = playbackNeedsApproval(issue);
     button.hidden = mode === 'hidden';
@@ -1356,13 +1359,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       busy ||
       !playback ||
       (routeAction && pending) ||
-      (['start', 'resume'].includes(mode) && (state.newActionsPaused || closed || issue?.readOnly));
+      (starting && (state.newActionsPaused || closed || githubClosed || issue?.readOnly));
     const unavailableAction = mode === 'close' ? 'close' : mode === 'archive' ? 'archive' : 'start or resume';
     button.title = !playback
       ? `Restart the Timey server to ${unavailableAction} this issue`
-      : ['start', 'resume'].includes(mode) && state.newActionsPaused
-        ? 'Turn off No new actions to start or resume this issue'
-        : '';
+      : starting && githubClosed
+        ? 'Reopen this issue on GitHub to start or resume it'
+        : starting && state.newActionsPaused
+          ? 'Turn off No new actions to start or resume this issue'
+          : '';
     updateRewindAvailability(mode, busy);
   }
 
@@ -1403,6 +1408,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       issue,
       block,
       folder,
+      githubIssue: null,
       fileRoot: fileFolder?.root,
       filePath: fileFolder?.path,
       projectTab: projectTab === 'home' ? null : projectTab,
@@ -1413,7 +1419,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     if (conversation) url.searchParams.set('conversation', conversation);
     if (url.href === location.href) return;
-    history.pushState(null, '', url);
+    if (options?.replace) history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
     restoreWorkspace(options);
   }
 
@@ -2167,7 +2174,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('graph-scroll').hidden = selected;
     $('graph-region').hidden = selected;
     const repository = !missing && githubRepository(state.folder);
-    githubIssues.setFolder(state.folder, repository);
+    const githubIssue = new URL(location.href).searchParams.get('githubIssue');
+    githubIssues.setFolder(state.folder, repository, githubIssue);
     $('issue-folder-content').hidden = !state.folder || missing || Boolean(repository);
     renderFolderDiscuss();
     renderFolderChat(selected && !missing);
@@ -2796,6 +2804,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function operationPaused(block) {
     const destination = state.view?.destination;
     return (
+      state.view?.issue?.github?.state === 'closed' ||
       (['publish', 'merge'].includes(block?.kind) && Boolean(destination?.proposedBranch)) ||
       (block?.kind === 'publish' && Boolean(destination?.pr?.mergedAt))
     );
@@ -4388,6 +4397,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issueNumber = $('issue-number');
     issueNumber.hidden = issue?.issueNumber == null;
     issueNumber.textContent = issueNumber.hidden ? '' : `#${issue.issueNumber}`;
+    renderGitHubStatus(issue?.github);
     $('rename-issue').textContent = issue?.title || '';
     $('issue-master-badge').hidden = !issue?.isMaster;
     $('issue-night-run').hidden = !issue?.isMaster;
@@ -4433,6 +4443,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     renderErrors();
     setBusy(state.pending);
     renderInvestigationPage();
+  }
+
+  function renderGitHubStatus(github) {
+    const githubLink = $('open-issue-on-github');
+    githubLink.hidden = !github;
+    if (github) githubLink.href = github.url;
+    else githubLink.removeAttribute('href');
+    const githubStatus = $('github-workflow-status');
+    const remoteStatus = github?.status || (github?.state === 'closed' ? 'Closed' : '');
+    githubStatus.hidden = !remoteStatus;
+    githubStatus.textContent = remoteStatus ? `GitHub status · ${remoteStatus}` : '';
   }
 
   function issueHeadingStatus(issue) {

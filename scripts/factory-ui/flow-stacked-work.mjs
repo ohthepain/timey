@@ -5,7 +5,7 @@ import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { deliveryTarget, latestCurrentAttempt } from './flow-block-data.mjs';
-import { assertFlowRemote, lookupFlowPR, publishFlowPR } from './flow-delivery.mjs';
+import { assertFlowRemote, lookupFlowPR, publishFlowPR, requireOpenDeliveryIssues } from './flow-delivery.mjs';
 import { executeCommand } from './flow-executor.mjs';
 import { flowIssueDependencies } from './flow-issue-dependencies.mjs';
 import { recordLocalMergeConflict, unresolvedMergePaths } from './flow-merge-state.mjs';
@@ -370,6 +370,7 @@ class StackedWork {
     else {
       this.stack = workspace(this.root, 'stack-', this.stackId, base);
       await this.ctx.onWorkspace(this.stack);
+      await requireOpenDeliveryIssues(this.service, this.ctx);
       await this.command(this.stack.checkout, 'stack-start', 'git', [
         'push',
         remote,
@@ -572,7 +573,7 @@ class StackedWork {
       { ...this.ctx, issue, flow, input: { automaticPublication: true } },
       workspace,
       this.folder,
-      { ...this.options, execute: this.execute }
+      { ...this.options, execute: this.execute, relatedIssues: [this.ctx.issue.id] }
     );
     requireThat(output.status !== 'blocked', output.summary);
     requireThat(output.result?.pr, output.summary);
@@ -678,6 +679,7 @@ class StackedWork {
         remoteRevision(checkout, this.target.remote, branch) === base,
         'The stack changed before integration.'
       );
+      await requireOpenDeliveryIssues(this.service, this.ctx, [child.id]);
     };
     await assertCurrent();
     this.service.guard(

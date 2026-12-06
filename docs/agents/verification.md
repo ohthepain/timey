@@ -400,7 +400,10 @@ checks also reject grouping after its preview's settings change.
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
 the sidebar, reads their `folder.md` files, and checks collapse persistence,
 status views, and the logo beside open and closed GitHub issues. It uses fixture
-GitHub responses for refresh, edits, and moves.
+GitHub responses for refresh, edits, and moves. The scenario also changes the GitHub
+body and comments while the issue is open and checks the inputs retained by Start
+and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
+comment ownership, and progress on a repository issue with no GitHub Project.
 
 `node --test scripts/factory-server-control.check.mjs` checks that No new actions
 allows chat requests across issue, project, report, temporary, and coordinator

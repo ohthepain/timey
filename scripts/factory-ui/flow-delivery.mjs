@@ -24,6 +24,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
+import { requireOpenGitHubWorkflow } from './github-workflow-fields.mjs';
+import { groupChildren } from './issue-group.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
@@ -50,6 +52,17 @@ import {
 } from './delivery-connection.mjs';
 
 const execute = promisify(execFile);
+
+export async function requireOpenDeliveryIssues(service, { issue, signal }, related = []) {
+  const ids = new Set([...groupChildren(issue).map(({ id }) => id), ...related]);
+  ids.delete(issue.id);
+  const issues = [issue, ...[...ids].flatMap((id) => service.flows?.issues(id) ?? [])];
+  for (const deliveryIssue of issues) {
+    signal.throwIfAborted();
+    await requireOpenGitHubWorkflow(service, deliveryIssue);
+  }
+  signal.throwIfAborted();
+}
 
 export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
   requireThat(
@@ -362,7 +375,8 @@ function retainPublicationFailure(error, { ctx, candidate, preview, folder, evid
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
     const prepared = await preparePublicationAttempt(service, ctx, workspace, options);
-    return await writePublication(service, ctx, workspace, folder, options, prepared);
+    const authorize = () => requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
+    return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
     if (!error.deliveryRecovery) throw error;
     return pausedPublication(error, workspace, error.evidence ?? []);
@@ -411,6 +425,7 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
       requirePublicationHead(workspace, candidate.head);
       validateRemote();
       if (replaying) await confirmPublicationPush(workspace, prepared);
+      await prepared.authorize();
     },
     resume: resumeDeliveryWrite(ctx, 'Git push'),
   });
@@ -554,7 +569,7 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
     async validate() {
       requirePublicationHead(workspace, preview.head);
       if (previous) await assertPublicationIdle(provider, previous, workspace.branch, preview.target);
-      ctx.signal.throwIfAborted();
+      await prepared.authorize();
     },
     write: () =>
       previous

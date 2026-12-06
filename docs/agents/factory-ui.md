@@ -516,6 +516,21 @@ and active-work checks still apply. See the
 [sidebar folder design](../plans/factory-sidebar-folders.md) for the planned
 report storage migration.
 
+### GitHub issue workflows
+
+Open a repository issue in Factory to use the normal approval and Start controls.
+Factory refreshes the issue body and comments before each attempt and pins the
+inputs in its Details. A failed refresh prevents the attempt from starting.
+GitHub status appears beside the issue link. An incoming Todo leaves Factory
+approval in place.
+
+Factory updates a single progress comment with run state, blockers, input requests,
+and GitHub links. Repository-native statuses are used when available. They do not
+require a GitHub Project. Closing the issue in GitHub cancels queued work and
+requests a safe stop for active work. The previous attempts and evidence remain
+in Factory, and Factory checks the GitHub issue again before publishing or merging.
+Reopen in GitHub and explicitly start or resume in Factory when ready.
+
 ### Folder settings
 
 Root `folder.md` stores version-controlled project defaults. Each issue folder's

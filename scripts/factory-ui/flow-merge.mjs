@@ -89,6 +89,7 @@ import {
   deliveryWorkProof,
   flowDeliveryProvider,
   lookupFlowPR,
+  requireOpenDeliveryIssues,
 } from './flow-delivery.mjs';
 import { blockerKey, permissionFailure, repairableBlocker } from './strategy-repair.mjs';
 import { bossTargetRequiresApproval } from './strategy-provider.mjs';
@@ -585,8 +586,9 @@ async function mergeWithGrant(provider, workspace, pr, readiness, state, ctx, re
   const attempt = ctx.attempt.id;
   const markWrite = async () => {
     if (state.batchFinal) await requireApprovalFreeBatchTarget(provider, pr);
-    ctx.signal.throwIfAborted();
+    await state.authorizeDelivery();
     await state.boss?.markWrite(attempt, identity);
+    ctx.signal.throwIfAborted();
   };
   await state.boss?.grant(attempt, identity);
   const candidate = { ...timingOf(state.candidate), pr: pr.number };
@@ -671,7 +673,7 @@ async function requestVerifiedMerge(
 function canReconcileMergeError(error) {
   return (
     !error.deliveryRecovery &&
-    !['STRATEGY_PENDING', 'target-protection', 'boss-approval-policy'].includes(error.code) &&
+    !['STRATEGY_PENDING', 'target-protection', 'boss-approval-policy', 'GITHUB_ISSUE_CLOSED'].includes(error.code) &&
     !permissionFailure(error)
   );
 }
@@ -802,6 +804,7 @@ async function pushMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
         await requireFreshCandidateTarget(ctx, workspace, invoke, state);
         requireCleanCandidate(workspace, head);
         validateRemote();
+        await state.authorizeDelivery();
       },
     })
   );
@@ -876,6 +879,7 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
     if ((await fetchBatchHead(ctx, workspace, invoke, state)) !== base)
       throw pending('The Boss integration branch advanced during local checks. Preparing the candidate again.');
     authorize();
+    await state.authorizeDelivery();
   };
   const timing = {
     recorder: state.timing,
@@ -1668,6 +1672,7 @@ async function retargetMergeCandidate(service, ctx, workspace, provider, pr, inv
     await requireFreshCandidateTarget(ctx, workspace, invoke, state);
     requireCleanCandidate(workspace, state.candidate.head);
     authorizeBatchAssignment(service, ctx, workspace, provider);
+    await state.authorizeDelivery();
   };
   const identity = { ...timingOf(state.candidate), pr: pr.number, branch: provider.config.target };
   const updated = await state.timing.measure('publication', identity, () =>
@@ -1778,7 +1783,7 @@ async function publishVerifiedBatch(service, ctx, workspace, provider, invoke, o
     if ((await fetchBatchHead(ctx, workspace, invoke, state)) !== head)
       throw pending('The Boss integration branch advanced during local checks. Preparing the candidate again.');
     requireCleanCandidate(workspace, head);
-    ctx.signal.throwIfAborted();
+    await state.authorizeDelivery();
   });
 }
 
@@ -1798,7 +1803,7 @@ async function publishVerifiedContribution(service, ctx, workspace, provider, in
     await requireFreshCandidateTarget(ctx, workspace, invoke, state);
     requireCleanCandidate(workspace, head);
     validateRemote();
-    ctx.signal.throwIfAborted();
+    await state.authorizeDelivery();
   };
   const before = await state.connection.read('Find contribution branch', () =>
     bossBranchRevision(provider, workspace.branch)
@@ -2215,6 +2220,9 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     batch,
     sourcePR,
     batchFinal: finalBatch,
+    authorizeDelivery() {
+      return requireOpenDeliveryIssues(service, ctx, Object.keys(this.batchFinal?.included ?? {}));
+    },
     rejoin,
     bossReplays: new Map(),
     batchRepair: batchProvider(source, workspace.branch),
@@ -2410,7 +2418,10 @@ async function prepareContribution(service, boss, ctx, provider, workspace, conn
   const pr = await lookup();
   requireReplacementPR(ctx.flow, pr, deferred);
   await requireBatchPrerequisites(boss, ctx, [ctx.issue.id], assignment.batch);
-  const authorize = () => authorizeBatchAssignment(service, ctx, workspace, provider);
+  const authorize = async () => {
+    authorizeBatchAssignment(service, ctx, workspace, provider);
+    await requireOpenDeliveryIssues(service, ctx);
+  };
   const contribution = await prepareBatchPR(provider, ctx, connection, assignment, boss.scope.branch, pr, authorize);
   if (contribution) return { ...contribution, deferred };
 }

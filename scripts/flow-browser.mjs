@@ -1033,7 +1033,7 @@ try {
   );
   await check(flowBrowserScenarioNames['--github-issues'], () => {
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
-    return gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot });
+    return gitHubIssuesBrowserChecks({ page, project, service, output, candidate, poll, screenshot });
   });
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({

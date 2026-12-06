@@ -113,7 +113,7 @@ function createGitHubIssueMove({ $, post, escape, moved, notify }) {
   };
 }
 
-window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }) => {
+window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, showWorkflow }) => {
   const panel = $('github-issue-folder');
   const list = $('github-issue-list');
   const detail = $('github-issue-detail');
@@ -161,16 +161,18 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
       current.issues.flatMap((issue) => (issue.children || []).map((child) => [child, issue.number]))
     );
     list.innerHTML =
-      current.issues.map((issue) => issueRow(issue, parents.get(issue.number), current.selected)).join('') ||
+      current.issues.map((issue) => issueRow(current, issue, parents.get(issue.number))).join('') ||
       '<li class="muted">No issues to show.</li>';
   }
 
-  function issueRow(issue, parent, selected) {
+  function issueRow(current, issue, parent) {
     const { number, state } = issue;
+    const href = '?' + new URLSearchParams({ folder: current.folder, githubIssue: number });
     return `<li data-issue="${escape(dragId(number))}" data-github-issue-row draggable="true">
-      <input type="checkbox" value="${escape(number)}" aria-label="Select ${escape(label(issue))}"${selected.has(number) ? ' checked' : ''} />
+      <input type="checkbox" value="${escape(number)}" aria-label="Select ${escape(label(issue))}"${current.selected.has(number) ? ' checked' : ''} />
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub issue" focusable="false"><use href="#github-mark"></use></svg>
-      <button class="small-button" type="button" data-github-number="${escape(number)}">${escape(label(issue))}</button>
+      <a class="small-button" href="${escape(href)}">${escape(label(issue))}</a>
+      <button class="small-button" type="button" data-github-number="${escape(number)}" aria-label="Manage ${escape(label(issue))}">Manage</button>
       <span class="muted">${state === 'closed' ? 'Closed' : 'Open'}${parent ? ` · Sub-issue of #${escape(parent)}` : ''}</span>
     </li>`;
   }
@@ -206,12 +208,18 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     if (active === current) replaceIssues(current, result);
   }
 
-  function setFolder(folder, repository) {
-    const key = JSON.stringify([folder, repository]);
+  async function loadFolder(current, request) {
+    if (!current.requested) return readIssues(current, request);
+    const { issueId } = await request('open-workflow', { number: Number(current.requested) });
+    if (active === current) showWorkflow(issueId);
+  }
+
+  function setFolder(folder, repository, requested) {
+    const key = JSON.stringify([folder, repository, requested]);
     if (key === location) return;
     location = key;
     panel.hidden = !repository;
-    active = repository ? { folder, issues: [], selected: new Set() } : null;
+    active = repository ? { folder, requested, issues: [], selected: new Set() } : null;
     if (!active) return;
     panel.removeAttribute('aria-busy');
     detail.hidden = moveForm.hidden = true;
@@ -219,7 +227,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
     const link = $('github-issue-repository');
     link.textContent = repository;
     link.href = 'https://github.com/' + repository.split('/').map(encodeURIComponent).join('/');
-    void act(readIssues, 'Loading saved issues…');
+    void act(loadFolder, 'Loading GitHub issues…');
   }
 
   function fields(issue = {}) {
@@ -299,17 +307,10 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
   }
 
   function issueDetails(current, issue, comments) {
-    const state =
-      issue.state === 'closed'
-        ? { label: 'Closed', action: 'open', button: 'Reopen issue' }
-        : { label: 'Open', action: 'closed', button: 'Close issue' };
     return `<h2>${escape(label(issue))}</h2>
       <div class="folder-controls">
-        <span>${state.label}</span>
+        <span>${issue.state === 'closed' ? 'Closed' : 'Open'}</span>
         <a href="${$('github-issue-repository').href}/issues/${encodeURIComponent(issue.number)}" target="_blank" rel="noopener noreferrer">Open on GitHub</a>
-        <form data-github-action="state" data-state="${state.action}">
-          <button class="small-button" type="submit">${state.button}</button>
-        </form>
       </div>
       <form data-github-action="edit">${fields(issue)}<button class="small-button" type="submit">Save issue</button></form>
       ${relationships(current, issue)}
@@ -324,7 +325,6 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
   const mutations = {
     create: (form) => ({ fields: editedFields(form) }),
     edit: (form) => ({ fields: editedFields(form) }),
-    state: (form) => ({ fields: { state: form.dataset.state } }),
     comment: (form) => ({ body: new FormData(form).get('body') }),
     'edit-comment': (form) => ({ commentId: Number(form.dataset.commentId), body: new FormData(form).get('body') }),
     attach: (form) => ({ childNumber: Number(new FormData(form).get('childNumber')) }),
@@ -354,7 +354,7 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify }
 
   async function saveIssue(current, request, form) {
     const action = form.dataset.githubAction;
-    const result = await request(action === 'state' ? 'edit' : action, {
+    const result = await request(action, {
       number: current.number,
       ...mutations[action](form),
     });

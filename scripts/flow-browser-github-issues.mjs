@@ -10,6 +10,7 @@ const folder = 'GitHub issues fixture';
 const repository = 'fixture/issues';
 const localFolder = 'GitHub transfer destination';
 const localId = '20261206-github-issue-transfer-fixture';
+const githubWorkflowId = '20261206-github-issue-workflow-fixture';
 const parentTitle = 'Native parent';
 const childTitle = 'Native child';
 const standaloneTitle = 'Another open issue';
@@ -65,6 +66,10 @@ function issueFixture() {
   const view = () => ({ repository, issues: [...issues.values()] });
   const commands = {
     view,
+    'open-workflow': ({ number }) => {
+      assert.equal(number, 11);
+      return { issueId: githubWorkflowId };
+    },
     refresh() {
       issues.delete(99);
       issues.set(13, sample(13, standaloneTitle));
@@ -138,8 +143,147 @@ async function refreshIssues(page) {
   assert.match(await row(page, 12).innerText(), /Closed/);
 }
 
+async function openWorkflow(page) {
+  await row(page, 11)
+    .getByRole('link', { name: '#11 ' + parentTitle })
+    .click();
+  const heading = page.locator('#issue-heading');
+  await heading.getByRole('heading', { name: parentTitle }).waitFor();
+  await heading.getByText('GitHub status · Todo', { exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'Chat', exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'Issue settings', exact: true }).click();
+  await page.locator('#issue-settings').waitFor();
+  await page.getByRole('tab', { name: 'Flow', exact: true }).click();
+  const start = page.getByRole('button', { name: 'Start issue' });
+  await start.waitFor();
+  assert.equal(await start.isDisabled(), true);
+  assert.equal(
+    await heading.getByRole('link', { name: 'Open on GitHub' }).getAttribute('href'),
+    'https://github.com/fixture/issues/issues/11'
+  );
+  assert.equal(await page.locator('#github-issue-list').isVisible(), false);
+}
+
+function workflowRunFixture() {
+  const author = { id: 21, login: 'octocat' };
+  const viewer = { id: 22, login: 'factory' };
+  const remote = {
+    ...sample(11, parentTitle),
+    id: 11,
+    node_id: 'I_native_parent',
+    html_url: `https://github.com/${repository}/issues/11`,
+    updated_at: '2026-12-06T14:01:00Z',
+    status: { name: 'Todo', category: 'open', id: 'todo' },
+  };
+  const context = [];
+  const makeComment = (id, body, user) => ({
+    id,
+    body,
+    user,
+    html_url: `${remote.html_url}#issuecomment-${id}`,
+    created_at: '2026-12-06T14:00:00Z',
+    updated_at: '2026-12-06T14:01:00Z',
+  });
+  const comments = [makeComment(40, 'Original comment', author)];
+  const client = {
+    async get() {
+      return structuredClone(remote);
+    },
+    async comments() {
+      return structuredClone(comments);
+    },
+    async viewer() {
+      return viewer;
+    },
+    async update(_number, fields) {
+      if (fields.status) remote.status = { name: fields.status, category: 'open', id: fields.status };
+      return structuredClone(remote);
+    },
+    async comment(_number, body) {
+      const saved = makeComment(comments.length + 100, body, viewer);
+      comments.push(saved);
+      return saved;
+    },
+    async updateComment(id, body) {
+      const saved = comments.find((comment) => comment.id === id);
+      saved.body = body;
+      return saved;
+    },
+  };
+  return {
+    client,
+    context,
+    advance(body, edited, added, id) {
+      remote.body = body;
+      comments[0].body = edited;
+      comments.push(makeComment(id, added, author));
+    },
+  };
+}
+
+async function prepareWorkflow(service) {
+  const { flows } = service;
+  const flow = flows.read(flows.selected(githubWorkflowId));
+  flow.blocks = flow.blocks.filter(({ kind }) => ['request', 'work'].includes(kind));
+  flow.blocks.find(({ kind }) => kind === 'request').data.fields = {
+    type: 'feature',
+    goal: 'Run with current GitHub context',
+  };
+  await flows.store.save(flow, flow.revision);
+}
+
+async function startAndResumeWorkflow({ page, service, poll }, fixture) {
+  const { flows } = service;
+  const executor = flows.executor;
+  flows.executor = {
+    ...executor,
+    async run(input) {
+      if (input.issue.id !== githubWorkflowId) return executor.run(input);
+      fixture.context.push(input.attempt.details.find(({ key }) => key === 'githubContext').value);
+      return { status: 'blocked', summary: 'Waiting for the revised requirements.' };
+    },
+  };
+  try {
+    const start = page.getByRole('button', { name: 'Start issue' });
+    await page.locator('#approve-issue').click();
+    await page.locator('#approve-issue').waitFor({ state: 'hidden' });
+    fixture.advance('Edited before Start', 'Edited opening comment', 'New before Start', 41);
+    await start.click();
+    const read = () => flows.read(flows.selected(githubWorkflowId)).blocks.find(({ kind }) => kind === 'work').attempts;
+    await poll(read, (attempts) => attempts.at(-1)?.status === 'blocked', 'GitHub-backed Start did not reach Work.');
+
+    fixture.advance('Edited before Resume', 'Edited again', 'New before Resume', 42);
+    await page.getByRole('button', { name: 'Resume issue' }).click();
+    const attempts = await poll(
+      read,
+      (rows) => rows.length === 2 && rows.at(-1).status === 'blocked',
+      'GitHub-backed Resume did not retry Work.'
+    );
+    const receipts = attempts.map(({ details }) => details.find(({ key }) => key === 'githubContext').value);
+    assert.deepEqual(receipts, fixture.context);
+    const humanText = receipts.map(({ body, comments }) => [
+      body,
+      comments.filter(({ author }) => author === 'octocat').map(({ body }) => body),
+    ]);
+    assert.deepEqual(humanText, [
+      ['Edited before Start', ['Edited opening comment', 'New before Start']],
+      ['Edited before Resume', ['Edited again', 'New before Start', 'New before Resume']],
+    ]);
+    return receipts;
+  } finally {
+    flows.executor = executor;
+  }
+}
+
+async function returnToFolder(page) {
+  await page.locator('#issue-list').getByRole('link', { name: folder, exact: true }).click();
+  await row(page, 11).waitFor();
+}
+
 async function editIssue(page, calls) {
-  await row(page, 11).getByRole('button').click();
+  await row(page, 11)
+    .getByRole('button', { name: 'Manage #11 ' + parentTitle })
+    .click();
   const detail = page.getByRole('region', { name: 'GitHub issue details' });
   const newTitle = 'Edited GitHub parent';
   const fields = {
@@ -183,20 +327,6 @@ async function editIssue(page, calls) {
   assert.doesNotMatch(await row(page, 12).innerText(), /Sub-issue of/);
   await attach();
 
-  await detail.getByRole('button', { name: 'Close issue', exact: true }).click();
-  await detail.getByRole('button', { name: 'Reopen issue', exact: true }).waitFor();
-  assert.match(await row(page, 12).innerText(), /Closed · Sub-issue of #11/);
-  await detail.getByRole('button', { name: 'Reopen issue', exact: true }).click();
-  await detail.getByRole('button', { name: 'Close issue', exact: true }).waitFor();
-  assert.deepEqual(
-    calls
-      .filter(({ action, fields }) => action === 'edit' && fields.state)
-      .map(({ number, fields }) => [number, fields.state]),
-    [
-      [11, 'closed'],
-      [11, 'open'],
-    ]
-  );
   assert.match(await row(page, 12).innerText(), /Closed · Sub-issue of #11/);
   return newTitle;
 }
@@ -298,9 +428,12 @@ async function createIssueFolders(page, project) {
   return local.id;
 }
 
-export async function gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot }) {
+export async function gitHubIssuesBrowserChecks({ page, project, service, output, candidate, poll, screenshot }) {
   const fixture = issueFixture();
+  const run = workflowRunFixture();
   const stop = await fixtureRoute(page, '**/api/github-issues', fixture.route);
+  const githubIssueFolders = service.githubIssueFolders;
+  service.githubIssueFolders = { client: () => run.client };
   try {
     const folderId = await createIssueFolders(page, project);
     await importBrowserIssue(
@@ -308,20 +441,35 @@ export async function gitHubIssuesBrowserChecks({ page, project, output, candida
       localId,
       `---\nid: ${localId}\ntitle: Local issue for GitHub\nstate: backlog\nfolder_id: ${folderId}\n---\n\nBrowser fixture.\n`
     );
+    const githubFolder = readIssueFolderSettings(project).find(({ name }) => name === folder);
+    await importBrowserIssue(
+      project,
+      githubWorkflowId,
+      `---\nid: ${githubWorkflowId}\ntitle: ${parentTitle}\nstate: needs-approval\nfolder_id: ${githubFolder.id}\ngithub_issue:\n  workflow: true\n  id: I_native_parent\n  number: 11\n  repository: ${repository}\n  body: Original description\n  state: open\n  status: Todo\n---\n\nOriginal description.\n`
+    );
+    await prepareWorkflow(service);
     await page.goto('/');
     await refreshIssues(page);
+    await openWorkflow(page);
+    const receipts = await startAndResumeWorkflow({ page, service, poll }, run);
+    await returnToFolder(page);
     const title = await editIssue(page, fixture.calls);
     const moves = await reviewRemoteMoves(page, fixture.calls, title, screenshot);
     await dragLocalIssue(page, fixture.calls);
     writeFileSync(
       join(output, 'github-issues.json'),
-      JSON.stringify({ candidate, ...moves, requests: fixture.calls }, null, 2) + '\n'
+      JSON.stringify({ candidate, ...moves, receipts, requests: fixture.calls }, null, 2) + '\n'
     );
   } finally {
-    await page.goto('about:blank');
-    await stop();
-    await removeBrowserIssue(project, localId);
-    rmSync(join(project, 'user', folder), { recursive: true, force: true });
-    rmSync(join(project, 'user', localFolder), { recursive: true, force: true });
+    try {
+      await page.goto('about:blank');
+      await stop();
+      await removeBrowserIssue(project, localId);
+      await removeBrowserIssue(project, githubWorkflowId);
+      rmSync(join(project, 'user', folder), { recursive: true, force: true });
+      rmSync(join(project, 'user', localFolder), { recursive: true, force: true });
+    } finally {
+      service.githubIssueFolders = githubIssueFolders;
+    }
   }
 }

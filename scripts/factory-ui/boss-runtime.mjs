@@ -8,7 +8,7 @@ import { redactValue } from './activity.mjs';
 import { resumeBossRequests } from './boss-chat.mjs';
 import { randomUUID } from 'node:crypto';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BossDelivery } from './boss-delivery.mjs';
 import { runMorningHandoff } from './boss-handoff.mjs';
@@ -203,6 +203,8 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const runner = randomUUID();
   const run = () => {
     if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal));
+    if (existsSync(join(service.root, '.issues', 'github-issues')))
+      dispatch('github-workflows', () => openFlows().syncGitHubWorkflows());
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
     if (canTickFixer(service, manualFixer)) dispatch('fixer', () => service.fixer?.tick());
   };
