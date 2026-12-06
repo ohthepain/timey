@@ -62,7 +62,8 @@ candidate. Preserve the runner's execution order in its `results.json`.
 Record the checkout-local file as top-level
 `"orderedBrowserReplay": {"results":"path/to/results.json"}` even if it failed.
 If you also replayed the same command on a comparison revision, include that
-run's checkout-local `results.json` path as `comparison` in the same object.
+run's checkout-local `results.json` path as `comparison` in the same object
+when that revision registers every scenario and CI-part flag in the command.
 Continue to list the actual passing focused checks in `focusedTests`.
 
 Keep all work inside the saved issue checkout. Preserve unrelated changes. Report actual evidence and uncertainty. Do not turn advice into execution.

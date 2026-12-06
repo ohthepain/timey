@@ -248,7 +248,7 @@ async function resolveTiming(service, directory, entry) {
   }
 }
 
-function investigationText(ctx) {
+export function investigationText(ctx) {
   return [
     ctx.issue.content,
     ...(ctx.attempt.details ?? []).map(({ value }) => (typeof value === 'string' ? value : '')),

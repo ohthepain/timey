@@ -527,11 +527,19 @@ repair controls. Both sections start collapsed every time a folder opens.
 Folder views indent sub-issues under their master without divider lines.
 
 Use **Delete selected** in a folder to review the selected issues. The dialog
-lists the proposals eligible for permanent deletion. Use Tab or Shift+Tab to
+lists the open issues eligible for permanent deletion. Use Tab or Shift+Tab to
 reach a blocked issue and Enter to open its reason. Cancel to keep the selection
-or confirm to delete the listed proposals. Factory checks eligibility again and
-reports any proposals it kept.
+or confirm to delete the listed issues. Factory checks eligibility again and
+reports any issues it kept.
 The issue list shows a spinner beside active issues and clears it when work stops.
+
+Open an issue and choose **Delete issue** to review it individually. You can
+also use **Delete selected** in a folder or in **Issues → Open**. For a paused
+run with managed resources, Delete uses Rewind to close draft PRs and remove
+the run's worktrees and branches before deleting the report. Rewind discards
+uncommitted changes. A cleanup failure keeps the report so you can resolve
+the reported problem and retry. Deleting a master leaves unselected sub-issues
+open. Deleting a sub-issue removes it from its idle master.
 
 **Is default folder** appears first in Folder defaults and never inherits. Exactly one issue folder
 is the default for creation without an explicit destination. Zero or multiple
@@ -678,6 +686,9 @@ as they occur.
 The issue inspector’s **Conversation** tab retains Flow block messages and
 responses from capture through closure. Opening or refreshing either
 conversation view reads saved messages without starting a turn.
+While a Flow block owns the issue, Chat shows the transcript and any mirrored
+Boss exchanges. You can save a draft and send after Flow releases the issue.
+Open a linked **Fixer** chat to read its recovery history.
 
 Paste one or more local report links into Chat to include their
 retained contents in that message. Links to retained report evidence also

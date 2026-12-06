@@ -734,6 +734,14 @@
   display: none;
 }
 
+[data-discuss-actions-locked] [data-discuss-draft-edit],
+[data-discuss-actions-locked] [data-discuss-retry],
+[data-discuss-actions-locked] [data-discuss-queue-remove],
+[data-discuss-actions-locked] [data-discuss-steer],
+[data-discuss-actions-locked] [data-discuss-approval] {
+  display: none;
+}
+
 :where(#sidebar-chats) summary {
   cursor: pointer;
 }

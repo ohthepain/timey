@@ -15,9 +15,18 @@ function reportContext(report) {
 }
 
 function localReportId(link, origin) {
-  const url = URL.parse(link.replace(/[.,!?;:]+$/, ''), origin);
-  if (url?.origin !== origin || !['/', '/api/report-evidence'].includes(url.pathname)) return;
-  return url.searchParams.get('report');
+  const url = URL.parse(link.replace(/[.,!?;:]+$/, ''), origin ?? 'http://127.0.0.1');
+  if (!url) return;
+  if (isLocalReportUrl(url, origin)) return url.searchParams.get('report');
+}
+
+function isLocalReportUrl(url, origin) {
+  return ['/', '/api/report-evidence'].includes(url.pathname) && sameReportOrigin(url, origin);
+}
+
+function sameReportOrigin(url, origin) {
+  if (origin) return url.origin === origin;
+  return ['http:', 'https:'].includes(url.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
 }
 
 function checkedReportContext(store, id) {
@@ -29,9 +38,13 @@ function checkedReportContext(store, id) {
   }
 }
 
-export function linkedReportContext(root, origin, text) {
+export function linkedReportIds(text, origin) {
   const links = text.match(/(?:https?:\/\/|(?<![^\s(])\/(?:api\/report-evidence)?\?)[^\s<>()[\]"`]+/g) ?? [];
-  const ids = [...new Set(links.map((link) => localReportId(link, origin)).filter((id) => /^[a-f0-9]{64}$/.test(id)))];
+  return [...new Set(links.map((link) => localReportId(link, origin)).filter((id) => /^[a-f0-9]{64}$/.test(id)))];
+}
+
+export function linkedReportContext(root, origin, text) {
+  const ids = linkedReportIds(text, origin);
   if (!ids.length) return;
   const store = new InvestigationReports(root);
   const resolved = ids.map((id) => ({ id, report: checkedReportContext(store, id) }));

@@ -162,16 +162,21 @@ test('S3 counts survive a Factory restart and outlive recent request history', (
     beginActivity('s3', 'PutObject', scope)('Failed', { attempts: 1, bytesRead: 0, bytesWritten: 0 });
     flushDiagnosticActivity();
   `);
-  const { s3, recent } = JSON.parse(
+  const { s3, recent, scoped } = JSON.parse(
     run(`
-    import { beginActivity, resetCodexActivity } from ${JSON.stringify(diagnostics)};
+    import { beginActivity, readProjectS3Activity, resetCodexActivity } from ${JSON.stringify(diagnostics)};
     const scope = { project: 'fixture', store: 'artifacts' };
     beginActivity('s3', 'PutObject', scope)('Completed', { attempts: 1, bytesRead: 0, bytesWritten: 64 });
     const diagnostics = resetCodexActivity();
-    console.log(JSON.stringify({ s3: diagnostics.s3, recent: diagnostics.rows.filter(row => row.category === 's3').length }));
+    beginActivity('s3', 'DeleteObject', { project: 'another-project', store: 'artifacts' })('Completed', { attempts: 1, bytesRead: 0, bytesWritten: 0 });
+    const scoped = readProjectS3Activity('fixture');
+    console.log(JSON.stringify({ scoped, s3: diagnostics.s3, recent: diagnostics.rows.filter(row => row.category === 's3').length }));
   `)
   );
   assert.equal(recent, 120);
+  assert.deepEqual(scoped.totals, s3);
+  assert.equal(scoped.recent.length, 40);
+  assert.ok(scoped.recent.every(({ operation }) => ['GetObject', 'PutObject'].includes(operation)));
   assert.deepEqual(s3, [
     {
       project: 'fixture',

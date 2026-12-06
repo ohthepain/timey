@@ -7,6 +7,9 @@ import { requireUnmergedIssue } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { checkedArchivedReport } from './project-archive-deletion.mjs';
 import { startBackgroundAction } from './server-action-inventory.mjs';
+import { stackedMaster } from './stacked-master.mjs';
+import { checkOpenDeletionBeforeRewind } from './stores/deletion.mjs';
+import { discardableWork } from './stores/discard-work.mjs';
 import { deleteRegisteredReport } from './stores/report-access.mjs';
 
 function reviewIssue(service, workflow, { id, location }) {
@@ -17,10 +20,13 @@ function reviewIssue(service, workflow, { id, location }) {
   }
   const issue = workflow.selected(id);
   requireThat(issue.location === 'open' && !issue.closed, 'Only archived or open issues can be deleted here.');
-  requireThat(!issueHasActiveWork(service, id), 'Wait for this issue’s active operation to finish.');
+  requireIdle(service, workflow, id);
   const flow = workflow.read(issue);
-  requireThat(!flowWorkspace(service, flow), 'This issue has a workspace that needs cleanup first.');
+  requireThat(!flow.closing, 'Finish the issue’s closure before deleting it.');
   const masterId = workflow.groups.masterId(id);
+  const rewind = Boolean(
+    flow.discarding || flowWorkspace(service, flow) || (stackedMaster(issue) && discardableWork(flow))
+  );
   return {
     id,
     location,
@@ -29,7 +35,15 @@ function reviewIssue(service, workflow, { id, location }) {
     revision: flow.revision,
     masterId,
     proposal: issue.state === 'needs-approval',
+    rewind,
   };
+}
+
+function requireIdle(service, workflow, id) {
+  requireThat(
+    !issueHasActiveWork(service, id) && !['playing', 'waiting'].includes(workflow.autoplay?.get(id)?.mode),
+    'Wait for this issue’s active operation to finish.'
+  );
 }
 
 function rowBasis(row) {
@@ -41,6 +55,11 @@ async function reviewSelectionIssue(service, workflow, entry) {
   if (row.location === 'archive') return row;
   await reviewEditableIssue(service, workflow, row.id);
   if (row.masterId) await reviewMaster(service, workflow, row.masterId);
+  const current = reviewIssue(service, workflow, entry);
+  requireThat(
+    rowBasis(current) === rowBasis(row),
+    'This issue changed during review. Review it again before deleting.'
+  );
   return row;
 }
 
@@ -55,12 +74,13 @@ async function reviewMaster(service, workflow, masterId) {
   requireThat(!service.sharedIssues, 'Detach this issue before deleting it from the shared Git queue.');
   const master = workflow.selected(masterId);
   requireThat(workflow.groups.canDetach(master), 'Wait for the master issue’s active operation to finish.');
+  requireIdle(service, workflow, masterId);
   await reviewEditableIssue(service, workflow, masterId);
 }
 
 function reviewedIssue(row) {
-  const { id, title, masterId } = row;
-  return { id, title, masterId, basis: rowBasis(row) };
+  const { id, title, masterId, rewind } = row;
+  return { id, title, masterId, rewind, basis: rowBasis(row) };
 }
 
 async function reviewSelection(service, workflow, selected) {
@@ -85,12 +105,23 @@ async function deleteIssue(service, workflow, row) {
     await deleteArchivedIssueReport(service.root, row.id, content);
     return 'deleted';
   }
-  if (row.proposal && !row.masterId) return deleteProposal(workflow, row);
+  if (row.proposal && !row.masterId && !row.rewind) return deleteProposal(workflow, row);
+  requireThat(
+    service.sharedIssues || service.projectStores,
+    'The project Issue Store is required to delete an open issue.'
+  );
   const issue = workflow.selected(row.id);
   requireThat(digest(issue.content) === row.reportBasis, 'The issue report changed. Review it again before deleting.');
+  let revision = row.revision;
+  if (row.rewind) {
+    if (service.projectStores) await checkOpenDeletionBeforeRewind(service.projectStores, row);
+    requireIdle(service, workflow, row.id);
+    const flow = workflow.read(issue);
+    requireThat(flow.revision === row.revision, 'This issue changed after review. Review it again before deleting.');
+    revision = (await workflow.rewindIssueRun(issue, flow, { deleting: true })).revision;
+  }
   if (service.sharedIssues) return deletionPublication(service.sharedIssues.deleteProposal(issue));
-  requireThat(service.projectStores, 'The project Issue Store is required to delete an open issue.');
-  await deleteRegisteredReport(service.root, issue, 'open', row.revision, row.masterId);
+  await deleteRegisteredReport(service.root, issue, 'open', revision, row.masterId);
   const children = groupChildren(issue).map(({ id }) => id);
   if (children.length) await service.projectStores.refresh({ issueIds: children });
   if (row.masterId) workflow.pause(row.masterId, 'A deleted sub-issue was removed from the master.');

@@ -170,6 +170,37 @@ export function observeActivity(category, operation, details, work) {
     );
 }
 
+const s3TotalsQuery = `SELECT project, store, operation, calls, attempts, failures,
+  bytes_read AS bytesRead, bytes_written AS bytesWritten FROM s3_activity_totals`;
+
+export function readProjectS3Activity(projectId) {
+  try {
+    flush();
+    const db = activityStore();
+    return {
+      sampledAt: new Date().toISOString(),
+      totals: db.prepare(s3TotalsQuery + ' WHERE project = ? ORDER BY store, operation').all(projectId),
+      recent: db
+        .prepare(`
+        SELECT id,
+          json_extract(details, '$.store') AS store,
+          json_extract(details, '$.operation') AS operation,
+          json_extract(details, '$.startedAt') AS startedAt,
+          json_extract(details, '$.durationMs') AS durationMs,
+          json_extract(details, '$.status') AS status,
+          json_extract(details, '$.attempts') AS attempts,
+          json_extract(details, '$.bytesRead') AS bytesRead,
+          json_extract(details, '$.bytesWritten') AS bytesWritten
+        FROM diagnostic_activity WHERE category = 's3' AND json_extract(details, '$.project') = ?
+        ORDER BY id DESC LIMIT 40
+      `)
+        .all(projectId),
+    };
+  } catch {
+    return { unavailable: true };
+  }
+}
+
 export function readDiagnosticActivity() {
   try {
     flush();
@@ -178,9 +209,7 @@ export function readDiagnosticActivity() {
       codexTotal: activityStore().prepare('SELECT total FROM codex_activity_totals WHERE id = 1').get().total,
       stores: Object.fromEntries(storeCounters),
       s3: activityStore()
-        .prepare(`SELECT project, store, operation, calls, attempts, failures,
-          bytes_read AS bytesRead, bytes_written AS bytesWritten
-          FROM s3_activity_totals ORDER BY project, store, operation`)
+        .prepare(s3TotalsQuery + ' ORDER BY project, store, operation')
         .all(),
       rows: activityStore()
         .prepare('SELECT id, category, details FROM diagnostic_activity ORDER BY id DESC')

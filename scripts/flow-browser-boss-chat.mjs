@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { discussChatIndex } from './factory-ui/project-discuss.mjs';
+import { discussChatIndex, recordFixerMessage } from './factory-ui/project-discuss.mjs';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -656,6 +656,39 @@ async function checkBatchMergeNotice({ page, notice, phase, issueIds, pr, href, 
   return { phase, text, issues, prUrl, prPageText: prContent };
 }
 
+async function assertLockedIssueHistory({ page, service, fixture, route, exchange, poll, screenshot }) {
+  const { id: issueId, issueNumber, title: issueTitle } = fixture.issue;
+  const assignment = { id: 'browser-lock', issueId, issueNumber, issueTitle };
+  const fixerMessage = 'Fixer retained the failed Work attempt.';
+  recordFixerMessage(service.projectDiscuss, assignment, { id: 'fixer-browser-note', text: fixerMessage });
+  service.flows.flowBuilds.set(issueId, Date.now());
+  try {
+    await page.goto(route);
+    await displayedExchange(page, poll, 'issue', exchange);
+    await page.locator('#issue-chat-lock').waitFor();
+    const send = page.locator('#issue-discuss-send');
+    assert.equal(await send.isDisabled(), true);
+    const origin = new URL(page.url()).origin;
+    const rejected = await page.request.post(origin + '/api/issue-discuss-action', {
+      headers: { origin, 'x-factory-action': 'manual' },
+      data: { issueId, action: 'send', text: 'Do not start a turn while Flow owns the issue.' },
+    });
+    assert.equal(rejected.ok(), false);
+    assert.match((await rejected.json()).error, /A flow block owns this issue/);
+    await screenshot('locked-issue-boss-history');
+    await page.getByRole('navigation', { name: 'Issue conversations' }).getByRole('link', { name: /Fixer/ }).click();
+    await page.locator('#issue-discuss-messages').getByText(fixerMessage).waitFor();
+    assert.equal(await page.locator('#issue-discuss-form').isVisible(), false);
+    await screenshot('locked-issue-fixer-history');
+    await page.getByRole('link', { name: 'Issue chat', exact: true }).click();
+    await page.locator('#issue-chat-lock').waitFor();
+  } finally {
+    service.flows.flowBuilds.delete(issueId);
+  }
+  await page.locator('#issue-chat-lock').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#issue-discuss-send').isEnabled(), true);
+}
+
 export async function bossConversationBrowserChecks({ page, service, poll, output, screenshot, sourceCommit }) {
   await page.goto('/?projectTab=discuss&conversation=project-discussion');
   await page.locator('#discuss-draft').waitFor();
@@ -686,6 +719,15 @@ export async function bossConversationBrowserChecks({ page, service, poll, outpu
   });
   await boss.finish('boss-conversation-merge');
   const retained = await reopenTranscripts(page, poll, routes, exchanges, screenshot);
+  await assertLockedIssueHistory({
+    page,
+    service,
+    fixture,
+    route: routes.issue,
+    exchange: exchanges[0],
+    poll,
+    screenshot,
+  });
   for (let index = 0; index < 24; index++) {
     await recordAutoRestartAnnouncement(
       boss.store,

@@ -1000,6 +1000,8 @@ the selection, and retain per-issue outcomes and existing publication safeguards
 `flow-investigation-actions.mjs` owns the repository-bound Actions read tool,
 retained Verify timings and short-window retry. `flow-fixer.mjs` and
 `fixer-runtime.mjs` keep the saved probe and resume the exact inquiry.
+`flow-investigation-local-evidence.mjs` gives Investigate linked retained
+reports and project-scoped S3 activity through Factory's tool registry.
 `investigation-adoption.mjs` recognizes idle standard legacy layouts and preserves
 original inquiry IDs and saved creation receipts. Execution order uses the saved
 block array. Output dependencies point to the inquiry, so report presentation

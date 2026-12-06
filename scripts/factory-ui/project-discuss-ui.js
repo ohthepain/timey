@@ -134,6 +134,8 @@
       timer;
     let available = !initialConversation;
     const session = () => data?.selected;
+    const actionsLocked = () => options.readOnly || session()?.flowLocked;
+    const canAct = () => available && !actionsLocked();
     const noteTitle = () => (session()?.noteContext ? session().title : '');
 
     const canDeleteAndAdvance = () => session()?.recommendations?.some(({ id }) => id === 'dnextnote');
@@ -348,7 +350,7 @@
       }
     }
     function action(name, fields = {}) {
-      return available ? enqueueAction(name, fields) : Promise.resolve(null);
+      return canAct() ? enqueueAction(name, fields) : Promise.resolve(null);
     }
     async function enqueueAction(name, fields) {
       const requested = selectedId;
@@ -618,6 +620,7 @@
     function updateControls() {
       const current = session() || {};
       const active = running(current.status);
+      root.toggleAttribute('data-discuss-actions-locked', Boolean(actionsLocked()));
       syncResponseLine(active);
       const editingDisabled = !available || creating;
       const busy = pending || creating;
@@ -627,9 +630,9 @@
       byId('discuss-new').disabled = busy;
       for (const tab of byId('discuss-conversation-tabs').querySelectorAll('button')) tab.disabled = busy;
       byId('discuss-resume').hidden = !['paused', 'interrupted', 'stopped'].includes(current.status);
-      byId('discuss-resume').disabled = pending;
       const send = byId('discuss-send');
-      send.disabled = !available || busy;
+      send.disabled = !canAct() || busy;
+      byId('discuss-resume').disabled = send.disabled;
       send.dataset.discussAction = active ? 'stop' : 'send';
       send.title = active ? 'Stop response' : 'Send message';
       send.setAttribute('aria-label', send.title);
@@ -741,7 +744,7 @@
     }
     async function submit(event) {
       event?.preventDefault();
-      if (!available || (!draft.value.trim() && !attachments.length)) return;
+      if (!canAct() || (!draft.value.trim() && !attachments.length)) return;
       clearTimeout(timer);
       const conversationId = selectedId;
       const submitted = {

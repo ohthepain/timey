@@ -1289,6 +1289,9 @@
           >
             Delete
           </button>
+          <button class="environment-chip issue-delete-control" id="delete-issue" type="button" hidden>
+            Delete issue
+          </button>
           <select class="environment-chip" id="issue-archive-menu" aria-label="Archive" hidden>
             <option value="" disabled selected>Archive</option>
             <option value="archive">Archive issue</option>
@@ -1969,6 +1972,10 @@
         </div>
         <section id="issue-discuss-panel" role="tabpanel" aria-labelledby="issue-tab-chat" hidden>
           <h2 id="issue-fixer-title" hidden></h2>
+          <nav id="issue-related-chats" aria-label="Issue conversations" hidden></nav>
+          <p id="issue-chat-lock" class="muted" role="status" hidden>
+            Flow owns this issue. You can read the chat and save a draft. Sending resumes when Flow releases the issue.
+          </p>
           <p id="issue-discuss-error" role="alert" hidden></p>
           <details id="reopen-feedback" hidden>
             <summary>Save agreed follow-up feedback</summary>

@@ -49,8 +49,11 @@ from the same selection, including a proposal that becomes busy while the dialog
 is open.
 It waits for the dialog to finish refreshing the folder before opening the
 result's blocked reason by keyboard.
-The disposable browser fixture saves `folder-delete-selection.json` and
-screenshots of the review and result.
+It also deletes a selected master and sub-issue together, preserves an unmanaged
+checkout, and deletes an open issue from its own page. The disposable browser
+fixture saves `folder-delete-selection.json` and screenshots of the review and
+result. `node scripts/flow-browser.mjs --project-issues` also verifies that bulk
+deletion of a progressed master removes its managed worktree and branch.
 
 `node scripts/flow-browser.mjs --project-night` opens planning from the Night Run
 draft and a folder toolbar. It uses a fixture provider across two folders,
@@ -82,6 +85,9 @@ while the transcript refreshes, and opens the PR link in both notices for a
 two-issue batch. The PR page is a browser fixture. The run also hovers over a Discuss
 reply and checks the order and behavior of its message actions. It saves
 `boss-conversation-proof.json`, `ai-text-controls.json`, and screenshots.
+The Boss conversation check opens an issue chat while Flow owns the issue,
+reads its Boss and Fixer history, and checks that sending is blocked until the
+lock clears.
 
 `node scripts/flow-browser.mjs --issue-discuss --project-discuss` checks chat
 times and day dividers across local midnight in Los Angeles. The issue chat uses
@@ -1093,6 +1099,9 @@ flag registered in the candidate commit's `scripts/browser-scenario-policy.mjs`.
 Register flags as quoted keys in the `flowBrowserScenarioNames` object. Factory
 reads that declaration and the quoted flags in the candidate's
 `flowBrowserCiParts = new Set([...])` during Work and publication validation.
+An optional ordered Work replay comparison must support the same command. If
+its revision lacks a scenario or CI-part flag, Work records the reason it
+cannot compare the runs and retains the candidate replay with its actual outcome.
 Each focused command still requires a named scenario and accepts at most one
 CI-part flag. You can add
 `--reverse-fixture-scenarios` to change fixture order.

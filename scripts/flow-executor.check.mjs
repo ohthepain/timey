@@ -1001,7 +1001,7 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
       const { definitions, invoke } = f.connection.blockTools;
       assert.deepEqual(
         definitions.map(({ name }) => name),
-        ['github_actions_read']
+        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics']
       );
       const read = await invoke('github_actions_read', request);
       if (read.status === 'retrying')
@@ -1023,6 +1023,70 @@ void test('Investigate continues its read-only turn after Factory recovers an Ac
   assert.notEqual(result.status, 'blocked');
   assert.match(result.output, /Independent fixture checks passed[\s\S]+run passed/);
   assert.equal(reads, 2);
+});
+
+void test('Investigate reads linked report evidence and S3 counters without a sandbox network request', async (t) => {
+  const reportId = 'a'.repeat(64);
+  const content = '<article><h1>Checkpoint traffic</h1><p>Measure before changing publication.</p></article>';
+  const f = fixture(t, {
+    investigationEvidence: {
+      readS3(projectId) {
+        assert.match(projectId, /^local-/);
+        return { totals: [{ operation: 'PutObject', calls: 7, bytesWritten: 420 }], recent: [] };
+      },
+    },
+    async respond() {
+      const { definitions, invoke } = f.connection.blockTools;
+      assert.deepEqual(
+        definitions.map(({ name }) => name),
+        ['factory_investigation_report', 'factory_s3_diagnostics']
+      );
+      const report = await invoke('factory_investigation_report', { reportId });
+      assert.equal(report.status, 'retained-output');
+      assert.equal(report.content, content);
+      assert.equal(report.sha256, digest(content));
+      const diagnostics = await invoke('factory_s3_diagnostics', {});
+      assert.equal(diagnostics.totals[0].bytesWritten, 420);
+      await assert.rejects(() => invoke('factory_investigation_report', { reportId: 'b'.repeat(64) }), /linked/);
+      return 'Verified retained report and live request counters.';
+    },
+  });
+  f.flow.routeType = 'investigation';
+  f.issue.content = `Investigation report: http://127.0.0.1:4317/?projectTab=reports&report=${reportId}`;
+  const flow = join(f.root, '.issues/flows/source-issue');
+  const evidence = join(f.root, '.issues/factory-ui/flow-evidence/report-attempt');
+  mkdirSync(flow, { recursive: true });
+  mkdirSync(evidence, { recursive: true });
+  const path = join(evidence, 'report.html');
+  writeFileSync(path, content);
+  writeFileSync(
+    join(flow, 'flow.json'),
+    JSON.stringify({
+      issueId: 'source-issue',
+      blocks: [
+        {
+          kind: 'generate-report',
+          attempts: [
+            {
+              id: 'report-attempt',
+              status: 'completed',
+              artifacts: {
+                values: { reportId, reportTitle: 'Checkpoint traffic' },
+                files: { report: { path, sha256: digest(content) } },
+              },
+            },
+          ],
+        },
+      ],
+    })
+  );
+  const result = await f.run('investigate');
+  assert.equal(f.calls.find(({ method }) => method === 'start').sandbox, 'read-only');
+  assert.match(result.output, /Verified retained report and live request counters/);
+  const snapshot = result.evidence.find(({ key }) => key === 'factoryInvestigationEvidence');
+  const retained = readFileSync(snapshot.path);
+  assert.equal(digest(retained), snapshot.sha256);
+  assert.equal(JSON.parse(retained)[1].result.totals[0].bytesWritten, 420);
 });
 
 test('legacy work and queued prompts prevent model or checkout startup', async (t) => {
@@ -1611,6 +1675,21 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   const { checkout } = f.flow.workspace;
   const registry = join(checkout, 'scripts', 'browser-scenario-policy.mjs');
   mkdirSync(dirname(registry), { recursive: true });
+  writeFileSync(registry, `const flowBrowserScenarioNames = { '--local-notes': '${observer}' };`);
+  gitAt(checkout, 'add', 'scripts');
+  gitAt(checkout, 'commit', '-qm', 'Commit browser comparison without the new scenario');
+  const baseline = identity(checkout);
+  const baselineResults = '.issues/replay-baseline.json';
+  writeFileSync(
+    join(checkout, baselineResults),
+    JSON.stringify({
+      candidate: { revision: baseline.head, tree: baseline.tree, clean: true },
+      command,
+      results: [{ name: observer, passed: false }],
+      passed: false,
+      failure: 'Unexpected HTTP 400',
+    })
+  );
   writeFileSync(
     registry,
     `const flowBrowserScenarioNames = { '--local-notes': '${observer}', '--pinned-chat-composer': '${emitter}' };`
@@ -1638,11 +1717,13 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
       '```flow-result\n' + JSON.stringify({ focusedTests, orderedBrowserReplay: { results, comparison } }) + '\n```'
     );
   }
-  f.connection.turn = async () => workReport(false);
+  f.connection.turn = async () => workReport(false, baselineResults);
   const work = await f.run('work');
   const replay = work.result.orderedBrowserReplay;
   assert.deepEqual(work.result.focusedTests, focusedTests);
   assert.deepEqual(replay.candidate, failed);
+  assert.equal(replay.comparison, undefined);
+  assert.match(replay.comparisonUnavailable, /--pinned-chat-composer/);
   assert.deepEqual(replay.firstUnexpectedResponse, { scenario: emitter, status: 400, path });
   assert.match(work.summary, /Pinned chat composer.*HTTP 400/);
   const workBlock = {

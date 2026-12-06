@@ -598,6 +598,26 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     host.replaceWith(fresh);
   }
 
+  function renderIssueChatLinks(id, fixer, session) {
+    const nav = $('issue-related-chats');
+    const links = fixer
+      ? [{ title: 'Issue chat' }]
+      : (session?.fixerChats || []).map(({ id, title }) => ({ conversation: id, title }));
+    nav.hidden = !links.length;
+    window.timeyView.render(
+      nav,
+      links
+        .map(({ conversation, title }) => {
+          const query = new URLSearchParams({ issue: id, chat: 'issue' });
+          if (conversation) query.set('conversation', conversation);
+          return `<a class="small-button" href="/?${escape(query.toString())}">${escape(title)}</a>`;
+        })
+        .join(''),
+      'issue-related-chats:' + id
+    );
+    $('issue-chat-lock').hidden = fixer || !session?.flowLocked;
+  }
+
   async function mountIssueDiscuss(id) {
     const error = $('issue-discuss-error');
     const fixer = fixerConversationFromUrl();
@@ -612,6 +632,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         dock: fixer ? undefined : composerDock,
         workspaceChat: fixer ? undefined : { kind: 'issue', ownerId: id, context: state.view.issue.title },
         initialConversation: conversation,
+        onSession: (session) => {
+          if (discussIssue === id) renderIssueChatLinks(id, fixer, session);
+        },
         ...(fixer && {
           exactConversation: fixer,
           readOnly: true,
@@ -743,6 +766,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (id === discussIssue) return;
     destroyIssueDiscuss();
     $('issue-fixer-title').hidden = true;
+    $('issue-related-chats').hidden = true;
+    $('issue-chat-lock').hidden = true;
     $('reopen-feedback').open = false;
     $('reopen-feedback-form').reset();
     discussIssue = id;
@@ -1221,6 +1246,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       $(id).hidden = !pending;
       $(id).disabled = busy;
     }
+    $('delete-issue').hidden = issue?.location !== 'open' || closed || pending;
+    $('delete-issue').disabled = busy || Boolean(issue?.readOnly);
     const routeAction = playbackAction(state.view?.flow?.blocks || []);
     $('close-with-reason').hidden =
       !issue ||
@@ -1820,9 +1847,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       .join('');
   }
 
-  async function reviewFolderDeletion() {
+  function reviewFolderDeletion() {
     const selection = folderSelection;
     const issues = state.index.issues.filter((issue) => selection.issueIds.has(issue.id) && folderIssueInView(issue));
+    return reviewIssueDeletion(issues, selection);
+  }
+
+  async function reviewIssueDeletion(issues, selection) {
     const selected = issues.map(({ id }) => ({ id, location: 'open' }));
     if (!selected.length) return;
     const dialog = $('folder-delete-issues');
@@ -1833,6 +1864,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const review = (folderDeletionReview = Symbol());
     const entries = new Map(issues.map((issue) => [issue.id, issue]));
     const labels = new Map(issues.map((issue) => [issue.id, issueLabel(issue)]));
+    $('folder-delete-issues-heading').textContent = selection
+      ? 'Permanently delete selected issues'
+      : 'Permanently delete issue';
     status.textContent = 'Checking the selected issues…';
     eligible.hidden = true;
     confirm.hidden = true;
@@ -1845,29 +1879,35 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       if (!dialog.open || review !== folderDeletionReview) return;
       for (const { id, title } of preview.issues) labels.set(id, issueLabel({ ...entries.get(id), title }));
       status.textContent = preview.issues.length
-        ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.'
+        ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.' +
+          (preview.issues.some(({ rewind }) => rewind)
+            ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
+            : '')
         : 'None of the selected issues can be deleted.';
       eligible.querySelector('ul').innerHTML = preview.issues
-        .map(({ id }) => `<li>${escape(labels.get(id))}</li>`)
+        .map(
+          ({ id, masterTitle, rewind }) =>
+            `<li>${escape(labels.get(id))}${rewind ? ' · Rewind before deletion' : ''}${masterTitle ? ` · Removed from ${escape(masterTitle)}` : ''}</li>`
+        )
         .join('');
       eligible.hidden = confirm.hidden = !preview.issues.length;
       renderFolderDeletionBlocked(preview.blocked, labels);
       confirm.onclick = () => {
-        if (selection !== folderSelection) {
-          status.textContent = 'The folder view changed. Review the current selection before deleting.';
+        if (selection ? selection !== folderSelection : state.issueId !== selected[0].id) {
+          status.textContent = 'The current view changed. Review the selection before deleting.';
           confirm.hidden = true;
           return;
         }
         confirm.onclick = null;
-        const confirmed = preview.issues.map(({ id, basis }) => ({ id, location: 'open', basis }));
-        void applyFolderDeletion(selection, confirmed, preview.blocked, labels);
+        const confirmed = preview.issues.map(({ id, basis, masterId }) => ({ id, location: 'open', basis, masterId }));
+        void applyIssueDeletion(selection, confirmed, preview.blocked, labels);
       };
     } catch (error) {
       if (dialog.open && review === folderDeletionReview) status.textContent = error.message;
     }
   }
 
-  async function applyFolderDeletion(selection, selected, blocked, labels) {
+  async function applyIssueDeletion(selection, selected, blocked, labels) {
     const status = $('folder-delete-status');
     const dismiss = $('folder-delete-dismiss');
     $('folder-delete-confirm').hidden = true;
@@ -1877,12 +1917,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     try {
       const { results } = await post('project-issue-deletion', { action: 'delete', partial: true, selected });
       const deleted = results.filter(({ status }) => status === 'deleted');
-      for (const { id } of deleted) selection.issueIds.delete(id);
+      for (const { id } of deleted) selection?.issueIds.delete(id);
       status.textContent = `Deleted ${deleted.length} ${deleted.length === 1 ? 'issue' : 'issues'}.`;
       const kept = results
         .filter(({ status }) => status !== 'deleted')
         .map(({ id, reason }) => ({ id, reason: reason || 'Deletion is awaiting review.' }));
       renderFolderDeletionBlocked([...blocked, ...kept], labels);
+      if (!selection && deleted.some(({ id }) => id === state.issueId)) selectIssue(null);
       await load(true);
     } catch (error) {
       status.textContent = error.message;
@@ -5808,6 +5849,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   $('skip-retro').addEventListener('click', () => runClosureRecovery('skip-retro'));
   $('approve-issue').addEventListener('click', async () => {
     if (await action('approve-issue')) void load(true);
+  });
+  $('delete-issue').addEventListener('click', () => {
+    if (state.view?.issue) void reviewIssueDeletion([state.view.issue]);
   });
   $('delete-pending-issue').addEventListener('click', async (event) => {
     const issue = state.view?.issue;

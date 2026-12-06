@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { flowBrowserOrderModifier } from '../browser-scenario-policy.mjs';
 import { git, requireThat } from './common.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
@@ -7,29 +9,43 @@ export function orderedWorkReplay(workspace, head, file, comparison) {
   const replay = readReplay(workspace, file);
   requireThat(replay.candidate.head === head, 'The ordered replay must run on the committed Work candidate.');
   if (!comparison) return replay;
-  const baseline = readReplay(workspace, comparison);
-  requireThat(sameReplayCommand(replay, baseline), 'The comparison must use the same ordered replay command.');
-  return { ...replay, comparison: baseline };
+  const baseline = readReplay(workspace, comparison, replay.command);
+  return baseline.comparisonUnavailable ? { ...replay, ...baseline } : { ...replay, comparison: baseline };
 }
 
-function readReplay({ checkout }, results) {
+function readReplay({ checkout }, results, expectedCommand) {
   const data = JSON.parse(readFileSync(results.path, 'utf8'));
   const candidate = replayIdentity(checkout, data.candidate);
-  const command = orderedCommand(checkout, candidate.head, data.command);
+  const policy = candidateBrowserTestPolicy(checkout, candidate.head);
+  const unavailable = unavailableComparisonFlags(data.command, expectedCommand, policy);
+  if (unavailable.length)
+    return {
+      comparisonUnavailable: `Comparison revision ${candidate.head} does not register ${unavailable.join(', ')}.`,
+    };
+  const command = orderedCommand(data.command, policy);
+  return { candidate, command, ...replayOutcome(data), results };
+}
+
+function replayOutcome(data) {
   const { passed, results: scenarios, failure, firstUnexpectedResponse } = data;
   requireThat(
     typeof passed === 'boolean' && validReplayOutcome(data),
     'The ordered replay must contain the browser runner’s outcome and executed scenarios.'
   );
   return {
-    candidate,
-    command,
     exit: passed ? 0 : 1,
     scenarios: scenarios.map(({ name, passed }) => ({ name, passed })),
     failure: typeof failure === 'string' ? failure.split(/\n\s+at /)[0]?.slice(0, 2000) : undefined,
     firstUnexpectedResponse,
-    results,
   };
+}
+
+function unavailableComparisonFlags(command, expected, policy) {
+  if (!expected) return [];
+  requireThat(isDeepStrictEqual(command, expected), 'The comparison must use the same ordered replay command.');
+  return command
+    .slice(2)
+    .filter((flag) => flag !== flowBrowserOrderModifier && !policy.isSelector(flag) && !policy.isCiPart(flag));
 }
 
 function replayIdentity(checkout, { revision: head, tree, clean } = {}) {
@@ -40,8 +56,7 @@ function replayIdentity(checkout, { revision: head, tree, clean } = {}) {
   return { head, tree };
 }
 
-function orderedCommand(checkout, head, argv) {
-  const policy = candidateBrowserTestPolicy(checkout, head);
+function orderedCommand(argv, policy) {
   const [command] = normalizeFocusedTests([argv], policy);
   requireThat(
     command[0] === 'node' &&
@@ -63,10 +78,6 @@ function successfulScenarios(results) {
 
 function validScenario(entry) {
   return typeof entry?.name === 'string' && typeof entry.passed === 'boolean';
-}
-
-function sameReplayCommand(left, right) {
-  return JSON.stringify(left.command) === JSON.stringify(right.command);
 }
 
 function workReplayHistory(blocks) {

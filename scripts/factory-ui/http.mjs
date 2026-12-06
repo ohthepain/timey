@@ -224,7 +224,7 @@ function authorize(request, token, port) {
 }
 function handlesOwnIssueState(path, action) {
   if (['/api/flow-action', '/api/issue-storage-move', '/api/issue-store-recovery'].includes(path)) return true;
-  return path === '/api/issue-discuss-action' && ['draft', 'settings'].includes(action);
+  return path === '/api/issue-discuss-action' && ['create', 'draft', 'settings'].includes(action);
 }
 
 function requireFlowIdle(service, path, value) {
@@ -328,11 +328,28 @@ function issueDiscussOwner(service, issueId) {
   return { kind: 'issue', issueId: flows(service).selected(issueId).id };
 }
 
-function issueDiscussAction(service, value, origin) {
+function issueDiscussState(service, ownership, view) {
+  if (!view.selected) return view;
+  return {
+    ...view,
+    selected: {
+      ...view.selected,
+      flowLocked: flowOwnsIssue(service, ownership.issueId),
+      fixerChats: view.conversations.filter(({ id }) => id.startsWith('fixer-')),
+    },
+  };
+}
+
+async function issueDiscussView(service, issueId, conversation) {
+  const ownership = issueDiscussOwner(service, issueId);
+  return issueDiscussState(service, ownership, await discussView(service, conversation, ownership));
+}
+
+async function issueDiscussAction(service, value, origin) {
   const { action, issueId } = value;
   const ownership = issueDiscussOwner(service, issueId);
   requireThat(!['close', 'delete-note'].includes(action), 'Issue discussion remains attached to its issue.');
-  return projectDiscuss(service).action(
+  const view = await projectDiscuss(service).action(
     { ...value, ...(action === 'create' && { requestId: 'issue-' + ownership.issueId }) },
     {
       ownership,
@@ -343,6 +360,7 @@ function issueDiscussAction(service, value, origin) {
       },
     }
   );
+  return issueDiscussState(service, ownership, view);
 }
 
 function owningNightRun(service, issueId) {
@@ -1017,7 +1035,7 @@ async function read(service, request, response, owner) {
     '/api/chat-index': () => discussChatIndex(projectDiscuss(service)),
     '/api/boss-chat': () => bossView(service),
     '/api/boss-branches': () => bossBranches(service),
-    '/api/issue-discuss': () => discussView(service, conversation, issueDiscussOwner(service, issue(selectedIssue))),
+    '/api/issue-discuss': () => issueDiscussView(service, issue(selectedIssue), conversation),
     '/api/folder-discuss': () => {
       const discussion = folderDiscussion(service, Object.fromEntries(url.searchParams));
       return projectDiscuss(service).view(

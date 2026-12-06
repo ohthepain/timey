@@ -47,6 +47,14 @@ hour and continue the blocked Investigate block once access returns. Missing
 permissions, empty history, and absent or expired evidence are reported as
 observations. They do not start automatic recovery.
 
+Investigate reads linked Factory reports and current project S3 counters
+through server tools. Factory verifies the report's digest and can recover the
+original content from the exact completed Generate report attempt when the
+publication record is missing. It retains what the tools returned with the
+investigation. S3 counters come from the runner's telemetry database and
+describe observed operations. Live restores and interruption checks still
+require an authorized disposable environment.
+
 Skills choose how to save their originals. Guarded output tools register retained
 reports and approval-needed issue creations. Timey copies report content and
 supporting evidence before deleting the disposable inquiry checkout. Evidence

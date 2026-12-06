@@ -197,9 +197,9 @@ function requireDeletionTarget(current, { expectedRevision, expectedFlowRevision
   if (purpose !== 'archive') requireUnmergedDeletion(current.flow);
 }
 
-function requireOpenDeletion(current, expectedFlowRevision) {
+function requireOpenDeletion(current, expectedFlowRevision, rewinding = false) {
   assertStoreState(
-    current.location === 'open' && !current.flow?.workspace,
+    current.location === 'open' && (rewinding || !current.flow?.workspace),
     'STORE_CONFLICT',
     'Choose an open issue without a workspace.'
   );
@@ -796,6 +796,20 @@ async function requireIdleForDeletion(coordination, issueId) {
       'STORE_PENDING',
       `Reconcile the pending ${pending.kind} operation (${pending.id}) before permanently deleting evidence.`
     );
+}
+
+export async function checkOpenDeletionBeforeRewind(project, { id, revision, reportBasis, masterId }) {
+  await requireIdleForDeletion(project.coordination);
+  const issue = await project.readIssue(id);
+  requireOpenDeletion(issue, revision, true);
+  assertStoreState(
+    createHash('sha256').update(issue.report).digest('hex') === reportBasis,
+    'STORE_CONFLICT',
+    'The issue report changed. Review it again before deleting.'
+  );
+  requireUnmergedDeletion(issue.flow);
+  await requireNoIncoming(project, id, masterId);
+  await indexedRetentionForDeletion(project, issue);
 }
 
 export async function deleteIssue(

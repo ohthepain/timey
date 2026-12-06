@@ -345,13 +345,16 @@
             const preview = await request('project-issue-deletion', { action: 'preview', selected, partial: true });
             if (!dialog.open || review !== deletionReview) return;
             status.textContent =
-              'This permanently deletes the eligible issues and removes them from their masters. Evidence still in use is kept.';
+              'This permanently deletes the eligible issues and removes them from their masters. Evidence still in use is kept.' +
+              (preview.issues.some(({ rewind }) => rewind)
+                ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
+                : '');
             const titles = new Map(issues.map(({ id, title }) => [id, title]));
             const eligible = preview.issues.map(({ id, basis, masterId }) => ({ id, location, basis, masterId }));
             details.innerHTML = `<ul>${preview.issues
               .map(
-                ({ id, masterId, masterTitle }) =>
-                  `<li>${esc(titles.get(id))}${masterId ? ` · Removed from ${esc(masterTitle || masterId)}` : ''}</li>`
+                ({ id, masterId, masterTitle, rewind }) =>
+                  `<li>${esc(titles.get(id))}${rewind ? ' · Rewind before deletion' : ''}${masterId ? ` · Removed from ${esc(masterTitle || masterId)}` : ''}</li>`
               )
               .join('')}${preview.blocked
               .map(({ id, reason }) => `<li>${esc(titles.get(id))} · Kept. ${esc(reason)}</li>`)

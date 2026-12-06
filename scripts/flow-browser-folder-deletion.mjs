@@ -10,6 +10,17 @@ function proposal(name, title, state = 'needs-approval') {
   return { id: '20261129-folder-delete-' + name, title, state };
 }
 
+async function importFolderIssues(project, folderId, issues, master, child) {
+  for (const { id, title, state } of issues)
+    await importBrowserIssue(
+      project,
+      id,
+      `---\nid: ${id}\ntitle: ${title}\nstate: ${state}\nfolder_id: ${folderId}\n` +
+        (id === master.id ? `issue_group:\n  children:\n    - id: ${child.id}\n      title: ${child.title}\n` : '') +
+        '---\n\nDisposable browser fixture.\n'
+    );
+}
+
 async function readBlockedReasons(page, dialog, cancel, blocked) {
   const summaries = dialog.locator('#folder-delete-blocked summary');
   assert.equal(await summaries.count(), blocked.length);
@@ -39,16 +50,17 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
   const confirmed = proposal('confirm', 'Proposal confirmed from a mixed selection');
   const changed = proposal('changed', 'Proposal that becomes busy after review');
   const regular = proposal('regular', 'Open backlog issue confirmed from a mixed selection', 'backlog');
+  const child = proposal('child', 'Sub-issue selected with its master', 'backlog');
   const withWorkspace = {
-    ...proposal('workspace', 'Issue kept because its workspace needs cleanup', 'backlog'),
-    reason: 'This issue has a workspace that needs cleanup first.',
+    ...proposal('workspace', 'Issue with an unmanaged worktree', 'backlog'),
+    reason: 'The saved worktree and branch do not belong to this issue run.',
   };
   const busy = {
     ...proposal('busy', 'Proposal with a pending operation'),
     reason: 'Wait for this issue’s active operation to finish.',
   };
-  const untouched = proposal('untouched', 'Unselected eligible proposal');
-  const issues = [first, confirmed, changed, regular, withWorkspace, busy, untouched];
+  const untouched = proposal('untouched', 'Unselected open issue', 'backlog');
+  const issues = [first, confirmed, changed, regular, child, withWorkspace, busy, untouched];
   const checkout = join(project, '.issues/issue-work', withWorkspace.id);
   const branch = 'codex/' + withWorkspace.id;
   const exists = ({ id }) => existsSync(storedIssuePath(project, id, 'open'));
@@ -56,12 +68,7 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
   const operation = Promise.resolve();
   git(project, 'worktree', 'add', '-qb', branch, checkout);
   try {
-    for (const { id, title, state } of issues)
-      await importBrowserIssue(
-        project,
-        id,
-        `---\nid: ${id}\ntitle: ${title}\nstate: ${state}\nfolder_id: ${folderId}\n---\n\nDisposable browser fixture.\n`
-      );
+    await importFolderIssues(project, folderId, issues, regular, child);
 
     const flow = service.flows.read(service.flows.selected(withWorkspace.id));
     flow.workspace = { checkout, branch, base: git(project, 'rev-parse', 'HEAD') };
@@ -118,28 +125,43 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
 
     await checkbox(changed).check();
     await checkbox(regular).check();
+    await checkbox(child).check();
     await checkbox(withWorkspace).check();
     await checkbox(busy).check();
     await action.click();
     await confirm.waitFor();
     const mixedReview = await eligibleTitles();
-    assert.deepEqual([...mixedReview].sort(), [confirmed.title, changed.title, regular.title].sort());
-    const keyboardReasons = await readBlockedReasons(page, dialog, cancel, [withWorkspace, busy]);
+    assert.deepEqual(
+      [...mixedReview].sort(),
+      [
+        confirmed.title,
+        changed.title,
+        regular.title,
+        child.title + ' · Removed from ' + regular.title,
+        withWorkspace.title + ' · Rewind before deletion',
+      ].sort()
+    );
+    const keyboardReasons = await readBlockedReasons(page, dialog, cancel, [busy]);
     await page.screenshot({ path: join(output, 'folder-delete-selection-review.png') });
 
     service.lifecycleTasks.delete(busy.id);
     service.lifecycleTasks.set(changed.id, operation);
     await confirm.click();
-    await dialog.getByText('Deleted 2 issues.', { exact: true }).waitFor();
+    await dialog.getByText('Deleted 3 issues.', { exact: true }).waitFor();
     await dismiss.waitFor();
     const kept = dialog.getByRole('listitem').filter({ hasText: changed.title });
     await kept.locator('summary').press('Enter');
     await kept.getByText(busy.reason, { exact: true }).waitFor();
+    const unmanaged = dialog.getByRole('listitem').filter({ hasText: withWorkspace.title });
+    await unmanaged.locator('summary').press('Enter');
+    await unmanaged.getByText(withWorkspace.reason, { exact: true }).waitFor();
+    assert.ok(existsSync(checkout));
     const result = await dialog.innerText();
     await page.screenshot({ path: join(output, 'folder-delete-selection-result.png') });
     await dismiss.click();
     await checkbox(confirmed).waitFor({ state: 'detached' });
     await checkbox(regular).waitFor({ state: 'detached' });
+    await checkbox(child).waitFor({ state: 'detached' });
     for (const issue of [withWorkspace, busy, changed]) assert.ok(await checkbox(issue).isChecked());
     assert.equal(await checkbox(untouched).isChecked(), false);
     const afterConfirm = storedTitles();
@@ -147,6 +169,13 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
       afterConfirm,
       [changed, withWorkspace, busy, untouched].map(({ title }) => title)
     );
+    await page.goto('/?issue=' + untouched.id);
+    await page.getByRole('button', { name: 'Delete issue', exact: true }).click();
+    const single = page.getByRole('dialog', { name: 'Permanently delete issue', exact: true });
+    await single.getByText(untouched.title, { exact: false }).waitFor();
+    await single.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    await single.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    assert.equal(exists(untouched), false);
     writeFileSync(
       join(output, 'folder-delete-selection.json'),
       JSON.stringify(

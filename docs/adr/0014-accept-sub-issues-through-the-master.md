@@ -32,7 +32,8 @@ user can attach the child again. An ordinary detach invalidates the master's
 Request and dependent blocks. A fresh Request uses the current membership
 and preserves the original wording and attempt history.
 
-In the project’s Open Issues view, **Delete selected** reviews the chosen issues.
+**Delete issue** reviews the open issue. **Delete selected** reviews the
+chosen issues from Open Issues or a folder.
 Deleting an attached sub-issue removes it from the master’s active scope and
 invalidates the master’s Request and downstream results in the same deletion
 operation. With separate Issue and Coordination stores, recovery completes the

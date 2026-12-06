@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { activeGroupRequest, childRequestSection } from './factory-ui/flow-group-scope.mjs';
+import { git } from './factory-ui/common.mjs';
 
 async function createFixtures(project, root) {
   const configuration = ['triage-labels.md', 'preferences.json', 'issue-numbers.json'].map((file) => {
@@ -265,12 +266,29 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
     assert.equal(requestBlock(savedFlow).data.fields, null);
     assert.doesNotMatch(activeGroupRequest(savedMaster, savedFlow).wording, /Delete this part/);
 
-    await assertSelectedGroupDeleted({ frame, dialog, project, ids: [sibling, master] });
+    await assertProgressedGroupDeleted({ frame, dialog, project, service, flow: savedFlow, sibling });
   } finally {
     refresh.resolve();
     await page.unroute(queueUrl, delayQueueRefresh);
     for (const id of [master, child, sibling])
       if (existsSync(join(project, '.issues', id + '.md'))) await removeBrowserIssue(project, id);
+  }
+}
+
+async function assertProgressedGroupDeleted({ frame, dialog, project, service, flow, sibling }) {
+  const master = flow.issueId;
+  const branch = 'codex/issue-' + master;
+  const checkout = join(project, '.issues/issue-work', master);
+  git(project, 'worktree', 'add', '-qb', branch, checkout);
+  try {
+    flow.workspace = { checkout, branch, base: git(project, 'rev-parse', 'HEAD') };
+    await service.flows.store.save(flow, flow.revision);
+    writeFileSync(join(checkout, 'uncommitted.txt'), 'Disposable uncommitted changes.');
+    await assertSelectedGroupDeleted({ frame, dialog, project, ids: [sibling, master] });
+    assert.equal(existsSync(checkout), false);
+    assert.equal(git(project, 'branch', '--list', branch), '');
+  } finally {
+    if (existsSync(checkout)) git(project, 'worktree', 'remove', '--force', checkout);
   }
 }
 

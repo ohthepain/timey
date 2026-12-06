@@ -38,7 +38,7 @@ import { assertStoreState, sameOwner } from './stores/coordination.mjs';
 import { reconcileRecoveredProgress } from './stores/recovered-flow.mjs';
 import { abortOwnedMerge, moveOwnedStartingPoint, updateOwnedWorktree } from './stores/manual-operations.mjs';
 import { prepareAttemptCommit, releaseIssueArtifact } from './stores/flow-evidence.mjs';
-import { discardableWork, discardStoredWork, discardWorkId, resetDiscardedWork } from './stores/discard-work.mjs';
+import { discardableWork, discardWorkId } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
@@ -2702,25 +2702,6 @@ class IssueFlows {
       ? this.discardWork(issue, flow, input)
       : this.applyFlowDefinition(issue, flow, catalog, input);
   }
-  async discardWork(issue, flow, input) {
-    requireThat(input.confirmed === true, 'Confirm Discard work for this paused issue.');
-    requireThat(this.canDiscardWork(issue, flow), 'Choose an idle, paused issue with work to discard.');
-    this.flowBuilds.set(issue.id, Date.now());
-    try {
-      const project = this.service.projectStores;
-      if (project) {
-        await discardStoredWork(project, { issueId: issue.id, expectedRevision: flow.revision });
-        await project.refresh({ issueIds: [issue.id] });
-      } else {
-        const next = resetDiscardedWork(flow, discardWorkId(issue.id, flow.revision));
-        await this.store.save(next, flow.revision);
-      }
-      this.pause(issue.id);
-    } finally {
-      this.flowBuilds.delete(issue.id);
-    }
-    return this.view(issue.id);
-  }
   answerAgent(issue, flow, { blockId, attemptId, requestId, response }) {
     requireThat(this.active.has(issue.id), 'This issue has no running block on this runner.');
     if (response?.permissionToken !== undefined) {
@@ -3212,11 +3193,16 @@ class IssueFlows {
   }
   async discardWork(issue, flow, input) {
     requireThat(input.confirmed === true, 'Confirm discarding the paused issue run.');
+    await this.rewindIssueRun(issue, flow);
+    return this.view(issue.id);
+  }
+  async rewindIssueRun(issue, flow, { deleting = false } = {}) {
     requireThat(
       !issue.closed &&
         !mergedDelivery(flow) &&
         !['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode) &&
         (flow.discarding ||
+          (deleting && (flowWorkspace(this.service, flow) || discardableWork(flow))) ||
           flow.blocks.some(({ attempts }) =>
             attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id)
           )),
@@ -3228,6 +3214,7 @@ class IssueFlows {
     try {
       const active = this.active.get(issue.id);
       if (active) {
+        requireThat(!deleting, 'Wait for this issue’s active operation to finish.');
         requireThat(active.task, 'Wait for the block to start before discarding its work.');
         await this.stop(flow, { blockId: active.blockId });
         await active.task;
@@ -3238,20 +3225,21 @@ class IssueFlows {
       assertWorktreeIdle(this.service, issue.id);
       this.flowBuilds.set(issue.id, Date.now());
       cleaning = true;
-      if (this.service.projectStores) await this.requireAvailableClaim(input);
+      if (this.service.projectStores)
+        await this.requireAvailableClaim({ action: 'discard-work', issueId: issue.id, revision: flow.revision });
       if (!flow.discarding) {
         flow.discarding = await planDiscard(this, issue, flow);
         flow = await this.store.save(flow, flow.revision);
       }
       await discardResources(this, issue, flow, flow.discarding);
       resetDiscardedFlow(this.service.root, flow);
-      await this.store.save(flow, flow.revision);
+      const reset = await this.store.save(flow, flow.revision);
       this.autoplay.delete(issue.id);
+      return reset;
     } finally {
       if (cleaning) this.flowBuilds.delete(issue.id);
       this.discards.delete(issue.id);
     }
-    return this.view(issue.id);
   }
   async editGraph(issue, flow, input, catalog) {
     requireThat(
