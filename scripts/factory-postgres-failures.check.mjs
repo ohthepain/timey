@@ -11,6 +11,10 @@ import pg from 'pg';
 import { git } from './factory-ui/common.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
+import { beginActivity, flushDiagnosticActivity, readDiagnosticActivity } from './factory-ui/diagnostic-activity.mjs';
+import { mergeStoreContext, mergeStoreFailures, observeMergeStore } from './factory-ui/merge-store-failures.mjs';
+import { createCoordination } from './factory-ui/stores/coordination.mjs';
+import { openRecordStore } from './factory-ui/stores/providers.mjs';
 import { createFactoryPool } from './factory-ui/stores/postgres-connection.mjs';
 
 const require = createRequire(import.meta.url);
@@ -220,4 +224,86 @@ void test('Factory reuses database connections across polling intervals', { time
   } finally {
     await pool.end();
   }
+});
+
+void test('Merge PostgreSQL failures survive churn and a replacement runner', { timeout: 30000 }, async (context) => {
+  const parent = join(import.meta.dirname, '../.tmp/postgres-failures');
+  mkdirSync(parent, { recursive: true });
+  const output = mkdtempSync(join(parent, 'merge-'));
+  process.env.XDG_STATE_HOME = join(output, 'state');
+  const db = databaseFixture(context);
+  const root = projectFixture(output, await listen(db.server));
+  const open = async (runnerId) =>
+    createCoordination(
+      await openRecordStore({ id: 'coordination', kind: 'files' }, { root, projectId: 'pg-failure-fixture' }),
+      { runnerId }
+    );
+  const first = await open('initial-runner');
+  const attempt = 'merge-attempt';
+  const checkpoint = 'progress-checkpoint-fixture';
+  const evidence = 'evidence-merge-fixture';
+  const key = 'progress/fixture/' + attempt;
+  const checkpointValue = { attemptId: attempt, sequence: 1 };
+  const publishCheckpoint = () =>
+    first.commit(checkpoint, [{ key, revision: null }], [{ key, value: checkpointValue }]);
+  const stores = { urlEnv: 'FACTORY_FAILURE_TEST_URL' };
+  const runFailure = async (operation, operationId, reason, role, action) => {
+    db.setMode(reason);
+    const pool = createFactoryPool(stores, { root });
+    try {
+      await assert.rejects(
+        observeMergeStore(root, attempt, operation, () => mergeStoreContext({ role }, () => action(pool)), {
+          operationId,
+        }),
+        { postgresReason: reason }
+      );
+    } finally {
+      await pool.end();
+    }
+  };
+
+  await runFailure('coordination-checkpoint', checkpoint, 'connection-timeout', 'coordination', async (pool) => {
+    await publishCheckpoint();
+    await pool.query(secrets[2]);
+  });
+  await runFailure('result-evidence-saving', evidence, 'pool-timeout', 'artifact', (pool) => pool.query(secrets[2]));
+  await assert.rejects(
+    observeMergeStore(
+      root,
+      attempt,
+      'boss-slot-release',
+      async () => {
+        throw Object.assign(Error(secrets.join(' ')), { postgresReason: 'unknown' });
+      },
+      { operationId: 'unmatched-release' }
+    )
+  );
+  for (let index = 0; index < 130; index++) beginActivity('stores', 'Fixture churn')('Completed');
+  flushDiagnosticActivity();
+  assert.ok(!readDiagnosticActivity().rows.some(({ reason }) => reason === 'connection-timeout'));
+
+  const replacement = await open('replacement-runner');
+  assert.notEqual(first.runnerId, replacement.runnerId);
+  assert.deepEqual((await replacement.get(key)).value, checkpointValue);
+  const saved = await mergeStoreFailures(root, replacement, attempt);
+  const [opening, exhausted, missing] = saved.failures;
+  assert.equal(opening.category, 'connection-timeout');
+  assert.deepEqual(opening.coordination, { status: 'matched', operationId: checkpoint });
+  assert.equal(exhausted.category, 'pool-timeout');
+  assert.equal(exhausted.role, 'artifact');
+  assert.ok(exhausted.totalCount > 0 && exhausted.idleCount === 0);
+  assert.equal(exhausted.coordination.status, 'unmatched');
+  assert.deepEqual(
+    [missing.elapsedMs, missing.totalCount, missing.idleCount, missing.waitingCount],
+    Array(4).fill(null)
+  );
+  assert.deepEqual((await mergeStoreFailures(root, replacement, attempt, evidence)).failures, [exhausted]);
+  for (const secret of secrets) assert.ok(!JSON.stringify(saved).includes(secret));
+  for (const record of [opening, exhausted]) {
+    assert.ok(record.elapsedMs > 0);
+    assert.ok(Number.isInteger(record.waitingCount));
+    assert.equal(new Date(record.observedAt).toISOString(), record.observedAt);
+  }
+  writeFileSync(join(output, 'merge-failures.json'), JSON.stringify(saved, null, 2) + '\n');
+  context.diagnostic(join(output, 'merge-failures.json'));
 });

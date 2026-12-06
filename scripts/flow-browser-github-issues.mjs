@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
-import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { readProjectSettings } from './factory-ui/project-settings.mjs';
+import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from './flow-browser-fixture.mjs';
 import { fixtureRoute } from './flow-browser-routes.mjs';
 
 export const gitHubRefreshFailure = 'GitHub returned an incomplete issue list.';
@@ -63,12 +64,22 @@ function issueFixture() {
   const comments = [{ id: 21, user: { login: 'octocat' }, body: 'Original comment' }];
   const calls = [];
   let refreshes = 0;
+  const snapshots = () => ({ folders: { [folder]: view() } });
   const view = () => ({ repository, issues: [...issues.values()] });
   const commands = {
     view,
     'open-workflow': ({ number }) => {
       assert.equal(number, 11);
       return { issueId: githubWorkflowId };
+    },
+    'view-all': snapshots,
+    'refresh-all'() {
+      issues.set(15, sample(15, 'Refreshed from the sidebar'));
+      return { ...snapshots(), errors: [] };
+    },
+    create({ fields }) {
+      issues.set(14, { ...sample(14, fields.title), ...fields });
+      return view();
     },
     refresh() {
       issues.delete(99);
@@ -304,6 +315,43 @@ async function returnToFolder(page) {
   await row(page, 11).waitFor();
 }
 
+async function checkSharedIssueViews(page) {
+  const panel = page.getByRole('region', { name: 'GitHub issues', exact: true });
+  const detail = page.getByRole('region', { name: 'GitHub issue details' });
+  await row(page, 11).getByRole('checkbox').check();
+  await row(page, 11).getByRole('button').click();
+  await detail.getByRole('heading', { name: '#11 ' + parentTitle }).waitFor();
+  await panel.getByRole('button', { name: 'New GitHub issue' }).click();
+  const draft = page.locator('#github-issue-draft');
+  await draft.getByLabel('Title').fill('Created in Timey');
+  const original = page.url();
+  await draft.getByRole('button', { name: 'Create issue' }).click();
+  const sidebar = page.locator('#issue-list');
+  await sidebar.getByRole('link', { name: /Created in Timey/ }).waitFor();
+  await detail.getByRole('heading', { name: '#11 ' + parentTitle }).waitFor();
+  assert.equal(page.url(), original);
+  assert.equal(await row(page, 11).getByRole('checkbox').isChecked(), true);
+  await draft.waitFor({ state: 'hidden' });
+  await row(page, 11).getByRole('checkbox').uncheck();
+
+  await page.locator('[data-open-project-issues]').click();
+  const issues = page.frameLocator('iframe[title="Project issues"]');
+  await issues
+    .getByRole('link', { name: /Local issue for GitHub/ })
+    .getByRole('img', { name: 'Factory issue' })
+    .waitFor();
+  await issues
+    .getByRole('link', { name: /Created in Timey/ })
+    .getByRole('img', { name: 'GitHub issue' })
+    .waitFor();
+  const refresh = sidebar.getByRole('button', { name: 'Refresh GitHub issues' });
+  assert.equal(await refresh.evaluate((button) => getComputedStyle(button).backgroundColor), 'rgba(0, 0, 0, 0)');
+  await refresh.click();
+  await sidebar.getByRole('link', { name: /Refreshed from the sidebar/ }).waitFor();
+  await issues.getByRole('link', { name: /Refreshed from the sidebar/ }).waitFor();
+  await sidebar.getByRole('link', { name: folder, exact: true }).click();
+}
+
 async function editIssue(page, calls) {
   await row(page, 11)
     .getByRole('button', { name: 'Manage #11 ' + parentTitle })
@@ -453,9 +501,37 @@ async function createIssueFolders(page, project) {
   return local.id;
 }
 
-export async function gitHubIssuesBrowserChecks({ page, project, service, output, candidate, poll, screenshot }) {
+function prepareIssuesPage(project) {
+  const { lifecycle } = readProjectSettings(project);
+  const files = [
+    [lifecycle.path, lifecycle.content],
+    ['.issues/preferences.json', '{"commit":true}'],
+  ];
+  const created = [];
+  for (const [file, content] of files) {
+    const path = join(project, file);
+    if (existsSync(path)) continue;
+    writeFileSync(path, content);
+    created.push(path);
+  }
+  return () => created.forEach((path) => rmSync(path));
+}
+
+export async function gitHubIssuesBrowserChecks({
+  page,
+  project,
+  root,
+  service,
+  output,
+  candidate,
+  runner,
+  poll,
+  screenshot,
+}) {
   const fixture = issueFixture();
   const run = workflowRunFixture();
+  installBrowserHumanInput(project, root);
+  const restoreQueue = prepareIssuesPage(project);
   const stop = await fixtureRoute(page, '**/api/github-issues', fixture.route);
   const githubIssueFolders = service.githubIssueFolders;
   service.githubIssueFolders = { client: () => run.client };
@@ -478,12 +554,25 @@ export async function gitHubIssuesBrowserChecks({ page, project, service, output
     await openWorkflow(page);
     const receipts = await startAndResumeWorkflow({ page, service, poll }, run);
     await returnToFolder(page);
+    await checkSharedIssueViews(page);
+    await screenshot('github-shared-issue-views');
     const title = await editIssue(page, fixture.calls);
     const moves = await reviewRemoteMoves(page, fixture.calls, title, screenshot);
     await dragLocalIssue(page, fixture.calls);
     writeFileSync(
       join(output, 'github-issues.json'),
-      JSON.stringify({ candidate, ...moves, receipts, requests: fixture.calls }, null, 2) + '\n'
+      JSON.stringify(
+        {
+          candidate,
+          environment: runner,
+          sharedViews: { creationPreservedSelection: true, sourceIcons: true, refreshUpdatedBothViews: true },
+          ...moves,
+          receipts,
+          requests: fixture.calls,
+        },
+        null,
+        2
+      ) + '\n'
     );
   } finally {
     try {
@@ -491,6 +580,7 @@ export async function gitHubIssuesBrowserChecks({ page, project, service, output
       await stop();
       await removeBrowserIssue(project, localId);
       await removeBrowserIssue(project, githubWorkflowId);
+      restoreQueue();
       rmSync(join(project, 'user', folder), { recursive: true, force: true });
       rmSync(join(project, 'user', localFolder), { recursive: true, force: true });
     } finally {

@@ -1,3 +1,4 @@
+import { mergeStoreContext } from '../merge-store-failures.mjs';
 import { runMetadataOperation } from './metadata-operation.mjs';
 import { beginActivity, observeActivity, diagnosticContext, countStoreRead } from '../diagnostic-activity.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
@@ -138,24 +139,26 @@ function lazyProvider(runtime, kind, config) {
     ...(kind === 'artifact' && { kind: config.kind }),
     ...(kind === 'issue' && { supportsCoordinatedCommit: true }),
   };
+  const role = { issue: 'issue', records: 'coordination', artifact: 'artifact' }[kind];
   for (const name of providerMethods(kind, config))
-    proxy[name] = async (...args) => {
-      const provider = await open();
-      assertStore(
-        typeof provider[name] === 'function',
-        'STORE_UNSUPPORTED',
-        'The configured store does not support this operation.'
-      );
-      if (name === 'transaction' && !transactionReservations.getStore()) {
-        const held = new Map();
-        try {
-          return await transactionReservations.run(held, () => provider.transaction(...args));
-        } finally {
-          await Promise.all([...held.values()].map((release) => release()));
+    proxy[name] = (...args) =>
+      mergeStoreContext({ role }, async () => {
+        const provider = await open();
+        assertStore(
+          typeof provider[name] === 'function',
+          'STORE_UNSUPPORTED',
+          'The configured store does not support this operation.'
+        );
+        if (name === 'transaction' && !transactionReservations.getStore()) {
+          const held = new Map();
+          try {
+            return await transactionReservations.run(held, () => provider.transaction(...args));
+          } finally {
+            await Promise.all([...held.values()].map((release) => release()));
+          }
         }
-      }
-      return provider[name](...args);
-    };
+        return provider[name](...args);
+      });
   runtime.providers.set(key, proxy);
   return proxy;
 }

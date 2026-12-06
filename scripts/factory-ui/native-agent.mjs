@@ -13,6 +13,7 @@ import { isChatCommentary, stripChatProgress } from './chat-progress.mjs';
 import { newChatModelSettings } from './model-settings.mjs';
 import { validateTextInput } from './codex-input.mjs';
 import { agentSessionPath } from './agent-recovery.mjs';
+import { contextUsage } from './chat-context.mjs';
 
 const sessionKey = ({ threadId, cwd, sandbox, instructions }) => JSON.stringify([threadId, cwd, sandbox, instructions]);
 const rejectedStartup = (error) =>
@@ -497,6 +498,7 @@ export class NativeAgentConnection {
         this.googleTool(update);
       },
       tool_call_update: () => this.googleTool(update),
+      usage_update: () => this.publishContextUsage(update.used, update.size),
     };
     if (!Object.hasOwn(handlers, update.sessionUpdate)) return;
     this.acceptTurn(turn);
@@ -533,7 +535,20 @@ export class NativeAgentConnection {
   emitCommentary(id, text) {
     this.emit('item/completed', { item: { id, type: 'agentMessage', phase: 'commentary', text } });
   }
+  publishContextUsage(tokens, limit) {
+    const usage = contextUsage(tokens, limit);
+    if (usage) this.emit('ui/chatContextUsage', { usage });
+  }
+  claudeContextUsage(usage) {
+    if (!usage) return;
+    const tokens = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].reduce(
+      (sum, field) => sum + (usage[field] ?? 0),
+      0
+    );
+    this.publishContextUsage(tokens);
+  }
   claudeMessage(message) {
+    this.claudeContextUsage(message.usage);
     const commentary = (message.content || []).filter((entry) => entry.type === 'text' && isChatCommentary(entry));
     for (const [index, { text }] of commentary.entries()) this.emitCommentary(message.id + '-' + index, text);
     this.claudeTools(message);
@@ -566,7 +581,10 @@ export class NativeAgentConnection {
     if (message.is_error || ['idle', undefined].includes(this.claudeState)) this.completeClaude(turn);
   }
   claudeSystem(message, turn) {
-    if (message.subtype !== 'session_state_changed') return;
+    if (message.subtype === 'compact_boundary') return this.emit('thread/compacted', {});
+    if (message.subtype === 'session_state_changed') this.claudeStateChanged(message, turn);
+  }
+  claudeStateChanged(message, turn) {
     this.claudeState = message.state;
     if (message.state === 'idle' && turn.result) this.completeClaude(turn);
   }

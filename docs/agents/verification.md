@@ -73,6 +73,17 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+The `project-discuss-note-fixture-polling` PR repair check runs Project Discuss,
+issue disposition, and paused Inbox Discuss in the order used by Merge
+compatibility. The Boss sidebar fixture yields between note writes so the
+running browser can continue to read server health and heap usage.
+
+`node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
+folder with **New folder** and another through a chat turn with a fixture
+provider. It checks both folders in the Discuss sidebar, compares their
+inherited settings with the project settings, and creates an issue in each
+without reloading the page. It saves `project-discuss-folders.json` and screenshots.
+
 `node scripts/flow-browser.mjs --boss-batch-queues` opens The Boss with two
 batches. It checks every visible entry and status in both queues after a join,
 status change, and departure in each queue. The page stays open during the six
@@ -120,8 +131,9 @@ model follows the report design prompt.
 
 `node scripts/flow-browser.mjs --investigation-flows` runs the inquiry and output
 blocks with a fixture provider. It creates two approval-needed issue records and
-checks the links in the published report. The next run links to matching work,
-so its own report has no created issues. The browser allows 45 seconds for
+checks the links on the published report's Created issues tab. The next run links
+to matching work. Switching to that run keeps the tab selected and displays its
+empty state. The browser allows 45 seconds for
 Run again to finish the inquiry, both output blocks, and session finalization.
 
 `node --test scripts/discussion-evidence.check.mjs` checks temporary discussion

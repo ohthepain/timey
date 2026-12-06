@@ -16,6 +16,7 @@ import { blockModelsBrowserChecks } from './flow-browser-block-models.mjs';
 import { providerSettingsBrowserChecks } from './flow-browser-provider-settings.mjs';
 import { activityBrowserChecks } from './flow-browser-activity.mjs';
 import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
+import { chatContextBrowserChecks } from './flow-browser-chat-context.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
 import { inboxStatusBrowserChecks } from './flow-browser-inbox-status.mjs';
 import { mergeRepairRoundsBrowserCheck } from './flow-browser-merge-repair-rounds.mjs';
@@ -104,6 +105,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { discussFoldersBrowserChecks } from './flow-browser-project-discuss-folders.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { bossBatchQueueBrowserChecks } from './flow-browser-boss-batch-queues.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
@@ -231,9 +233,11 @@ const assets = [
   'project-discuss-ui.js',
   'chat-composer-dock.js',
   'project-reports-ui.js',
+  'report-pdf.js',
   'project-reports.css',
   'project-discuss.css',
   'chat-progress.css',
+  'chat-context-ui.js',
   'local-notes-ui.js',
   'local-notes.css',
   'issue-chat-ui.js',
@@ -1077,7 +1081,7 @@ try {
   );
   await check(flowBrowserScenarioNames['--github-issues'], () => {
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
-    return gitHubIssuesBrowserChecks({ page, project, service, output, candidate, poll, screenshot });
+    return gitHubIssuesBrowserChecks({ page, project, root, service, output, candidate, runner, poll, screenshot });
   });
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
@@ -1203,6 +1207,10 @@ try {
   part = '--ci-part=1b';
   await check(discussCheck, async () => {
     await projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output });
+    await assertCleanBrowser();
+  });
+  await check(flowBrowserScenarioNames['--project-discuss-folders'], async () => {
+    await discussFoldersBrowserChecks({ page, project, service, screenshot, output, candidate, clickAction });
     await assertCleanBrowser();
   });
   await check(flowBrowserScenarioNames['--boss-conversation'], () =>
@@ -1367,6 +1375,9 @@ try {
       []
     );
   });
+  await check(flowBrowserScenarioNames['--chat-context'], () =>
+    chatContextBrowserChecks({ page, project, service, poll, screenshot, output })
+  );
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {

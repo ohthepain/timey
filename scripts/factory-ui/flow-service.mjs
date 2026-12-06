@@ -1,3 +1,4 @@
+import { observeMergeStore } from './merge-store-failures.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { projectUserSkills } from './skills.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
@@ -107,6 +108,7 @@ import { queueIssueNumbers, savedIssueNumbers } from './issue-numbers.mjs';
 import { readSavedReport } from './report-document.mjs';
 import { appendMessage, conversationMessages, conversationState } from './conversation-store.mjs';
 import { flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
+import { masterRunCommentary, singleRunMaster } from './master-run-progress.mjs';
 import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
 import { redactValue } from './activity.mjs';
@@ -1264,7 +1266,6 @@ class IssueFlows {
     }
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
-    this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
     const savedFlow = delivery.flow;
     const bossBatch = this.viewBossContribution(savedFlow, queues);
@@ -1291,6 +1292,16 @@ class IssueFlows {
       resolved,
     });
     this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch);
+    const masterRun = this.observeIssueProgress({
+      issue,
+      flow,
+      issues,
+      selectedRow,
+      readFlow,
+      queues,
+      requestOnly,
+      observedFlow,
+    });
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
@@ -1343,6 +1354,7 @@ class IssueFlows {
         ),
       },
       grouping: this.groupingView(issue, flow, issues, index, badgeIndex, selectedOnly ? readFlow : null),
+      masterRun,
       annotations: annotations
         .filter(({ issueId }) => issueId === id)
         .map((record) => this.annotationWithVersion(record)),
@@ -1427,6 +1439,35 @@ class IssueFlows {
       }
     }
     return grouping;
+  }
+  observeIssueProgress({ issue, flow, issues, selectedRow, readFlow, queues, requestOnly, observedFlow }) {
+    const masterRun = requestOnly ? undefined : this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
+    this.service.flowChanges?.checkout(
+      issue.id,
+      flowWorkspace(this.service, observedFlow)?.checkout,
+      masterRun?.masterId
+    );
+    return masterRun;
+  }
+  masterRunView(issue, flow, issues, selectedRow, readFlow, queues) {
+    if (singleRunMaster(issue)) {
+      return {
+        status: selectedRow.executionStatus ?? selectedRow.status,
+        commentary: masterRunCommentary(flow),
+      };
+    }
+    const masterId = this.groups.masterId(issue.id, issues);
+    const master = masterId && issues.find(({ id }) => id === masterId);
+    if (!master || !singleRunMaster(master) || !groupChildren(master).some(({ id }) => id === issue.id)) return;
+    const masterFlow = this.visibleFlow(readFlow(master));
+    const active = masterFlow.blocks.some(({ attempts }) => ['running', 'stopping'].includes(attempts.at(-1)?.status));
+    const row = flowIndexState(masterFlow, master, active);
+    this.projectExecution(row, master, masterFlow, queues);
+    return {
+      masterId,
+      status: row.executionStatus ?? row.status,
+      commentary: masterRunCommentary(masterFlow, issue.id),
+    };
   }
   groupingChildBadges(child, current, masterId, issues, badgeIndex, readFlow) {
     if (!current) return issueBadges(child, badgeIndex, { masterId });
@@ -4322,6 +4363,9 @@ class IssueFlows {
     const timing = this.active.get(issue.id)?.timing;
     const stopCheckpoint = this.attemptCheckpoints(issue, owner, controller, {
       heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
+      observe: timing
+        ? (run) => observeMergeStore(this.service.root, attemptId, 'coordination-checkpoint', run)
+        : (run) => run(),
       onSuccess: () => timing?.recoverStore('coordination-checkpoint'),
       onError: (error) => {
         timing?.storeFailure('coordination-checkpoint', error);
@@ -4585,7 +4629,7 @@ class IssueFlows {
     const issueArtifacts = stores.artifactStores.get(issue.artifactStoreId);
     return [coordinationArtifacts, issueArtifacts].some((store) => store?.kind === 's3') ? 180_000 : 30_000;
   }
-  attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess }) {
+  attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess, observe = (run) => run() }) {
     const interval = this.checkpointInterval(issue, owner);
     let publishAt = Date.now() + interval;
     let pending;
@@ -4593,12 +4637,12 @@ class IssueFlows {
       if (pending) return;
       const started = Date.now();
       const publish = started >= publishAt;
-      pending = (async () => {
+      pending = observe(async () => {
         heartbeat?.();
         if (owner) await this.synchronizeAttempt(issue, owner, controller, { publish });
         onSuccess?.();
         if (publish) publishAt = started + interval;
-      })()
+      })
         .catch((error) => {
           if (!owner) clearInterval(timer);
           onError(error);
@@ -4665,7 +4709,10 @@ class IssueFlows {
   saveAttemptEvidence(issue, owner, outcome, block) {
     const save = () => prepareAttemptCommit(this, issue, owner, outcome, block);
     const timing = this.active.get(issue.id)?.timing;
-    return timing ? timing.measure('result-evidence-saving', undefined, save) : save();
+    if (!timing) return save();
+    return timing.measure('result-evidence-saving', undefined, () =>
+      observeMergeStore(this.service.root, owner.attemptId, 'result-evidence-saving', save)
+    );
   }
   async confirmAttemptState(issue, owner, outcome, block, assignment) {
     const stores = this.service.projectStores;
@@ -4888,11 +4935,12 @@ class IssueFlows {
     if (existsSync(path)) unlinkSync(path);
     return { migratedFolders: [...ids.keys()], migratedIssues: legacy.length, ...(await this.view()) };
   }
-  createFolder(input) {
+  async createFolder(input) {
     const name = folderName(input.name);
     requireThat(name, 'Enter a folder name.');
-    createIssueFolderSettings(this.service.root, name, { repository: input.repository ?? null });
-    return this.view();
+    if (input.topLevel) requireThat(!name.includes('/'), 'Enter a folder name without a path.');
+    const { id } = createIssueFolderSettings(this.service.root, name, { repository: input.repository ?? null });
+    return { ...(await this.view()), createdFolder: { id, name } };
   }
   async capture(input, grouping = null, storage = null) {
     const folder = requireLocalIssueFolder(
