@@ -37,6 +37,7 @@ import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
 import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
+import { gitHubIssuesBrowserChecks, gitHubRefreshFailure } from './flow-browser-github-issues.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
 import { mergeStateBrowserChecks } from './flow-browser-merge-state.mjs';
@@ -199,6 +200,7 @@ const assets = [
   'issue-store-ui.js',
   'issue-ownership-ui.js',
   'issue-folder-drag-ui.js',
+  'github-issues-ui.js',
   'sidebar-files-ui.js',
   'markdown-editor-ui.js',
   'markdown-draft-edit.mjs',
@@ -1029,6 +1031,10 @@ try {
   await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
     folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command })
   );
+  await check(flowBrowserScenarioNames['--github-issues'], () => {
+    expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
+    return gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot });
+  });
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
       page,

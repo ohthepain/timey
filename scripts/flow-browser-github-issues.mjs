@@ -1,0 +1,296 @@
+import assert from 'node:assert/strict';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
+import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { fixtureRoute } from './flow-browser-routes.mjs';
+
+export const gitHubRefreshFailure = 'GitHub returned an incomplete issue list.';
+const folder = 'GitHub issues fixture';
+const repository = 'fixture/issues';
+const localFolder = 'GitHub transfer destination';
+const localId = '20261206-github-issue-transfer-fixture';
+const parentTitle = 'Native parent';
+const childTitle = 'Native child';
+const standaloneTitle = 'Another open issue';
+const failedMove = 'The local copy could not be saved.';
+const row = (page, number) => page.locator(`#github-issue-list [data-issue="github-issue:${number}"]`);
+
+function sample(number, title, state = 'open', children = []) {
+  return { number, title, state, children, body: 'Original description', labels: [], assignees: [] };
+}
+
+function moveFixture(input, issues) {
+  if (input.sourceFolder) return remoteMoveFixture(input, issues);
+  return input.action === 'move'
+    ? { results: [{ id: localId, title: 'Local issue for GitHub' }] }
+    : { links: [], deletions: [], issueIds: [localId], basis: 'local-move' };
+}
+
+function remoteMoveFixture(input, issues) {
+  const selected = input.includeRelated ? [...input.numbers, 12] : input.numbers;
+  const numbers = [...issues.keys()].filter((number) => selected.includes(number));
+  if (input.action === 'preview-move') {
+    return {
+      numbers,
+      links: numbers.includes(12) ? [] : [{ parent: '#11 ' + issues.get(11).title, child: '#12 ' + childTitle }],
+      relatedNumbers: [12],
+      deletions: numbers.map((number) => ({ number, title: issues.get(number).title, repository })),
+      basis: 'move-' + numbers.join('-'),
+    };
+  }
+  assert.equal(input.basis, 'move-' + numbers.join('-'));
+  assert.equal(input.confirmed, true);
+  return {
+    results: numbers.map((number) => {
+      const result = { id: String(number), title: issues.get(number).title };
+      if (number === 12) return { ...result, error: failedMove };
+      issues.delete(number);
+      return result;
+    }),
+  };
+}
+
+function issueFixture() {
+  const parent = sample(11, parentTitle);
+  const child = sample(12, childTitle, 'closed');
+  const issues = new Map([
+    [11, parent],
+    [12, child],
+    [99, sample(99, 'Stale issue')],
+  ]);
+  const comments = [{ id: 21, user: { login: 'octocat' }, body: 'Original comment' }];
+  const calls = [];
+  let refreshes = 0;
+  const view = () => ({ repository, issues: [...issues.values()] });
+  const commands = {
+    view,
+    refresh() {
+      issues.delete(99);
+      issues.set(13, sample(13, standaloneTitle));
+      return view();
+    },
+    details: ({ number }) => ({ issue: issues.get(number), comments }),
+    edit({ number, fields }) {
+      const issue = issues.get(number);
+      Object.assign(issue, {
+        ...fields,
+        labels: fields.labels?.map((name) => ({ name })) ?? issue.labels,
+        assignees: fields.assignees?.map((login) => ({ login })) ?? issue.assignees,
+      });
+      return view();
+    },
+    comment({ body }) {
+      comments.push({ id: 22, user: { login: 'octocat' }, body });
+      return view();
+    },
+    'edit-comment'({ commentId, body }) {
+      comments.find(({ id }) => id === commentId).body = body;
+      return view();
+    },
+    attach({ number, childNumber }) {
+      issues.get(number).children.push(childNumber);
+      return view();
+    },
+    detach({ number, childNumber }) {
+      const issue = issues.get(number);
+      issue.children = issue.children.filter((child) => child !== childNumber);
+      return view();
+    },
+    'preview-move': (input) => moveFixture(input, issues),
+    move: (input) => moveFixture(input, issues),
+  };
+
+  return {
+    calls,
+    async route(route) {
+      const input = route.request().postDataJSON();
+      calls.push(input);
+      if (input.action === 'refresh' && !refreshes++) {
+        return route.fulfill({ status: 503, json: { error: gitHubRefreshFailure } });
+      }
+      return route.fulfill({ json: commands[input.action](input) });
+    },
+  };
+}
+
+async function refreshIssues(page) {
+  const sidebar = page.locator('#issue-list');
+  const link = sidebar.getByRole('link', { name: folder, exact: true });
+  assert.equal(await link.locator('em').evaluate((node) => getComputedStyle(node).fontStyle), 'italic');
+  await link.click();
+  const panel = page.getByRole('region', { name: 'GitHub issues', exact: true });
+  await panel.getByText('Stale issue', { exact: false }).waitFor();
+  assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
+  assert.match(await row(page, 11).innerText(), /Open/);
+  assert.match(await row(page, 12).innerText(), /Closed/);
+
+  const refresh = panel.getByRole('button', { name: 'Refresh GitHub issues' });
+  await refresh.click();
+  await panel.getByRole('alert').filter({ hasText: gitHubRefreshFailure }).waitFor();
+  assert.equal(await row(page, 99).isVisible(), true);
+  await refresh.click();
+  await row(page, 13).waitFor();
+  await row(page, 99).waitFor({ state: 'detached' });
+  assert.equal(await panel.getByRole('alert').isVisible(), false);
+  assert.match(await row(page, 12).innerText(), /Closed/);
+}
+
+async function editIssue(page, calls) {
+  await row(page, 11).getByRole('button').click();
+  const detail = page.getByRole('region', { name: 'GitHub issue details' });
+  const newTitle = 'Edited GitHub parent';
+  const fields = {
+    title: newTitle,
+    body: 'Edited description',
+    labels: ['bug, urgent', 'priority'],
+    assignees: ['octocat'],
+  };
+  await detail.getByLabel('Title').fill(fields.title);
+  await detail.getByLabel('Description').fill(fields.body);
+  await detail.getByLabel('Labels (one per line)').fill(fields.labels.join('\n'));
+  await detail.getByLabel('Assignees (one username per line)').fill(fields.assignees.join('\n'));
+  await detail.getByRole('button', { name: 'Save issue' }).click();
+  await detail.getByRole('heading', { name: '#11 ' + newTitle }).waitFor();
+  assert.deepEqual(
+    calls.find(({ action }) => action === 'edit'),
+    { action: 'edit', folder, number: 11, fields }
+  );
+
+  await detail.getByLabel('New comment').fill('Comment sent from Factory');
+  await detail.getByRole('button', { name: 'Add comment' }).click();
+  await detail.getByText('Comment sent from Factory', { exact: true }).waitFor();
+  await detail.getByText('Edit comment', { exact: true }).first().click();
+  const edit = detail.locator('form[data-comment-id="21"]');
+  await edit.getByLabel('Comment', { exact: true }).fill('Edited first comment');
+  await edit.getByRole('button', { name: 'Save comment' }).click();
+  await detail.getByText('Edited first comment', { exact: true }).waitFor();
+  assert.equal(calls.find(({ action }) => action === 'comment').body, 'Comment sent from Factory');
+  assert.equal(calls.find(({ action }) => action === 'edit-comment').commentId, 21);
+
+  const attach = async () => {
+    await detail.getByLabel('Sub-issue', { exact: true }).selectOption('12');
+    await detail.getByRole('button', { name: 'Attach sub-issue' }).click();
+    await detail.getByRole('button', { name: /Detach #12/ }).waitFor();
+  };
+  await attach();
+  assert.match(await row(page, 12).innerText(), /Sub-issue of #11/);
+  await detail.getByRole('button', { name: /Detach #12/ }).click();
+  await detail.getByRole('button', { name: /Detach #12/ }).waitFor({ state: 'detached' });
+  assert.doesNotMatch(await row(page, 12).innerText(), /Sub-issue of/);
+  await attach();
+
+  await detail.getByRole('button', { name: 'Close issue', exact: true }).click();
+  await detail.getByRole('button', { name: 'Reopen issue', exact: true }).waitFor();
+  assert.match(await row(page, 12).innerText(), /Closed · Sub-issue of #11/);
+  await detail.getByRole('button', { name: 'Reopen issue', exact: true }).click();
+  await detail.getByRole('button', { name: 'Close issue', exact: true }).waitFor();
+  assert.deepEqual(
+    calls
+      .filter(({ action, fields }) => action === 'edit' && fields.state)
+      .map(({ number, fields }) => [number, fields.state]),
+    [
+      [11, 'closed'],
+      [11, 'open'],
+    ]
+  );
+  assert.match(await row(page, 12).innerText(), /Closed · Sub-issue of #11/);
+  return newTitle;
+}
+
+async function reviewRemoteMoves(page, calls, newTitle, screenshot) {
+  const target = page.locator(`#issue-list [data-issue-folder-drop="${localFolder}"]`);
+  const dialog = page.getByRole('dialog', { name: 'Review issue move' });
+  const confirm = dialog.getByRole('button', { name: 'Save locally and delete from GitHub' });
+  const removals = dialog.locator('#github-issue-move-deletions li');
+  const link = '#11 ' + newTitle + ' → #12 ' + childTitle;
+  await row(page, 11).dragTo(target);
+  await confirm.waitFor();
+  await dialog.getByText(link, { exact: true }).waitFor();
+  const canceledReview = await removals.allTextContents();
+  assert.deepEqual(canceledReview, [repository + ' #11 ' + newTitle]);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(
+    calls.some(({ action }) => action === 'move'),
+    false
+  );
+  assert.match(await row(page, 12).innerText(), /Sub-issue of #11/);
+
+  await row(page, 11).getByRole('checkbox').check();
+  await row(page, 13).getByRole('checkbox').check();
+  await row(page, 13).dragTo(target);
+  await confirm.waitFor();
+  assert.deepEqual(await removals.allTextContents(), [
+    repository + ' #11 ' + newTitle,
+    repository + ' #13 ' + standaloneTitle,
+  ]);
+  await dialog.getByLabel('Include related issues').check();
+  await dialog.getByText(repository + ' #12 ' + childTitle, { exact: true }).waitFor();
+  const finalReview = await removals.allTextContents();
+  assert.deepEqual(finalReview, [
+    repository + ' #11 ' + newTitle,
+    repository + ' #12 ' + childTitle,
+    repository + ' #13 ' + standaloneTitle,
+  ]);
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  await screenshot('github-issues-move-review');
+  await confirm.click();
+  await dialog.getByText(failedMove, { exact: false }).waitFor();
+  assert.equal(calls.filter(({ action }) => action === 'move').length, 1);
+  await screenshot('github-issues-move-result');
+  await dialog.getByRole('button', { name: 'Dismiss' }).click();
+  await row(page, 11).waitFor({ state: 'detached' });
+  assert.equal(await row(page, 12).isVisible(), true);
+  assert.equal(await row(page, 13).count(), 0);
+  return { canceledReview, finalReview };
+}
+
+async function dragLocalIssue(page, calls) {
+  await page.locator(`#issue-list [data-folder="${localFolder}"]`).click();
+  const issue = page.locator(`#folder-member-list [data-issue="${localId}"]`);
+  const target = page.locator(`#issue-list [data-issue-folder-drop="${folder}"]`);
+  await issue.dragTo(target);
+  await page.getByText('Moved 1 issue to ' + folder + '.', { exact: true }).waitFor();
+  const move = calls.filter(({ action }) => action === 'move').at(-1);
+  assert.deepEqual(move.issueIds, [localId]);
+  assert.equal(move.folder, folder);
+  assert.equal(move.confirmed, false);
+}
+
+export async function gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot }) {
+  const { directory } = createIssueFolderSettings(project, folder);
+  const local = createIssueFolderSettings(project, localFolder);
+  const markdown = join(directory, 'folder.md');
+  writeFileSync(
+    markdown,
+    readFileSync(markdown, 'utf8').replace(
+      '\n---\n',
+      `\ngithub_repository: ${repository}\n---\n\nIssues come from ${repository} on GitHub.\n`
+    )
+  );
+  await importBrowserIssue(
+    project,
+    localId,
+    `---\nid: ${localId}\ntitle: Local issue for GitHub\nstate: backlog\nfolder_id: ${local.id}\n---\n\nBrowser fixture.\n`
+  );
+  const fixture = issueFixture();
+  const stop = await fixtureRoute(page, '**/api/github-issues', fixture.route);
+  try {
+    await page.goto('/');
+    await refreshIssues(page);
+    const title = await editIssue(page, fixture.calls);
+    const moves = await reviewRemoteMoves(page, fixture.calls, title, screenshot);
+    await dragLocalIssue(page, fixture.calls);
+    writeFileSync(
+      join(output, 'github-issues.json'),
+      JSON.stringify({ candidate, ...moves, requests: fixture.calls }, null, 2) + '\n'
+    );
+  } finally {
+    await page.goto('about:blank');
+    await stop();
+    await removeBrowserIssue(project, localId);
+    rmSync(directory, { recursive: true });
+    rmSync(local.directory, { recursive: true });
+  }
+}

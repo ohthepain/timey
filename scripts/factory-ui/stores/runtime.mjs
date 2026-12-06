@@ -320,7 +320,7 @@ function legacyReports(root) {
   const numbers = existsSync(numberPath) ? JSON.parse(readFileSync(numberPath, 'utf8')).issues : {};
   const used = new Set();
   const reports = [];
-  for (const location of ['open', 'closed', 'archive'])
+  for (const location of ['open', 'closed', 'archive', 'github'])
     for (const path of listStoredIssues(root, location)) {
       const id = basename(path, '.md');
       assertStore(

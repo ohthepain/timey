@@ -53,6 +53,35 @@ entry. Call it an **Issue folder**. Reports stay in the queue. For example,
 `Releases/` can hold `checklist.md` and show issues assigned to Releases. See
 [ADR 0016](../adr/0016-use-real-folders-for-issue-organization.md).
 
+## GitHub-backed issue folders
+
+Set `github_repository: OWNER/REPOSITORY` in a folder's `folder.md` and explain
+the source in the Markdown body. Give each folder its own stable ID. A project
+can have several GitHub-backed folders. Its default issue folder stays local.
+
+On the Factory server, sign in with `gh auth login --hostname github.com` or
+set `GH_TOKEN`. Use an account with permission to read and write issues in the
+configured repositories. Deletion also requires GitHub's repository and
+account permissions for deleting issues. Use a repository owner, member, or
+collaborator account when moving Factory records to GitHub so Factory can
+check the author of the preserved data when importing it.
+
+Open the italic folder name and select **Refresh from GitHub**. A complete
+refresh replaces the cached list with every open and closed issue. A failed
+refresh keeps the previous list. Edit the issue and its comments in the folder.
+Closing or reopening an issue changes its own state.
+
+Drag issues between a local folder and a GitHub-backed folder. Review any
+parent-child links that cross the selection and choose whether to include
+related issues. GitHub issue visibility also applies to the Factory report,
+comments, and metadata carried with a moved issue. Factory reads them back
+before removing the local entry from the queue.
+
+When moving issues back, review the final GitHub deletion list. Factory saves
+each local report before deleting its GitHub counterpart. The result lists
+failed moves. Issues moved together keep their native parent-child links on
+GitHub and their Factory group membership on return.
+
 ## Settings and membership
 
 The [folder settings design](folder-settings.md) and
