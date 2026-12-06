@@ -1767,8 +1767,10 @@ and Blocked sidebar collections with disposable reports in multiple folders. Sav
 attempts and an injected active registry entry cover running, blocked, human input,
 approval, interrupted and stopped states. It checks live polling after status
 changes and explicit Pause, collection order, foreign-project exclusion, unchanged
-report bytes and folder assignments. It checks the Implemented checkmark and
-accessible label for a completed Work route with delivery pending.
+report bytes and folder assignments. It compares the icons in folder rows with
+their sidebar counterparts, checks the Implemented checkmark and accessible
+label for completed Work, and observes the Delivered ribbon replace it in the
+open folder after delivery.
 It saves `issue-status-folders-proof.json` with the source commit, tree, and runner
 environment, and `issue-status-folders.png` in the reported evidence directory.
 It starts no model.

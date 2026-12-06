@@ -539,14 +539,16 @@ the resolved value and its source. The reference is excluded from folder discove
 **Issue defaults** shows target branch, skill, model, and effort. **Folder
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
-Folder views indent sub-issues under their master without divider lines.
+Folder views indent sub-issues under their master without divider lines. Each
+issue shows its current status beside its title, using the same indicators as
+the sidebar. Running work shows a spinner. Implemented issues show a green
+checkmark, and delivered issues show a gold ribbon.
 
 Use **Delete selected** in a folder to review the selected issues. The dialog
 lists the open issues eligible for permanent deletion. Use Tab or Shift+Tab to
 reach a blocked issue and Enter to open its reason. Cancel to keep the selection
 or confirm to delete the listed issues. Factory checks eligibility again and
 reports any issues it kept.
-The issue list shows a spinner beside active issues and clears it when work stops.
 
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
