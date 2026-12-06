@@ -189,6 +189,16 @@ The browser runner logs each scenario before it starts so a shard deadline
 identifies where progress stopped. The aggregate `test` check requires all jobs
 and combines evidence for the same candidate.
 
+Each hosted Flow browser job uploads `verify-browser-timings-<suite>-<attempt>`
+with the tested revision and tree, the shard's elapsed time, and scenario
+offsets, durations, and outcomes. The runner saves at scenario start and end
+outside Verify's disposable checkout. A partial record keeps earlier timings and
+leaves the active scenario's duration and outcome empty if Verify stops it at
+the command deadline. A canceled GitHub job can prevent the upload. The first
+scenario offset measures browser-runner setup. GitHub job step timestamps
+provide workflow setup and Verify boundaries. See
+[Investigate's Actions reader](factory-ui.md#factory-github-app-credentials) for readback.
+
 `node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
 each S3 fixture store, reopens the panel, and requests a refresh while the scan is

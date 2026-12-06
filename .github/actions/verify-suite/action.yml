@@ -114,6 +114,16 @@ runs:
           elapsed=$((10#${REPAIR_DURATION_MS:-0} + 10#${VERIFY_DURATION_MS:-0}))
           printf 'duration-ms=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"
         fi
+    - name: Retain Flow browser timings
+      if: always() && startsWith(inputs.suite, 'flow-browser-')
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: verify-browser-timings-${{ inputs.suite }}-${{ github.run_attempt }}
+        path: .issues/verify-timing/flow-browser.json
+        include-hidden-files: true
+        if-no-files-found: warn
+
     - name: Show exact verification failures
       if: failure()
       shell: bash
