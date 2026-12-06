@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "Grouped Merge compatibility reporter isolation",
+  "name": "Grouped Merge compatibility verifies escaped TAP case names",
   "expectedTests": ["grouped repair verifies the individual Node cases reported by the saved command"],
   "command": [
     "node",
@@ -9,8 +9,8 @@
     "scripts/flow-compatibility.check.mjs"
   ],
   "source": {
-    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
-    "checkout": "9e8440dcb73dfc3e04c37700e6590718de35183a",
-    "tree": "48abd60e79d0061c12cf5042bf5f58fdda3fe67e"
+    "attemptId": "d2738ebd-ff5c-432a-9d43-7ecc49acec37",
+    "checkout": "09d3b53169104ce739c30a0ae346c05d05eeb3b8",
+    "tree": "96224fe489b1daff48439606220cf2948c40af4f"
   }
 }

@@ -1978,6 +1978,9 @@ Work runs affected PR repair checks against its staged verification snapshot.
 It selects a replay when its manifest or a file named in its command changed
 since the comparison base. Other saved replays remain available to delivery
 verification.
+Merge compatibility checks read named Node passes from TAP output. They decode
+escaped hashes and backslashes in test names and exclude TAP directives from
+passing evidence.
 
 `node --test scripts/store-git-transaction.check.mjs` checks atomic Git metadata
 publication, rollback, competing writes, replay, lost push responses, pinned

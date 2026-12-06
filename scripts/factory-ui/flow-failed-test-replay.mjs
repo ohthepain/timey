@@ -153,12 +153,15 @@ function namedReplay(check, { name, command, expectedCases = [name], timeoutMs, 
 }
 
 export function observedFocusedPasses(output) {
-  return new Set(
-    Array.from(
-      stripVTControlCharacters(output).matchAll(
-        /^[ \t]*(?:PASS |✔ |✓ |ok \d+ - )(.+?)(?: \([\d.]+ms\)| [\d.]+ms)?\r?$/gm
-      ),
-      ([, name]) => name
-    )
+  const passes = new Set();
+  const lines = stripVTControlCharacters(output).matchAll(
+    /^[ \t]*(?:(?:PASS |✔ |✓ )(.+?)(?: \([\d.]+ms\)| [\d.]+ms)?|ok \d+ - (.+))\r?$/gm
   );
+  for (const [, name, tapName] of lines) {
+    if (name) passes.add(name);
+    else if (!/ # (?:SKIP|TODO|EXPECTED FAILURE)(?: |$)/.test(tapName)) {
+      passes.add(tapName.replace(/\\([\\#])/g, '$1'));
+    }
+  }
+  return passes;
 }
