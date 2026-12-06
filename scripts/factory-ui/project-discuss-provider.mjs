@@ -239,7 +239,11 @@ class ProjectDiscussProvider {
   turnTools(session) {
     if (session.ownership?.kind === 'markdown') return [];
     const names = this.tools.definitions.map(({ name }) => name);
-    return names.filter((name) => name.startsWith('night_plan_') === (session.ownership?.kind === 'night'));
+    return names.filter(
+      (name) =>
+        name.startsWith('night_plan_') === (session.ownership?.kind === 'night') &&
+        (name !== 'issue_folder_create' || !session.ownership)
+    );
   }
   allowsIssueAction({ issueId, action }) {
     if (!['play', 'approve-issue', 'continue', 'start', 'stop', 'pause', 'rename-issue'].includes(action)) return false;
@@ -332,8 +336,7 @@ class ProjectDiscussProvider {
     }
   }
   async handoff(session, target) {
-    if (!session.threadId) return;
-    if (sessionProvider(session.threadId) === target) return;
+    if (!this.needsHandoff(session, target)) return;
     await this.requireHandoffIdle(session);
     const handoff = {
       threadId: session.threadId,
@@ -355,6 +358,16 @@ class ProjectDiscussProvider {
       ...this.active.message,
       text: `Conversation handoff from ${handoff.threadId}. Retained context:\n${handoff.summary}\n\nCurrent request:\n${this.active.message.text}`,
     };
+  }
+  needsHandoff(session, target) {
+    if (!session.threadId) return false;
+    if (sessionProvider(session.threadId) !== target) return true;
+    return this.needsFolderTool(session, target);
+  }
+  needsFolderTool(session, target) {
+    return (
+      target === 'codex' && !session.startup?.issueFolderTool && this.turnTools(session).includes('issue_folder_create')
+    );
   }
   connectAgent(target, settings) {
     this.connection.close();
@@ -425,17 +438,21 @@ class ProjectDiscussProvider {
         'Project chat creation is uncertain. Reconcile the original chat before retrying.'
       );
       this.retain({ startup: { status: 'starting' } });
+      const dynamicTools = this.tools.definitions.filter(({ name }) => this.turnTools(session).includes(name));
       const { thread } = await connection.call(
         'thread/start',
         {
           ...params,
           model: settings.model,
-          dynamicTools: this.tools.definitions.filter(({ name }) => this.turnTools(session).includes(name)),
+          dynamicTools,
           serviceName: 'timey-project-discuss',
         },
         () => this.retain({ startup: { status: 'waiting' } })
       );
-      this.retain({ threadId: thread.id, startup: { status: 'ready' } });
+      this.retain({
+        threadId: thread.id,
+        startup: { status: 'ready', issueFolderTool: dynamicTools.some(({ name }) => name === 'issue_folder_create') },
+      });
     }
     connection.approvalReviewers?.set(session.threadId, 'auto_review');
   }

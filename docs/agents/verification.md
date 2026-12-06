@@ -73,6 +73,12 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+`node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
+folder with **New folder** and another through a chat turn with a fixture
+provider. It checks both folders in the Discuss sidebar, compares their
+inherited settings with the project settings, and creates an issue in each
+without reloading the page. It saves `project-discuss-folders.json` and screenshots.
+
 `node scripts/flow-browser.mjs --boss-batch-queues` opens The Boss with two
 batches. It checks every visible entry and status in both queues after a join,
 status change, and departure in each queue. The page stays open during the six

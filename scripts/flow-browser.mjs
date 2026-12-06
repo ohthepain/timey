@@ -103,6 +103,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { discussFoldersBrowserChecks } from './flow-browser-project-discuss-folders.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { bossBatchQueueBrowserChecks } from './flow-browser-boss-batch-queues.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
@@ -1159,6 +1160,10 @@ try {
   part = '--ci-part=1b';
   await check(discussCheck, async () => {
     await projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output });
+    await assertCleanBrowser();
+  });
+  await check(flowBrowserScenarioNames['--project-discuss-folders'], async () => {
+    await discussFoldersBrowserChecks({ page, project, service, screenshot, output, candidate, clickAction });
     await assertCleanBrowser();
   });
   await check(flowBrowserScenarioNames['--boss-conversation'], () =>

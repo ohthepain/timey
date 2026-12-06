@@ -56,6 +56,7 @@ export const flowBrowserScenarioNames = {
   '--server-heap': 'The Factory header refreshes live server heap usage and shows an unavailable reading',
   '--animation-frames': 'The shared browser page still runs normal animation frames',
   '--project-discuss': 'Project Discuss retains independent conversations, settings and explicit controls',
+  '--project-discuss-folders': 'Project Discuss creates sibling folders and immediately accepts issues in each',
   '--boss-queue-messages': 'Boss queue replies identify the issue that received or is waiting for the merge slot',
   '--boss-batch-queues': 'Boss refreshes both queues for each batch as issues join, change status, and leave',
   '--boss-conversation': 'Boss greetings and both sides of each exchange survive reopening the chats',
