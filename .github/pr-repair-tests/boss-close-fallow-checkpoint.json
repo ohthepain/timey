@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Boss Close preparation passes Fallow against the failed merge checkpoint base",
+  "command": ["node", "scripts/verify.mjs", "--work-checks", "--base", "d530fb7e57031ddc61d9c7281b25a286e962167d"],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "c0017517-ce2a-46b0-814d-3be5353da42c",
+    "checkout": "d530fb7e57031ddc61d9c7281b25a286e962167d",
+    "tree": "f375338bb9422077a0ba6b222b3c16621137108a"
+  }
+}

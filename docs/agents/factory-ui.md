@@ -497,6 +497,11 @@ Installed folders use the same action and identify their role in Factory in the
 confirmation. Move assigned issues out of a folder and its subfolders before
 deleting it. Choose a replacement before deleting the default issue folder.
 
+In a Factory chat, ask to remove a named folder to move it and its files to Trash.
+The chat checks the same default-folder and assigned-issue rules as the sidebar.
+Removing a GitHub-backed folder removes its local configuration. The repository
+and its GitHub issues remain on GitHub.
+
 Create `folder.md` in a project-owned sidebar directory to enable issue actions.
 A subfolder created inside an issue folder receives its own settings file.
 Use **Move existing issue folders** to convert virtual folders and
@@ -504,7 +509,14 @@ store assignments on the issue reports. The sidebar lists **GitHub Issues** abov
 **Factory Issues**. Each section remembers its collapsed state. Its **+** creates
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
 repository in the creation dialog. Factory shows that repository beside the
-folder name and puts the GitHub logo beside each GitHub issue. **In progress**,
+folder name and puts the GitHub logo beside each GitHub issue. Expand a GitHub
+folder to see its saved issues. Select an issue to open the full Factory issue
+page with Flow, Chat, Issue settings, Start, Rebuild flow, and the same approval
+checks. Opening the page keeps the issue on GitHub and starts no work. **Open
+on GitHub** opens the authoritative issue. Factory retains its own flow, approval
+and conversation history under a stable ID. Titles, request text, and Close and
+Reopen decisions made from the issue page are saved to GitHub.
+**In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,
 select its name to open its actions, or use its plus button to create an issue there. Drag an

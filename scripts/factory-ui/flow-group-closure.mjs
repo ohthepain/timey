@@ -17,7 +17,7 @@ import {
 } from './flow-repair-evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
-import { groupChildren } from './issue-group.mjs';
+import { groupChildren, singleRunMaster } from './issue-group.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 
@@ -220,6 +220,13 @@ export function groupClosureProof(root, issue, flow, checkout, acceptedHead, acc
   return issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery, options);
 }
 
+export function groupClosureSnapshot(root, issue, flow, checkout, acceptedHead, acceptedDelivery, options) {
+  const proof = groupClosureProof(root, issue, flow, checkout, acceptedHead, acceptedDelivery, options);
+  if (!proof || flow.bossBatch || !singleRunMaster(issue)) return { groupProof: proof };
+  const { children: childProof, ...masterProof } = proof;
+  return { groupProof: { ...masterProof, children: [] }, childProof };
+}
+
 function issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery, options) {
   const children = groupChildren(issue);
   const candidate = closureCandidate(root, delivery, checkout, acceptedHead);
@@ -275,6 +282,7 @@ function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered 
   const block = flow.blocks.find(({ kind }) => kind === 'close') ?? {};
   return receiptFeatureProof(root, receipt, candidate, {
     delivered,
+    includeChildRequirements: !singleRunMaster(issue),
     workProof: deliveryWorkProof(
       { issue, flow, block, evidenceRoot: root },
       candidate,

@@ -42,6 +42,11 @@ import { discardableWork, discardWorkId } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
+import {
+  githubWorkflowLink,
+  requireCurrentGitHubWorkflow,
+  writeGitHubWorkflowField,
+} from './github-workflow-fields.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
 import { closeDeliveryReference } from './flow-retro-delivery.mjs';
 import {
@@ -140,7 +145,7 @@ import {
 import { flowHumanInput } from './flow-human-input.mjs';
 import { liveProofSummary, saveLiveProof } from './flow-live-proof.mjs';
 import { liveVerificationReviews } from './flow-live-verification.mjs';
-import { groupClosureProof, outstandingChildProof } from './flow-group-closure.mjs';
+import { groupClosureSnapshot, outstandingChildProof } from './flow-group-closure.mjs';
 import { FolderOperations } from './folder-operations.mjs';
 import {
   executionBlockSkill,
@@ -160,7 +165,7 @@ import {
   requireLocalIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
-import { groupChildScopes, groupChildren } from './issue-group.mjs';
+import { closesAttachedSubIssues, groupChildScopes, groupChildren } from './issue-group.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
@@ -851,6 +856,19 @@ class IssueFlows {
     requireThat(issue, 'This issue no longer exists. Choose a saved issue.');
     return issue;
   }
+
+  async refreshGitHubWorkflowRequest(id) {
+    const issue = this.selected(id);
+    if (issue.closed || issueHasActiveWork(this.service, id) || !existsSync(this.store.path(id))) return;
+    const flow = this.read(issue);
+    if (mergedDelivery(flow)) return;
+    const request = requestBlock(flow);
+    const wording = issue.github_issue?.body || issue.title;
+    if (request.data.wording === wording) return;
+    request.data.wording = wording;
+    request.data.wordingChanged = true;
+    await this.saveEdit(flow, new Set(flow.blocks.map(({ id }) => id)), false);
+  }
   read(
     issue,
     catalog = this.catalog.read().entries,
@@ -952,11 +970,13 @@ class IssueFlows {
         readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id && claim.attemptId)
       );
     const approvals = this.agentApprovals(issue.id);
+    const github = githubWorkflowLink(issue);
     return {
       id: issue.id,
       title: issue.title,
       nickname: issueNickname(issue),
-      issueNumber: issue.issueNumber,
+      issueNumber: github?.number ?? issue.issueNumber,
+      github,
       created: issue.created,
       updated: issue.updated,
       state: issue.state,
@@ -1284,7 +1304,8 @@ class IssueFlows {
         title: issue.title,
         nickname: selectedRow.nickname,
         customNickname: issue.nickname ?? null,
-        issueNumber: issue.issueNumber,
+        issueNumber: selectedRow.issueNumber,
+        github: selectedRow.github,
         created: issue.created,
         updated: issue.updated,
         state: issue.state,
@@ -1666,9 +1687,15 @@ class IssueFlows {
     const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
-    const groupProof = groupClosureProof(this.service.root, issue, flow, checkout, undefined, batchDelivery?.merge, {
-      batchDelivery,
-    });
+    const { groupProof } = groupClosureSnapshot(
+      this.service.root,
+      issue,
+      flow,
+      checkout,
+      undefined,
+      batchDelivery?.merge,
+      { batchDelivery }
+    );
     return { ...preview, resolved, ...(groupProof && { groupProof }) };
   }
   closurePending(id) {
@@ -1687,14 +1714,15 @@ class IssueFlows {
     this.groups.requireIndependent(issue.id);
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
+    const resolution = input.resolution ?? 'fixed';
     requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
-    if ((input.resolution ?? 'fixed') === 'fixed') {
+    if (resolution === 'fixed') {
       await this.requireResolved(issue.id);
       requireBossFocusedProof(flow, artifact);
     }
-    if (groupChildren(issue).length && (input.resolution ?? 'fixed') === 'fixed') {
+    if (groupChildren(issue).length && resolution === 'fixed') {
       requireThat(!input.automatic, 'Accept the master issue explicitly before closing its attached sub-issues.');
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
@@ -1702,7 +1730,7 @@ class IssueFlows {
     if (issue.issue_group || flow.bossBatch) await hydrateProjectEvidence(this.service, issue.id);
     const proofFlow = await this.withBossContributions(flow);
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
-    const groupProof = groupClosureProof(
+    const { groupProof, childProof } = groupClosureSnapshot(
       this.service.root,
       issue,
       proofFlow,
@@ -1726,18 +1754,19 @@ class IssueFlows {
       id: randomUUID(),
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
+      ...(resolution === 'fixed' && childProof?.length && { childProof }),
       ...(groupProof && {
         groupProof: {
           ...groupProof,
           ...(outstanding.length && {
-            proofDecision: { resolution: input.resolution ?? 'fixed', reason: input.reason?.trim() || null },
+            proofDecision: { resolution, reason: input.reason?.trim() || null },
           }),
         },
       }),
       retro:
         typeof input.runClosureRetro === 'boolean'
           ? input.runClosureRetro
-          : (input.resolution ?? 'fixed') === 'fixed' && requestBlock(flow).data.runRetro === true,
+          : resolution === 'fixed' && requestBlock(flow).data.runRetro === true,
       branches,
     };
     delete flow.autoClose;
@@ -1969,7 +1998,7 @@ class IssueFlows {
   }
   async finishClosureGroup(issue, retry) {
     const children = groupChildren(issue);
-    if (retry && issue.closure?.reason === 'fixed' && children.length)
+    if (retry && children.length && closesAttachedSubIssues(issue))
       await this.service.projectStores?.refresh({ issueIds: children.map(({ id }) => id) });
     await this.groups.finish(issue);
   }
@@ -2003,6 +2032,7 @@ class IssueFlows {
     const { close, retro, cleanup } = closureBlocks(flow, catalog);
     const latestForClosure = (block) => block?.attempts.findLast((attempt) => attempt.closureId === closing.id);
     if (!latestForClosure(close)) {
+      delete closing.childProof;
       const deliveryRecord = closeDeliveryReference(issue, []);
       close.suggested = false;
       close.attempts.push({
@@ -2644,6 +2674,7 @@ class IssueFlows {
       return await this.decidePendingIssue(issue, flow, input);
     }
     this.requireAvailableAction(issue, flow, input.action);
+    await this.requireCurrentWorkflowIssue(issue, input);
     if (input.action === 'pause' || input.action === 'cancel-confirmation') return this.pausePlayback(issue.id, input);
     if (branchActions.has(input.action)) return this.branchOperation(issue, flow, input);
     if (input.action === 'restate-artifact') return this.restateArtifact(flow, input);
@@ -2677,17 +2708,24 @@ class IssueFlows {
     if (['rename-issue', 'edit-issue-nickname'].includes(input.action)) return this.editIssueName(issue, flow, input);
     return this.dispatchBlockAction(issue, flow, input, catalog);
   }
-  dispatchRequestAction(issue, flow, input, catalog) {
+  async dispatchRequestAction(issue, flow, input, catalog) {
     const request = requestBlock(flow);
     const wording = input.action === 'request' ? input.wording : request.data.wording;
     requireThat(
       typeof wording === 'string' && wording.trim() && wording.length <= 24000,
       'Enter Your words in up to 24,000 characters.'
     );
+    if (input.action === 'request' && wording !== request.data.wording)
+      issue = await this.saveGitHubRequestBody(issue, wording);
     if (input.action !== 'run-request')
-      return this.refreshRequest(issue, flow, wording, catalog, { background: input.background === true });
+      return this.refreshRequest(issue, flow, wording, catalog, {
+        background: input.background === true,
+      });
     requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
-    if (input[admittedRunAction]) return this.refreshRequest(issue, flow, wording, catalog, { background: true });
+    if (input[admittedRunAction])
+      return this.refreshRequest(issue, flow, wording, catalog, {
+        background: true,
+      });
     void this.refreshRequest(issue, flow, wording, catalog).catch((error) =>
       this.pause(issue.id, redactValue(error.message))
     );
@@ -2801,6 +2839,7 @@ class IssueFlows {
     requireThat(input.previousTitle === issue.title, 'The issue title changed. Refresh before renaming.');
     if (title !== issue.title) {
       if (!existsSync(this.store.path(issue.id))) await this.store.save(flow, flow.revision);
+      await writeGitHubWorkflowField(this.service, issue, 'title', title);
       await renameStoredIssue(this.service.root, issue, title);
       this.service.flowChanges?.notify('flow', issue.id);
     }
@@ -2877,6 +2916,14 @@ class IssueFlows {
     if (input.action === 'save-reopen-feedback') return this.saveReopenFeedback(input, issue, flow);
     return this.editRequest(issue, flow, input, catalog);
   }
+  async saveGitHubRequestBody(issue, wording) {
+    if (!issue.github_issue?.workflow) return issue;
+    await writeGitHubWorkflowField(this.service, issue, 'body', wording);
+    await updateStoredIssueMetadata(this.service.root, issue, {
+      github_issue: { ...issue.github_issue, body: wording },
+    });
+    return this.selected(issue.id);
+  }
   async editRequest(issue, flow, input, catalog) {
     requireThat(!issue.closed, 'Reopen this issue before editing its request.');
     const editsWording = input.wording !== undefined;
@@ -2895,6 +2942,7 @@ class IssueFlows {
         'Enter Your words in up to 24,000 characters.'
       );
       if (input.wording !== requestBlock(flow).data.wording) {
+        issue = await this.saveGitHubRequestBody(issue, input.wording);
         await this.refreshRequest(issue, flow, input.wording, catalog);
         flow = this.read(this.selected(issue.id), catalog);
       }
@@ -2966,6 +3014,10 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async moveIssueToFolder(issue, flow, name) {
+    requireThat(
+      !issue.github_issue?.workflow,
+      'Use the GitHub folder’s reviewed move to change where this issue is stored.'
+    );
     requireThat(!issue.closed && !issueHasActiveWork(this.service, issue.id), 'Choose an idle, open issue.');
     const folder = requireLocalIssueFolder(this.service.root, name);
     if (flow.folder === name && issue.folder_id === folder.id) return;
@@ -2973,6 +3025,10 @@ class IssueFlows {
     else await updateStoredIssueMetadata(this.service.root, issue, { folder_id: folder.id });
     flow.folder = name;
     await this.store.save(flow, flow.revision);
+  }
+  requireCurrentWorkflowIssue(issue, input) {
+    if (['play', 'start', 'continue', 'run-request'].includes(input.action))
+      return requireCurrentGitHubWorkflow(this.service, issue);
   }
   async dispatchBlockAction(issue, flow, input, catalog) {
     if (input.blockId?.startsWith('target-') && !flow.blocks.some((block) => block.id === input.blockId)) {
@@ -4758,6 +4814,7 @@ class IssueFlows {
       await this.trashDirectory(target.path);
       const files = new SidebarFiles(this.service.root);
       if (files.pins().some(({ id }) => id === input.root)) files.change({ action: 'remove', root: input.root });
+      this.service.flowChanges?.notify('inbox');
       return { trashed: true };
     });
   }

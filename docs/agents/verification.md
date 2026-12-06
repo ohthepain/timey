@@ -397,8 +397,16 @@ checks also reject grouping after its preview's settings change.
 
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
 the sidebar, reads their `folder.md` files, and checks collapse persistence,
-status views, and the logo beside open and closed GitHub issues. It uses fixture
+status views, and the logo beside open and closed GitHub issues. It expands an
+indented GitHub folder, opens the full Factory issue page with Flow, Chat,
+Start, and Open on GitHub, and returns to the folder. It uses fixture
 GitHub responses for refresh, edits, and moves.
+The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
+tools against a disposable project, including blocked removal, stale review,
+and the assignment guard while the directory moves to a fixture Trash location.
+`scripts/project-discuss-provider.check.mjs` verifies folder removal tool
+availability on a retained Discuss thread. `scripts/project-discuss-tools.check.mjs`
+lists folders with a binary Git diff larger than the normal command buffer.
 
 `node --test scripts/factory-server-control.check.mjs` checks that No new actions
 allows chat requests across issue, project, report, temporary, and coordinator
@@ -1063,6 +1071,11 @@ explicit exception and the outstanding checks it accepted.
 receipt, reads the linked Work log, and checks the hosted proof status. It
 exercises absent replays, including when Work passed on the same candidate,
 replays for another commit or tree, and a passing replay for the delivered candidate.
+
+`node --test --test-name-pattern='single-run master closes' scripts/closure-menu.check.mjs`
+checks that Close hides a child live requirement from an earlier delivery receipt.
+It closes the master as Fixed without a proof exception and reads the unresolved
+check back from the child's closure record.
 
 The Notes browser scenario leaves a pending Discuss draft, unloads the preceding
 page, and closes its Discuss service before installing its own injected provider.
@@ -2010,9 +2023,10 @@ tree. Factory accepts evidence from another commit after it verifies that the
 commit has the same tree and the evidence covers the required check. The rule
 applies to manual and automatic Close. If proof is incomplete, Factory names the
 affected checks or identifies the unavailable evidence, leaves the issue
-Resolved and open, and stops before cleanup. Manual confirmation for
-outstanding child proof applies only to child checks. Historical closure
-records retain the decisions made at the time.
+Resolved and open, and stops before cleanup. Sequential and stacked masters
+require manual confirmation for outstanding child proof. That confirmation
+applies only to child checks. Historical closure records retain the decisions
+made at the time.
 
 ### Hosted Boss restart recovery proof
 
