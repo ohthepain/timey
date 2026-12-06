@@ -43,6 +43,10 @@ export function mergedDelivery(flow) {
   return observed ?? confirmedFlowMerge(flow);
 }
 
+export function individualBossContribution(flow) {
+  return !flow.bossBatch && Boolean(flow.bossContribution || mergedDelivery(flow)?.batch);
+}
+
 function savedMergedDelivery(root, issueId) {
   requireThat(typeof issueId === 'string' && /^[\w-]+$/.test(issueId), 'Choose a saved issue.');
   const path = join(root, '.issues/flows', issueId, 'flow.json');

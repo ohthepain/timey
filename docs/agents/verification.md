@@ -2001,7 +2001,18 @@ matching receipts. When Merge observes an already-merged PR, it can recover
 passing checks from retained timing evidence for the same target and tree.
 A prepared revision must be tied to the acknowledged final PR head before its
 proof can be reused. Close keeps that source revision and attempt with the
-result, and still requires explicit acceptance of outstanding child checks.
+result.
+
+Closing an individual Boss contribution as **Fixed** requires confirmed
+delivery, acceptance of the issue result, passing required GitHub checks, and
+retained passing evidence for every required focused check on the delivered
+tree. Factory accepts evidence from another commit after it verifies that the
+commit has the same tree and the evidence covers the required check. The rule
+applies to manual and automatic Close. If proof is incomplete, Factory names the
+affected checks or identifies the unavailable evidence, leaves the issue
+Resolved and open, and stops before cleanup. Manual confirmation for
+outstanding child proof applies only to child checks. Historical closure
+records retain the decisions made at the time.
 
 ### Hosted Boss restart recovery proof
 
