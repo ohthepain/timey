@@ -215,6 +215,15 @@
     <link rel="stylesheet" href="/flow-interactions.css" />
     <link rel="stylesheet" href="/project-workspace.css" />
     <link rel="stylesheet" href="/issue-group.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "html-to-pdfmake/browser.js": "/node_modules/html-to-pdfmake/browser.js",
+          "pdfmake/build/pdfmake.min.js": "/node_modules/pdfmake/build/pdfmake.min.js",
+          "pdfmake/build/vfs_fonts.js": "/node_modules/pdfmake/build/vfs_fonts.js"
+        }
+      }
+    </script>
     <script src="/issue-group-ui.js" defer></script>
     <script src="/view-state.js" defer></script>
     <script src="/sidebar-list-resize-ui.js" defer></script>
@@ -225,6 +234,7 @@
     <script src="../../node_modules/markdown-it/dist/markdown-it.min.js" defer></script>
     <script src="/skill-select.js" defer></script>
     <script src="/chat-composer-dock.js" defer></script>
+    <script src="/chat-context-ui.js" defer></script>
     <script src="/project-discuss-ui.js" defer></script>
     <script src="/boss-chat-ui.js" defer></script>
     <script src="/project-reports-ui.js" defer></script>
@@ -2122,6 +2132,23 @@
             <span id="artifact-count"></span>
           </button>
         </div>
+        <section
+          id="master-run-progress"
+          class="issue-grouping master-run-progress"
+          aria-label="Master run progress"
+          hidden
+        >
+          <p class="master-run-delivery" id="master-run-delivery" hidden>
+            <strong>Master delivery</strong>
+            <span data-master-delivery></span>
+            <a href="#master-run-progress">View full progress feed</a>
+          </p>
+          <h2>Codex progress</h2>
+          <div role="log" aria-label="Codex commentary">
+            <p class="muted" id="master-run-empty"></p>
+            <ol class="master-run-commentary" id="master-run-commentary" hidden></ol>
+          </div>
+        </section>
         <section id="issue-grouping" class="issue-grouping" aria-label="Grouped issues" hidden></section>
         <div class="inspector-body" id="inspector-body" role="tabpanel" aria-labelledby="tab-details">
           <div class="error-banner request-embed-error" id="request-embed-error" role="alert" hidden>
@@ -2782,45 +2809,103 @@
           >Run<select data-report-run aria-label="Investigation run">
             {{runs}}
           </select></label
-        ><button
-          type="button"
-          class="icon-button chat-icon-button"
-          data-report-discuss
-          aria-label="Discuss"
-          title="Discuss"
-          aria-pressed="false"
         >
-          <img src="/assets/chat-icons/icon_chat_banana.png" alt="" width="24" height="24" />
-        </button>
         <button type="button" class="small-button" data-report-delete>Delete report</button>
+        <button
+          type="button"
+          class="icon-button report-download"
+          data-report-download
+          aria-label="Download report as PDF"
+          title="Download report as PDF"
+        >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+          </svg>
+        </button>
       </header>
+      <div class="report-tabs" role="tablist" aria-label="Investigation report sections">
+        <button
+          type="button"
+          role="tab"
+          id="report-tab-report"
+          aria-controls="report-panel-report"
+          aria-selected="true"
+          data-report-tab="report"
+        >
+          Report
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="report-tab-issues"
+          aria-controls="report-panel-issues"
+          aria-selected="false"
+          tabindex="-1"
+          data-report-tab="issues"
+        >
+          Created issues
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="report-tab-discussion"
+          aria-controls="report-panel-discussion"
+          aria-selected="false"
+          tabindex="-1"
+          data-report-tab="discussion"
+        >
+          Discussion
+        </button>
+      </div>
       <p data-report-error role="alert"></p>
       <div class="report-workspace">
-        <article class="report-reading" aria-label="Investigation report">
+        <article
+          class="report-reading"
+          id="report-panel-report"
+          role="tabpanel"
+          aria-labelledby="report-tab-report"
+          tabindex="0"
+        >
           <header>
-            <p class="muted">{{publishedAt}} · Run {{runNumber}}</p>
+            <p class="muted report-heading-meta">{{publishedAt}} · Run {{runNumber}}</p>
             <h1>{{title}}</h1>
             <p class="report-source">Source revision <code>{{revision}}</code></p>
           </header>
           <div class="report-content">{{content}}</div>
           <div class="report-resources">
-            {{createdIssues}}
             <section class="report-evidence" aria-label="Retained evidence">
               <h2>Evidence</h2>
               {{evidence}}
             </section>
           </div>
         </article>
-        <div
-          class="report-divider"
-          role="separator"
+        <section
+          class="report-created-issues"
+          id="report-panel-issues"
+          role="tabpanel"
+          aria-labelledby="report-tab-issues"
           tabindex="0"
-          aria-label="Resize report and discussion"
-          aria-orientation="horizontal"
-          aria-valuemin="20"
-          aria-valuemax="80"
-        ></div>
-        <section class="report-discussion-panel" aria-label="Report discussion">
+          hidden
+        >
+          {{createdIssues}}
+        </section>
+        <section
+          class="report-discussion-panel"
+          id="report-panel-discussion"
+          role="tabpanel"
+          aria-labelledby="report-tab-discussion"
+          hidden
+        >
           <div id="report-discussion" class="project-discuss"></div>
         </section>
       </div>

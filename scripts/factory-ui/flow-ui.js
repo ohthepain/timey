@@ -2381,6 +2381,35 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     updateFolderMarkup(panel, html.join(''));
   }
 
+  function renderMasterRun() {
+    const panel = $('master-run-progress');
+    const run = state.view?.masterRun;
+    panel.hidden = !run;
+    if (!run) return;
+    renderMasterDelivery(run);
+    const empty = $('master-run-empty');
+    const updates = $('master-run-commentary');
+    updateFolderMarkup(updates, run.commentary.map(masterCommentaryEntry).join(''));
+    updates.hidden = !run.commentary.length;
+    empty.hidden = !updates.hidden;
+    const message = run.masterId ? 'No updates tagged for this sub-issue.' : 'No commentary yet.';
+    if (empty.textContent !== message) empty.textContent = message;
+  }
+
+  function renderMasterDelivery({ masterId, status }) {
+    const delivery = $('master-run-delivery');
+    delivery.hidden = !masterId;
+    if (!masterId) return;
+    delivery.querySelector('[data-master-delivery]').textContent =
+      executionStatuses[status]?.label || words(status).replace(/^./, (letter) => letter.toUpperCase());
+    delivery.querySelector('a').href = '/?issue=' + encodeURIComponent(masterId) + '#master-run-progress';
+  }
+
+  function masterCommentaryEntry({ kind, label, text }) {
+    const heading = label || (kind === 'progress' ? '' : kind);
+    return `<li data-codex-commentary>${heading ? `<strong>${escape(heading)}</strong> ` : ''}${escape(text)}</li>`;
+  }
+
   const subIssueList = $('issue-sub-issues');
   let draggedChild;
   subIssueList.addEventListener('dragstart', (event) => {
@@ -4497,6 +4526,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         ? 'Saved flow'
         : 'Changes are saved locally';
     renderEnvironment();
+    renderMasterRun();
     renderIssueGrouping();
     renderGraph();
     renderIssueTimestamps(issue);
@@ -6593,6 +6623,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   async function loadInitialIssue() {
     try {
       await load();
+      if (location.hash === '#master-run-progress') $('master-run-progress').scrollIntoView();
     } finally {
       startup.activateStyles();
       startup.finish();

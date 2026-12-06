@@ -90,6 +90,14 @@
       submissions: new Map(),
     };
 
+    const automateContext = window.createChatContextControls({
+      form: $('home-automate-reply'),
+      draft: $('home-automate-message'),
+      prefix: 'automate-discuss',
+      selected: () => state.automate?.id,
+      load: (automate, details) => request('/api/chat-context?' + new URLSearchParams({ automate, details })),
+    });
+
     function loadIssuesFrame() {
       if (!state.visible || projectTab !== 'issues') return;
       const frame = document.querySelector('#project-issues iframe');
@@ -350,7 +358,8 @@
       const hasSession = Boolean(session.id);
       $('home-automate-start').hidden = hasSession;
       $('home-automate-reply').hidden = !hasSession || session.status === 'applied';
-      $('home-automate-reply').querySelector('button').disabled = busy(session) || state.pending;
+      automateContext.submit.disabled = busy(session) || state.pending;
+      automateContext.button.disabled = automateContext.submit.disabled;
       for (const id of ['home-automate-duration', 'home-automate-unit']) $(id).disabled = hasSession;
     }
     function coverageText(history) {
@@ -369,6 +378,7 @@
       setRunButtons('automate', session);
       renderMessages('home-automate-messages', session.messages, session.id, busy(session) || state.responding);
       automateReplyControls(session);
+      automateContext.update(session.id, session.updatedAt);
       renderAutomatePrompts(session);
       $('home-automate-coverage').textContent = coverageText(session.history);
       $('home-automate-review').hidden = !session.draft;

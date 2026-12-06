@@ -191,6 +191,13 @@ master, the lock on a sub-issue identifies where Factory tracks its progress.
 Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
 
+A single-run master shows live Codex progress and keeps its commentary after
+the run. An attached sub-issue shows updates tagged with its full issue ID,
+the shared **Master delivery** status, and a link to the master's full feed.
+Individual verification remains under **Sub-issue proof** on the master.
+Codex can address an update to multiple attached issues by listing their IDs
+in `[Issues: first-id, second-id]` after the progress marker.
+
 The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
 from the sidebar or add them with the picker. Order the issues and save the
 draft. The **×** confirms removal of a draft or hides a finished run while
@@ -722,6 +729,13 @@ preserves the reader’s position when they scroll up.
 Discuss saves the draft text, attachments, and selected skills together.
 If the saved model is unavailable, the draft still saves. Choose an available
 model to send it.
+
+The context button next to dictation shows the latest provider-reported token
+count and percentage when the context limit is known. Open it for expandable
+messages, instructions, files, tool results, and summaries. Unsent drafts and
+queued messages are excluded. Codex uses the current provider history, including
+replacement history after compaction. Category counts are estimates, and content
+and limits that a provider does not expose are marked unavailable.
 
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local

@@ -131,8 +131,9 @@ model follows the report design prompt.
 
 `node scripts/flow-browser.mjs --investigation-flows` runs the inquiry and output
 blocks with a fixture provider. It creates two approval-needed issue records and
-checks the links in the published report. The next run links to matching work,
-so its own report has no created issues. The browser allows 45 seconds for
+checks the links on the published report's Created issues tab. The next run links
+to matching work. Switching to that run keeps the tab selected and displays its
+empty state. The browser allows 45 seconds for
 Run again to finish the inquiry, both output blocks, and session finalization.
 
 `node --test scripts/discussion-evidence.check.mjs` checks temporary discussion

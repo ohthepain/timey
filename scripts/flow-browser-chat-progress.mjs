@@ -21,6 +21,106 @@ function commentary(emit, id, text) {
   emit({ method: 'item/completed', params: { item: { type: 'agentMessage', id, phase: 'commentary', text } } });
 }
 
+async function exerciseMasterProgress({ page, service, project, poll, screenshot }) {
+  const folder = 'Shared commentary';
+  await service.flows.action({ action: 'create-folder', name: folder });
+  const storageProfile = resolveIssueStorage(project).profileId;
+  const issueIds = [];
+  for (const description of ['Improve input feedback.', 'Keep the selected value.']) {
+    const { issue } = await service.flows.action({
+      action: 'capture',
+      requestId: randomUUID(),
+      description,
+      type: 'feature',
+      folder,
+      storageProfile,
+    });
+    issueIds.push(issue.id);
+  }
+  const { id: previewId, wording } = await service.flows.action({ action: 'folder-group-preview', folder, issueIds });
+  const { issue, flow } = await service.flows.action({
+    action: 'folder-group-create',
+    requestId: randomUUID(),
+    previewId,
+    wording,
+  });
+  const work = flow.blocks.find(({ kind }) => kind === 'work');
+  const previous = service.flows.executor;
+  const started = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  service.flows.executor = {
+    async run(context) {
+      started.resolve(context.onEvent);
+      return finished.promise;
+    },
+    close() {},
+  };
+  const panel = page.locator('#master-run-progress');
+  const updates = panel.locator('[data-codex-commentary]');
+  const sharedStatus = panel.locator('[data-master-delivery]');
+  const masterLink = panel.getByRole('link', { name: 'View full progress feed' });
+  const [first, second] = issueIds;
+  const single = 'Editing Improving input feedback.';
+  const both = 'milestone Checking feedback and value retention.';
+  const group = 'Verifying Shared delivery checks are running.';
+  const expected = { master: [single, both, group], first: [single, both], second: [both] };
+  const observe = async (name, phase, expectedStatus) => {
+    await poll(
+      () => updates.allTextContents(),
+      (texts) => texts.length === expected[name].length,
+      'Commentary synchronized'
+    );
+    const commentary = await updates.allTextContents();
+    assert.deepEqual(commentary, expected[name]);
+    let status;
+    if (expectedStatus) {
+      status = await sharedStatus.textContent();
+      assert.equal(status, expectedStatus);
+      assert.equal(await masterLink.getAttribute('href'), '/?issue=' + issue.id + '#master-run-progress');
+    }
+    await screenshot('shared-commentary-' + phase + '-' + name);
+    return { commentary, status };
+  };
+  try {
+    await service.flows.action({ action: 'start', issueId: issue.id, blockId: work.id, revision: flow.revision });
+    const emit = await started.promise;
+    await page.goto('/?issue=' + second);
+    await sharedStatus.waitFor();
+    assert.equal(await sharedStatus.textContent(), 'Running');
+    assert.deepEqual(await updates.allTextContents(), []);
+    commentary(emit, 'single', `[Progress: Editing] [Issues: ${first}] Improving input feedback.`);
+    commentary(emit, 'both', `[Milestone] [Issues: ${first}, ${second}] Checking feedback and value retention.`);
+    commentary(emit, 'whole', '[Progress: Verifying] Shared delivery checks are running.');
+    const active = { second: await observe('second', 'active', 'Running') };
+    await masterLink.click();
+    await page.waitForURL('**/?issue=' + issue.id + '#master-run-progress');
+    active.master = await observe('master', 'active');
+    await page.goto('/?issue=' + first);
+    active.first = await observe('first', 'active', 'Running');
+    finished.resolve({ summary: 'Shared Work finished.' });
+    await poll(
+      () => service.flows.active.has(issue.id),
+      (busy) => !busy,
+      'Master Work finished'
+    );
+    await poll(
+      () => sharedStatus.textContent(),
+      (status) => status === 'Implemented',
+      'Master delivery status updated'
+    );
+    const retained = { first: await observe('first', 'retained', 'Implemented') };
+    await page.goto('/?issue=' + second);
+    retained.second = await observe('second', 'retained', 'Implemented');
+    await masterLink.click();
+    await page.waitForURL('**/?issue=' + issue.id + '#master-run-progress');
+    retained.master = await observe('master', 'retained');
+    return { active, retained };
+  } finally {
+    finished.resolve({ summary: 'Fixture cleanup.' });
+    service.flows.executor = previous;
+  }
+}
+
 async function exerciseChat({ page, chat, emit, reopen, waitForApproval, finish, screenshot, name }) {
   const live = chat.locator('.chat-live .SparkleText');
   await live.waitFor();
@@ -184,6 +284,7 @@ export async function chatProgressBrowserChecks({ page, service, project, poll, 
     flowDone.resolve({ summary: 'Fixture cleanup.' });
     service.flows.executor = previous;
   }
+  results.sharedMaster = await exerciseMasterProgress({ page, service, project, poll, screenshot });
   const discussionDone = Promise.withResolvers();
   let discuss;
   service.projectDiscuss?.close();

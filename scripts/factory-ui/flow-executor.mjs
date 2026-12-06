@@ -6,6 +6,7 @@ import { modelAvailability } from './provider-runtime.mjs';
 import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
 import { chatProgressInstructions } from './chat-progress.mjs';
+import { singleRunMaster } from './master-run-progress.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
 import { blockDefinitionId, deliveryTarget, startingPoint } from './flow-block-data.mjs';
@@ -1099,6 +1100,8 @@ function modelInstructions(ctx, workspace, outputExecution, inquiry) {
       : '',
     ctx.block.kind === 'investigate' ? liveVerificationInstructions : executionPermissionInstructions,
     chatProgressInstructions,
+    singleRunMaster(ctx.issue) &&
+      'On this single-run master, use an explicit tag after the progress marker to share an update with specific sub-issues. For example, [Progress: Editing] [Issues: first-full-issue-id, second-full-issue-id] Update text. Use only the full attached issue IDs. Leave updates about the whole run untagged.',
     blockInstruction(ctx),
     ctx.nightExecutionSkill &&
       ['work', 'merge', 'update-branch'].includes(ctx.block.kind) &&

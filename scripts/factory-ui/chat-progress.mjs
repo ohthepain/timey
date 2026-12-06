@@ -59,12 +59,14 @@ function boundedOutput(text) {
 
 function append(owner, entry) {
   const entries = (owner.chatActivity ??= []);
-  if (!entries.some(({ id, kind }) => kind === entry.kind && id === entry.id))
-    entries.push({ ...entry, text: redactValue(entry.text).trim().slice(0, 1200) });
+  if (entries.some(({ id, kind }) => kind === entry.kind && id === entry.id)) return;
+  const text = redactValue(entry.text).trim();
+  entries.push({ ...entry, text: entry.commentary ? text : text.slice(0, 1200) });
 }
 
 const commentaryPattern = /^\[(?:Progress:\s*([^\]\n]{1,40})|(Milestone|Blocked))\]\s+([\s\S]+)$/i;
 const commentaryPrefix = /^\s*\[(?:Progress:|Milestone\]|Blocked\])/i;
+const issueTags = /^\[Issues:\s*([^\]\n]+)\]\s+([\s\S]+)$/i;
 
 export function stripChatProgress(text) {
   return text
@@ -81,11 +83,28 @@ function commentary(owner, item) {
   if (!text) return;
   const match = commentaryPattern.exec(text);
   if (match) return recordMarkedCommentary(owner, item.id, match);
-  if (item.phase === 'commentary') append(owner, { id: item.id, kind: 'progress', text });
+  if (item.phase === 'commentary')
+    append(owner, { id: item.id, kind: 'progress', commentary: true, ...splitIssueTags(text) });
 }
 
 function recordMarkedCommentary(owner, id, [, label, marker, text]) {
-  append(owner, { id, kind: marker?.toLowerCase() ?? 'progress', label: redactValue(label), text });
+  append(owner, {
+    id,
+    kind: marker?.toLowerCase() ?? 'progress',
+    label: redactValue(label),
+    commentary: true,
+    ...splitIssueTags(text),
+  });
+}
+
+function splitIssueTags(text) {
+  const tags = issueTags.exec(text);
+  if (!tags) return { text };
+  const issueIds = redactValue(tags[1])
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  return { text: tags[2], issueIds: [...new Set(issueIds)] };
 }
 
 const recordItems = {

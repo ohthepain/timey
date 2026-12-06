@@ -89,6 +89,10 @@
     const log = byId('discuss-messages');
     const reopen = byId('discuss-reopen');
     const initialConversation = exactConversation || options.initialConversation;
+    const updateContext = window.createChatContext({
+      anchor: byId('discuss-mic').parentElement,
+      load: (conversation, details) => request('/api/chat-context?' + new URLSearchParams({ conversation, details })),
+    });
 
     function configureWorkspaceForm() {
       if (options.readOnly) {
@@ -274,6 +278,7 @@
     }
     function renderSession() {
       render();
+      renderContext(session());
       openHistory();
       options.titleChanged?.(noteTitle());
       options.conversationChanged?.(session());
@@ -487,6 +492,10 @@
       return fixedConversation
         ? ''
         : '<div class="discuss-empty"><h2>What would you like to work on?</h2><p>Ask about the codebase, choose a skill with /, or request a project action.</p></div>';
+    }
+    function renderContext(current) {
+      const { id, contextRevision, contextUsage } = current ?? {};
+      updateContext(id, contextRevision, contextUsage);
     }
     function render() {
       const current = session();
