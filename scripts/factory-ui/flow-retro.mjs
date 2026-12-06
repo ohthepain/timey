@@ -14,6 +14,7 @@ import { digest, git, requireThat } from './common.mjs';
 import { exportRetroThread, groupVerificationTurns, repairTurns } from './flow-retro-thread.mjs';
 import { deliveryReplayCandidate, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { groupClosureProof } from './flow-group-closure.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
 import { withMergeOutcome } from './flow-merge-timing.mjs';
@@ -213,9 +214,8 @@ function exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, 
 }
 
 function compactBossPolls(timing) {
-  const polls = timing.intervals.filter(({ phase, status }) => phase === 'boss-slot-request' && status === 'queued');
+  const polls = timing.intervals.filter(isQueuedBossPoll);
   if (polls.length < 2) return timing;
-  const repeated = new Set(polls.slice(1));
   return {
     ...timing,
     bossSlotPolling: {
@@ -223,8 +223,40 @@ function compactBossPolls(timing) {
       firstObservedAt: polls[0].startedAt,
       lastObservedAt: polls.at(-1).finishedAt,
     },
-    intervals: timing.intervals.filter((event) => !repeated.has(event)),
+    intervals: compactBossPollIntervals(timing.intervals),
   };
+}
+
+function isQueuedBossPoll({ phase, status }) {
+  return phase === 'boss-slot-request' && status === 'queued';
+}
+
+const isCompactableBossPoll = (event) => isQueuedBossPoll(event) && !event.unknown;
+
+function compactBossPollIntervals(events) {
+  const intervals = [];
+  let run;
+  for (const event of events) {
+    if (isCompactableBossPoll(event)) {
+      run = recordBossPoll(intervals, run, event);
+    } else {
+      intervals.push(event);
+      if (event.phase !== 'unattributed') run = undefined;
+    }
+  }
+  return intervals;
+}
+
+function recordBossPoll(intervals, run, event) {
+  const { id, startedAt, finishedAt, elapsedMs, ...state } = event;
+  if (run && isDeepStrictEqual(run.state, state)) {
+    run.polling.queuedRequests += 1;
+    run.polling.lastObservedAt = finishedAt;
+    return run;
+  }
+  const polling = { queuedRequests: 1, firstObservedAt: startedAt, lastObservedAt: finishedAt };
+  intervals.push({ ...event, polling });
+  return { state, polling };
 }
 
 function exportDeliveryReceipts(root, directory, attempts) {
