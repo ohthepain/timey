@@ -3,8 +3,8 @@
   "name": "Investigate hands off a scoped Full Send verification",
   "command": ["node", "scripts/flow-browser.mjs", "--ci-part=2", "--live-verification", "--merge-target-update"],
   "source": {
-    "attemptId": "4288de6c-fe13-4dad-97be-8c9f33ac9836",
-    "checkout": "deaa8e1eed6431b35e3953e208b4a73d6afe68c6",
-    "tree": "70c20431c9faa530388f6d5051d4b1ce65784a24"
+    "attemptId": "9290beb5-c2ba-4cb1-a639-73b2aed4de94",
+    "checkout": "51846230ff71a1965fee529b5314dbed00745455",
+    "tree": "2971ff37dc21a60c3b25334f0df17494bad569ed"
   }
 }
