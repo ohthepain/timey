@@ -90,7 +90,50 @@ export function reportDiscussionView(discuss, report) {
     .records()
     .find((entry) => entry.ownership?.kind === owner.kind && entry.ownership.issueId === owner.issueId);
   if (session) mergeHistory(discuss, session, ordinaryMessages(discuss, report));
-  return discuss.view(session?.id, owner);
+  return withReportRecommendations(discuss.view(session?.id, owner), report);
+}
+
+function withReportRecommendations(view, report) {
+  if (!view.selected) return view;
+  return { ...view, selected: { ...view.selected, recommendations: reportRecommendations(view.selected, report) } };
+}
+
+function reportRecommendations(session, report) {
+  const reply = session.messages.findLast(({ role, status }) => role === 'assistant' && status === 'completed');
+  const current = recommendationsForReply(reply, report.id);
+  return current?.length ? current : suggestedReportPrompts(report.title, latestExchange(session, reply));
+}
+
+function recommendationsForReply(reply, reportId) {
+  return reply?.reportContext?.reportId === reportId ? reply.recommendations : undefined;
+}
+
+function latestExchange(session, reply) {
+  if (!reply) return '';
+  const question = session.messages.find(({ id }) => id === reply.replyTo);
+  return `\n\nLatest exchange\nQuestion: ${question?.text.slice(0, 2000) || ''}\nAnswer: ${reply.text.slice(0, 2000)}`;
+}
+
+function suggestedReportPrompts(title, latest) {
+  return [
+    {
+      id: 'report-findings',
+      label: latest ? 'Connect the findings to our discussion' : `Explain ${title}`,
+      prompt: latest
+        ? `Which findings in “${title}” support or change the conclusions of our latest exchange?${latest}`
+        : `Explain the most important finding in “${title}”.`,
+    },
+    {
+      id: 'report-priorities',
+      label: 'Prioritize recommendations',
+      prompt: `Which recommendations from “${title}” should we act on first, and why?${latest}`,
+    },
+    {
+      id: 'report-followups',
+      label: 'Create follow-up issues',
+      prompt: `Create approval-needed follow-up issues for uncovered work in “${title}”, linking matching existing issues.${latest}`,
+    },
+  ];
 }
 
 function legacyMessages(investigations, owner) {
@@ -121,16 +164,27 @@ export async function reportDiscussionAction(discuss, investigations, report, in
     String(a.createdAt).localeCompare(String(b.createdAt))
   );
   if (existing) mergeHistory(discuss, existing, messages);
-  return discuss.action(discussionInput(input, existing, owner), {
+  const result = await discuss.action(discussionInput(input, existing, owner), {
     ownership: owner,
     messages,
     reportContext: reportContext(report),
   });
+  return withReportRecommendations(result, report);
+}
+
+function chosenRecommendation(input, existing) {
+  const { recommendationId, text } = input;
+  if (!recommendationId) return;
+  const recommendation = existing?.recommendations.find(({ id }) => id === recommendationId);
+  requireThat(recommendation?.prompt === text, 'This recommendation changed. Choose a current prompt.');
+  return recommendation;
 }
 
 function discussionInput(input, existing, owner) {
+  const { recommendationId: _id, ...fields } = input;
   return {
-    ...input,
+    ...fields,
+    recommendation: chosenRecommendation(input, existing),
     conversationId: existing?.id || input.conversationId,
     ...(input.action === 'create' ? { requestId: 'investigation-' + owner.issueId } : {}),
   };

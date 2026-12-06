@@ -1,3 +1,4 @@
+import { chatContext, contextUsage } from './chat-context.mjs';
 import { answerBoss, fixerIdentity, fixerIssueName, mirroredBossMessages } from './boss-chat.mjs';
 import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
 import { readSkillExtension, personalSkillExtension, ensureSkillExtension } from './skill-list.mjs';
@@ -201,6 +202,30 @@ function appendReplyDelta(response, { itemId, delta = '' }) {
   response.text = discussionPreview(stripChatProgress(response.stream.text));
 }
 
+function recordCodexUsage(session, { last, modelContextWindow } = {}) {
+  const usage = contextUsage(last?.totalTokens, modelContextWindow);
+  if (usage) session.contextUsage = usage;
+}
+
+const contextChanges = {
+  'thread/tokenUsage/updated': (session, params) => recordCodexUsage(session, params.tokenUsage),
+  'thread/compacted': (session) => {
+    session.contextUsage = null;
+  },
+  'ui/chatContextUsage': (session, params) => {
+    session.contextUsage = params.usage;
+  },
+  'item/completed': () => {},
+  'turn/completed': () => {},
+};
+
+function recordContextUsage(session, { method, params }) {
+  const update = contextChanges[method];
+  if (!update) return;
+  session.contextRevision = (session.contextRevision ?? 0) + 1;
+  update(session, params);
+}
+
 function updateReplyPreview(response, { method, params = {} }) {
   if (method === 'item/agentMessage/delta') return appendReplyDelta(response, params);
   if (method === 'item/completed') setCompletedPreview(response, params);
@@ -261,6 +286,12 @@ export function recordFixerMessage(discuss, assignment, message) {
     status: 'completed',
   });
   discuss.save(session);
+}
+
+export function discussionContext(discussions, id, details) {
+  const { threadId, contextPath, contextUsage, closedAt } = discussions.read(id);
+  requireThat(!closedAt, 'Open this conversation before inspecting its context.');
+  return chatContext(threadId, contextPath, contextUsage, details);
 }
 
 export class ProjectDiscuss {
@@ -388,6 +419,7 @@ export class ProjectDiscuss {
   publicSession(session) {
     const result = { ...copy(session), ...this.presentation(session) };
     delete result.threadId;
+    delete result.contextPath;
     delete result.startup;
     delete result.turnId;
     delete result.toolReceipts;
@@ -946,6 +978,7 @@ export class ProjectDiscuss {
         event: (event) =>
           this.change(id, (s) => {
             const response = s.messages.find((m) => m.id === responseId);
+            recordContextUsage(s, event);
             updateReplyPreview(response, event);
             recordChatProgress(response, event);
             const activity = publicEvent(event);

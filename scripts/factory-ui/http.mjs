@@ -1,3 +1,4 @@
+import { chatContext } from './chat-context.mjs';
 import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { individualBossContribution } from './merged-issue.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
@@ -89,6 +90,7 @@ import {
   ProjectDiscuss,
   readClarificationSkills,
   projectDiscussionSkills,
+  discussionContext,
   discussChatIndex,
   recordFixerMessage,
 } from './project-discuss.mjs';
@@ -604,6 +606,7 @@ function storeReadNeeded(path, query) {
     '/api/project-home',
     '/api/closure-review',
     '/api/project-discuss',
+    '/api/chat-context',
     '/api/issue-discuss',
     '/api/markdown-discuss',
     '/api/night-discuss',
@@ -927,6 +930,11 @@ async function respondToAction(service, request, response, path) {
 }
 function page(service, request, response, token, port, accountOrigin) {
   const url = new URL(request.url, 'http://127.0.0.1');
+  if (url.pathname === '/factory/reports') {
+    url.searchParams.set('projectTab', 'reports');
+    response.writeHead(302, { Location: '/?' + url.searchParams });
+    return response.end();
+  }
   response.setHeader('Set-Cookie', `timey_factory_${port}=${token}; HttpOnly; SameSite=Strict; Path=/`);
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
@@ -1061,6 +1069,15 @@ async function read(service, request, response, owner) {
     '/api/night-discuss': () =>
       discussView(service, conversation, nightDiscussOwner(service, url.searchParams.get('run'))),
     '/api/project-discuss': () => discussView(service, conversation),
+    '/api/chat-context': () => {
+      const details = url.searchParams.get('details') === 'true';
+      const automate = url.searchParams.get('automate');
+      if (automate) {
+        const { threadId, contextPath } = projectHome(service).automateMe.selected(automate);
+        return chatContext(threadId, contextPath, null, details);
+      }
+      return discussionContext(projectDiscuss(service), conversation, details);
+    },
     '/api/markdown-discuss': async () => {
       const { ownership } = await markdownDiscussion(service, Object.fromEntries(url.searchParams));
       return projectDiscuss(service).view(conversation, ownership);
@@ -1240,7 +1257,8 @@ function issueResponse(service, owner, id) {
 
 function isPage(request) {
   return (
-    request.method === 'GET' && ['/', '/flow', '/native-chat', '/project-issues'].includes(request.url.split('?')[0])
+    request.method === 'GET' &&
+    ['/', '/flow', '/native-chat', '/project-issues', '/factory/reports'].includes(request.url.split('?')[0])
   );
 }
 
@@ -1283,14 +1301,18 @@ async function readFlowCommandLog(service, request, response) {
 const resourceReaders = new Map([
   ['/api/report-evidence', readReportEvidence],
   ['/api/flow-command-log', readFlowCommandLog],
-  [
-    '/node_modules/markdown-it/dist/markdown-it.min.js',
-    (_service, _request, response) => {
-      response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
-      return response.end(readFileSync(createRequire(import.meta.url).resolve('markdown-it/dist/markdown-it.min.js')));
-    },
-  ],
 ]);
+for (const script of [
+  'markdown-it/dist/markdown-it.min.js',
+  'pdfmake/build/pdfmake.min.js',
+  'pdfmake/build/vfs_fonts.js',
+  'html-to-pdfmake/browser.js',
+]) {
+  resourceReaders.set('/node_modules/' + script, (_service, _request, response) => {
+    response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+    return response.end(readFileSync(createRequire(import.meta.url).resolve(script)));
+  });
+}
 
 const chatIcons = new Set([
   'chat_folder.png',
@@ -1349,11 +1371,13 @@ function readResource(service, request, response, owner) {
     '/local-notes.css': 'local-notes.css',
     '/chat-composer-dock.js': 'chat-composer-dock.js',
     '/project-discuss-ui.js': 'project-discuss-ui.js',
+    '/chat-context-ui.js': 'chat-context-ui.js',
     '/boss-chat-ui.js': 'boss-chat-ui.js',
     '/project-night-ui.js': 'project-night-ui.js',
     '/project-telemetry-ui.js': 'project-telemetry-ui.js',
     '/project-telemetry.css': 'project-telemetry.css',
     '/project-reports-ui.js': 'project-reports-ui.js',
+    '/report-pdf.js': 'report-pdf.js',
     '/project-reports.css': 'project-reports.css',
     '/skill-select.js': 'skill-select.js',
     '/project-discuss.css': 'project-discuss.css',

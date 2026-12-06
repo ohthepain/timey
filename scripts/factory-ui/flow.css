@@ -3142,3 +3142,26 @@ li[data-github-issue-row] {
   cursor: grab;
   align-items: center;
 }
+
+.master-run-progress {
+  flex: none;
+}
+.master-run-delivery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.master-run-commentary {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding-left: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.master-run-commentary strong {
+  text-transform: capitalize;
+}

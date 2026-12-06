@@ -3,12 +3,13 @@
   const escape = window.timeyEscapeHTML;
   const template = (id, values) =>
     document.getElementById(id).innerHTML.replace(/{{(\w+)}}/g, (_match, key) => values[key]);
+  const runKey = ({ source }) => source.issueId + ':' + source.attemptId;
   function createdIssuesMarkup(issues) {
-    if (!issues.length) return '';
+    if (!issues.length) return '<p class="muted">This run created no issues.</p>';
     const links = issues
       .map(({ id, title }) => `<li><a href="/?issue=${encodeURIComponent(id)}">${escape(title)}</a></li>`)
       .join('');
-    return `<section aria-label="Created issues"><h2>Created issues</h2><ul>${links}</ul></section>`;
+    return `<ul>${links}</ul>`;
   }
   function htmlReport(report) {
     const doc = new DOMParser().parseFromString(report.content, 'text/html');
@@ -47,8 +48,11 @@
     let visible = false,
       selected = null,
       chat = null,
+      discussionLoad = null,
+      activeTab = 'report',
       generation = 0;
     const states = new Map();
+    const selectedPublications = new Map();
     const savedKey = (id) => 'timey-report-reader:' + location.host + ':' + id;
     function state(id) {
       if (!states.has(id)) {
@@ -58,14 +62,13 @@
         } catch {
           /* Browser state is optional. */
         }
-        states.set(id, { scroll: 0, discuss: false, split: 60, draft: '', ...saved });
+        states.set(id, { scroll: 0, draft: '', ...saved });
       }
       return states.get(id);
     }
     function remember() {
       if (!selected) return;
       const value = state(selected.id);
-      value.scroll = root.querySelector('.report-reading').scrollTop;
       if (chat) value.draft = chat.draft();
       try {
         localStorage.setItem(savedKey(selected.id), JSON.stringify(value));
@@ -101,11 +104,13 @@
       remember();
       chat?.destroy();
       chat = null;
+      discussionLoad = null;
     }
     async function list() {
       const current = ++generation;
       closeChat();
       selected = null;
+      activeTab = 'report';
       url(null);
       const result = await request('/api/investigation-reports');
       if (current !== generation) return;
@@ -132,17 +137,24 @@
       const report = selected;
       const saved = state(id);
       url(id);
-      const runs = reportRuns(result.reports, id);
+      selectedPublications.set(runKey(report), id);
+      const runs = reportRuns(result.reports);
       renderReport(report, saved, runs, result.createdIssues);
       const reading = root.querySelector('.report-reading');
       reading.scrollTop = saved.scroll;
-      reading.addEventListener('scroll', remember, { passive: true });
+      reading.addEventListener(
+        'scroll',
+        () => {
+          if (reading.hidden) return;
+          saved.scroll = reading.scrollTop;
+          remember();
+        },
+        { passive: true }
+      );
       root
         .querySelector('[data-report-run]')
         .addEventListener('change', (event) => void open(event.target.value).catch(error));
-      bindDivider(saved);
-      if (saved.discuss) await showDiscussion(true);
-      else layoutDiscussion(false);
+      await selectTab(activeTab);
     }
     function renderReport(report, saved, runs, createdIssues) {
       const run = runs.get(report.source.attemptId);
@@ -168,7 +180,7 @@
       });
       const frame = root.querySelector('.report-document');
       if (frame) {
-        root.querySelector('.report-reading').classList.add('report-reading-html');
+        root.querySelector('.report-reading').dataset.format = 'html';
         frame.addEventListener('load', () => {
           frame.contentWindow.scrollTo(0, saved.htmlScroll || 0);
           frame.contentWindow.addEventListener(
@@ -199,7 +211,7 @@
       await navigator.clipboard.writeText(row.querySelector('a').href);
       status.textContent = 'Link copied.';
     }
-    function reportRuns(reports, id) {
+    function reportRuns(reports) {
       const runs = new Map();
       for (const entry of [...reports].sort((a, b) =>
         String(a.source.startedAt).localeCompare(String(b.source.startedAt))
@@ -207,74 +219,52 @@
         const run = runs.get(entry.source.attemptId);
         if (!run)
           runs.set(entry.source.attemptId, { id: entry.id, date: entry.source.startedAt, number: runs.size + 1 });
-        if (entry.id === id) runs.get(entry.source.attemptId).id = id;
+        if (selectedPublications.get(runKey(entry)) === entry.id) runs.get(entry.source.attemptId).id = entry.id;
       }
       return runs;
     }
-    function bindDivider(saved) {
-      const divider = root.querySelector('.report-divider');
-      function resize(value) {
-        const workspace = root.querySelector('.report-workspace');
-        const maximum = Math.max(20, Math.min(80, ((workspace.clientHeight - 250) / workspace.clientHeight) * 100));
-        saved.split = Math.max(20, Math.min(maximum, value));
-        workspace.style.setProperty('--report-split', saved.split + '%');
-        divider.setAttribute('aria-valuenow', String(Math.round(saved.split)));
-        remember();
-      }
-      divider.addEventListener('keydown', (event) => {
-        const values = { ArrowUp: saved.split - 5, ArrowDown: saved.split + 5, Home: 20, End: 80 };
-        if (!(event.key in values)) return;
-        event.preventDefault();
-        resize(values[event.key]);
-      });
-      divider.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        divider.setPointerCapture(event.pointerId);
-        const move = (pointer) => {
-          const box = root.querySelector('.report-workspace').getBoundingClientRect();
-          resize(((pointer.clientY - box.top) / box.height) * 100);
-        };
-        const end = () => {
-          divider.removeEventListener('pointermove', move);
-          divider.removeEventListener('pointerup', end);
-          divider.removeEventListener('pointercancel', end);
-        };
-        divider.addEventListener('pointermove', move);
-        divider.addEventListener('pointerup', end);
-        divider.addEventListener('pointercancel', end);
-      });
-      resize(saved.split);
-    }
-    function layoutDiscussion(shown) {
-      const workspace = root.querySelector('.report-workspace');
-      if (!workspace) return;
-      workspace.dataset.discuss = String(shown);
-      root.querySelector('.report-divider').hidden = !shown;
-      root.querySelector('.report-discussion-panel').hidden = !shown;
-      const toggle = root.querySelector('[data-report-discuss]');
-      toggle.title = shown ? 'Hide discussion' : 'Discuss';
-      toggle.setAttribute('aria-label', toggle.title);
-      toggle.setAttribute('aria-pressed', String(shown));
-    }
-    function updateChat(shown) {
-      if (chat) chat.setVisible(shown && visible);
-    }
-    async function showDiscussion(shown) {
-      const report = selected;
-      if (!report) return;
-      const saved = state(report.id);
-      saved.discuss = shown;
-      layoutDiscussion(shown);
-      if (shown && !chat) {
-        await createDiscussion(report, saved);
-      } else updateChat(shown);
+    function selectTab(tab) {
       remember();
+      activeTab = tab;
+      for (const button of root.querySelectorAll('[data-report-tab]')) {
+        const selected = button.dataset.reportTab === tab;
+        button.setAttribute('aria-selected', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+        document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+      }
+      return updateDiscussion(tab === 'discussion');
     }
-    async function createDiscussion(report, saved) {
+    async function updateDiscussion(shown) {
+      if (chat) return chat.setVisible(shown && visible);
+      if (shown) await loadDiscussion();
+    }
+    function loadDiscussion() {
+      const current = generation;
+      discussionLoad ??= createDiscussion(selected, state(selected.id), current).finally(() => {
+        if (current === generation) discussionLoad = null;
+      });
+      return discussionLoad;
+    }
+    root.addEventListener('keydown', (event) => {
+      if (!event.target.matches('[data-report-tab]')) return;
+      const tabs = [...root.querySelectorAll('[data-report-tab]')];
+      const index = tabs.indexOf(event.target);
+      const positions = {
+        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length,
+        Home: 0,
+        End: tabs.length - 1,
+      };
+      if (!Object.hasOwn(positions, event.key)) return;
+      event.preventDefault();
+      const next = tabs[positions[event.key]];
+      next.focus();
+      void selectTab(next.dataset.reportTab).catch(error);
+    });
+    async function createDiscussion(report, saved, current) {
       const draft = saved.draft;
       const view = await post('report-discuss-action', { action: 'create', reportId: report.id });
-      if (selected?.id !== report.id) return;
+      if (generation !== current) return;
       chat = window.createProjectDiscussUI({
         rootId: 'report-discussion',
         idPrefix: 'report-',
@@ -287,8 +277,9 @@
         post: (_path, input) =>
           post('report-discuss-action', { ...input, conversationId: view.selected.id, reportId: report.id }),
       });
-      await chat.setVisible(true);
-      chat.setDraft(draft);
+      const mounted = chat;
+      await mounted.setVisible(activeTab === 'discussion' && visible);
+      if (chat === mounted) mounted.setDraft(draft);
     }
     const reportCheckboxes = () => [...root.querySelectorAll('[data-report-select]')];
     function syncReportSelection() {
@@ -325,11 +316,31 @@
         button.disabled = false;
       }
     }
+    function printableReport() {
+      const content = root.querySelector('.report-content');
+      const frame = content.querySelector('.report-document');
+      if (!frame) return content;
+      const doc = frame.contentDocument;
+      if (doc?.URL === 'about:srcdoc') return doc.body;
+      throw Error('The report is still loading. Try downloading it again once it opens.');
+    }
+    async function downloadReport(button) {
+      const { title } = selected;
+      const source = printableReport();
+      button.disabled = true;
+      try {
+        const { downloadInvestigationReport } = await import('/report-pdf.js');
+        await downloadInvestigationReport(title, source);
+      } finally {
+        button.disabled = false;
+      }
+    }
     const clickActions = [
+      ['data-report-download', downloadReport],
       ['data-report-delete', deleteReports],
       ['data-report-open', (button) => open(button.dataset.reportOpen)],
       ['data-report-all', () => list()],
-      ['data-report-discuss', () => showDiscussion(!state(selected.id).discuss)],
+      ['data-report-tab', (button) => selectTab(button.dataset.reportTab)],
       ['data-report-copy-evidence', copyEvidenceLink],
     ];
     root.addEventListener('click', (event) => {
@@ -351,7 +362,7 @@
     }
     function enter() {
       const id = new URL(location.href).searchParams.get('report');
-      if (id && selected?.id === id) updateChat(state(id).discuss);
+      if (id && selected?.id === id) void selectTab(activeTab).catch(error);
       else void loadReader(id);
     }
     return {

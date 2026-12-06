@@ -105,6 +105,7 @@ import { queueIssueNumbers, savedIssueNumbers } from './issue-numbers.mjs';
 import { readSavedReport } from './report-document.mjs';
 import { appendMessage, conversationMessages, conversationState } from './conversation-store.mjs';
 import { flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
+import { masterRunCommentary, singleRunMaster } from './master-run-progress.mjs';
 import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
 import { redactValue } from './activity.mjs';
@@ -1245,7 +1246,6 @@ class IssueFlows {
     }
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
-    this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
     const savedFlow = delivery.flow;
     const bossBatch = this.viewBossContribution(savedFlow, queues);
@@ -1272,6 +1272,16 @@ class IssueFlows {
       resolved,
     });
     this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch);
+    const masterRun = this.observeIssueProgress({
+      issue,
+      flow,
+      issues,
+      selectedRow,
+      readFlow,
+      queues,
+      requestOnly,
+      observedFlow,
+    });
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
@@ -1323,6 +1333,7 @@ class IssueFlows {
         ),
       },
       grouping: this.groupingView(issue, flow, issues, index, badgeIndex, selectedOnly ? readFlow : null),
+      masterRun,
       annotations: annotations
         .filter(({ issueId }) => issueId === id)
         .map((record) => this.annotationWithVersion(record)),
@@ -1407,6 +1418,35 @@ class IssueFlows {
       }
     }
     return grouping;
+  }
+  observeIssueProgress({ issue, flow, issues, selectedRow, readFlow, queues, requestOnly, observedFlow }) {
+    const masterRun = requestOnly ? undefined : this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
+    this.service.flowChanges?.checkout(
+      issue.id,
+      flowWorkspace(this.service, observedFlow)?.checkout,
+      masterRun?.masterId
+    );
+    return masterRun;
+  }
+  masterRunView(issue, flow, issues, selectedRow, readFlow, queues) {
+    if (singleRunMaster(issue)) {
+      return {
+        status: selectedRow.executionStatus ?? selectedRow.status,
+        commentary: masterRunCommentary(flow),
+      };
+    }
+    const masterId = this.groups.masterId(issue.id, issues);
+    const master = masterId && issues.find(({ id }) => id === masterId);
+    if (!master || !singleRunMaster(master) || !groupChildren(master).some(({ id }) => id === issue.id)) return;
+    const masterFlow = this.visibleFlow(readFlow(master));
+    const active = masterFlow.blocks.some(({ attempts }) => ['running', 'stopping'].includes(attempts.at(-1)?.status));
+    const row = flowIndexState(masterFlow, master, active);
+    this.projectExecution(row, master, masterFlow, queues);
+    return {
+      masterId,
+      status: row.executionStatus ?? row.status,
+      commentary: masterRunCommentary(masterFlow, issue.id),
+    };
   }
   groupingChildBadges(child, current, masterId, issues, badgeIndex, readFlow) {
     if (!current) return issueBadges(child, badgeIndex, { masterId });

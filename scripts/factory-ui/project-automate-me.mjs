@@ -204,7 +204,7 @@ export class ProjectAutomateMe {
   }
 
   publicSession(session) {
-    const { historyMessages, existingModes, startup, skill, ...visible } = session;
+    const { historyMessages, existingModes, startup, skill, contextPath, ...visible } = session;
     return structuredClone(visible);
   }
 

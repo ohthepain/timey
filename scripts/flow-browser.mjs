@@ -16,6 +16,7 @@ import { blockModelsBrowserChecks } from './flow-browser-block-models.mjs';
 import { providerSettingsBrowserChecks } from './flow-browser-provider-settings.mjs';
 import { activityBrowserChecks } from './flow-browser-activity.mjs';
 import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
+import { chatContextBrowserChecks } from './flow-browser-chat-context.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
 import { inboxStatusBrowserChecks } from './flow-browser-inbox-status.mjs';
 import { mergeRepairRoundsBrowserCheck } from './flow-browser-merge-repair-rounds.mjs';
@@ -229,9 +230,11 @@ const assets = [
   'project-discuss-ui.js',
   'chat-composer-dock.js',
   'project-reports-ui.js',
+  'report-pdf.js',
   'project-reports.css',
   'project-discuss.css',
   'chat-progress.css',
+  'chat-context-ui.js',
   'local-notes-ui.js',
   'local-notes.css',
   'issue-chat-ui.js',
@@ -1328,6 +1331,9 @@ try {
       []
     );
   });
+  await check(flowBrowserScenarioNames['--chat-context'], () =>
+    chatContextBrowserChecks({ page, project, service, poll, screenshot, output })
+  );
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {
