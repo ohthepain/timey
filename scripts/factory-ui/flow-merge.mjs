@@ -2074,7 +2074,7 @@ async function completeMergeResult(service, ctx, state, provider, workspace, pr,
 
 function recordCompletedProof(outcome, receipt) {
   const { batch, revision } = outcome.result;
-  if (batch) batch.proof = bossContributionProof(receipt);
+  if (batch) batch.proof = { ...bossContributionProof(receipt), deliveryReceipt: outcome.result.deliveryReceipt };
   else if (revision) recordPendingDelivery(outcome, receipt.featureProof?.current);
 }
 

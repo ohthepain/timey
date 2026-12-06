@@ -108,7 +108,7 @@ import { queueIssueNumbers, savedIssueNumbers } from './issue-numbers.mjs';
 import { readSavedReport } from './report-document.mjs';
 import { appendMessage, conversationMessages, conversationState } from './conversation-store.mjs';
 import { flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
-import { masterRunCommentary, singleRunMaster } from './master-run-progress.mjs';
+import { masterRunCommentary } from './master-run-progress.mjs';
 import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
 import { redactValue } from './activity.mjs';
@@ -164,7 +164,7 @@ import {
   requireLocalIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
-import { closesAttachedSubIssues, groupChildScopes, groupChildren } from './issue-group.mjs';
+import { closesAttachedSubIssues, groupChildScopes, groupChildren, singleRunMaster } from './issue-group.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
@@ -217,6 +217,7 @@ import {
 } from './flow-executor.mjs';
 import {
   assertFlowRemote,
+  batchCloseEvidence,
   flowDeliveryProvider,
   flowPRLink,
   flowRemoteBranches,
@@ -1360,7 +1361,7 @@ class IssueFlows {
         .map((record) => this.annotationWithVersion(record)),
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
-      closurePreview: this.closurePreview(
+      closurePreview: await this.closurePreview(
         issue,
         membershipFlow,
         proofWorkspace?.checkout,
@@ -1712,7 +1713,7 @@ class IssueFlows {
     return this.active.has(id) || this.closureTasks.has(id);
   }
   async withBossContributions(flow) {
-    if (!flow.bossBatch || bossContributions(flow)) return flow;
+    if (!flow.bossBatch || bossContributions(flow)?.length) return flow;
     const { projectStores, storeStatus, root } = this.service;
     if (storeStatus?.unavailable || !projectStores?.coordination) return flow;
     const config = bossDeliveryConfig(root);
@@ -1723,10 +1724,14 @@ class IssueFlows {
       return { ...flow, bossContributions: await bossContributionSnapshot(this.service, batch) };
     return flow;
   }
-  closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
+  async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
     const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
+    const bossBatchEvidence =
+      batchDelivery && issue.issue_group
+        ? await batchCloseEvidence(this.service, mergedDelivery(flow)?.batch?.issue, batchDelivery)
+        : undefined;
     const { groupProof } = groupClosureSnapshot(
       this.service.root,
       issue,
@@ -1734,7 +1739,7 @@ class IssueFlows {
       checkout,
       undefined,
       batchDelivery?.merge,
-      { batchDelivery }
+      { batchDelivery, bossBatchEvidence }
     );
     return { ...preview, resolved, ...(groupProof && { groupProof }) };
   }
@@ -1777,7 +1782,12 @@ class IssueFlows {
       checkout,
       artifact?.revision,
       artifact?.delivered,
-      { proofRevisions: artifact?.proofRevisions, bossFocusedProof: artifact?.bossFocusedProof }
+      {
+        proofRevisions: artifact?.proofRevisions,
+        bossFocusedProof: artifact?.bossFocusedProof,
+        batchDelivery: artifact?.batchDelivery,
+        bossBatchEvidence: artifact?.bossBatchEvidence,
+      }
     );
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
@@ -2851,12 +2861,15 @@ class IssueFlows {
     return { accepted: true, issueId: issue.id, blockId: block.id, attemptId: attempt.id };
   }
   async recordLiveProof(issue, flow, input) {
+    const replay = input.proof?.source === 'delivered-replay';
     requireThat(
-      !issue.closed && !issueHasActiveWork(this.service, issue.id),
+      (!issue.closed || (replay && flow.closing?.complete)) && !issueHasActiveWork(this.service, issue.id),
       'Choose an open issue with no running work.'
     );
-    this.groups.requireChildren(issue);
+    if (!replay) this.groups.requireChildren(issue);
     await hydrateProjectEvidence(this.service, issue.id);
+    const preview =
+      replay && !flow.closing?.groupProof ? (await this.view(issue.id)).closurePreview?.groupProof : undefined;
     return saveLiveProof(
       this.service,
       issue,
@@ -2864,7 +2877,8 @@ class IssueFlows {
       flowWorkspace(this.service, flow),
       input.action,
       input.proof,
-      this.store
+      this.store,
+      preview
     );
   }
   async editIssueName(issue, flow, input) {

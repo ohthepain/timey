@@ -1,4 +1,9 @@
-import { closeRecordAttachmentReader, retainProofAttachments } from './close-delivery-record.mjs';
+import {
+  archivedAttachmentKey,
+  closeRecordAttachmentReader,
+  exportCloseReplayAttachments,
+  retainProofAttachments,
+} from './close-delivery-record.mjs';
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
@@ -177,7 +182,7 @@ function retroEvidence(root, { mergeAttempts, mergeRepairs, contributions, histo
       repairs: repairLinks(history.repairs),
       batch: history.batch && { ...history.batch, repairs: repairLinks(history.batch.repairs) },
     })),
-    closeDelivery: exportCloseDelivery(root, directory, closeDelivery),
+    closeDelivery: exportCloseDelivery(root, directory, closeDelivery, history.groupClosure),
     groupVerifications: exportGroupVerifications(root, directory, history),
   });
   const sections = Object.fromEntries(
@@ -540,18 +545,36 @@ function exportRepairAttachment(root, directory, file, name, parentPath) {
   }
 }
 
-function exportCloseDelivery(root, directory, file) {
+function exportCloseDelivery(root, directory, file, groupProof) {
   if (!file) return { unavailable: 'No Close delivery manifest was retained.' };
   try {
-    const bytes = readRetroEvidence(root, file);
-    const record = JSON.parse(bytes);
-    const read = retroCloseReader(root, file, record);
-    const archive = (record.attachments ?? []).map((entry) => exportCloseAttachment(directory, entry, read));
-    const manifest = writeDiscussionEvidence(directory, 'close-delivery.json', bytes);
-    return { manifest, archive, ...closeDeliveryDetails(root, directory, record, read) };
+    return exportSavedCloseDelivery(root, directory, file, groupProof);
   } catch (error) {
     return { sha256: file.sha256, unavailable: error.message };
   }
+}
+
+function exportSavedCloseDelivery(root, directory, file, groupProof) {
+  const bytes = readRetroEvidence(root, file);
+  const record = JSON.parse(bytes);
+  const read = retroCloseReader(root, file, record);
+  const archive = (record.attachments ?? []).map((entry) => exportCloseAttachment(directory, entry, read));
+  const refreshed = refreshCloseExport(root, directory, record, groupProof, archive) ?? { record, bytes, read };
+  const manifest = writeDiscussionEvidence(directory, 'close-delivery.json', refreshed.bytes);
+  return { manifest, archive, ...closeDeliveryDetails(root, directory, refreshed.record, refreshed.read) };
+}
+
+function refreshCloseExport(root, directory, record, groupProof, archive) {
+  const updated = exportCloseReplayAttachments(root, directory, record, groupProof);
+  if (!updated) return;
+  const read = closeRecordAttachmentReader(directory, updated, root);
+  const copied = new Set(archive.map(archivedAttachmentKey));
+  archive.push(
+    ...updated.attachments
+      .filter((entry) => !copied.has(archivedAttachmentKey(entry)))
+      .map((entry) => exportCloseAttachment(directory, entry, read))
+  );
+  return { record: updated, bytes: JSON.stringify(updated, null, 2) + '\n', read };
 }
 
 function exportCloseAttachment(directory, entry, read) {

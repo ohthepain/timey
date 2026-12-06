@@ -1,5 +1,5 @@
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
-import { bossClosureProof } from './boss-batch-proof.mjs';
+import { bossClosureProof, bossContributionClosureProof, bossContributionProof } from './boss-batch-proof.mjs';
 import { bossCloseRecovery } from './boss-recovered-proof.mjs';
 import { readFileSync } from 'node:fs';
 import { digest, git } from './common.mjs';
@@ -16,7 +16,7 @@ import {
   savedDeliveryIdentity,
 } from './flow-repair-evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
-import { groupLiveProofSummary } from './flow-live-proof.mjs';
+import { applyDeliveredReplays, groupLiveProofSummary } from './flow-live-proof.mjs';
 import { groupChildren, singleRunMaster } from './issue-group.mjs';
 import { individualBossContribution, mergedDelivery } from './merged-issue.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
@@ -199,6 +199,11 @@ function bossProofCandidate(root, delivery, checkout) {
   return testedBatchCandidate(tested) ?? closureCandidate(root, delivery, checkout);
 }
 
+function sealedProofContributions(delivery, flow) {
+  const sealed = delivery.bossContributions;
+  return sealed?.length ? sealed : (flow.bossContributions ?? sealed);
+}
+
 function batchClosureProof(root, flow, checkout, delivery, record) {
   const candidate = bossProofCandidate(root, delivery, checkout);
   const receipt = exactDeliveryReceipt(root, flow, { ...delivery, ...candidate });
@@ -207,8 +212,9 @@ function batchClosureProof(root, flow, checkout, delivery, record) {
       root,
       receipt,
       candidate,
-      delivery.bossContributions ?? flow.bossContributions,
-      bossCloseRecovery(flow, delivery)
+      sealedProofContributions(delivery, flow),
+      bossCloseRecovery(flow, delivery),
+      { delivered: delivery.batchDelivery?.merge, repairs: closureRepairRevisions(root, flow) }
     ),
     proofRevisions: record ?? previewProofRevisions(root, receipt, { batchDelivery: delivery.batchDelivery }),
   };
@@ -216,8 +222,10 @@ function batchClosureProof(root, flow, checkout, delivery, record) {
 
 export function groupClosureProof(root, issue, flow, checkout, acceptedHead, acceptedDelivery, options = {}) {
   const delivery = mergedDelivery(flow) ?? {};
-  if (flow.bossBatch) return batchClosureProof(root, flow, checkout, delivery, options.proofRevisions);
-  return issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery, options);
+  const proof = flow.bossBatch
+    ? batchClosureProof(root, flow, checkout, delivery, options.proofRevisions)
+    : issueGroupClosureProof(root, issue, flow, checkout, acceptedHead, delivery, acceptedDelivery, options);
+  return applyDeliveredReplays(root, proof, flow.liveProof);
 }
 
 export function groupClosureSnapshot(root, issue, flow, checkout, acceptedHead, acceptedDelivery, options) {
@@ -262,18 +270,78 @@ function closureProof(
     contributionMerge,
     batchDelivery,
     bossFocusedProof,
+    bossBatchEvidence,
   }
 ) {
   const featureProof = bossFocusedProof ?? closureFeatureProof({ root, issue, flow, candidate, receipt, delivered });
   if (![children.length, featureProof, receipt, proofRevisions].some(Boolean)) return null;
-  const { commit: head, tree } = deliveryReplayCandidate({ commit: candidate.head, tree: candidate.tree }, delivered);
   return {
     candidate: closureTarget(delivered, candidate),
     featureProof,
     proofRevisions:
       proofRevisions ??
       previewProofRevisions(root, receipt, { delivered, featureProof, contributionMerge, batchDelivery }),
-    children: closureChildren(root, issue, flow, { head, tree }, receipt, children),
+    ...batchProofReferences(batchDelivery, receipt, bossBatchEvidence),
+    delivered,
+    children: closureRequirementRows(root, {
+      issue,
+      flow,
+      candidate,
+      delivered,
+      batchDelivery,
+      children,
+      receipt,
+      bossBatchEvidence,
+    }),
+  };
+}
+
+function closureRequirementRows(root, { candidate, delivered, batchDelivery, ...scope }) {
+  const target = childProofTarget(candidate, delivered, batchDelivery);
+  if (batchDelivery) return deliveredContributionChildren(root, { ...scope, target });
+  const { issue, flow, receipt, children } = scope;
+  return closureChildren(root, issue, flow, target, receipt, children);
+}
+
+function childProofTarget(candidate, delivered, batchDelivery) {
+  const { commit: head, tree } =
+    batchDelivery && delivered?.tree
+      ? delivered
+      : deliveryReplayCandidate({ commit: candidate.head, tree: candidate.tree }, delivered);
+  return { head, tree };
+}
+
+function batchProofReferences(batchDelivery, receipt, { file, repairs } = {}) {
+  if (batchDelivery) return { deliveryReceipt: file, contributionReceipt: receipt, repairs };
+}
+
+function deliveredContributionChildren(root, { children, receipt, issue, flow, target, bossBatchEvidence = {} }) {
+  const saved = contributionReceiptData(root, receipt, flow);
+  const contribution = { id: issue.id, ...bossContributionProof(saved, children) };
+  return evaluateDeliveredContribution(root, contribution, saved.candidate, target, bossBatchEvidence);
+}
+
+function contributionReceiptData(root, receipt, flow) {
+  const saved = proofJson((file) => readProofAttachment(root, file), receipt).data ?? {};
+  return { ...saved, workProof: saved.workProof ?? recoveredGroupWork(root, flow) };
+}
+
+function evaluateDeliveredContribution(root, contribution, source = {}, target, { receipt = {} }) {
+  const deliveredReplayOnly = source.tree !== target.tree;
+  const evaluated = bossContributionClosureProof(root, contribution, receipt, {
+    ...target,
+    deliveredReplayOnly,
+  });
+  return evaluated.children ?? [];
+}
+
+function recoveredGroupWork(root, flow) {
+  return {
+    groupAttempts: [...workVerdicts(root, flow).values()].map((verdict) => ({
+      ...verdict,
+      scope: [verdict.id],
+      verdicts: [verdict],
+    })),
   };
 }
 
@@ -298,12 +366,17 @@ function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered 
 
 export function outstandingChildProof(groupProof) {
   return (groupProof?.children ?? [])
+    .flatMap(closureProofRows)
     .map(({ id, title, requirements = [] }) => ({
       id,
       title,
       requirements: requirements.filter(({ status }) => status === 'unresolved'),
     }))
     .filter(({ requirements }) => requirements.length > 0);
+}
+
+function closureProofRows(row) {
+  return [row, ...(row.children ?? []).flatMap(closureProofRows)];
 }
 
 function closureChildren(root, issue, flow, candidate, receipt, children) {

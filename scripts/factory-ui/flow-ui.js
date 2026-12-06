@@ -3706,6 +3706,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       .join('');
   }
 
+  function attemptResult({ id, closureId, result }, summary) {
+    if (closureId && result?.groupProof) return window.renderSavedClosureProof(result.groupProof, state.issueId, id);
+    if (!result) return '';
+    const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+    if (text === summary) return '';
+    return `<pre class="attempt-output" data-ai-text data-ai-key="result-${escape(id)}" data-ai-source="${escape(text)}">${escape(text)}</pre>`;
+  }
+
   function attemptCard(attempt, index, merge = false) {
     const summary =
       attempt.summary ||
@@ -3716,9 +3724,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const originLink = verification
       ? `<p class="progress-meta">Live verification · <a href="#attempt-${escape(verification.attemptId)}" data-verification-origin>Open originating investigation</a></p>`
       : '';
-    let result = '';
-    if (attempt.result)
-      result = typeof attempt.result === 'string' ? attempt.result : JSON.stringify(attempt.result, null, 2);
     const mergeRepairSettings = (attempt.details || []).filter(({ key }) => key === 'mergeRepairSettings');
     const detailBlock = merge
       ? mergeRepairSettings.length
@@ -3733,7 +3738,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       : attempt.details?.length
         ? `<details data-preserve="details-${escape(attempt.id)}"><summary>Details used</summary><pre class="attempt-output">${escape(JSON.stringify(attempt.details, null, 2))}</pre></details>`
         : '';
-    return `<div class="block-progress" id="attempt-${escape(attempt.id)}" data-attempt-id="${escape(attempt.id)}">${originLink}<div class="progress-heading"><span>${statusIcon(attempt.status)} ${escape(statusText(attempt.status, attempt))}${attempt.invalidatedAt ? ' · Invalidated' : ''}</span><span class="progress-meta">Attempt ${index + 1}</span></div><p class="detail-copy" data-ai-text data-ai-key="summary-${escape(attempt.id)}" data-ai-source="${escape(summary)}">${escape(summary)}</p>${attempt.result?.pr ? prLink({ number: attempt.result.pr, url: attempt.result.url }) : ''}<p class="progress-meta" style="margin-top:9px">${escape(date(attempt.startedAt))}${attempt.modelSettings?.model ? ` · ${attempt.modelSettings.conditional ? 'Repair model (if needed)' : 'Model'}: ${escape(attempt.modelSettings.model)}` : ''}${attempt.endedAt ? ` · ended ${escape(date(attempt.endedAt))}` : ''}</p>${attempt.output ? `<pre class="attempt-output" data-ai-text data-ai-key="live-${escape(attempt.id)}" data-ai-source="${escape(attempt.output)}">${escape(attempt.output)}</pre>` : ''}${result && result !== summary ? `<pre class="attempt-output" data-ai-text data-ai-key="result-${escape(attempt.id)}" data-ai-source="${escape(result)}">${escape(result)}</pre>` : ''}${detailBlock}${attempt.systemPrompt ? `<details data-preserve="prompt-${escape(attempt.id)}"><summary>System prompt used</summary><pre class="attempt-output">${escape(attempt.systemPrompt)}</pre></details>` : ''}${attemptEvidence(attempt, merge)}</div>`;
+    return `<div class="block-progress" id="attempt-${escape(attempt.id)}" data-attempt-id="${escape(attempt.id)}">${originLink}<div class="progress-heading"><span>${statusIcon(attempt.status)} ${escape(statusText(attempt.status, attempt))}${attempt.invalidatedAt ? ' · Invalidated' : ''}</span><span class="progress-meta">Attempt ${index + 1}</span></div><p class="detail-copy" data-ai-text data-ai-key="summary-${escape(attempt.id)}" data-ai-source="${escape(summary)}">${escape(summary)}</p>${attempt.result?.pr ? prLink({ number: attempt.result.pr, url: attempt.result.url }) : ''}<p class="progress-meta" style="margin-top:9px">${escape(date(attempt.startedAt))}${attempt.modelSettings?.model ? ` · ${attempt.modelSettings.conditional ? 'Repair model (if needed)' : 'Model'}: ${escape(attempt.modelSettings.model)}` : ''}${attempt.endedAt ? ` · ended ${escape(date(attempt.endedAt))}` : ''}</p>${attempt.output ? `<pre class="attempt-output" data-ai-text data-ai-key="live-${escape(attempt.id)}" data-ai-source="${escape(attempt.output)}">${escape(attempt.output)}</pre>` : ''}${attemptResult(attempt, summary)}${detailBlock}${attempt.systemPrompt ? `<details data-preserve="prompt-${escape(attempt.id)}"><summary>System prompt used</summary><pre class="attempt-output">${escape(attempt.systemPrompt)}</pre></details>` : ''}${attemptEvidence(attempt, merge)}</div>`;
   }
 
   function comments(block) {

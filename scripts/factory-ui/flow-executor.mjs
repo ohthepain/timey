@@ -6,7 +6,7 @@ import { modelAvailability } from './provider-runtime.mjs';
 import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
 import { chatProgressInstructions } from './chat-progress.mjs';
-import { singleRunMaster } from './master-run-progress.mjs';
+import { singleRunMaster } from './issue-group.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
 import { blockDefinitionId, deliveryTarget, modelManifest, startingPoint } from './flow-block-data.mjs';

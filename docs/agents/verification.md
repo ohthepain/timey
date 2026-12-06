@@ -1978,6 +1978,9 @@ Work runs affected PR repair checks against its staged verification snapshot.
 It selects a replay when its manifest or a file named in its command changed
 since the comparison base. Other saved replays remain available to delivery
 verification.
+Merge compatibility checks read named Node passes from TAP output. They decode
+escaped hashes and backslashes in test names and exclude TAP directives from
+passing evidence.
 
 `node --test scripts/store-git-transaction.check.mjs` checks atomic Git metadata
 publication, rollback, competing writes, replay, lost push responses, pinned
@@ -2073,6 +2076,21 @@ affected checks or identifies the unavailable evidence, leaves the issue
 Resolved and open, and stops before cleanup. Manual confirmation for
 outstanding child proof applies only to child checks. Historical closure
 records retain the decisions made at the time.
+
+Boss carries the child IDs, Work verdicts, and requested check bindings in the
+contribution receipt. The delivered Close checklist retains the source commit,
+tree, attempt, evidence, and reason for each outstanding check. It also links
+back to the batch receipt and recorded repair. If a legacy receipt has an empty
+child list, Close can recover the IDs from retained group Work verdicts. Batch CI
+appears alongside the checklist at the revision it tested.
+
+For a focused or browser check that still needs a delivered replay, use the
+existing `live-proof authorize` and `live-proof attach` commands with
+`source: "delivered-replay"`. Authorize the exact child ID and check text shown
+in Close. Use the delivered `candidate: { head, tree }` in both requests and
+include the authorization ID, result, observations, and command logs in the
+attachment. A passing attachment updates only the authorized child check. The
+recorded closure decision and earlier proof remain visible.
 
 ### Hosted Boss restart recovery proof
 
