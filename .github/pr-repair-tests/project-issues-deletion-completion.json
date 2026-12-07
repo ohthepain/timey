@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Closed issue selections archive together and issue links open the normal view",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a",
+    "--issue-reopen",
+    "--project-app",
+    "--project-issues"
+  ],
+  "environment": { "CI": "true" },
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "47780539254",
+    "jobId": "146507498632",
+    "checkout": "e2882cc9068043af59364f03772a30fb5112c8c7",
+    "tree": "e8e346c2b390b26ee2b3f93ef14e40e1c3be4acb"
+  }
+}

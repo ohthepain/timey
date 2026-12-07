@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "name": "Boss batch Discuss refresh and shared queue claim repair",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Discuss activity persists through streaming and refresh, and stops for input and terminal states$",
+    "--test-name-pattern=^Discuss keeps expanded tool activity and highlighted text through unchanged and growing refreshes$",
+    "--test-name-pattern=^Discuss visibly reports a locked conversation while waiting and shows the reason after pausing$",
+    "--test-name-pattern=^two Flow clones share the separate branch without advancing code$",
+    "scripts/interface-state.check.mjs",
+    "scripts/shared-issue-queue.check.mjs"
+  ],
+  "expectedTests": [
+    "Discuss activity persists through streaming and refresh, and stops for input and terminal states",
+    "Discuss keeps expanded tool activity and highlighted text through unchanged and growing refreshes",
+    "Discuss visibly reports a locked conversation while waiting and shows the reason after pausing",
+    "two Flow clones share the separate branch without advancing code"
+  ],
+  "source": {
+    "attemptId": "841b3917-21e9-449e-9338-ab47daf530a5",
+    "checkout": "0f9d6c6e68262f14c8f0e7cde4e28e13bce1c25a",
+    "tree": "50ba34e90544e61dc92c2a22c3f57cf31888ff98"
+  }
+}

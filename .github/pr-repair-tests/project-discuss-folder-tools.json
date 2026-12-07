@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "name": "Project Discuss registers folder creation and retains folder removal access",
+  "expectedTests": [
+    "a new Discuss chat registers the server’s current issue tools on its first message",
+    "an older Codex Project Discuss chat keeps its context when it gains the folder tool",
+    "a retained Discuss thread can preview folder removal via the Codex MCP registry"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^a new Discuss chat registers the server’s current issue tools on its first message$|^an older Codex Project Discuss chat keeps its context when it gains the folder tool$|^a retained Discuss thread can preview folder removal via the Codex MCP registry$",
+    "scripts/project-discuss-provider.check.mjs"
+  ],
+  "source": {
+    "attemptId": "dc9efb88-ad39-4748-bce1-49823477be43",
+    "checkout": "c9b048f31dc952ca1214a6b6830a289d9039ba28",
+    "tree": "2c57e79085b19ffcfcd8855e4c8a2fa3425ffb83"
+  }
+}

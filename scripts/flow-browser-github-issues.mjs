@@ -404,6 +404,30 @@ async function editIssue(page, calls) {
   return newTitle;
 }
 
+async function reviewDeliveredIssue(page) {
+  const stop = await fixtureRoute(page, /\/api\/flow\?issue=20261206-github-issue-workflow-fixture&/, async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    Object.assign(view.issue, { status: 'resolved', readOnly: true, executionStatus: 'delivered' });
+    view.closurePreview.resolved = true;
+    await route.fulfill({ response, json: view });
+  });
+  try {
+    await page
+      .locator('#issue-list')
+      .getByRole('link', { name: /#11 Native parent/ })
+      .click();
+    await page.locator('#issue-heading').getByText('Delivered', { exact: true }).waitFor();
+    await page.locator('#issue-playback').getByText('Close', { exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+    await dialog.locator('option[value="fixed"]:enabled').waitFor({ state: 'attached' });
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.locator('#issue-list').getByRole('link', { name: folder, exact: true }).click();
+  } finally {
+    await stop();
+  }
+}
+
 async function reviewRemoteMoves(page, calls, newTitle, screenshot) {
   const target = page.locator(`#issue-list [data-issue-folder-drop="${localFolder}"]`);
   const dialog = page.getByRole('dialog', { name: 'Review issue move' });
@@ -556,6 +580,7 @@ export async function gitHubIssuesBrowserChecks({
     await returnToFolder(page);
     await checkSharedIssueViews(page);
     await screenshot('github-shared-issue-views');
+    await reviewDeliveredIssue(page);
     const title = await editIssue(page, fixture.calls);
     const moves = await reviewRemoteMoves(page, fixture.calls, title, screenshot);
     await dragLocalIssue(page, fixture.calls);

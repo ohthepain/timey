@@ -122,7 +122,6 @@
   function renderTarget(target, remove) {
     const section = document.createElement('section');
     section.append(targetHeading(target), queueList(target, remove));
-    appendBatches(section, target.batches);
     appendTargetDetails(section, target);
     return section;
   }
@@ -149,8 +148,8 @@
     return item;
   }
 
-  function deliveryQueueItem({ issue, state, queuedAt, wait }) {
-    const item = issueQueueItem(issue, issue, state);
+  function deliveryQueueItem({ issue, state, queuedAt, wait }, title = issue) {
+    const item = issueQueueItem(issue, title, state);
     if (state === 'waiting') item.append(deliveryWaitDetails(queuedAt, wait));
     return item;
   }
@@ -186,34 +185,40 @@
 
   function refreshQueueDurations() {
     const now = Date.now();
-    for (const elapsed of byId('boss-targets').querySelectorAll('[data-boss-queued-at]')) {
+    for (const elapsed of document.querySelectorAll(
+      '#boss-targets [data-boss-queued-at], #boss-batches [data-boss-queued-at]'
+    )) {
       const duration = queueDuration(elapsed.dataset.bossQueuedAt, now);
       if (elapsed.textContent !== duration) elapsed.textContent = duration;
     }
   }
 
-  function appendBatches(section, batches = []) {
-    if (batches.length) section.append(renderBatches(batches));
-  }
-
   function renderBatches(batches) {
-    const list = document.createElement('ul');
-    list.append(...[...batches].reverse().map(batchRow));
-    return list;
+    const strip = byId('boss-batches');
+    const scrollLeft = strip.scrollLeft;
+    const newestFirst = batches.reverse().sort((left, right) => right.openedAt.localeCompare(left.openedAt));
+    strip.replaceChildren(...newestFirst.map(batchCard));
+    strip.scrollLeft = scrollLeft;
   }
 
-  function batchRow(batch) {
-    const row = document.createElement('li');
-    row.id = 'boss-batch-' + batch.issue;
+  function batchCard(batch) {
+    const card = document.createElement('article');
+    card.id = 'boss-batch-' + batch.issue;
     const title = 'Batch ' + batch.id.slice(0, 8);
     const status = batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
-    row.append(
-      batchTitle(batch, title),
-      ' · ' + status,
-      batchQueue('Run queue', batch.runQueue.map(batchRunItem)),
-      batchQueue('Delivery queue', batch.deliveryQueue.map(deliveryQueueItem))
+    const heading = document.createElement('h3');
+    heading.append(batchTitle(batch, title), ' · ' + status);
+    card.append(
+      heading,
+      batchQueue('Run', batch.runQueue.map(batchRunItem)),
+      batchQueue(
+        'Delivery',
+        batch.deliveryQueue.map((entry) =>
+          deliveryQueueItem(entry, entry.issue === batch.issue ? 'Batch delivery' : entry.issue)
+        )
+      )
     );
-    return row;
+    return card;
   }
 
   const batchRunStates = { queued: 'Queued', granted: 'Run slot granted', waiting: 'Waiting' };
@@ -225,18 +230,14 @@
 
   function batchQueue(label, items) {
     const section = document.createElement('section');
-    section.setAttribute('aria-label', label);
+    section.setAttribute('aria-label', label + ' queue');
     const heading = document.createElement('h4');
-    heading.textContent = label;
+    heading.textContent = `${label} · ${items.length}`;
     section.append(heading);
     if (items.length) {
       const list = document.createElement('ul');
       list.append(...items);
       section.append(list);
-    } else {
-      const empty = document.createElement('p');
-      empty.textContent = 'Empty';
-      section.append(empty);
     }
     return section;
   }
@@ -312,6 +313,7 @@
   function renderQueues(remove) {
     let renderedRun;
     let renderedTargets;
+    let renderedBatches;
     return (run, targets) => {
       const runSignature = JSON.stringify(run);
       if (runSignature !== renderedRun) {
@@ -320,6 +322,12 @@
       }
       const signature = JSON.stringify(targets);
       if (signature !== renderedTargets) {
+        const batches = targets.flatMap((target) => target.batches ?? []);
+        const batchSignature = JSON.stringify(batches);
+        if (batchSignature !== renderedBatches) {
+          renderBatches(batches);
+          renderedBatches = batchSignature;
+        }
         renderTargets(targets, remove);
         renderedTargets = signature;
       }
@@ -439,6 +447,7 @@
         if (panel.hidden === !visible) return;
         panel.hidden = !visible;
         byId('boss-chat-title').hidden = !visible;
+        byId('boss-batches').hidden = !visible;
         if (visible) void refresh();
       },
     };

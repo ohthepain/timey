@@ -763,7 +763,17 @@ export async function sequentialWorkspaceChecks(context) {
   });
 }
 
-async function exerciseSequentialMembership({ page, project, service, output, poll, screenshot, sourceCommit }) {
+async function exerciseSequentialMembership({
+  page,
+  project,
+  service,
+  output,
+  poll,
+  screenshot,
+  sourceCommit,
+  sourceTree,
+  sourceEnvironment,
+}) {
   const master = await createSequentialMaster(page, project, service.flows);
   const rows = page.locator('#issue-sub-issues [data-ordered-child]');
   const order = () => rows.evaluateAll((elements) => elements.map((row) => row.dataset.orderedChild));
@@ -810,6 +820,8 @@ async function exerciseSequentialMembership({ page, project, service, output, po
     });
     const observed = {
       sourceCommit,
+      sourceTree,
+      sourceEnvironment,
       fixture: 'Factory browser and stores, with a fixture Work executor and delivery provider.',
       master,
       initial,
