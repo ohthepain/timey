@@ -135,6 +135,13 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await batchLink.click();
   await page.waitForURL((url) => url.searchParams.get('issue') === batch.id);
   await heading.waitFor({ state: 'visible' });
+  const sidebarStatus = page.locator(
+    `#issue-list [data-issue="${regularIssue.id}"] [data-execution-status="implemented"]`
+  );
+  const memberLink = links.and(page.locator(`[data-issue="${regularIssue.id}"]`));
+  const includedStatus = memberLink.locator('[data-execution-status="implemented"]');
+  await Promise.all([sidebarStatus.waitFor(), includedStatus.waitFor({ timeout: 5000 })]);
+  assert.equal(await memberLink.getAttribute('aria-describedby'), `included-issue-status-${regularIssue.id}`);
   writeFileSync(
     join(output, 'boss-batch-included-issues.json'),
     JSON.stringify({ candidate, batch, directUrl, rendered, contributionPRs, opened }, null, 2) + '\n'

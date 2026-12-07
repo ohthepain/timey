@@ -1241,7 +1241,8 @@ master to resume work.
 A Boss batch gets an issue page when its first contribution lands. The
 contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
-each integrated member by issue number and title under **Included issues**.
+each integrated member by issue number and title under **Included issues**,
+with the same current status indicator as the sidebar.
 Select a member to open its issue page. Each contribution
 PR menu shows the associated issue numbers on its button and lists the issue
 numbers and titles when opened. A PR with an empty association shows
