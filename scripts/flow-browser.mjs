@@ -104,6 +104,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { discussFoldersBrowserChecks } from './flow-browser-project-discuss-folders.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { bossBatchQueueBrowserChecks } from './flow-browser-boss-batch-queues.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
@@ -139,15 +140,17 @@ assert.ok(
   'Choose Flow browser CI part ' + [...flowBrowserCiParts].map((flag) => flag.split('=')[1]).join(', ') + '.'
 );
 const parts = {
-  '--ci-part=1': ['--ci-part=1a', '--ci-part=1b'],
-  '--ci-part=1a': ['--ci-part=1a'],
+  '--ci-part=1': ['--ci-part=1a-workspace', '--ci-part=1a-inbox', '--ci-part=1b'],
+  '--ci-part=1a': ['--ci-part=1a-workspace', '--ci-part=1a-inbox'],
+  '--ci-part=1a-workspace': ['--ci-part=1a-workspace'],
+  '--ci-part=1a-inbox': ['--ci-part=1a-inbox'],
   '--ci-part=1b': ['--ci-part=1b'],
   '--ci-part=2': ['--ci-part=2a', '--ci-part=2b'],
   '--ci-part=2a': ['--ci-part=2a'],
   '--ci-part=2b': ['--ci-part=2b'],
 };
 const selectedParts = parts[ciPart] ?? Object.keys(parts);
-let part = '--ci-part=1a';
+let part = '--ci-part=1a-workspace';
 const outputPath = resolve(
   process.env.TIMEY_FLOW_BROWSER_OUTPUT ||
     (process.env.TIMEY_BROWSER_OUTPUT && join(process.env.TIMEY_BROWSER_OUTPUT, 'flow')) ||
@@ -1111,6 +1114,7 @@ try {
   await check('Closed issue selections archive together and issue links open the normal view', () =>
     projectIssuesBrowserChecks({ page, project, root, output, service })
   );
+  part = '--ci-part=1a-inbox';
   await check(serverHeapCheck, () =>
     withQueueConfiguration({ page, project, root }, () => serverHeapBrowserChecks({ page, output, poll, screenshot }))
   );
@@ -1204,6 +1208,10 @@ try {
   part = '--ci-part=1b';
   await check(discussCheck, async () => {
     await projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output });
+    await assertCleanBrowser();
+  });
+  await check(flowBrowserScenarioNames['--project-discuss-folders'], async () => {
+    await discussFoldersBrowserChecks({ page, project, service, screenshot, output, candidate, clickAction });
     await assertCleanBrowser();
   });
   await check(flowBrowserScenarioNames['--boss-conversation'], () =>

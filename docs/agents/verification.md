@@ -75,6 +75,17 @@ The Project Discuss check also opens Boss Chat and confirms that a merge
 request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
+The `project-discuss-note-fixture-polling` PR repair check runs Project Discuss,
+issue disposition, and paused Inbox Discuss in the order used by Merge
+compatibility. The Boss sidebar fixture yields between note writes so the
+running browser can continue to read server health and heap usage.
+
+`node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
+folder with **New folder** and another through a chat turn with a fixture
+provider. It checks both folders in the Discuss sidebar, compares their
+inherited settings with the project settings, and creates an issue in each
+without reloading the page. It saves `project-discuss-folders.json` and screenshots.
+
 `node scripts/flow-browser.mjs --boss-batch-queues` opens The Boss with two
 batches. It checks that the strip above the queues scrolls horizontally at a
 narrow width and shows the newest batch on the left. It checks every visible
@@ -192,8 +203,12 @@ The Verify workflow runs factory checks in three Node test shards. Boss batch,
 restart, repair and delivery checks lead the third shard so failures in that area
 appear early in a smaller, isolated run.
 
-The Verify workflow runs four Flow browser shards. Part `--ci-part=1a` ends with
-investigation flows. Part `--ci-part=1b` keeps Project Discuss, Night Run, and
+The Verify workflow runs five Flow browser shards. Part `--ci-part=1a-workspace`
+ends with archiving closed issues. Part `--ci-part=1a-inbox` starts with the
+server heap check and keeps Inbox and investigation scenarios in order. Separate
+jobs give each part its own deadline with CI coverage enabled. Use
+`--ci-part=1a` to replay both parts in their original order.
+Part `--ci-part=1b` keeps Project Discuss, Night Run, and
 the dependent discussion scenarios in their original order. Part `--ci-part=2a`
 keeps the scenarios that share an issue and worktree together. Part `--ci-part=2b`
 starts at the Issue Results scenario, which creates its own issue.
@@ -432,8 +447,10 @@ GitHub responses for refresh, edits, and moves.
 The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
 tools against a disposable project, including blocked removal, stale review,
 and the assignment guard while the directory moves to a fixture Trash location.
-`scripts/project-discuss-provider.check.mjs` verifies folder removal tool
-availability on a retained Discuss thread. `scripts/project-discuss-tools.check.mjs`
+`scripts/project-discuss-provider.check.mjs` verifies folder creation tool
+registration and conversation handoff, as well as folder removal tool
+availability on a retained Discuss thread. The `project-discuss-folder-tools`
+PR repair check runs these cases before the broad suite. `scripts/project-discuss-tools.check.mjs`
 lists folders with a binary Git diff larger than the normal command buffer.
 
 `node --test scripts/factory-server-control.check.mjs` checks that No new actions
@@ -1262,7 +1279,7 @@ which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
 
 The **JavaScript and TypeScript coverage** table in the Verify run summary
-combines the app Vitest tests, both Factory test shards, all four Flow browser
+combines the app Vitest tests, the Factory test shards, all five Flow browser
 shards, and the Timey browser check. Download the `verify-coverage` artifact and
 open `index.html` for the file-level report. The artifact also includes LCOV and
 JSON totals. The report counts tracked JavaScript and TypeScript sources in

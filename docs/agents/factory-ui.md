@@ -745,6 +745,14 @@ note conversation offers actions based on the saved note and its neighbors.
 The combined action keeps the source note until issue creation succeeds, then
 deletes it and opens the next note’s conversation.
 
+In Project Discuss, click **New folder** beside **Factory Issues**, enter a
+folder name, and click **Create folder**. You can also ask in chat, for example,
+“Create an issue folder named Release planning.”
+Both methods create a top-level issue folder that inherits the project's folder
+settings. You can select the new folder as an issue destination immediately.
+When an older Codex chat resumes, Discuss keeps its transcript and starts a
+provider thread that has the folder tool.
+
 In Project Discuss, name an open, approved issue and a configured reason to close
 it. You can include details to save with the reason. If required child proof is
 outstanding, Discuss shows the issue, reason, and outstanding checks. Select
@@ -1120,7 +1128,8 @@ repository and refreshes them before expiry. Delivery uses those tokens for
 GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
 job, history and Verify timing artifact checks. Use `github_actions_read` with
 `kind: "browser-timings"`, a `runId`, an `attempt`, and the Verify suite ID
-(`flow-browser-1`, `flow-browser-1b`, `flow-browser-2`, or `flow-browser-2b`).
+(`flow-browser-1-workspace`, `flow-browser-1`, `flow-browser-1b`,
+`flow-browser-2`, or `flow-browser-2b`).
 The result includes the job's runner labels and step timestamps for that attempt.
 `timing: null` means the matching job exists and its scenario timing artifact is
 unavailable. The `timings` operation still reads the aggregate Verify durations.

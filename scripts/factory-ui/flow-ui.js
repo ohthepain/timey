@@ -1569,14 +1569,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<div data-sidebar-list-region${hidden ? ' hidden' : ''}><div id="${listId}" class="folder-items" data-sidebar-list data-view-scroll style="${window.sidebarListResize.listStyle(id)}">${content || placeholder}</div>${grip}</div>`;
   }
 
+  function isProjectDiscussion() {
+    return !state.issueId && !state.folder && !state.fileFolder && $('project-home').dataset.projectTab === 'discuss';
+  }
+
   function issueSourceSection(source, folders) {
     const title = issueSourceSections[source];
     const collapsed = state.collapsedIssueSources.has(source);
     const group = `${source}-issue-folders`;
     const createId = source === 'factory' ? 'new-folder' : 'new-github-folder';
+    const showLabel = source === 'factory' && isProjectDiscussion();
     return `<section aria-label="${title}"><div class="sidebar-folder-row">
       <button class="folder-toggle folder-disclosure issue-source-toggle" type="button" data-toggle-issue-source="${source}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${title}" aria-expanded="${!collapsed}" aria-controls="${group}">${title}</button>
-      <button class="icon-button" type="button" id="${createId}" data-create-issue-source="${source}" aria-label="New folder in ${title}" title="New folder in ${title}">＋</button>
+      <button class="${showLabel ? 'small-button' : 'icon-button'}" type="button" id="${createId}" data-create-issue-source="${source}" aria-label="New folder in ${title}" title="New folder in ${title}">${showLabel ? 'New folder' : '＋'}</button>
       </div><div id="${group}"${collapsed ? ' hidden' : ''}>${folders}</div></section>`;
   }
 
@@ -6343,7 +6348,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('folder-error').hidden = true;
     const field = $('folder-repository');
     const repository = field.disabled ? null : field.value.trim();
-    const result = await action('create-folder', { name, repository }, { global: true, errorId: 'folder-error' });
+    const result = await action(
+      'create-folder',
+      { name, repository, topLevel: !repository && isProjectDiscussion() },
+      { global: true, errorId: 'folder-error' }
+    );
     if (!result) return;
     setIssueSourceCollapsed(repository ? 'github' : 'factory', false);
     window.dispatchEvent(new CustomEvent('factory-issue-folder-created', { detail: name }));
