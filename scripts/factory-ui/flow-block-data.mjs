@@ -4,6 +4,12 @@ import { digest } from './common.mjs';
 import { successfulInvestigationSource, successfulReportFindings } from './investigation-flow.mjs';
 
 export const blockDefinitionId = (block) => block.definition ?? block.kind;
+
+export function modelManifest(output) {
+  const manifest = output.match(/(?:^|\n)```flow-result[^\S\r\n]*\r?\n((?:(?!\r?\n```)[\s\S])*?)\r?\n```\s*$/i)?.[1];
+  return manifest ? JSON.parse(manifest) : {};
+}
+
 export const requestBlock = (flow) => flow.blocks?.find((block) => block.kind === 'request');
 export const requestData = (flow) =>
   requestBlock(flow)?.data ?? { wording: flow.request?.wording, fields: { ...flow.request, type: flow.type } };

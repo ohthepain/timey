@@ -451,7 +451,6 @@
     text,
     read,
     write,
-    remember,
     track,
     dragging,
     follows,

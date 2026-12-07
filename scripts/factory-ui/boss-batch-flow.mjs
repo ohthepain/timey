@@ -39,7 +39,7 @@ async function batchIssueInput(controller, config, batch) {
     id: batch.issue,
     title,
     created: batch.openedAt,
-    updated: batch.sealedAt,
+    updated: batch.sealedAt ?? batch.openedAt,
     state: 'backlog',
     request_type: 'feature',
     category: 'enhancement',
@@ -62,7 +62,7 @@ async function batchIssueInput(controller, config, batch) {
   flow.folder = batchFolder;
   flow.destination = { branch: target.branch };
   flow.bossBatch = batch.id;
-  flow.bossContributions = await bossContributionSnapshot(controller.service, batch);
+  if (batch.sealedAt) flow.bossContributions = await bossContributionSnapshot(controller.service, batch);
   flow.autoClose = true;
   return { id: batch.issue, report, flow, ...resolveIssueStorage(root, { folder: batchFolder }) };
 }
@@ -70,6 +70,8 @@ async function batchIssueInput(controller, config, batch) {
 function batchWording(title, { branch, included, rolledOver, repairs, reason }) {
   const list = (items) =>
     items.map((id) => '[' + id + '](/?issue=' + encodeURIComponent(id) + ')').join(', ') || 'None';
+  if (!reason)
+    return [title, 'Integration branch: `' + branch + '`', 'See Included issues for batch membership.'].join('\n\n');
   return [
     title,
     'Integration branch: `' + branch + '`',

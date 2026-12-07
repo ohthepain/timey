@@ -723,6 +723,35 @@ test('Work formats issue files and checks Fallow without starting a test suite',
   );
 });
 
+test('a focused Work checkpoint retains formatting and Fallow without replaying other PR checks', (t) => {
+  const { root, git } = auditFixture(t, {
+    'scripts/pr-repair-tests.mjs': 'throw Error("Other PR repair checks started");\n',
+  });
+  const base = git('rev-parse', 'HEAD');
+  mkdirSync(join(root, '.github'), { recursive: true });
+  writeFileSync(join(root, '.github/pr-repair-tests.json'), '{}\n');
+  const run = (...args) =>
+    spawnSync(process.execPath, [resolve('scripts/verify.mjs'), '--work-checks', '--base', base, ...args], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+
+  const work = run();
+  assert.equal(work.status, 1, work.stdout + work.stderr);
+  const compatibility = auditSummary(root).checks.find(({ name }) => name === 'affected-compatibility');
+  assert.match(readFileSync(compatibility.log, 'utf8'), /Other PR repair checks started/);
+
+  const checkpoint = run('--checkpoint-only');
+  assert.equal(checkpoint.status, 0, checkpoint.stdout + checkpoint.stderr);
+  assert.deepEqual(
+    auditSummary(root).checks.map(({ name, passed }) => [name, passed]),
+    [
+      ['format-changed', true],
+      ['fallow', true],
+    ]
+  );
+});
+
 test('Work reports the failed Merge scenario on the committed candidate', (t) => {
   const scenario = 'Merge reconciles and publishes the issue before requesting GitHub readiness';
   const { root, git } = auditFixture(t, {
