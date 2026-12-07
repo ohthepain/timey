@@ -539,14 +539,16 @@ the resolved value and its source. The reference is excluded from folder discove
 **Issue defaults** shows target branch, skill, model, and effort. **Folder
 defaults** contains the other settings, including the storage profile and
 repair controls. Both sections start collapsed every time a folder opens.
-Folder views indent sub-issues under their master without divider lines.
+Folder views indent sub-issues under their master without divider lines. Each
+issue shows its current status beside its title, using the same indicators as
+the sidebar. Running work shows a spinner. Implemented issues show a green
+checkmark, and delivered issues show a gold ribbon.
 
 Use **Delete selected** in a folder to review the selected issues. The dialog
 lists the open issues eligible for permanent deletion. Use Tab or Shift+Tab to
 reach a blocked issue and Enter to open its reason. Cancel to keep the selection
 or confirm to delete the listed issues. Factory checks eligibility again and
 reports any issues it kept.
-The issue list shows a spinner beside active issues and clears it when work stops.
 
 Open an issue and choose **Delete issue** to review it individually. You can
 also use **Delete selected** in a folder or in **Issues → Open**. For a paused
@@ -1113,7 +1115,13 @@ Keep the private key outside the repository. No client secret or permanent token
 is needed. The server discovers the installation, limits tokens to the configured
 repository and refreshes them before expiry. Delivery uses those tokens for
 GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
-job, history and Verify timing artifact checks. Installation authentication does not use
+job, history and Verify timing artifact checks. Use `github_actions_read` with
+`kind: "browser-timings"`, a `runId`, an `attempt`, and the Verify suite ID
+(`flow-browser-1`, `flow-browser-1b`, `flow-browser-2`, or `flow-browser-2b`).
+The result includes the job's runner labels and step timestamps for that attempt.
+`timing: null` means the matching job exists and its scenario timing artifact is
+unavailable. The `timings` operation still reads the aggregate Verify durations.
+Installation authentication does not use
 `gh auth login` or the user identity endpoint. A configured app failure stops
 rather than falling back to personal credentials.
 

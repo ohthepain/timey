@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { createIssueChatConnection, attachIssueChat } from './issue-chat-runtime.mjs';
 import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
 import { runWorkVerification, workVerificationScript } from './flow-verification.mjs';
-import { executeCommand, modelManifest } from './flow-executor.mjs';
+import { executeCommand } from './flow-executor.mjs';
+import { modelManifest } from './flow-block-data.mjs';
 import { requireThat } from './common.mjs';
 
 export async function runBranchRepair(input, options = {}) {

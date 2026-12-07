@@ -255,6 +255,9 @@ function verificationEnvironment(name) {
     TIMEY_BROWSER_OUTPUT: output,
     TIMEY_FLOW_BROWSER_OUTPUT: join(output, 'flow'),
     TIMEY_RETURN_BROWSER_OUTPUT: join(output, 'timey'),
+    ...(suite?.flowPart && {
+      TIMEY_CI_FLOW_TIMINGS: join(root, '.issues', 'verify-timing', 'flow-browser.json'),
+    }),
   };
 }
 

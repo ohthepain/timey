@@ -130,6 +130,7 @@ import {
 } from './flow-browser-fixture.mjs';
 import { issueStoresBrowserChecks } from './flow-browser-stores.mjs';
 
+const timingStarted = performance.now();
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ciCoverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR);
 const ciPart = process.argv.find((argument) => argument.startsWith('--ci-part='));
@@ -264,6 +265,36 @@ const candidate = {
 const command = ['node', 'scripts/flow-browser.mjs', ...process.argv.slice(2)];
 const runStarted = performance.now();
 const results = [];
+const timingsFile = process.env.TIMEY_CI_FLOW_TIMINGS;
+const scenarioTimings = [];
+const { TIMEY_CI_DEPENDENCY_INSTALL_MS: dependencyInstall, TIMEY_CI_BROWSER_INSTALL_MS: browserInstall } = process.env;
+const setupMs = {
+  dependencyInstall: dependencyInstall ? Number(dependencyInstall) : null,
+  browserInstall: browserInstall ? Number(browserInstall) : null,
+};
+
+function saveTimings(completed = false) {
+  if (!timingsFile) return;
+  const { revision, tree } = candidate;
+  const record = {
+    revision,
+    tree,
+    part: ciPart?.split('=')[1],
+    setupMs,
+    elapsedMs: Math.round(performance.now() - timingStarted),
+    completed,
+    scenarios: scenarioTimings,
+  };
+  try {
+    mkdirSync(dirname(timingsFile), { recursive: true });
+    writeFileSync(timingsFile + '.tmp', JSON.stringify(record) + '\n');
+    renameSync(timingsFile + '.tmp', timingsFile);
+  } catch (error) {
+    console.warn('Could not retain Flow browser timings: ' + error.message);
+  }
+}
+
+saveTimings();
 const {
   '--master-issues': masterIssuesCheck,
   '--manual-sub-issue-removal': manualSubIssueRemovalCheck,
@@ -607,19 +638,28 @@ function checkSelected(name) {
 
 async function check(name, run) {
   if (!checkSelected(name)) return;
-  const startedAt = Date.now();
+  const startedAt = Date.now(),
+    started = performance.now();
+  const timing = { name, offsetMs: Math.round(started - timingStarted), elapsedMs: null, passed: null };
+  scenarioTimings.push(timing);
+  saveTimings();
   activeScenario = name;
   console.log('START ' + name);
   try {
     await run();
-    results.push({ name, passed: true, startedAt, elapsedMs: Date.now() - startedAt });
+    timing.elapsedMs = Math.round(performance.now() - started);
+    timing.passed = true;
+    results.push({ name, passed: true, startedAt, elapsedMs: timing.elapsedMs });
     console.log('PASS ' + name);
   } catch (error) {
-    results.push({ name, passed: false, startedAt, elapsedMs: Date.now() - startedAt, error: error.stack });
+    timing.elapsedMs = Math.round(performance.now() - started);
+    timing.passed = false;
+    results.push({ name, passed: false, startedAt, elapsedMs: timing.elapsedMs, error: error.stack });
     console.error('FAIL ' + name);
     throw error;
   } finally {
     activeScenario = null;
+    saveTimings();
   }
 }
 async function view() {
@@ -4019,6 +4059,7 @@ try {
   server.closeAllConnections();
   if (server.listening) await new Promise((done) => server.close(done));
   service.close();
+  saveTimings(true);
   if (traceFailures && !passed) writeFileSync(join(output, 'server.log.json'), JSON.stringify(serverLog, null, 2));
   writeFileSync(join(output, 'browser.log.json'), JSON.stringify(logs, null, 2));
   const files = readdirSync(output, { withFileTypes: true })
