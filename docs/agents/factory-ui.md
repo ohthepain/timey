@@ -1128,7 +1128,8 @@ repository and refreshes them before expiry. Delivery uses those tokens for
 GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
 job, history and Verify timing artifact checks. Use `github_actions_read` with
 `kind: "browser-timings"`, a `runId`, an `attempt`, and the Verify suite ID
-(`flow-browser-1`, `flow-browser-1b`, `flow-browser-2`, or `flow-browser-2b`).
+(`flow-browser-1-workspace`, `flow-browser-1`, `flow-browser-1b`,
+`flow-browser-2`, or `flow-browser-2b`).
 The result includes the job's runner labels and step timestamps for that attempt.
 `timing: null` means the matching job exists and its scenario timing artifact is
 unavailable. The `timings` operation still reads the aggregate Verify durations.
