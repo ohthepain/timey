@@ -127,7 +127,9 @@ The flow survives workspace deletion.
 
 An active block card shows time on the current attempt, followed by time
 on the current command or step. The second timer resets when that label changes.
-Command output remains in Progress. Finished, failed, stopped, and disconnected
+Codex-backed blocks show the latest readable Codex message as live feedback.
+Shell commands and their output are available under **Commands** in the issue
+conversation. Finished, failed, stopped, and disconnected
 cards show the latest attempt's duration. A retry starts its timer at zero.
 Time waiting for human input is excluded. If a runner disappears, its last saved activity marks the end of
 the attempt for timing.

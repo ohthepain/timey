@@ -10,6 +10,7 @@ const proposalsCheck = 'Pending proposals can be approved or deleted after confi
 export const flowBrowserScenarioNames = {
   '--activity-indicators': 'Activity dots stay anchored and reflect actual work',
   '--chat-progress': 'Issue and project chats retain semantic progress',
+  '--codex-block-feedback': 'Codex commands preserve readable Flow feedback and keep their detailed log',
   '--chat-context': 'Chat composers show current context and update their breakdown after compaction',
   '--automate-activity': 'Automate me dots follow each active response',
   '--issue-scrollbar': 'Issue flow scrollbar appears only while scrolling',
