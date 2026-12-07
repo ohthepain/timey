@@ -152,7 +152,7 @@ async function continueBatches(controller, config, boss, batches) {
     controller,
     config,
     boss,
-    pending.filter(({ issueReady }) => !issueReady)
+    batches.filter(({ issueReady, delivery, included }) => !issueReady && !delivery && Object.keys(included).length)
   );
   if (pending.length) await controller.advanceBossBatch(config, pending[0]);
 }

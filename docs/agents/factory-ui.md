@@ -524,6 +524,9 @@ checks. Opening the page keeps the issue on GitHub and starts no work. **Open
 on GitHub** opens the authoritative issue. Factory retains its own flow, approval
 and conversation history under a stable ID. Titles, request text, and Close and
 Reopen decisions made from the issue page are saved to GitHub.
+When delivery is confirmed, **Close** appears in the issue header, including
+for issues delivered through a Boss batch. Select it to review and confirm
+closure.
 **In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,
@@ -1155,7 +1158,8 @@ repository and refreshes them before expiry. Delivery uses those tokens for
 GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
 job, history and Verify timing artifact checks. Use `github_actions_read` with
 `kind: "browser-timings"`, a `runId`, an `attempt`, and the Verify suite ID
-(`flow-browser-1`, `flow-browser-1b`, `flow-browser-2`, or `flow-browser-2b`).
+(`flow-browser-1-workspace`, `flow-browser-1`, `flow-browser-1b`,
+`flow-browser-2`, or `flow-browser-2b`).
 The result includes the job's runner labels and step timestamps for that attempt.
 `timing: null` means the matching job exists and its scenario timing artifact is
 unavailable. The `timings` operation still reads the aggregate Verify durations.
@@ -1273,8 +1277,12 @@ master to resume work.
 
 ## Issue relationships and pull requests
 
-A Boss batch issue lists each batch member by issue number and title under
-**Included issues**. Select a member to open its issue page. Each contribution
+A Boss batch gets an issue page when its first contribution lands. The
+contribution's **Boss batch #number** link opens that page while the batch is
+still accepting contributions and after it is delivered. The batch issue lists
+each integrated member by issue number and title under **Included issues**,
+with the same current status indicator as the sidebar.
+Select a member to open its issue page. Each contribution
 PR menu shows the associated issue numbers on its button and lists the issue
 numbers and titles when opened. A PR with an empty association shows
 **No associated issue** inside its menu.

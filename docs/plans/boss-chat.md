@@ -33,6 +33,10 @@ and recorded outcomes. Link each exchange to the recipient conversation and the
 corresponding issue, run, or operation. The affected run or issue sees the same
 exchange. When the Boss sends a directive to an issue owned by a Night Run, show
 it to the owning run too.
+Above the live queues and transcript, a horizontally scrolling strip shows
+batches newest first from the left. Each card shows the batch status, Run and
+Delivery queue counts, and links to the batch issue when available and to queued
+issues.
 An automatic merge-slot request and a manual `@boss status` request appear with
 their replies and sender identities in both The Boss and the originating chat.
 Both chats read the saved exchange when reopened.

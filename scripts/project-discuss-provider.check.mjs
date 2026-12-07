@@ -119,7 +119,7 @@ void test('a retained Discuss thread can preview folder removal via the Codex MC
   assert.ok(f.calls.some(({ method }) => method === 'thread/resume'));
 });
 
-test('an older Codex Project Discuss chat keeps its context when it gains the folder tool', async (t) => {
+void test('an older Codex Project Discuss chat keeps its context when it gains the folder tool', async (t) => {
   const f = fixture(t, undefined, { useProjectTools: true });
   f.provider.injectedConnection = false;
   f.session.threadId = 'original-codex';

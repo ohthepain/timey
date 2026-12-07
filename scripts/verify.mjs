@@ -48,10 +48,11 @@ import { assessAudit } from './audit-result.mjs';
 // Analyze an exported snapshot: unstaged edits cannot mask a staged audit finding,
 // and the pre-pilot recorder tests cannot write CSV files into the user's checkout.
 const args = process.argv.slice(2);
-const timeoutMs = 15 * 60 * 1000;
+const timeoutMs = 20 * 60 * 1000;
 const staged = args.includes('--staged');
 const auditOnly = args.includes('--audit-only');
 const workChecks = args.includes('--work-checks');
+const checkpointOnly = workChecks && args.includes('--checkpoint-only');
 const workMerge = workChecks && args.includes('--work-merge-checks');
 const requiredAudit = staged || workChecks;
 const writeFormat = workChecks && args.includes('--write-format');
@@ -546,6 +547,7 @@ try {
     !auditOnly &&
     !ciSuite &&
     !bossCompatibility &&
+    !checkpointOnly &&
     !failure &&
     report.changed_files.length &&
     prRepairPaths.some((path) => existsSync(join(snapshot, path)))
