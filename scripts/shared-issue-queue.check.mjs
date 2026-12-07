@@ -447,6 +447,7 @@ test('two Flow clones share the separate branch without advancing code', async (
   await entered.promise;
   try {
     await work(right);
+    await right.active.get(issueId)?.task;
     const attempt = right
       .read(right.selected(issueId))
       .blocks.find(({ kind }) => kind === 'work')
