@@ -76,6 +76,8 @@ Session storage retains expansion, textarea dimensions, and scroll positions by
 view identity. Draft owners retain unsaved text separately and clear it after
 successful submission. Flow also retains the inspected block and tab. Existing
 longer-lived preferences and Discuss drafts keep their previous storage policy.
+Discuss captures transcript state on view events such as scrolling and expanding
+tool activity, and when rendering or leaving the page.
 
 Flow, Discuss, issue chat, investigation results, Automate me messages, and branch
 repair output use the shared preservation boundary. Classic keeps its full redraw

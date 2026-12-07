@@ -121,11 +121,20 @@ async function observeArchiveBatch({ page, frame, project, output, titles, archi
   return { progress, layout, summary, failures, screenshot, stayedOpenAfterRefresh: true, dismissed: true };
 }
 
+async function confirmProjectIssueDeletion(dialog, summary) {
+  await dialog.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).waitFor({ timeout: 60_000 });
+  assert.equal(
+    await dialog.getByRole('status').textContent(),
+    summary,
+    await dialog.locator('#delete-issues-details').textContent()
+  );
+}
+
 async function assertProjectIssueDeletion({ frame, project, open, proposals, archive, deleted }) {
   const select = (id) => frame.locator(`[data-select-issue="${id}"]`);
   const button = frame.getByRole('button', { name: 'Delete selected', exact: true });
   const dialog = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
-  const confirm = dialog.getByRole('button', { name: 'Delete permanently', exact: true });
 
   await select(proposals[0]).check();
   await button.waitFor();
@@ -180,8 +189,7 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   assert.ok(proposals.every((id) => existsSync(join(project, '.issues', id + '.md'))));
 
   await button.click();
-  await confirm.click();
-  await dialog.getByText('Deleted 2 issues.', { exact: true }).waitFor();
+  await confirmProjectIssueDeletion(dialog, 'Deleted 2 issues.');
   assert.ok(proposals.every((id) => !existsSync(join(project, '.issues', id + '.md'))));
   for (const id of proposals) deleted.add(id);
   assert.equal(existsSync(join(project, '.issues', open + '.md')), true);
@@ -192,8 +200,7 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   await frame.getByRole('button', { name: 'Archived', exact: true }).click();
   for (const id of archive) await select(id).check();
   await button.click();
-  await confirm.click();
-  await dialog.getByText('Deleted 2 issues.', { exact: true }).waitFor();
+  await confirmProjectIssueDeletion(dialog, 'Deleted 2 issues.');
   assert.ok(archive.every((id) => !existsSync(join(project, '.issues', 'archive', id + '.md'))));
   for (const id of archive) deleted.add(id);
   await dialog.getByRole('button', { name: 'Dismiss', exact: true }).click();
@@ -250,8 +257,7 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
     const dialog = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
     await dialog.getByText(/Removed from Master for open deletion/).waitFor();
     refresh.resolve();
-    await dialog.getByRole('button', { name: 'Delete permanently' }).click();
-    await dialog.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    await confirmProjectIssueDeletion(dialog, 'Deleted 1 issue.');
     await dialog.getByRole('button', { name: 'Dismiss' }).click();
     await select.waitFor({ state: 'detached' });
     const view = await service.flows.view(master, { selectedOnly: true });
@@ -295,8 +301,7 @@ async function assertProgressedGroupDeleted({ frame, dialog, project, service, f
 async function assertSelectedGroupDeleted({ frame, dialog, project, ids }) {
   for (const id of ids) await frame.locator(`[data-select-issue="${id}"]`).check();
   await frame.getByRole('button', { name: 'Delete selected' }).click();
-  await dialog.getByRole('button', { name: 'Delete permanently' }).click();
-  await dialog.getByText('Deleted 2 issues.', { exact: true }).waitFor();
+  await confirmProjectIssueDeletion(dialog, 'Deleted 2 issues.');
   await dialog.getByRole('button', { name: 'Dismiss' }).click();
   for (const id of ids) assert.equal(existsSync(join(project, '.issues', id + '.md')), false);
 }

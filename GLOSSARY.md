@@ -205,7 +205,9 @@ An issue whose authoritative record and lifecycle belong to Factory. Use
 _Avoid_: Local issue
 
 **GitHub issue**:
-An issue whose authoritative record and lifecycle belong to a GitHub repository.
+An issue whose authoritative title, body, and open or closed state belong to a
+GitHub repository. Factory keeps its own Flow, approvals, and chat history for
+the issue.
 
 **Issue priority**:
 The relative urgency of an issue, independent of its lifecycle stage. The
