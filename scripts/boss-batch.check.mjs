@@ -1954,37 +1954,79 @@ test('Boss Merge retains a failed compatibility check and repair output before a
   const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['first'], []);
   world.prs.delete(finalPR.number);
   delete finalPR.number;
+  const findPR = world.provider.findIssueBranchPR;
+  world.provider.findIssueBranchPR = async (branch) => (await findPR.call(world.provider, branch)) ?? null;
   const head = git(finalPR.checkout, 'rev-parse', 'HEAD');
   const log = join(f.root, '.issues', 'failed-compatibility.log');
-  writeFileSync(log, 'The fixture could not import its runtime.');
-  const check = { path: log, key: 'log', label: 'Fixture runtime compatibility' };
-  const failed = Object.assign(Error('Fixture runtime compatibility failed.'), {
-    verificationFailure: {},
-    evidence: [check],
-  });
-  const reply = join(f.root, '.issues', 'repair-stop.log');
-  writeFileSync(reply, 'The worker identified the unfinished repair.');
-  const output = { path: reply, key: 'log', label: 'Repair output' };
-
-  await assert.rejects(
-    runMerge(f, world, finalPR, 'compatibility-without-pr', [], {
-      batch,
-      verifyCompatibility() {
-        throw failed;
-      },
-      repair() {
-        return { status: 'blocked', summary: 'A required repair dependency was unavailable.', evidence: [output] };
-      },
-    }),
-    (error) => {
-      assert.match(error.message, /Fixture runtime compatibility failed/);
-      assert.match(error.message, /required repair dependency was unavailable/);
-      assert.ok(error.message.includes(head.slice(0, 12)));
-      assert.ok(error.evidence.some(({ path }) => path === log));
-      assert.ok(error.evidence.some(({ path }) => path === reply));
-      return true;
-    }
+  const diagnostic = 'The fixture could not import its runtime.';
+  const name = 'Fixture runtime compatibility';
+  writeFileSync(log, diagnostic);
+  const report = join(f.root, '.issues', 'failed-compatibility.json');
+  writeFileSync(
+    report,
+    JSON.stringify({
+      revision: head,
+      checks: [{ name, passed: false, log }],
+    })
   );
+  const check = { path: log, key: 'log', label: name };
+  const attempts = [];
+  for (const [index, stop] of [
+    'A repair dependency was unavailable.',
+    'The worker could not reproduce the assertion.',
+  ].entries()) {
+    const id = 'compatibility-without-pr-' + index;
+    const reply = join(f.root, '.issues', id + '-repair.log');
+    writeFileSync(reply, stop);
+    await assert.rejects(
+      runMerge(f, world, finalPR, id, [], {
+        batch,
+        previous: attempts,
+        verifyCompatibility() {
+          throw Object.assign(Error(diagnostic), {
+            verificationFailure: { summaries: [report] },
+            evidence: [check],
+          });
+        },
+        repair(error, _round, handoff) {
+          assert.equal(error.failedRevision, head);
+          assert.equal(handoff.failedChecks[0].name, name);
+          assert.equal(readFileSync(handoff.failedChecks[0].log, 'utf8'), diagnostic);
+          return { status: 'blocked', summary: stop, evidence: [{ path: reply, label: 'Repair output' }] };
+        },
+      }),
+      (error) => {
+        assert.ok(error.message.includes(name));
+        assert.ok(error.message.includes(diagnostic));
+        assert.ok(error.message.includes(stop));
+        assert.ok(error.message.includes(head.slice(0, 12)));
+        assert.doesNotMatch(error.message, /Cannot destructure|html_url/);
+        assert.ok(error.evidence.some(({ path }) => path === log));
+        assert.ok(error.evidence.some(({ path }) => path === reply));
+        const [repair] = evidenceJson(error, 'Merge repair index').attempts;
+        const result = evidenceJson(error, 'Merge repair result');
+        assert.equal(repair.failure.revision.commit, head);
+        assert.equal(repair.failure.revision.pullRequest, undefined);
+        assert.equal(repair.failure.checks[0].name, name);
+        assert.equal(readFileSync(repair.failure.checks[0].log.path, 'utf8'), diagnostic);
+        assert.ok(repair.failure.handoffEventId);
+        assert.equal(result.handoffEventId, repair.failure.handoffEventId);
+        assert.ok(result.message.includes(stop));
+        attempts.push({ id, status: 'blocked', summary: error.message, evidence: error.evidence });
+        t.diagnostic(
+          JSON.stringify({
+            attempt: id,
+            candidate: head,
+            check: name,
+            log: diagnostic,
+            stop,
+            handoff: result.handoffEventId,
+          })
+        );
+        return true;
+      }
+    );
+  }
   assert.equal(git(finalPR.checkout, 'rev-parse', 'HEAD'), head);
   assert.equal(world.prs.has(finalPR.number), false);
 });
@@ -2394,6 +2436,7 @@ test('An unresolved full suite failure leaves the final batch and repair branche
     }),
     (error) => {
       assert.match(error.message, /held the batch|repair attempts/);
+      assert.match(error.message, /The disposable combined check failed\./);
       assert.equal(evidenceJson(error, 'Disposable full suite').checks[0].passed, false);
       return true;
     }
@@ -2403,6 +2446,116 @@ test('An unresolved full suite failure leaves the final batch and repair branche
   assert.ok(runs.every(({ kind }) => kind === 'full'));
   assert.deepEqual(world.refs, refs);
   assert.deepEqual(world.prs, prs);
+});
+
+test('Boss Merge confirms the original browser failure before publishing its batch PR', async (t) => {
+  const { root, service } = captureFixture(t);
+  const base = git(root, 'rev-parse', 'HEAD');
+  git(root, 'branch', target, base);
+  git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  const config = { provider: 'github', repository, target, remote: 'origin' };
+  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  const head = addChange(root, 'browser-candidate.txt');
+  const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+  const batch = generateBatch('browser-failure', {
+    included: { '20261025-existing': { pr: 1, revision: head, head } },
+  });
+  git(root, 'branch', batch.branch, head);
+  const world = repositoryWorld(root);
+  world.refs.set(batch.branch, head);
+  world.provider.findIssueBranchPR = async () => null;
+  const name = 'flow-browser-1';
+  const browserError = 'Error: the browser timed out opening the selected issue.';
+  const stop = 'The worker could not reproduce the failing locator.';
+  const flows = createIssueFlows(service, {
+    observer: {
+      async observe() {
+        return {};
+      },
+    },
+    deliveryOptions: {
+      provider: world.provider,
+      execute: world.execute,
+      async verifyWork() {
+        return { evidence: [] };
+      },
+      async verifyBossCompatibility() {
+        return [];
+      },
+      async verifyStack(_ctx, workspace, folder) {
+        mkdirSync(folder, { recursive: true });
+        const path = join(folder, 'verification.json');
+        const log = join(folder, 'browser.log');
+        writeFileSync(log, browserError);
+        writeFileSync(
+          path,
+          JSON.stringify({
+            revision: git(workspace.checkout, 'rev-parse', 'HEAD'),
+            snapshot_tree: git(workspace.checkout, 'rev-parse', 'HEAD^{tree}'),
+            base: workspace.base,
+            checks: [{ name, log, exit: 1, passed: false }],
+          })
+        );
+        throw Object.assign(Error(browserError), {
+          evidence: [{ path, label: 'Verification summary' }],
+          verificationFailure: { summaries: [path] },
+        });
+      },
+      async repair(_error, _round, { folder }) {
+        const path = join(folder, 'worker.log');
+        writeFileSync(path, stop);
+        return { status: 'blocked', summary: stop, evidence: [{ path, label: 'Repair output' }] };
+      },
+    },
+  });
+  t.after(() => flows.close());
+  await ensureProjectStores(service, { fresh: true });
+  const stores = service.projectStores;
+  const boss = new BossDelivery(stores.coordination, repository, target);
+  await boss.enable();
+  await boss.update((state) => {
+    state.batches = [batch];
+  });
+  const issue = await flows.prepareBossBatch(config, batch);
+  await flows.action({
+    action: 'start',
+    issueId: batch.issue,
+    blockId: 'merge',
+    confirmed: true,
+    revision: flows.read(issue).revision,
+  });
+  await flows.active.get(batch.issue)?.task;
+
+  const { flow } = await stores.readIssue(batch.issue);
+  const attempt = flow.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1);
+  assert.equal(attempt.status, 'blocked');
+  assert.equal(attempt.confirmationFailure, undefined);
+  assert.ok(attempt.summary.includes(browserError), attempt.summary);
+  assert.ok(attempt.summary.includes(name));
+  assert.ok(attempt.summary.includes(stop));
+  assert.equal(flow.destination.pr, undefined);
+  assert.equal(world.prs.size, 0);
+  assert.equal(world.refs.get(batch.branch), head);
+  const { value: receipt } = await stores.coordination.get('operations/finish-' + attempt.id);
+  assert.equal(receipt.status, 'confirmed');
+  const [repair] = evidenceJson(attempt, 'Merge repair index').attempts;
+  assert.deepEqual(repair.failure.revision, { commit: head, tree, parents: [base], comparisonTarget: base });
+  const [check] = repair.failure.checks;
+  assert.equal(check.name, name);
+  assert.equal(readFileSync(check.log.path, 'utf8'), browserError);
+  assert.ok(repair.failure.handoffEventId);
+  const output = attempt.evidence.find(({ label }) => label === 'Repair output');
+  assert.equal(readFileSync(output.path, 'utf8'), stop);
+  t.diagnostic(
+    JSON.stringify({
+      status: attempt.status,
+      summary: attempt.summary,
+      candidate: repair.failure.revision,
+      check: { name, log: browserError },
+      handoff: repair.failure.handoffEventId,
+      repairOutput: stop,
+    })
+  );
 });
 
 test('Boss batch recovery defers an isolated failure and its dependents, then rechecks a replacement PR', async (t) => {

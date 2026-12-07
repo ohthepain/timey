@@ -1220,7 +1220,15 @@ try {
     })
   );
   await check(flowBrowserScenarioNames['--boss-batch-queues'], () =>
-    bossBatchQueueBrowserChecks({ page, service, poll, screenshot, output, candidate })
+    bossBatchQueueBrowserChecks({
+      page,
+      service,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })

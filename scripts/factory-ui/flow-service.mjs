@@ -137,6 +137,7 @@ import {
   savedInvestigationFollowups,
 } from './investigation-adoption.mjs';
 import {
+  investigationOperation,
   requireInvestigationBlock,
   prepareInvestigationBlock,
   attachInvestigationAttempt,
@@ -2441,7 +2442,13 @@ class IssueFlows {
     const waiting = this.autoplay.get(input.issueId);
     this.groups.requireScopeStable(input.issueId);
     try {
-      if (runActions.has(input.action) && !input[admittedRunAction] && this.runCapacity.queue())
+      // Investigation sessions wait for a concrete attempt. start() waits for their internal Run ticket.
+      if (
+        runActions.has(input.action) &&
+        !input[admittedRunAction] &&
+        !input[investigationOperation] &&
+        this.runCapacity.queue()
+      )
         return await this.dispatchRunAction(input);
       return await this.dispatch(input);
     } catch (error) {

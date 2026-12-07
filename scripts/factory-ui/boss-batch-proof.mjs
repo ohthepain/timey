@@ -443,13 +443,22 @@ function evaluateContribution(root, { requirements = [], focusedReplays = [], ..
 export function bossClosureProof(root, file, candidate, sealedContributions, recovery) {
   const current = matchingBatchReceipt(root, file, candidate);
   const receipt = recovery ? recoverBossProof(root, current, recovery.attempts, recovery) : current;
-  const contributions = sealedContributions ?? receipt.bossContributions;
+  const contributions = closureContributions(sealedContributions, receipt.bossContributions);
   const suite = batchSuite(receipt, candidate);
   const base = { kind: 'boss-batch', candidate, ...suite };
   if (!contributions) return { ...base, children: [], scopeUnavailable: true };
   const records = proofRecords(root, receipt);
   const verified = { ...candidate, verificationCommit: suite.fullSuite?.tested.verificationCommit };
   return { ...base, children: contributions.map((child) => evaluateContribution(root, child, records, verified)) };
+}
+
+function closureContributions(sealed, verified) {
+  if (![sealed, verified].every(Array.isArray)) return sealed ?? verified;
+  const identity = ({ id, pr, head, revision }) => JSON.stringify([id, pr, head, revision]);
+  const included = new Set(verified.map(identity));
+  return [sealed.length === verified.length, sealed.every((child) => included.has(identity(child)))].every(Boolean)
+    ? verified
+    : sealed;
 }
 
 function matchingBatchReceipt(root, file, candidate) {

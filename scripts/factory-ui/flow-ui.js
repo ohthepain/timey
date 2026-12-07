@@ -3590,7 +3590,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function attemptEvidence(attempt, merge) {
     return (state.view?.artifacts || [])
-      .filter((artifact) => artifact.attemptId === attempt.id && (!merge || artifact.commandError))
+      .filter(
+        (artifact) =>
+          artifact.attemptId === attempt.id &&
+          (!merge || artifact.commandError || artifact.label === 'Merge repair result')
+      )
       .map((artifact) => {
         const { commandError } = artifact;
         if (!commandError)

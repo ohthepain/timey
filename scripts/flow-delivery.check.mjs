@@ -1629,6 +1629,12 @@ for (const route of ['manual', 'automatic', 'without revision']) {
     const record = JSON.parse(readFileSync(evidence.path, 'utf8'));
     assert.deepEqual(record.delivered, revisions.delivered);
     assert.equal(record.batchCI.checks[0].conclusion, 'SUCCESS');
+    const history = record.bossDeliveryHistory;
+    assert.equal(history.deliveryReceipt.sha256, record.deliveryReceipt.sha256);
+    assert.deepEqual(history.batch.delivery.tested, revisions.tested);
+    assert.equal(history.timing.slotWait.elapsedMs, null);
+    if (browserProof) assert.ok(history.batch.deliveryReceipt.sha256);
+
     const commands = browserProof ? [...bossWorkCommands, bossBrowserCommand] : bossWorkCommands;
     assert.deepEqual(
       record.featureProof.current.checks.map(({ command, status }) => ({ command, status })),
