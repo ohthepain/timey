@@ -59,6 +59,7 @@ function isNext(target, entry, attempt, now) {
     Object.keys(target.writes).length === 0,
     entry.attempt === attempt,
     target.queue.find((item) => item.state === 'waiting') === entry,
+    !entry.batchFinal || Boolean(nextBatchForDelivery(target, entry.issue)),
   ].every(Boolean);
 }
 
@@ -71,10 +72,16 @@ function admitManaged(target, request, now, requestId) {
   if (entry.attempt === attempt) entry.requestId = requestId;
   if (!isNext(target, entry, attempt, now)) return false;
   assignAdmissionBatch(target, entry, now, batching);
+  startDelivery(target, entry, attempt);
+  return true;
+}
+
+function startDelivery(target, entry, attempt) {
+  const batch = entry.batchFinal && savedBatches(target).find(({ issue }) => issue === entry.issue);
+  if (batch) delete batch.stoppedAttempt;
   entry.state = 'active';
   target.active.push(attempt);
   target.holder = attempt;
-  return true;
 }
 
 function updateCutoff(target, now) {
@@ -378,9 +385,38 @@ function contributionBranches(batch, entry) {
 
 function nextBatchForDelivery(target, issue) {
   const batches = savedBatches(target);
-  const next = batches.find(awaitsFinalMerge);
-  if (next?.issue === issue) return next;
-  return batches.find((batch) => batch.issue === issue && batch.delivery);
+  const requested = batches.find((batch) => batch.issue === issue);
+  if (requested && finalBatchEligible(target, requested)) return requested;
+}
+
+function finalBatchEligible(target, batch) {
+  if (batch.delivery) return true;
+  if (!readyForFinalMerge(savedBatches(target), batch)) return false;
+  return [
+    batch.stoppedAttempt,
+    target.queue.some((entry) => entry.issue === batch.issue && entry.state === 'active'),
+    nextAutomaticBossBatch(target) === batch,
+  ].some(Boolean);
+}
+
+export function nextAutomaticBossBatch(target) {
+  const batches = savedBatches(target);
+  return batches.find((batch) => !batch.stoppedAttempt && readyForFinalMerge(batches, batch));
+}
+
+function readyForFinalMerge(batches, batch) {
+  return awaitsFinalMerge(batch) && !inheritsUndeliveredTip(batches, batch);
+}
+
+export function canScheduleFinalBatch(target) {
+  return [target, !target?.hold, target?.active.length === 0, !Object.keys(target?.writes ?? {}).length].every(Boolean);
+}
+
+function inheritsUndeliveredTip(batches, batch) {
+  return (
+    batch.base &&
+    batches.some((earlier) => earlier.tip === batch.base && awaitsFinalMerge(earlier) && earlier !== batch)
+  );
 }
 
 function savedBatches(target) {
@@ -388,7 +424,7 @@ function savedBatches(target) {
 }
 
 function awaitsFinalMerge(batch) {
-  return [batch.sealedAt, !batch.delivery, Object.keys(batch.included).length].every(Boolean);
+  return [batch.sealedAt, !batch.closed, !batch.delivery, Object.keys(batch.included).length].every(Boolean);
 }
 
 export class BossDelivery {
@@ -491,6 +527,15 @@ export class BossDelivery {
     });
   }
 
+  async noteStoppedBatch(issue, attempt) {
+    const read = await this.store.get(this.key);
+    if (!read) return false;
+    const batch = stoppedCandidate(read.value, issue);
+    if (!batch) return false;
+    batch.stoppedAttempt = attempt;
+    return this.save(read.revision, read.value, [{ key: 'claims/' + issue, revision: null }]);
+  }
+
   checkpoint() {
     return this.update((target) => {
       if (usesBossBatches(target)) sealBatch(target, this.store.now());
@@ -550,6 +595,11 @@ export class BossDelivery {
     );
     await this.finish(attempt, { paused: outcome === 'rejected', result: observed });
   }
+}
+
+function stoppedCandidate(target, issue) {
+  const batch = nextAutomaticBossBatch(target);
+  if ([canScheduleFinalBatch(target), batch?.issue === issue].every(Boolean)) return batch;
 }
 
 export async function priorUndeliveredDeferrals(boss, issue) {

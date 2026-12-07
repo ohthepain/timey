@@ -401,6 +401,7 @@ function isCommandLog({ path, label, key }) {
 
 function retainExecutionFailure(current, error) {
   const { humanInput, liveProofRequirements, input } = error;
+  if (error.bossTargetBlocked) current.bossTargetBlocked = true;
   if (current.status === 'blocked' && error.terminalStatus === 'failed') current.terminalStatus = 'failed';
   if (humanInput || liveProofRequirements)
     current.result = {
@@ -1999,12 +2000,22 @@ class IssueFlows {
     );
     if (!block) return;
     const previous = latestCurrentAttempt(block);
-    if (previous && !unresolvedAttempt(previous) && !batch.delivery) return;
     if (await this.service.projectStores.coordination.get('claims/' + id)) return;
+    if (previous && !unresolvedAttempt(previous) && !batch.delivery) {
+      if (
+        !previous.operationalBlocker &&
+        !previous.factoryBlocker &&
+        !previous.bossTargetBlocked &&
+        !previous.result?.bossTargetBlocked
+      )
+        return { stoppedAttempt: previous.id };
+      return;
+    }
     this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId: id });
     this.service.ownServer();
     const workspace = await prepareBatchWorkspace(this.service, flow, config, batch);
     if (!flow.workspace) flow = await this.store.save({ ...flow, workspace }, flow.revision);
+    this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId: id });
     return this.start(
       issue,
       flow,
