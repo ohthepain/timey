@@ -13,10 +13,12 @@ import { activeGroupRequest, groupScope } from './flow-group-scope.mjs';
 import { branchStartingPoint, flowBranches } from './flow-branches.mjs';
 import { requireValidExecutionSettings } from './issue-execution-settings.mjs';
 
+export const investigationOperation = Symbol('investigation-operation');
+
 function requireOwningSession(owner, input) {
-  if (!input.investigationOperation) return;
+  if (!input[investigationOperation]) return;
   requireThat(
-    owner.investigations?.active.has(input.investigationOperation),
+    owner.investigations?.active.has(input[investigationOperation]),
     'The investigation operation is no longer active.'
   );
 }
@@ -156,7 +158,7 @@ async function executeOutput(owner, session, signal, output, state) {
     issueId: session.issueId,
     blockId: output.id,
     revision: current.revision,
-    investigationOperation: session.id,
+    [investigationOperation]: session.id,
     investigationRunId: session.attemptId,
   });
   await owner.waitForBlock(session, signal);

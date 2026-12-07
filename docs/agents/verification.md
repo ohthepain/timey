@@ -129,6 +129,9 @@ blocks with a fixture provider. It creates two approval-needed issue records and
 checks the links in the published report. The next run links to matching work,
 so its own report has no created issues. The browser allows 45 seconds for
 Run again to finish the inquiry, both output blocks, and session finalization.
+During Run again the browser fixture lets the Boss Run dispatcher inspect the
+Create Issues ticket before admission. The investigation must wait for its own
+attempt and retain the second report.
 
 `node --test scripts/discussion-evidence.check.mjs` checks temporary discussion
 protocol configuration, complete context/input references above the provider
