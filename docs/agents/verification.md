@@ -935,6 +935,9 @@ reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+The `boss-batch-queued-merge` repair check waits for the second Merge to report
+that it is queued before checking the saved queue and allowing the first Merge
+to finish.
 Work and local branch verification use the candidate snapshot index to select
 records whose manifest or command path changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Argument errors
@@ -1751,6 +1754,9 @@ in the real Issues iframe, verifies that the editor and resize handle are absent
 archives only the checked reports, and opens an issue in the normal Flow view.
 It also checks that open selections retain the bulk editor. All archive fixtures
 are isolated; the user's production closed reports are never moved by this test.
+The deletion assertions wait for the dialog to finish processing before checking
+the reported counts and saved files. The `project-issues-deletion-completion`
+repair check runs Issue Reopen and Project App before replaying this scenario.
 
 The project Issues browser check switches through the visible Open and Closed
 buttons in both directions, verifies that switching clears selection and the
