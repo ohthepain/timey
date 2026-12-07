@@ -107,7 +107,7 @@ import {
 import { queueIssueNumbers, savedIssueNumbers } from './issue-numbers.mjs';
 import { readSavedReport } from './report-document.mjs';
 import { appendMessage, conversationMessages, conversationState } from './conversation-store.mjs';
-import { flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
+import { createBlockFeedback, flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
 import { masterRunCommentary } from './master-run-progress.mjs';
 import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
@@ -4455,6 +4455,17 @@ class IssueFlows {
       await hydrateExecutionEvidence(this.service, issue, block);
       flow = await this.assignBatchBeforeWork(issue, flow, block, attempt, owner, controller.signal);
       if (block.kind === 'work') await this.runCapacity.noteWorkBatch(runSlot, flow.bossContribution?.branch);
+      const readFeedback = createBlockFeedback(['request', 'retro'].includes(block.kind));
+      const onEvent = (event) => {
+        if (owner) this.service.projectStores.recordProgress(owner, { kind: 'provider', event: redactValue(event) });
+        const feedback = readFeedback(event);
+        const hasActivity = hasChatProgress(event);
+        if (feedback || hasActivity)
+          this.changeAttempt(issue, blockId, attemptId, (current) => {
+            if (feedback && current.status === 'running') current.feedback = feedback;
+            if (hasActivity) recordChatProgress(current, event);
+          });
+      };
       const result =
         block.kind === 'request'
           ? await this.clarify(
@@ -4464,7 +4475,8 @@ class IssueFlows {
               controller.signal,
               undefined,
               tools,
-              await this.requestInvestigation(issue, flow)
+              await this.requestInvestigation(issue, flow),
+              onEvent
             )
           : await (
               stackedWork
@@ -4520,12 +4532,7 @@ class IssueFlows {
                     if (owner) saved.workspaceRunnerId = owner.runnerId;
                   }
                 }),
-              onEvent: (event) => {
-                if (owner)
-                  this.service.projectStores.recordProgress(owner, { kind: 'provider', event: redactValue(event) });
-                if (hasChatProgress(event))
-                  this.changeAttempt(issue, blockId, attemptId, (current) => recordChatProgress(current, event));
-              },
+              onEvent,
               onProgress: (text) => {
                 if (owner)
                   this.service.projectStores.recordProgress(owner, { kind: 'output', text: redactValue(String(text)) });

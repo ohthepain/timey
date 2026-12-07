@@ -877,13 +877,19 @@ function exportRepair(root, directory, attemptId, file, repairIndex) {
 }
 
 export async function runRetro(service, ctx, create = createDiscussionRuntime) {
-  const session = create(undefined, { root: service.root, model: ctx.attempt?.modelSettings?.model });
+  let ended = false;
+  const session = create(undefined, {
+    root: service.root,
+    model: ctx.attempt?.modelSettings?.model,
+    onEvent(event) {
+      if (!ended) ctx.onEvent?.(event);
+    },
+  });
   const evidence = [];
   const progress = (text) => ctx.onProgress?.(text + '\n', true);
   let phase = 'collecting issue history';
   let timer;
   let abort;
-  let ended = false;
   try {
     const expired = new Promise((_, reject) => {
       timer = setTimeout(

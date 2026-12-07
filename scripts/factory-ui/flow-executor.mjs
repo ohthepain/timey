@@ -868,7 +868,7 @@ async function reconcileMergeRepair(service, ctx, workspace, options) {
 }
 
 function modelCommandProgress(ctx) {
-  const commands = new Map();
+  const commands = new Set();
   let phase;
   return {
     begin(step) {
@@ -878,13 +878,10 @@ function modelCommandProgress(ctx) {
     },
     event(method, item) {
       if (method === 'item/started' && item?.type === 'commandExecution' && item.command) {
-        commands.set(item.id, item.command);
-        ctx.onStep(item.command);
+        commands.add(item.id);
+        ctx.onStep('Running a shell command.');
       }
-      if (method === 'item/completed' && commands.delete(item?.id)) {
-        const current = [...commands.values()].at(-1) || phase;
-        if (current) ctx.onStep(current);
-      }
+      if (method === 'item/completed' && commands.delete(item?.id) && !commands.size && phase) ctx.onStep(phase);
     },
     inputRequired() {
       ctx.onInputRequired?.();
@@ -1254,14 +1251,12 @@ function modelNotifications(service, ctx, owned, outputPath) {
       ctx.onEvent?.(message);
       const params = message.params || {};
       if (message.method === 'item/agentMessage/delta') {
-        liveText = (liveText + redactValue(String(params.delta || ''))).slice(-32000);
-        appendFileSync(outputPath, redactValue(String(params.delta || '')), { mode: 0o600 });
-      }
-      if (params.delta) ctx.onProgress(params.delta);
-      else if (message.method === 'ui/mcpElicitationDeclined')
+        const delta = redactValue(String(params.delta || ''));
+        liveText = (liveText + delta).slice(-32000);
+        appendFileSync(outputPath, delta, { mode: 0o600 });
+        if (delta) ctx.onProgress(delta);
+      } else if (message.method === 'ui/mcpElicitationDeclined')
         ctx.onProgress('Interactive tool request declined. Work can continue with available tools.\n');
-      else if (message.method === 'item/started')
-        ctx.onProgress(params.item?.command || params.item?.tool || params.item?.type || 'Working');
       progress.event(message.method, params.item);
       if (
         message.method === 'ui/approval' &&

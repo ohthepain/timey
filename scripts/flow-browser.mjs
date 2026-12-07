@@ -16,6 +16,7 @@ import { blockModelsBrowserChecks } from './flow-browser-block-models.mjs';
 import { providerSettingsBrowserChecks } from './flow-browser-provider-settings.mjs';
 import { activityBrowserChecks } from './flow-browser-activity.mjs';
 import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
+import { codexFeedbackBrowserCheck } from './flow-browser-codex-feedback.mjs';
 import { chatContextBrowserChecks } from './flow-browser-chat-context.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
 import { inboxStatusBrowserChecks } from './flow-browser-inbox-status.mjs';
@@ -1400,6 +1401,9 @@ try {
       []
     );
   });
+  await check(flowBrowserScenarioNames['--codex-block-feedback'], () =>
+    codexFeedbackBrowserCheck({ page, service, project, root, poll, screenshot, output, clickAction })
+  );
   await check(flowBrowserScenarioNames['--chat-context'], () =>
     chatContextBrowserChecks({ page, project, service, poll, screenshot, output })
   );

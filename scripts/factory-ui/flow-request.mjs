@@ -64,6 +64,16 @@ function requestSchema(values, investigative) {
   };
 }
 
+function clarifiedFields(output, schema, values) {
+  const fields = redactValue(JSON.parse(output));
+  requireThat(issueTypes.includes(fields.type), 'Request clarification is missing a valid issue type.');
+  requireThat(
+    schema.properties.type.enum.includes(fields.type),
+    'Request clarification must preserve the master’s work type or honor the Investigate annotation.'
+  );
+  return Object.fromEntries(values.flatMap(({ key }) => (typeof fields[key] === 'string' ? [[key, fields[key]]] : [])));
+}
+
 export async function clarifyRequest(
   root,
   definition,
@@ -71,7 +81,8 @@ export async function clarifyRequest(
   signal,
   discussion = createTextDiscussionRuntime,
   tools,
-  investigative
+  investigative,
+  onEvent
 ) {
   signal.throwIfAborted();
   requireThat(definition?.usable && definition.prompt, 'Request is missing its Markdown system prompt.');
@@ -83,11 +94,17 @@ export async function clarifyRequest(
   const schema = requestSchema(values, investigative);
   const startedAt = Date.now();
   const diagnostic = { version: 1, stage: 'starting-provider', transport: [], items: {} };
+  const recordDiagnostic = recordClarificationDiagnostic(diagnostic, startedAt);
+  let ended = false;
   const session = discussion(undefined, {
     root,
     tools,
     model: attempt.modelSettings?.model,
-    onEvent: recordClarificationDiagnostic(diagnostic, startedAt),
+    onEvent(event) {
+      if (ended) return;
+      recordDiagnostic(event);
+      onEvent?.(event);
+    },
   });
   let timer;
   let cancel;
@@ -119,15 +136,7 @@ export async function clarifyRequest(
     ]);
     signal.throwIfAborted();
     diagnostic.stage = 'parsing-response';
-    const fields = redactValue(JSON.parse(output));
-    requireThat(issueTypes.includes(fields.type), 'Request clarification is missing a valid issue type.');
-    requireThat(
-      schema.properties.type.enum.includes(fields.type),
-      'Request clarification must preserve the master’s work type or honor the Investigate annotation.'
-    );
-    const published = Object.fromEntries(
-      values.flatMap(({ key }) => (typeof fields[key] === 'string' ? [[key, fields[key]]] : []))
-    );
+    const published = clarifiedFields(output, schema, values);
     if (definition.artifacts.some(({ key }) => key === 'wording'))
       published.wording = attempt.details.find(({ key }) => key === 'wording')?.value || '';
     const path = join(root, '.issues/factory-ui/flow-evidence', attempt.id, 'output.txt');
@@ -152,6 +161,7 @@ export async function clarifyRequest(
     ];
     throw error;
   } finally {
+    ended = true;
     clearTimeout(timer);
     signal.removeEventListener('abort', cancel);
     session.close();

@@ -78,6 +78,34 @@ export function stripChatProgress(text) {
 export function isChatCommentary(item) {
   return item.phase === 'commentary' || commentaryPrefix.test(item.text || '');
 }
+
+function completedAgentMessage(method, item) {
+  return method === 'item/completed' && item?.type === 'agentMessage';
+}
+
+function feedbackText(text) {
+  return text && redactValue(text).trim().slice(0, 500);
+}
+
+export function createBlockFeedback(commentaryOnly) {
+  if (commentaryOnly)
+    return ({ method, params: { item } = {} }) => {
+      if (completedAgentMessage(method, item) && isChatCommentary(item)) return feedbackText(item.text);
+    };
+
+  const messages = new Map();
+  return ({ method, params: { itemId, delta = '', item } = {} }) => {
+    if (completedAgentMessage(method, item)) {
+      messages.delete(item.id);
+      return feedbackText(item.text);
+    }
+    if (method !== 'item/agentMessage/delta') return;
+    const text = ((messages.get(itemId) ?? '') + delta).slice(-32000);
+    messages.set(itemId, text);
+    return feedbackText(text);
+  };
+}
+
 function commentary(owner, item) {
   const text = item.text?.trim();
   if (!text) return;
