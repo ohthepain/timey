@@ -146,11 +146,10 @@ async function verifyDeferredHistory(page, flows, selectMerge) {
     return readHistory.call(flows, id);
   };
   try {
-    const snapshot = page
-      .waitForResponse((response) => response.url().includes('/api/flow?issue=' + issueId) && response.ok())
-      .then((response) => response.json());
     await page.reload();
-    const data = await snapshot;
+    const snapshot = await page.request.get('/api/flow?issue=' + issueId, { maxRetries: 1 });
+    assert.equal(snapshot.status(), 200);
+    const data = await snapshot.json();
     assert.ok(data.flow.blocks.every((block) => !Object.hasOwn(block, 'repairHistory')));
     await selectMerge();
     assert.equal(requests, 0);
