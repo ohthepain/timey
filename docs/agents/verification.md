@@ -203,8 +203,12 @@ The Verify workflow runs factory checks in three Node test shards. Boss batch,
 restart, repair and delivery checks lead the third shard so failures in that area
 appear early in a smaller, isolated run.
 
-The Verify workflow runs four Flow browser shards. Part `--ci-part=1a` ends with
-investigation flows. Part `--ci-part=1b` keeps Project Discuss, Night Run, and
+The Verify workflow runs five Flow browser shards. Part `--ci-part=1a-workspace`
+ends with archiving closed issues. Part `--ci-part=1a-inbox` starts with the
+server heap check and keeps Inbox and investigation scenarios in order. Separate
+jobs give each part its own deadline with CI coverage enabled. Use
+`--ci-part=1a` to replay both parts in their original order.
+Part `--ci-part=1b` keeps Project Discuss, Night Run, and
 the dependent discussion scenarios in their original order. Part `--ci-part=2a`
 keeps the scenarios that share an issue and worktree together. Part `--ci-part=2b`
 starts at the Issue Results scenario, which creates its own issue.
@@ -1275,7 +1279,7 @@ which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
 
 The **JavaScript and TypeScript coverage** table in the Verify run summary
-combines the app Vitest tests, both Factory test shards, all four Flow browser
+combines the app Vitest tests, the Factory test shards, all five Flow browser
 shards, and the Timey browser check. Download the `verify-coverage` artifact and
 open `index.html` for the file-level report. The artifact also includes LCOV and
 JSON totals. The report counts tracked JavaScript and TypeScript sources in
