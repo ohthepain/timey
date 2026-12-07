@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { ProjectHome } from './factory-ui/project-home.mjs';
 import { InvestigationOutputs } from './factory-ui/investigation-outputs.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
+import { pumpRunCapacity } from './factory-ui/flow-run-capacity.mjs';
 import { digest, git } from './factory-ui/common.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
 
@@ -227,6 +228,35 @@ async function checkInvestigationDisclosures(page, owner, issueId, poll, screens
   );
 }
 
+async function rerunInvestigation(page, service, issueId, poll) {
+  const capacity = service.flows.runCapacity;
+  const originalQueue = capacity.queue;
+  capacity.queue = () => {
+    const queue = originalQueue.call(capacity);
+    if (!queue) return queue;
+    return {
+      ...queue,
+      async request(intent) {
+        const ticket = await queue.request(intent);
+        // Let the background dispatcher see Create Issues before the submitting caller can grant it.
+        if (intent.issueId === issueId && intent.blockId === 'create-issues') await pumpRunCapacity(capacity);
+        return ticket;
+      },
+    };
+  };
+  try {
+    await page.locator('[data-investigation-again]').click();
+    await poll(
+      () => service.projectHome.investigations.issueView(issueId),
+      (view) => view.runs.length === 2 && !view.active,
+      'Run again did not finish the inquiry and included outputs.',
+      45_000
+    );
+  } finally {
+    capacity.queue = originalQueue;
+  }
+}
+
 async function investigate(page, service, calls, screenshot, poll) {
   await page.locator('#project-home [data-project-home="investigate"]').click();
   const dialog = page.locator('#home-investigation-dialog');
@@ -270,13 +300,7 @@ async function investigate(page, service, calls, screenshot, poll) {
   assert.equal(first.runs[0].issues[0].state, 'needs-approval');
   await screenshot('investigation-independent-outputs');
   await controlsAboveGraph(page, [page.locator('.investigation-flow-controls')]);
-  await page.locator('[data-investigation-again]').click();
-  await poll(
-    () => owner.issueView(issueId),
-    (view) => view.runs.length === 2 && !view.active,
-    'Run again did not finish the inquiry and included outputs.',
-    45_000
-  );
+  await rerunInvestigation(page, service, issueId, poll);
   assert.equal(calls.investigations, 2);
   assert.equal(reports.list().filter((entry) => entry.source.issueId === issueId).length, 2);
   assert.equal(

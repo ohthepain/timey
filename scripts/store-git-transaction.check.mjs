@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openRecordStore } from './factory-ui/stores/providers.mjs';
 import { gitFixture } from './git-fixture.mjs';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -145,6 +145,42 @@ test('Git transaction preserves unrelated peer writes without replaying its call
   assert.equal(executions, 1);
   assert.equal((await owner.get('flows/ours')).value, 'ours');
   assert.equal((await owner.get('flows/theirs')).value, 'theirs');
+});
+
+test('Git metadata reads recover when a concurrent snapshot removes the ref directory', async (t) => {
+  const { root, git, owner, write, open } = await fixture(t);
+  const key = 'artifact-uploads/fixture';
+  await write(owner, 'seed', key, { writers: [] });
+  const directory = join(root, 'bin');
+  mkdirSync(directory);
+  const executable = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  writeFileSync(
+    join(directory, 'git'),
+    `#!/bin/sh
+case "$3:$4" in
+  update-ref:refs/worktree/timey/stores/*)
+    if [ ! -f "$2/ref-directory-race" ]; then
+      touch "$2/ref-directory-race"
+      printf "fatal: update_ref failed for ref '%s': cannot lock ref '%s': unable to create directory for .git/%s\\n" "$4" "$4" "$4" >&2
+      exit 128
+    fi
+    ;;
+esac
+exec ${JSON.stringify(executable)} "$@"
+`,
+    { mode: 0o755 }
+  );
+  const previous = process.env.PATH;
+  let reader;
+  try {
+    process.env.PATH = directory + ':' + previous;
+    reader = await open();
+  } finally {
+    process.env.PATH = previous;
+  }
+  assert.deepEqual((await reader.get(key)).value, { writers: [] });
+  assert.ok(existsSync(join(root, 'ref-directory-race')), 'The snapshot ref creation encountered the Git failure.');
+  assert.equal(git('for-each-ref', 'refs/worktree/timey/stores'), '');
 });
 
 test('Git transaction rejects a new command in a prefix read before publication', async (t) => {
