@@ -7,7 +7,8 @@ import sidebar from '../../.github/pr-repair-tests/flow-sidebar-labels.json' wit
 import discussionSkills from '../../.github/pr-repair-tests/temporary-discussion-skills.json' with { type: 'json' };
 import blockModels from '../../.github/pr-repair-tests/flow-block-models.json' with { type: 'json' };
 import { normalizeRepairCommand } from '../verify-merge-checks.mjs';
-import { hasNodeReporter, replayEnvironment, withoutNodeReporters } from '../verify-test-results.mjs';
+import { replayEnvironment } from '../verify-test-results.mjs';
+import { hasNodeReporter, withoutNodeReporters } from '../node-test-reporter-options.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
 import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';

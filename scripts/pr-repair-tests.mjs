@@ -4,12 +4,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import flowIntegration from './flow-integration-tests.json' with { type: 'json' };
 import { normalizeRepairCommand } from './verify-merge-checks.mjs';
-import {
-  browserFixtureArgs,
-  hasNodeReporter,
-  replayEnvironment,
-  withoutNodeReporters,
-} from './verify-test-results.mjs';
+import { browserFixtureArgs, replayEnvironment } from './verify-test-results.mjs';
+import { hasNodeReporter, withoutNodeReporters } from './node-test-reporter-options.mjs';
 
 const manifest = '.github/pr-repair-tests.json';
 const records = '.github/pr-repair-tests';

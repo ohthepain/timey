@@ -517,10 +517,17 @@ test('the Verify artifact includes actual individual successful and failed Node 
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const snapshot = join(import.meta.dirname, '..');
   const file = join(dir, 'individual-cases.check.mjs');
+  writeFileSync(join(dir, 'nested.check.mjs'), 'import { test } from "node:test"; test("nested case", () => {});');
   writeFileSync(
     file,
     `import { test } from 'node:test';
+    import { execFileSync } from 'node:child_process';
     test('successful case', () => {});
+    test('nested runner', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const { NODE_TEST_CONTEXT, ...env } = process.env;
+      execFileSync(process.execPath, ['--test', 'nested.check.mjs'], { env });
+    });
     test('failed case', () => { throw Error('fixture failure'); });
     test('skipped case', { skip: true }, () => {});
   `
@@ -536,6 +543,7 @@ test('the Verify artifact includes actual individual successful and failed Node 
     report.tests.map(({ suite, name, status }) => [suite, name, status]),
     [
       ['individual-cases.check.mjs', 'successful case', 'passed'],
+      ['individual-cases.check.mjs', 'nested runner', 'passed'],
       ['individual-cases.check.mjs', 'failed case', 'failed'],
     ]
   );
