@@ -1900,6 +1900,12 @@ live model turns. `node --test scripts/interface-state.check.mjs` also checks
 that streamed text preserves the same indicator node and that human-input and
 terminal states remove it.
 
+The `automate-activity-scroll` PR repair check runs the Automate me scenario
+independently. It verifies that incoming history stays at the bottom, a reply
+preserves an older reading position, and reopening shows the latest reply.
+It saves those positions, the source commit and tree, and the browser runner
+environment in `automate-chat-scroll.json`.
+
 `node --test scripts/actions-menu.check.mjs scripts/factory-server-control.check.mjs`
 checks two-second action-list admission, no overlapping requests, preserved feedback
 and drafts, block purposes, and named triggers for operations outside blocks.

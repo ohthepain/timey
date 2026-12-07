@@ -1376,7 +1376,18 @@ try {
     await assertCleanBrowser();
   });
   await check('Automate me dots follow each active response', () =>
-    automateActivityBrowserChecks({ page, service, screenshot, poll, output })
+    automateActivityBrowserChecks({
+      page,
+      service,
+      screenshot,
+      poll,
+      output,
+      source: {
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+      },
+    })
   );
   await check('Activity dots stay anchored and reflect actual work', () =>
     activityBrowserChecks({ page, project, service, poll, screenshot, output })
