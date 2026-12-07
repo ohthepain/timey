@@ -19,6 +19,7 @@ import { investigationIssueView, investigationConfiguration } from './investigat
 import { isInvestigation } from './investigation-records.mjs';
 import { inquiryKinds } from './investigation-flow.mjs';
 import {
+  investigationOperation,
   configureInvestigationInquiry,
   executeInvestigationOutputs,
   usesInvestigationOutputs,
@@ -531,7 +532,7 @@ export class ProjectInvestigations {
       issueId: session.issueId,
       blockId: block.id,
       revision: flow.revision,
-      investigationOperation: session.id,
+      [investigationOperation]: session.id,
       investigation: {
         mode: session.mode,
         prompt: session.prompt,

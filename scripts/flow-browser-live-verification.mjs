@@ -153,7 +153,7 @@ function inquiryConnection(proposal, sandboxes) {
       assert.match(instructions, /Investigate is read-only/);
       assert.deepEqual(
         tools?.map(({ name }) => name),
-        ['github_actions_read']
+        ['github_actions_read', 'factory_investigation_report', 'factory_s3_diagnostics']
       );
       sandboxes.push(sandbox);
       retain({ status: 'ready', threadId: 'live-verification-inquiry-' + sandboxes.length });
@@ -362,6 +362,9 @@ export async function liveVerificationBrowserChecks(harness) {
       JSON.stringify(
         {
           sourceCommit: git(root, 'rev-parse', 'HEAD'),
+          sourceTree: git(root, 'rev-parse', 'HEAD^{tree}'),
+          sourceClean: !git(root, 'status', '--porcelain', '--untracked-files=all'),
+          sourceEnvironment: { node: process.version, platform: process.platform, arch: process.arch },
           fixture: '#299 issue UI and #291 request with a simulated GitHub transport. No GitHub network or writes.',
           issueId,
           candidate,

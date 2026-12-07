@@ -21,6 +21,7 @@ import { sharedIssueQueueEnabled } from './shared-issue-config.mjs';
 import { commitStoredReport } from './stores/report-access.mjs';
 import { inputDigest } from './stores/coordination.mjs';
 import { resolveIssueStorage } from './stores/settings.mjs';
+import { inferType } from './flow-store.mjs';
 
 const header = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 const locate = ['open', 'closed', 'archive', 'github'];
@@ -349,16 +350,81 @@ class FactoryIssueRecords {
     this.requireStorage();
     const identity = restoredIdentity(issue, record, id);
     requireThat(/^[0-9][\w-]{0,99}$/.test(identity), 'The Factory issue identity is invalid.');
-    const { id: folderId } = requireLocalIssueFolder(this.root, folder);
-    const location = issue.state === 'closed' ? 'closed' : 'open';
-    const closedState = configuredClosedState(this.root) ?? 'closed';
-    const content = withRestoredLifecycle(restoredReport(issue, record, identity, folderId), issue, closedState);
-    const current = await this.current(identity);
-    const flow = restoredFlow(record, identity);
-    await this.saveRestored({ id: identity, current, content, location, folder, issue, record, flow });
+    await this.restoreDestination({ identity, issue, record, folder });
     restoreIssueComments(this.root, identity, movedComments(issue, record, comments));
     await this.restoreAnnotations(identity, record, comments);
     return identity;
+  }
+
+  async restoreDestination({ identity, issue, record, folder }) {
+    const { id: folderId } = requireLocalIssueFolder(this.root, folder);
+    const current = await this.current(identity);
+    const workflow = sameWorkflowSource(current, issue);
+    const report = workflow ? { ...record, report: current.content } : record;
+    const content = this.convertedReport(issue, report, identity, folderId);
+    const location = workflowLocation(undefined, issue.state);
+    if (workflow) {
+      await this.requireIdle({ id: identity, title: issue.title });
+      return this.saveWorkflowProjection(current, content, location);
+    }
+    return this.saveRestored({
+      id: identity,
+      current,
+      content,
+      location,
+      folder,
+      issue,
+      record,
+      flow: restoredFlow(record, identity),
+    });
+  }
+
+  convertedReport(issue, record, id, folderId) {
+    const closedState = configuredClosedState(this.root) ?? 'closed';
+    return withRestoredLifecycle(restoredReport(issue, record, id, folderId), issue, closedState);
+  }
+
+  async openWorkflow(issue, folder, record) {
+    this.requireStorage();
+    const id = restoredIdentity(issue, record);
+    requireThat(/^[0-9][\w-]{0,99}$/.test(id), 'The Factory issue identity is invalid.');
+    const current = await this.current(id);
+    const original = workflowMetadata(current, record, id, issue.node_id);
+    if (current && (await this.workflowBusy(id))) return id;
+    const projection = this.workflowProjection({ issue, folder, current, original, id });
+    await this.storeWorkflowProjection({ ...projection, id, issue, current, folder: folder.name, record });
+    return id;
+  }
+
+  async workflowBusy(id) {
+    return issueHasActiveWork(this.service, id) || Boolean(await this.stores?.coordination.get('claims/' + id));
+  }
+
+  workflowProjection({ issue, folder, current, original, id }) {
+    const source = workflowSource(issue);
+    const closedState = configuredClosedState(this.root) ?? 'closed';
+    const next = projectedMetadata({ issue, folder, original, id, source, closedState });
+    const content = encodeReport(next, current ? bodyOf(current.content) : source.body);
+    const location = workflowLocation(current?.location, issue.state);
+    return { content, location, changed: workflowChanged(current, location, original, next) };
+  }
+
+  async storeWorkflowProjection(input) {
+    const { id, current, location, content, record, changed } = input;
+    if (!current) return this.saveNew({ ...input, flow: restoredFlow(record, id) });
+    if (current.location === 'github') return this.saveDormant(input);
+    if (changed) return this.saveWorkflowProjection(current, content, location);
+  }
+
+  async saveWorkflowProjection(current, content, location) {
+    await commitStoredReport(this.root, current, content, {
+      purpose: 'storage',
+      location: this.stores ? location : current.location,
+    });
+    if (!this.stores && current.location !== location)
+      await moveStoredIssue(this.root, current.id, current.location, location, {
+        expectedContent: content,
+      });
   }
 
   async saveRestored(input) {
@@ -499,6 +565,49 @@ class FactoryIssueRecords {
       return groupChildren(master).map(({ id: child }) => ({ parent, child }));
     });
   }
+}
+
+function workflowMetadata(current, record, id, nodeId) {
+  if (!current) return originalMetadata(record, id);
+  const metadata = reportMetadata(current.content);
+  if (current.location === 'github') return metadata;
+  requireThat(metadata.github_issue?.workflow === true, 'A Factory issue already uses this identity.');
+  requireThat(metadata.github_issue.id === nodeId, 'This GitHub issue changed identity.');
+  return metadata;
+}
+
+function workflowLocation(current, state) {
+  if (state === 'open') return 'open';
+  return current === 'archive' ? 'archive' : 'closed';
+}
+
+function workflowSource(issue) {
+  return { ...sourceMetadata(issue), workflow: true, body: issue.body ?? '', state: issue.state };
+}
+
+function projectedMetadata({ issue, folder, original, id, source, closedState }) {
+  const next = {
+    ...original,
+    ...restoredDates(original, issue),
+    id,
+    title: issue.title,
+    state: restoredState(original, issue, closedState),
+    folder_id: folder.id,
+    request_type: original.request_type ?? inferType(issue.title + '\n' + source.body),
+    github_issue: source,
+  };
+  if (next.state !== closedState) delete next.closure;
+  return next;
+}
+
+function workflowChanged(current, location, original, next) {
+  return current?.location !== location || inputDigest(original) !== inputDigest(next);
+}
+
+function sameWorkflowSource(current, issue) {
+  if (!current) return false;
+  const { github_issue: source = {} } = reportMetadata(current.content);
+  return source.workflow === true && source.id === issue.node_id;
 }
 
 export function factoryIssueRecords(service, flows) {

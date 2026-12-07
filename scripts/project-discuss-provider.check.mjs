@@ -94,7 +94,7 @@ void test('a new Discuss chat registers the server’s current issue tools on it
   assert.ok(dynamicTools.find(({ name }) => name === 'issue_create').inputSchema.properties.storageProfile);
 });
 
-test('an older Codex Project Discuss chat keeps its context when it gains the folder tool', async (t) => {
+void test('an older Codex Project Discuss chat keeps its context when it gains the folder tool', async (t) => {
   const f = fixture(t, undefined, { useProjectTools: true });
   f.provider.injectedConnection = false;
   f.session.threadId = 'original-codex';
@@ -112,6 +112,31 @@ test('an older Codex Project Discuss chat keeps its context when it gains the fo
   const resumed = f.calls.find(({ method }) => method === 'thread/resume');
   assert.equal(resumed.params.threadId, f.session.threadId);
   assert.equal(f.calls.filter(({ method }) => method === 'thread/start').length, 1);
+});
+
+void test('a retained Discuss thread can preview folder removal via the Codex MCP registry', async (t) => {
+  const f = fixture(
+    t,
+    async () => {
+      assert.deepEqual(await mcp.invoke('folder_remove_preview', { target: { folder: 'Test' } }), {
+        name: 'Test',
+        canDelete: true,
+      });
+    },
+    {
+      useProjectTools: true,
+      flows: () => ({ previewFolderDeletion: ({ folder }) => ({ name: folder, canDelete: true }) }),
+    }
+  );
+  f.session.threadId = 'thread';
+  const mcp = f.provider.createCodexConnection().mcpTools();
+  assert.deepEqual(
+    mcp.definitions.map(({ name }) => name),
+    ['folder_remove_preview', 'folder_remove']
+  );
+  assert.throws(() => mcp.invoke('folder_remove_preview', { target: { folder: 'Test' } }), /unavailable/);
+  await f.provider.turn(f.session, f.message, f.context);
+  assert.ok(f.calls.some(({ method }) => method === 'thread/resume'));
 });
 
 test('Night Run injects the built-in skill and only offers draft planning tools', async (t) => {

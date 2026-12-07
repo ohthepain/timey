@@ -1524,6 +1524,7 @@ async function bossIndividualClose(
   if (child) {
     f.edit((metadata) => {
       metadata.issue_group = {
+        sequential: true,
         children: [{ id: child.id, title: child.title, wording: child.title, requestedProof: child.title }],
       };
     });
@@ -1704,7 +1705,7 @@ test('Boss individual Fixed cannot use manual child confirmation to waive focuse
   await assertBossIssueRemainsOpen(fixture);
 });
 
-test('Close accepts a merged master through Flow without a separate child proof file', async (t) => {
+test('Close accepts a merged master through Flow and records proof on its child', async (t) => {
   const f = fixture(t);
   githubClosureFixture(f, [{ ...failedCheck, conclusion: 'SUCCESS', isRequired: true }]);
   f.edit((metadata) => {
@@ -1742,8 +1743,10 @@ test('Close accepts a merged master through Flow without a separate child proof 
   await flows.active.get(id)?.task;
 
   assert.equal(flows.selected(id).closed, true);
-  assert.equal(flows.selected(child.id).closure.fixed_by, id);
-  assert.equal(flows.selected(child.id).closure.reason, 'fixed-by');
+  const childClosure = flows.selected(child.id).closure;
+  assert.equal(childClosure.fixed_by, id);
+  assert.equal(childClosure.reason, 'fixed-by');
+  assert.equal(childClosure.proof.id, child.id);
   const saved = readQueue(f.root, { location: 'closed', issueId: id }).issues[0];
   const manifest = saved.accepted_result.evidence.find(
     ({ source }) => source === join(f.folder, 'merged-delivery.json')
@@ -1751,8 +1754,12 @@ test('Close accepts a merged master through Flow without a separate child proof 
   const record = JSON.parse(readFileSync(manifest.path));
   assert.equal(record.closure.source, 'manual');
   assert.equal(record.closure.autoCloseOptIn, false);
-  assert.equal(record.childProof.children[0].id, child.id);
-  const close = flows.read(flows.selected(id)).blocks.find(({ kind }) => kind === 'close');
+  assert.deepEqual(record.childProof.children, []);
+  assert.equal(record.workProof.requirements, undefined);
+  assert.equal(record.workProof.groupAttempts, undefined);
+  const closedFlow = flows.read(flows.selected(id));
+  assert.equal(closedFlow.closing.childProof, undefined);
+  const close = closedFlow.blocks.find(({ kind }) => kind === 'close');
   assert.ok(close.attempts.at(-1).evidence.some(({ sha256 }) => sha256 === manifest.sha256));
 });
 

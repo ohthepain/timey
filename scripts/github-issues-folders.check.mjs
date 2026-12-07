@@ -8,6 +8,7 @@ import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { GitHubIssueFolders } from './factory-ui/github-issues.mjs';
 import { restorePreservedIssue } from './factory-ui/github-issue-envelope.mjs';
 import { groupChildren } from './factory-ui/issue-group.mjs';
+import { decideIssue, issueClosurePreview } from './factory-ui/issue-decision.mjs';
 import { reportMetadata, storedIssuePath, updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
 import { gitFixture } from './git-fixture.mjs';
 
@@ -122,7 +123,12 @@ function fixture(t, remote, options = {}) {
   const service = {
     root,
     lifecycleTasks: new Map(),
-    store: { runs: [], connected: new Set() },
+    store: {
+      runs: [],
+      connected: new Set(),
+      add: () => ({ id: randomUUID() }),
+      update() {},
+    },
     ownServer() {},
   };
   const flows = createIssueFlows(service, {
@@ -154,6 +160,7 @@ function fixture(t, remote, options = {}) {
     flows: () => flows,
     records: options.records,
   });
+  service.githubIssueFolders = folders;
   const action = (action, input = {}) => folders.action({ folder: 'GitHub Issues', ...input, action });
   const capture = async (title) =>
     (
@@ -171,6 +178,68 @@ async function applyMove(action, input) {
   const preview = await action('preview-move', input);
   return action('move', { ...input, basis: preview.basis, confirmed: Boolean(input.sourceFolder) });
 }
+
+test('opens a GitHub issue in the normal Flow and retains the same issue identity and settings', async (t) => {
+  const remote = remoteFixture();
+  const { action, flows } = fixture(t, remote);
+  const { number } = await remote.client.create({
+    title: 'Update the menu',
+    body: '## Details\nShow the active section.',
+  });
+  const { issueId } = await action('open-workflow', { number });
+  let view = await flows.view(issueId);
+  assert.equal(view.issue.title, 'Update the menu');
+  assert.deepEqual(view.issue.github, { number, url: `https://github.com/${repository}/issues/${number}` });
+  assert.equal(view.flow.blocks[0].data.wording, '## Details\nShow the active section.');
+  assert.equal(view.autoplay.mode, 'paused');
+  assert.equal(
+    view.flow.blocks.every(({ attempts }) => attempts.length === 0),
+    true
+  );
+
+  view = await flows.action({
+    action: 'rename-issue',
+    issueId,
+    previousTitle: view.issue.title,
+    title: 'Update the sidebar menu',
+    revision: view.flow.revision,
+  });
+  assert.equal((await remote.client.get(number)).title, 'Update the sidebar menu');
+  view = await flows.action({
+    action: 'issue-settings',
+    issueId,
+    revision: view.flow.revision,
+    changes: { effort: 'default' },
+  });
+  assert.equal(view.flow.settings.effort, 'default');
+
+  await remote.client.update(number, { body: 'Changed on GitHub.' });
+  await assert.rejects(flows.action({ action: 'play', issueId, revision: view.flow.revision }), /GitHub issue changed/);
+  assert.deepEqual(await action('open-workflow', { number }), { issueId });
+  const refreshed = await flows.view(issueId);
+  assert.equal(refreshed.flow.blocks[0].data.wording, 'Changed on GitHub.');
+  assert.equal(refreshed.flow.settings.effort, 'default');
+  assert.equal(refreshed.autoplay.mode, 'paused');
+  assert.equal(remote.issues.size, 1);
+  await assert.rejects(action('edit', { number, fields: { state: 'closed' } }), /valid GitHub issue fields/);
+  const pending = flows.selected(issueId);
+  await updateStoredIssueMetadata(flows.service.root, pending, { state: 'needs-approval' });
+  await assert.rejects(flows.action({ action: 'play', issueId, revision: refreshed.flow.revision }), /approve/i);
+});
+
+test('closes the GitHub issue through the normal Factory decision', async (t) => {
+  const remote = remoteFixture();
+  const { action, flows } = fixture(t, remote);
+  const { number } = await remote.client.create({ title: 'Update the menu' });
+  const { issueId } = await action('open-workflow', { number });
+  const service = flows.service;
+  const { state, basis } = issueClosurePreview(service, flows.selected(issueId));
+  await decideIssue(service, issueId, state, 'close', basis, 'Could not reproduce.', 'cannot-reproduce');
+  assert.equal((await remote.client.get(number)).state, 'closed');
+  assert.equal(flows.selected(issueId).location, 'closed');
+  assert.equal(flows.selected(issueId).closure.reason, 'cannot-reproduce');
+  assert.deepEqual(await action('open-workflow', { number }), { issueId });
+});
 
 test('complete refresh imports open and closed issues, drops stale entries and retains prior results on failures', async (t) => {
   const remote = remoteFixture();
@@ -266,11 +335,9 @@ test('GitHub alone reconstructs a Factory master, its child, their metadata and 
       body: 'Edited description',
       labels: ['bug'],
       assignees: ['owner'],
-      state: 'closed',
     },
   });
   assert.equal((await remote.client.get(child.number)).state, 'open');
-  await destination.action('edit', { number: parent.number, fields: { state: 'open' } });
   const edited = await remote.client.get(parent.number);
   assert.equal(edited.title, 'Edited master');
   assert.equal(edited.state, 'open');

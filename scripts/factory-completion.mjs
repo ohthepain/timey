@@ -47,6 +47,7 @@ function completedReport(issue, result, run, evidence, target) {
   recordInterviewMetadata(doc, result);
   recordAcceptedMetadata(doc, result);
   recordClosureMetadata(doc, result);
+  recordGitHubIssueState(doc, result.user_decision);
   if (target) doc.set('state', target);
   run = completionAuthority(result.closure, run);
   recordStage(doc, issue, target, result, run, evidence);
@@ -132,6 +133,12 @@ function recordClosureMetadata(doc, result) {
     retainClosureHistory(doc);
     doc.delete('closure');
   }
+}
+
+function recordGitHubIssueState(doc, decision) {
+  if (!doc.getIn(['github_issue', 'workflow'])) return;
+  if (decision === 'close') doc.setIn(['github_issue', 'state'], 'closed');
+  if (decision === 'reopen') doc.setIn(['github_issue', 'state'], 'open');
 }
 
 function retainClosureHistory(doc, closure) {
