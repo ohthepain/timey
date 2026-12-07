@@ -333,7 +333,9 @@ async function investigate(page, service, calls, screenshot, poll) {
 }
 async function checkReportIssueLinks(page, firstReport, secondReport, createdIssues, screenshot) {
   await page.goto('/?projectTab=reports&report=' + firstReport);
-  const section = page.getByRole('region', { name: 'Created issues' });
+  const issuesTab = page.getByRole('tab', { name: 'Created issues' });
+  await issuesTab.click();
+  const section = page.getByRole('tabpanel', { name: 'Created issues' });
   for (const { id, title } of createdIssues) {
     const link = section.getByRole('link', { name: title, exact: true });
     await link.waitFor();
@@ -343,7 +345,9 @@ async function checkReportIssueLinks(page, firstReport, secondReport, createdIss
   await screenshot('investigation-report-created-issues');
   await page.locator('[data-report-run]').selectOption(secondReport);
   await page.waitForURL((url) => url.searchParams.get('report') === secondReport);
-  await section.waitFor({ state: 'hidden' });
+  await section.getByText('This run created no issues.', { exact: true }).waitFor();
+  assert.equal(await issuesTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await section.getByRole('link').count(), 0);
 }
 async function prepareHome(page, service) {
   const labels = join(service.root, '.issues/triage-labels.md');
@@ -406,7 +410,7 @@ async function prepareLongAutomateChat({ page, service, poll, sessionId }) {
   return { sessionId, metrics, atLatest, followed };
 }
 
-async function verifyAutomateChatReopening({ page, dialog, poll, output, chat }) {
+async function verifyAutomateChatReopening({ page, dialog, poll, output, chat, source }) {
   const reading = await chat.metrics();
   assert.equal(reading.top, 90, 'An Automate me reply preserves the older reading position.');
   await dialog.locator('[data-home-close="automate"]').click();
@@ -415,14 +419,14 @@ async function verifyAutomateChatReopening({ page, dialog, poll, output, chat })
   writeFileSync(
     join(output, 'automate-chat-scroll.json'),
     JSON.stringify(
-      { followed: chat.followed, reading, reopened: await chat.metrics(), userBox: chat.userBox },
+      { ...source, followed: chat.followed, reading, reopened: await chat.metrics(), userBox: chat.userBox },
       null,
       2
     ) + '\n'
   );
 }
 
-export async function automateActivityBrowserChecks({ page, service, screenshot, poll, output }) {
+export async function automateActivityBrowserChecks({ page, service, screenshot, poll, output, source }) {
   const calls = await prepareHome(page, service);
   let turn = Promise.withResolvers();
   calls.beforeTurn = () => turn.promise;
@@ -453,7 +457,7 @@ export async function automateActivityBrowserChecks({ page, service, screenshot,
     await indicator.waitFor({ state: 'detached' });
     chat.userBox = await assertUserMessageBox(dialog.locator('#home-automate-messages'), 'Make verification explicit.');
     await screenshot('automate-user-message');
-    await verifyAutomateChatReopening({ page, dialog, poll, output, chat });
+    await verifyAutomateChatReopening({ page, dialog, poll, output, chat, source });
     await dialog.locator('[data-home-close="automate"]').click();
   } finally {
     turn.resolve();

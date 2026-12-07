@@ -94,26 +94,6 @@ void test('a new Discuss chat registers the server’s current issue tools on it
   assert.ok(dynamicTools.find(({ name }) => name === 'issue_create').inputSchema.properties.storageProfile);
 });
 
-void test('an older Codex Project Discuss chat keeps its context when it gains the folder tool', async (t) => {
-  const f = fixture(t, undefined, { useProjectTools: true });
-  f.provider.injectedConnection = false;
-  f.session.threadId = 'original-codex';
-  f.session.messages = [{ role: 'user', text: 'Keep release work together.' }];
-  const message = { ...f.message, text: 'Create a folder named Release.' };
-  await f.provider.turn(f.session, message, f.context);
-  assert.equal(f.session.priorConversations[0].threadId, 'original-codex');
-  const { prompt } = f.calls.find(({ method }) => method === 'provider/turn').params;
-  assert.match(prompt, /Keep release work together/);
-  assert.match(prompt, /Create a folder named Release/);
-  const start = f.calls.find(({ method }) => method === 'thread/start');
-  assert.ok(start.params.dynamicTools.some(({ name }) => name === 'issue_folder_create'));
-
-  await f.provider.turn(f.session, f.message, f.context);
-  const resumed = f.calls.find(({ method }) => method === 'thread/resume');
-  assert.equal(resumed.params.threadId, f.session.threadId);
-  assert.equal(f.calls.filter(({ method }) => method === 'thread/start').length, 1);
-});
-
 void test('a retained Discuss thread can preview folder removal via the Codex MCP registry', async (t) => {
   const f = fixture(
     t,
@@ -137,6 +117,26 @@ void test('a retained Discuss thread can preview folder removal via the Codex MC
   assert.throws(() => mcp.invoke('folder_remove_preview', { target: { folder: 'Test' } }), /unavailable/);
   await f.provider.turn(f.session, f.message, f.context);
   assert.ok(f.calls.some(({ method }) => method === 'thread/resume'));
+});
+
+void test('an older Codex Project Discuss chat keeps its context when it gains the folder tool', async (t) => {
+  const f = fixture(t, undefined, { useProjectTools: true });
+  f.provider.injectedConnection = false;
+  f.session.threadId = 'original-codex';
+  f.session.messages = [{ role: 'user', text: 'Keep release work together.' }];
+  const message = { ...f.message, text: 'Create a folder named Release.' };
+  await f.provider.turn(f.session, message, f.context);
+  assert.equal(f.session.priorConversations[0].threadId, 'original-codex');
+  const { prompt } = f.calls.find(({ method }) => method === 'provider/turn').params;
+  assert.match(prompt, /Keep release work together/);
+  assert.match(prompt, /Create a folder named Release/);
+  const start = f.calls.find(({ method }) => method === 'thread/start');
+  assert.ok(start.params.dynamicTools.some(({ name }) => name === 'issue_folder_create'));
+
+  await f.provider.turn(f.session, f.message, f.context);
+  const resumed = f.calls.find(({ method }) => method === 'thread/resume');
+  assert.equal(resumed.params.threadId, f.session.threadId);
+  assert.equal(f.calls.filter(({ method }) => method === 'thread/start').length, 1);
 });
 
 test('Night Run injects the built-in skill and only offers draft planning tools', async (t) => {

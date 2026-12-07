@@ -117,6 +117,7 @@ export class AutomateProvider {
         thread.status?.type === 'idle',
         'The original Automate me conversation is not idle. Stop or reconcile it before retrying.'
       );
+      input.retain({ contextPath: thread.path });
     } else {
       requireThat(
         !session.startup || session.startup.status === 'ready',
@@ -136,7 +137,7 @@ export class AutomateProvider {
         },
         () => input.retain({ startup: { status: 'waiting' } })
       );
-      input.retain({ threadId: result.thread.id, startup: { status: 'ready' } });
+      input.retain({ threadId: result.thread.id, contextPath: result.thread.path, startup: { status: 'ready' } });
     }
   }
 

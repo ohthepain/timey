@@ -79,12 +79,13 @@ export function previousRepairRevisions(root, attempts) {
 }
 
 function attemptRepairRevisions(root, attempt) {
-  const history = readEvidence(root, repairIndexes([attempt]).at(-1));
+  const file = repairIndexes([attempt]).at(-1);
+  const history = readEvidence(root, file);
   if (!history || history.attemptId !== attempt.id) return [];
-  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair));
+  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair, file));
 }
 
-function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }) {
+function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }, file) {
   if (!repairedRevision || repairedRevision.tree === failure.revision.tree) return [];
   const { threadId, turnId } = conversation ?? {};
   return [
@@ -92,6 +93,7 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       attemptId,
       round,
       repairAttemptId: attemptId + '-repair-' + round,
+      evidence: [file].filter(Boolean),
       before: failure.revision,
       failedChecks: repairReplayChecks(failure),
       candidate: repairedRevision,
@@ -113,7 +115,8 @@ export function pausedMergeRepair(root, attempts = [], head) {
 
 function pausedRepairFromAttempt(root, attempt, head) {
   if (attempt.invalidatedAt) return;
-  const history = readEvidence(root, repairIndexes([attempt]).at(-1));
+  const file = repairIndexes([attempt]).at(-1);
+  const history = readEvidence(root, file);
   if (history?.attemptId === attempt.id) return pausedRepairFailure(history.attempts.at(-1), head, attempt.id);
 }
 
@@ -179,14 +182,14 @@ export function receiptFeatureProof(
 ) {
   const candidate = { commit: head, tree };
   const data = matchingFeatureReceipt(root, receipt, candidate);
-  const work = boss ? bossWorkRequirements(workProof, data.workProof, boss.commands) : data.workProof;
+  const proof = receiptWorkProof(workProof, data.workProof, boss);
   const summary = deliveryFeatureProof(
     root,
     {
       ...data,
       candidate,
       delivered: delivered ?? data.delivered,
-      workProof: featureWorkProof(work, workProof, includeChildRequirements),
+      workProof: featureWorkProof(proof, includeChildRequirements),
     },
     recordedFeatureRepairs(data, repairs),
     boss
@@ -194,8 +197,11 @@ export function receiptFeatureProof(
   return summary ?? emptyFeatureSummary(data, includeChildRequirements);
 }
 
-function featureWorkProof(recorded, current, includeChildRequirements) {
-  const workProof = recorded ?? current;
+function receiptWorkProof(workProof, recorded, boss) {
+  return boss ? bossWorkRequirements(workProof, recorded, boss.commands) : (recorded ?? workProof);
+}
+
+function featureWorkProof(workProof, includeChildRequirements) {
   return workProof && !includeChildRequirements ? { ...workProof, requirements: [] } : workProof;
 }
 

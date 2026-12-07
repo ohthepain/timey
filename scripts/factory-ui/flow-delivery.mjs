@@ -8,7 +8,7 @@ import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
-import { singleRunMaster } from './issue-group.mjs';
+import { groupChildren, singleRunMaster } from './issue-group.mjs';
 import { issueTypes } from './flow-definitions.mjs';
 import { individualBossContribution, mergedDelivery } from './merged-issue.mjs';
 import {
@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanEnvironment, digest, git, requireThat, writeJson } from './common.mjs';
+import { requireOpenGitHubWorkflow } from './github-workflow-fields.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
@@ -41,6 +42,7 @@ import {
   savedDeliveryIdentity,
 } from './flow-repair-evidence.mjs';
 import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
+import { hydrateProjectEvidence } from './stores/runtime.mjs';
 import { bossContributionDelivery, closeBossHistory } from './flow-retro-delivery.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
 import {
@@ -51,6 +53,17 @@ import {
 } from './delivery-connection.mjs';
 
 const execute = promisify(execFile);
+
+export async function requireOpenDeliveryIssues(service, { issue, signal }, related = []) {
+  const ids = new Set([...groupChildren(issue).map(({ id }) => id), ...related]);
+  ids.delete(issue.id);
+  const issues = [issue, ...[...ids].flatMap((id) => service.flows?.issues(id) ?? [])];
+  for (const deliveryIssue of issues) {
+    signal.throwIfAborted();
+    await requireOpenGitHubWorkflow(service, deliveryIssue);
+  }
+  signal.throwIfAborted();
+}
 
 export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
   requireThat(
@@ -363,7 +376,8 @@ function retainPublicationFailure(error, { ctx, candidate, preview, folder, evid
 export async function publishFlowPR(service, ctx, workspace, folder, options) {
   try {
     const prepared = await preparePublicationAttempt(service, ctx, workspace, options);
-    return await writePublication(service, ctx, workspace, folder, options, prepared);
+    const authorize = () => requireOpenDeliveryIssues(service, ctx, options.relatedIssues);
+    return await writePublication(service, ctx, workspace, folder, options, { ...prepared, authorize });
   } catch (error) {
     if (!error.deliveryRecovery) throw error;
     return pausedPublication(error, workspace, error.evidence ?? []);
@@ -412,6 +426,7 @@ async function pushPublication(ctx, workspace, options, prepared, log) {
       requirePublicationHead(workspace, candidate.head);
       validateRemote();
       if (replaying) await confirmPublicationPush(workspace, prepared);
+      await prepared.authorize();
     },
     resume: resumeDeliveryWrite(ctx, 'Git push'),
   });
@@ -555,7 +570,7 @@ async function updateFlowPR(ctx, workspace, prepared, options) {
     async validate() {
       requirePublicationHead(workspace, preview.head);
       if (previous) await assertPublicationIdle(provider, previous, workspace.branch, preview.target);
-      ctx.signal.throwIfAborted();
+      await prepared.authorize();
     },
     write: () =>
       previous
@@ -649,6 +664,7 @@ export function deliveryWorkProof(ctx, candidate, deliveredTree, orderedReplays)
     ),
     hostedProof: outstandingHostedWork(work),
     ...(ctx.issue.issue_group && {
+      children: groupChildren(ctx.issue).map(({ id, title, requestedProof }) => ({ id, title, requestedProof })),
       requirements: groupLiveProofSummary(
         ctx.issue,
         ctx.flow,
@@ -786,14 +802,43 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     },
     tree
   );
+  const finalEvidence = await batchCloseEvidence(service, merged.batch.issue, batch.delivery, {
+    commit: finalPR.head,
+    tree: localDeliveryIdentity(workspace.checkout, finalPR.head)?.tree,
+  });
   return {
     delivered,
     boss: {
       checkout: workspace.checkout,
       commands,
-      receipt: batch.delivery.tested?.commit === finalPR.head ? (history.enclosing.data ?? {}) : {},
+      ...finalEvidence,
+      receipt: (batch.delivery.tested?.commit ?? finalPR.head) === finalPR.head ? finalEvidence.receipt : {},
       history,
     },
+  };
+}
+
+export async function batchCloseEvidence(service, id, delivery, fallback) {
+  if (!id) return { receipt: {} };
+  const { root, projectStores } = service;
+  const record = await projectStores?.readIssue?.(id).catch((error) => {
+    if (error.code !== 'STORE_ISSUE_MISSING') throw error;
+  });
+  if (!record?.flow) return { receipt: {} };
+  const { commit: head, tree: observedTree } = delivery.tested ?? fallback ?? {};
+  const tree = observedTree ?? (delivery.merge?.parents?.[1] === head ? delivery.merge.tree : undefined);
+  if (!head || !tree) return { receipt: {} };
+  await hydrateProjectEvidence(service, id);
+  const file = exactDeliveryReceipt(root, record.flow, { head, tree, pr: delivery.pr, revision: delivery.revision });
+  return {
+    file: file && { ...file, issueId: id },
+    receipt: proofJson((ref) => readProofAttachment(root, ref), file).data ?? {},
+    issueId: id,
+    repairs: closureRepairRevisions(root, record.flow).map((repair) => ({
+      ...repair,
+      issueId: id,
+      evidence: repair.evidence.map((ref) => ({ ...ref, issueId: id })),
+    })),
   };
 }
 
@@ -843,6 +888,18 @@ function closureBrowserGap(browser, repairBrowserProof, featureProof) {
     return { browserUnavailable: 'No retained matching browser proof covers the delivery.' };
 }
 
+function closureDeliveryReceipt(ctx, candidate, delivered, boss) {
+  if (boss) {
+    const { unavailable, deliveryReceipt } = boss.history.history;
+    return unavailable ? undefined : deliveryReceipt;
+  }
+  return exactDeliveryReceipt(ctx.evidenceRoot, ctx.flow, {
+    ...candidate,
+    pr: delivered.number,
+    revision: delivered.mergeCommit,
+  });
+}
+
 async function recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss) {
   const candidate = {
     head: delivered.head,
@@ -850,15 +907,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   };
   ctx.signal.throwIfAborted();
   const path = join(folder, 'merged-delivery.json');
-  const deliveryReceipt = boss
-    ? boss.history.history.unavailable
-      ? undefined
-      : boss.history.history.deliveryReceipt
-    : exactDeliveryReceipt(ctx.evidenceRoot, ctx.flow, {
-        ...candidate,
-        pr: delivered.number,
-        revision: delivered.mergeCommit,
-      });
+  const deliveryReceipt = closureDeliveryReceipt(ctx, candidate, delivered, boss);
   const testedIssueCandidate = { commit: candidate.head, tree: candidate.tree };
   const bossProof = ctx.flow.bossBatch
     ? bossClosureProof(
@@ -866,7 +915,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
         deliveryReceipt,
         candidate,
         mergedDelivery(ctx.flow)?.bossContributions ?? ctx.flow.bossContributions,
-        bossCloseRecovery(ctx.flow, mergedDelivery(ctx.flow))
+        bossCloseRecovery(ctx.flow, mergedDelivery(ctx.flow)),
+        { delivered: delivered.batchDelivery?.merge, repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow) }
       )
     : undefined;
   const deliveredMergeRevision = delivered.batchDelivery?.revision ?? delivered.mergeCommit;
@@ -916,6 +966,8 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     browserCandidateGap: receiptBrowserCandidateGap(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity),
     featureProof,
     bossProof,
+    batchReceipt: boss?.file,
+    batchRepairs: boss?.repairs,
     repairBrowserProof,
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
@@ -930,12 +982,12 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     deliveryRecord,
     proofRevisions,
     delivered: identity,
-    ...(boss && { bossFocusedProof: featureProof }),
+    ...(boss && { bossFocusedProof: featureProof, bossBatchEvidence: boss, batchDelivery: delivered.batchDelivery }),
     checkout: workspace.checkout,
     reviewBehaviors: closureBrowserBehaviors(
       browser ?? (featureProof?.current?.status === 'passed' ? featureProof.current : null)
     ),
-    evidence: [...closureEvidence(ctx.evidenceRoot, record), deliveryRecord],
+    evidence: [...closureEvidence(ctx.evidenceRoot, record), ...[boss?.file].filter(Boolean), deliveryRecord],
   };
 }
 

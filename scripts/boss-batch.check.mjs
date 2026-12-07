@@ -29,7 +29,9 @@ import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossSuiteInputs } from './factory-ui/boss-local-suite.mjs';
-import { bossClosureProof, bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
+import { bossClosureProof, bossContributionProof, bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
+import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
+import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
@@ -334,8 +336,10 @@ function mergeContext(
 
 function runMerge(f, world, pr, id, runs, setup) {
   const ctx = mergeContext(f, pr, id, setup);
+  if (setup?.githubIssue) ctx.issue.github_issue = setup.githubIssue;
   const service = {
     root: f.root,
+    githubIssueFolders: setup?.githubIssueFolders,
     autoRestart: setup?.autoRestart,
     sharedIssues: setup?.sharedIssues,
     guard() {},
@@ -370,6 +374,36 @@ function runMerge(f, world, pr, id, runs, setup) {
     },
   });
 }
+
+test('Boss Merge rechecks the linked GitHub issue immediately before the merge write', async (t) => {
+  const f = await fixture(t);
+  const world = repositoryWorld(f.root);
+  const pr = pullRequest(f, world, 'github-linked', 1, published[0]);
+  const githubIssue = { workflow: true, repository, number: 42, id: 'linked-issue-id' };
+  let state = 'open';
+  const merge = world.provider.merge;
+  world.provider.merge = function (...args) {
+    state = 'closed';
+    return merge.apply(this, args);
+  };
+  await assert.rejects(
+    runMerge(f, world, pr, 'github-closure-before-merge', [], {
+      githubIssue,
+      githubIssueFolders: {
+        client: () => ({
+          async get(number) {
+            assert.equal(number, githubIssue.number);
+            return { node_id: githubIssue.id, state, state_reason: state === 'closed' ? 'completed' : null };
+          },
+        }),
+      },
+    }),
+    /GitHub.*closed/i
+  );
+  assert.equal(world.prs.get(pr.number).state, 'open');
+  assert.ok(!world.prs.get(pr.number).merged_at);
+  assert.equal(world.refs.get(target), pr.base);
+});
 
 test('Boss only publishes verified contributions, directly to the batch after earlier issues land', async (t) => {
   const f = await fixture(t);
@@ -3636,6 +3670,498 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   assert.match(text, /Required CI · test · Passed/);
 });
 
+const priorityGroup = {
+  id: '20261205T190408707-96ddc364c15e12f4',
+  title: 'Group: Priority',
+  requirements: [],
+};
+const priorityCommands = {
+  close: [
+    'node',
+    '--test',
+    '--test-name-pattern=Close retains exact delivery evidence|Close delivery record opens offline|Close opens a browser attachment index|Close keeps earlier Folder Chat|Close after Boss batch delivery keeps CI and browser proof|Close retains browser proof only for the delivered repair commit and tree',
+    'scripts/flow-delivery.check.mjs',
+  ],
+  boss: [
+    'node',
+    '--test',
+    '--test-name-pattern=Boss Close recovers saved checks|Boss recovers named child requirements|Protected Boss Merge recovers the same checked PR|Boss batch Close retains its one child|Boss batch Close shows green CI',
+    'scripts/boss-batch.check.mjs',
+  ],
+  retro: [
+    'node',
+    '--test',
+    '--test-name-pattern=Retro shows the tested issue|Retro follows a Boss contribution|Retro retains both browser',
+    'scripts/flow-retro.check.mjs',
+  ],
+  work: [
+    'node',
+    '--test',
+    '--test-name-pattern=ordered Work replay retains focused passes|Merge reports the outstanding Folder Chat proof|Merge retains repaired check results and earlier Work proof|Retro retains historical final group proof',
+    'scripts/flow-executor.check.mjs',
+  ],
+  browser: [
+    'node',
+    'scripts/flow-browser.mjs',
+    '--close-feature-proof',
+    '--retro-report',
+    '--boss-batch-included-issues',
+  ],
+};
+const priorityChildren = [
+  ['20261204T231049453-321202db5a7930a0', 'Keep Close decision provenance consistent', ['close']],
+  [
+    '20261205T065657990-a4d87e791088ab9d',
+    'Carry issue-specific proof through Boss batch delivery',
+    ['boss', 'close', 'browser'],
+  ],
+  [
+    '20261205T090226434-6ed3224817d07313',
+    'Retain Close replay attachments before fixture cleanup',
+    ['close', 'retro', 'work', 'browser'],
+  ],
+  [
+    '20261205T112428741-9f659d12181eb35d',
+    'Recover passing Boss batch proof when Merge resumes after delivery',
+    ['boss'],
+  ],
+  [
+    '20261205T175439119-8d707eca71361159',
+    'Retain proof attachments before temporary verification directories',
+    ['close', 'browser'],
+  ],
+].map(([id, title, commands]) => ({ id, title, commands: commands.map((name) => priorityCommands[name]) }));
+
+function priorityContribution(root, work, contribution) {
+  const attemptId = '0d6254b6-7230-4590-9b74-76e4e756319f';
+  const verdicts = priorityChildren.map(({ id, title, commands }) => ({
+    id,
+    status: 'passed',
+    observation: 'Observed ' + title,
+    focusedTests: commands,
+  }));
+  const verdictFile = retainFixture(root, 'priority-sub-issue-proof.json', verdicts);
+  const focusedReplays = Object.entries(priorityCommands)
+    .filter(([name]) => name !== 'browser')
+    .map(([name, command]) => ({
+      candidate: { head: contribution.commit, tree: contribution.tree },
+      command,
+      exit: 0,
+      log: retainFixture(root, 'priority-' + name + '.log', 'Passed on the contribution tree'),
+    }));
+  return {
+    attemptId,
+    verdictFile,
+    receipt: retainFixture(root, 'priority-contribution-receipt.json', {
+      candidate: contribution,
+      focusedReplays,
+      browserReplays: [priorityBrowser(root, 'contribution', contribution, priorityCommands.browser)],
+      workProof: {
+        children: [],
+        attempts: [{ attemptId, ...work, focusedTests: Object.values(priorityCommands) }],
+        groupAttempts: [
+          {
+            attemptId,
+            blockStatus: 'completed',
+            file: verdictFile,
+            ...work,
+            scope: verdicts.map(({ id }) => id),
+            verdicts,
+          },
+        ],
+        requirements: [
+          {
+            id: priorityChildren[3].id,
+            check:
+              'Observe the protected-repair Retry on the hosted runner for a disposable GitHub PR and retain its result.',
+            source: 'live-github',
+            status: 'unresolved',
+            reason: 'no bounded authorization is recorded',
+          },
+        ],
+      },
+    }),
+  };
+}
+
+function priorityBrowser(root, label, { commit: head, tree }, command) {
+  const results = command.slice(2).map((flag) => ({ name: flowBrowserScenarioNames[flag], passed: true }));
+  return {
+    candidate: { head, tree },
+    command,
+    exit: 0,
+    log: retainFixture(root, 'priority-' + label + '-browser.log', 'Browser passed'),
+    results: retainFixture(root, 'priority-' + label + '-results.json', {
+      candidate: { revision: head, tree, clean: true },
+      command,
+      passed: true,
+      results,
+    }),
+  };
+}
+
+test('Close carries the five #454 Work verdicts through a repaired Boss batch and saved export', async (t) => {
+  const { root, service } = captureFixture(t);
+  const original = git(root, 'rev-parse', 'HEAD');
+  const work = { head: original, tree: git(root, 'rev-parse', 'HEAD^{tree}') };
+  const contribution = {
+    commit: addChange(root, 'priority-contribution.txt'),
+    tree: git(root, 'rev-parse', 'HEAD^{tree}'),
+  };
+  const historical = priorityContribution(root, work, contribution);
+  git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+  writeFileSync(
+    join(root, '.issues/issue-delivery-config.json'),
+    JSON.stringify({
+      provider: 'github',
+      repository,
+      target,
+      remote: 'origin',
+    })
+  );
+  const flows = createIssueFlows(service, {
+    executor: {
+      async run() {
+        return { summary: 'Retained Priority closure fixture.' };
+      },
+      close() {},
+    },
+  });
+  await ensureProjectStores(service, { fresh: true });
+  for (const { id, title } of priorityChildren) {
+    await service.projectStores.createIssue({
+      issueId: id,
+      report: ['---', 'id: ' + id, 'title: ' + JSON.stringify(title), 'state: backlog', '---', '', title].join('\n'),
+      operationId: 'fixture-priority-child-' + id,
+      ...resolveIssueStorage(root),
+    });
+  }
+  const batch = generateBatch('priority-proof', {
+    included: {
+      [priorityGroup.id]: {
+        pr: 1,
+        revision: contribution.commit,
+        head: contribution.commit,
+        tree: contribution.tree,
+        proof: { children: [] },
+      },
+    },
+    issueReady: true,
+    repairs: ['priority-repair'],
+  });
+  await writeConversationContribution(root, service, flows, {
+    batch,
+    child: priorityGroup,
+    deliveryReceipt: historical.receipt,
+    group: priorityChildren,
+  });
+  const candidate = { commit: addChange(root, 'priority-repair.txt'), tree: git(root, 'rev-parse', 'HEAD^{tree}') };
+  const delivered = {
+    commit: git(
+      root,
+      'commit-tree',
+      candidate.tree,
+      '-p',
+      original,
+      '-p',
+      candidate.commit,
+      '-m',
+      'Deliver priority batch'
+    ),
+    tree: candidate.tree,
+  };
+  git(root, 'branch', batch.branch, candidate.commit);
+  await flows.prepareBossBatch({ repository, target, remote: 'origin' }, batch);
+  const flow = flows.read(flows.selected(batch.issue));
+  const [sealed] = flow.bossContributions;
+  assert.equal(sealed.id, priorityGroup.id);
+  assert.deepEqual(
+    sealed.children.map(({ id, title }) => [id, title]),
+    priorityChildren.map(({ id, title }) => [id, title])
+  );
+  const initial = conversationDelivery(root, candidate, delivered.commit, original, 'missing');
+  const batchReceipt = retainFixture(root, 'priority-batch-receipt.json', {
+    ...JSON.parse(readFileSync(initial.deliveryReceipt.path, 'utf8')),
+    bossContributions: [],
+    delivered,
+    browserReplays: [
+      priorityBrowser(root, 'unrelated', candidate, ['node', 'scripts/flow-browser.mjs', '--project-issues']),
+    ],
+  });
+  const result = { ...initial, deliveryReceipt: batchReceipt };
+  const repairIndex = {
+    ...retainFixture(root, 'priority-repair-index.json', {
+      attemptId: 'priority-batch-delivery',
+      attempts: [
+        {
+          round: 1,
+          failure: { revision: contribution },
+          repairedRevision: candidate,
+          conversation: { threadId: 'priority-repair-thread', turnId: 'priority-repair-turn' },
+        },
+      ],
+    }),
+    label: 'Merge repair index',
+  };
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge');
+  merge.attempts = [{ id: 'priority-batch-delivery', status: 'completed', evidence: [repairIndex], result }];
+  const folder = dirname(batchReceipt.path);
+  await flows.store.save(flow, flow.revision);
+  const { proof, text, panel } = await bossCloseDialog(t, flows, batch.issue);
+  const childRows = proof.children[0].children;
+  assert.deepEqual(
+    childRows.map(({ id }) => id),
+    priorityChildren.map(({ id }) => id)
+  );
+  assert.deepEqual(proof.proofRevisions.revisions.batchCandidate, candidate);
+  assert.deepEqual(proof.proofRevisions.revisions.delivered, delivered);
+  const master = flows.selected(priorityGroup.id);
+  const masterProof = groupClosureProof(root, master, flows.read(master), root, undefined, delivered, {
+    batchDelivery: initial.batchDelivery,
+    bossBatchEvidence: { file: batchReceipt, receipt: JSON.parse(readFileSync(batchReceipt.path, 'utf8')) },
+  });
+  assert.deepEqual(reportedChildChecks(masterProof.children), reportedChildChecks(childRows));
+  assert.match(text, /Required CI · test · Passed/);
+  assert.match(text, /Contribution receipt/);
+  assert.match(text, /Batch delivery receipt/);
+  assert.match(text, /priority-batch-delivery-repair-1/);
+  for (const [index, child] of childRows.entries()) {
+    assert.ok(text.includes(priorityChildren[index].title));
+    const focused = child.requirements.filter(({ command }) => command);
+    assert.deepEqual(
+      focused.map(({ command }) => command),
+      priorityChildren[index].commands
+    );
+    for (const requirement of focused) {
+      assert.equal(requirement.status, 'unresolved');
+      assert.match(requirement.reason, /different candidate/);
+      assert.equal(requirement.attemptId, historical.attemptId);
+      assert.deepEqual(requirement.candidate, { commit: work.head, tree: work.tree });
+      assert.deepEqual(requirement.result.candidate, contribution);
+    }
+  }
+  assert.ok(panel.querySelector('#close-with-unresolved-proof'));
+  const savedFlow = flows.read(flows.selected(batch.issue));
+  const issue = flows.selected(batch.issue);
+  const artifact = await flowClosureArtifact(
+    service,
+    {
+      issue,
+      flow: savedFlow,
+      block: savedFlow.blocks.find(({ kind }) => kind === 'close'),
+      input: { confirmed: true },
+      signal: new AbortController().signal,
+    },
+    { checkout: root, branch: batch.branch },
+    folder,
+    {
+      provider: {
+        config: { repository, target, remote: 'origin' },
+        async inspectExternalDelivery(number) {
+          return {
+            number,
+            branch: batch.branch,
+            target,
+            head: candidate.commit,
+            mergeCommit: delivered.commit,
+            targetRevision: original,
+            mergedAt: '2026-12-05T21:57:35Z',
+          };
+        },
+      },
+    }
+  );
+  const reason = 'Close with the outstanding Priority checks recorded.';
+  await confirmOutstandingBossProof(t, flows, batch.issue, artifact, reason);
+  await waitForClosure(flows, batch.issue);
+  const closed = flows.selected(batch.issue);
+  const manifest = closed.accepted_result.evidence.find(({ source }) => source === artifact.deliveryRecord.path);
+  const snapshot = JSON.parse(readFileSync(manifest.path, 'utf8'));
+  assert.deepEqual(snapshot.childProof.children[0].children, childRows);
+  assert.deepEqual(snapshot.childProof.proofDecision, { resolution: 'fixed', reason });
+  assert.equal(snapshot.closure.source, 'manual');
+  for (const file of [historical.receipt, historical.verdictFile, batchReceipt, repairIndex])
+    assert.ok(snapshot.attachments.some(({ sha256 }) => sha256 === file.sha256));
+  await attachPriorityReplay(flows, closed, contribution, delivered, childRows);
+  t.diagnostic(
+    JSON.stringify({
+      work,
+      contribution,
+      candidate,
+      delivered,
+      childRows,
+      proofDecision: snapshot.childProof.proofDecision,
+    })
+  );
+});
+
+function reportedChildChecks(children) {
+  return children.map(({ id, requirements }) => [id, requirements.map(({ check, status }) => [check, status])]);
+}
+
+async function attachPriorityReplay(flows, issue, contribution, delivered, before) {
+  const [child, neighboringChild] = before;
+  const [{ check }] = child.requirements;
+  const submit = (action, proof) =>
+    flows.action({
+      action: 'live-proof-' + action,
+      issueId: issue.id,
+      revision: flows.read(issue).revision,
+      proof: { ...proof, source: 'delivered-replay', confirmed: true },
+    });
+  const authorize = (candidate, actualCheck = check) =>
+    submit('authorize', { childId: child.id, check: actualCheck, candidate });
+  await assert.rejects(authorize({ head: contribution.commit, tree: contribution.tree }), /candidate|revision|tree/i);
+  await assert.rejects(authorize({ head: delivered.commit, tree: contribution.tree }), /candidate|revision|tree/i);
+  const candidate = { head: delivered.commit, tree: delivered.tree };
+  await assert.rejects(authorize(candidate, 'Unrelated passing batch CI'), /check|requirement/i);
+  const authorization = await authorize(candidate);
+  const attach = (observed) =>
+    submit('attach', {
+      authorizationId: authorization.record.id,
+      candidate: observed,
+      status: 'passed',
+      observations: [
+        { at: '2026-12-06T14:00:00Z', observed: 'The exact requested Close check passed on the delivered tree.' },
+      ],
+      logs: [{ name: 'priority-delivered.log', text: '1 passed' }],
+    });
+  await assert.rejects(attach({ ...candidate, tree: contribution.tree }), /authorized delivered commit and tree/);
+  const attachment = await attach(candidate);
+  const saved = flows.read(issue).closing.groupProof;
+  const updated = saved.children[0].children;
+  assert.equal(updated[0].requirements[0].status, 'satisfied');
+  assert.equal(updated[0].requirements[0].attachmentId, attachment.record.id);
+  assert.deepEqual(updated[1], neighboringChild);
+  assert.deepEqual(updated.slice(2), before.slice(2));
+  assert.equal(saved.proofDecision.resolution, 'fixed');
+}
+
+const repairSettingsCommands = [
+  [
+    'node',
+    '--test',
+    '--test-name-pattern=Merge downloads failed GitHub verification evidence, repairs it, pushes and merges',
+    'scripts/flow-executor.check.mjs',
+  ],
+  ['node', '--test', '--test-name-pattern=Merge Repairs overrides', 'scripts/project-preferences.check.mjs'],
+  ['node', '--test', 'scripts/merge-repair-settings.check.mjs'],
+  ['node', '--test', 'scripts/project-settings-save.check.mjs'],
+  ['node', 'scripts/flow-browser.mjs', '--project-settings'],
+];
+const metricsCommands = [
+  [
+    'node',
+    '--test',
+    '--test-name-pattern=^Factory Metrics shows local merge conflicts alongside CI failures$',
+    'scripts/factory-telemetry.check.mjs',
+  ],
+  [
+    'node',
+    '--test',
+    '--test-name-pattern=^(?:Merge repairs a target conflict before requesting GitHub readiness|Merge reports a GitHub conflict immediately when the issue already contains the target|Update Branch carries its conflict decision and staged paths across Retry)$',
+    'scripts/flow-executor.check.mjs',
+  ],
+  [
+    'node',
+    '--test',
+    '--test-name-pattern=^unavailable conflict resolution preserves the owned merge for an explicit retry and never changes the project branch$',
+    'scripts/factory-verification-recovery.check.mjs',
+  ],
+  [
+    'node',
+    '--test',
+    '--test-name-pattern=^an earlier issue resumes with a shared fix from a later merged PR and preserves conflicts for the owner$',
+    'scripts/factory-strategy.check.mjs',
+  ],
+  [
+    'node',
+    '--test',
+    '--test-name-pattern=^Night Run repairs a target conflict and verifies the stack on the new target$',
+    'scripts/flow-stacked-master.check.mjs',
+  ],
+];
+
+test('Merge Repairs #267 keeps contribution-browser proof and five delivered checks outstanding', (t) => {
+  const { root } = captureFixture(t);
+  const contribution = {
+    commit: 'd29c52a691ba4da38a48109faeeee2d5fd8450aa',
+    tree: '45273d9f6eba377b1e2284f07e8b1dfc4dbeeab9',
+  };
+  const browser = priorityBrowser(root, 'merge-repairs', contribution, repairSettingsCommands.at(-1));
+  const sealed = bossContributionProof({
+    candidate: contribution,
+    workProof: {
+      attempts: [{ head: contribution.commit, tree: contribution.tree, focusedTests: repairSettingsCommands }],
+    },
+    browserReplays: [browser],
+  });
+  const id = '20261203T143325924-da9d95247246f4d1';
+  const delivered = { commit: 'landed-repair-settings', tree: 'changed-repair-settings' };
+  const tested = { head: 'tested-repair-settings', tree: delivered.tree };
+  const receipt = retainFixture(root, 'batch-repair-settings.json', {
+    candidate: { commit: tested.head, tree: tested.tree },
+    delivered,
+    checks: [{ name: 'test', isRequired: true, conclusion: 'SUCCESS' }],
+  });
+  const [child] = bossClosureProof(root, receipt, tested, [{ id, ...sealed }]).children;
+  assert.deepEqual(
+    child.requirements.map(({ status }) => status),
+    Array(5).fill('unresolved')
+  );
+  const browserProof = child.requirements.find(({ command }) => command?.[1] === 'scripts/flow-browser.mjs');
+  assert.deepEqual(browserProof.result.candidate, contribution);
+  assert.equal(browserProof.relationship, 'different-tree');
+  assert.ok(browserProof.evidence.some(({ sha256 }) => sha256 === browser.results.sha256));
+});
+
+test('Metrics #413 keeps five contribution passes and advances only the delivered Metrics check', (t) => {
+  const { root } = captureFixture(t);
+  const contribution = {
+    commit: '92990f260e65d20921cf2df2f6f05d17e7876919',
+    tree: '11f775ef966ea81c31128bc0f9652685f9af48d7',
+  };
+  const log = retainFixture(root, 'metrics-contribution.log', 'Contribution check passed');
+  const sealed = bossContributionProof({
+    candidate: contribution,
+    workProof: { attempts: [{ head: contribution.commit, tree: contribution.tree, focusedTests: metricsCommands }] },
+    focusedReplays: metricsCommands.map((command) => ({
+      candidate: { head: contribution.commit, tree: contribution.tree },
+      command,
+      exit: 0,
+      log,
+    })),
+  });
+  const id = '20261203T115620133-b6a92b3a75b30fb3';
+  const delivered = { commit: 'landed-metrics', tree: 'changed-metrics-tree' };
+  const tested = { head: 'tested-metrics', tree: 'tested-metrics-tree' };
+  const matching = { candidate: delivered, command: metricsCommands[0], log, exit: 0 };
+  const unrelated = { candidate: delivered, command: repairSettingsCommands[0], log, exit: 0 };
+  const evaluate = (replay) => {
+    const receipt = retainFixture(root, 'batch-metrics.json', {
+      candidate: { commit: tested.head, tree: tested.tree },
+      delivered,
+      checks: [{ name: 'test', isRequired: true, conclusion: 'SUCCESS' }],
+      bossChecks: [unrelated, replay].filter(Boolean),
+    });
+    return bossClosureProof(root, receipt, tested, [{ id, ...sealed }]).children[0].requirements;
+  };
+  const outstanding = evaluate();
+  assert.deepEqual(
+    outstanding.map(({ status }) => status),
+    Array(5).fill('unresolved')
+  );
+  assert.ok(outstanding.every(({ result }) => result.candidate.commit === contribution.commit));
+  assert.deepEqual(
+    evaluate({ ...matching, candidate: { ...delivered, tree: contribution.tree } }).map(({ status }) => status),
+    Array(5).fill('unresolved')
+  );
+  const matchingDelivery = evaluate(matching);
+  assert.equal(matchingDelivery[0].status, 'satisfied');
+  assert.deepEqual(matchingDelivery[0].result.candidate, delivered);
+  assert.deepEqual(matchingDelivery.slice(1), outstanding.slice(1));
+});
+
 for (const coverage of ['missing', 'wrong-commit', 'hash-mismatch', 'matching']) {
   test(`Boss batch Close keeps independent browser and historical proof with ${coverage} replay evidence`, async (t) => {
     const { root, service } = captureFixture(t);
@@ -3769,13 +4295,28 @@ async function writeConversationContribution(
   root,
   service,
   flows,
-  { batch, workspace, child = conversationChild, deliveryReceipt } = {}
+  { batch, workspace, child = conversationChild, deliveryReceipt, group } = {}
 ) {
   const report = `---
 id: ${child.id}
-title: ${child.title}
+title: ${JSON.stringify(child.title)}
 state: backlog
 request_type: feature
+${
+  group
+    ? 'issue_group:\n  children:\n' +
+      group
+        .map(
+          ({ id, title }) =>
+            '    - id: ' +
+            id +
+            '\n      title: ' +
+            title +
+            '\n      requestedProof: Demonstrate the behavior requested in the original issue.\n'
+        )
+        .join('')
+    : ''
+}
 ---
 
 ## Original request

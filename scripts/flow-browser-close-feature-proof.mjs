@@ -59,15 +59,13 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
     );
     const flow = service.flows.read(service.flows.selected(id));
     flow.merged = { pr: 91, head, revision: head, url: 'https://github.com/test/fixture/pull/91', deliveryReceipt };
-    await service.flows.store.save(flow, flow.revision);
-    await page.goto('/?issue=' + id);
-    await page.locator('[data-close-issue]').click();
-    const dialog = page.getByRole('dialog', { name: 'Close this issue' });
+    const dialog = await openClose(page, service, flow);
     const rendered = await inspectProof(page, dialog, { head: sourceHead, tree, file, expectedReplay });
     observations[name] = { receipt: deliveryReceipt, focusedReplays, ...rendered };
     if (name === 'absent') await screenshot('close-feature-proof');
     await dialog.locator('#cancel-issue-closure').click();
   }
+  const bossChildProof = await inspectBossChildProof({ page, service, project, folder, screenshot });
   const proof = {
     sourceCommit: candidate.revision,
     sourceTree: candidate.tree,
@@ -75,8 +73,82 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
     sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     candidate,
     observations: portableObservations(output, observations),
+    bossChildProof,
   };
   writeFileSync(join(output, 'close-feature-proof.json'), JSON.stringify(proof, null, 2));
+}
+
+async function inspectBossChildProof({ page, service, project, folder, screenshot }) {
+  const id = '20261206-close-boss-child-proof';
+  const contributionId = '20261206-boss-proof-contribution';
+  const childId = '20261206-boss-proof-child';
+  const tree = git(project, 'mktree');
+  const tested = { commit: git(project, 'commit-tree', tree, '-m', 'Earlier tested fixture'), tree };
+  const delivered = { commit: git(project, 'rev-parse', 'HEAD'), tree: git(project, 'rev-parse', 'HEAD^{tree}') };
+  const retained = retain(folder, 'child-work.log', workLog, 'Child Work log');
+  const contributionReceipt = retain(folder, 'contribution-receipt.json', JSON.stringify({ candidate: tested }));
+  const bossContributions = [
+    {
+      id: contributionId,
+      title: 'Group contribution',
+      deliveryReceipt: contributionReceipt,
+      requirements: [],
+      children: [
+        {
+          id: childId,
+          title: 'Recheck child behavior',
+          requirements: [{ check: command.join(' '), command, candidate: tested, attemptId, evidence: [retained] }],
+        },
+      ],
+    },
+  ];
+  const deliveryReceipt = retain(
+    folder,
+    'batch-receipt.json',
+    JSON.stringify({ candidate: tested, delivered, bossContributions })
+  );
+  await writeBrowserIssue(service, {
+    id: contributionId,
+    title: 'Group contribution',
+    body: 'Review the contribution.',
+  });
+  await writeBrowserIssue(service, { id, title: 'Review repaired Boss delivery', body: 'Review the saved delivery.' });
+  const flow = service.flows.read(service.flows.selected(id));
+  flow.bossBatch = id;
+  flow.bossContributions = bossContributions;
+  flow.merged = {
+    pr: 92,
+    head: tested.commit,
+    revision: delivered.commit,
+    batchDelivery: { tested, merge: delivered, revision: delivered.commit, branch: 'dev' },
+    deliveryReceipt,
+  };
+  const dialog = await openClose(page, service, flow);
+  const child = dialog
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: 'Recheck child behavior' }) });
+  const text = await child.last().innerText();
+  for (const expected of [tested.commit, tested.tree, attemptId, command.join(' '), 'Outstanding proof'])
+    assert.ok(text.includes(expected), expected);
+  const deliveryText = await dialog.getByRole('heading', { name: 'Delivery revisions' }).locator('..').innerText();
+  for (const expected of [tested.commit, tested.tree, delivered.commit, delivered.tree])
+    assert.ok(deliveryText.includes(expected), expected);
+  const hrefs = {};
+  for (const name of ['Contribution receipt', 'Batch delivery receipt', retained.label]) {
+    hrefs[name] = await dialog.getByRole('link', { name, exact: true }).getAttribute('href');
+    assert.equal((await page.request.get(hrefs[name])).status(), 200);
+  }
+  assert.equal(await dialog.getByRole('checkbox', { name: 'Close with outstanding child proof' }).isVisible(), true);
+  await screenshot('close-boss-child-proof');
+  await dialog.locator('#cancel-issue-closure').click();
+  return { id, contributionId, childId, tested, delivered, text, deliveryText, hrefs };
+}
+
+async function openClose(page, service, flow) {
+  await service.flows.store.save(flow, flow.revision);
+  await page.goto('/?issue=' + flow.issueId);
+  await page.locator('[data-close-issue]').click();
+  return page.getByRole('dialog', { name: 'Close this issue' });
 }
 
 function portableAttachment(output, file, transform = (body) => body) {

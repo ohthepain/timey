@@ -1,3 +1,4 @@
+import { observeMergeStore } from './merge-store-failures.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { projectUserSkills } from './skills.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
@@ -42,11 +43,8 @@ import { discardableWork, discardWorkId } from './stores/discard-work.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { inheritedIssueCaptureProfile, resolveIssueStorage } from './stores/settings.mjs';
 import { registeredProjectStores } from './stores/report-access.mjs';
-import {
-  githubWorkflowLink,
-  requireCurrentGitHubWorkflow,
-  writeGitHubWorkflowField,
-} from './github-workflow-fields.mjs';
+import { githubWorkflowLink, requireOpenGitHubWorkflow, writeGitHubWorkflowField } from './github-workflow-fields.mjs';
+import { GitHubWorkflowSync } from './github-workflow-sync.mjs';
 import { saveRetroReport, withRetroSummary } from './flow-retro-report.mjs';
 import { closeDeliveryReference } from './flow-retro-delivery.mjs';
 import {
@@ -110,6 +108,7 @@ import { queueIssueNumbers, savedIssueNumbers } from './issue-numbers.mjs';
 import { readSavedReport } from './report-document.mjs';
 import { appendMessage, conversationMessages, conversationState } from './conversation-store.mjs';
 import { flowChatProgress, hasChatProgress, recordChatProgress } from './chat-progress.mjs';
+import { masterRunCommentary } from './master-run-progress.mjs';
 import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
 import { redactValue } from './activity.mjs';
@@ -166,7 +165,7 @@ import {
   requireLocalIssueFolder,
   resolveFolderSettings,
 } from './issue-folder-settings.mjs';
-import { closesAttachedSubIssues, groupChildScopes, groupChildren } from './issue-group.mjs';
+import { closesAttachedSubIssues, groupChildScopes, groupChildren, singleRunMaster } from './issue-group.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { closureBlocks, setRetroBlock } from './flow-closure.mjs';
 import {
@@ -219,6 +218,7 @@ import {
 } from './flow-executor.mjs';
 import {
   assertFlowRemote,
+  batchCloseEvidence,
   flowDeliveryProvider,
   flowPRLink,
   flowRemoteBranches,
@@ -771,6 +771,7 @@ class IssueFlows {
     this.captures = new Map();
     this.closureTasks = new Map();
     this.reportHeaders = new Map();
+    this.githubSync = new GitHubWorkflowSync(this);
     this.groups = new FlowGrouping(this);
     this.followups = new FlowFollowups(this, options.proposeInvestigationFollowups);
     this.folderSelection = new FlowFolderSelection(this, options.recommendFolderIssues);
@@ -862,7 +863,7 @@ class IssueFlows {
     const issue = this.selected(id);
     if (issue.closed || issueHasActiveWork(this.service, id) || !existsSync(this.store.path(id))) return;
     const flow = this.read(issue);
-    if (mergedDelivery(flow)) return;
+    if (mergedDelivery(flow) || flow.blocks.some(({ attempts }) => attempts.length)) return;
     const request = requestBlock(flow);
     const wording = issue.github_issue?.body || issue.title;
     if (request.data.wording === wording) return;
@@ -971,7 +972,8 @@ class IssueFlows {
         readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id && claim.attemptId)
       );
     const approvals = this.agentApprovals(issue.id);
-    const github = githubWorkflowLink(issue);
+    const observation = issue.github_issue?.workflow && this.githubSync.saved(issue.id).observation;
+    const github = githubWorkflowLink(issue, observation);
     return {
       id: issue.id,
       title: issue.title,
@@ -1278,7 +1280,6 @@ class IssueFlows {
     }
     if (!issue) return data;
     const agentApprovals = this.agentApprovals(id);
-    this.service.flowChanges?.checkout(id, flowWorkspace(this.service, observedFlow)?.checkout);
     const delivery = await this.viewDelivery(issue, observedFlow, environment, catalog, ownership);
     const savedFlow = delivery.flow;
     const bossBatch = this.viewBossContribution(savedFlow, queues);
@@ -1305,6 +1306,16 @@ class IssueFlows {
       resolved,
     });
     this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch);
+    const masterRun = this.observeIssueProgress({
+      issue,
+      flow,
+      issues,
+      selectedRow,
+      readFlow,
+      queues,
+      requestOnly,
+      observedFlow,
+    });
     this.populateBlockDetails(flow, issue, catalog);
     const proofWorkspace = flowWorkspace(this.service, flow);
     const conversation = flowChatProgress(flow, conversationMessages(this.service.root, id).slice(-100));
@@ -1358,12 +1369,13 @@ class IssueFlows {
         ),
       },
       grouping: this.groupingView(issue, flow, issues, index, badgeIndex, selectedOnly ? readFlow : null),
+      masterRun,
       annotations: annotations
         .filter(({ issueId }) => issueId === id)
         .map((record) => this.annotationWithVersion(record)),
       incomingReferences: await this.namedIncomingReferences(incoming.get(id) ?? []),
       sharedQueue: this.service.sharedIssues?.view(id),
-      closurePreview: this.closurePreview(
+      closurePreview: await this.closurePreview(
         issue,
         membershipFlow,
         proofWorkspace?.checkout,
@@ -1442,6 +1454,35 @@ class IssueFlows {
       }
     }
     return grouping;
+  }
+  observeIssueProgress({ issue, flow, issues, selectedRow, readFlow, queues, requestOnly, observedFlow }) {
+    const masterRun = requestOnly ? undefined : this.masterRunView(issue, flow, issues, selectedRow, readFlow, queues);
+    this.service.flowChanges?.checkout(
+      issue.id,
+      flowWorkspace(this.service, observedFlow)?.checkout,
+      masterRun?.masterId
+    );
+    return masterRun;
+  }
+  masterRunView(issue, flow, issues, selectedRow, readFlow, queues) {
+    if (singleRunMaster(issue)) {
+      return {
+        status: selectedRow.executionStatus ?? selectedRow.status,
+        commentary: masterRunCommentary(flow),
+      };
+    }
+    const masterId = this.groups.masterId(issue.id, issues);
+    const master = masterId && issues.find(({ id }) => id === masterId);
+    if (!master || !singleRunMaster(master) || !groupChildren(master).some(({ id }) => id === issue.id)) return;
+    const masterFlow = this.visibleFlow(readFlow(master));
+    const active = masterFlow.blocks.some(({ attempts }) => ['running', 'stopping'].includes(attempts.at(-1)?.status));
+    const row = flowIndexState(masterFlow, master, active);
+    this.projectExecution(row, master, masterFlow, queues);
+    return {
+      masterId,
+      status: row.executionStatus ?? row.status,
+      commentary: masterRunCommentary(masterFlow, issue.id),
+    };
   }
   groupingChildBadges(child, current, masterId, issues, badgeIndex, readFlow) {
     if (!current) return issueBadges(child, badgeIndex, { masterId });
@@ -1696,7 +1737,7 @@ class IssueFlows {
     requireThat(!batch || batch.sealedAt, openBatchMessage);
   }
   async withBossContributions(flow) {
-    if (!flow.bossBatch || bossContributions(flow)) return flow;
+    if (!flow.bossBatch || bossContributions(flow)?.length) return flow;
     const { projectStores, storeStatus, root } = this.service;
     if (storeStatus?.unavailable || !projectStores?.coordination) return flow;
     const config = bossDeliveryConfig(root);
@@ -1707,10 +1748,14 @@ class IssueFlows {
       return { ...flow, bossContributions: await bossContributionSnapshot(this.service, batch) };
     return flow;
   }
-  closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
+  async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
     const batchDelivery = bossBatch?.delivery;
     if (requestOnly || issue.closed || !existsSync(join(this.service.root, '.issues/triage-labels.md'))) return;
     const preview = issueClosurePreview(this.service, issue);
+    const bossBatchEvidence =
+      batchDelivery && issue.issue_group
+        ? await batchCloseEvidence(this.service, mergedDelivery(flow)?.batch?.issue, batchDelivery)
+        : undefined;
     const { groupProof } = groupClosureSnapshot(
       this.service.root,
       issue,
@@ -1718,7 +1763,7 @@ class IssueFlows {
       checkout,
       undefined,
       batchDelivery?.merge,
-      { batchDelivery }
+      { batchDelivery, bossBatchEvidence }
     );
     return { ...preview, resolved, ...(groupProof && { groupProof }) };
   }
@@ -1735,10 +1780,10 @@ class IssueFlows {
   }
   async prepareClosure(input, artifact, reviewProof) {
     const issue = this.selected(input.issueId);
+    const resolution = input.resolution ?? 'fixed';
     this.groups.requireIndependent(issue.id);
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
-    const resolution = input.resolution ?? 'fixed';
     requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
     await this.requireSealedBatch(flow);
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
@@ -1762,7 +1807,12 @@ class IssueFlows {
       checkout,
       artifact?.revision,
       artifact?.delivered,
-      { proofRevisions: artifact?.proofRevisions, bossFocusedProof: artifact?.bossFocusedProof }
+      {
+        proofRevisions: artifact?.proofRevisions,
+        bossFocusedProof: artifact?.bossFocusedProof,
+        batchDelivery: artifact?.batchDelivery,
+        bossBatchEvidence: artifact?.bossBatchEvidence,
+      }
     );
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
@@ -2630,6 +2680,7 @@ class IssueFlows {
     const action = ticket.input?.action ?? 'play';
     this.service.serverControl?.allow('/api/flow-action', { action, issueId: ticket.issueId });
     const issue = this.selected(ticket.issueId);
+    await requireOpenGitHubWorkflow(this.service, issue);
     const flow = this.read(issue);
     this.requireActionRevision(ticket, flow);
     this.requireAvailableAction(issue, flow, action);
@@ -2655,6 +2706,7 @@ class IssueFlows {
   async playRoute(issue, flow, input) {
     this.groups.requireChildren(issue);
     this.requireOpenRoute(issue);
+    await this.githubSync.context(issue);
     const assignment = input[recoveryPlayback];
     if (assignment) {
       requireThat(input.revision === flow.revision, 'The saved route changed before Fixer could resume it.');
@@ -2677,6 +2729,7 @@ class IssueFlows {
     this.requireAvailableAction(issue, flow, input.action);
     this.overnight.requireManualAction(issue.id, input.action);
     if (input.action !== 'confirm-publish') this.requireActionRevision(input, flow);
+    await requireOpenGitHubWorkflow(this.service, issue);
     const ticket = {
       kind: 'action',
       issueId: issue.id,
@@ -2708,7 +2761,6 @@ class IssueFlows {
       return await this.decidePendingIssue(issue, flow, input);
     }
     this.requireAvailableAction(issue, flow, input.action);
-    await this.requireCurrentWorkflowIssue(issue, input);
     if (input.action === 'pause' || input.action === 'cancel-confirmation') return this.pausePlayback(issue.id, input);
     if (branchActions.has(input.action)) return this.branchOperation(issue, flow, input);
     if (input.action === 'restate-artifact') return this.restateArtifact(flow, input);
@@ -2843,12 +2895,15 @@ class IssueFlows {
     return { accepted: true, issueId: issue.id, blockId: block.id, attemptId: attempt.id };
   }
   async recordLiveProof(issue, flow, input) {
+    const replay = input.proof?.source === 'delivered-replay';
     requireThat(
-      !issue.closed && !issueHasActiveWork(this.service, issue.id),
+      (!issue.closed || (replay && flow.closing?.complete)) && !issueHasActiveWork(this.service, issue.id),
       'Choose an open issue with no running work.'
     );
-    this.groups.requireChildren(issue);
+    if (!replay) this.groups.requireChildren(issue);
     await hydrateProjectEvidence(this.service, issue.id);
+    const preview =
+      replay && !flow.closing?.groupProof ? (await this.view(issue.id)).closurePreview?.groupProof : undefined;
     return saveLiveProof(
       this.service,
       issue,
@@ -2856,7 +2911,8 @@ class IssueFlows {
       flowWorkspace(this.service, flow),
       input.action,
       input.proof,
-      this.store
+      this.store,
+      preview
     );
   }
   async editIssueName(issue, flow, input) {
@@ -3059,10 +3115,6 @@ class IssueFlows {
     else await updateStoredIssueMetadata(this.service.root, issue, { folder_id: folder.id });
     flow.folder = name;
     await this.store.save(flow, flow.revision);
-  }
-  requireCurrentWorkflowIssue(issue, input) {
-    if (['play', 'start', 'continue', 'run-request'].includes(input.action))
-      return requireCurrentGitHubWorkflow(this.service, issue);
   }
   async dispatchBlockAction(issue, flow, input, catalog) {
     if (input.blockId?.startsWith('target-') && !flow.blocks.some((block) => block.id === input.blockId)) {
@@ -3541,6 +3593,8 @@ class IssueFlows {
     return investigate ? true : groupType;
   }
   async prepareRequest(issue, flow, wording, catalog, { keepPlaying = false, background = false, nightOwner } = {}) {
+    const githubContext = await this.githubSync.context(issue);
+    if (githubContext) wording = githubContext.body || githubContext.title;
     const previousRequest = requestBlock(flow);
     const priorFields = previousRequest.data.fields;
     const wordingChanged = previousRequest.data.wording !== wording;
@@ -3562,6 +3616,7 @@ class IssueFlows {
     const definition = catalog.find((entry) => entry.id === blockDefinitionId(current));
     await assertBlockModelAvailable(this.service, issue, flow, current);
     const attempt = this.makeAttempt(flow, issue, current, catalog, undefined, nightOwner);
+    if (githubContext) addGitHubContext(attempt, githubContext);
     if (priorFields) {
       current.data.lastVerificationCriteria = Object.fromEntries(
         ['goal', 'requestedProof'].map((key) => [key, priorFields[key]])
@@ -4075,6 +4130,7 @@ class IssueFlows {
     this.requireActionsRecovery(flow, block, input[recoveryPlayback]);
     const scope = workScopeIds(issue, block, sequential?.ids ?? input.workIssueIds);
     const attempt = this.makeAttempt(flow, issue, block, catalog, scope, stacked?.masterId);
+    await this.addGitHubAttemptContext(issue, attempt, input);
     if (input[bossRestart]) attempt.bossRestartId = input[bossRestart];
     this.inheritFixerRun(attempt, block, input.action);
     if (attempt.nightRunId && (input.action === 'continue' || stacked?.failure)) attempt.nightRetry = true;
@@ -4211,7 +4267,7 @@ class IssueFlows {
       );
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
-    const owned = { blockId: block.id, attemptId: attempt.id, controller };
+    const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
     this.active.set(issue.id, owned);
     try {
       if (block.kind === 'merge') {
@@ -4316,6 +4372,7 @@ class IssueFlows {
       signal.throwIfAborted();
       await coordination.owned(owner);
       await boss.requireWorkBatch(issue.id, generation, batch.id);
+      await requireOpenGitHubWorkflow(this.service, issue);
     };
     const workspace = { checkout: this.service.root };
     const ctx = { issue, flow, block, attempt, signal };
@@ -4354,6 +4411,9 @@ class IssueFlows {
     const timing = this.active.get(issue.id)?.timing;
     const stopCheckpoint = this.attemptCheckpoints(issue, owner, controller, {
       heartbeat: () => this.changeAttempt(issue, blockId, attemptId),
+      observe: timing
+        ? (run) => observeMergeStore(this.service.root, attemptId, 'coordination-checkpoint', run)
+        : (run) => run(),
       onSuccess: () => timing?.recoverStore('coordination-checkpoint'),
       onError: (error) => {
         timing?.storeFailure('coordination-checkpoint', error);
@@ -4376,6 +4436,8 @@ class IssueFlows {
     let providerGuard;
     const queue = this.service.sharedIssues;
     try {
+      await this.syncGitHubAttempt(issue, input);
+      controller.signal.throwIfAborted();
       const stackedWork = stackedMaster(issue) && block.kind === 'work';
       if (!stackedWork) providerGuard = await this.guardAttemptProvider(issue, flow, block, attempt, controller);
       if (!owner && !['request', 'retro', 'cleanup', 'close'].includes(block.kind))
@@ -4477,10 +4539,12 @@ class IssueFlows {
                 this.changeAttempt(issue, blockId, attemptId, (current) => {
                   current.mergePullRequest = pr;
                 }),
-              onInputRequired: () =>
+              onInputRequired: () => {
                 this.changeAttempt(issue, blockId, attemptId, (current) => {
                   current.inputRequestedAt ??= new Date().toISOString();
-                }),
+                });
+                void this.syncGitHubAttempt(issue, input);
+              },
             });
       await this.groups.waitForScope(issue.id);
       if (block.kind === 'request' && issue.issue_group && result.artifacts?.values?.type)
@@ -4566,6 +4630,7 @@ class IssueFlows {
         .catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
       if (this.active.get(issue.id)?.attemptId === attemptId) this.active.delete(issue.id);
       this.service.flowChanges?.notify('inbox');
+      await this.syncGitHubAttempt(issue, input);
       if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
         await this.closureTasks.get(issue.id);
         this.resumeClosure(issue.id);
@@ -4612,7 +4677,7 @@ class IssueFlows {
     const issueArtifacts = stores.artifactStores.get(issue.artifactStoreId);
     return [coordinationArtifacts, issueArtifacts].some((store) => store?.kind === 's3') ? 180_000 : 30_000;
   }
-  attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess }) {
+  attemptCheckpoints(issue, owner, controller, { heartbeat, onError, onSuccess, observe = (run) => run() }) {
     const interval = this.checkpointInterval(issue, owner);
     let publishAt = Date.now() + interval;
     let pending;
@@ -4620,12 +4685,12 @@ class IssueFlows {
       if (pending) return;
       const started = Date.now();
       const publish = started >= publishAt;
-      pending = (async () => {
+      pending = observe(async () => {
         heartbeat?.();
         if (owner) await this.synchronizeAttempt(issue, owner, controller, { publish });
         onSuccess?.();
         if (publish) publishAt = started + interval;
-      })()
+      })
         .catch((error) => {
           if (!owner) clearInterval(timer);
           onError(error);
@@ -4692,7 +4757,10 @@ class IssueFlows {
   saveAttemptEvidence(issue, owner, outcome, block) {
     const save = () => prepareAttemptCommit(this, issue, owner, outcome, block);
     const timing = this.active.get(issue.id)?.timing;
-    return timing ? timing.measure('result-evidence-saving', undefined, save) : save();
+    if (!timing) return save();
+    return timing.measure('result-evidence-saving', undefined, () =>
+      observeMergeStore(this.service.root, owner.attemptId, 'result-evidence-saving', save)
+    );
   }
   async confirmAttemptState(issue, owner, outcome, block, assignment) {
     const stores = this.service.projectStores;
@@ -4762,6 +4830,43 @@ class IssueFlows {
       console.warn('Could not retain the Merge confirmation observation: ' + redactValue(error.message));
     }
   }
+  async addGitHubAttemptContext(issue, attempt, input) {
+    if (input.closureId) return;
+    const context = await this.githubSync.context(issue);
+    if (context) addGitHubContext(attempt, context, input.action === 'continue');
+  }
+  async syncGitHubAttempt(issue, input) {
+    if (issue.github_issue?.workflow && !input.closureId) await this.syncGitHubProgress(issue.id);
+  }
+  async syncGitHubProgress(id) {
+    try {
+      await this.githubSync.sync(id);
+    } catch (error) {
+      console.warn('GitHub issue synchronization will retry: ' + redactValue(error.message));
+    }
+  }
+  async syncGitHubWorkflows() {
+    for (const issue of this.issues()) {
+      if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
+    }
+  }
+  async stopForGitHubClosure(id) {
+    const reason = 'GitHub closed this issue. Partial work and evidence are retained.';
+    await this.runCapacity.cancel(id);
+    const active = this.active.get(id);
+    if (!active && this.autoplay.get(id)?.reason === reason && !this.service.projectStores) return;
+    this.pause(id, reason);
+    this.autoplay.get(id).userPaused = true;
+    this.service.fixer?.control(id, 'stop');
+    if (active) {
+      if (!active.controller.signal.aborted && active.purpose !== 'closure')
+        await this.stop({ issueId: id }, { blockId: active.blockId, reason });
+      return;
+    }
+    const claim = await this.service.projectStores?.coordination.get('claims/' + id);
+    if (!claim?.value.attemptId || claim.value.purpose === 'closure') return;
+    await this.stopInactive({ issueId: id }, { operationId: 'github-closed-' + digest(claim.value.token) });
+  }
   async stop(flow, input) {
     const active = this.active.get(flow.issueId);
     if (!active?.task && !active?.storeOwner && (await this.runCapacity.cancel(flow.issueId))) {
@@ -4773,6 +4878,7 @@ class IssueFlows {
     if (!active) return this.stopInactive(flow, input);
     requireThat(active?.blockId === input.blockId, 'This block is no longer running. Refresh its saved result.');
     this.service.fixer?.control(flow.issueId, 'stop');
+    if (active.controller.signal.aborted) return { stopping: true };
     this.changeAttempt(this.selected(flow.issueId), input.blockId, active.attemptId, (attempt) => {
       attempt.status = 'stopping';
       attempt.summary = 'Stopping this block. Partial output and edits are retained.';
@@ -4781,7 +4887,7 @@ class IssueFlows {
     });
     this.autoplay.set(flow.issueId, { mode: 'paused', userPaused: true, reason: 'Block stopped.' });
     this.service.flowChanges?.notify('flow', flow.issueId);
-    active.controller.abort();
+    active.controller.abort(input.reason && Error(input.reason));
     return { stopping: true };
   }
   async stopInactive(flow, input) {
@@ -5089,6 +5195,7 @@ class IssueFlows {
         updated: new Date().toISOString(),
       });
       if (shared) this.service.sharedIssues.checkpoint(issue.id, 'Issue approved', shared);
+      if (issue.github_issue?.workflow) await this.syncGitHubProgress(issue.id);
       return this.view(issue.id);
     }
     requireThat(input.title === issue.title, 'Confirm deletion of the current issue.');
@@ -5317,6 +5424,16 @@ class IssueFlows {
     this.executor.close();
   }
 }
+function addGitHubContext(attempt, context, resumed = false) {
+  const report = attempt.details.find(({ key }) => key === 'report');
+  if (report && typeof report.value === 'string') {
+    const header = report.value.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0];
+    report.value = (header ?? '') + context.body;
+  }
+  attempt.details.push({ key: 'githubContext', label: 'GitHub issue and comments', value: context });
+  if (resumed) attempt.githubResumed = true;
+}
+
 function availableHumanInput(issue, flow, agentApproval) {
   if (issue.closed || mergedDelivery(flow)) return null;
   if (agentApproval)

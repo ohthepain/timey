@@ -1253,12 +1253,14 @@ function batchClosureFixture(f, head, deliveredMergeRevision, tested, target = '
   return result;
 }
 
-test('Close after Boss batch delivery keeps CI and browser proof on their observed revisions', async (t) => {
+test('Close after Boss batch delivery keeps CI and browser proof on their observed revisions (#188)', async (t) => {
   const f = fixture(t);
   const { tree } = f.ctx.flow.blocks[0].attempts[0].result;
   const observed = f.queue.git('rev-parse', 'HEAD');
   f.source.git('fetch', f.root, observed);
   const head = f.source.git('commit-tree', tree, '-p', observed, '-m', 'Tested issue candidate');
+  const workCommit = f.workspace.base;
+  const workTree = f.source.git('rev-parse', workCommit + '^{tree}');
   const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
   const batchHead = f.source.git('commit-tree', tree, '-p', contribution, '-m', 'Verified batch candidate');
   const delivered = f.source.git('commit-tree', tree, '-p', observed, '-p', batchHead, '-m', 'Deliver batch');
@@ -1268,6 +1270,18 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
     writeFileSync(path, JSON.stringify(value));
     return { path, sha256: digest(readFileSync(path)) };
   };
+  f.ctx.flow.blocks.push({
+    kind: 'work',
+    id: 'work',
+    attempts: [
+      {
+        id: 'work-retry',
+        status: 'completed',
+        result: { head: workCommit, tree: workTree, checkout: f.workspace.checkout },
+        artifacts: { files: { proof: retain('work-retry.json', { candidate: workCommit, tree: workTree }) } },
+      },
+    ],
+  });
   const checks = [{ detailsUrl: 'https://example.invalid/runs/46759539448' }];
   const testedIssueCandidate = { commit: head, tree };
   const browser = {
@@ -1309,6 +1323,10 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
   assert.deepEqual(proof.revisions.batchCandidate, { commit: batchHead, tree });
   assert.deepEqual(proof.revisions.delivered, { commit: delivered, tree });
   assert.equal(proof.revisions.observedCheckout.commit, observed);
+  const workProof = proof.items.find(({ attemptId }) => attemptId === 'work-retry');
+  assert.deepEqual(workProof.source, { commit: workCommit, tree: workTree });
+  assert.equal(new Set([workCommit, contribution, delivered, observed]).size, 4);
+  assert.equal(workProof.relationship, 'different-tree');
   assert.equal(proof.items.find(({ kind }) => kind === 'batch-ci').source.commit, batchHead);
   const [replay] = proof.items.filter(({ kind }) => kind === 'browser');
   assert.equal(replay.id, browser.results.sha256);
@@ -1927,6 +1945,40 @@ test('publication authorized by starting the route creates the PR without a prev
   assert.deepEqual(
     f.calls.filter((call) => call !== 'credentials'),
     ['push', 'publish']
+  );
+});
+
+test('Publish rechecks the linked GitHub issue before pushing and again before creating a PR', async (t) => {
+  const f = fixture(t);
+  const source = { workflow: true, repository: 'test/fixture', number: 42, id: 'github-issue-id' };
+  f.ctx.issue.github_issue = source;
+  f.ctx.input = { automaticPublication: true };
+  let state = 'closed';
+  f.service.githubIssueFolders = {
+    client: () => ({
+      async get(number) {
+        assert.equal(number, source.number);
+        return { node_id: source.id, state, state_reason: state === 'closed' ? 'completed' : null };
+      },
+    }),
+  };
+  const publish = () => publishFlowPR(f.service, f.ctx, f.workspace, f.folder, f.options);
+  await assert.rejects(publish(), /GitHub.*closed/i);
+  assert.ok(!f.calls.includes('push') && !f.calls.includes('publish'));
+
+  state = 'open';
+  const push = f.options.execute;
+  f.options.execute = async (input) => {
+    await push(input);
+    state = 'closed';
+  };
+  const stopped = await publish();
+  assert.equal(stopped.status, 'blocked');
+  assert.match(stopped.summary, /GitHub.*closed/i);
+  assert.ok(stopped.evidence.some(({ key }) => key === 'log'));
+  assert.deepEqual(
+    f.calls.filter((call) => call === 'push' || call === 'publish'),
+    ['push']
   );
 });
 

@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+import { recordMergePostgresFailure } from '../merge-store-failures.mjs';
 import pg from 'pg';
 import { createMonitoredPostgresPool } from '../../../src/server/postgres-pool.mjs';
 import { beginActivity, diagnosticContext } from '../diagnostic-activity.mjs';
@@ -114,11 +116,20 @@ function connection(config, root) {
   return { options, database };
 }
 
-function diagnosticAttempt(pool, root) {
+function diagnosticAttempt(pool, root, foreground = false) {
+  const started = performance.now();
   const finish = beginActivity('stores', 'Factory database', diagnosticContext(root));
-  return ({ postgresReason }) => {
+  return (error) => {
+    const { postgresReason } = error;
     if (!postgresReason) return;
     const { totalCount, idleCount, waitingCount } = pool;
+    if (foreground)
+      recordMergePostgresFailure(error, {
+        elapsedMs: performance.now() - started,
+        totalCount,
+        idleCount,
+        waitingCount,
+      });
     finish('Failed', { reason: postgresReason, totalCount, idleCount, waitingCount });
   };
 }
@@ -173,7 +184,7 @@ function safePool(options, root) {
     record(postgresFailure(error, false));
   });
   const query = async (target, args) => {
-    const record = diagnosticAttempt(pool, root);
+    const record = diagnosticAttempt(pool, root, true);
     try {
       return await target.query(...args);
     } catch (error) {
@@ -187,7 +198,7 @@ function safePool(options, root) {
       return query(pool, args);
     },
     async connect() {
-      const record = diagnosticAttempt(pool, root);
+      const record = diagnosticAttempt(pool, root, true);
       let client;
       try {
         client = await pool.connect();

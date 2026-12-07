@@ -137,8 +137,9 @@ model follows the report design prompt.
 
 `node scripts/flow-browser.mjs --investigation-flows` runs the inquiry and output
 blocks with a fixture provider. It creates two approval-needed issue records and
-checks the links in the published report. The next run links to matching work,
-so its own report has no created issues. The browser allows 45 seconds for
+checks the links on the published report's Created issues tab. The next run links
+to matching work. Switching to that run keeps the tab selected and displays its
+empty state. The browser allows 45 seconds for
 Run again to finish the inquiry, both output blocks, and session finalization.
 During Run again the browser fixture lets the Boss Run dispatcher inspect the
 Create Issues ticket before admission. The investigation must wait for its own
@@ -442,8 +443,11 @@ checks also reject grouping after its preview's settings change.
 the sidebar, reads their `folder.md` files, and checks collapse persistence,
 status views, and the logo beside open and closed GitHub issues. It expands an
 indented GitHub folder, opens the full Factory issue page with Flow, Chat,
-Start, and Open on GitHub, and returns to the folder. It uses fixture
-GitHub responses for refresh, edits, and moves.
+Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
+responses for refresh, edits, and moves. The scenario also changes the GitHub
+body and comments while the issue is open and checks the inputs retained by Start
+and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
+comment ownership, and progress on a repository issue with no GitHub Project.
 The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
 tools against a disposable project, including blocked removal, stale review,
 and the assignment guard while the directory moves to a fixture Trash location.
@@ -1896,6 +1900,12 @@ live model turns. `node --test scripts/interface-state.check.mjs` also checks
 that streamed text preserves the same indicator node and that human-input and
 terminal states remove it.
 
+The `automate-activity-scroll` PR repair check runs the Automate me scenario
+independently. It verifies that incoming history stays at the bottom, a reply
+preserves an older reading position, and reopening shows the latest reply.
+It saves those positions, the source commit and tree, and the browser runner
+environment in `automate-chat-scroll.json`.
+
 `node --test scripts/actions-menu.check.mjs scripts/factory-server-control.check.mjs`
 checks two-second action-list admission, no overlapping requests, preserved feedback
 and drafts, block purposes, and named triggers for operations outside blocks.
@@ -2004,6 +2014,9 @@ Work runs affected PR repair checks against its staged verification snapshot.
 It selects a replay when its manifest or a file named in its command changed
 since the comparison base. Other saved replays remain available to delivery
 verification.
+Merge compatibility checks read named Node passes from TAP output. They decode
+escaped hashes and backslashes in test names and exclude TAP directives from
+passing evidence.
 
 `node --test scripts/store-git-transaction.check.mjs` checks atomic Git metadata
 publication, rollback, competing writes, replay, lost push responses, pinned
@@ -2100,6 +2113,21 @@ Resolved and open, and stops before cleanup. Sequential and stacked masters
 require manual confirmation for outstanding child proof. That confirmation
 applies only to child checks. Historical closure records retain the decisions
 made at the time.
+
+Boss carries the child IDs, Work verdicts, and requested check bindings in the
+contribution receipt. The delivered Close checklist retains the source commit,
+tree, attempt, evidence, and reason for each outstanding check. It also links
+back to the batch receipt and recorded repair. If a legacy receipt has an empty
+child list, Close can recover the IDs from retained group Work verdicts. Batch CI
+appears alongside the checklist at the revision it tested.
+
+For a focused or browser check that still needs a delivered replay, use the
+existing `live-proof authorize` and `live-proof attach` commands with
+`source: "delivered-replay"`. Authorize the exact child ID and check text shown
+in Close. Use the delivered `candidate: { head, tree }` in both requests and
+include the authorization ID, result, observations, and command logs in the
+attachment. A passing attachment updates only the authorized child check. The
+recorded closure decision and earlier proof remain visible.
 
 ### Hosted Boss restart recovery proof
 

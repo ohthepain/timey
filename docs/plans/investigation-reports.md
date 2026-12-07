@@ -17,7 +17,8 @@ creation.
 
 Generate report uses the selectable `generate-report` skill. It produces a
 polished report inside Timey with an executive summary, findings, evidence links,
-and recommendations. PDF and other exports are deferred.
+and recommendations. The download icon in the open report header saves the
+selected run's report as a PDF with searchable text and retained report images.
 
 The default skill now passes all source content through `/bro` for copy and
 applies the [editorial HTML design prompt](../../factory/system/skills/generate-report/report-design.md).
@@ -32,8 +33,9 @@ adds a separate dated report linked to its exact investigation run. Published
 reports remain readable after the investigation is archived or rerun. Later
 findings produce new reports rather than modifying earlier reports.
 
-Opening a report shows a wide reading view. Discuss opens the investigation's
-existing chat below the report, with the selected report as context. Reports
+Opening a report selects the Report tab. The Created issues tab lists issues
+from the selected run. Discussion opens the investigation's existing chat
+with the selected report as context. Reports
 from the same investigation reuse that chat. The person can explicitly ask the
 chat to create follow-up issues through existing guarded operations.
 
@@ -92,43 +94,26 @@ was corrected after it caused Work to request redundant authorization.
 
 ## Reading and discussing a report
 
-The user initially selected layout A on 2026-11-21, then revised the direction
-while reviewing the prototype. The current direction is layout C with full-width
-discussion below the report. The user then approved the revised prototype and
-explicitly moved to Connecting investigation outputs to flow blocks.
+The Reports list opens on Report. The header identifies the source investigation
+and has a selector for its runs. All reports returns to the list, and Open
+investigation returns to the source investigation.
 
-The Reports list opens a wide reading view. The report identifies its title,
-publication date, source investigation, and exact run. All reports returns to the
-list, and Open investigation returns to the source investigation. The run
-selector contains only runs from the current investigation, labeled by run and
-date. It does not list unrelated reports or their titles.
+Created issues lists issues linked to the selected run by their creation
+records. It displays an empty state for a run that created no issues.
+Discussion opens the existing investigation conversation. Switching runs
+preserves the active tab. Each report retains its reading position and draft.
 
-The first visit opens in reading mode with discussion hidden. Discuss opens the
-investigation's existing conversation below the report. The conversation history
-and composer each use the full width of the lower section. Recommended prompts
-appear as pill buttons. In the revised prototype, a pill fills an editable draft
-and leaves sending explicit.
-
-A resizable horizontal divider separates the report and discussion. Dragging it
-changes their heights. Its thin line and hover treatment match the sidebar
-dividers, with a larger invisible area for dragging. The prototype also supports
-keyboard resizing and keeps enough room for the composer controls. Hide discussion returns that space to the
-reader. Returning to a report restores the reading position, discussion visibility,
-and draft. The prototype retains divider height in memory for each report.
-
-The next chat message uses the selected report as context. Earlier messages keep
-the report and run they were sent about. The reader already identifies the
-selected report, so the discussion has no duplicate report banner or next-message
-status text. It displays actual conversation messages, prompt pills, and the
-composer. Sample history is omitted. Reports from the same investigation share
-its conversation history. Report discussion uses the same registered skills and
-tools as project chat.
+The selected report supplies context for the next message and recommendations.
+After an assistant reply, the recommendations reflect the selected report and
+the latest exchange. Switching runs refreshes them for the newly selected report.
+Earlier messages retain the report they were sent about. Reports of the same
+investigation share its conversation history and use the registered chat skills
+and tools.
 
 ### Shared chat UI and behavior
 
 The user confirmed that report discussion uses the same send button and chat
-styling as project chat, including user messages aligned on the right. The thin
-divider's hover highlight remains part of the selected design.
+styling as project chat, including user messages aligned on the right.
 
 All chats follow the same spoken send command. A final dictated word "go"
 submits the remaining prompt through the normal send action. Remove the command
@@ -383,8 +368,7 @@ The implementation handoff covers these responsibilities within this repository:
 - The project report library registers skill-owned results, retains copies and
   source references, distinguishes Retry from new generation, and renders
   unavailable evidence honestly.
-- The Reports tab and reader follow the approved C prototype, using shared
-  chat UI and behavior throughout the app. Archived-report conversation access
+- The report reader uses the shared chat UI and behavior. Archived-report conversation access
   remains independent of permission to run the archived investigation.
 - Adoption preserves settings, approval requirements, historical attempts,
   created-issue references, custom layouts, and active work.
@@ -399,27 +383,27 @@ issue execution, or migration was performed by this planning effort.
 
 These are future checks against the implemented behavior, not passing test results.
 
-| Scenario                                    | Expected behavior                                                                                                                                                                     |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Create an investigation                     | The default flow contains Request, Investigate, Create Issues, and Generate report in that order. Creation and page loading start nothing.                                            |
-| Remove either output block                  | The other output remains runnable from investigation findings.                                                                                                                        |
-| Investigate newer code from an output       | The attempt retains the original run and records additional inspected revisions and evidence.                                                                                         |
-| Pass supplemental findings                  | Create Issues receives available additional findings from successful report generation; failed or stopped attempts remain historical.                                                 |
-| Fail report generation                      | The route pauses, and Create Issues remains manually runnable from completed findings.                                                                                                |
-| Retry partial issue creation                | Existing successes remain linked, only remaining work is created, and matching existing issues remain unchanged.                                                                      |
-| Use a replacement skill                     | The skill chooses how to save and returns references sufficient to associate saved outputs with the run. New issues still need approval.                                              |
-| Retry report publication                    | The same report publication is recovered without a duplicate. A deliberate new generation produces a separate dated report, even with identical content.                              |
-| Read and discuss a report                   | The first visit opens in reading mode. Discussion opens full-width below, uses the thin highlighted resizer, and shares project-chat styling, controls, registered skills, and tools. |
-| Use a recommended prompt                    | A pill fills the editable composer without sending.                                                                                                                                   |
-| Use the spoken send command                 | Final dictated "go" submits the remaining nonempty prompt. "Go" alone sends nothing, and an interior "go" does not submit.                                                            |
-| Return or switch runs                       | Reading position, discussion visibility, and draft restore. The selector lists only the investigation's runs, and earlier messages retain their source report context.                |
-| Move original report files or lose evidence | The retained report remains readable. Missing or unverified evidence is clearly flagged.                                                                                              |
-| Archive the source investigation            | Reports and discussion remain available; explicit follow-up requests work without restoring or rerunning the investigation.                                                           |
-| Start another full reusable run             | Run again records a new inquiry and configured outputs, preserving prior runs. Output-only reruns stay under their original run.                                                      |
-| Adopt an idle standard flow                 | The layout updates without starting work or changing settings, history, or approval requirements.                                                                                     |
-| Adopt a completed investigation             | Completed inquiry and issue creation stay completed. Explicit report generation repeats neither.                                                                                      |
-| Encounter a custom or active flow           | Custom layouts await explicit rebuild. Active runs keep their original configuration until finished.                                                                                  |
-| Encounter failed or uncertain history       | Attempts, saved outcomes, and original Retry or recovery requirements remain intact. Adoption does not restart them.                                                                  |
+| Scenario                                    | Expected behavior                                                                                                                                                                  |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Create an investigation                     | The default flow contains Request, Investigate, Create Issues, and Generate report in that order. Creation and page loading start nothing.                                         |
+| Remove either output block                  | The other output remains runnable from investigation findings.                                                                                                                     |
+| Investigate newer code from an output       | The attempt retains the original run and records additional inspected revisions and evidence.                                                                                      |
+| Pass supplemental findings                  | Create Issues receives available additional findings from successful report generation; failed or stopped attempts remain historical.                                              |
+| Fail report generation                      | The route pauses, and Create Issues remains manually runnable from completed findings.                                                                                             |
+| Retry partial issue creation                | Existing successes remain linked, only remaining work is created, and matching existing issues remain unchanged.                                                                   |
+| Use a replacement skill                     | The skill chooses how to save and returns references sufficient to associate saved outputs with the run. New issues still need approval.                                           |
+| Retry report publication                    | The same report publication is recovered without a duplicate. A deliberate new generation produces a separate dated report, even with identical content.                           |
+| Read and discuss a report                   | The first visit opens on Report. Created issues lists issues from the selected run or shows an empty state. Discussion shares project-chat controls, registered skills, and tools. |
+| Use a recommended prompt                    | A prompt sends a recommendation based on the selected report and latest exchange.                                                                                                  |
+| Use the spoken send command                 | Final dictated "go" submits the remaining nonempty prompt. "Go" alone sends nothing, and an interior "go" does not submit.                                                         |
+| Return or switch runs                       | Run changes preserve the active tab and update recommendations. Each report retains its reading position and draft, and earlier messages retain their source report context.       |
+| Move original report files or lose evidence | The retained report remains readable. Missing or unverified evidence is clearly flagged.                                                                                           |
+| Archive the source investigation            | Reports and discussion remain available; explicit follow-up requests work without restoring or rerunning the investigation.                                                        |
+| Start another full reusable run             | Run again records a new inquiry and configured outputs, preserving prior runs. Output-only reruns stay under their original run.                                                   |
+| Adopt an idle standard flow                 | The layout updates without starting work or changing settings, history, or approval requirements.                                                                                  |
+| Adopt a completed investigation             | Completed inquiry and issue creation stay completed. Explicit report generation repeats neither.                                                                                   |
+| Encounter a custom or active flow           | Custom layouts await explicit rebuild. Active runs keep their original configuration until finished.                                                                               |
+| Encounter failed or uncertain history       | Attempts, saved outcomes, and original Retry or recovery requirements remain intact. Adoption does not restart them.                                                               |
 
 ## Initial investigation-start finding
 

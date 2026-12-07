@@ -1,3 +1,4 @@
+import { mergeStoreContext } from '../merge-store-failures.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ownsDeletedRecord } from './deletion-retention.mjs';
@@ -217,7 +218,7 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
             conditions.set('project/migration', { key: 'project/migration', revision: gate?.revision ?? null });
           return this.records.commit({ operationId, expected: [...conditions.values()], writes: cloneRecord(writes) });
         };
-        return sealToken ? commit() : this.withWritableGate(commit);
+        return mergeStoreContext({ operationId }, () => (sealToken ? commit() : this.withWritableGate(commit)));
       },
       withWritableGate(run) {
         return metadataTransaction.getStore() === this.records ? run() : runWhenWritable(this, run);

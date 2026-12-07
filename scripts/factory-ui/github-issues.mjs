@@ -28,7 +28,7 @@ const issueFields = z
 const issueActions = new Set(['create', 'edit', 'comment', 'edit-comment', 'attach', 'detach']);
 const linkActions = new Set(['attach', 'detach']);
 const moveActions = new Set(['preview-move', 'move']);
-const readActions = new Set(['view', 'details']);
+const readActions = new Set(['view', 'view-all', 'details']);
 
 function checkedFields(input, { create = false } = {}) {
   const parsed = issueFields.safeParse(input.fields);
@@ -458,7 +458,39 @@ export class GitHubIssueFolders {
     return editGitHubComment(action, issue, input, client);
   }
 
+  githubFolders() {
+    return readIssueFolderSettings(this.service.root).filter(({ githubRepository }) => githubRepository);
+  }
+
+  sidebarView() {
+    return Object.fromEntries(
+      this.githubFolders().map((folder) => {
+        const { repository, issues } = this.cached(folder);
+        return [
+          folder.name,
+          {
+            repository,
+            issues: issues.map(({ number, title, state, children }) => ({ number, title, state, children })),
+          },
+        ];
+      })
+    );
+  }
+
+  async refreshAll() {
+    const errors = [];
+    for (const folder of this.githubFolders()) {
+      try {
+        await this.load(folder, this.connect(folder));
+      } catch (error) {
+        errors.push(folder.name + ': ' + error.message);
+      }
+    }
+    return { folders: this.sidebarView(), errors };
+  }
+
   async read(input) {
+    if (input.action === 'view-all') return { folders: this.sidebarView() };
     const folder = this.folder(input.folder);
     requireThat(folder.githubRepository, 'Choose a GitHub-backed folder.');
     if (input.action === 'view') return cacheView(this.cached(folder));
@@ -487,6 +519,7 @@ export class GitHubIssueFolders {
     );
     this.install(folder, replaceCachedIssue(this.cached(folder), issue));
     await flows.refreshGitHubWorkflowRequest(issueId);
+    await flows.syncGitHubProgress(issueId);
     this.service.flowChanges?.notify('flow', issueId);
     return { issueId };
   }
@@ -497,6 +530,7 @@ export class GitHubIssueFolders {
     requireThat(!this.active, 'Wait for the current GitHub issue operation to finish.');
     this.active = true;
     try {
+      if (input.action === 'refresh-all') return await this.refreshAll();
       return await this.dispatch(input);
     } finally {
       this.active = false;

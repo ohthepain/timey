@@ -68,7 +68,7 @@ function reportPrompt(session, message) {
   }
   const parts = [];
   parts.push(
-    'Selected retained investigation report context. Earlier messages retain their original report. Discussion never restores or starts the source investigation. Follow-up issues use the existing guarded tools and require approval.\n' +
+    'Selected retained investigation report context. Base next-prompt recommendations on this report and the latest exchange. Earlier messages retain their original report. Discussion never restores or starts the source investigation. Follow-up issues use the existing guarded tools and require approval.\n' +
       JSON.stringify(message.reportContext)
   );
   parts.push(
@@ -379,6 +379,8 @@ class ProjectDiscussProvider {
       threadId: null,
       turnId: null,
       startup: null,
+      contextPath: null,
+      contextUsage: null,
     });
     this.active.message = {
       ...this.active.message,
@@ -445,6 +447,9 @@ class ProjectDiscussProvider {
       developerInstructions: instructions,
     };
   }
+  retainContextPath(path) {
+    if (path && path !== this.active.session.contextPath) this.retain({ contextPath: path });
+  }
   async attach(session, settings, instructions) {
     const connection = this.connection;
     await connection.ready();
@@ -458,6 +463,7 @@ class ProjectDiscussProvider {
         thread.status?.type === 'idle',
         'The original project conversation is not confirmed idle. Stop or reconcile it before retrying.'
       );
+      this.retainContextPath(thread.path);
     } else {
       requireThat(
         !session.startup || session.startup.status === 'ready',
@@ -481,6 +487,7 @@ class ProjectDiscussProvider {
       );
       this.retain({
         threadId: thread.id,
+        contextPath: thread.path,
         startup: { status: 'ready', issueFolderTool: dynamicTools.some(({ name }) => name === 'issue_folder_create') },
       });
     }

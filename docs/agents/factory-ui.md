@@ -191,6 +191,13 @@ master, the lock on a sub-issue identifies where Factory tracks its progress.
 Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
 
+A single-run master shows live Codex progress and keeps its commentary after
+the run. An attached sub-issue shows updates tagged with its full issue ID,
+the shared **Master delivery** status, and a link to the master's full feed.
+Individual verification remains under **Sub-issue proof** on the master.
+Codex can address an update to multiple attached issues by listing their IDs
+in `[Issues: first-id, second-id]` after the progress marker.
+
 The moon tab opens **Night Run**. Use **+** to create a draft, then drag issues
 from the sidebar or add them with the picker. Order the issues and save the
 draft. The **×** confirms removal of a draft or hides a finished run while
@@ -228,7 +235,8 @@ confirms readiness. Human-first Merge waits for approval in the issue.
 The project default is Default delivery. Choose a run override in **Plan**
 to use poteto-mode or a Markdown skill in `user/night-run-skills`. Use **Open Markdown**,
 **Copy Markdown**, or **Create project override** to inspect or customize the
-instructions. A started run retains the exact Markdown and hash it loaded.
+instructions. A started run retains the exact Markdown and hash it loaded. Open
+the run in **Delivery timing history** to read that version after closing its tab.
 
 Default delivery uses the saved Retry control for a recoverable failure and
 continues the route after verification. A required approval or pending input
@@ -531,6 +539,21 @@ and active-work checks still apply. See the
 [sidebar folder design](../plans/factory-sidebar-folders.md) for the planned
 report storage migration.
 
+### GitHub issue workflows
+
+Open a repository issue in Factory to use the normal approval and Start controls.
+Factory refreshes the issue body and comments before each attempt and pins the
+inputs in its Details. A failed refresh prevents the attempt from starting.
+GitHub status appears beside the issue link. An incoming Todo leaves Factory
+approval in place.
+
+Factory updates a single progress comment with run state, blockers, input requests,
+and GitHub links. Repository-native statuses are used when available. They do not
+require a GitHub Project. Closing the issue in GitHub cancels queued work and
+requests a safe stop for active work. The previous attempts and evidence remain
+in Factory, and Factory checks the GitHub issue again before publishing or merging.
+Reopen in GitHub and explicitly start or resume in Factory when ready.
+
 ### Folder settings
 
 Root `folder.md` stores version-controlled project defaults. Each issue folder's
@@ -738,6 +761,13 @@ preserves the reader’s position when they scroll up.
 Discuss saves the draft text, attachments, and selected skills together.
 If the saved model is unavailable, the draft still saves. Choose an available
 model to send it.
+
+The context button next to dictation shows the latest provider-reported token
+count and percentage when the context limit is known. Open it for expandable
+messages, instructions, files, tool results, and summaries. Unsent drafts and
+queued messages are excluded. Codex uses the current provider history, including
+replacement history after compaction. Category counts are estimates, and content
+and limits that a provider does not expose are marked unavailable.
 
 Project Discuss displays contextual prompts above its composer when the current
 conversation offers them. Clicking a prompt sends its full wording. A local
@@ -1276,3 +1306,25 @@ serving project. Archiving or deleting the issue preserves these records.
 Run `node scripts/closure-review-tutorial.mjs` to try the workflow in a guided,
 disposable Factory project. The guide opens in Chrome and uses fixture issues,
 including one you can permanently delete.
+
+### GitHub issue refresh
+
+The refresh icon beside **GitHub Issues** reloads every configured GitHub
+folder. The left column and the Issues page use the same confirmed snapshots.
+Creating an issue adds its row as soon as GitHub confirms it and preserves the
+current selection. The GitHub and Factory rows identify their sources.
+
+### PostgreSQL evidence for Merge attempts
+
+Merge keeps up to 64 redacted PostgreSQL failure observations per attempt in
+`.issues/factory-ui/flow-evidence/<attempt>/merge-store-failures.json`. It keeps
+the first 32 and most recent 32 observations and records how many it dropped.
+Preserve the project's `.issues` volume when replacing the runner. This
+journal uses that volume during a PostgreSQL outage and remains readable
+independently of the rolling diagnostic activity.
+
+Read `/api/merge-store-failures?attempt=<attempt>` to correlate with available
+Coordination receipts. Add `operation=<operation-or-receipt-id>` to narrow the
+result. A missing pool sample is null. A receipt can be matched, unmatched, or
+unavailable if Coordination cannot be read. The diagnostic captures the logical
+store role even when the stores share a PostgreSQL server.
