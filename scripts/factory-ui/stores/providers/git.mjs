@@ -12,6 +12,19 @@ import { assertStore, checkExpected, hash, storeError, verifyReceipt, retireRece
 
 const execute = promisify(execFile);
 
+async function pinSnapshot(git, { ref, advertised, local, remote, target }) {
+  const command = local
+    ? ['update-ref', ref, advertised]
+    : ['fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', '--', remote, `+${target}:${ref}`];
+  try {
+    await git(command);
+  } catch (error) {
+    // Deleting another snapshot can prune the shared ref directory during creation.
+    if (!error.stderr?.includes(`cannot lock ref '${ref}': unable to create directory for `)) throw error;
+    await git(command);
+  }
+}
+
 export async function openGitRecords(config, { root, projectId }) {
   const remote = config.remote || 'origin';
   const branch = config.branch || 'issue-queue';
@@ -98,8 +111,7 @@ export async function openGitRecords(config, { root, projectId }) {
       } catch {
         /* Fetch a peer commit that is not present in this object database. */
       }
-      if (local) await git(['update-ref', ref, advertised]);
-      else await git(['fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', '--', remote, `+${target}:${ref}`]);
+      await pinSnapshot(git, { ref, advertised, local, remote, target });
       return await use((await git(['rev-parse', '--verify', ref])).trim());
     } finally {
       await git(['update-ref', '-d', ref]).catch(() => {});

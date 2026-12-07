@@ -233,10 +233,11 @@ same commands with `source: "live-observation"` in the authorization and
 attachment. Omit `scope` in the authorization and `pr` in the attachment.
 Record what you observed on the authorized commit and tree and attach the
 supporting logs. The attachment is an operator attestation. Group verification
-and Close show the current status. The delivery receipt records the status at
-Merge. To close with a declared check unresolved, select **Close with
-outstanding child proof** in Close. The Close snapshot retains the check and
-the decision.
+shows the current status, and the delivery receipt records the status at Merge.
+When a single-run master closes as Fixed, the child's closure record keeps the
+check and its status. For a sequential or Stacked Master, select **Close with
+outstanding child proof** to close with a declared check unresolved. The Close
+snapshot retains the check and the decision.
 
 Closing a Boss batch shows every integrated issue from the sealed batch. Each
 focused command or named check needs passing retained evidence on the final

@@ -47,6 +47,22 @@ void test('Times only Verify commands and combines Early checks with the repair 
     assert.ok(milliseconds >= 20);
     return milliseconds;
   };
+  for (const [id, variable] of [
+    ['install-dependencies', 'TIMEY_CI_DEPENDENCY_INSTALL_MS'],
+    ['install-browser', 'TIMEY_CI_BROWSER_INSTALL_MS'],
+  ]) {
+    const install = runStep(
+      suiteSteps.find((step) => step.id === id),
+      {},
+      'pnpm() { sleep 0.02; }\n'
+    );
+    assert.equal(install.status, 0, install.stderr);
+    recorded(install);
+    assert.equal(
+      suiteSteps.find(({ id }) => id === 'verify').env[variable],
+      '${{ steps.' + id + '.outputs.duration-ms }}'
+    );
+  }
   const timing = suiteSteps.find(({ id }) => id === 'timing');
   assert.equal(timing.if, 'always()');
   const both = runStep(timing, { REPAIR_DURATION_MS: '1234', VERIFY_DURATION_MS: '5678' });
@@ -58,6 +74,14 @@ void test('Times only Verify commands and combines Early checks with the repair 
   assert.equal(failedRepair.output, 'duration-ms=' + recorded(repair) + '\n');
   const skipped = runStep(timing, { REPAIR_DURATION_MS: '', VERIFY_DURATION_MS: '' });
   assert.equal(skipped.output, '');
+});
+
+void test('Publishes each Flow browser attempt’s timing file even after verification fails', () => {
+  const retained = action.runs.steps.find(({ name }) => name === 'Retain Flow browser timings');
+  assert.equal(retained.if, "always() && startsWith(inputs.suite, 'flow-browser-')");
+  assert.equal(retained.with.name, 'verify-browser-timings-${{ inputs.suite }}-${{ github.run_attempt }}');
+  assert.equal(retained.with.path, '.issues/verify-timing/flow-browser.json');
+  assert.equal(retained.with['include-hidden-files'], true);
 });
 
 void test('Publishes timings for completed jobs when a peer fails and compares against prior successful main runs', (t) => {
@@ -108,7 +132,7 @@ void test('Publishes timings for completed jobs when a peer fails and compares a
     early.match(/#\d+/g),
     Array.from({ length: 20 }, (_, index) => '#' + (index + 5))
   );
-  assert.match(row('Non-browser tests (2a/2)'), /^\| Non-browser tests \(2a\/2\) \| failure \| — \| — \| 0 \|/);
+  assert.match(row('Non-browser tests (2/3)'), /^\| Non-browser tests \(2\/3\) \| failure \| — \| — \| 0 \|/);
   assert.match(row('Timey browser'), /^\| Timey browser \| success \| 8\.00 s \| 0\.00 s \| 1 \|/);
   for (const { name } of Object.values(jobs)) assert.ok(row(name), 'missing summary row for ' + name);
   assert.equal(markdown.match(/^\| /gm).length, Object.keys(jobs).length + 2);

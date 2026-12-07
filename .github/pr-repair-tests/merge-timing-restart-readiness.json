@@ -4,14 +4,14 @@
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(?:Boss restarts for merge and continues its saved block once after verified replacement|a failed replacement retains the original Merge blocker and startup evidence|Factory defects on features and ordinary blockers on bugs do not request Boss recovery|Merge uses GitHub readiness for a master without starting another verification turn)$",
+    "--test-name-pattern=^(?:Boss restarts for merge and continues its saved block once after verified replacement|a failed replacement retains the original Merge blocker and startup evidence|ordinary blockers and pending approvals do not request Boss recovery|Merge uses GitHub readiness for a master without starting another verification turn)$",
     "scripts/boss-restart.check.mjs",
     "scripts/flow-executor.check.mjs"
   ],
   "expectedTests": [
     "Boss restarts for merge and continues its saved block once after verified replacement",
     "a failed replacement retains the original Merge blocker and startup evidence",
-    "Factory defects on features and ordinary blockers on bugs do not request Boss recovery",
+    "ordinary blockers and pending approvals do not request Boss recovery",
     "Merge uses GitHub readiness for a master without starting another verification turn"
   ],
   "source": {

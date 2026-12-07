@@ -170,7 +170,6 @@ async function checkStatusIndicators(page, fixtures, expectIndicator, screenshot
   for (const [key, glyph, label] of [
     ['failed', '×', 'failed'],
     ['blocked', '⊘', 'blocked'],
-    ['running', '◌', 'running'],
     ['paused', 'Ⅱ', 'paused'],
     ['input', '◇', 'needs input'],
   ]) {
@@ -181,6 +180,78 @@ async function checkStatusIndicators(page, fixtures, expectIndicator, screenshot
     assert.equal(await page.locator(`#closed-issues [data-issue="${id}"]`).count(), 0, state + ' issue remains open');
   await screenshot('issue-status-indicators');
   return indicators;
+}
+
+async function checkFolderStatusIndicators(page, service, folders, fixtures, screenshot) {
+  const memberList = page.getByRole('list', { name: 'Issues in this folder', exact: true });
+  const folderRow = (id) => memberList.locator(`li:has(> input[value="${id}"]) > div`);
+  const sidebarRow = (id) => page.locator(`#open-issues [data-issue="${id}"]`);
+  const observeIcon = (element) => ({
+    glyph: element.textContent.trim(),
+    shape: element.querySelector('svg')?.innerHTML,
+    label: element.getAttribute('aria-label'),
+    color: getComputedStyle(element).color,
+    animation: getComputedStyle(element).animationName,
+  });
+  async function checkIcon({ id }, selector, description) {
+    const row = folderRow(id);
+    const icon = row.locator(selector);
+    await icon.waitFor({ timeout: 5000 });
+    const observed = await icon.evaluate(observeIcon);
+    assert.deepEqual(observed, await sidebarRow(id).locator(selector).evaluate(observeIcon));
+    if (description) {
+      const link = row.getByRole('link');
+      await icon.hover();
+      const tooltip = row.getByRole('tooltip');
+      await tooltip.waitFor({ timeout: 5000 });
+      assert.equal(await tooltip.textContent(), description);
+      assert.equal(await link.getAttribute('aria-describedby'), await tooltip.getAttribute('id'));
+      await page.locator('#folder-workspace-title').hover();
+    }
+    return observed;
+  }
+
+  const completed = fixtures.find(({ key }) => key === 'completed');
+  const observed = {};
+  await page.locator(`[data-folder="${folders[0].name}"]`).click();
+  observed.implemented = await checkIcon(completed, '[data-execution-status="implemented"]', 'Implemented');
+  observed.input = await checkIcon(
+    fixtures.find(({ key }) => key === 'input'),
+    '.status-icon.needs-input'
+  );
+  observed.paused = await checkIcon(
+    fixtures.find(({ key }) => key === 'paused'),
+    '.status-icon.paused'
+  );
+  observed.running = await checkIcon(fixtures[0], '.active-spinner');
+  assert.notEqual(observed.running.animation, 'none');
+  const original = service.flows.read(service.flows.selected(completed.id));
+  const merged = { pr: 123, branch: 'dev', revision: 'delivered-status-fixture', mergedAt: '2026-11-21T16:00:00Z' };
+  const delivered = await service.flows.store.save(
+    { ...original, destination: { branch: 'dev' }, merged },
+    original.revision
+  );
+  try {
+    observed.delivered = await checkIcon(completed, '[data-execution-status="delivered"]', 'Delivered');
+    assert.notEqual(observed.delivered.color, observed.implemented.color);
+    await screenshot('folder-issue-status');
+  } finally {
+    await service.flows.store.save(
+      { ...original, reopen: { id: 'fixture-reopen', from: 'delivered-status-fixture' }, pastDeliveries: [{ merged }] },
+      delivered.revision,
+      { purpose: 'reopen' }
+    );
+  }
+  await page.locator(`[data-folder="${folders[1].name}"]`).click();
+  observed.blocked = await checkIcon(
+    fixtures.find(({ key }) => key === 'blocked'),
+    '.status-icon.blocked'
+  );
+  observed.failed = await checkIcon(
+    fixtures.find(({ key }) => key === 'failed'),
+    '.status-icon.failed'
+  );
+  return observed;
 }
 
 async function checkStatusCarets(page, screenshot, output, poll) {
@@ -311,6 +382,7 @@ export async function issueStatusFoldersBrowserChecks({
     assert.equal(await page.locator('#issue-list [data-issue="' + foreignId + '"]').count(), 0);
     const initial = { running: await members('in-progress-issues'), blocked: await members('blocked-status-issues') };
     const indicators = await checkStatusIndicators(page, fixtures, expectIndicator, screenshot);
+    const folderIndicators = await checkFolderStatusIndicators(page, service, folders, fixtures, screenshot);
     await checkDirectStart(service, paused, fixtures[0], expectMembers, expectIndicator);
     await setAttempt(service, paused, 'blocked', paused.humanInput);
     await service.flows.action({ action: 'pause', issueId: paused.id });
@@ -349,6 +421,7 @@ export async function issueStatusFoldersBrowserChecks({
             'Disposable project reports, saved Flow attempts, and a held executor that rejects with a terminal failure. Status transitions observed through normal browser polling.',
           initial,
           indicators,
+          folderIndicators,
           terminalAgentFailureShownAfterDirectStart: true,
           final: { running: await members('in-progress-issues'), blocked: await members('blocked-status-issues') },
           assignments,

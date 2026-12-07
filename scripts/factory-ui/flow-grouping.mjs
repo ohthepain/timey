@@ -19,6 +19,7 @@ import { groupLiveProofSummary, liveProofSummary } from './flow-live-proof.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
 import {
+  closesAttachedSubIssues,
   detachedGroupMetadata,
   groupWithChildScopes,
   groupChildren,
@@ -90,6 +91,37 @@ function childReviewArtifact({ outstandingProof, requirements = [], repairObserv
   if (outstandingProof !== null || requirements.length) return { reviewBehaviors: live };
   const supported = [repairObservation, verdict].find((result) => result?.status === 'passed' && !result.nextAction);
   return { reviewBehaviors: supported ? [supported.observation] : [] };
+}
+
+function childClosureResolution(master) {
+  const { reason, label } = master.closure;
+  const reference = master.issueNumber ? '#' + master.issueNumber : master.id;
+  if (reason === 'fixed') {
+    return {
+      reason: 'fixed-by',
+      label: 'Fixed by',
+      parentField: 'fixed_by',
+      details: `Fixed by ${reference}. See the master’s accepted result for delivery.`,
+      publicationReason: subIssueClosure,
+    };
+  }
+  return {
+    reason,
+    label,
+    parentField: 'closed_by',
+    details: `Closed with master issue ${reference}.`,
+    publicationReason: 'Sub-issue closed with master issue',
+  };
+}
+
+function fixedChildReview(master, child, issue, closing) {
+  const childProof = closing?.childProof?.find((entry) => entry.id === issue.id);
+  const proof = childProof ?? closing?.groupProof?.children.find((entry) => entry.id === issue.id);
+  return {
+    proofMetadata: childProof && { proof: childProof },
+    humanChecks: acceptedChildChecks(master, child, issue),
+    artifact: childReviewArtifact(proof),
+  };
 }
 
 function isActiveBlocker({ type, label, cleared }) {
@@ -1019,43 +1051,54 @@ export class FlowGrouping {
   }
 
   finish(master) {
-    if (!master.closed || master.closure?.reason !== 'fixed') return;
+    if (!closesAttachedSubIssues(master)) return;
     const children = groupChildren(master);
+    if (!children.length) return;
+    const resolution = childClosureResolution(master);
     const next = (index) =>
       index < children.length
-        ? afterReportWrite(this.closeChild(master, children[index]), () => next(index + 1))
+        ? afterReportWrite(this.closeChild(master, children[index], resolution), () => next(index + 1))
         : undefined;
     return next(0);
   }
 
-  closeChild(master, child) {
+  closeChild(master, child, resolution) {
     const { id } = child;
     const issue = this.flows.selected(id);
-    const { root, sharedIssues } = this.service;
-    if (issue.closed) {
-      requireThat(
-        issue.closure?.reason === 'fixed-by' && issue.closure?.fixed_by === master.id,
-        `${issue.title} was closed separately. Reconcile the sub-issue report.`
-      );
-      retainClosureReviews(root, issue);
-      if (issue.location === 'open') return this.finishChildPublication(issue);
-      return;
-    }
+    if (issue.closed) return this.resumeChildClosure(master, issue, resolution);
     requireThat(!issueHasActiveWork(this.service, id), `Wait for ${issue.title} to be idle before closing the group.`);
-    const shared = sharedIssues?.acquireGroupClosure(issue, subIssueClosure);
-    return this.recordChildClosure(master, child, issue, shared);
+    const shared = this.service.sharedIssues?.acquireGroupClosure(issue, resolution.publicationReason);
+    return this.recordChildClosure(master, child, issue, resolution, shared);
   }
 
-  recordChildClosure(master, child, issue, shared) {
+  resumeChildClosure(master, issue, { reason, parentField, publicationReason }) {
+    requireThat(
+      issue.closure?.reason === reason && issue.closure[parentField] === master.id,
+      `${issue.title} was closed separately. Reconcile the sub-issue report.`
+    );
+    retainClosureReviews(this.service.root, issue);
+    if (issue.location === 'open') return this.finishChildPublication(issue, publicationReason);
+  }
+
+  recordChildClosure(master, child, issue, { reason, label, parentField, details, publicationReason }, shared) {
     const { id } = issue;
     const { root } = this.service;
-    const at = master.closure.at;
-    const reason = `Fixed by ${master.issueNumber ? '#' + master.issueNumber : master.id}. See the master’s accepted result for proof.`;
+    const { at } = master.closure;
+    const { proofMetadata, humanChecks, artifact } =
+      reason === 'fixed-by'
+        ? fixedChildReview(master, child, issue, this.flows.read(master).closing)
+        : { humanChecks: issue.human_checks };
     const state = closedIssueState(root);
-    const closure = { reason: 'fixed-by', label: 'Fixed by', details: reason, at, actor: 'human', fixed_by: master.id };
-    const humanChecks = acceptedChildChecks(master, child, issue);
-    const proof = this.flows.read(master).closing?.groupProof?.children.find((entry) => entry.id === id);
-    prepareClosureReview(root, { ...issue, human_checks: humanChecks }, closure, childReviewArtifact(proof));
+    const closure = {
+      reason,
+      label,
+      details,
+      at,
+      actor: 'human',
+      [parentField]: master.id,
+      ...proofMetadata,
+    };
+    prepareClosureReview(root, { ...issue, human_checks: humanChecks }, closure, artifact);
     return afterReportWrite(
       updateStoredIssueMetadata(root, issue, {
         state,
@@ -1064,20 +1107,20 @@ export class FlowGrouping {
         ...(humanChecks && { human_checks: humanChecks }),
         lifecycle_history: [
           ...(issue.lifecycle_history ?? []),
-          { state, outcome: 'completed', actor: 'human', reason, at },
+          { state, outcome: 'completed', actor: 'human', reason: details, at },
         ],
       }),
       () => {
         retainClosureReviews(root, { id, closure });
-        return this.finishChildPublication(issue, shared);
+        return this.finishChildPublication(issue, publicationReason, shared);
       }
     );
   }
 
-  finishChildPublication(issue, context) {
+  finishChildPublication(issue, publicationReason, context) {
     const { root, sharedIssues } = this.service;
     if (!sharedIssues) return moveStoredIssue(root, issue.id, 'open', 'closed');
-    const publication = sharedIssues.publishGroupClosure(issue, subIssueClosure, context);
+    const publication = sharedIssues.publishGroupClosure(issue, publicationReason, context);
     requireThat(
       publication?.status === 'published',
       `Publish the pending closure for ${issue.title}, then retry closing the group.`
