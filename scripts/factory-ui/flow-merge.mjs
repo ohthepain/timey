@@ -601,7 +601,7 @@ async function confirmedMergeOutcome(pr, { head, target, checks }, merge) {
     return { result: { ...delivery, ...result }, summary: 'GitHub confirms the protected merge.' };
   } catch (error) {
     if (error.code !== 'boss-approval-policy') throw error;
-    return { status: 'blocked', summary: error.message, result };
+    return { status: 'blocked', summary: error.message, result: { ...result, bossTargetBlocked: true } };
   }
 }
 
@@ -1976,7 +1976,7 @@ function batchFailure(error, candidate) {
 
 async function deferFailingContribution(service, ctx, workspace, options, state, error, stop) {
   const failure = batchFailure(error, state.candidate);
-  requireThat(
+  requireBossTargetClear(
     [failure, state.repairHistory.hasRepairs].every(Boolean),
     'Boss held the batch because no failed check and repair history could be matched to the candidate. ' + stop.message
   );
@@ -2033,12 +2033,16 @@ function retainBatchIsolation(state, failure, isolation, error, stop) {
   writeJson(path, decision);
   const file = { path, sha256: digest(readFileSync(path)), label: 'Boss batch failure isolation' };
   state.evidence.push(file, ...(error.evidence ?? []), ...isolation.probes.flatMap(({ evidence }) => evidence ?? []));
-  requireThat(
+  requireBossTargetClear(
     [culprit, rebuilt].every(Boolean),
     'Boss held the batch after repair stopped. The failed check could not be isolated to one contribution. ' +
       [isolation.diagnostic, stop.message].filter(Boolean).join('\n')
   );
   return { ...decision, file };
+}
+
+function requireBossTargetClear(condition, message) {
+  if (!condition) throw Object.assign(Error(message), { bossTargetBlocked: true });
 }
 
 async function observeMergedPR(ctx, state, provider, workspace, pr, head) {
@@ -2510,7 +2514,10 @@ async function requireBatchPrerequisites(boss, ctx, issues, batch) {
 
 async function requireDeliveredPrerequisite(boss, id) {
   const status = await boss.contribution(id);
-  requireThat(status?.status !== 'Deferred', 'Boss batch is blocked by prerequisite ' + id + '. ' + status?.reason);
+  requireThat(
+    !['Integrated', 'Deferred'].includes(status?.status),
+    'Boss batch is blocked by prerequisite ' + id + '. ' + (status?.reason ?? 'It has not reached the target.')
+  );
 }
 
 function executeBossMerge(ctx, source, execute, contribution, finalBatch) {
@@ -2625,6 +2632,32 @@ export async function reconcileInterruptedBossBatch(flows, stores, flow, owner) 
   return result;
 }
 
+export async function reconcileStoppedBossWrite(boss, provider, flow, entry, write) {
+  const batch = await boss.batch(entry.issue);
+  requireStoppedBatchWorkspace(batch, flow);
+  const pr = await interruptedBatchPR(provider, flow.workspace, flow, batch, write);
+  const expected = pr.merged_at ? pr.merge_commit_sha : write.target;
+  await requireInterruptedTarget(provider, boss.scope.branch, expected);
+  const result = await observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, provider.root);
+  await boss.recover(entry.attempt, () => result ?? 'rejected');
+}
+
+function requireStoppedBatchWorkspace(batch, flow) {
+  requireThat(batch?.sealedAt && flow?.workspace, 'The stopped Boss batch has no sealed batch checkout.');
+  requireThat(
+    ownsBatchWorkspace(batch, flow.bossBatch, flow.workspace.branch),
+    'The stopped Boss batch or its source branch changed.'
+  );
+}
+
+async function requireInterruptedTarget(provider, branch, expected) {
+  const tip = await bossBranchRevision(provider, branch);
+  requireThat(
+    tip && tip === expected,
+    'The managed target changed after the interrupted Merge. Reconcile it before continuing.'
+  );
+}
+
 async function interruptedBatchPR(provider, workspace, flow, batch, write) {
   const number = [write?.pr, batch.delivery?.pr, flowPullRequestNumber(flow, workspace)].find(Number.isSafeInteger);
   const pr = await mergePRLookup(provider, workspace, flow)(number);
@@ -2686,10 +2719,21 @@ async function observeBossWrite(ctx, provider, workspace, lookup, write) {
   const pr = await lookup(write.pr);
   requireThat(pr?.number === write.pr, 'Reconcile the exact interrupted PR before continuing.');
   const branch = expectedWriteBranch(ctx, pr, write);
-  if (!pr.merged_at) return 'rejected';
+  if (!pr.merged_at) return observeUnmergedBossWrite(ctx, pr, provider, branch, write);
   const scoped = branch === provider.config.target ? provider : batchProvider(provider, branch);
   const ready = await scoped.ready(pr, workspace.branch, write.head);
   return { ...ready.merge, pr: write.pr, head: write.head, target: write.target, slotWait: write.slotWait };
+}
+
+async function observeUnmergedBossWrite(ctx, pr, provider, branch, write) {
+  if (ctx.flow.bossBatch) {
+    requireThat(
+      pr.state === 'open' && pr.head.sha === write.head,
+      'The interrupted batch PR changed. Reconcile it before continuing.'
+    );
+    await requireInterruptedTarget(provider, branch, write.target);
+  }
+  return 'rejected';
 }
 
 function expectedWriteBranch(ctx, pr, write) {
