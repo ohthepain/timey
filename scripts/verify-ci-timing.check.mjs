@@ -132,7 +132,7 @@ void test('Publishes timings for completed jobs when a peer fails and compares a
     early.match(/#\d+/g),
     Array.from({ length: 20 }, (_, index) => '#' + (index + 5))
   );
-  assert.match(row('Non-browser tests (2a/2)'), /^\| Non-browser tests \(2a\/2\) \| failure \| — \| — \| 0 \|/);
+  assert.match(row('Non-browser tests (2/3)'), /^\| Non-browser tests \(2\/3\) \| failure \| — \| — \| 0 \|/);
   assert.match(row('Timey browser'), /^\| Timey browser \| success \| 8\.00 s \| 0\.00 s \| 1 \|/);
   for (const { name } of Object.values(jobs)) assert.ok(row(name), 'missing summary row for ' + name);
   assert.equal(markdown.match(/^\| /gm).length, Object.keys(jobs).length + 2);

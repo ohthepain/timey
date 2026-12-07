@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Boss individual Fixed still requires manual confirmation for outstanding child proof",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss individual Fixed still requires manual confirmation for outstanding child proof$",
+    "scripts/flow-delivery.check.mjs"
+  ],
+  "expectedTests": ["Boss individual Fixed still requires manual confirmation for outstanding child proof"],
+  "source": {
+    "attemptId": "c0017517-ce2a-46b0-814d-3be5353da42c",
+    "checkout": "d530fb7e57031ddc61d9c7281b25a286e962167d",
+    "tree": "4d2771f3199cea7b3e43a16a68f4723985a49be3"
+  }
+}

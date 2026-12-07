@@ -1542,6 +1542,7 @@ async function bossIndividualClose(
   if (child) {
     f.edit((metadata) => {
       metadata.issue_group = {
+        sequential: true,
         children: [{ id: child.id, title: child.title, wording: child.title, requestedProof: child.title }],
       };
     });

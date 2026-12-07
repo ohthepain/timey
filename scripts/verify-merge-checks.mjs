@@ -157,8 +157,10 @@ export function normalizeRepairCommand({ version, command }, browserPolicy) {
 
 function workCheckpoint(command) {
   const base = command?.[4];
-  if (isFullCommit(base) && isDeepStrictEqual(command, ['node', 'scripts/verify.mjs', '--work-checks', '--base', base]))
-    return command;
+  if (!isFullCommit(base)) return;
+  const checkpoint = ['node', 'scripts/verify.mjs', '--work-checks', '--base', base];
+  const allowed = [checkpoint, [...checkpoint, '--checkpoint-only']];
+  if (allowed.some((invocation) => isDeepStrictEqual(command, invocation))) return command;
 }
 
 function isFullCommit(value) {

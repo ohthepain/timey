@@ -761,7 +761,7 @@
 }
 .project-home[data-project-tab='boss'] {
   flex: 1;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   row-gap: 0;
   padding-block: 12px 0;
   overflow: hidden;
@@ -771,8 +771,47 @@
   padding: 8px 24px;
   font-size: 18px;
 }
-:where(#project-boss) {
+:where(#boss-batches) {
+  display: flex;
   grid-row: 2;
+  min-width: 0;
+  gap: 8px;
+  margin-inline: 24px;
+  padding: 2px 2px 8px;
+  overflow-x: auto;
+}
+:where(#boss-batches)[hidden],
+:where(#boss-batches):empty {
+  display: none;
+}
+:where(#boss-batches) > article {
+  flex: 0 0 min(18rem, 90%);
+  max-height: min(12rem, 35dvh);
+  padding: 10px 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel, #222);
+  font-size: 13px;
+}
+:where(#boss-batches) h3,
+:where(#boss-batches) h4,
+:where(#boss-batches) ul {
+  margin: 0;
+  font-size: inherit;
+}
+:where(#boss-batches) section {
+  margin-top: 6px;
+}
+:where(#boss-batches) h4 {
+  color: var(--muted);
+}
+:where(#boss-batches) ul {
+  padding-inline-start: 16px;
+}
+:where(#project-boss) {
+  grid-row: 3;
   min-height: 0;
   padding: 16px 24px;
   overflow: auto;
