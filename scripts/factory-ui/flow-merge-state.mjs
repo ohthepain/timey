@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { cleanEnvironment, git } from './common.mjs';
+
+const mergeHeadPath = (checkout) => git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD');
 
 export function unresolvedMergePaths(checkout) {
   const output = execFileSync('git', ['-C', checkout, 'diff', '--name-only', '--diff-filter=U', '-z'], {
@@ -26,11 +28,34 @@ export async function recordLocalMergeConflict(telemetry, checkout) {
 
 export function pendingIssueMerge(checkout) {
   if (!checkout || !existsSync(checkout)) return null;
-  const mergePath = git(checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD');
-  if (!existsSync(mergePath)) return null;
+  if (!existsSync(mergeHeadPath(checkout))) return null;
   return {
     head: git(checkout, 'rev-parse', 'HEAD'),
     target: git(checkout, 'rev-parse', 'MERGE_HEAD'),
     conflicts: unresolvedMergePaths(checkout),
   };
+}
+
+export function stagedTargetMergeTree(checkout, { branch, head, target }) {
+  if (!matchesPendingTarget(checkout, branch, head, target)) return;
+  if (!fullyStagedTargetLock(checkout)) return;
+  return git(checkout, 'write-tree');
+}
+
+function matchesPendingTarget(checkout, branch, head, target) {
+  const path = mergeHeadPath(checkout);
+  return (
+    existsSync(path) &&
+    readFileSync(path, 'utf8').trim() === target &&
+    git(checkout, 'branch', '--show-current') === branch &&
+    git(checkout, 'rev-parse', 'HEAD') === head
+  );
+}
+
+function fullyStagedTargetLock(checkout) {
+  return (
+    !unresolvedMergePaths(checkout).length &&
+    !git(checkout, 'ls-files', '-m', '-z') &&
+    git(checkout, 'diff', '--cached', '--name-only', '--', 'pnpm-lock.yaml')
+  );
 }

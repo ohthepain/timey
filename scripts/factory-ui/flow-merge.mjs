@@ -98,7 +98,7 @@ import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
 import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
-import { pendingIssueMerge, recordLocalMergeConflict } from './flow-merge-state.mjs';
+import { pendingIssueMerge, recordLocalMergeConflict, stagedTargetMergeTree } from './flow-merge-state.mjs';
 import { mergeConflictJournal, requireConflictResolution } from './flow-merge-conflicts.mjs';
 import {
   commitIdentity,
@@ -189,19 +189,30 @@ async function requireFreshCandidateTarget(ctx, workspace, invoke, state) {
 
 async function synchronize(workspace, target, invoke, prepare, state) {
   const pendingMerge = pendingIssueMerge(workspace.checkout);
-  if (pendingMerge) {
-    requireThat(
-      includesCommit(workspace, target, pendingMerge.target),
-      'The checkout has a different merge in progress. Reconcile it before retrying.'
-    );
-    await recordLocalMergeConflict(state.telemetry, workspace.checkout);
-    state.comparisonTarget = pendingMerge.target;
-    throw targetConflict(state.conflicts.capture(workspace.checkout, pendingMerge, true));
-  }
-  if (includesCommit(workspace, headOf(workspace), target)) return;
+  if (pendingMerge) return resumeTargetConflict(workspace, target, pendingMerge, state);
+  const head = headOf(workspace);
+  if (includesCommit(workspace, head, target)) return;
   requireThat(cleanCheckout(workspace), 'Preserve checkout changes in a commit before merging the target branch.');
-  await prepare();
-  await mergeTarget(workspace, target, invoke, state);
+  await prepare('batch-sync-dependencies');
+  if (state.batchFinal) requireTargetMergeStart(workspace, head);
+  await mergeTarget(workspace, { branch: workspace.branch, head, target }, invoke, prepare, state);
+}
+
+async function resumeTargetConflict(workspace, target, pendingMerge, state) {
+  requireThat(
+    includesCommit(workspace, target, pendingMerge.target),
+    'The checkout has a different merge in progress. Reconcile it before retrying.'
+  );
+  await recordLocalMergeConflict(state.telemetry, workspace.checkout);
+  state.comparisonTarget = pendingMerge.target;
+  const conflict = state.conflicts.capture(workspace.checkout, pendingMerge, true);
+  if (state.batchFinal && !conflict) throw unownedTargetMerge();
+  throw targetConflict(conflict);
+}
+
+function requireTargetMergeStart(workspace, head) {
+  if (pendingIssueMerge(workspace.checkout)) throw unownedTargetMerge();
+  requireCleanCandidate(workspace, head);
 }
 
 function targetConflict(conflict, error) {
@@ -211,7 +222,8 @@ function targetConflict(conflict, error) {
   );
 }
 
-async function mergeTarget({ checkout }, target, invoke, state) {
+async function mergeTarget({ checkout }, identity, invoke, prepare, state) {
+  const { target } = identity;
   try {
     await mergeIssueTarget(
       checkout,
@@ -225,13 +237,45 @@ async function mergeTarget({ checkout }, target, invoke, state) {
       state.telemetry
     );
   } catch (error) {
-    if (!/^FAIL fallow: /m.test(error.commandOutput ?? '')) throw error;
-    throw repairableBlocker(
-      'target-conflict',
-      'Fallow blocked the target merge commit. Fix the findings in the staged merge and commit it.',
-      error.evidence
-    );
+    if (state.batchFinal && stagedDependencyMismatch(error))
+      return completeStagedTargetMerge(checkout, identity, invoke, prepare, error);
+    throwTargetCommitFailure(error);
   }
+}
+
+function stagedDependencyMismatch(error) {
+  return /^Execution preflight: installed dependencies do not match the snapshot lockfile\. Run pnpm install --frozen-lockfile\b/m.test(
+    error.commandOutput ?? ''
+  );
+}
+
+function unownedTargetMerge(cause) {
+  return Error(
+    'Cannot confirm the staged target merge and index still belong to this attempt. Reconcile the retained checkout before retrying.',
+    { cause }
+  );
+}
+
+async function completeStagedTargetMerge(checkout, identity, invoke, prepare, mergeError) {
+  const tree = stagedTargetMergeTree(checkout, identity);
+  if (!tree) throw unownedTargetMerge(mergeError);
+  try {
+    await prepare('batch-merged-lock-dependencies');
+  } catch (error) {
+    error.message = 'Could not install dependencies for the staged target lockfile. ' + error.message;
+    throw error;
+  }
+  if (stagedTargetMergeTree(checkout, identity) !== tree) throw unownedTargetMerge(mergeError);
+  await invoke('git', ['commit', '--no-edit']).catch(throwTargetCommitFailure);
+}
+
+function throwTargetCommitFailure(error) {
+  if (!/^FAIL fallow: /m.test(error.commandOutput ?? '')) throw error;
+  throw repairableBlocker(
+    'target-conflict',
+    'Fallow blocked the target merge commit. Fix the findings in the staged merge and commit it.',
+    error.evidence
+  );
 }
 
 function repairKey(error) {
@@ -1244,7 +1288,8 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
     );
   state.comparisonTarget = target;
   const prepare = async () => {
-    await synchronize(workspace, target, invoke, () => prepareBatchSync(ctx, workspace, state, execute), state);
+    const prepareDependencies = (logFolder) => prepareBatchSync(ctx, workspace, state, execute, logFolder);
+    await synchronize(workspace, target, invoke, prepareDependencies, state);
     const head = headOf(workspace);
     requireCleanCandidate(workspace, head);
     return { head, tree: treeOf(workspace), target };
@@ -1255,9 +1300,9 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
   return state.candidate;
 }
 
-async function prepareBatchSync(ctx, { checkout }, state, execute) {
+async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
   if (!state.batchFinal || !existsSync(join(checkout, 'pnpm-lock.yaml'))) return;
-  const folder = join(state.folder, 'batch-sync-dependencies');
+  const folder = join(state.folder, logFolder);
   mkdirSync(folder, { recursive: true });
   await ensureWorkDependencies(ctx, checkout, folder, execute);
 }

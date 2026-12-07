@@ -1566,6 +1566,15 @@ declared workspaces. If dependencies are missing or stale, it runs
 running verification. The block records the install output and stops if setup
 fails.
 
+When a fetched target changes the Boss batch lockfile, the pre-merge hook can
+reject the staged merge because the installed dependencies match the old lock.
+Merge checks the pending parents, issue branch, and staged tree before running
+the existing frozen install. It checks the same state again before retrying the
+commit once through the normal hooks. Candidate verification and protected
+delivery follow the commit. If the install fails or Merge cannot confirm the
+staged merge belongs to the attempt, it stops with the checkout and diagnostics
+retained.
+
 Before any verification command runs, the exporter checks the installed pnpm lock
 against the exported lock and requires dependencies for each declared workspace.
 It resolves the immutable comparison commit and exported tree in the clone. Full

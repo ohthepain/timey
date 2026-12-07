@@ -1392,6 +1392,169 @@ function observeProtectedRepair(world, finalPR, finishRepair) {
   return events;
 }
 
+const staleBatchDependencies = 'installed dependencies do not match the snapshot lockfile';
+const batchInstallFailure = 'Fixture package archive is unavailable.';
+
+function installBatchLockfileHooks(root, checkout, installedLock) {
+  const hooks = join(root, '.git', 'hooks');
+  git(root, 'config', 'core.hooksPath', hooks);
+  mkdirSync(join(checkout, '.issues'), { recursive: true });
+  mkdirSync(dirname(installedLock), { recursive: true });
+  writeFileSync(installedLock, readFileSync(join(checkout, 'pnpm-lock.yaml')));
+  const hookRuns = join(checkout, '.issues', 'lockfile-hooks.log');
+  for (const hook of ['pre-merge-commit', 'pre-commit']) {
+    writeFileSync(
+      join(hooks, hook),
+      '#!/bin/sh\nset -eu\n' +
+        `echo '${hook}' >> .issues/lockfile-hooks.log\n` +
+        'git show :pnpm-lock.yaml > .issues/staged-lock.yaml\n' +
+        'cmp -s .issues/staged-lock.yaml node_modules/.pnpm/lock.yaml || {\n' +
+        `echo 'Execution preflight: ${staleBatchDependencies}. Run pnpm install --frozen-lockfile in this checkout.' >&2\n` +
+        'exit 1\n}\n',
+      { mode: 0o755 }
+    );
+  }
+  return () => readFileSync(hookRuns, 'utf8').trim().split('\n');
+}
+
+function pendingBatchLockfileMerge(checkout) {
+  assert.equal(git(checkout, 'diff', '--name-only', '--diff-filter=U'), '');
+  return {
+    parents: ['HEAD', 'MERGE_HEAD'].map((rev) => git(checkout, 'rev-parse', rev)),
+    tree: git(checkout, 'write-tree'),
+    status: git(checkout, 'status', '--porcelain'),
+    lock: git(checkout, 'show', ':pnpm-lock.yaml'),
+  };
+}
+
+async function batchLockfileSyncFixture(t, outcome) {
+  const f = await fixture(t, { withLockfile: true });
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+  const { checkout, base } = finalPR;
+  const lock = "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: false\n";
+  const foreignTarget = addChange(f.root, 'pnpm-lock.yaml', lock);
+  const incoming = addChange(f.root, 'target-sync.txt');
+  world.refs.set(target, incoming);
+  const installed = join(checkout, 'node_modules/.pnpm/lock.yaml');
+  const startingLock = git(checkout, 'show', 'HEAD:pnpm-lock.yaml');
+  const hookRuns = installBatchLockfileHooks(f.root, checkout, installed);
+  assert.equal(readFileSync(installed, 'utf8').trim(), startingLock);
+  const events = observeProtectedRepair(world, finalPR, (result) => result);
+  const execute = world.execute;
+  const installs = [];
+  let pending;
+  world.execute = async (input) => {
+    const { command, args, cwd, log } = input;
+    if (command === 'node' && args[2] === 'early') {
+      assert.deepEqual(args, ['scripts/verify.mjs', '--ci-suite', 'early', '--base', incoming]);
+      writeFileSync(log, 'Disposable early verification passed.\n');
+      return '';
+    }
+    if (command === 'pnpm') {
+      installs.push(readFileSync(join(cwd, 'pnpm-lock.yaml'), 'utf8'));
+      if (outcome === 'failed install') {
+        writeFileSync(log, batchInstallFailure + '\n');
+        throw Error(batchInstallFailure);
+      }
+    }
+    if (command === 'git' && args[0] === 'commit') return executeCommand(input);
+    if (command !== 'git' || args[0] !== 'merge' || args.at(-1) !== incoming) return execute(input);
+    const mergeParent = outcome === 'foreign pending merge' ? foreignTarget : incoming;
+    try {
+      return await executeCommand({ ...input, args: [...args.slice(0, -1), mergeParent] });
+    } catch (error) {
+      pending = pendingBatchLockfileMerge(cwd);
+      assert.deepEqual(pending.parents, [base, mergeParent]);
+      assert.equal(pending.lock, lock.trim());
+      assert.match(error.commandOutput, new RegExp(staleBatchDependencies));
+      t.diagnostic(error.commandOutput.trim());
+      throw error;
+    }
+  };
+  const run = (runs, verifySuite) =>
+    runMerge(f, world, finalPR, 'batch-lockfile-sync', runs, {
+      batch,
+      verifySuite,
+      repair() {
+        assert.fail('A staged lockfile mismatch must not start a repair turn.');
+      },
+    });
+  return {
+    world,
+    finalPR,
+    checkout,
+    lock,
+    installed,
+    startingLock,
+    hookRuns,
+    events,
+    installs,
+    run,
+    pending: () => pending,
+  };
+}
+
+test('Boss batch Merge recovers a staged dependency lockfile change before protected delivery', async (t) => {
+  const f = await batchLockfileSyncFixture(t, 'success');
+  const runs = [];
+  let prepared;
+  const result = await f.run(runs, (candidate) => {
+    if (!prepared) {
+      prepared = candidate.head;
+      assert.equal(candidate.tree, f.pending().tree);
+      assert.deepEqual(git(f.checkout, 'show', '-s', '--format=%P', prepared).split(' '), f.pending().parents);
+      assert.deepEqual(f.hookRuns(), ['pre-merge-commit', 'pre-commit']);
+      assert.equal(readFileSync(f.installed, 'utf8'), f.lock);
+      assert.deepEqual(
+        f.events.filter(({ action }) => action === 'push' || action === 'merge request'),
+        []
+      );
+    }
+    return passingFullSuite(candidate);
+  });
+  assert.ok(prepared, 'The recovered merge must reach candidate verification.');
+  assert.equal(runs[0].head, prepared);
+  assert.deepEqual(f.installs, [f.lock]);
+  assert.ok(f.events.some(({ action, check }) => action === 'checks passed' && check === 'Batch contribution checks'));
+  assert.equal(f.world.prs.get(f.finalPR.number).merged_at != null, true);
+  assert.equal(f.world.refs.get(target), result.result.revision);
+  assert.equal(git(f.checkout, 'status', '--porcelain'), '');
+  t.diagnostic(
+    JSON.stringify({ staged: f.pending(), hooks: f.hookRuns(), verified: runs[0], delivered: result.result.revision })
+  );
+});
+
+for (const outcome of ['failed install', 'foreign pending merge']) {
+  test(`Boss batch Merge recovers a staged dependency lockfile change safely with a ${outcome}`, async (t) => {
+    const f = await batchLockfileSyncFixture(t, outcome);
+    const refs = new Map(f.world.refs);
+    const run = f.run([], () => assert.fail('An unresolved dependency blocker reached candidate verification.'));
+    await assert.rejects(run, (error) => {
+      assert.match(
+        error.message,
+        outcome === 'failed install' ? /package archive is unavailable/i : /cannot confirm.*belong to this attempt/i
+      );
+      const logs = error.evidence
+        .filter(({ path }) => path.endsWith('.log'))
+        .map(({ path }) => readFileSync(path, 'utf8'));
+      assert.ok(logs.some((log) => log.includes(staleBatchDependencies)));
+      if (outcome === 'failed install') assert.ok(logs.some((log) => log.includes(batchInstallFailure)));
+      t.diagnostic(JSON.stringify({ blocker: error.message, logs, staged: f.pending(), installs: f.installs.length }));
+      return true;
+    });
+    assert.deepEqual(pendingBatchLockfileMerge(f.checkout), f.pending());
+    assert.deepEqual(f.hookRuns(), ['pre-merge-commit']);
+    assert.equal(readFileSync(f.installed, 'utf8').trim(), f.startingLock);
+    assert.deepEqual(f.installs, outcome === 'failed install' ? [f.lock] : []);
+    assert.deepEqual(f.world.refs, refs);
+    assert.deepEqual(
+      f.events.filter(({ action }) => ['push', 'publish', 'merge request'].includes(action)),
+      []
+    );
+  });
+}
+
 function reverseRepairParents(root, world, batch, finalPR, repair, base) {
   const { sha: head } = repair.head;
   const tree = git(root, 'rev-parse', head + '^{tree}');
