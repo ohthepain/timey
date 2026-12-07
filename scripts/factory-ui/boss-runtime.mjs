@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { BossDelivery } from './boss-delivery.mjs';
+import { BossDelivery, canScheduleFinalBatch, nextAutomaticBossBatch } from './boss-delivery.mjs';
 import { runMorningHandoff } from './boss-handoff.mjs';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { executeCommand } from './flow-executor.mjs';
@@ -127,7 +127,7 @@ async function pendingCutoffBatch(target, boss, config, openFlows) {
   await boss.checkpoint();
   const { value: latest } = await boss.store.get(boss.key);
   const batches = latest.batches ?? [];
-  await continueBatches(openFlows(), { ...config, target: boss.scope.branch }, boss, batches);
+  await continueBatches(openFlows(), { ...config, target: boss.scope.branch }, boss, latest);
   return batches.some(awaitingCutoffDelivery);
 }
 
@@ -139,14 +139,15 @@ function hasPendingWork(batch) {
   return [batch.sealedAt, !batch.closed, Object.keys(batch.included).length].every(Boolean);
 }
 
-async function continueBatches(controller, config, boss, batches) {
-  const sealed = batches.filter(hasPendingWork);
+async function continueBatches(controller, config, boss, target) {
+  const sealed = (target.batches ?? []).filter(hasPendingWork);
   await closeDeliveredBatches(
     controller,
     config,
     boss,
     sealed.filter(({ delivery }) => delivery)
   );
+  if (target.hold || Object.keys(target.writes).length) return;
   const pending = sealed.filter(({ delivery }) => !delivery);
   await prepareBatchIssues(
     controller,
@@ -154,7 +155,14 @@ async function continueBatches(controller, config, boss, batches) {
     boss,
     pending.filter(({ issueReady }) => !issueReady)
   );
-  if (pending.length) await controller.advanceBossBatch(config, pending[0]);
+  await startNextBatch(controller, config, boss, target);
+}
+
+async function startNextBatch(controller, config, boss, target) {
+  const batch = nextAutomaticBossBatch(target);
+  if (![canScheduleFinalBatch(target), batch].every(Boolean)) return;
+  const outcome = await controller.advanceBossBatch(config, batch);
+  if (outcome?.stoppedAttempt) await boss.noteStoppedBatch(batch.issue, outcome.stoppedAttempt);
 }
 
 async function closeDeliveredBatches(controller, config, boss, delivered) {

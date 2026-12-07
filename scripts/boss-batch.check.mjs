@@ -1,5 +1,6 @@
 import { resolvedDelivery } from './factory-ui/issue-resolution.mjs';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
@@ -28,6 +29,9 @@ import { withBatchQueues } from './factory-ui/boss-batches.mjs';
 import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
+import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
+import { serverControl } from './factory-ui/server-control.mjs';
 import { bossSuiteInputs } from './factory-ui/boss-local-suite.mjs';
 import { bossClosureProof, bossContributionProof, bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
@@ -3190,6 +3194,164 @@ test('protected batch branches require their intended GitHub Actions job before 
   await final.targetFreshnessProtection();
   bypass = 'always';
   await assert.rejects(final.targetFreshnessProtection(), /without bypass/);
+});
+
+test('Boss advances a stopped batch only after its target is eligible', async (t) => {
+  for (const mode of ['untouched', 'uncertain write', 'shared blocker']) {
+    await t.test(mode, { timeout: 10000 }, async (t) => {
+      const { root, service } = captureFixture(t);
+      const head = git(root, 'rev-parse', 'HEAD');
+      git(root, 'branch', target, head);
+      git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+      const config = { provider: 'github', repository, target, remote: 'origin' };
+      writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+      const stores = await ensureProjectStores(service, { fresh: true });
+      const boss = new BossDelivery(stores.coordination, repository, target);
+      await boss.enable();
+      const first = generateBatch('first', { tip: head, included: { fixture: { pr: 1, revision: head } } });
+      const dependent = generateBatch('dependent', { base: head, included: first.included });
+      const next = generateBatch('next', { included: first.included });
+      const batches = [first, dependent, next];
+      await boss.update((state) => {
+        state.batches = batches;
+      });
+      for (const batch of batches) git(root, 'branch', batch.branch, head);
+      const world = repositoryWorld(root);
+      const pr = world.createPR(456, first.branch, head);
+      const original = Promise.withResolvers();
+      const starts = [];
+      const evidence = join(root, '.issues', 'merge-evidence.txt');
+      const flows = createIssueFlows(service, {
+        ...conversationBatchOptions({}, []),
+        deliveryOptions: { provider: world.provider },
+        executor: {
+          async run(ctx) {
+            const { id } = ctx.issue;
+            const attempt = ctx.attempt.id;
+            const batch = batches.find(({ issue }) => issue === id);
+            assert.equal(await boss.admission(id, attempt, undefined, batch.id), true);
+            starts.push(id);
+            try {
+              if (id !== first.issue || starts.length > 1) return { status: 'blocked', summary: 'Fixture checkpoint.' };
+              writeFileSync(evidence, 'Original Merge proof.\n');
+              if (mode === 'shared blocker')
+                return {
+                  status: 'blocked',
+                  operationalBlocker: 'GITHUB_ACTIONS_UNAVAILABLE',
+                  evidence: [{ path: evidence }],
+                };
+              if (mode === 'uncertain write') {
+                const write = { pr: pr.number, target: head, branch: target, head };
+                await boss.grant(attempt, write);
+                await boss.markWrite(attempt, write);
+              }
+              original.resolve();
+              await delay(60000, undefined, { signal: ctx.signal });
+            } catch (error) {
+              throw Object.assign(error, { evidence: [{ path: evidence }] });
+            } finally {
+              await boss.finish(attempt, { paused: true, uncertain: true });
+            }
+          },
+          close() {},
+        },
+      });
+      t.after(() => flows.close());
+      service.serverControl = serverControl(service);
+      t.after(() => service.serverControl.close());
+      const tick = async () => {
+        const stop = startBossRuntime(service, () => flows, true);
+        try {
+          while (service.bossBusy()) await delay(10, undefined, { signal: t.signal });
+        } finally {
+          stop();
+        }
+      };
+      const readMerge = (batch) => flows.read(flows.selected(batch.issue)).blocks.find(({ kind }) => kind === 'merge');
+      await tick();
+      const running = flows.active.get(first.issue)?.task;
+      if (mode !== 'shared blocker') {
+        await Promise.race([running, original.promise]);
+        const flow = flows.read(flows.selected(first.issue));
+        await flows.action({ action: 'stop', issueId: first.issue, blockId: 'merge', revision: flow.revision });
+      }
+      await running;
+      const saved = readMerge(first).attempts[0];
+      assert.equal(saved.status, mode === 'shared blocker' ? 'blocked' : 'stopped');
+      assert.equal(saved.evidence[0].path, evidence);
+      assert.equal(git(root, 'rev-parse', target), head);
+      if (mode === 'shared blocker') {
+        await tick();
+        assert.deepEqual(starts, [first.issue]);
+        assert.equal(readMerge(next).attempts.length, 0);
+        t.diagnostic('A shared GitHub Actions blocker kept the successor idle.');
+        return;
+      }
+      if (mode === 'uncertain write') {
+        const lookup = (await boss.store.get(boss.key)).value;
+        const errors = [];
+        const inspect = world.provider.gh;
+        const reads = [];
+        world.provider.gh = (args) => {
+          reads.push(args[1]);
+          return inspect.call(world.provider, args);
+        };
+        const reconcile = () =>
+          reconcileBossQueue(boss, lookup, stores, world.provider, (error) => errors.push(error.message));
+        world.refs.set(target, 'a'.repeat(40));
+        await reconcile();
+        assert.match(errors[0], /managed target changed/);
+        assert.ok((await boss.store.get(boss.key)).value.writes[saved.id]);
+        assert.deepEqual(starts, [first.issue]);
+        world.refs.set(target, head);
+        await reconcile();
+        assert.deepEqual(reads, Array(2).fill('repos/' + repository + '/git/ref/heads/' + target));
+        assert.deepEqual((await boss.store.get(boss.key)).value.writes, {});
+        t.diagnostic('Boss read the exact target ref and kept the interrupted write while the target differed.');
+      }
+      service.serverControl.pause();
+      await tick();
+      assert.equal(readMerge(next).attempts.length, 0);
+      service.serverControl.cancel();
+      await boss.update((state) => {
+        state.hold = { reason: 'Shared target hold.' };
+      });
+      await tick();
+      assert.equal(readMerge(next).attempts.length, 0);
+      await boss.update((state) => {
+        delete state.hold;
+      });
+      await tick();
+      await tick();
+      await flows.active.get(next.issue)?.task;
+      assert.deepEqual(starts, [first.issue, next.issue]);
+      assert.equal(readMerge(dependent).attempts.length, 0);
+      assert.deepEqual(readMerge(first).attempts, [saved]);
+      assert.equal(readFileSync(evidence, 'utf8'), 'Original Merge proof.\n');
+      assert.equal(git(root, 'rev-parse', target), head);
+      const resume = () =>
+        flows.action({
+          action: 'continue',
+          issueId: first.issue,
+          blockId: 'merge',
+          confirmed: true,
+          revision: flows.read(flows.selected(first.issue)).revision,
+        });
+      const reviewed = await resume();
+      if (!reviewed.accepted) await resume();
+      await flows.active.get(first.issue)?.task;
+      assert.deepEqual(starts, [first.issue, next.issue, first.issue]);
+      assert.deepEqual(readMerge(first).attempts[0], saved);
+      t.diagnostic(
+        JSON.stringify({
+          starts,
+          targetBeforeAndAfter: head,
+          stoppedAttempt: saved.id,
+          retainedEvidence: readFileSync(evidence, 'utf8').trim(),
+        })
+      );
+    });
+  }
 });
 
 test('manual Boss batch Merge waits for earlier delivery and prepares an eligible checkout', async (t) => {
