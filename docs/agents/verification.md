@@ -935,6 +935,9 @@ reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+The `boss-batch-queued-merge` repair check waits for the second Merge to report
+that it is queued before checking the saved queue and allowing the first Merge
+to finish.
 Work and local branch verification use the candidate snapshot index to select
 records whose manifest or command path changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Argument errors
