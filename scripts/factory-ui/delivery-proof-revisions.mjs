@@ -176,6 +176,7 @@ function replayRows(record, receipt) {
     repairBrowserProof,
     record.repairBrowserProof,
     ...timelineRows(record.featureProof ?? receipt.featureProof),
+    ...(record.featureProof?.current.checks ?? []).map(({ replay }) => replay),
     ...workBrowserRows(record.workProof ?? receipt.workProof),
   ].filter(Boolean);
 }

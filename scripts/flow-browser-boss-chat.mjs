@@ -67,11 +67,16 @@ async function sidebarDisclosure(page, poll, screenshot, recent) {
   const nav = page.getByRole('navigation', { name: 'Recent chats' });
   const links = nav.getByRole('link');
   const grip = page.getByRole('separator', { name: 'Resize chat list' });
-  await grip.waitFor();
-  assert.deepEqual(
-    await links.allTextContents(),
-    recent.map(({ title }) => title)
+  const expectedTitles = recent.map(({ title }) => title);
+  const titlesMatch = (titles) =>
+    titles.length === expectedTitles.length && titles.every((title, index) => title === expectedTitles[index]);
+  await poll(
+    () => links.allTextContents(),
+    titlesMatch,
+    'Recent chats did not list the current notes and discussions.\nExpected ' + JSON.stringify(expectedTitles)
   );
+  await grip.waitFor();
+  assert.deepEqual(await links.allTextContents(), expectedTitles);
   assert.deepEqual(await page.locator('#sidebar-chat-shortcuts a').allTextContents(), [
     'Project Discussion',
     'The Boss',

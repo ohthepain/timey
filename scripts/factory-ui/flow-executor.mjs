@@ -54,7 +54,7 @@ import { git, cleanEnvironment, requireThat, writeJson, digest } from './common.
 import { redactValue } from './activity.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
-import { flowClosureArtifact, publishFlowPR } from './flow-delivery.mjs';
+import { flowClosureArtifact, publishFlowPR, requireBossFocusedProof } from './flow-delivery.mjs';
 import { mergeFlowPR } from './flow-merge.mjs';
 import { runWorkVerification, resumeWorkDependencies, workVerificationScript } from './flow-verification.mjs';
 import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBranch } from './flow-update-branch.mjs';
@@ -1692,6 +1692,7 @@ async function runCommand(service, ctx, options) {
       evidenceDirectory(service, ctx),
       options
     );
+    requireBossFocusedProof(ctx.flow, artifact);
     const result = await (options.closeIssue || decideIssue)(
       service,
       issue.id,

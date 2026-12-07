@@ -19,6 +19,8 @@ reports survive permanent deletion. It also checks that the outstanding child
 proof checkbox and label share a row in Close. It saves `closure-review.json` and
 screenshots. The `closure-review-after-retro` PR repair check runs Close and
 Retro before Review so the Issues tab also loads the open Retro follow-ups.
+The `closure-review-flow-browser-2b` repair check runs Retro and Review in their
+shard order. It retains the archive response and permanent deletion assertions.
 `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
 
@@ -181,6 +183,10 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
+The Verify workflow runs factory checks in three Node test shards. Boss batch,
+restart, repair and delivery checks lead the third shard so failures in that area
+appear early in a smaller, isolated run.
+
 The Verify workflow runs four Flow browser shards. Part `--ci-part=1a` ends with
 investigation flows. Part `--ci-part=1b` keeps Project Discuss, Night Run, and
 the dependent discussion scenarios in their original order. Part `--ci-part=2a`
@@ -201,10 +207,13 @@ scenario offset measures browser-runner setup. GitHub job step timestamps
 provide additional job boundaries. See
 [Investigate's Actions reader](factory-ui.md#factory-github-app-credentials) for readback.
 
-`node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
+`node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --boss-auto-restart --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
 each S3 fixture store, reopens the panel, and requests a refresh while the scan is
 held. It verifies both requests share one scan through the end of pagination.
+The early PR check also replays the Git snapshot ref-directory failure. It checks
+that a metadata read succeeds when another snapshot's cleanup prunes the ref
+directory during creation.
 
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It opens the matching Factory at a dynamically assigned port, shuts that server
@@ -930,6 +939,9 @@ reporter options when it assigns reporters for its own per-case results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+The `boss-batch-queued-merge` repair check waits for the second Merge to report
+that it is queued before checking the saved queue and allowing the first Merge
+to finish.
 Work and local branch verification use the candidate snapshot index to select
 records whose manifest or command path changed. They validate replay arguments
 and run the required named Node cases before the delivery suite. Argument errors
@@ -937,8 +949,10 @@ and missing cases have separate diagnostics, including when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
 checkpoints run through the delivery checks.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
-`node scripts/verify.mjs --work-checks --base <full failed base SHA>`.
-The replay keeps the failed checkpoint's base and strict checks.
+`node scripts/verify.mjs --work-checks --base <full failed base SHA> --checkpoint-only`.
+The replay keeps the failed checkpoint's base, formatting, installation import
+check when applicable, and strict Fallow audit. Other saved PR repair checks run
+through their own records.
 Merge preflight and CI accept the same checkpoint command.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
@@ -1744,6 +1758,9 @@ in the real Issues iframe, verifies that the editor and resize handle are absent
 archives only the checked reports, and opens an issue in the normal Flow view.
 It also checks that open selections retain the bulk editor. All archive fixtures
 are isolated; the user's production closed reports are never moved by this test.
+The deletion assertions wait for the dialog to finish processing before checking
+the reported counts and saved files. The `project-issues-deletion-completion`
+repair check runs Issue Reopen and Project App before replaying this scenario.
 
 The project Issues browser check switches through the visible Open and Closed
 buttons in both directions, verifies that switching clears selection and the
@@ -2039,7 +2056,19 @@ matching receipts. When Merge observes an already-merged PR, it can recover
 passing checks from retained timing evidence for the same target and tree.
 A prepared revision must be tied to the acknowledged final PR head before its
 proof can be reused. Close keeps that source revision and attempt with the
-result, and still requires explicit acceptance of outstanding child checks.
+result.
+
+Closing an individual Boss contribution as **Fixed** requires confirmed
+delivery, acceptance of the issue result, passing required GitHub checks, and
+retained passing evidence for every required focused check on the delivered
+tree. Factory accepts evidence from another commit after it verifies that the
+commit has the same tree and the evidence covers the required check. The rule
+applies to manual and automatic Close. If proof is incomplete, Factory names the
+affected checks or identifies the unavailable evidence, leaves the issue
+Resolved and open, and stops before cleanup. Sequential and stacked masters
+require manual confirmation for outstanding child proof. That confirmation
+applies only to child checks. Historical closure records retain the decisions
+made at the time.
 
 ### Hosted Boss restart recovery proof
 

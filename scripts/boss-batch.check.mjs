@@ -613,15 +613,26 @@ test('published Merge requests integrate in order, then final Merge retests the 
     firstReady.resolve();
     await release.promise;
   });
-  const firstMerge = runMerge(f, world, first, 'first-merge', runs);
+  const firstMerge = runMerge(f, world, first, 'first-merge', runs, { signal: t.signal });
   await Promise.race([firstReady.promise, firstMerge]);
-  const secondMerge = runMerge(f, world, second, 'second-merge', runs);
-  await waitForQueue(f, second.issue);
-  assert.deepEqual(
-    (await current(f)).queue.map(({ issue }) => issue),
-    ['first', 'second']
-  );
-  release.resolve();
+  const secondQueued = Promise.withResolvers();
+  const secondMerge = runMerge(f, world, second, 'second-merge', runs, {
+    signal: t.signal,
+    onProgress(message) {
+      if (message.startsWith('Waiting for the Boss delivery slot:')) secondQueued.resolve();
+    },
+  });
+  const queueTimeout = setTimeout(() => secondQueued.reject(Error('Merge did not request its delivery slot.')), 60_000);
+  try {
+    await Promise.race([secondQueued.promise, secondMerge]);
+    assert.deepEqual(
+      (await current(f)).queue.map(({ issue }) => issue),
+      ['first', 'second']
+    );
+  } finally {
+    clearTimeout(queueTimeout);
+    release.resolve();
+  }
   const [a, b] = await Promise.all([firstMerge, secondMerge]);
   assert.equal(a.summary, 'Integrated into the Boss batch.');
   assert.equal(b.summary, a.summary);

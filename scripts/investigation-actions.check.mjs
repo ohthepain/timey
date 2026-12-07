@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createInvestigationActions, probeInvestigationActions } from './factory-ui/flow-investigation-actions.mjs';
+import { githubAppEnvironmentKeys } from './factory-ui/project-env.mjs';
 
 const repository = 'example/factory';
 const request = { kind: 'run', runId: 46285675698 };
@@ -181,6 +182,14 @@ void test('the Investigate tool cannot choose a different repository or API rout
 
 void test('Investigate reads exact-attempt job phases and retained partial Flow browser timings', async (t) => {
   const { invoke, service } = fixture(t);
+  const inheritedCredentials = githubAppEnvironmentKeys.map((key) => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of inheritedCredentials) {
+      if (value !== undefined) process.env[key] = value;
+    }
+  });
+  for (const key of githubAppEnvironmentKeys) delete process.env[key];
+
   const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },

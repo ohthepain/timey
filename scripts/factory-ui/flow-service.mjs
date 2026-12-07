@@ -225,6 +225,7 @@ import {
   lookupFlowPR,
   observePublicationPR,
   prepareFlowPublication,
+  requireBossFocusedProof,
 } from './flow-delivery.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
 import { openWorkFolder } from './open-issue-work-folder.mjs';
@@ -1736,12 +1737,16 @@ class IssueFlows {
     this.groups.requireIndependent(issue.id);
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
+    const resolution = input.resolution ?? 'fixed';
     requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
     await this.requireSealedBatch(flow);
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
-    if ((input.resolution ?? 'fixed') === 'fixed') await this.requireResolved(issue.id);
-    if (groupChildren(issue).length && (input.resolution ?? 'fixed') === 'fixed') {
+    if (resolution === 'fixed') {
+      await this.requireResolved(issue.id);
+      requireBossFocusedProof(flow, artifact);
+    }
+    if (groupChildren(issue).length && resolution === 'fixed') {
       requireThat(!input.automatic, 'Accept the master issue explicitly before closing its attached sub-issues.');
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
@@ -1756,7 +1761,7 @@ class IssueFlows {
       checkout,
       artifact?.revision,
       artifact?.delivered,
-      { proofRevisions: artifact?.proofRevisions }
+      { proofRevisions: artifact?.proofRevisions, bossFocusedProof: artifact?.bossFocusedProof }
     );
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
@@ -1773,19 +1778,19 @@ class IssueFlows {
       id: randomUUID(),
       startedAt: new Date().toISOString(),
       resolution: input.resolution,
-      ...((input.resolution ?? 'fixed') === 'fixed' && childProof?.length && { childProof }),
+      ...(resolution === 'fixed' && childProof?.length && { childProof }),
       ...(groupProof && {
         groupProof: {
           ...groupProof,
           ...(outstanding.length && {
-            proofDecision: { resolution: input.resolution ?? 'fixed', reason: input.reason?.trim() || null },
+            proofDecision: { resolution, reason: input.reason?.trim() || null },
           }),
         },
       }),
       retro:
         typeof input.runClosureRetro === 'boolean'
           ? input.runClosureRetro
-          : (input.resolution ?? 'fixed') === 'fixed' && requestBlock(flow).data.runRetro === true,
+          : resolution === 'fixed' && requestBlock(flow).data.runRetro === true,
       branches,
     };
     delete flow.autoClose;
