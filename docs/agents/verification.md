@@ -183,6 +183,10 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
+The Verify workflow runs factory checks in three Node test shards. Boss batch,
+restart, repair and delivery checks lead the third shard so failures in that area
+appear early in a smaller, isolated run.
+
 The Verify workflow runs four Flow browser shards. Part `--ci-part=1a` ends with
 investigation flows. Part `--ci-part=1b` keeps Project Discuss, Night Run, and
 the dependent discussion scenarios in their original order. Part `--ci-part=2a`
