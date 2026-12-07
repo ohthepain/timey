@@ -1223,6 +1223,16 @@ The series lists runs from oldest to newest. A dash marks a missing timing,
 which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
 
+The **JavaScript and TypeScript coverage** table in the Verify run summary
+combines the app Vitest tests, both Factory test shards, all four Flow browser
+shards, and the Timey browser check. Download the `verify-coverage` artifact and
+open `index.html` for the file-level report. The artifact also includes LCOV and
+JSON totals. The report counts tracked JavaScript and TypeScript sources in
+`src/`, `domain/`, and `scripts/`, including files the tests never load. It
+excludes `node_modules`, test files, browser test runners, and generated files. Terraform and shell
+checks have their own results in Verify. Missing coverage from a test job marks
+the report incomplete. Coverage has no pass/fail threshold.
+
 Factory formats issue reports when it captures an issue, saves report metadata
 or a lifecycle result, or completes archive. Captured original wording keeps
 its literal whitespace.
@@ -1927,7 +1937,8 @@ this does not establish live model entitlements or output quality.
 
 The PR repair-first step records V8 coverage under `.issues/repair-first-coverage`.
 The early suite's Fallow audit consumes that coverage when the directory exists.
-The parallel test suites run without the early job's coverage settings.
+Verify also includes the replay's available coverage in the report. The parallel
+test suites collect their own coverage and upload it with their suite evidence.
 With no changed repair plan, the focused step skips.
 Work runs affected PR repair checks against its staged verification snapshot.
 It selects a replay when its manifest or a file named in its command changed

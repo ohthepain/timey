@@ -19,7 +19,10 @@ the closure sequence.
 - Retro shows when it collects history, starts the review session, and reviews
   the history. It has a five-minute deadline. A timeout names the step and links
   the evidence index if Retro has exported it.
-- Retro creates follow-ups immediately in the **Retro items** issue folder.
+- Retro uses the [Retro block prompt](../../factory/system/flow/blocks/retro.md)
+  to prioritize fixes for defects that can affect future issues and to require
+  a concrete decision for any investigation. It creates qualifying follow-ups
+  immediately in the **Retro items** issue folder.
   Each follow-up retains its source issue ID. Subsequent blocks receive a sanitized
   snapshot of that issue's report and timestamped attempts from the coordinator,
   including verified retained GitHub response artifacts. They do not need the
