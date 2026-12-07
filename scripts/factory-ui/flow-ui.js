@@ -3050,11 +3050,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
+  function attemptFeedback(attempt) {
+    if (attempt?.status === 'running' && !attempt.inputRequestedAt && !attempt.input) return attempt.feedback;
+  }
+
   function blockDescription(block, style) {
     const receipt = recoveredDelivery(block);
     if (receipt) return recoveredDeliveryDescription(block, receipt);
     const attempt = latest(block);
     if (blockHumanInput(block)) return blockHumanInput(block).message;
+    const feedback = attemptFeedback(attempt);
+    if (isRunning(block) && feedback) return feedback;
     if (isRunning(block) && attempt && !block.readOnly && !attempt.inputRequestedAt)
       return attempt.step || 'Preparing this block.';
     return attempt?.summary || block.prompt || blockContent(block)?.description || style.description;
@@ -3716,6 +3722,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function attemptCard(attempt, index, merge = false) {
     const summary =
+      attemptFeedback(attempt) ||
       attempt.summary ||
       (runningStatuses.has(attempt.status)
         ? 'This block is running. Its output will appear here.'
