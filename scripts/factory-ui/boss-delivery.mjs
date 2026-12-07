@@ -521,7 +521,11 @@ export class BossDelivery {
   noteBatchIssue(issue, closed = false) {
     return this.update((target) => {
       const batch = target.batches?.find((entry) => entry.issue === issue);
-      assertStoreState(batch?.sealedAt, 'BOSS_BATCH_OPEN', 'This Boss batch is not sealed.');
+      assertStoreState(
+        batch && (!closed || batch.delivery),
+        'BOSS_BATCH_UNAVAILABLE',
+        'This Boss batch cannot be marked ready or closed.'
+      );
       batch.issueReady = true;
       if (closed) batch.closed = true;
     });

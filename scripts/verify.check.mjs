@@ -310,9 +310,16 @@ void test('CI assembles passing evidence across rerun jobs only for one exact sn
   assert.equal(summary.checkpoint, 'verification');
   assert.equal(summary.passed, true);
   const browser = summary.checks.find(({ name }) => name === 'browser');
-  assert.equal(readFileSync(browser.log, 'utf8'), Array(4).fill('PASS Flow fixture').join('\n'));
-  assert.equal(browser.artifacts.length, 8);
-  assert.deepEqual(browser.command, ['CI', 'flow-browser-1', 'flow-browser-1b', 'flow-browser-2', 'flow-browser-2b']);
+  assert.equal(readFileSync(browser.log, 'utf8'), Array(5).fill('PASS Flow fixture').join('\n'));
+  assert.equal(browser.artifacts.length, 10);
+  assert.deepEqual(browser.command, [
+    'CI',
+    'flow-browser-1-workspace',
+    'flow-browser-1',
+    'flow-browser-1b',
+    'flow-browser-2',
+    'flow-browser-2b',
+  ]);
   assert.ok(browser.artifacts.every(({ path, sha256 }) => sha256 === digest(readFileSync(path))));
   const factory = summary.checks.find(({ name }) => name === 'factory');
   assert.equal(readFileSync(factory.log, 'utf8'), 'ℹ tests 1\nℹ tests 1');
@@ -723,6 +730,35 @@ test('Work formats issue files and checks Fallow without starting a test suite',
   );
 });
 
+test('a focused Work checkpoint retains formatting and Fallow without replaying other PR checks', (t) => {
+  const { root, git } = auditFixture(t, {
+    'scripts/pr-repair-tests.mjs': 'throw Error("Other PR repair checks started");\n',
+  });
+  const base = git('rev-parse', 'HEAD');
+  mkdirSync(join(root, '.github'), { recursive: true });
+  writeFileSync(join(root, '.github/pr-repair-tests.json'), '{}\n');
+  const run = (...args) =>
+    spawnSync(process.execPath, [resolve('scripts/verify.mjs'), '--work-checks', '--base', base, ...args], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+
+  const work = run();
+  assert.equal(work.status, 1, work.stdout + work.stderr);
+  const compatibility = auditSummary(root).checks.find(({ name }) => name === 'affected-compatibility');
+  assert.match(readFileSync(compatibility.log, 'utf8'), /Other PR repair checks started/);
+
+  const checkpoint = run('--checkpoint-only');
+  assert.equal(checkpoint.status, 0, checkpoint.stdout + checkpoint.stderr);
+  assert.deepEqual(
+    auditSummary(root).checks.map(({ name, passed }) => [name, passed]),
+    [
+      ['format-changed', true],
+      ['fallow', true],
+    ]
+  );
+});
+
 test('Work reports the failed Merge scenario on the committed candidate', (t) => {
   const scenario = 'Merge reconciles and publishes the issue before requesting GitHub readiness';
   const { root, git } = auditFixture(t, {
@@ -978,13 +1014,14 @@ if (part === '--ci-part=1b') process.exitCode = 1;
   assert.equal(result.status, 1);
   assert.equal(factory.passed, true);
   const browsers = summary.checks.filter(({ name }) => name.startsWith('flow-browser-'));
-  assert.equal(browsers.length, 4);
+  assert.equal(browsers.length, 5);
   const parts = browsers.map(({ passed, artifacts }) => [
     JSON.parse(readFileSync(artifacts[0].path, 'utf8')).part,
     passed,
   ]);
   assert.deepEqual(Object.fromEntries(parts), {
-    '--ci-part=1a': true,
+    '--ci-part=1a-workspace': true,
+    '--ci-part=1a-inbox': true,
     '--ci-part=1b': false,
     '--ci-part=2a': true,
     '--ci-part=2b': true,
@@ -1015,7 +1052,7 @@ test('stack verification saves its first failure and keeps the original source a
     `import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-if (process.argv[2] === '--ci-part=1a') throw Error('Fast browser failure');
+if (process.argv[2] === '--ci-part=1a-inbox') throw Error('Fast browser failure');
 if (process.argv[2] === '--ci-part=1b') {
   const deadline = Date.now() + 5000;
   while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);

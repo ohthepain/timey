@@ -1,13 +1,14 @@
 {
   "version": 2,
-  "name": "Boss batch Close retains its child proof through Cleanup",
+  "name": "Boss batch shows open contributions and retains Close proof through Cleanup",
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^Boss batch Close retains its one child with (missing|matching|reused) feature proof$",
+    "--test-name-pattern=^(an open Boss batch has a numbered issue that shows its integrated contributions|Boss batch Close retains its one child with (missing|matching|reused) feature proof)$",
     "scripts/boss-batch.check.mjs"
   ],
   "expectedTests": [
+    "an open Boss batch has a numbered issue that shows its integrated contributions",
     "Boss batch Close retains its one child with missing feature proof",
     "Boss batch Close retains its one child with matching feature proof",
     "Boss batch Close retains its one child with reused feature proof"

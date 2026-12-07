@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Git metadata reads recover when a concurrent snapshot removes the ref directory",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Git metadata reads recover when a concurrent snapshot removes the ref directory$",
+    "scripts/store-git-transaction.check.mjs"
+  ],
+  "expectedTests": ["Git metadata reads recover when a concurrent snapshot removes the ref directory"],
+  "source": {
+    "attemptId": "06e0535d-f2e2-4bc3-83a2-1b5dca6aef15",
+    "checkout": "dc2c163550baf078348e9d8b176067fbeeb4c794",
+    "tree": "d8e7e4e2b99f305b9ba9b8e46cabd140f5aef6d7"
+  }
+}

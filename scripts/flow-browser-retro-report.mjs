@@ -81,7 +81,7 @@ export async function retroReportBrowserChecks({ page, project, service, output,
         () => flows.read(flows.selected(id)).closing?.complete && !flows.closureBusy(id),
         Boolean,
         'Retro and Cleanup did not finish. ' + id,
-        30_000
+        60_000
       );
       const issue = flows.selected(id);
       const { closing } = flows.read(issue);

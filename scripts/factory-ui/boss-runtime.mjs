@@ -140,7 +140,8 @@ function hasPendingWork(batch) {
 }
 
 async function continueBatches(controller, config, boss, target) {
-  const sealed = (target.batches ?? []).filter(hasPendingWork);
+  const batches = target.batches ?? [];
+  const sealed = batches.filter(hasPendingWork);
   await closeDeliveredBatches(
     controller,
     config,
@@ -148,12 +149,11 @@ async function continueBatches(controller, config, boss, target) {
     sealed.filter(({ delivery }) => delivery)
   );
   if (target.hold || Object.keys(target.writes).length) return;
-  const pending = sealed.filter(({ delivery }) => !delivery);
   await prepareBatchIssues(
     controller,
     config,
     boss,
-    pending.filter(({ issueReady }) => !issueReady)
+    batches.filter(({ issueReady, delivery, included }) => !issueReady && !delivery && Object.keys(included).length)
   );
   await startNextBatch(controller, config, boss, target);
 }

@@ -1,9 +1,15 @@
 export const ciSuites = {
   early: { name: 'Early checks', checks: ['fallow', 'typecheck'] },
-  'non-browser-1': { name: 'Non-browser tests (1/2)', checks: ['factory'], factoryShard: '1/2' },
-  'non-browser-2': { name: 'Non-browser tests (2a/2)', checks: ['factory'], factoryShard: '2/2' },
+  'non-browser-1': { name: 'Non-browser tests (1/3)', checks: ['factory'], factoryShard: '1/3' },
+  'non-browser-2': { name: 'Non-browser tests (2/3)', checks: ['factory'], factoryShard: '2/3' },
+  'non-browser-3': { name: 'Non-browser tests (3/3)', checks: ['factory'], factoryShard: '3/3' },
   'non-browser-app': { name: 'Non-browser tests (2b/2)', checks: ['tests', 'build'] },
-  'flow-browser-1': { name: 'Flow browser (1a/2)', checks: ['flow-browser'], flowPart: '1a' },
+  'flow-browser-1-workspace': {
+    name: 'Flow browser (1a workspace/2)',
+    checks: ['flow-browser'],
+    flowPart: '1a-workspace',
+  },
+  'flow-browser-1': { name: 'Flow browser (1a/2)', checks: ['flow-browser'], flowPart: '1a-inbox' },
   'flow-browser-1b': { name: 'Flow browser (1b/2)', checks: ['flow-browser'], flowPart: '1b' },
   'flow-browser-2': { name: 'Flow browser (2a/2)', checks: ['flow-browser'], flowPart: '2a' },
   'flow-browser-2b': { name: 'Flow browser (2b/2)', checks: ['flow-browser'], flowPart: '2b' },

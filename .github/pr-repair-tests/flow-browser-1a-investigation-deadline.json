@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Investigations use ordinary flows and independent retained outputs within the focused replay deadline",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a-inbox",
+    "--issue-annotations",
+    "--merge-repair-rounds",
+    "--investigation-reports",
+    "--investigation-toolbar",
+    "--investigation-flows"
+  ],
+  "environment": { "CI": "true" },
+  "timeoutMs": 240000,
+  "source": {
+    "runId": "47862435870",
+    "jobId": "146781950599",
+    "checkout": "ff2c1a2fff66145b7e804d35ea30f48abf0a4029",
+    "tree": "f1f4da57c5395703ea6d92f89a872d78dc091aee"
+  }
+}
