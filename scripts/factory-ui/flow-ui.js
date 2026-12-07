@@ -346,6 +346,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!issue || location === 'archive' || issue.batchDeliveryPending || grouping?.master) return 'hidden';
     const canPlay = !closed && !issue.readOnly;
     if (canPlay && !autoplay?.userPaused && blocks.some(isRunning)) return 'pause';
+    if (!closed && issue.github && state.view.closurePreview?.resolved) return 'close';
     if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
     if (!canPlay) return 'hidden';
     return blocks.some(routeWasStarted) ? 'resume' : 'start';
@@ -1536,6 +1537,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return state.index.issues?.find(({ id }) => id === issue.id) || issue;
   }
 
+  function issueInputLabel(issue) {
+    return issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : '';
+  }
+
   $('issue-night-run').addEventListener('click', () => navigateWorkspace({ projectTab: 'night' }));
 
   $('app').addEventListener('click', async (event) => {
@@ -1595,7 +1600,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const description = descriptionId
         ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
         : `title="${escape(issue.title)}"`;
-      const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issue.humanInput ? '<span class="issue-input-label">Needs your input</span>' : ''}</span></a>`;
+      const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issueInputLabel(issue)}</span></a>`;
       return locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
         : row;
@@ -1782,6 +1787,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const { issues } = await json('/api/issue-storage?location=archive');
       state.archivedIssues = issues.map((issue) => ({ ...issue, status: 'closed' }));
       renderSidebar();
+      renderIncludedIssues(state.view?.issue?.includedIssues);
     } catch (error) {
       toast(error.message);
     }
@@ -4479,18 +4485,23 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const link = $('issue-boss-batch');
     link.hidden = !batch?.status;
     if (!batch?.status) return;
-    link.textContent = batch.status + ' · Boss batch';
-    link.href = batch.issueReady
-      ? '/?issue=' + encodeURIComponent(batch.issue)
-      : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
+    link.textContent = batch.status + ' · Boss batch' + (batch.number ? ' #' + batch.number : '');
+    if (batch.issueReady || batch.number) link.href = '/?issue=' + encodeURIComponent(batch.issue);
+    else link.removeAttribute('href');
+  }
+
+  function includedIssueRow(issue) {
+    const row = issueIndexRow(issue);
+    const current = row.status ? row : state.archivedIssues?.find(({ id }) => id === issue.id);
+    if (!current) return `<li>${issueLink(issue)}</li>`;
+    const indicator = issueStatusIndicator(current, progressMaster(current), `included-issue-status-${issue.id}`);
+    const icon = indicator.descriptionId ? '' : indicator.icon;
+    return `<li><div>${icon}${issueLink(issue, indicator)}${issueInputLabel(current)}</div></li>`;
   }
 
   function renderIncludedIssues(issues) {
     $('included-issues').hidden = issues === undefined;
-    updateFolderMarkup(
-      $('included-issues-list'),
-      (issues ?? []).map((issue) => `<li>${issueLink(issue)}</li>`).join('')
-    );
+    updateFolderMarkup($('included-issues-list'), (issues ?? []).map(includedIssueRow).join(''));
     const status = $('included-issues-status');
     status.hidden = Boolean(issues?.length);
     status.textContent = issues === null ? 'Recorded membership is unavailable.' : 'No included issues.';

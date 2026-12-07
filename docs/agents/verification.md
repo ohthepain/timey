@@ -76,7 +76,9 @@ request and the Boss's reply stay in the transcript after removing the issue
 from the queue refreshes the chat.
 
 `node scripts/flow-browser.mjs --boss-batch-queues` opens The Boss with two
-batches. It checks every visible entry and status in both queues after a join,
+batches. It checks that the strip above the queues scrolls horizontally at a
+narrow width and shows the newest batch on the left. It checks every visible
+entry and status in both queues after a join,
 status change, and departure in each queue. The page stays open during the six
 updates. The check saves the observed rows in `boss-batch-queues.json`.
 

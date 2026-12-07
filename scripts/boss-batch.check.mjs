@@ -3005,6 +3005,37 @@ test('protected batch branches require their intended GitHub Actions job before 
   await assert.rejects(final.targetFreshnessProtection(), /without bypass/);
 });
 
+test('an open Boss batch has a numbered issue that shows its integrated contributions', async (t) => {
+  const { root, service } = captureFixture(t);
+  const config = { provider: 'github', repository, target, remote: 'origin' };
+  writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+  const flows = createIssueFlows(service);
+  t.after(() => flows.close());
+  await ensureProjectStores(service, { fresh: true });
+  const boss = new BossDelivery(service.projectStores.coordination, repository, target);
+  await boss.enable();
+  const batch = generateBatch('open', { sealedAt: null, reason: null, included: { fixture: { pr: 1 } } });
+  await boss.update((state) => {
+    state.batches = [batch];
+  });
+  await flows.prepareBossBatch(config, batch);
+  await boss.noteBatchIssue(batch.issue);
+  const view = await flows.view(batch.issue);
+  assert.ok(Number.isSafeInteger(view.issue.issueNumber));
+  assert.equal(view.issue.readOnly, true);
+  assert.deepEqual(
+    view.issue.includedIssues.map(({ id }) => id),
+    ['fixture']
+  );
+  await boss.update(({ batches }) => {
+    batches[0].included.later = { pr: 2 };
+  });
+  assert.deepEqual(
+    (await flows.view(batch.issue)).issue.includedIssues.map(({ id }) => id),
+    ['fixture', 'later']
+  );
+});
+
 test('manual Boss batch Merge waits for earlier delivery and prepares an eligible checkout', async (t) => {
   const { root, service } = captureFixture(t);
   const head = git(root, 'rev-parse', 'HEAD');
@@ -3786,7 +3817,7 @@ async function linksFromBoss(t, batches) {
   await new Promise((resolve) => setImmediate(resolve));
   const error = window.document.querySelector('#boss-read-error');
   assert.ok(error.hidden, error.textContent);
-  return [...window.document.querySelectorAll('#boss-targets a')].map((link) => link.getAttribute('href'));
+  return [...window.document.querySelectorAll('#boss-batches a')].map((link) => link.getAttribute('href'));
 }
 
 async function waitForClosure(flows, id) {
