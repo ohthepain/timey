@@ -203,10 +203,13 @@ scenario offset measures browser-runner setup. GitHub job step timestamps
 provide additional job boundaries. See
 [Investigate's Actions reader](factory-ui.md#factory-github-app-credentials) for readback.
 
-`node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --asset-storage`
+`node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --boss-auto-restart --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
 each S3 fixture store, reopens the panel, and requests a refresh while the scan is
 held. It verifies both requests share one scan through the end of pagination.
+The early PR check also replays the Git snapshot ref-directory failure. It checks
+that a metadata read succeeds when another snapshot's cleanup prunes the ref
+directory during creation.
 
 The Timey browser job runs `node scripts/verify.mjs --ci-suite timey-browser --base <base>`.
 It opens the matching Factory at a dynamically assigned port, shuts that server
