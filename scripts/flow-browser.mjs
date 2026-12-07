@@ -1096,6 +1096,8 @@ try {
       output,
       root,
       sourceCommit: candidate.revision,
+      sourceTree: candidate.tree,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     });
     expectedScenarioErrors.set(activeScenario, [
       ['/api/flow-action', attachment.denied.status, attachment.denied.error],

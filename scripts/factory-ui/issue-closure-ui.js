@@ -47,7 +47,7 @@
           approve.textContent = 'Run Cleanup';
         }
         initializeFields(session, closureReasons, sharedQueue);
-        session.heading.insertAdjacentHTML('afterend', closureProofSummary(subIssues, groupProof, decision.issueId));
+        session.heading.insertAdjacentHTML('afterend', closureReviewSummary(subIssues, groupProof, decision.issueId));
         addProofDecision(groupProof);
       } catch (failure) {
         showError(session, failure);
@@ -229,6 +229,13 @@
 
   function hasOutstandingProof({ requirements = [], children = [] }) {
     return requirements.some(({ status }) => status === 'unresolved') || children.some(hasOutstandingProof);
+  }
+
+  function closureReviewSummary(subIssues, groupProof, issueId) {
+    const warning = subIssues?.some(({ removed }) => !removed)
+      ? '<p>Closing as Fixed also closes the attached sub-issues.</p>'
+      : '';
+    return warning + closureProofSummary(subIssues, groupProof, issueId);
   }
 
   function closureProofSummary(subIssues, groupProof, issueId, headingPrefix = 'closure') {
