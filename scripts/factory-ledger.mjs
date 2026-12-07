@@ -11,17 +11,23 @@ import { recordStatusSummary } from './factory-status.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
   readFileSync,
   readlinkSync,
+  readSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { parse } from 'yaml';
 
 const active = new Set(['reserved', 'setup', 'running', 'blocked', 'completed']);
@@ -30,6 +36,26 @@ const digest = (value) => createHash('sha256').update(value).digest('hex');
 const assert = (condition, message) => {
   if (!condition) throw Error(message);
 };
+
+function hashWorktreeDiff(project) {
+  const hash = createHash('sha256');
+  const directory = mkdtempSync(join(tmpdir(), 'timey-worktree-diff-'));
+  try {
+    const fd = openSync(join(directory, 'diff'), 'wx+', 0o600);
+    try {
+      execFileSync('git', ['-C', project, 'diff', 'HEAD', '--binary'], { stdio: ['ignore', fd, 'pipe'] });
+      const buffer = Buffer.alloc(65536);
+      const decoder = new StringDecoder('utf8');
+      for (let offset = 0, count; (count = readSync(fd, buffer, 0, buffer.length, offset)); offset += count)
+        hash.update(decoder.write(buffer.subarray(0, count)));
+      return hash.update(decoder.end());
+    } finally {
+      closeSync(fd);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
 
 function validateRecoveredCode(action) {
   if (!['implement', 'integrate'].includes(action.kind)) return;
@@ -280,8 +306,8 @@ export function factory(project) {
         .map((name) => name + '\0' + readFileSync(join(queue, name), 'utf8'))
         .join('\0')
     ),
-    worktree: digest(
-      git('diff', 'HEAD', '--binary') +
+    worktree: hashWorktreeDiff(project)
+      .update(
         git('ls-files', '--others', '--exclude-standard', '-z')
           .split('\0')
           .filter(Boolean)
@@ -295,7 +321,8 @@ export function factory(project) {
                 : digest(readFileSync(join(root, name))))
           )
           .join('\0')
-    ),
+      )
+      .digest('hex'),
   });
   const mutate = (fn) => {
     try {

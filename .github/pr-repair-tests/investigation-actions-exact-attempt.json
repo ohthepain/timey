@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Investigate reads exact-attempt job phases and retained partial Flow browser timings",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Investigate reads exact-attempt job phases and retained partial Flow browser timings$",
+    "scripts/investigation-actions.check.mjs"
+  ],
+  "expectedTests": ["Investigate reads exact-attempt job phases and retained partial Flow browser timings"],
+  "source": {
+    "attemptId": "06e0535d-f2e2-4bc3-83a2-1b5dca6aef15",
+    "checkout": "4f34b54590ff301b1ecadd6b942d96058a04916c",
+    "tree": "4d2f337242a626d0c55735d1d0689bcebc92dcb0"
+  }
+}

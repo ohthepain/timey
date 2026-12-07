@@ -24,6 +24,7 @@ import {
 import { cancelIssueActionsOnClose } from './issue-action-cancellation.mjs';
 import { groupChildScopes, groupChildren, requireIndependentIssue } from './issue-group.mjs';
 import { afterReportWrite, registeredProjectStores } from './stores/report-access.mjs';
+import { writeGitHubWorkflowField } from './github-workflow-fields.mjs';
 
 export function issueClosurePreview(service, issue, settings = issueDecisionSettings(service.root)) {
   return {
@@ -292,9 +293,13 @@ function recordDecision(
     prepareClosureReview(service.root, issue, result.closure, artifact);
     const publishedMove = moveTo && registeredProjectStores(service.root);
     const preparation = flowReopen ? service.flows.prepareReopenedFlow({ issueId: id }) : undefined;
-    const review = afterReportWrite(preparation, () =>
-      appendReview(service.root, issue, result, run, evidence, target, publishedMove ? { location: moveTo } : {})
-    );
+    const review = afterReportWrite(preparation, () => {
+      const publish = () =>
+        appendReview(service.root, issue, result, run, evidence, target, publishedMove ? { location: moveTo } : {});
+      if (!issue.github_issue?.workflow) return publish();
+      const state = result.closure ? 'closed' : 'open';
+      return writeGitHubWorkflowField(service, issue, 'state', state).then(publish);
+    });
     return afterReportWrite(
       review,
       () => {

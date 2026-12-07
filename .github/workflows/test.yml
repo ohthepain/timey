@@ -40,7 +40,7 @@ jobs:
           base: ${{ env.AUDIT_BASE }}
 
   non-browser-1:
-    name: Non-browser tests (1/2)
+    name: Non-browser tests (1/3)
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -57,7 +57,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   non-browser-2:
-    name: Non-browser tests (2a/2)
+    name: Non-browser tests (2/3)
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -71,6 +71,23 @@ jobs:
         id: verify
         with:
           suite: non-browser-2
+          base: ${{ needs.early.outputs.base }}
+
+  non-browser-3:
+    name: Non-browser tests (3/3)
+    needs: early
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      duration-ms: ${{ steps.verify.outputs.duration-ms }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/verify-suite
+        id: verify
+        with:
+          suite: non-browser-3
           base: ${{ needs.early.outputs.base }}
 
   non-browser-app:
@@ -181,6 +198,7 @@ jobs:
         early,
         non-browser-1,
         non-browser-2,
+        non-browser-3,
         non-browser-app,
         flow-browser-1,
         flow-browser-1b,
@@ -227,6 +245,7 @@ jobs:
           process.exitCode = Number(suites.some(([, { result }]) => result !== 'success'));
           JS
       - name: Select evidence from the suite job outputs
+        if: ${{ !cancelled() }}
         id: evidence
         env:
           SUITES: ${{ toJSON(needs) }}
@@ -239,7 +258,7 @@ jobs:
           if (ids.length) appendFileSync(process.env.GITHUB_OUTPUT, 'ids=' + ids.join(',') + '\n');
           JS
       - name: Download suite evidence
-        if: steps.evidence.outputs.ids != ''
+        if: ${{ !cancelled() && steps.evidence.outputs.ids != '' }}
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ steps.evidence.outputs.ids }}
@@ -254,8 +273,33 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: verification-evidence
-          path: .issues/evidence/
+          path: |
+            .issues/evidence/
+            !.issues/evidence/coverage/**
           include-hidden-files: true
+          overwrite: true
+          if-no-files-found: ignore
+      - name: Set up pnpm for coverage reporting
+        if: ${{ !cancelled() && steps.evidence.outputs.ids != '' }}
+        id: coverage-pnpm
+        continue-on-error: true
+        uses: pnpm/action-setup@v4
+      - name: Report test coverage
+        if: ${{ !cancelled() && steps.coverage-pnpm.outcome == 'success' }}
+        id: coverage
+        continue-on-error: true
+        env:
+          SUITES: ${{ toJSON(needs) }}
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/verify-ci-coverage.mjs .issues/evidence/coverage coverage
+      - name: Preserve test coverage report
+        if: ${{ !cancelled() && steps.coverage.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-coverage
+          path: coverage/
           overwrite: true
           if-no-files-found: ignore
   terraform:

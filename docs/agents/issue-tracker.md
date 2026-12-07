@@ -171,5 +171,6 @@ Project-specific reasons live in the Closed reasons table in
 
 When the user accepts a master issue as Fixed, Flow closes the attached
 sub-issues with the **Fixed by** reason. Each sub-issue uses the existing Closed
-state and links to the master. See
+state and links to the master. For other closure reasons, Flow closes the
+attached sub-issues of a single-run master with the same reason. See
 [acceptance through a master issue](../adr/0014-accept-sub-issues-through-the-master.md).

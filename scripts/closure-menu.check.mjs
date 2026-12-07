@@ -10,6 +10,7 @@ import { readQueue } from './factory-ui/data.mjs';
 import { decisionBasis } from './factory-ui/recorded-result.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { makeBlock } from './factory-ui/flow-store.mjs';
+import { projectHomeStats } from './factory-ui/project-home-stats.mjs';
 import { reportedLiveProofRequirements, saveLiveProof } from './factory-ui/flow-live-proof.mjs';
 import { digest } from './factory-ui/common.mjs';
 
@@ -248,6 +249,7 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
       [
         'autonomy: ask',
         'issue_group:',
+        '  stacked: true',
         '  children:',
         ...children.map(
           (child) => `    - id: ${child.id}\n      title: ${child.title}\n      requestedProof: ${child.requestedProof}`
@@ -393,6 +395,138 @@ test('Close shows prior verdicts, candidate trees, and outstanding child proof',
       close: close.result,
     })
   );
+});
+
+test('a single-run master closes without accepting its child’s outstanding live proof', async (t) => {
+  const { root, git, service } = captureFixture(t);
+  const id = '20261025-existing';
+  const childId = '20261025-live';
+  const check = 'Observe protected Retry on a disposable PR.';
+  const report = join(root, '.issues', id + '.md');
+  writeFileSync(
+    report,
+    readFileSync(report, 'utf8').replace(
+      'autonomy: ask\n',
+      `autonomy: ask\nissue_group:\n  children:\n    - id: ${childId}\n      title: Child issue\n      requestedProof: ${check}\n`
+    )
+  );
+  writeFileSync(
+    join(root, '.issues', childId + '.md'),
+    `---\nid: ${childId}\ntitle: Child issue\nstate: backlog\n---\n`
+  );
+  const flows = (service.flows = createIssueFlows(service, {
+    executor: {
+      async run() {
+        return { summary: 'Fixture cleanup finished.' };
+      },
+      close() {},
+    },
+  }));
+  t.after(() => flows.close());
+  const issue = flows.selected(id);
+  const flow = flows.read(issue);
+  const work = flow.blocks.find(({ kind }) => kind === 'work') ?? makeBlock('work');
+  if (!flow.blocks.includes(work)) flow.blocks.push(work);
+  work.attempts.push({
+    id: 'prior-work',
+    status: 'completed',
+    result: {
+      liveProofRequirements: reportedLiveProofRequirements(
+        { issue },
+        { liveProofRequirements: [{ id: childId, check }] }
+      ),
+    },
+  });
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const merge = flow.blocks.find(({ kind }) => kind === 'merge') ?? makeBlock('merge', [work.id]);
+  if (!flow.blocks.includes(merge)) flow.blocks.push(merge);
+  const receiptPath = join(root, '.issues', 'pre-upgrade-receipt.json');
+  const hostedCheck = 'Review the hosted CI jobs for the master.';
+  const receipt = JSON.stringify({
+    candidate: { commit: head, tree },
+    workProof: {
+      attempts: [],
+      hostedProof: [{ check: hostedCheck, status: 'missing' }],
+      requirements: [{ id: childId, check, status: 'unresolved' }],
+    },
+  });
+  writeFileSync(receiptPath, receipt);
+  merge.attempts.push({
+    id: 'merged',
+    status: 'completed',
+    result: {
+      pr: 9,
+      head,
+      revision: head,
+      tree,
+      branch: flow.target.branch,
+      deliveryReceipt: { path: receiptPath, sha256: digest(receipt) },
+    },
+  });
+  await flows.store.save(flow, flow.revision);
+
+  const view = await flows.view(id);
+  const { panel, ui } = await closureDialogFixture(t);
+  await ui.open(() => ({ ...view.closurePreview, flowRevision: view.flow.revision, suggestedResolution: 'fixed' }));
+  await flows.closeWithReason(ui.decision(), { revision: head, checkout: root, evidence: [] });
+  await flows.closureTasks.get(id);
+  assert.equal(flows.selected(id).closed, true);
+  const child = flows.selected(childId);
+  assert.equal(child.closure.reason, 'fixed-by');
+  assert.equal(child.closure.fixed_by, id);
+  assert.equal(projectHomeStats(root).closed, 2);
+  assert.deepEqual(
+    child.closure.proof.requirements.map(({ check, status }) => ({ check, status })),
+    [{ check, status: 'unresolved' }]
+  );
+  assert.match(panel.textContent, /Child issue/);
+  assert.ok(panel.textContent.includes(hostedCheck));
+  assert.doesNotMatch(panel.textContent, /Observe protected Retry|Outstanding proof|outstanding child proof/i);
+});
+
+test('closing a single-run master counts its attached sub-issue as closed', async (t) => {
+  const { root, service } = captureFixture(t);
+  const id = '20261025-existing';
+  const childId = '20261025-attached';
+  const detachedId = '20261025-detached';
+  const report = join(root, '.issues', id + '.md');
+  writeFileSync(
+    report,
+    readFileSync(report, 'utf8').replace(
+      'autonomy: ask\n',
+      `autonomy: ask\nissue_group:\n  children:\n    - id: ${childId}\n      title: Attached issue\n    - id: ${detachedId}\n      title: Detached issue\n      detachedAt: 2026-10-25T10:00:00Z\n`
+    )
+  );
+  writeFileSync(
+    join(root, '.issues', childId + '.md'),
+    `---\nid: ${childId}\ntitle: Attached issue\nstate: backlog\n---\n`
+  );
+  writeFileSync(
+    join(root, '.issues', detachedId + '.md'),
+    `---\nid: ${detachedId}\ntitle: Detached issue\nstate: backlog\n---\n`
+  );
+  const flows = (service.flows = createIssueFlows(service, {
+    executor: {
+      async run() {
+        return { summary: 'Fixture cleanup finished.' };
+      },
+      close() {},
+    },
+  }));
+  const { closurePreview, flow } = await flows.view(id);
+  const { ui } = await closureDialogFixture(t);
+  await ui.open(() => ({ ...closurePreview, flowRevision: flow.revision, suggestedResolution: 'wont-do' }));
+  await flows.closeWithReason(ui.decision());
+  await flows.closureTasks.get(id);
+
+  assert.equal(projectHomeStats(root).closed, 2, 'The master and sub-issue each count as closed.');
+  const child = flows.selected(childId);
+  assert.equal(child.location, 'closed');
+  assert.equal(child.closure.reason, 'wont-do');
+  assert.equal(child.closure.closed_by, id);
+  assert.equal(child.closure.at, flows.selected(id).closure.at);
+  assert.equal(flows.selected(detachedId).location, 'open');
 });
 
 test('Close shows the outstanding timing requirement or matching replay commands', async (t) => {

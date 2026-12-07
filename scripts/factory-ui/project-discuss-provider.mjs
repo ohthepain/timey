@@ -16,6 +16,7 @@ import { chatProgressInstructions } from './chat-progress.mjs';
 import { extractMarkdownEdit, markdownInstructions } from './markdown-discuss.mjs';
 
 const nightPlanSkill = fileURLToPath(new URL('../../factory/system/skills/plan-night-run/SKILL.md', import.meta.url));
+const folderRemovalTools = new Set(['folder_remove_preview', 'folder_remove']);
 const writerRechecks = 45;
 const waitForWriter = (signal) => delay(2000, undefined, { signal });
 
@@ -43,9 +44,15 @@ function discussionPrompt(session, message, context, tools, skills) {
   parts.push(
     nextPromptInstructions,
     'Available tools: ' + JSON.stringify(tools) + '. Available skills: ' + JSON.stringify(skills) + '.',
+    folderRemovalInstructions(tools),
     'Append a fenced timey-recommendations JSON object with a recommendations array. For note discussion include grillingComplete: true once the selected grilling work is finished.'
   );
   return parts.filter(Boolean).join('\n\n');
+}
+
+function folderRemovalInstructions(tools) {
+  if (tools.includes('folder_remove'))
+    return 'In Codex, call the folder removal tools through the timey_chat MCP server.';
 }
 
 function editorInstructions(message) {
@@ -134,7 +141,7 @@ class ProjectDiscussProvider {
         beforeNoteChange: (input) => this.beforeNoteChange(input),
         annotationActor: () => ({ kind: 'chat', id: this.active?.session.id }),
       });
-    this.connection = options.connection || new DiscussConnection({ experimentalApi: true, root: service.root });
+    this.connection = options.connection || this.createCodexConnection();
     this.connection.toolHandler = (params) => this.invokeTool(params);
     this.connection.onEvent = (event) => this.event(event);
     this.active = null;
@@ -244,6 +251,25 @@ class ProjectDiscussProvider {
         name.startsWith('night_plan_') === (session.ownership?.kind === 'night') &&
         (name !== 'issue_folder_create' || !session.ownership)
     );
+  }
+
+  createCodexConnection() {
+    return new DiscussConnection({
+      experimentalApi: true,
+      root: this.service.root,
+      mcpTools: () => ({
+        definitions: this.tools.definitions.filter(({ name }) => folderRemovalTools.has(name)),
+        invoke: (name, input) => this.invokeFolderRemovalTool(name, input),
+      }),
+    });
+  }
+
+  invokeFolderRemovalTool(name, input) {
+    requireThat(
+      this.active && folderRemovalTools.has(name) && this.turnTools(this.active.session).includes(name),
+      'This action is unavailable in this conversation.'
+    );
+    return this.tools.invoke(name, input);
   }
   allowsIssueAction({ issueId, action }) {
     if (!['play', 'approve-issue', 'continue', 'start', 'stop', 'pause', 'rename-issue'].includes(action)) return false;
@@ -373,7 +399,7 @@ class ProjectDiscussProvider {
     this.connection.close();
     this.connection =
       target === 'codex'
-        ? new DiscussConnection({ experimentalApi: true, root: this.service.root })
+        ? this.createCodexConnection()
         : new NativeAgentConnection({
             root: this.service.root,
             model: settings.model,
@@ -438,7 +464,11 @@ class ProjectDiscussProvider {
         'Project chat creation is uncertain. Reconcile the original chat before retrying.'
       );
       this.retain({ startup: { status: 'starting' } });
-      const dynamicTools = this.tools.definitions.filter(({ name }) => this.turnTools(session).includes(name));
+      const dynamicTools = this.tools.definitions.filter(
+        ({ name }) =>
+          this.turnTools(session).includes(name) &&
+          !(connection instanceof DiscussConnection && folderRemovalTools.has(name))
+      );
       const { thread } = await connection.call(
         'thread/start',
         {

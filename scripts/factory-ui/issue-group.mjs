@@ -4,6 +4,12 @@ import { requireThat } from './common.mjs';
 import { readSnapshot, snapshotIssueIndex } from './stores/snapshots.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 
+export const singleRunMaster = ({ issue_group: group }) => Boolean(group && !group.stacked && !group.sequential);
+
+export function closesAttachedSubIssues(master) {
+  return master.closed && master.closure && (master.closure.reason === 'fixed' || singleRunMaster(master));
+}
+
 export function groupChildScopes({ issue_group: { childScopes, children = [] } = {} }) {
   return childScopes ?? children;
 }

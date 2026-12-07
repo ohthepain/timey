@@ -17,6 +17,13 @@ A new inquiry creates a run. Output-only executions stay attached to their sourc
 run. Retry preserves publication identity and saved issue receipts even if a skill
 is replaced. A deliberate generation receives a fresh publication identity.
 
+A completed inquiry on an Investigation master has one passing verdict for each
+attached sub-issue. The read-only worker returns verdicts in its `flow-result`.
+Factory saves them as hashed proof and shows each observation with its sub-issue.
+An inquiry stays blocked when any verdict is missing, invalid, or unmet. Valid
+observations remain available for review and retry. For older attempts with inline
+verdicts, Factory reads them from the retained response after verifying its digest.
+
 For historical Merge investigations, Factory resolves named attempt IDs,
 canonical issue links, and PR numbers with a matching saved GitHub observation.
 It reads the timings and finish receipts from the coordinator and gives

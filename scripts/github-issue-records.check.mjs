@@ -104,6 +104,32 @@ function recover(bridge, github, changes = {}) {
   });
 }
 
+test('backs a GitHub workflow with the configured store without replacing its source', async (t) => {
+  const cache = join(process.cwd(), '.cache');
+  mkdirSync(cache, { recursive: true });
+  const root = mkdtempSync(join(cache, 'github-issue-workflow-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { bridge, stores } = await project(t, root);
+  const folder = createIssueFolderSettings(root, 'GitHub Work', { githubRepository: 'example/project' });
+  const issue = {
+    node_id: 'workflow-issue',
+    repository: 'example/project',
+    number: 31,
+    title: 'Update the menu',
+    body: 'Full GitHub description.',
+    state: 'open',
+    created_at: created,
+    updated_at: created,
+  };
+  const id = await bridge.openWorkflow(issue, folder);
+  const saved = await stores.readIssue(id);
+  assert.equal(reportMetadata(saved.report).github_issue.id, issue.node_id);
+  assert.equal(reportMetadata(saved.report).folder_id, folder.id);
+  assert.equal(await bridge.openWorkflow({ ...issue, title: 'Updated on GitHub' }, folder), id);
+  assert.equal(reportMetadata((await stores.readIssue(id)).report).title, 'Updated on GitHub');
+  assert.equal(bridge.list().records.length, 1);
+});
+
 test('reconstructs Factory group, issue fields, and edited comments from GitHub after retiring the local reports', async (t) => {
   const cache = join(process.cwd(), '.cache');
   mkdirSync(cache, { recursive: true });
