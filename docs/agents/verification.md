@@ -937,8 +937,10 @@ and missing cases have separate diagnostics, including when Node exits zero
 after running only the remaining cases. Browser sequences and nested Work
 checkpoints run through the delivery checks.
 For a failed formatting or Fallow checkpoint, a version 2 record can replay
-`node scripts/verify.mjs --work-checks --base <full failed base SHA>`.
-The replay keeps the failed checkpoint's base and strict checks.
+`node scripts/verify.mjs --work-checks --base <full failed base SHA> --checkpoint-only`.
+The replay keeps the failed checkpoint's base, formatting, installation import
+check when applicable, and strict Fallow audit. Other saved PR repair checks run
+through their own records.
 Merge preflight and CI accept the same checkpoint command.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
