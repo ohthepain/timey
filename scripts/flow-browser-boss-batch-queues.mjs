@@ -37,7 +37,7 @@ async function prepareBatches(boss) {
 }
 
 function visibleQueues(page, batches) {
-  return page.locator('#boss-targets').evaluate((targets, batchIssues) => {
+  return page.locator('#boss-batches').evaluate((targets, batchIssues) => {
     function queue(batchIssue, name) {
       const batch = targets.querySelector('#boss-batch-' + batchIssue);
       const section = batch?.querySelector(`section[aria-label="${name} queue"]`);
@@ -59,6 +59,30 @@ function visibleQueues(page, batches) {
       ])
     );
   }, batches);
+}
+
+async function assertBatchStrip(page, batches) {
+  const strip = page.getByRole('region', { name: 'Boss batches' });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 600, height: viewport.height });
+  try {
+    await strip.waitFor();
+    const layout = await strip.evaluate((element) => {
+      const [first, second] = element.children;
+      const bounds = element.getBoundingClientRect();
+      const startsAtLeft = first.getBoundingClientRect().left < second.getBoundingClientRect().left;
+      const aboveQueues = bounds.bottom <= document.querySelector('#project-boss').getBoundingClientRect().top;
+      element.scrollLeft = element.scrollWidth;
+      return { ids: [first.id, second.id], startsAtLeft, aboveQueues, scrollLeft: element.scrollLeft };
+    });
+    assert.deepEqual(
+      layout.ids,
+      [batches.affected, batches.other].map((issue) => 'boss-batch-' + issue)
+    );
+    assert.ok(layout.startsAtLeft && layout.aboveQueues && layout.scrollLeft > 0, JSON.stringify(layout));
+  } finally {
+    await page.setViewportSize(viewport);
+  }
 }
 
 async function observeUpdates({ boss, run, request, session, page, poll, screenshot, batches }) {
@@ -106,6 +130,7 @@ export async function bossBatchQueueBrowserChecks({ page, service, poll, screens
     await request(stableRun);
     await request(otherRun);
     await page.goto('/?projectTab=boss');
+    await assertBatchStrip(page, batches);
     const observed = await observeUpdates({ boss, run, request, session, page, poll, screenshot, batches });
     writeFileSync(
       join(output, 'boss-batch-queues.json'),

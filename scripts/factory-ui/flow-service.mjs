@@ -1085,6 +1085,18 @@ class IssueFlows {
     if (flow.bossContribution || savedBatch || deliveryTarget(flow).branch === bossBatchTarget)
       return bossContributionForIssue(mergeTargets.get(bossBatchTarget), flow.issueId) ?? savedBatch;
   }
+  async bossBatchView(flow, { mergeTargets }, issues) {
+    const batch =
+      flow.bossBatch &&
+      mergeTargets
+        .get(bossBatchTarget)
+        ?.batches?.find((entry) => entry.issue === flow.issueId && entry.id === flow.bossBatch);
+    if (!batch || batch.sealedAt) return { membershipFlow: await this.withBossContributions(flow) };
+    return {
+      membershipFlow: { ...flow, bossContributions: openBatchContributions(batch, issues) },
+      openBatchState: { readOnly: true, batchDeliveryPending: true, readOnlyReason: openBatchMessage },
+    };
+  }
   projectExecution(row, issue, flow, queues, contribution = this.viewBossContribution(flow, queues)) {
     if (issue.closed || issue.state === 'needs-approval') return;
     const delivered = this.issueDelivered(issue, flow, contribution);
@@ -1269,7 +1281,7 @@ class IssueFlows {
     const savedFlow = delivery.flow;
     const bossBatch = this.viewBossContribution(savedFlow, queues);
     const resolved = await this.issueResolved(issue, readFlow(issue), { bossBatch });
-    const membershipFlow = await this.withBossContributions(savedFlow);
+    const { membershipFlow, openBatchState } = await this.bossBatchView(savedFlow, queues, issues);
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
     assignBlockSkills(flow, catalog, issueSettings);
@@ -1320,7 +1332,8 @@ class IssueFlows {
         badges: selectedRow.badges,
         incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow, bossBatch),
-        bossBatch: visibleBossContribution(bossBatch),
+        ...openBatchState,
+        bossBatch: visibleBossContribution(bossBatch, issues),
         includedIssues: includedBossIssues(membershipFlow),
         closure: issue.closure,
       },
@@ -1562,6 +1575,7 @@ class IssueFlows {
     const issue = this.selected(id);
     const flow = await this.refreshMergeState(issue, this.read(issue));
     requireThat(!mergedDelivery(flow), mergedIssueMessage);
+    await this.requireSealedBatch(flow);
   }
   async actionFlow(issue, input, catalog) {
     if (input.action === 'open-block') return this.refreshMergeState(issue, this.read(issue, catalog));
@@ -1670,6 +1684,15 @@ class IssueFlows {
   closureBusy(id) {
     return this.active.has(id) || this.closureTasks.has(id);
   }
+  async requireSealedBatch(flow) {
+    if (!flow.bossBatch) return;
+    const { projectStores, root } = this.service;
+    const config = bossDeliveryConfig(root);
+    if (!config || !projectStores?.coordination) return;
+    const boss = new BossDelivery(projectStores.coordination, config.repository, deliveryTarget(flow).branch);
+    const batch = await boss.batch(flow.issueId);
+    requireThat(!batch || batch.sealedAt, openBatchMessage);
+  }
   async withBossContributions(flow) {
     if (!flow.bossBatch || bossContributions(flow)) return flow;
     const { projectStores, storeStatus, root } = this.service;
@@ -1714,6 +1737,7 @@ class IssueFlows {
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
     requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
+    await this.requireSealedBatch(flow);
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
     if ((input.resolution ?? 'fixed') === 'fixed') await this.requireResolved(issue.id);
@@ -1949,7 +1973,10 @@ class IssueFlows {
     this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId: id });
     this.service.ownServer();
     const workspace = await prepareBatchWorkspace(this.service, flow, config, batch);
-    if (!flow.workspace) flow = await this.store.save({ ...flow, workspace }, flow.revision);
+    if (!flow.workspace) {
+      const membershipFlow = flow.bossContributions ? flow : await this.withBossContributions(flow);
+      flow = await this.store.save({ ...membershipFlow, workspace }, flow.revision);
+    }
     return this.start(
       issue,
       flow,
@@ -5296,10 +5323,20 @@ function selectedHumanInput(issue, flow, agentApproval, workspace, active) {
   return pending && pending.token === input?.token ? input : (pending ?? null);
 }
 
-function visibleBossContribution(batch) {
+const openBatchMessage = 'This Boss batch is still accepting contributions.';
+
+function openBatchContributions(batch, issues) {
+  return Object.entries(batch.included).map(([id, { pr }]) => {
+    const issue = issues.find((entry) => entry.id === id);
+    return { id, pr, title: issue?.title ?? id, number: issue?.issueNumber };
+  });
+}
+
+function visibleBossContribution(batch, issues) {
   if (!batch) return batch;
   const { delivery: _delivery, ...status } = batch;
-  return status;
+  const number = issues.find(({ id }) => id === batch.issue)?.issueNumber;
+  return number ? { ...status, number } : status;
 }
 
 function issueExecutionStatus({ issue, row, flow, delivered, contribution, run, merge }) {

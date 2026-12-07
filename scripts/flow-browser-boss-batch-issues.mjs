@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
+import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 
-const batch = { id: '20261203-included-boss-batch', title: 'Boss batch membership fixture' };
+const batch = { id: '20261203-included-boss-batch', title: 'Boss batch membership fixture', number: 9099 };
 const contributions = Array.from({ length: 101 }, (_, index) => ({
   id: '20261203-included-boss-issue-' + index,
   title: 'Batch contribution ' + (index + 1),
@@ -39,6 +41,7 @@ async function seedBatch(service, project) {
   await service.flows.store.save(flow, flow.revision);
   const regularFlow = service.flows.read(service.flows.selected(regularIssue.id));
   regularFlow.destination = { branch: 'dev', pr: 126, url: 'https://github.com/test/fixture/pull/126' };
+  regularFlow.bossContribution = { batchId: flow.bossBatch, branch: 'boss/batch/' + flow.bossBatch };
   await service.flows.store.save(regularFlow, regularFlow.revision);
 }
 
@@ -113,6 +116,25 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   assert.equal(opened.title, `#${regularIssue.number} - ${regularIssue.title}`);
   assert.deepEqual(opened.pullRequests, ['PR#126']);
   await screenshot('boss-batch-included-issue-opened');
+  const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', bossBatchTarget);
+  await boss.enable();
+  await boss.update((target) => {
+    target.queue = [{ issue: 'paused-contribution', attempt: 'paused-merge', state: 'paused' }];
+    target.batches = [
+      {
+        id: 'included-issues-fixture',
+        issue: batch.id,
+        branch: 'boss/batch/included-issues-fixture',
+        issueReady: true,
+        included: Object.fromEntries(contributions.map(({ id, pr }) => [id, { pr }])),
+      },
+    ];
+  });
+  await page.reload();
+  const batchLink = page.getByRole('link', { name: `Integrated · Boss batch #${batch.number}`, exact: true });
+  await batchLink.click();
+  await page.waitForURL((url) => url.searchParams.get('issue') === batch.id);
+  await heading.waitFor({ state: 'visible' });
   writeFileSync(
     join(output, 'boss-batch-included-issues.json'),
     JSON.stringify({ candidate, batch, directUrl, rendered, contributionPRs, opened }, null, 2) + '\n'

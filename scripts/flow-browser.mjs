@@ -1076,6 +1076,7 @@ try {
     folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command })
   );
   await check(flowBrowserScenarioNames['--github-issues'], () => {
+    ensureFixtureLifecycle();
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
     return gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot });
   });

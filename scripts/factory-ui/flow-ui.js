@@ -346,6 +346,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!issue || location === 'archive' || issue.batchDeliveryPending || grouping?.master) return 'hidden';
     const canPlay = !closed && !issue.readOnly;
     if (canPlay && !autoplay?.userPaused && blocks.some(isRunning)) return 'pause';
+    if (!closed && issue.github && state.view.closurePreview?.resolved) return 'close';
     if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
     if (!canPlay) return 'hidden';
     return blocks.some(routeWasStarted) ? 'resume' : 'start';
@@ -4479,10 +4480,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const link = $('issue-boss-batch');
     link.hidden = !batch?.status;
     if (!batch?.status) return;
-    link.textContent = batch.status + ' · Boss batch';
-    link.href = batch.issueReady
-      ? '/?issue=' + encodeURIComponent(batch.issue)
-      : '/?projectTab=boss&operation=boss-batch-' + encodeURIComponent(batch.issue);
+    link.textContent = batch.status + ' · Boss batch' + (batch.number ? ' #' + batch.number : '');
+    if (batch.issueReady || batch.number) link.href = '/?issue=' + encodeURIComponent(batch.issue);
+    else link.removeAttribute('href');
   }
 
   function renderIncludedIssues(issues) {
