@@ -98,7 +98,7 @@ import { fetchIssueTarget, mergeIssueTarget } from './flow-update-branch.mjs';
 import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
 import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
-import { pendingIssueMerge, recordLocalMergeConflict } from './flow-merge-state.mjs';
+import { pendingIssueMerge, recordLocalMergeConflict, stagedTargetMergeTree } from './flow-merge-state.mjs';
 import { mergeConflictJournal, requireConflictResolution } from './flow-merge-conflicts.mjs';
 import {
   commitIdentity,
@@ -189,19 +189,30 @@ async function requireFreshCandidateTarget(ctx, workspace, invoke, state) {
 
 async function synchronize(workspace, target, invoke, prepare, state) {
   const pendingMerge = pendingIssueMerge(workspace.checkout);
-  if (pendingMerge) {
-    requireThat(
-      includesCommit(workspace, target, pendingMerge.target),
-      'The checkout has a different merge in progress. Reconcile it before retrying.'
-    );
-    await recordLocalMergeConflict(state.telemetry, workspace.checkout);
-    state.comparisonTarget = pendingMerge.target;
-    throw targetConflict(state.conflicts.capture(workspace.checkout, pendingMerge, true));
-  }
-  if (includesCommit(workspace, headOf(workspace), target)) return;
+  if (pendingMerge) return resumeTargetConflict(workspace, target, pendingMerge, state);
+  const head = headOf(workspace);
+  if (includesCommit(workspace, head, target)) return;
   requireThat(cleanCheckout(workspace), 'Preserve checkout changes in a commit before merging the target branch.');
-  await prepare();
-  await mergeTarget(workspace, target, invoke, state);
+  await prepare('batch-sync-dependencies');
+  if (state.batchFinal) requireTargetMergeStart(workspace, head);
+  await mergeTarget(workspace, { branch: workspace.branch, head, target }, invoke, prepare, state);
+}
+
+async function resumeTargetConflict(workspace, target, pendingMerge, state) {
+  requireThat(
+    includesCommit(workspace, target, pendingMerge.target),
+    'The checkout has a different merge in progress. Reconcile it before retrying.'
+  );
+  await recordLocalMergeConflict(state.telemetry, workspace.checkout);
+  state.comparisonTarget = pendingMerge.target;
+  const conflict = state.conflicts.capture(workspace.checkout, pendingMerge, true);
+  if (state.batchFinal && !conflict) throw unownedTargetMerge();
+  throw targetConflict(conflict);
+}
+
+function requireTargetMergeStart(workspace, head) {
+  if (pendingIssueMerge(workspace.checkout)) throw unownedTargetMerge();
+  requireCleanCandidate(workspace, head);
 }
 
 function targetConflict(conflict, error) {
@@ -211,7 +222,8 @@ function targetConflict(conflict, error) {
   );
 }
 
-async function mergeTarget({ checkout }, target, invoke, state) {
+async function mergeTarget({ checkout }, identity, invoke, prepare, state) {
+  const { target } = identity;
   try {
     await mergeIssueTarget(
       checkout,
@@ -225,13 +237,45 @@ async function mergeTarget({ checkout }, target, invoke, state) {
       state.telemetry
     );
   } catch (error) {
-    if (!/^FAIL fallow: /m.test(error.commandOutput ?? '')) throw error;
-    throw repairableBlocker(
-      'target-conflict',
-      'Fallow blocked the target merge commit. Fix the findings in the staged merge and commit it.',
-      error.evidence
-    );
+    if (state.batchFinal && stagedDependencyMismatch(error))
+      return completeStagedTargetMerge(checkout, identity, invoke, prepare, error);
+    throwTargetCommitFailure(error);
   }
+}
+
+function stagedDependencyMismatch(error) {
+  return /^Execution preflight: installed dependencies do not match the snapshot lockfile\. Run pnpm install --frozen-lockfile\b/m.test(
+    error.commandOutput ?? ''
+  );
+}
+
+function unownedTargetMerge(cause) {
+  return Error(
+    'Cannot confirm the staged target merge and index still belong to this attempt. Reconcile the retained checkout before retrying.',
+    { cause }
+  );
+}
+
+async function completeStagedTargetMerge(checkout, identity, invoke, prepare, mergeError) {
+  const tree = stagedTargetMergeTree(checkout, identity);
+  if (!tree) throw unownedTargetMerge(mergeError);
+  try {
+    await prepare('batch-merged-lock-dependencies');
+  } catch (error) {
+    error.message = 'Could not install dependencies for the staged target lockfile. ' + error.message;
+    throw error;
+  }
+  if (stagedTargetMergeTree(checkout, identity) !== tree) throw unownedTargetMerge(mergeError);
+  await invoke('git', ['commit', '--no-edit']).catch(throwTargetCommitFailure);
+}
+
+function throwTargetCommitFailure(error) {
+  if (!/^FAIL fallow: /m.test(error.commandOutput ?? '')) throw error;
+  throw repairableBlocker(
+    'target-conflict',
+    'Fallow blocked the target merge commit. Fix the findings in the staged merge and commit it.',
+    error.evidence
+  );
 }
 
 function repairKey(error) {
@@ -557,7 +601,7 @@ async function confirmedMergeOutcome(pr, { head, target, checks }, merge) {
     return { result: { ...delivery, ...result }, summary: 'GitHub confirms the protected merge.' };
   } catch (error) {
     if (error.code !== 'boss-approval-policy') throw error;
-    return { status: 'blocked', summary: error.message, result };
+    return { status: 'blocked', summary: error.message, result: { ...result, bossTargetBlocked: true } };
   }
 }
 
@@ -1244,7 +1288,8 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
     );
   state.comparisonTarget = target;
   const prepare = async () => {
-    await synchronize(workspace, target, invoke, () => prepareBatchSync(ctx, workspace, state, execute), state);
+    const prepareDependencies = (logFolder) => prepareBatchSync(ctx, workspace, state, execute, logFolder);
+    await synchronize(workspace, target, invoke, prepareDependencies, state);
     const head = headOf(workspace);
     requireCleanCandidate(workspace, head);
     return { head, tree: treeOf(workspace), target };
@@ -1255,9 +1300,9 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
   return state.candidate;
 }
 
-async function prepareBatchSync(ctx, { checkout }, state, execute) {
+async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
   if (!state.batchFinal || !existsSync(join(checkout, 'pnpm-lock.yaml'))) return;
-  const folder = join(state.folder, 'batch-sync-dependencies');
+  const folder = join(state.folder, logFolder);
   mkdirSync(folder, { recursive: true });
   await ensureWorkDependencies(ctx, checkout, folder, execute);
 }
@@ -1931,7 +1976,7 @@ function batchFailure(error, candidate) {
 
 async function deferFailingContribution(service, ctx, workspace, options, state, error, stop) {
   const failure = batchFailure(error, state.candidate);
-  requireThat(
+  requireBossTargetClear(
     [failure, state.repairHistory.hasRepairs].every(Boolean),
     'Boss held the batch because no failed check and repair history could be matched to the candidate. ' + stop.message
   );
@@ -1988,12 +2033,16 @@ function retainBatchIsolation(state, failure, isolation, error, stop) {
   writeJson(path, decision);
   const file = { path, sha256: digest(readFileSync(path)), label: 'Boss batch failure isolation' };
   state.evidence.push(file, ...(error.evidence ?? []), ...isolation.probes.flatMap(({ evidence }) => evidence ?? []));
-  requireThat(
+  requireBossTargetClear(
     [culprit, rebuilt].every(Boolean),
     'Boss held the batch after repair stopped. The failed check could not be isolated to one contribution. ' +
       [isolation.diagnostic, stop.message].filter(Boolean).join('\n')
   );
   return { ...decision, file };
+}
+
+function requireBossTargetClear(condition, message) {
+  if (!condition) throw Object.assign(Error(message), { bossTargetBlocked: true });
 }
 
 async function observeMergedPR(ctx, state, provider, workspace, pr, head) {
@@ -2465,7 +2514,10 @@ async function requireBatchPrerequisites(boss, ctx, issues, batch) {
 
 async function requireDeliveredPrerequisite(boss, id) {
   const status = await boss.contribution(id);
-  requireThat(status?.status !== 'Deferred', 'Boss batch is blocked by prerequisite ' + id + '. ' + status?.reason);
+  requireThat(
+    !['Integrated', 'Deferred'].includes(status?.status),
+    'Boss batch is blocked by prerequisite ' + id + '. ' + (status?.reason ?? 'It has not reached the target.')
+  );
 }
 
 function executeBossMerge(ctx, source, execute, contribution, finalBatch) {
@@ -2580,6 +2632,32 @@ export async function reconcileInterruptedBossBatch(flows, stores, flow, owner) 
   return result;
 }
 
+export async function reconcileStoppedBossWrite(boss, provider, flow, entry, write) {
+  const batch = await boss.batch(entry.issue);
+  requireStoppedBatchWorkspace(batch, flow);
+  const pr = await interruptedBatchPR(provider, flow.workspace, flow, batch, write);
+  const expected = pr.merged_at ? pr.merge_commit_sha : write.target;
+  await requireInterruptedTarget(provider, boss.scope.branch, expected);
+  const result = await observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, provider.root);
+  await boss.recover(entry.attempt, () => result ?? 'rejected');
+}
+
+function requireStoppedBatchWorkspace(batch, flow) {
+  requireThat(batch?.sealedAt && flow?.workspace, 'The stopped Boss batch has no sealed batch checkout.');
+  requireThat(
+    ownsBatchWorkspace(batch, flow.bossBatch, flow.workspace.branch),
+    'The stopped Boss batch or its source branch changed.'
+  );
+}
+
+async function requireInterruptedTarget(provider, branch, expected) {
+  const tip = await bossBranchRevision(provider, branch);
+  requireThat(
+    tip && tip === expected,
+    'The managed target changed after the interrupted Merge. Reconcile it before continuing.'
+  );
+}
+
 async function interruptedBatchPR(provider, workspace, flow, batch, write) {
   const number = [write?.pr, batch.delivery?.pr, flowPullRequestNumber(flow, workspace)].find(Number.isSafeInteger);
   const pr = await mergePRLookup(provider, workspace, flow)(number);
@@ -2641,10 +2719,21 @@ async function observeBossWrite(ctx, provider, workspace, lookup, write) {
   const pr = await lookup(write.pr);
   requireThat(pr?.number === write.pr, 'Reconcile the exact interrupted PR before continuing.');
   const branch = expectedWriteBranch(ctx, pr, write);
-  if (!pr.merged_at) return 'rejected';
+  if (!pr.merged_at) return observeUnmergedBossWrite(ctx, pr, provider, branch, write);
   const scoped = branch === provider.config.target ? provider : batchProvider(provider, branch);
   const ready = await scoped.ready(pr, workspace.branch, write.head);
   return { ...ready.merge, pr: write.pr, head: write.head, target: write.target, slotWait: write.slotWait };
+}
+
+async function observeUnmergedBossWrite(ctx, pr, provider, branch, write) {
+  if (ctx.flow.bossBatch) {
+    requireThat(
+      pr.state === 'open' && pr.head.sha === write.head,
+      'The interrupted batch PR changed. Reconcile it before continuing.'
+    );
+    await requireInterruptedTarget(provider, branch, write.target);
+  }
+  return 'rejected';
 }
 
 function expectedWriteBranch(ctx, pr, write) {

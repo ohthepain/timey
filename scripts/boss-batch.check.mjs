@@ -1,5 +1,6 @@
 import { resolvedDelivery } from './factory-ui/issue-resolution.mjs';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
@@ -28,6 +29,9 @@ import { withBatchQueues } from './factory-ui/boss-batches.mjs';
 import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
+import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
+import { serverControl } from './factory-ui/server-control.mjs';
 import { bossSuiteInputs } from './factory-ui/boss-local-suite.mjs';
 import { bossClosureProof, bossContributionProof, bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
@@ -1401,6 +1405,169 @@ function observeProtectedRepair(world, finalPR, finishRepair) {
     return number === finalPR.number ? result : finishRepair(result, world.prs.get(number));
   };
   return events;
+}
+
+const staleBatchDependencies = 'installed dependencies do not match the snapshot lockfile';
+const batchInstallFailure = 'Fixture package archive is unavailable.';
+
+function installBatchLockfileHooks(root, checkout, installedLock) {
+  const hooks = join(root, '.git', 'hooks');
+  git(root, 'config', 'core.hooksPath', hooks);
+  mkdirSync(join(checkout, '.issues'), { recursive: true });
+  mkdirSync(dirname(installedLock), { recursive: true });
+  writeFileSync(installedLock, readFileSync(join(checkout, 'pnpm-lock.yaml')));
+  const hookRuns = join(checkout, '.issues', 'lockfile-hooks.log');
+  for (const hook of ['pre-merge-commit', 'pre-commit']) {
+    writeFileSync(
+      join(hooks, hook),
+      '#!/bin/sh\nset -eu\n' +
+        `echo '${hook}' >> .issues/lockfile-hooks.log\n` +
+        'git show :pnpm-lock.yaml > .issues/staged-lock.yaml\n' +
+        'cmp -s .issues/staged-lock.yaml node_modules/.pnpm/lock.yaml || {\n' +
+        `echo 'Execution preflight: ${staleBatchDependencies}. Run pnpm install --frozen-lockfile in this checkout.' >&2\n` +
+        'exit 1\n}\n',
+      { mode: 0o755 }
+    );
+  }
+  return () => readFileSync(hookRuns, 'utf8').trim().split('\n');
+}
+
+function pendingBatchLockfileMerge(checkout) {
+  assert.equal(git(checkout, 'diff', '--name-only', '--diff-filter=U'), '');
+  return {
+    parents: ['HEAD', 'MERGE_HEAD'].map((rev) => git(checkout, 'rev-parse', rev)),
+    tree: git(checkout, 'write-tree'),
+    status: git(checkout, 'status', '--porcelain'),
+    lock: git(checkout, 'show', ':pnpm-lock.yaml'),
+  };
+}
+
+async function batchLockfileSyncFixture(t, outcome) {
+  const f = await fixture(t, { withLockfile: true });
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+  const { checkout, base } = finalPR;
+  const lock = "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: false\n";
+  const foreignTarget = addChange(f.root, 'pnpm-lock.yaml', lock);
+  const incoming = addChange(f.root, 'target-sync.txt');
+  world.refs.set(target, incoming);
+  const installed = join(checkout, 'node_modules/.pnpm/lock.yaml');
+  const startingLock = git(checkout, 'show', 'HEAD:pnpm-lock.yaml');
+  const hookRuns = installBatchLockfileHooks(f.root, checkout, installed);
+  assert.equal(readFileSync(installed, 'utf8').trim(), startingLock);
+  const events = observeProtectedRepair(world, finalPR, (result) => result);
+  const execute = world.execute;
+  const installs = [];
+  let pending;
+  world.execute = async (input) => {
+    const { command, args, cwd, log } = input;
+    if (command === 'node' && args[2] === 'early') {
+      assert.deepEqual(args, ['scripts/verify.mjs', '--ci-suite', 'early', '--base', incoming]);
+      writeFileSync(log, 'Disposable early verification passed.\n');
+      return '';
+    }
+    if (command === 'pnpm') {
+      installs.push(readFileSync(join(cwd, 'pnpm-lock.yaml'), 'utf8'));
+      if (outcome === 'failed install') {
+        writeFileSync(log, batchInstallFailure + '\n');
+        throw Error(batchInstallFailure);
+      }
+    }
+    if (command === 'git' && args[0] === 'commit') return executeCommand(input);
+    if (command !== 'git' || args[0] !== 'merge' || args.at(-1) !== incoming) return execute(input);
+    const mergeParent = outcome === 'foreign pending merge' ? foreignTarget : incoming;
+    try {
+      return await executeCommand({ ...input, args: [...args.slice(0, -1), mergeParent] });
+    } catch (error) {
+      pending = pendingBatchLockfileMerge(cwd);
+      assert.deepEqual(pending.parents, [base, mergeParent]);
+      assert.equal(pending.lock, lock.trim());
+      assert.match(error.commandOutput, new RegExp(staleBatchDependencies));
+      t.diagnostic(error.commandOutput.trim());
+      throw error;
+    }
+  };
+  const run = (runs, verifySuite) =>
+    runMerge(f, world, finalPR, 'batch-lockfile-sync', runs, {
+      batch,
+      verifySuite,
+      repair() {
+        assert.fail('A staged lockfile mismatch must not start a repair turn.');
+      },
+    });
+  return {
+    world,
+    finalPR,
+    checkout,
+    lock,
+    installed,
+    startingLock,
+    hookRuns,
+    events,
+    installs,
+    run,
+    pending: () => pending,
+  };
+}
+
+test('Boss batch Merge recovers a staged dependency lockfile change before protected delivery', async (t) => {
+  const f = await batchLockfileSyncFixture(t, 'success');
+  const runs = [];
+  let prepared;
+  const result = await f.run(runs, (candidate) => {
+    if (!prepared) {
+      prepared = candidate.head;
+      assert.equal(candidate.tree, f.pending().tree);
+      assert.deepEqual(git(f.checkout, 'show', '-s', '--format=%P', prepared).split(' '), f.pending().parents);
+      assert.deepEqual(f.hookRuns(), ['pre-merge-commit', 'pre-commit']);
+      assert.equal(readFileSync(f.installed, 'utf8'), f.lock);
+      assert.deepEqual(
+        f.events.filter(({ action }) => action === 'push' || action === 'merge request'),
+        []
+      );
+    }
+    return passingFullSuite(candidate);
+  });
+  assert.ok(prepared, 'The recovered merge must reach candidate verification.');
+  assert.equal(runs[0].head, prepared);
+  assert.deepEqual(f.installs, [f.lock]);
+  assert.ok(f.events.some(({ action, check }) => action === 'checks passed' && check === 'Batch contribution checks'));
+  assert.equal(f.world.prs.get(f.finalPR.number).merged_at != null, true);
+  assert.equal(f.world.refs.get(target), result.result.revision);
+  assert.equal(git(f.checkout, 'status', '--porcelain'), '');
+  t.diagnostic(
+    JSON.stringify({ staged: f.pending(), hooks: f.hookRuns(), verified: runs[0], delivered: result.result.revision })
+  );
+});
+
+for (const outcome of ['failed install', 'foreign pending merge']) {
+  test(`Boss batch Merge recovers a staged dependency lockfile change safely with a ${outcome}`, async (t) => {
+    const f = await batchLockfileSyncFixture(t, outcome);
+    const refs = new Map(f.world.refs);
+    const run = f.run([], () => assert.fail('An unresolved dependency blocker reached candidate verification.'));
+    await assert.rejects(run, (error) => {
+      assert.match(
+        error.message,
+        outcome === 'failed install' ? /package archive is unavailable/i : /cannot confirm.*belong to this attempt/i
+      );
+      const logs = error.evidence
+        .filter(({ path }) => path.endsWith('.log'))
+        .map(({ path }) => readFileSync(path, 'utf8'));
+      assert.ok(logs.some((log) => log.includes(staleBatchDependencies)));
+      if (outcome === 'failed install') assert.ok(logs.some((log) => log.includes(batchInstallFailure)));
+      t.diagnostic(JSON.stringify({ blocker: error.message, logs, staged: f.pending(), installs: f.installs.length }));
+      return true;
+    });
+    assert.deepEqual(pendingBatchLockfileMerge(f.checkout), f.pending());
+    assert.deepEqual(f.hookRuns(), ['pre-merge-commit']);
+    assert.equal(readFileSync(f.installed, 'utf8').trim(), f.startingLock);
+    assert.deepEqual(f.installs, outcome === 'failed install' ? [f.lock] : []);
+    assert.deepEqual(f.world.refs, refs);
+    assert.deepEqual(
+      f.events.filter(({ action }) => ['push', 'publish', 'merge request'].includes(action)),
+      []
+    );
+  });
 }
 
 function reverseRepairParents(root, world, batch, finalPR, repair, base) {
@@ -3201,6 +3368,164 @@ test('protected batch branches require their intended GitHub Actions job before 
   await final.targetFreshnessProtection();
   bypass = 'always';
   await assert.rejects(final.targetFreshnessProtection(), /without bypass/);
+});
+
+test('Boss advances a stopped batch only after its target is eligible', async (t) => {
+  for (const mode of ['untouched', 'uncertain write', 'shared blocker']) {
+    await t.test(mode, { timeout: 10000 }, async (t) => {
+      const { root, service } = captureFixture(t);
+      const head = git(root, 'rev-parse', 'HEAD');
+      git(root, 'branch', target, head);
+      git(root, 'remote', 'add', 'origin', 'https://github.com/' + repository);
+      const config = { provider: 'github', repository, target, remote: 'origin' };
+      writeFileSync(join(root, '.issues/issue-delivery-config.json'), JSON.stringify(config));
+      const stores = await ensureProjectStores(service, { fresh: true });
+      const boss = new BossDelivery(stores.coordination, repository, target);
+      await boss.enable();
+      const first = generateBatch('first', { tip: head, included: { fixture: { pr: 1, revision: head } } });
+      const dependent = generateBatch('dependent', { base: head, included: first.included });
+      const next = generateBatch('next', { included: first.included });
+      const batches = [first, dependent, next];
+      await boss.update((state) => {
+        state.batches = batches;
+      });
+      for (const batch of batches) git(root, 'branch', batch.branch, head);
+      const world = repositoryWorld(root);
+      const pr = world.createPR(456, first.branch, head);
+      const original = Promise.withResolvers();
+      const starts = [];
+      const evidence = join(root, '.issues', 'merge-evidence.txt');
+      const flows = createIssueFlows(service, {
+        ...conversationBatchOptions({}, []),
+        deliveryOptions: { provider: world.provider },
+        executor: {
+          async run(ctx) {
+            const { id } = ctx.issue;
+            const attempt = ctx.attempt.id;
+            const batch = batches.find(({ issue }) => issue === id);
+            assert.equal(await boss.admission(id, attempt, undefined, batch.id), true);
+            starts.push(id);
+            try {
+              if (id !== first.issue || starts.length > 1) return { status: 'blocked', summary: 'Fixture checkpoint.' };
+              writeFileSync(evidence, 'Original Merge proof.\n');
+              if (mode === 'shared blocker')
+                return {
+                  status: 'blocked',
+                  operationalBlocker: 'GITHUB_ACTIONS_UNAVAILABLE',
+                  evidence: [{ path: evidence }],
+                };
+              if (mode === 'uncertain write') {
+                const write = { pr: pr.number, target: head, branch: target, head };
+                await boss.grant(attempt, write);
+                await boss.markWrite(attempt, write);
+              }
+              original.resolve();
+              await delay(60000, undefined, { signal: ctx.signal });
+            } catch (error) {
+              throw Object.assign(error, { evidence: [{ path: evidence }] });
+            } finally {
+              await boss.finish(attempt, { paused: true, uncertain: true });
+            }
+          },
+          close() {},
+        },
+      });
+      t.after(() => flows.close());
+      service.serverControl = serverControl(service);
+      t.after(() => service.serverControl.close());
+      const tick = async () => {
+        const stop = startBossRuntime(service, () => flows, true);
+        try {
+          while (service.bossBusy()) await delay(10, undefined, { signal: t.signal });
+        } finally {
+          stop();
+        }
+      };
+      const readMerge = (batch) => flows.read(flows.selected(batch.issue)).blocks.find(({ kind }) => kind === 'merge');
+      await tick();
+      const running = flows.active.get(first.issue)?.task;
+      if (mode !== 'shared blocker') {
+        await Promise.race([running, original.promise]);
+        const flow = flows.read(flows.selected(first.issue));
+        await flows.action({ action: 'stop', issueId: first.issue, blockId: 'merge', revision: flow.revision });
+      }
+      await running;
+      const saved = readMerge(first).attempts[0];
+      assert.equal(saved.status, mode === 'shared blocker' ? 'blocked' : 'stopped');
+      assert.equal(saved.evidence[0].path, evidence);
+      assert.equal(git(root, 'rev-parse', target), head);
+      if (mode === 'shared blocker') {
+        await tick();
+        assert.deepEqual(starts, [first.issue]);
+        assert.equal(readMerge(next).attempts.length, 0);
+        t.diagnostic('A shared GitHub Actions blocker kept the successor idle.');
+        return;
+      }
+      if (mode === 'uncertain write') {
+        const lookup = (await boss.store.get(boss.key)).value;
+        const errors = [];
+        const inspect = world.provider.gh;
+        const reads = [];
+        world.provider.gh = (args) => {
+          reads.push(args[1]);
+          return inspect.call(world.provider, args);
+        };
+        const reconcile = () =>
+          reconcileBossQueue(boss, lookup, stores, world.provider, (error) => errors.push(error.message));
+        world.refs.set(target, 'a'.repeat(40));
+        await reconcile();
+        assert.match(errors[0], /managed target changed/);
+        assert.ok((await boss.store.get(boss.key)).value.writes[saved.id]);
+        assert.deepEqual(starts, [first.issue]);
+        world.refs.set(target, head);
+        await reconcile();
+        assert.deepEqual(reads, Array(2).fill('repos/' + repository + '/git/ref/heads/' + target));
+        assert.deepEqual((await boss.store.get(boss.key)).value.writes, {});
+        t.diagnostic('Boss read the exact target ref and kept the interrupted write while the target differed.');
+      }
+      service.serverControl.pause();
+      await tick();
+      assert.equal(readMerge(next).attempts.length, 0);
+      service.serverControl.cancel();
+      await boss.update((state) => {
+        state.hold = { reason: 'Shared target hold.' };
+      });
+      await tick();
+      assert.equal(readMerge(next).attempts.length, 0);
+      await boss.update((state) => {
+        delete state.hold;
+      });
+      await tick();
+      await tick();
+      await flows.active.get(next.issue)?.task;
+      assert.deepEqual(starts, [first.issue, next.issue]);
+      assert.equal(readMerge(dependent).attempts.length, 0);
+      assert.deepEqual(readMerge(first).attempts, [saved]);
+      assert.equal(readFileSync(evidence, 'utf8'), 'Original Merge proof.\n');
+      assert.equal(git(root, 'rev-parse', target), head);
+      const resume = () =>
+        flows.action({
+          action: 'continue',
+          issueId: first.issue,
+          blockId: 'merge',
+          confirmed: true,
+          revision: flows.read(flows.selected(first.issue)).revision,
+        });
+      const reviewed = await resume();
+      if (!reviewed.accepted) await resume();
+      await flows.active.get(first.issue)?.task;
+      assert.deepEqual(starts, [first.issue, next.issue, first.issue]);
+      assert.deepEqual(readMerge(first).attempts[0], saved);
+      t.diagnostic(
+        JSON.stringify({
+          starts,
+          targetBeforeAndAfter: head,
+          stoppedAttempt: saved.id,
+          retainedEvidence: readFileSync(evidence, 'utf8').trim(),
+        })
+      );
+    });
+  }
 });
 
 test('an open Boss batch has a numbered issue that shows its integrated contributions', async (t) => {

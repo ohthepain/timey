@@ -2,6 +2,7 @@ import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from 
 import { reconcileBossEntry } from './boss-delivery.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
+import { reconcileStoppedBossWrite } from './flow-merge.mjs';
 
 function messageInput(entry, flow) {
   const { blocks = [] } = flow ?? {};
@@ -63,8 +64,15 @@ function acceptedMerge(merged, branch, scope, write) {
 async function reconcileEntry(boss, entry, write, stores, provider) {
   const issue = await stores.readIssue(entry.issue);
   const { flow } = issue;
+  if ([entry.batchFinal, write].every(Boolean)) return reconcileFinalWrite(boss, entry, write, provider, flow);
   const input = messageInput(entry, flow);
   const name = issue.number ? 'Issue #' + issue.number : 'Issue ' + entry.issue;
+  await recordQueueEntry(boss, entry, input, name);
+  const outcome = await entryOutcome(issue, provider, boss.scope, write, name);
+  if (outcome) await recordEntryOutcome(boss, entry, write, input, outcome);
+}
+
+async function recordQueueEntry(boss, entry, input, name) {
   const branch = boss.scope.branch;
   if (!entry.requestId)
     await recordQueueMessage(boss.store, {
@@ -72,8 +80,11 @@ async function reconcileEntry(boss, entry, write, stores, provider) {
       createdAt: entry.queuedAt,
       summary: name + ' joined the merge queue for `' + branch + '`.',
     });
-  const outcome = await entryOutcome(issue, provider, boss.scope, write, name);
-  if (outcome) await recordEntryOutcome(boss, entry, write, input, outcome);
+}
+
+async function reconcileFinalWrite(boss, entry, write, provider, flow) {
+  if (entry.state === 'paused' && !(await boss.store.get('claims/' + entry.issue)))
+    await reconcileStoppedBossWrite(boss, provider, flow, entry, write);
 }
 
 async function recordEntryOutcome(boss, entry, write, input, { merged, summary }) {
