@@ -142,15 +142,17 @@ assert.ok(
   'Choose Flow browser CI part ' + [...flowBrowserCiParts].map((flag) => flag.split('=')[1]).join(', ') + '.'
 );
 const parts = {
-  '--ci-part=1': ['--ci-part=1a', '--ci-part=1b'],
-  '--ci-part=1a': ['--ci-part=1a'],
+  '--ci-part=1': ['--ci-part=1a-workspace', '--ci-part=1a-inbox', '--ci-part=1b'],
+  '--ci-part=1a': ['--ci-part=1a-workspace', '--ci-part=1a-inbox'],
+  '--ci-part=1a-workspace': ['--ci-part=1a-workspace'],
+  '--ci-part=1a-inbox': ['--ci-part=1a-inbox'],
   '--ci-part=1b': ['--ci-part=1b'],
   '--ci-part=2': ['--ci-part=2a', '--ci-part=2b'],
   '--ci-part=2a': ['--ci-part=2a'],
   '--ci-part=2b': ['--ci-part=2b'],
 };
 const selectedParts = parts[ciPart] ?? Object.keys(parts);
-let part = '--ci-part=1a';
+let part = '--ci-part=1a-workspace';
 const outputPath = resolve(
   process.env.TIMEY_FLOW_BROWSER_OUTPUT ||
     (process.env.TIMEY_BROWSER_OUTPUT && join(process.env.TIMEY_BROWSER_OUTPUT, 'flow')) ||
@@ -1081,6 +1083,7 @@ try {
     folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command })
   );
   await check(flowBrowserScenarioNames['--github-issues'], () => {
+    ensureFixtureLifecycle();
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
     return gitHubIssuesBrowserChecks({ page, project, root, service, output, candidate, runner, poll, screenshot });
   });
@@ -1094,6 +1097,8 @@ try {
       output,
       root,
       sourceCommit: candidate.revision,
+      sourceTree: candidate.tree,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     });
     expectedScenarioErrors.set(activeScenario, [
       ['/api/flow-action', attachment.denied.status, attachment.denied.error],
@@ -1115,6 +1120,7 @@ try {
   await check('Closed issue selections archive together and issue links open the normal view', () =>
     projectIssuesBrowserChecks({ page, project, root, output, service })
   );
+  part = '--ci-part=1a-inbox';
   await check(serverHeapCheck, () =>
     withQueueConfiguration({ page, project, root }, () => serverHeapBrowserChecks({ page, output, poll, screenshot }))
   );
@@ -1228,7 +1234,15 @@ try {
     })
   );
   await check(flowBrowserScenarioNames['--boss-batch-queues'], () =>
-    bossBatchQueueBrowserChecks({ page, service, poll, screenshot, output, candidate })
+    bossBatchQueueBrowserChecks({
+      page,
+      service,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
@@ -1363,7 +1377,18 @@ try {
     await assertCleanBrowser();
   });
   await check('Automate me dots follow each active response', () =>
-    automateActivityBrowserChecks({ page, service, screenshot, poll, output })
+    automateActivityBrowserChecks({
+      page,
+      service,
+      screenshot,
+      poll,
+      output,
+      source: {
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+      },
+    })
   );
   await check('Activity dots stay anchored and reflect actual work', () =>
     activityBrowserChecks({ page, project, service, poll, screenshot, output })

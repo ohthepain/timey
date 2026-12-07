@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Automate me dots follow each active response",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--automate-activity"],
+  "timeoutMs": 180000,
+  "source": {
+    "attemptId": "841b3917-21e9-449e-9338-ab47daf530a5",
+    "checkout": "a3c8b19a5c9d4e66d6a2b779204fbfd25d133c50",
+    "tree": "eb9e124a35eda10a767cf91ca66ef5ff5c0d5a28"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "name": "Boss advances a stopped batch only after its target is eligible",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Boss advances a stopped batch only after its target is eligible$",
+    "scripts/boss-batch.check.mjs"
+  ],
+  "expectedTests": [
+    "Boss advances a stopped batch only after its target is eligible",
+    "untouched",
+    "uncertain write",
+    "shared blocker"
+  ],
+  "source": {
+    "attemptId": "0a75d461-57ad-4580-92b6-66d4c332dfc3",
+    "checkout": "386ca90a7ab50578cafc2bf2a0bca93c69c41bec",
+    "tree": "208932329a0979aebc6f8bffb57e0501d5f94f3c"
+  }
+}

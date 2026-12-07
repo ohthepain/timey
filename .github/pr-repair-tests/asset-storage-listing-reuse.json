@@ -7,12 +7,13 @@
     "--ci-part=1b",
     "--ai-providers",
     "--project-settings",
+    "--boss-auto-restart",
     "--asset-storage"
   ],
   "timeoutMs": 240000,
   "source": {
-    "attemptId": "76adbe19-418e-48ed-b260-ddd90bcd3899",
-    "checkout": "90107334300ece486e0302eac27f522392394d7a",
-    "tree": "b99f41511d0873e9864a765802594c21bf0ad238"
+    "attemptId": "06e0535d-f2e2-4bc3-83a2-1b5dca6aef15",
+    "checkout": "dc2c163550baf078348e9d8b176067fbeeb4c794",
+    "tree": "d8e7e4e2b99f305b9ba9b8e46cabd140f5aef6d7"
   }
 }

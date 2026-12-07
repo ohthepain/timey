@@ -243,16 +243,22 @@ test('a successful Early checks snapshot needs no named Node test in its output'
 test('Merge replays a recorded formatting and Fallow checkpoint', async (t) => {
   const fixture = gitFixture(t, 'timey-audit-replay-');
   const target = commit(fixture, 'README.md', 'base\n');
-  const command = ['node', 'scripts/verify.mjs', '--work-checks', '--base', target];
-  const checkpoint = { ...record, name: 'Work checkpoint', command, expectedTests: undefined };
-  const head = commit(fixture, directory + '/work-checkpoint.json', JSON.stringify(checkpoint));
+  const legacy = ['node', 'scripts/verify.mjs', '--work-checks', '--base', target];
+  const command = [...legacy, '--checkpoint-only'];
+  const checkpoint = { ...record, name: 'Work checkpoint', expectedTests: undefined };
+  commit(fixture, directory + '/legacy-checkpoint.json', JSON.stringify({ ...checkpoint, command: legacy }));
+  const head = commit(fixture, directory + '/work-checkpoint.json', JSON.stringify({ ...checkpoint, command }));
+  const invocations = [legacy, command].values();
   const evidence = await preflight(fixture, head, target, async ({ command: tool, args, log }) => {
-    assert.deepEqual([tool, ...args], command);
+    assert.deepEqual([tool, ...args], invocations.next().value);
     writeFileSync(log, 'PASS format-changed\nPASS fallow\n');
   });
   const report = JSON.parse(readFileSync(evidence.at(-1).path));
   assert.deepEqual(
     report.checks.map(({ command, passed }) => ({ command, passed })),
-    [{ command, passed: true }]
+    [
+      { command: legacy, passed: true },
+      { command, passed: true },
+    ]
   );
 });
