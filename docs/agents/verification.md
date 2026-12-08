@@ -51,6 +51,13 @@ active issue and an idle issue. It observes the spinner on the active row and
 its removal in the open folder when activity ends. The check saves
 `folder-issue-progress.json` and screenshots of both states.
 
+`node scripts/flow-browser.mjs --sidebar-multi-drag` opens a disposable Factory
+project and checks Shift-click, Control-click, and selection clearing while a
+separate issue stays open. It checks canceled and rejected drops, retries a
+partially completed folder move, and verifies both issues attach to the same
+master. It saves the observed selections and destinations in
+`sidebar-multi-drag.json`.
+
 `node scripts/flow-browser.mjs --folder-delete-selection` checks action
 availability as selection changes, cancellation, keyboard access to blocked
 reasons for active work and workspace cleanup, and the exact confirmation list.
@@ -1126,9 +1133,9 @@ advanced since the update. Keep the attempt result and the Git check outcome
 with the smoke-test evidence.
 
 Drag-and-drop browser scenarios are excluded from ordinary verification and
-full regression and CI. They run only when explicitly requested
-with `pnpm run test:browser:drag-and-drop`. This covers
-issue-folder assignment and Flow folder dragging. These fragile browser
+full regression and CI. Run issue-folder assignment and Flow folder dragging
+with `pnpm run test:browser:drag-and-drop`. Run sidebar group dragging with
+`node scripts/flow-browser.mjs --sidebar-multi-drag`. These fragile browser
 interactions must not gate unrelated delivery. Deterministic folder and ordering
 tests remain in their existing suites. `browser-scenario-policy.mjs` applies this
 selection in both browser runners; its focused check verifies ordinary, full and

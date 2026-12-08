@@ -40,6 +40,11 @@
 [data-reorder-preview] {
   cursor: grabbing;
 }
+.issue-row[data-drag-selected] {
+  box-shadow: inset 0 0 0 1px var(--blue);
+  background-color: color-mix(in srgb, var(--blue) 20%, transparent);
+  color: inherit;
+}
 
 .chat-icon-button,
 .chat-icon-button:hover,
