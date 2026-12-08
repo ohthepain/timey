@@ -455,7 +455,9 @@ indented GitHub folder, opens the full Factory issue page with Flow, Chat,
 Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
 responses for refresh, edits, and moves. The scenario also changes the GitHub
 body and comments while the issue is open and checks the inputs retained by Start
-and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
+and Resume. It verifies hover reveals sidebar shortcuts, then hovers the row
+again after scrolling Play into view before clicking it. The focused GitHub
+workflow fixture covers refresh failures, closure,
 comment ownership, and progress on a repository issue with no GitHub Project.
 
 `node --test scripts/github-workflow-queue.check.mjs` races manual Start and

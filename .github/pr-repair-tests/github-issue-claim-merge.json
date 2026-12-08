@@ -1,7 +1,17 @@
 {
   "version": 2,
-  "name": "GitHub issue sidebar playback and run claim recovery",
-  "command": ["node", "scripts/flow-browser.mjs", "--github-issues"],
+  "name": "GitHub issue folders edit issues and review linked selections before moving them",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=1a-workspace",
+    "--sidebar-scroll",
+    "--issue-status-folders",
+    "--folder-issue-progress",
+    "--folder-delete-selection",
+    "--github-issues"
+  ],
+  "timeoutMs": 240000,
   "source": {
     "attemptId": "7662e0ed-ea3d-4725-a282-d07b6b4bc975",
     "checkout": "323ccbf2187e646f446cb5cd4f47ecfadc91b81d",
