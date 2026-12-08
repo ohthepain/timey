@@ -155,6 +155,13 @@ An hourglass identifies a queued Run or Merge slot. When implemented work queues
 for Merge, the label reads **Implemented · waiting for Merge slot.** Hover over
 an Inbox row or focus it with the keyboard to read its status.
 
+The Factory header's **Queue** row shows each open issue in numeric
+order with its nickname and current status. Scroll sideways to reach more issues,
+or tab through the row to select an issue. Hover over or focus a batched issue
+to reveal its Boss batch name. Issues in the same batch share a saved outline
+color, and unbatched issues have a neutral outline. The row follows your system's
+light or dark appearance.
+
 The pen beside the issue title opens **Edit nickname**. Open views update as
 saved data changes. In Project Issues, **Refresh queue** checks remote queue
 data on demand. Find **Inspect UI** and **View index** in the workspace sidebar
