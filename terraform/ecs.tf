@@ -70,6 +70,8 @@ resource "aws_ecs_task_definition" "app" {
       { name = "BETTER_AUTH_SECRET", valueFrom = aws_ssm_parameter.better_auth_secret.arn },
       { name = "SMTP_USER", valueFrom = aws_ssm_parameter.smtp_user.arn },
       { name = "SMTP_PASSWORD", valueFrom = aws_ssm_parameter.smtp_password.arn },
+      { name = "GOOGLE_CLIENT_ID", valueFrom = aws_ssm_parameter.google_client_id.arn },
+      { name = "GOOGLE_CLIENT_SECRET", valueFrom = aws_ssm_parameter.google_client_secret.arn },
     ]
     logConfiguration = {
       logDriver = "awslogs"

@@ -30,7 +30,7 @@ share the store. See the [local notes design](../plans/local-notes.md).
 | Authentication           | `src/server/auth-runtime/client.ts`, `src/components/auth/UserMenu.tsx`, `LoginButton.tsx`, `src/utils/authenticatedServerFn.ts`                                                                                     | Better Auth browser client (`/api/auth`), header sign-in/menu, cookie-backed `withAuth` via `requireDomainUser`                                                                                                     |
 | Auth foundation          | `src/server/auth.ts`, `src/server/auth-runtime/`, `src/server/domain-session.ts`, `auth/`                                                                                                                            | Server-only Better Auth handler, validated session/profile boundary, separate auth migrations; private practice and method/module writes cut over; beat create/copy cut over; editing/moves cut over; admin pending |
 | Hosted deployment        | `terraform/`, `Dockerfile`, [deployment](../deployment.md)                                                                                                                                                           | Timey web app on shared-aws: its own ECS service, image, hostname rule, and separate auth and domain database owners                                                                                                |
-| Auth screens             | `src/routes/auth.$screen.tsx`, `src/components/auth/AuthScreen.tsx`, `AuthForm.tsx`, `AuthSession.tsx`                                                                                                               | Better Auth forms and session/cache control, including method/module create/edit and beat create/copy/edit                                                                                                          |
+| Auth screens             | `src/routes/auth.$screen.tsx`, `src/components/auth/AuthScreen.tsx`, `AuthForm.tsx`, `GoogleSignIn.tsx`, `AuthSession.tsx`                                                                                           | Better Auth forms, Google sign-in when configured, and session/cache control, including method/module create/edit and beat create/copy/edit                                                                         |
 | Verification checkpoints | `scripts/verify.mjs`, `scripts/audit-result.mjs`, `.githooks/pre-commit`                                                                                                                                             | Isolated staged/working snapshots, strict audit and step evidence                                                                                                                                                   |
 | Factory controls         | `scripts/factory.mjs`, `scripts/factory-ledger.mjs`, `scripts/factory-interface.mjs`, `scripts/factory-status.mjs`, `scripts/factory-ui/flow.html`, [interface guide](factory.md), [factory UI guide](factory-ui.md) | Issue listing and responsive navigation, ledger CLI, saved progress, timers, manual decisions, explicit strategy verification retries and guarded worker dispatch                                                   |
 
@@ -176,14 +176,15 @@ Read [verification](verification.md) before exercising behavior and
 in `GLOSSARY.md`; architecture rationale belongs in relevant `docs/adr/` records.
 Update this map when responsibilities, boundaries, or starting points change.
 
-The [authentication foundation](../../AUTH_SETUP.md) owns `/api/auth/$` and
-`/api/session`; private progress/performance functions use `requireDomainUser`,
+The [authentication foundation](../../AUTH_SETUP.md) owns `/api/auth/$`,
+`/api/auth-providers`, and `/api/session`; private progress/performance functions use `requireDomainUser`,
 and method/module create/edit plus beat create/copy/edit operations use `requireDomainUser`. Profile creation uses the trusted auth primary key and blocks
 dependent domain work on failure. Auth and domain database clients have no shared transaction.
 The [ownership decision](../adr/0002-auth-domain-ownership.md) records migration boundaries.
 
 The `/auth/$screen` routes and header auth UI use the browser-only `auth-runtime/client.ts`; they do not import auth
-configuration, PostgreSQL or SMTP. `auth-runtime/mail.ts` supplies server-owned SMTP reset
+configuration, PostgreSQL or SMTP. `auth-runtime/google.ts` decides whether Google sign-in is available, and
+`auth-runtime/mail.ts` supplies server-owned SMTP reset
 delivery. `authDestination` constrains browser return paths and `urlPersistence` leaves
 explicit auth navigation alone. These screens do not replace server authorization.
 `scripts/auth-fixture.py --browser` runs the existing foundation checks plus rendered

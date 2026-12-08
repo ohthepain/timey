@@ -556,7 +556,7 @@ async function showSequentialReference(page, flows, master, child) {
   await page.goto('/?issue=' + child);
   const count = page.locator('#issue-heading [data-incoming-reference-count]');
   assert.equal(await count.innerText(), '1 reference');
-  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   const reference = page.locator('#incoming-issue-reference-list [data-incoming-reference]');
   const holder = await reference.innerText();
   assert.match(holder, /Contains sub-issue from/);

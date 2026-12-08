@@ -36,6 +36,8 @@ locals {
     aws_ssm_parameter.better_auth_secret.arn,
     aws_ssm_parameter.smtp_user.arn,
     aws_ssm_parameter.smtp_password.arn,
+    aws_ssm_parameter.google_client_id.arn,
+    aws_ssm_parameter.google_client_secret.arn,
   ]
   ecs_assume_role_policy = jsonencode({
     Version = "2012-10-17"

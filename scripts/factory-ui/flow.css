@@ -2909,6 +2909,12 @@ details[open] ~ [data-folder-settings-save] {
   padding: 0;
 }
 
+.icon-definitions {
+  position: absolute;
+}
+.issue-settings svg {
+  vertical-align: middle;
+}
 .issue-tab-bar {
   display: flex;
   align-items: center;
@@ -2923,6 +2929,9 @@ details[open] ~ [data-folder-settings-save] {
   min-width: 0;
 }
 .issue-tabs [role='tab'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border-color: transparent;
   background: transparent;
   color: var(--muted);
@@ -2950,7 +2959,8 @@ details[open] ~ [data-folder-settings-save] {
 .workspace[data-issue-expanded] .inspector {
   display: none;
 }
-.issue-settings-panel {
+.issue-settings-panel,
+.issue-annotations {
   flex: 1;
   min-height: 0;
   overflow: auto;

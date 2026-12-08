@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index';
 import { Route as MethodsRouteImport } from './routes/methods';
 import { Route as RedirectRouteImport } from './routes/redirect';
 import { Route as UsersRouteRouteImport } from './routes/users.route';
+import { Route as ApiAuthProvidersRouteImport } from './routes/api/auth-providers';
 import { Route as ApiBeatsRouteImport } from './routes/api/beats';
 import { Route as ApiFactoryStatusRouteImport } from './routes/api/factory-status';
 import { Route as ApiGetBeatByNameRouteImport } from './routes/api/getBeatByName';
@@ -49,6 +50,11 @@ const RedirectRoute = RedirectRouteImport.update({
 const UsersRouteRoute = UsersRouteRouteImport.update({
   id: '/users',
   path: '/users',
+  getParentRoute: () => rootRouteImport,
+} as any);
+const ApiAuthProvidersRoute = ApiAuthProvidersRouteImport.update({
+  id: '/api/auth-providers',
+  path: '/api/auth-providers',
   getParentRoute: () => rootRouteImport,
 } as any);
 const ApiBeatsRoute = ApiBeatsRouteImport.update({
@@ -142,6 +148,7 @@ export interface FileRoutesByFullPath {
   '/users': typeof UsersRouteRouteWithChildren;
   '/methods': typeof MethodsRoute;
   '/redirect': typeof RedirectRoute;
+  '/api/auth-providers': typeof ApiAuthProvidersRoute;
   '/api/beats': typeof ApiBeatsRouteWithChildren;
   '/api/factory-status': typeof ApiFactoryStatusRoute;
   '/api/getBeatByName': typeof ApiGetBeatByNameRoute;
@@ -164,6 +171,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute;
   '/methods': typeof MethodsRoute;
   '/redirect': typeof RedirectRoute;
+  '/api/auth-providers': typeof ApiAuthProvidersRoute;
   '/api/beats': typeof ApiBeatsRouteWithChildren;
   '/api/factory-status': typeof ApiFactoryStatusRoute;
   '/api/getBeatByName': typeof ApiGetBeatByNameRoute;
@@ -188,6 +196,7 @@ export interface FileRoutesById {
   '/users': typeof UsersRouteRouteWithChildren;
   '/methods': typeof MethodsRoute;
   '/redirect': typeof RedirectRoute;
+  '/api/auth-providers': typeof ApiAuthProvidersRoute;
   '/api/beats': typeof ApiBeatsRouteWithChildren;
   '/api/factory-status': typeof ApiFactoryStatusRoute;
   '/api/getBeatByName': typeof ApiGetBeatByNameRoute;
@@ -213,6 +222,7 @@ export interface FileRouteTypes {
     | '/users'
     | '/methods'
     | '/redirect'
+    | '/api/auth-providers'
     | '/api/beats'
     | '/api/factory-status'
     | '/api/getBeatByName'
@@ -235,6 +245,7 @@ export interface FileRouteTypes {
     | '/'
     | '/methods'
     | '/redirect'
+    | '/api/auth-providers'
     | '/api/beats'
     | '/api/factory-status'
     | '/api/getBeatByName'
@@ -258,6 +269,7 @@ export interface FileRouteTypes {
     | '/users'
     | '/methods'
     | '/redirect'
+    | '/api/auth-providers'
     | '/api/beats'
     | '/api/factory-status'
     | '/api/getBeatByName'
@@ -282,6 +294,7 @@ export interface RootRouteChildren {
   UsersRouteRoute: typeof UsersRouteRouteWithChildren;
   MethodsRoute: typeof MethodsRoute;
   RedirectRoute: typeof RedirectRoute;
+  ApiAuthProvidersRoute: typeof ApiAuthProvidersRoute;
   ApiBeatsRoute: typeof ApiBeatsRouteWithChildren;
   ApiFactoryStatusRoute: typeof ApiFactoryStatusRoute;
   ApiGetBeatByNameRoute: typeof ApiGetBeatByNameRoute;
@@ -324,6 +337,13 @@ declare module '@tanstack/react-router' {
       path: '/users';
       fullPath: '/users';
       preLoaderRoute: typeof UsersRouteRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    '/api/auth-providers': {
+      id: '/api/auth-providers';
+      path: '/api/auth-providers';
+      fullPath: '/api/auth-providers';
+      preLoaderRoute: typeof ApiAuthProvidersRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     '/api/beats': {
@@ -503,6 +523,7 @@ const rootRouteChildren: RootRouteChildren = {
   UsersRouteRoute: UsersRouteRouteWithChildren,
   MethodsRoute: MethodsRoute,
   RedirectRoute: RedirectRoute,
+  ApiAuthProvidersRoute: ApiAuthProvidersRoute,
   ApiBeatsRoute: ApiBeatsRouteWithChildren,
   ApiFactoryStatusRoute: ApiFactoryStatusRoute,
   ApiGetBeatByNameRoute: ApiGetBeatByNameRoute,

@@ -351,6 +351,14 @@
     </style>
   </head>
   <body>
+    <svg width="0" height="0" aria-hidden="true" class="icon-definitions">
+      <symbol id="settings-gear" viewBox="0 0 24 24">
+        <path
+          d="m9 3-.6 2.4-2.1 1.2L4 6l-2 3.5 1.7 1.8v2.4L2 15.5 4 19l2.3-.6 2.1 1.2L9 22h4l.6-2.4 2.1-1.2 2.3.6 2-3.5-1.7-1.8v-2.4L20 9l-2-3.5-2.3.6-2.1-1.2L13 3Z"
+        />
+        <circle cx="11" cy="12.5" r="3.5" />
+      </symbol>
+    </svg>
     <header class="factory-header" aria-label="Factory">
       <div class="project-header">
         <a class="brand" href="/" aria-label="Project home">
@@ -492,10 +500,7 @@
             stroke-width="1.5"
             aria-hidden="true"
           >
-            <path
-              d="m9 3-.6 2.4-2.1 1.2L4 6l-2 3.5 1.7 1.8v2.4L2 15.5 4 19l2.3-.6 2.1 1.2L9 22h4l.6-2.4 2.1-1.2 2.3.6 2-3.5-1.7-1.8v-2.4L20 9l-2-3.5-2.3.6-2.1-1.2L13 3Z"
-            />
-            <circle cx="11" cy="12.5" r="3.5" />
+            <use href="#settings-gear" />
           </svg>
         </button>
       </div>
@@ -1036,28 +1041,6 @@
               </div>
             </div>
             <div class="issue-playback">
-              <button
-                class="icon-button issue-annotations-toggle"
-                id="issue-annotations-toggle"
-                type="button"
-                aria-label="Annotations"
-                aria-expanded="false"
-                aria-controls="issue-annotations"
-                title="Annotations"
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  aria-hidden="true"
-                >
-                  <path d="M3 4h8l10 10-7 7L4 11z" stroke-linejoin="round" />
-                  <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
-                </svg>
-              </button>
               <button class="small-button" id="reopen-issue" type="button" hidden>Reopen</button>
               <button class="primary-button" id="issue-playback" type="button">Start</button>
               <button class="small-button" id="stop-queued-run" type="button" hidden>Stop queued Run</button>
@@ -1109,46 +1092,6 @@
             <button class="small-button" type="submit" disabled>Attach sub-issue</button>
             <p id="issue-attach-reason" class="muted" role="status" hidden></p>
           </form>
-          <section id="issue-annotations" class="issue-annotations" aria-label="Annotations" hidden>
-            <p id="issue-annotation-warning" role="status" hidden></p>
-            <section id="incoming-issue-references" aria-labelledby="incoming-issue-reference-heading" hidden>
-              <h3 id="incoming-issue-reference-heading">Incoming references</h3>
-              <ul id="incoming-issue-reference-list"></ul>
-            </section>
-            <ul id="active-issue-annotations" aria-label="Active annotations"></ul>
-            <details id="issue-annotation-history" hidden>
-              <summary>Cleared history</summary>
-              <ul id="cleared-issue-annotations" aria-label="Cleared annotations"></ul>
-            </details>
-            <form id="issue-annotation-form">
-              <fieldset id="issue-annotation-fields" class="folder-settings-fields">
-                <label class="field"
-                  >Annotation type<select name="kind">
-                    <option value="comment">Comment</option>
-                    <option value="dependency">Depends on</option>
-                    <option value="review-hold">Retains for review</option>
-                    <option value="factory-version">Requires Factory version</option>
-                    <option value="blocked">Blocked</option>
-                    <option value="not-ready">Not ready</option>
-                    <option value="investigate">Investigate</option>
-                  </select></label
-                >
-                <label class="field"
-                  ><span id="issue-annotation-text-label">Comment</span>
-                  <textarea name="content" rows="2" maxlength="8000" required></textarea>
-                </label>
-                <label class="field" id="issue-annotation-dependency-field" hidden>
-                  Dependency<select name="dependencyId" disabled></select>
-                </label>
-                <label class="field" id="issue-annotation-related-field">
-                  <span id="issue-annotation-related-label">Related issue ID (optional)</span>
-                  <input name="relatedIssueId" />
-                </label>
-                <button class="small-button" type="submit">Add annotation</button>
-              </fieldset>
-              <p id="issue-annotation-error" class="inline-error" role="alert" hidden></p>
-            </form>
-          </section>
           <p id="merged-issue-notice" class="detail-copy" role="status" hidden></p>
         </section>
         <div class="issue-tab-bar" id="issue-tab-bar" hidden>
@@ -1179,6 +1122,31 @@
             <button
               type="button"
               class="small-button"
+              id="issue-tab-annotations"
+              role="tab"
+              data-issue-tab="annotations"
+              aria-controls="issue-annotations"
+              aria-selected="false"
+              aria-label="Annotations"
+              title="Annotations"
+              tabindex="-1"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                aria-hidden="true"
+              >
+                <path d="M3 4h8l10 10-7 7L4 11z" stroke-linejoin="round" />
+                <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="small-button"
               id="issue-tab-settings"
               role="tab"
               data-issue-tab="settings"
@@ -1186,6 +1154,9 @@
               aria-selected="false"
               tabindex="-1"
             >
+              <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <use href="#settings-gear" />
+              </svg>
               Issue settings
             </button>
           </div>
@@ -2043,6 +2014,52 @@
             </form>
           </details>
           <div id="issue-discuss" class="project-discuss"></div>
+        </section>
+        <section
+          id="issue-annotations"
+          class="issue-annotations"
+          role="tabpanel"
+          aria-labelledby="issue-tab-annotations"
+          hidden
+        >
+          <p id="issue-annotation-warning" role="status" hidden></p>
+          <section id="incoming-issue-references" aria-labelledby="incoming-issue-reference-heading" hidden>
+            <h3 id="incoming-issue-reference-heading">Incoming references</h3>
+            <ul id="incoming-issue-reference-list"></ul>
+          </section>
+          <ul id="active-issue-annotations" aria-label="Active annotations"></ul>
+          <details id="issue-annotation-history" hidden>
+            <summary>Cleared history</summary>
+            <ul id="cleared-issue-annotations" aria-label="Cleared annotations"></ul>
+          </details>
+          <form id="issue-annotation-form">
+            <fieldset id="issue-annotation-fields" class="folder-settings-fields">
+              <label class="field"
+                >Annotation type<select name="kind">
+                  <option value="comment">Comment</option>
+                  <option value="dependency">Depends on</option>
+                  <option value="review-hold">Retains for review</option>
+                  <option value="factory-version">Requires Factory version</option>
+                  <option value="blocked">Blocked</option>
+                  <option value="not-ready">Not ready</option>
+                  <option value="investigate">Investigate</option>
+                </select></label
+              >
+              <label class="field"
+                ><span id="issue-annotation-text-label">Comment</span>
+                <textarea name="content" rows="2" maxlength="8000" required></textarea>
+              </label>
+              <label class="field" id="issue-annotation-dependency-field" hidden>
+                Dependency<select name="dependencyId" disabled></select>
+              </label>
+              <label class="field" id="issue-annotation-related-field">
+                <span id="issue-annotation-related-label">Related issue ID (optional)</span>
+                <input name="relatedIssueId" />
+              </label>
+              <button class="small-button" type="submit">Add annotation</button>
+            </fieldset>
+            <p id="issue-annotation-error" class="inline-error" role="alert" hidden></p>
+          </form>
         </section>
         <section
           id="issue-settings"

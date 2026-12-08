@@ -66,7 +66,7 @@ async function mutation(page, click) {
 
 async function addAnnotation(page, kind, message, relatedIssueId, dependencyId) {
   const panel = page.locator('#issue-annotations');
-  if (!(await panel.isVisible())) await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  if (!(await panel.isVisible())) await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   const form = panel.locator('form');
   await form.locator('select[name="kind"]').selectOption(kind);
   await form.locator('textarea').fill(message);
@@ -123,7 +123,7 @@ async function checkIncomingReference(page, output) {
   const badges = await Promise.all([heading.innerText(), sidebar.innerText()]);
   assert.deepEqual(badges, ['1 reference', '1 reference']);
   const panel = page.locator('#issue-annotations');
-  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   const row = panel.locator(`[data-incoming-reference="${record.id}"]`);
   const title = await row.getByRole('link').innerText();
   assert.ok(title.includes(titles[master]));
@@ -132,7 +132,7 @@ async function checkIncomingReference(page, output) {
   await panel.screenshot({ path: join(output, 'incoming-issue-references.png') });
 
   await openIssue(page, master);
-  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   await clearAnnotation(page, record);
   await openIssue(page, other);
   assert.equal(await sidebar.count(), 0);
@@ -273,7 +273,7 @@ async function checkInboxFilters(page, output, candidate) {
       await filterFor(reopened).selectOption('');
       await reopenedToggle.click();
       await openIssue(reopened, blocked);
-      await reopened.getByRole('button', { name: 'Annotations', exact: true }).click();
+      await reopened.getByRole('tab', { name: 'Annotations', exact: true }).click();
       await clearAnnotation(reopened, record);
     }
     await reopened.close();
@@ -287,7 +287,7 @@ async function checkInboxFilters(page, output, candidate) {
 async function checkHistory(page, first, second, comment, output) {
   await openIssue(page, child);
   const panel = page.locator('#issue-annotations');
-  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   await panel.getByText('Cleared history', { exact: true }).click();
   const history = [];
   for (const record of [first, second]) {
@@ -306,31 +306,26 @@ async function checkHistory(page, first, second, comment, output) {
   return history;
 }
 
-async function checkAnnotationToggle(page, output) {
-  const panel = page.locator('#issue-annotations');
-  const button = page.getByRole('button', { name: 'Annotations', exact: true });
-  const height = () => panel.evaluate((element) => element.getBoundingClientRect().height);
-  const closed = async () => {
-    assert.equal(await button.getAttribute('aria-expanded'), 'false');
-    assert.equal(await height(), 0);
-    assert.equal(await panel.isVisible(), false);
-  };
-  await closed();
-  const appearance = await button.evaluate((element) => ({
-    background: getComputedStyle(element).backgroundColor,
-    text: element.textContent.trim(),
-  }));
-  assert.deepEqual(appearance, { background: 'rgba(0, 0, 0, 0)', text: '' });
-  assert.equal(await button.getAttribute('aria-controls'), 'issue-annotations');
-  await button.press('Enter');
-  assert.equal(await button.getAttribute('aria-expanded'), 'true');
-  assert.ok((await height()) > 0);
-  const expandedHeight = await height();
-  await page.locator('#issue-heading').screenshot({ path: join(output, 'annotations-expanded.png') });
-  await button.press('Enter');
-  await closed();
-  await page.locator('#issue-heading').screenshot({ path: join(output, 'annotations-collapsed.png') });
-  return { name: 'Annotations', appearance, expandedHeight, collapsedHeight: await height() };
+async function checkAnnotationsTab(page, output) {
+  const panel = page.getByRole('tabpanel', { name: 'Annotations', includeHidden: true });
+  const tabs = page.getByRole('tablist', { name: 'Issue view' });
+  const flow = tabs.getByRole('tab', { name: 'Flow' });
+  const annotations = tabs.getByRole('tab', { name: 'Annotations' });
+  assert.equal(await annotations.getAttribute('aria-selected'), 'false');
+  assert.equal(await panel.isVisible(), false);
+  assert.equal(await annotations.getAttribute('aria-controls'), 'issue-annotations');
+  assert.equal(await annotations.locator('svg').isVisible(), true);
+  await annotations.press('Enter');
+  assert.equal(await annotations.getAttribute('aria-selected'), 'true');
+  await panel.waitFor();
+  await page.locator('#graph-region').waitFor({ state: 'hidden' });
+  await panel.screenshot({ path: join(output, 'annotations-tab.png') });
+  await annotations.press('Home');
+  assert.equal(await flow.getAttribute('aria-selected'), 'true');
+  assert.equal(await annotations.getAttribute('aria-selected'), 'false');
+  await panel.waitFor({ state: 'hidden' });
+  await page.locator('#graph-region').waitFor();
+  return { name: 'Annotations', reachedWithKeyboard: true, returnsToFlow: true };
 }
 
 const referenceCount = (page) => page.locator('#issue-heading [data-incoming-reference-count]');
@@ -355,7 +350,7 @@ async function targetDependencies(page, output) {
   await page.locator(`#open-issues [data-issue="${standalone}"] ${badge('requires-factory-version')}`).waitFor();
   const count = await referenceCount(page).innerText();
   assert.equal(count, '2 references');
-  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   const panel = page.locator('#incoming-issue-references');
   assert.equal(await panel.getByRole('link', { name: titles[child] }).count(), 2);
   const targetDetail = await panel.innerText();
@@ -367,13 +362,13 @@ async function targetDependencies(page, output) {
 
 async function clearDependencies(page, { review, dependency, requirement }) {
   await openIssue(page, child);
-  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   await clearAnnotation(page, review);
   await openIssue(page, standalone);
   const afterRelease = await referenceCount(page).innerText();
   assert.equal(afterRelease, '1 reference');
   await openIssue(page, child);
-  await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+  await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
   await clearAnnotation(page, dependency);
   await page.getByText('Cleared history', { exact: true }).click();
   await page.locator(`#cleared-issue-annotations [data-annotation-id="${requirement.id}"]`).waitFor();
@@ -417,8 +412,8 @@ export async function issueAnnotationBrowserChecks({
       const investigate = await addAnnotation(page, 'investigate', '');
       await clearAnnotation(page, investigate);
       await openIssue(page, child);
-      const toggle = await checkAnnotationToggle(page, output);
-      writeFileSync(join(output, 'annotation-toggle.json'), JSON.stringify(toggle, null, 2) + '\n');
+      const tab = await checkAnnotationsTab(page, output);
+      writeFileSync(join(output, 'annotations-tab.json'), JSON.stringify(tab, null, 2) + '\n');
       const first = await addAnnotation(page, 'blocked', 'Waiting on an API decision.', master);
       const second = await addAnnotation(page, 'blocked', 'Missing a fixture.');
       const comment = await addAnnotation(page, 'comment', 'The comment stays active.', other);
@@ -426,11 +421,11 @@ export async function issueAnnotationBrowserChecks({
       await checkDependencies({ page, project, root, output });
       const both = await badgeCounts(page, 1);
       const list = await checkListControls(page, output, poll);
-      await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+      await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
       const clearedFirst = await clearAnnotation(page, first);
       const remaining = await badgeCounts(page, 1);
       await openIssue(page, child);
-      await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+      await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
       const clearedSecond = await clearAnnotation(page, second);
       const neither = await badgeCounts(page, 0);
       const history = await checkHistory(page, clearedFirst, clearedSecond, comment, output);
@@ -442,7 +437,7 @@ export async function issueAnnotationBrowserChecks({
             sourceTree: candidate.tree,
             sourceClean: candidate.clean,
             sourceEnvironment,
-            toggle,
+            tab,
             both,
             remaining,
             neither,

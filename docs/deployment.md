@@ -52,6 +52,8 @@ scripts/tf-apply.sh staging
 
 The state key is `timey/app/terraform.tfstate`, with `staging` and `production` workspaces. The helpers select the workspace. Repeat the sequence for production with its own hostname, priority, and workspace.
 
+`pnpm tf:plan:staging` and `pnpm tf:apply:staging` run the same plan and apply helpers. The production commands are `pnpm tf:plan:production` and `pnpm tf:apply:production`. Apply still asks you to type the environment name after you review the saved plan.
+
 The provisioning task uses the shared ops cluster. It creates a missing role or database, creates the four schemas under the correct owner, checks that the roles cannot see each other's schemas, and then connects with each role. An existing password or owner mismatch stops for investigation. It does not drop data.
 
 The app container runs `pnpm auth:migrate` and `pnpm domain:migrate` before it listens. Migrations must stay compatible with the previous task, because ECS keeps the old task until the new one is healthy. The image includes the Amazon RDS trust bundle and sets `NODE_EXTRA_CA_CERTS`. Both database URLs require TLS.
@@ -66,6 +68,15 @@ aws ssm put-parameter --region eu-central-1 --name /timey/staging/SMTP_PASSWORD 
 ```
 
 Redeploy after changing them. Sign-in can start while those values are still `replace-me`. Sending a reset message cannot.
+
+Google sign-in uses the same placeholder pattern. Create an OAuth client in Google Cloud and register `${app_origin}/api/auth/callback/google` as an authorized redirect URI. Store both values, then redeploy:
+
+```sh
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/GOOGLE_CLIENT_ID --value 'GOOGLE_CLIENT_ID' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/GOOGLE_CLIENT_SECRET --value 'GOOGLE_CLIENT_SECRET' --type SecureString --overwrite
+```
+
+While either value is still `replace-me`, the sign-in screens omit **Continue with Google**. Password sign-in continues to work. Set both values together; a single real value stops authentication from starting.
 
 ## CI and releases
 

@@ -844,6 +844,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       button.tabIndex = selected ? 0 : -1;
     }
     if (issue) $('graph-region').hidden = issueTab !== 'flow';
+    $('issue-annotations').hidden = !issue || issueTab !== 'annotations';
     $('issue-settings').hidden = !issue || issueTab !== 'settings';
     renderIssueAreaSize();
     renderIssueDiscuss(issueTab === 'chat' ? issue?.id : null);
@@ -2577,18 +2578,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return attachments;
   }
 
-  function setAnnotationsExpanded(expanded) {
-    $('issue-annotations').hidden = !expanded;
-    $('issue-annotations-toggle').setAttribute('aria-expanded', String(expanded));
-  }
-
-  $('issue-annotations-toggle').addEventListener('click', () => setAnnotationsExpanded($('issue-annotations').hidden));
-
   function renderIssueAnnotations(issue) {
     const panel = $('issue-annotations');
     if (panel.dataset.issue !== (issue?.id || '')) {
       panel.dataset.issue = issue?.id || '';
-      setAnnotationsExpanded(false);
       $('issue-annotation-history').open = false;
       $('issue-annotation-error').hidden = true;
       $('issue-annotation-form').reset();

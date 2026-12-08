@@ -180,43 +180,33 @@ async function controlsAboveGraph(page, controls) {
   return bounds;
 }
 
-function investigationDisclosure(page, name) {
-  return page.locator('#issue-disclosures').getByText(name, { exact: true });
-}
-
-async function checkInvestigationDisclosureLayout(page) {
+async function checkInvestigationToolbarLayout(page) {
+  const toolbar = page.locator('#issue-disclosures');
+  const issueSettingsTab = page.getByRole('tab', { name: 'Issue settings' });
+  const investigationSettings = toolbar.getByText('Investigation settings', { exact: true });
   const [issueSettings, ...investigation] = await controlsAboveGraph(page, [
-    page.getByRole('tab', { name: 'Issue settings' }),
-    ...['Investigation settings', 'Archive'].map((name) => investigationDisclosure(page, name)),
+    issueSettingsTab,
+    investigationSettings,
+    toolbar.getByRole('button', { name: 'Archive issue' }),
   ]);
+  for (const control of [issueSettingsTab, investigationSettings])
+    assert.equal(await control.locator('svg use[href="#settings-gear"]').isVisible(), true);
   assert.ok(
     investigation.every(({ y }) => Math.abs(y - issueSettings.y) < issueSettings.height),
     'Investigation settings and Archive sit on the same line as Issue settings.'
   );
 }
 
-async function checkInvestigationDisclosures(page, owner, issueId, poll, screenshot) {
-  const settings = page
-    .locator('#issue-disclosures details')
-    .filter({ has: page.locator('summary', { hasText: 'Investigation settings' }) });
-  const archive = page
-    .locator('#issue-disclosures details')
-    .filter({ has: page.getByText('Archive', { exact: true }) });
+async function checkInvestigationSettings(page, owner, issueId, poll, screenshot) {
+  const toolbar = page.locator('#issue-disclosures');
+  const settings = toolbar.locator('details');
   const prompt = settings.getByLabel('Investigation prompt');
-  const action = archive.getByRole('button', { name: 'Archive issue' });
-  await archive.locator('summary').click();
-  await action.waitFor();
+  const archive = toolbar.getByRole('button', { name: 'Archive issue' });
+  await archive.waitFor();
   await settings.locator('summary').click();
   await prompt.waitFor();
-  assert.equal(await action.isVisible(), true);
-  await screenshot('investigation-disclosures-open');
-  await settings.locator('summary').click();
-  await prompt.waitFor({ state: 'hidden' });
-  assert.equal(await action.isVisible(), true);
-  await settings.locator('summary').click();
-  await archive.locator('summary').click();
-  await action.waitFor({ state: 'hidden' });
-  assert.equal(await prompt.isVisible(), true);
+  assert.equal(await archive.isVisible(), true);
+  await screenshot('investigation-settings-open');
   assert.equal(owner.issueView(issueId).archived, false);
   const instructions = 'Prioritize clear boundaries and public entry points.';
   await settings.getByLabel('Additional instructions').fill(instructions);
@@ -281,11 +271,11 @@ async function investigate(page, service, calls, screenshot, poll) {
   assert.equal(calls.investigations, 0, 'Creation starts no model work.');
   assert.equal(await page.locator('#investigation-page').isVisible(), false);
   assert.equal(await page.locator('#issue-playback').isVisible(), true);
-  await checkInvestigationDisclosureLayout(page);
+  await checkInvestigationToolbarLayout(page);
   await screenshot('investigation-toolbar-layout');
   const issueId = new URL(page.url()).searchParams.get('issue');
   const owner = service.projectHome.investigations;
-  await checkInvestigationDisclosures(page, owner, issueId, poll, screenshot);
+  await checkInvestigationSettings(page, owner, issueId, poll, screenshot);
   const inquiry = await runInvestigationBlock(page, service, issueId, 'investigate', poll);
   assert.equal(calls.investigations, 1);
   const issueOutput = await runInvestigationBlock(page, service, issueId, 'create-issues', poll);
@@ -312,9 +302,8 @@ async function investigate(page, service, calls, screenshot, poll) {
   await page.reload();
   await page.locator('#graph [data-block="generate-report"]').waitFor();
   assert.equal(calls.investigations, 2, 'Reload starts no investigation.');
-  await page.locator('#issue-disclosures').getByText('Archive', { exact: true }).click();
   page.once('dialog', (confirmation) => void confirmation.accept());
-  await page.locator('[data-investigation-archive]').click();
+  await page.locator('#issue-disclosures').getByRole('button', { name: 'Archive issue' }).click();
   await poll(() => owner.issueView(issueId).archived, Boolean, 'The investigation was not archived.');
   assert.equal(owner.issueView(issueId).runs.length, 2);
   assert.equal(
@@ -372,7 +361,7 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   const live = page.locator('#connection-status').filter({ hasText: 'Live' });
   await page.goto('/?issue=' + id);
   await live.waitFor();
-  await checkInvestigationDisclosureLayout(page);
+  await checkInvestigationToolbarLayout(page);
   await screenshot('investigation-toolbar-layout');
   const saved = service.flows.read(service.flows.selected(id));
   saved.routeType = originalType;
@@ -380,8 +369,9 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   await page.reload();
   await live.waitFor();
   await page.getByRole('tab', { name: 'Issue settings' }).waitFor();
-  for (const name of ['Investigation settings', 'Archive'])
-    await investigationDisclosure(page, name).waitFor({ state: 'hidden' });
+  const toolbar = page.locator('#issue-disclosures');
+  await toolbar.getByText('Investigation settings', { exact: true }).waitFor({ state: 'hidden' });
+  await toolbar.getByRole('button', { name: 'Archive issue' }).waitFor({ state: 'hidden' });
 }
 
 export async function investigationFlowsBrowserChecks({ page, service, screenshot, poll }) {

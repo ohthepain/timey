@@ -37,6 +37,12 @@ local environment file. None are `VITE_` variables:
   server-only reset-mail transport settings. Non-loopback SMTP requires TLS.
 - `SMTP_USER` and `SMTP_PASSWORD`: optional, supplied together for authenticated
   SMTP. Never prefix mail credentials with `VITE_` or commit them.
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: optional, supplied together.
+  Both missing, or the deployment placeholder `replace-me`, leaves Google
+  sign-in off. A partial pair stops authentication from starting. Register
+  `${BETTER_AUTH_URL}/api/auth/callback/google` as an authorized redirect URI.
+  The sign-in screens read `/api/auth-providers` and show **Continue with Google**
+  only when the pair is configured. The response contains no credentials.
 
 The retained mail investigation did not establish straightforward SES readiness.
 Use the approved local SMTP-capture fallback for local/CI verification. The fixture
@@ -92,10 +98,11 @@ cookie. Without this setting, Factory runs without the Timey account control.
 Configuration loads lazily behind the installed framework's `serverOnly` boundary;
 secrets and PostgreSQL drivers belong exclusively on the server. Database sessions
 use Better Auth's default lifetimes, cookie caching disabled, email/password and
-username login, current-session logout and reset-session revocation configuration.
+username login, Google sign-in when both client credentials are set, current-session
+logout and reset-session revocation configuration.
 The server-owned Nodemailer callback delivers library-generated reset links. The
-browser client uses Better Auth's signup, username/email sign-in, remember-me,
-sign-out, reset-request and reset-password facilities. Password confirmation is
+browser client uses Better Auth's signup, username/email sign-in, Google sign-in,
+remember-me, sign-out, reset-request and reset-password facilities. Password confirmation is
 checked in the forms; username is the initial display name and email is never
 shown on the account screen. Return destinations must be local application paths;
 unsafe values fall back to `/auth/session`. Auth routes bypass saved-route

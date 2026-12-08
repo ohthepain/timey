@@ -7,19 +7,23 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
   document.getElementById('graph-region').before(panel);
   const settingsSection = document.createElement('details');
   settingsSection.className = 'issue-settings';
-  settingsSection.innerHTML = `<summary>Investigation settings</summary>
+  settingsSection.innerHTML = `<summary>
+    <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+      <use href="#settings-gear"></use>
+    </svg> Investigation settings
+    </summary>
     <form hidden><label class="field"><span>Reusable</span><input name="reusable" type="checkbox"></label>
     <label class="field">Branch<select name="branch"></select></label>
     <label class="field">Investigation prompt<textarea name="prompt" rows="3" required></textarea></label>
     <label class="field">Additional instructions<textarea name="instructions" rows="2"></textarea></label>
     <button class="small-button" type="submit">Save investigation settings</button></form>`;
-  const archiveSection = document.createElement('details');
-  archiveSection.className = 'issue-settings';
-  archiveSection.innerHTML =
-    '<summary>Archive</summary><button type="button" class="small-button" data-investigation-archive>Archive issue</button>';
-  document.getElementById('issue-disclosures').append(settingsSection, archiveSection);
+  const archiveButton = document.createElement('button');
+  archiveButton.type = 'button';
+  archiveButton.className = 'small-button';
+  archiveButton.textContent = 'Archive issue';
+  archiveButton.hidden = true;
+  document.getElementById('issue-disclosures').append(settingsSection, archiveButton);
   const form = settingsSection.querySelector('form');
-  const archiveButton = archiveSection.querySelector('button');
   const error = panel.querySelector('[role="alert"]');
   const again = panel.querySelector('[data-investigation-again]');
   let current;
@@ -94,7 +98,6 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
   function render(view) {
     if (identity(current) !== identity(view)) {
       settingsSection.open = false;
-      archiveSection.open = false;
       form.hidden = true;
       error.textContent = '';
     }
@@ -102,14 +105,14 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
     panel.hidden = view?.flow?.routeType !== 'investigation';
     settingsSection.hidden = panel.hidden;
     if (panel.hidden) {
-      archiveSection.hidden = true;
+      archiveButton.hidden = true;
       return;
     }
     updateControls(view);
   }
   function updateControls(view) {
     const locked = controlsLocked(view);
-    archiveSection.hidden = view.issue.location === 'archive';
+    archiveButton.hidden = view.issue.location === 'archive';
     for (const field of form.elements) field.disabled = locked;
     again.disabled = locked;
     archiveButton.disabled = locked;

@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { authClient } from '~/server/auth-runtime/client';
 import { authDestination } from '~/utils/authDestination';
 import { AuthFeedback } from './AuthFeedback';
+import { GoogleSignIn } from './GoogleSignIn';
 
 const fieldDefinitions: Record<
   string,
@@ -48,7 +49,7 @@ export function AuthForm({
   resetLink: string;
 }) {
   const [message, setMessage] = useState('');
-  const [failure, setFailure] = useState('');
+  const [failure, setFailure] = useState(signInError(screen, error));
   const [busy, setBusy] = useState(true);
   useEffect(() => setBusy(false), []);
   const form = forms[screen];
@@ -74,20 +75,32 @@ export function AuthForm({
     return <p role="alert">This reset link is invalid or expired. Request a new link below.</p>;
   if (message) return <p role="status">{message}</p>;
   return (
-    <form method="post" onSubmit={submit} className="space-y-4">
-      <AuthFeedback failure={failure} />
-      <fieldset disabled={busy} className="space-y-4">
-        <AuthFields screen={screen} fields={form.fields} />
-        <button
-          disabled={busy}
-          className="rounded-md bg-indigo-600 px-4 py-2.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 w-full"
-          type="submit"
-        >
-          {busy ? 'Please wait…' : form.button}
-        </button>
-      </fieldset>
-    </form>
+    <div className="space-y-4">
+      {googleStart(screen, returnTo)}
+      <form method="post" onSubmit={submit} className="space-y-4">
+        <AuthFeedback failure={failure} />
+        <fieldset disabled={busy} className="space-y-4">
+          <AuthFields screen={screen} fields={form.fields} />
+          <button
+            disabled={busy}
+            className="rounded-md bg-indigo-600 px-4 py-2.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 w-full"
+            type="submit"
+          >
+            {busy ? 'Please wait…' : form.button}
+          </button>
+        </fieldset>
+      </form>
+    </div>
   );
+}
+
+function googleStart(screen: string, returnTo: string) {
+  if (screen === 'login' || screen === 'signup') return <GoogleSignIn screen={screen} returnTo={returnTo} />;
+  return null;
+}
+
+function signInError(screen: string, error: string) {
+  return error && (screen === 'login' || screen === 'signup') ? 'Sign-in did not finish. Try again.' : '';
 }
 
 function assertSuccess(result: { error: { message?: string } | null }) {

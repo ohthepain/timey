@@ -67,7 +67,7 @@ async function observeFactoryVersions({ page, project, checkout, output, issueId
     const { revision, pid, sourceChanged } = await readRuntime(address);
     assert.equal(revision, expectedRevision);
     await page.goto(address + '/?issue=' + issueId);
-    await page.getByRole('button', { name: 'Annotations', exact: true }).click();
+    await page.getByRole('tab', { name: 'Annotations', exact: true }).click();
     const panel = page.locator('#incoming-issue-references');
     await panel.getByText(new RegExp(status)).waitFor();
     const detail = await panel.innerText();

@@ -114,14 +114,6 @@ button[data-sub-issue],
   max-width: 430px;
 }
 
-.issue-annotations-toggle:hover {
-  background: transparent;
-}
-
-.issue-annotations-toggle[aria-expanded='true'] {
-  color: var(--text);
-}
-
 .issue-annotations ul {
   list-style: none;
   padding: 0;

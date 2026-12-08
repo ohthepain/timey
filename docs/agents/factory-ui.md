@@ -100,6 +100,7 @@ as Needs approval and links matching existing issues without changing them.
 Approval does not start work. Reports retains dated publications and evidence,
 with optional discussion below the reader. Recommended prompts sit above the
 report composer and send their full text with the selected report as context.
+Use **Archive issue** beside **Investigation settings** to archive an investigation.
 Archived investigations retain report access and discussion without starting another inquiry. See the
 [investigation reports design](../plans/investigation-reports.md).
 
@@ -1249,7 +1250,7 @@ repairs. An open PR stays linked to the issue.
 
 ## Issue annotations and blocked sub-issues
 
-Select the **Annotations** tag button in the issue header to add a blocker,
+Select the **Annotations** tab (tag icon) in the issue view to add a blocker,
 readiness concern, or comment. Select it again to collapse the annotation panel. Anyone with annotation access can clear an entry. **Cleared history**
 retains the original entry and the first clearance. A badge stays visible while
 any active entry reports that label. Filter the issue list by badge or turn on

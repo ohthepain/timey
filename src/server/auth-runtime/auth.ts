@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { createMonitoredPostgresPool } from '../postgres-pool.mjs';
 import { z } from 'zod';
 import * as schema from '../../../auth/schema';
+import { googleOAuth } from './google';
 import { passwordResetDelivery } from './mail';
 
 let instance: ReturnType<typeof createAuth> | undefined;
@@ -18,12 +19,14 @@ function createAuth() {
     })
     .parse(process.env);
   const url = authOrigin(config.BETTER_AUTH_URL);
+  const google = googleOAuth(process.env);
   const pool = createMonitoredPostgresPool({ connectionString: config.AUTH_DATABASE_URL }, 'Timey auth');
   return betterAuth({
     secret: config.BETTER_AUTH_SECRET,
     baseURL: url.origin,
     trustedOrigins: [url.origin],
     database: drizzleAdapter(drizzle({ client: pool }), { provider: 'pg', schema }),
+    ...(google ? { socialProviders: { google } } : {}),
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,
