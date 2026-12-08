@@ -90,6 +90,7 @@ import { saveLifecycle } from './factory-ui/lifecycle-store.mjs';
 import { moveStoredIssue, updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
 import { git } from './factory-ui/common.mjs';
 import { flowIssueFoldersBrowserChecks } from './flow-browser-issue-folders.mjs';
+import { sidebarGroupMoveFailure, sidebarMultiDragBrowserChecks } from './flow-browser-sidebar-multi-drag.mjs';
 import { flowBlockDeletionBrowserChecks } from './flow-browser-block-deletion.mjs';
 import { flowFolderSettingsBrowserChecks } from './flow-browser-folder-settings.mjs';
 import { flowFollowupsBrowserChecks } from './flow-browser-followups.mjs';
@@ -1133,6 +1134,10 @@ try {
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
   );
+  await check(flowBrowserScenarioNames['--sidebar-multi-drag'], () => {
+    expectedScenarioErrors.set(activeScenario, [['/api/flow-action', 409, sidebarGroupMoveFailure]]);
+    return sidebarMultiDragBrowserChecks({ page, project, root, output, service, poll });
+  });
   await check(masterIssuesCheck, () =>
     masterIssueBrowserChecks({
       page,

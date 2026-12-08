@@ -546,7 +546,20 @@ open issue onto a folder heading to move it. Every issue belongs to a folder.
 The New issue dialog uses the project's default issue folder. A folder's plus
 button explicitly chooses that folder. Older reports without an assignment belong to
 **Inbox**. The destination expands after the move. Issue move restrictions
-and active-work checks still apply. See the
+and active-work checks still apply.
+
+Shift-click a Factory issue row to toggle it in the drag selection. You can select
+rows across folders. Control-click two rows in one folder to select the
+displayed range, including both endpoints. Control-click in another folder to
+start a new range there. These clicks keep the current issue open.
+
+Drag a selected row to move the group to another folder or attach it to a
+master issue. The existing destination rules apply to each issue. A successful
+drop clears the selection. A failed or canceled drop keeps it for retry.
+Click outside the left column or click a non-issue item in that column to clear
+the selection.
+
+See the
 [sidebar folder design](../plans/factory-sidebar-folders.md) for the planned
 report storage migration.
 

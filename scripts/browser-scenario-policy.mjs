@@ -1,9 +1,7 @@
-const dragAndDropScenarios = new Set(['Issue folders retain every issue and accept drags between folders']);
-
-function browserScenarioSelected(name, args = process.argv) {
-  const dragAndDrop = dragAndDropScenarios.has(name);
-  return args.includes('--drag-and-drop') ? dragAndDrop : !dragAndDrop;
-}
+const dragAndDropScenarios = new Set([
+  'Issue folders retain every issue and accept drags between folders',
+  'Sidebar selection moves issue groups and preserves the open issue',
+]);
 
 const proposalsCheck = 'Pending proposals can be approved or deleted after confirmation without starting work';
 
@@ -19,6 +17,7 @@ export const flowBrowserScenarioNames = {
   '--folder-delete-selection': 'Folder deletion reviews the selection, explains blockers and rechecks on confirmation',
   '--github-issues': 'GitHub issue folders edit issues and review linked selections before moving them',
   '--inbox-group-drag': 'Inbox drag and drop attaches, transfers and detaches sub-issues',
+  '--sidebar-multi-drag': 'Sidebar selection moves issue groups and preserves the open issue',
   '--master-issues': 'Master issue hierarchy and badges across the workspace',
   '--manual-sub-issue-removal': 'Manual removal clears the sub-issue master links and badge',
   '--investigative-grouping': 'Master grouping keeps investigative and non-investigative issues separate',
@@ -156,8 +155,6 @@ export function isFlowBrowserSelector(flag) {
 
 export function flowBrowserScenarioSelected(name, args = process.argv) {
   const selected = args.filter(isFlowBrowserSelector);
-  return (
-    browserScenarioSelected(name, args) &&
-    (selected.length === 0 || selected.some((flag) => flowBrowserScenarioNames[flag] === name))
-  );
+  if (selected.length > 0) return selected.some((flag) => flowBrowserScenarioNames[flag] === name);
+  return !dragAndDropScenarios.has(name);
 }
