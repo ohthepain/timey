@@ -53,6 +53,7 @@ export const flowBrowserScenarioNames = {
   '--sidebar-scroll': 'Sidebar lists resize and scroll independently',
   '--home-closure-activity': 'Home shows closure totals and daily Factory processing time',
   '--project-home': 'Project home investigates selected branches and reviews Automate me skills',
+  '--queue-header': 'The Factory header scrolls the numbered queue with accessible, persistent Boss batch outlines',
   '--workspace-header': 'Workspace tabs and details reclaim the breadcrumb space and still update automatically',
   '--project-navigation': 'The shared Factory header keeps every project tab and relocated control usable',
   '--server-heap': 'The Factory header refreshes live server heap usage and shows an unavailable reading',

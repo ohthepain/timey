@@ -1571,6 +1571,88 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return (issue.waitingForApproval ? null : issue.flowOutcome) || issue.status;
   }
 
+  function queueIssueTile(issue) {
+    const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
+    const status = executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue));
+    const batch = issue.queueBatch;
+    const description = batch ? 'factory-queue-batch-' + escape(issue.id) : '';
+    const attributes = batch ? ` aria-describedby="${description}"` : '';
+    const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
+    return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}><span data-queue-title><span data-queue-number>${escape(number)}</span><strong data-queue-nickname>${escape(issue.nickname)}</strong></span><span data-queue-status>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span></a>${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
+  }
+
+  function renderQueueHeader() {
+    const open = state.index.issues.filter(({ status }) => status !== 'closed');
+    const issues = [...new Map(open.map((issue) => [issue.id, issue])).values()].sort(
+      (a, b) => (a.issueNumber ?? Infinity) - (b.issueNumber ?? Infinity) || a.id.localeCompare(b.id)
+    );
+    $('factory-queue-row').hidden = !issues.length;
+    view.render($('factory-queue-strip'), issues.map(queueIssueTile).join(''));
+    updateQueueTooltip();
+  }
+
+  function bindQueueHeader(strip, tooltip) {
+    let hovered, focused, dismissed;
+    let followFocus = false;
+    function currentTile() {
+      const pointed = hovered?.isConnected ? hovered : null;
+      return followFocus ? (focused ?? pointed) : (pointed ?? focused);
+    }
+    function update() {
+      const tile = currentTile();
+      const description = tile?.isConnected && $(tile.getAttribute('aria-describedby'));
+      tooltip.hidden = !description || dismissed === tile;
+      if (tooltip.hidden) return;
+      const tileBounds = tile.getBoundingClientRect();
+      const stripBounds = strip.getBoundingClientRect();
+      tooltip.hidden = tileBounds.right <= stripBounds.left || tileBounds.left >= stripBounds.right;
+      if (tooltip.hidden) return;
+      tooltip.textContent = description.textContent;
+      tooltip.style.left =
+        Math.min(Math.max(stripBounds.left, tileBounds.left), innerWidth - tooltip.offsetWidth - 6) + 'px';
+      tooltip.style.top = tileBounds.bottom + 5 + 'px';
+    }
+    function issueTile(target) {
+      return target instanceof Element && strip.contains(target) ? target.closest('[data-queue-issue]') : null;
+    }
+    function hover(target) {
+      const tile = issueTile(target);
+      if (tile === hovered) return;
+      hovered = tile;
+      followFocus = false;
+      dismissed = null;
+      update();
+    }
+    strip.addEventListener('pointerover', ({ target }) => hover(target));
+    strip.addEventListener('pointerout', ({ relatedTarget }) => hover(relatedTarget));
+    strip.addEventListener('focusin', ({ target }) => {
+      focused = issueTile(target);
+      followFocus = true;
+      dismissed = null;
+      update();
+    });
+    strip.addEventListener('focusout', ({ relatedTarget }) => {
+      focused = issueTile(relatedTarget);
+      update();
+    });
+    strip.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || tooltip.hidden) return;
+      dismissed = currentTile();
+      update();
+    });
+    strip.addEventListener('click', (event) => {
+      const tile = issueTile(event.target);
+      if (!tile || !view.isPlainClick(event)) return;
+      event.preventDefault();
+      selectIssue(tile.dataset.queueIssue);
+    });
+    return update;
+  }
+
+  const updateQueueTooltip = bindQueueHeader($('factory-queue-strip'), $('factory-queue-tooltip'));
+
   function progressMaster(issue) {
     return state.index.issues?.find(({ id }) => id === issue.masterId);
   }
@@ -4668,6 +4750,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function render() {
+    renderQueueHeader();
     renderSidebar();
     renderFolderWorkspace();
     const issue = state.view?.issue;

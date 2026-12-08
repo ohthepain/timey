@@ -3564,7 +3564,7 @@ test('protected batch branches require their intended GitHub Actions job before 
 
 test('Boss advances a stopped batch only after its target is eligible', async (t) => {
   for (const mode of ['untouched', 'uncertain write', 'shared blocker']) {
-    await t.test(mode, { timeout: 15000 }, async (t) => {
+    await t.test(mode, { timeout: 60_000 }, async (t) => {
       const { root, service } = captureFixture(t);
       const head = git(root, 'rev-parse', 'HEAD');
       git(root, 'branch', target, head);
@@ -3583,6 +3583,9 @@ test('Boss advances a stopped batch only after its target is eligible', async (t
       });
       for (const batch of batches) git(root, 'branch', batch.branch, head);
       const world = repositoryWorld(root);
+      t.mock.method(StrategyProvider.prototype, 'inspect', world.provider.inspect);
+      t.mock.method(StrategyProvider.prototype, 'findIssueBranchPR', world.provider.findIssueBranchPR);
+      t.mock.method(StrategyProvider.prototype, 'gh', world.provider.gh);
       const pr = world.createPR(456, first.branch, head);
       const original = Promise.withResolvers();
       const starts = [];

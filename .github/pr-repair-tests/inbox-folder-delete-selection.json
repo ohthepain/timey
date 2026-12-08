@@ -4,8 +4,9 @@
   "command": [
     "node",
     "scripts/flow-browser.mjs",
-    "--ci-part=1a",
+    "--ci-part=1a-workspace",
     "--workspace-header",
+    "--queue-header",
     "--report-library",
     "--folder-layout",
     "--folder-chat",
@@ -20,8 +21,8 @@
   ],
   "timeoutMs": 240000,
   "source": {
-    "attemptId": "116fa4c4-b688-413d-9541-8b00a60f57c3",
-    "checkout": "ccae3d6123029acaab557f868d1448538222a128",
-    "tree": "625f4a4a543f17b8a0395c788f4488612afad6ff"
+    "attemptId": "1bb9fcb9-8224-4815-8ecf-20db1bb3442b",
+    "checkout": "dc081f65e86c3f742176c324ef10c3867f2e662e",
+    "tree": "760505291f235b37377697f21b9e9762de97334a"
   }
 }
