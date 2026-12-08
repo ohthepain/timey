@@ -1,3 +1,4 @@
+import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fixture.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
@@ -4029,6 +4030,9 @@ try {
     assert.equal(git(checkout, 'show', 'HEAD:saved-edit.txt'), 'Keep this local edit.');
     await screenshot('starting-branch-moved');
   });
+  await check(flowBrowserScenarioNames['--home-closure-activity'], () =>
+    projectHomeActivityBrowserCheck({ page, service, output })
+  );
   await check(homeCheck, () => projectHomeBrowserChecks({ page, service, poll, screenshot }));
   await check('Pending local merges are visible and can be aborted', () =>
     mergeStateBrowserChecks({ page, project, service, screenshot })

@@ -13,7 +13,9 @@ const repository = 'fixture/issues';
 const localFolder = 'GitHub transfer destination';
 const localId = '20261206-github-issue-transfer-fixture';
 const githubWorkflowId = '20261206-github-issue-workflow-fixture';
+const localWorkflowId = '20261208-factory-sidebar-workflow-fixture';
 const parentTitle = 'Native parent';
+const localWorkflowTitle = 'Factory sidebar workflow';
 const childTitle = 'Native child';
 const standaloneTitle = 'Another open issue';
 const failedMove = 'The local copy could not be saved.';
@@ -258,45 +260,164 @@ function workflowRunFixture() {
   };
 }
 
-async function prepareWorkflow(service) {
+async function prepareWorkflow(service, issueId) {
   const { flows } = service;
-  const flow = flows.read(flows.selected(githubWorkflowId));
+  const flow = flows.read(flows.selected(issueId));
   flow.blocks = flow.blocks.filter(({ kind }) => ['request', 'work'].includes(kind));
   flow.blocks.find(({ kind }) => kind === 'request').data.fields = {
     type: 'feature',
-    goal: 'Run with current GitHub context',
+    goal: 'Run the saved issue route',
   };
   await flows.store.save(flow, flow.revision);
 }
 
-async function startAndResumeWorkflow({ page, service, poll }, fixture) {
+async function retainConversation(page, service, issueId, message) {
+  const response = await page.request.post('/api/issue-discuss-action', {
+    headers: { Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' },
+    data: { action: 'create', issueId },
+  });
+  assert.ok(response.ok(), await response.text());
+  const { selected } = await response.json();
+  service.projectDiscuss.change(selected.id, (session) => {
+    session.messages.push({
+      ...service.projectDiscuss.envelope(session, { text: message }),
+      status: 'sent',
+    });
+  });
+  return selected.id;
+}
+
+function sidebarWorkflowRow(page, source, title) {
+  return page
+    .locator(`#${source}-issue-folders [data-sidebar-issue-shortcuts]`)
+    .filter({ has: page.getByRole('link', { name: title }) });
+}
+
+async function hoverShortcuts({ page, poll, screenshot }, issueRow, source) {
+  const shortcutVisibility = () =>
+    issueRow
+      .locator('[aria-label="Chat"], [aria-label="Play"]')
+      .evaluateAll((controls) => controls.map((control) => control.checkVisibility({ checkOpacity: true })));
+  await issueRow.waitFor();
+  await page.mouse.move(0, 0);
+  const hidden = await shortcutVisibility();
+  assert.deepEqual(hidden, [false, false]);
+  await issueRow.locator('.issue-row').hover();
+  const revealed = await poll(
+    shortcutVisibility,
+    (visible) => visible.length === 2 && visible.every(Boolean),
+    `${source} row hover did not reveal Chat and Play.`
+  );
+  await screenshot(`sidebar-issue-shortcuts-${source}`);
+  return { hidden, revealed };
+}
+
+async function useSidebarWorkflow(
+  { page, service, poll, screenshot },
+  { source, issueId, container, title },
+  beforePlay
+) {
+  const { flows } = service;
+  const issueRow = sidebarWorkflowRow(page, source, title);
+  const chat = issueRow.getByRole('link', { name: 'Chat', exact: true });
+  const play = issueRow.getByRole('button', { name: 'Play', exact: true });
+  const attempts = () => flows.read(flows.selected(issueId)).blocks.find(({ kind }) => kind === 'work').attempts;
+  const folderLink = page.locator('#issue-list [data-folder]').filter({ hasText: container });
+  const message = 'Previously saved conversation for ' + issueId;
+  const conversationId = await retainConversation(page, service, issueId, message);
+  await folderLink.click();
+  const folderContent = page.locator(source === 'github' ? '#github-issue-list' : '#folder-member-list');
+  await folderContent.getByRole('link', { name: title }).waitFor();
+  assert.equal(await folderContent.getByRole('link', { name: 'Chat', includeHidden: true }).count(), 0);
+  assert.equal(await folderContent.getByRole('button', { name: 'Play', includeHidden: true }).count(), 0);
+  const hover = await hoverShortcuts({ page, poll, screenshot }, issueRow, source);
+  const folderUrl = page.url();
+
+  await play.click();
+  await page
+    .locator('#error-message')
+    .filter({ hasText: /Approve this issue/ })
+    .waitFor();
+  assert.equal(attempts().length, 0);
+  assert.equal(page.url(), folderUrl);
+
+  await issueRow.locator('.issue-row').hover();
+  await chat.click();
+  await page.getByRole('tabpanel', { name: 'Chat', exact: true }).getByText(message, { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('issue'), issueId);
+  await page.getByRole('tab', { name: 'Flow', exact: true }).click();
+  await page.locator('#approve-issue').click();
+  await page.locator('#approve-issue').waitFor({ state: 'hidden' });
+  await folderLink.click();
+
+  const playWhileBrowsing = async (count) => {
+    await issueRow.locator('.issue-row').hover();
+    await play.click();
+    const recorded = await poll(
+      attempts,
+      (rows) => rows.length === count && rows.at(-1).status === 'blocked',
+      `${source} Play did not ${count === 1 ? 'start' : 'resume'} Work.`
+    );
+    await poll(
+      () => flows.autoplay.get(issueId).mode,
+      (mode) => mode === 'paused',
+      `${source} Work did not pause after the fixture block.`
+    );
+    assert.equal(page.url(), folderUrl);
+    assert.equal(await folderContent.isVisible(), true);
+    return recorded;
+  };
+  beforePlay?.(1);
+  await playWhileBrowsing(1);
+  const paused = await flows.action({ action: 'pause', issueId });
+  assert.equal(paused.autoplay.userPaused, true);
+  beforePlay?.(2);
+  const recorded = await playWhileBrowsing(2);
+  assert.equal(Boolean(flows.autoplay.get(issueId).userPaused), false);
+  assert.equal(
+    await page.locator('#issue-list > :not(#open-issues) :is([aria-label="Chat"], [aria-label="Play"])').count(),
+    0
+  );
+  return {
+    issueId,
+    conversationId,
+    hover,
+    folderUrl,
+    approvalBlocked: true,
+    resumedManualPause: true,
+    attempts: recorded,
+  };
+}
+
+async function exerciseSidebarWorkflows({ page, service, poll, screenshot }, fixture) {
   const { flows } = service;
   const executor = flows.executor;
   flows.executor = {
     ...executor,
     async run(input) {
+      if (input.issue.id === localWorkflowId) return { status: 'blocked', summary: 'Waiting for fixture input.' };
       if (input.issue.id !== githubWorkflowId) return executor.run(input);
       fixture.context.push(input.attempt.details.find(({ key }) => key === 'githubContext').value);
       return { status: 'blocked', summary: 'Waiting for the revised requirements.' };
     },
   };
   try {
-    const start = page.getByRole('button', { name: 'Start issue' });
-    await page.locator('#approve-issue').click();
-    await page.locator('#approve-issue').waitFor({ state: 'hidden' });
-    fixture.advance('Edited before Start', 'Edited opening comment', 'New before Start', 41);
-    await start.click();
-    const read = () => flows.read(flows.selected(githubWorkflowId)).blocks.find(({ kind }) => kind === 'work').attempts;
-    await poll(read, (attempts) => attempts.at(-1)?.status === 'blocked', 'GitHub-backed Start did not reach Work.');
-
-    fixture.advance('Edited before Resume', 'Edited again', 'New before Resume', 42);
-    await page.getByRole('button', { name: 'Resume issue' }).click();
-    const attempts = await poll(
-      read,
-      (rows) => rows.length === 2 && rows.at(-1).status === 'blocked',
-      'GitHub-backed Resume did not retry Work.'
+    const browser = { page, service, poll, screenshot };
+    const github = await useSidebarWorkflow(
+      browser,
+      { source: 'github', issueId: githubWorkflowId, container: folder, title: /#11 Native parent/ },
+      (count) => {
+        if (count === 1) fixture.advance('Edited before Start', 'Edited opening comment', 'New before Start', 41);
+        else fixture.advance('Edited before Resume', 'Edited again', 'New before Resume', 42);
+      }
     );
-    const receipts = attempts.map(({ details }) => details.find(({ key }) => key === 'githubContext').value);
+    const factory = await useSidebarWorkflow(browser, {
+      source: 'factory',
+      issueId: localWorkflowId,
+      container: localFolder,
+      title: new RegExp(localWorkflowTitle),
+    });
+    const receipts = github.attempts.map(({ details }) => details.find(({ key }) => key === 'githubContext').value);
     assert.deepEqual(receipts, fixture.context);
     const humanText = receipts.map(({ body, comments }) => [
       body,
@@ -306,7 +427,7 @@ async function startAndResumeWorkflow({ page, service, poll }, fixture) {
       ['Edited before Start', ['Edited opening comment', 'New before Start']],
       ['Edited before Resume', ['Edited again', 'New before Start', 'New before Resume']],
     ]);
-    return receipts;
+    return { receipts, sidebarShortcuts: { github, factory } };
   } finally {
     flows.executor = executor;
   }
@@ -599,17 +720,26 @@ export async function gitHubIssuesBrowserChecks({
       localId,
       `---\nid: ${localId}\ntitle: Local issue for GitHub\nstate: backlog\nfolder_id: ${folderId}\n---\n\nBrowser fixture.\n`
     );
+    await importBrowserIssue(
+      project,
+      localWorkflowId,
+      `---\nid: ${localWorkflowId}\ntitle: ${localWorkflowTitle}\nstate: needs-approval\nfolder_id: ${folderId}\n---\n\nBrowser fixture.\n`
+    );
     const githubFolder = readIssueFolderSettings(project).find(({ name }) => name === folder);
     await importBrowserIssue(
       project,
       githubWorkflowId,
       `---\nid: ${githubWorkflowId}\ntitle: ${parentTitle}\nstate: needs-approval\nfolder_id: ${githubFolder.id}\ngithub_issue:\n  workflow: true\n  id: I_native_parent\n  number: 11\n  repository: ${repository}\n  body: Original description\n  state: open\n  status: Todo\n---\n\nOriginal description.\n`
     );
-    await prepareWorkflow(service);
+    await prepareWorkflow(service, githubWorkflowId);
+    await prepareWorkflow(service, localWorkflowId);
     await page.goto('/');
     await refreshIssues(page);
     await openWorkflow(page);
-    const receipts = await startAndResumeWorkflow({ page, service, poll }, run);
+    const playbackProof = await exerciseSidebarWorkflows({ page, service, poll, screenshot }, run);
+    await sidebarWorkflowRow(page, 'github', /#11 Native parent/)
+      .getByRole('link', { name: /#11 Native parent/ })
+      .click();
     const claimRecovery = await recoverWorkflowClaim({ page, service, poll }, run);
     await returnToFolder(page);
     await checkSharedIssueViews(page);
@@ -626,7 +756,7 @@ export async function gitHubIssuesBrowserChecks({
           environment: runner,
           sharedViews: { creationPreservedSelection: true, sourceIcons: true, refreshUpdatedBothViews: true },
           ...moves,
-          receipts,
+          ...playbackProof,
           claimRecovery,
           requests: fixture.calls,
         },
@@ -639,6 +769,7 @@ export async function gitHubIssuesBrowserChecks({
       await page.goto('about:blank');
       await stop();
       await removeBrowserIssue(project, localId);
+      await removeBrowserIssue(project, localWorkflowId);
       await removeBrowserIssue(project, githubWorkflowId);
       restoreQueue();
       rmSync(join(project, 'user', folder), { recursive: true, force: true });

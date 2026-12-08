@@ -528,6 +528,12 @@ Reopen decisions made from the issue page are saved to GitHub.
 When delivery is confirmed, **Close** appears in the issue header, including
 for issues delivered through a Boss batch. Select it to review and confirm
 closure.
+Hover over an issue row inside a GitHub Issues or Factory Issues sidebar folder,
+or focus the row with the keyboard, to reveal **Chat** and **Play**. Chat opens
+that issue's conversation. Play starts or resumes its planned route on the
+current page and requires the same approvals as the issue's Start and Resume
+controls.
+
 **In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,
