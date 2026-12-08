@@ -878,9 +878,11 @@ job can have a measured duration while its workflow interval is still open.
 `node scripts/flow-browser.mjs --merge-repair-rounds` runs Merge on a disposable
 issue, opens the repair history, and retries the block. The check compares the
 counts, chronological attempt dividers, suite start times, failed test names,
-and opened output. It also holds the history request open and checks that the
-issue and its Merge controls are already available. It saves the observed runs
-in `merge-repair-rounds.json`.
+and opened output. It holds the history request open and checks that the issue
+and its Merge controls are already available. After retrying, it opens
+**Full output** and checks the blocked attempt's summary, check log, and repair
+result. It saves the observations with the candidate commit, tree, and browser
+environment in `merge-repair-rounds.json`.
 
 Merge writes `merge-timing-live.json` in the attempt's local evidence directory
 as it observes phases, starting before Boss admission. It retains the runner

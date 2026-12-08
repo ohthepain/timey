@@ -1199,6 +1199,8 @@ try {
       screenshot,
       selectBlock,
       clickAction,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch, ci: process.env.CI === 'true' },
     });
   });
   await check(reportsCheck, () =>
