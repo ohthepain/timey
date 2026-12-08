@@ -1577,6 +1577,54 @@
               </div>
               <p id="home-stats-note" class="muted"></p>
             </section>
+            <section id="home-closure-activity" class="home-closure-activity" aria-labelledby="home-closure-title">
+              <div class="home-section-title">
+                <h2 id="home-closure-title">All-time issue closures</h2>
+                <span class="muted">Includes archived issues</span>
+              </div>
+              <div class="home-stat-grid home-closure-totals">
+                <article class="home-closure-total">
+                  <strong id="home-closure-fixed">—</strong><span>Fixed</span>
+                </article>
+                <article class="home-closure-total">
+                  <strong id="home-closure-duplicate">—</strong><span>Duplicate</span>
+                </article>
+                <article class="home-closure-total">
+                  <strong id="home-closure-wont-do">—</strong><span>Won’t Do</span>
+                </article>
+              </div>
+              <figure class="home-reporting" aria-labelledby="home-reporting-title">
+                <figcaption>
+                  <h3 id="home-reporting-title">Fixed closures and Factory processing time</h3>
+                  <p id="home-reporting-zone" class="muted home-report-zone"></p>
+                </figcaption>
+                <div class="home-report-series home-report-fixed">
+                  <h4 class="home-report-label">Fixed closures (issues)</h4>
+                  <canvas id="home-fixed-chart" class="home-report-chart" aria-hidden="true"></canvas>
+                </div>
+                <div class="home-report-series home-report-average">
+                  <h4 class="home-report-label">Average processing time (minutes per Fixed closure)</h4>
+                  <canvas
+                    id="home-average-chart"
+                    class="home-report-chart home-report-average-chart"
+                    aria-hidden="true"
+                  ></canvas>
+                </div>
+                <details id="home-daily-values">
+                  <summary class="home-daily-summary">Daily values</summary>
+                  <table class="home-daily-table">
+                    <thead>
+                      <tr>
+                        <th class="home-daily-cell home-report-day" scope="col">Reporting day</th>
+                        <th class="home-daily-cell" scope="col">Fixed closures</th>
+                        <th class="home-daily-cell" scope="col">Minutes per Fixed closure</th>
+                      </tr>
+                    </thead>
+                    <tbody id="home-daily-rows"></tbody>
+                  </table>
+                </details>
+              </figure>
+            </section>
             <section class="home-history">
               <h2>Investigations</h2>
               <div id="home-investigations" class="home-run-list">
