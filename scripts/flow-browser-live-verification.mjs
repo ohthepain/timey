@@ -348,6 +348,7 @@ export async function liveVerificationBrowserChecks(harness) {
 
     await page.reload();
     await selectBlock(block.id);
+    await page.getByRole('tab', { name: 'Full output', exact: true }).click();
     const result = page.locator('[data-attempt-id="' + verified.id + '"]');
     await result.getByRole('link', { name: 'Open originating investigation' }).click();
     await page.locator('[data-attempt-id="' + origin.id + '"]').waitFor();

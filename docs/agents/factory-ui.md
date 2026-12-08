@@ -317,9 +317,14 @@ you can filter and sort saved issues, edit shared fields across an open selectio
 and archive a closed selection.
 
 Editable work and protected operations require the project policy, human input,
-credentials, and retained evidence. Blocked commands show the error lines in
-**Progress** and link to the full log. Known errors include a plain-language
-explanation beside the original output.
+credentials, and retained evidence. In the block inspector, **Progress** opens
+to **Codex commentary** by default. It shows live updates from the selected
+block and puts the saved attempt summary above them when the run finishes.
+Choose **Full output** for detailed output and earlier attempts. The selected
+tab carries across blocks in the same browser session.
+
+Blocked commands show the error lines in **Full output** and link to the full
+log. Known errors include a plain-language explanation beside the original output.
 
 The Artifacts tab shows the selected block’s latest run. Expand **Previous
 artifacts** to see the surviving files for an earlier run. **Inspect** opens the

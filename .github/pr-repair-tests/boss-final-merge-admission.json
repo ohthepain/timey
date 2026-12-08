@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Work reserves a stable Boss batch without holding Merge or delaying delivery",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Work reserves a stable Boss batch without holding Merge or delaying delivery$",
+    "scripts/boss-delivery.check.mjs"
+  ],
+  "expectedTests": ["Work reserves a stable Boss batch without holding Merge or delaying delivery"],
+  "source": {
+    "attemptId": "1c6e82fd-65c6-479b-98c7-2f8aad683e73",
+    "checkout": "17215cf4e73fe6daf682fd8287c2c19551686feb",
+    "tree": "bfb2b08dc1e32a50f9b34d2c33248247777b4740"
+  }
+}
