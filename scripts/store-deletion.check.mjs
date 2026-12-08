@@ -1537,6 +1537,47 @@ test('queuing 200 released issue assets reads only their reference keys and resu
 });
 
 const indexedDeleteDatabase = process.env.TIMEY_INDEXED_DELETE_TEST_URL;
+
+async function savePackedHistory({ records, physical }) {
+  const writes = [
+    { key: 'flows/a', value: { revision: 1, blocks: [], history: 'f'.repeat(7_000) } },
+    ...Array.from({ length: 4 }, (_, n) => ({
+      key: 'progress/a/packed-history-' + n,
+      value: { text: 'x'.repeat(n === 0 ? 6_000 : 2_000) },
+    })),
+  ];
+  await records.commit({
+    operationId: 'save-packed-history',
+    expected: writes.map(({ key }) => ({ key, revision: null })),
+    writes,
+  });
+  const receipt = await records.retainedReceipt('save-packed-history');
+  const payloads = [receipt.payloadRef, ...receipt.records.slice(0, 2).map(({ payloadRef }) => payloadRef)];
+  assert.ok(
+    payloads.every((ref) => ref?.purpose === 'coordination'),
+    'Flow, progress and receipt must live in S3.'
+  );
+  return new Set(payloads.map((ref) => physical.describeUpload(ref).objectKey));
+}
+
+function observeS3BodyBytes(client) {
+  const downloads = new Map();
+  const send = client.send.bind(client);
+  client.send = async (command) => {
+    const result = await send(command);
+    if (!(command instanceof GetObjectCommand)) return result;
+    const { Key } = command.input;
+    const read = result.Body.transformToByteArray.bind(result.Body);
+    result.Body.transformToByteArray = async () => {
+      const body = await read();
+      downloads.set(Key, (downloads.get(Key) ?? 0) + body.length);
+      return body;
+    };
+    return result;
+  };
+  return downloads;
+}
+
 test('Postgres scoped deletion and separate S3 receipt retention', { skip: !indexedDeleteDatabase }, async (t) => {
   const client = mockS3();
   const bucket = 'disposable-fixture';
@@ -1574,6 +1615,8 @@ test('Postgres scoped deletion and separate S3 receipt retention', { skip: !inde
   await f.add('b');
   await f.evidence('a', [shared, exclusive]);
   await f.evidence('b', [shared]);
+  const { revision: expectedRevision } = await f.project.readIssue('a');
+  const packedHistory = await savePackedHistory(f);
 
   // Force an overflow cleanup plan while keeping the two evidence sets small.
   for (let n = 0; n < 65; n++) {
@@ -1602,15 +1645,25 @@ test('Postgres scoped deletion and separate S3 receipt retention', { skip: !inde
   f.issues.retainedPayloads = () => assert.fail('Delete must avoid a separate issue store scan.');
   const releasedKeys = async () =>
     (await registry.releasedArtifactUploads(10)).map(({ value }) => value.objectKey).sort();
-  const first = await f.del('a');
-  assert.equal(first.queued, 1);
+  const downloads = observeS3BodyBytes(client);
+  const first = await f.project.deleteIssue({
+    issueId: 'a',
+    expectedRevision,
+    operationId: 'delete-a',
+    purpose: 'archive',
+  });
+  const firstDeleteBytes = [...downloads.values()].reduce((total, bytes) => total + bytes, 0);
+  const historyBytes = [...packedHistory].reduce((total, key) => total + (downloads.get(key) ?? 0), 0);
+  t.diagnostic(JSON.stringify({ firstDeleteBytes, historyBytes }));
+  assert.equal(historyBytes, 0, 'Indexed Delete must not download packed history covered by reference metadata.');
+  assert.equal(first.queued, 1 + packedHistory.size);
   const afterFirst = await releasedKeys();
-  assert.deepEqual(afterFirst, [evidenceKey(exclusive)]);
+  assert.deepEqual(afterFirst, [evidenceKey(exclusive), ...packedHistory].sort());
   assert.equal((await f.physical.get(shared)).toString(), 'shared evidence');
   const second = await f.del('b');
   assert.equal(second.queued, 1);
   const afterSecond = await releasedKeys();
-  assert.deepEqual(afterSecond, [evidenceKey(exclusive), evidenceKey(shared)].sort());
+  assert.deepEqual(afterSecond, [...afterFirst, evidenceKey(shared)].sort());
   assert.deepEqual(scoped, ['a', 'b']);
 
   const receiptId = operationIds.find((id) => id.startsWith('delete-a/cleanup-plan/'));
@@ -1650,6 +1703,49 @@ test('Postgres scoped deletion and separate S3 receipt retention', { skip: !inde
     })
   );
 });
+
+test(
+  'Postgres indexed deletion reads a packed move shared with another issue',
+  { skip: !indexedDeleteDatabase },
+  async (t) => {
+    const client = mockS3();
+    const f = await fixture(
+      t,
+      'postgres',
+      { config: { bucket: 'disposable-fixture', region: 'us-east-1' }, client, inlineLimit: 5_000 },
+      indexedDeleteDatabase
+    );
+    await f.add('a');
+    await f.add('b');
+    const key = 'operations/completed-move';
+    const remaining = { id: 'b', history: 'Keep this history.' };
+    await f.records.commit({
+      operationId: 'save-completed-move',
+      expected: [{ key, revision: null }],
+      writes: [
+        {
+          key,
+          value: {
+            kind: 'move-issue',
+            status: 'confirmed',
+            input: { issueIds: ['a', 'b'] },
+            sources: [{ id: 'a', history: 'x'.repeat(6_000) }, remaining],
+          },
+        },
+      ],
+    });
+    const receipt = await f.records.retainedReceipt('save-completed-move');
+    const ref = receipt.records[0].payloadRef;
+    assert.equal(ref.purpose, 'coordination');
+    const downloads = observeS3BodyBytes(client);
+    assert.equal((await f.del('a')).deleted, true);
+    assert.ok(downloads.get(f.physical.describeUpload(ref).objectKey) > 0);
+    const { value } = await f.records.get(key);
+    assert.deepEqual(value.sources, [remaining]);
+    assert.deepEqual(value.deletedIssueIds, ['a']);
+    assert.equal((await f.project.readIssue('b')).location, 'archive');
+  }
+);
 
 test(
   'Postgres Delete removes only indexed issue references and queues zero counts',

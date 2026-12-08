@@ -1025,3 +1025,13 @@
   white-space: pre-wrap;
   background: #1a1b1b;
 }
+
+[data-discuss-sending-response] .activity-indicator {
+  margin-block: 10px;
+  border-radius: 10px;
+  background: #252828;
+}
+button[data-prompt-sending]:disabled {
+  background: #3a3c3c;
+  opacity: 1;
+}

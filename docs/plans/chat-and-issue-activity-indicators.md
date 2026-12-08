@@ -10,6 +10,10 @@ message. The line changes as work proceeds and clears when the response ends.
 SparkleText animates during active work. The line stays readable and still
 when reduced motion is enabled.
 
+Discuss shows the animated dots as soon as you send a message or click a
+suggested prompt. The dots cover the wait for draft and settings saves and
+submission. The live progress line takes over when the response starts.
+
 The agent can supply a progress label and description. Recognizable commands
 provide fallback labels such as Exploring and Verifying. The default for an
 unrecognized command is Running commands. An explicit milestone records a

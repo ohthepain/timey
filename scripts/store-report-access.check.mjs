@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
@@ -8,14 +8,18 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { registerProjectStores, commitStoredReport } from './factory-ui/stores/report-access.mjs';
 import { updateStoredIssueMetadata, moveStoredIssue } from './factory-ui/issue-report-storage.mjs';
+import { moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { appendCompletion } from './factory-completion.mjs';
 
-async function fixture(t) {
+async function fixture(t, { s3Client, location = 'open', state = 'backlog' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'timey-report-authority-'));
   mkdirSync(join(root, '.issues'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const options = { root, projectId: 'writer-fixture' };
-  const artifacts = await openArtifactStore({ id: 'artifacts', kind: 'files' }, options);
+  const config = s3Client
+    ? { id: 'artifacts', kind: 's3', bucket: 'disposable-fixture', region: 'us-east-1' }
+    : { id: 'artifacts', kind: 'files' };
+  const artifacts = await openArtifactStore(config, { ...options, s3Client });
   const records = await openRecordStore({ id: 'coordination', kind: 'files' }, { ...options, artifacts });
   const issues = await openIssueStore({ id: 'issues', kind: 'files' }, { ...options, artifacts });
   const stores = createProjectStores({
@@ -26,12 +30,12 @@ async function fixture(t) {
     artifacts,
   });
   const id = '20261122-authoritative-report';
-  const content = `---\nid: ${id}\ntitle: Original\nstate: backlog\nunknown: preserve\n---\n\nOriginal request.\n`;
-  await stores.importIssue({ id, number: 1, report: content, storeId: 'issues', operationId: 'import' });
+  const content = `---\nid: ${id}\ntitle: Original\nstate: ${state}\nunknown: preserve\n---\n\nOriginal request.\n`;
+  await stores.importIssue({ id, number: 1, report: content, location, storeId: 'issues', operationId: 'import' });
   await stores.refresh();
   const unregister = registerProjectStores(root, stores);
   t.after(unregister);
-  return { root, stores, issues, id, content, issue: { id, content, location: 'open', state: 'backlog' } };
+  return { root, stores, issues, id, content, issue: { id, content, location, state } };
 }
 
 test('metadata and completion wait for real canonical Issue commits before refreshing report projections', async (t) => {
@@ -89,6 +93,56 @@ test('registered owner permits in-attempt report writes and archive moves retain
   assert.equal((await f.stores.readIssue(f.id)).report, saved.report);
   assert.ok(existsSync(join(f.root, '.issues/archive', f.id + '.md')));
   assert.equal(existsSync(join(f.root, '.issues', f.id + '.md')), false);
+});
+
+test('archiving a shared issue avoids reopening its packed Flow after confirmation', async (t) => {
+  const objects = new Map();
+  const downloads = [];
+  const f = await fixture(t, {
+    location: 'closed',
+    state: 'closed',
+    s3Client: {
+      async send(command) {
+        const { Key, Body } = command.input;
+        if (command.constructor.name === 'PutObjectCommand') {
+          objects.set(Key, Buffer.from(Body));
+          return {};
+        }
+        assert.equal(command.constructor.name, 'GetObjectCommand');
+        const body = objects.get(Key);
+        assert.ok(body);
+        downloads.push({ key: Key, bytes: body.length });
+        return { Body: { transformToByteArray: async () => body } };
+      },
+    },
+  });
+  const flow = { issueId: f.id, revision: 1, blocks: [], history: 'Retained history.'.repeat(2048) };
+  await f.stores.records.commit({
+    operationId: 'save-packed-flow',
+    expected: [{ key: 'flows/' + f.id, revision: null }],
+    writes: [{ key: 'flows/' + f.id, value: flow }],
+  });
+  const [flowKey, body] = [...objects].find(([, bytes]) => JSON.parse(bytes.toString()).history === flow.history);
+  writeFileSync(join(f.root, '.issues/triage-labels.md'), '| closed | closed |\n');
+  const result = await moveIssueStorage(
+    {
+      root: f.root,
+      ownServer() {},
+      lifecycleTasks: new Set(),
+      issueChats: { tasks: new Set() },
+      issueCleanupTasks: new Set(),
+      store: { runs: [] },
+    },
+    { action: 'archive', issueIds: [f.id] }
+  );
+  assert.deepEqual(result.results, [{ id: f.id, status: 'archived' }]);
+  const flowDownloads = downloads.filter(({ key }) => key === flowKey);
+  const bytesRead = flowDownloads.reduce((total, { bytes }) => total + bytes, 0);
+  t.diagnostic(`Archive downloaded ${bytesRead} packed Flow bytes in ${flowDownloads.length} GETs.`);
+  assert.ok(bytesRead <= 2 * body.length);
+  assert.deepEqual((await f.stores.readIssue(f.id)).flow, flow);
+  assert.equal(readFileSync(join(f.root, '.issues/archive', f.id + '.md'), 'utf8'), f.content);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.root, '.issues/flows', f.id, 'flow.json'), 'utf8')), flow);
 });
 
 test('confirmed report replay survives a lost response and later report edits and location changes', async (t) => {

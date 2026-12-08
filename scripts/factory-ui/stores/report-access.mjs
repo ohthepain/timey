@@ -184,7 +184,7 @@ function matchConfirmedPublication(operation, payload, intent) {
 
 async function initialPublication(stores, root, issue, payload, operationId, path, digest) {
   if (!['closure', 'storage'].includes(payload.purpose)) requireUnmergedIssue(root, issue.id);
-  const current = await stores.readIssue(issue.id);
+  const current = await stores.readIssueReport(issue.id);
   requireThat(
     reportBytes(current.report).equals(reportBytes(issue.content)),
     'The authoritative issue report changed. Refresh before saving.'
@@ -285,7 +285,7 @@ export async function commitStoredReport(
 
 export async function moveRegisteredReport(root, id, from, to, expectedContent) {
   const stores = registeredProjectStores(root);
-  const current = await stores.readIssue(id);
+  const current = await stores.readIssueReport(id);
   requireThat(current.location === from || current.location === to, 'The authoritative issue location changed.');
   const content = reportBytes(current.report).toString('utf8');
   requireThat(
@@ -300,7 +300,7 @@ export async function moveRegisteredReport(root, id, from, to, expectedContent) 
 
 export async function deleteRegisteredReport(root, issue, purpose, expectedFlowRevision, masterId) {
   const stores = registeredProjectStores(root);
-  const current = await stores.readIssue(issue.id);
+  const current = await stores.readIssueReport(issue.id);
   requireThat(
     reportBytes(current.report).equals(reportBytes(issue.content)),
     'The issue report changed before deletion.'

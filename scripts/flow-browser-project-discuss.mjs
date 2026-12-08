@@ -289,6 +289,7 @@ export async function projectDiscussBrowserChecks({ page, service, project, poll
     'Failed chat did not pause'
   );
   await page.locator('#discuss-messages > .activity-indicator').waitFor({ state: 'detached' });
+  await page.locator('#discuss-send:not(:disabled)').waitFor();
   await page.locator('#discuss-draft').fill('Continue after failure');
   await page.locator('#discuss-draft').press('Enter');
   await poll(
@@ -983,18 +984,25 @@ async function checkContextualPrompts({ page, project, screenshot }) {
   await page.locator('#discuss-new').click();
   const draft = page.locator('#discuss-draft');
   const buttons = page.locator('#discuss-recommendations').getByRole('button');
-  await draft.fill('Help debug the scroll reset.');
-  await page.locator('#discuss-send').click();
+  await checkPendingPrompt(page, 'Help debug the scroll reset.', async () => {
+    await draft.press('Enter');
+    return page.locator('#discuss-send');
+  });
   await buttons.filter({ hasText: 'Define a streaming check' }).waitFor();
   const multiple = await buttons.allTextContents();
   assert.deepEqual(multiple, ['Trace the scroll reset', 'Define a streaming check']);
   await screenshot('contextual-prompts-multiple');
-  await buttons.filter({ hasText: 'Trace the scroll reset' }).click();
+  await checkPendingPrompt(page, 'Unsent follow-up draft', async () => {
+    await buttons.filter({ hasText: 'Trace the scroll reset' }).click();
+    return buttons.first();
+  });
   await page.getByText('The reset is explained. Only the streaming check remains.', { exact: true }).waitFor();
+  assert.equal(await draft.inputValue(), 'Unsent follow-up draft');
   const one = await buttons.allTextContents();
   assert.deepEqual(one, ['Define a streaming check']);
   await buttons.first().click();
   await page.getByText('The streaming check is defined. The investigation is complete.', { exact: true }).waitFor();
+  await page.locator('#discuss-messages .activity-dots').waitFor({ state: 'hidden' });
   const finished = await buttons.allTextContents();
   assert.deepEqual(finished, []);
   const title = await page.title();
@@ -1003,4 +1011,44 @@ async function checkContextualPrompts({ page, project, screenshot }) {
     join(dirname(project), 'contextual-prompts.json'),
     JSON.stringify({ title, multiple, one, finished }, null, 2)
   );
+}
+
+async function checkPendingPrompt(page, text, send) {
+  await page.evaluate((text) => {
+    const fetch = window.fetch;
+    const release = Promise.withResolvers();
+    window.releaseDiscussDraft = () => {
+      window.fetch = fetch;
+      release.resolve();
+      delete window.releaseDiscussDraft;
+      delete window.discussDraftPending;
+    };
+    window.fetch = async (url, options) => {
+      const request = fetch(url, options);
+      if (url !== '/api/project-discuss-action') return request;
+      const { action, draft } = JSON.parse(options.body);
+      if (action !== 'draft' || draft.text !== text) return request;
+      window.discussDraftPending = true;
+      const response = await request;
+      await release.promise;
+      return response;
+    };
+  }, text);
+  try {
+    await page.locator('#discuss-draft').fill(text);
+    await page.waitForFunction(() => window.discussDraftPending);
+    const control = await send();
+    const dots = page.locator('#discuss-messages .activity-dots');
+    assert.ok(await dots.isVisible(), 'Discuss must show activity while its draft save is still pending.');
+    assert.ok(await control.isDisabled(), 'The submission control must acknowledge the pending request.');
+    assert.equal(
+      await dots
+        .locator('i')
+        .first()
+        .evaluate((dot) => getComputedStyle(dot).animationName),
+      'activity-bounce'
+    );
+  } finally {
+    await page.evaluate(() => window.releaseDiscussDraft());
+  }
 }

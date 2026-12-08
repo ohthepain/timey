@@ -343,8 +343,12 @@ export function createProjectStores({
         return requireActiveCatalog(await this.coordination.get(catalogKey(issueId)));
       },
       async readIssue(issueId) {
+        const [projected] = await this.projectIssueFlows([await this.readIssueReport(issueId)]);
+        return projected;
+      },
+      async readIssueReport(issueId) {
         const catalog = await this.catalog(issueId);
-        return this.readCatalogIssue(catalog, this.issueStore(catalog.value.storeId));
+        return catalogIssue(catalog, await this.issueStore(catalog.value.storeId).read(issueId));
       },
       async readCatalogIssue(catalog, provider) {
         const issue = catalogIssue(catalog, await provider.read(catalog.value.id));
@@ -819,8 +823,8 @@ export function createProjectStores({
           })
         );
         if (atomic) return atomic;
-        const current = await this.readIssue(issueId);
         const text = reportText(report);
+        const current = await this.readIssueSaveBase({ issueId, text, expectedRevision, purpose, flow });
         validateReport(issueId, text);
         await this.assertGroupStore(text, current.storeId, current.artifactStoreId);
         kind = purpose === 'closure' ? 'close' : purpose === 'storage' ? 'storage' : kind;
@@ -860,6 +864,15 @@ export function createProjectStores({
           await this.coordination.pending(op, error);
           throw Object.assign(error, { operationId, pending: true });
         }
+      },
+      async readIssueSaveBase({ issueId, text, expectedRevision, purpose, flow }) {
+        const current = await this.readIssueReport(issueId);
+        if (
+          [purpose === 'storage', !flow, current.report === text, current.revision === expectedRevision].every(Boolean)
+        )
+          return current;
+        const [projected] = await this.projectIssueFlows([current]);
+        return projected;
       },
       async publishIssueChange(op, owner) {
         const input = op.value.input;

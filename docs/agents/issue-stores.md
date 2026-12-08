@@ -297,7 +297,9 @@ result.
 
 Permanent Delete removes the issue and evidence whose exclusive ownership it can
 verify. Files shared with retained issues stay available. Archive retains the
-report and history.
+report and history. For a shared archive move, report checks use the report and
+its revision. Factory still reads the Flow to confirm the result and refresh the
+display. An already confirmed move does not require a second publication.
 
 Postgres uses a partial index to find pending operations before Factory checks
 deletion admission. The first admission builds the index concurrently on an
@@ -326,7 +328,10 @@ For issues created with PostgreSQL as both the Issue and Coordination store
 and S3 as the Artifact store, PostgreSQL indexes the issue's records and receipts
 as they are written. It changes the stored asset counts in the same transaction.
 Delete reads that issue's index and checks only its candidate counts. The
-request completes after queueing zero-count candidates. Shared content and
+request uses stored reference metadata for packed issue records and receipts
+when available. It still opens payloads with incomplete metadata and operation
+records whose contents determine which issues they belong to. The request
+completes after queueing zero-count candidates. Shared content and
 copies outside the indexed stores remain subject to the worker's ownership
 check. Older issues and issues whose stores moved use the retained-history
 path until a project requires the reference index. Run

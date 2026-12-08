@@ -126,6 +126,7 @@
     let desiredSettings = null;
     let pendingActions = 0;
     let pendingResponses = 0;
+    let submission = null;
     let creating = false;
     let draftRevision = 0;
     let visible = false,
@@ -140,6 +141,7 @@
     const session = () => data?.selected;
     const actionsLocked = () => options.readOnly || session()?.flowLocked;
     const canAct = () => available && !actionsLocked();
+    const composerBusy = () => Boolean(pending || creating || submission);
     const noteTitle = () => (session()?.noteContext ? session().title : '');
 
     const canDeleteAndAdvance = () => session()?.recommendations?.some(({ id }) => id === 'dnextnote');
@@ -421,11 +423,11 @@
       return `<button class="small-button" type="button" data-discuss-retry="${escape(message.replyTo || message.id)}"${disabled}>Retry</button>`;
     }
     function isChatBusy() {
-      return running(session()?.status) || pending;
+      return running(session()?.status) || composerBusy();
     }
-    function responseWorking() {
-      const { status, approvals = [], threadLock } = session() || {};
-      return [!threadLock, approvals.length === 0, running(status) || pendingResponses > 0].every(Boolean);
+    function responseUnblocked() {
+      const { approvals = [], threadLock } = session() || {};
+      return !threadLock && approvals.length === 0;
     }
     function messageEditAction(message, user) {
       if (user)
@@ -467,9 +469,20 @@
       });
     }
     function liveResponseMarkup() {
-      const { status, messages } = session() || {};
-      if (!running(status) && !pendingResponses) return '';
-      return window.timeyChatProgress.live(replyProgress(messages), responseWorking());
+      return window.timeyChatProgress.live(replyProgress(session()?.messages), responseUnblocked());
+    }
+    function showLiveResponse(active) {
+      return active || (pendingResponses > 0 && !submission);
+    }
+    function showSendingResponse(active) {
+      return submission && submission.kind !== 'edit-queued' && !active && responseUnblocked();
+    }
+    function sendingResponseMarkup() {
+      return `<div data-discuss-sending-response data-view-key="discuss-sending-response">${window.timeyActivity.markup(true)}</div>`;
+    }
+    function responseMarkup(active) {
+      if (showLiveResponse(active)) return liveResponseMarkup();
+      return showSendingResponse(active) ? sendingResponseMarkup() : '';
     }
     function replyProgress(messages = []) {
       return messages.findLast((message) => message.status === 'running')?.progress;
@@ -531,11 +544,11 @@
         models.find(({ id }) => id === byId('discuss-model').value)?.supportsEffort === false;
     }
     function renderHistory(current, scope) {
-      const { messages = [], queue = [], approvals = [] } = current || {};
+      const { messages = [], queue = [], approvals = [], status } = current || {};
       const renderMessage = window.createChatMessageRenderer();
       const html = messages.map((message) => historyEntry(message, renderMessage)).join('') || emptyConversation();
-      view.render(log, html + liveResponseMarkup(), scope);
-      renderQueue(queue, current?.status);
+      view.render(log, html + responseMarkup(running(status)), scope);
+      renderQueue(queue, status);
       renderApprovals(approvals);
     }
     function historyEntry(message, renderMessage) {
@@ -593,7 +606,6 @@
       return session()?.recommendations?.find(({ id }) => id === clicked);
     }
     function chooseRecommendation(event) {
-      if (pending || creating) return;
       const recommendation = recommendationForEvent(event);
       if (recommendation) void sendRecommendation(recommendation);
     }
@@ -601,14 +613,16 @@
       byId(id).addEventListener('click', chooseRecommendation)
     );
 
-    async function sendRecommendation({ id, prompt }) {
+    function sendRecommendation({ id, prompt }) {
       const conversationId = selectedId;
-      await Promise.all([draftSave.catch(() => {}), settingsSave.catch(() => {})]);
-      if (selectedId !== conversationId) return;
-      const clientId = crypto.randomUUID();
-      view.write('discuss-note-navigation:' + conversationId, clientId);
-      await action('send', { clientId, text: prompt, recommendationId: id, settings: settings() });
-      void saveDraft();
+      return duringSubmission({ kind: 'recommendation', id }, async () => {
+        await Promise.allSettled([draftSave, settingsSave]);
+        if (selectedId !== conversationId) return;
+        const clientId = crypto.randomUUID();
+        view.write('discuss-note-navigation:' + conversationId, clientId);
+        await action('send', { clientId, text: prompt, recommendationId: id, settings: settings() });
+        void saveDraft();
+      });
     }
     function renderSuggestion() {
       const suggestion = session()?.messages?.at(-1)?.suggestion || '';
@@ -616,21 +630,26 @@
       node.textContent = !draft.value && !editId ? suggestion : '';
       node.hidden = Boolean(draft.value || editId || !suggestion);
     }
-    function syncResponseLine(active) {
-      const line = log.querySelector(':scope > .chat-live');
-      if (line) removeIdleResponseLine(line, active);
-      else if (pendingResponses) log.insertAdjacentHTML('beforeend', liveResponseMarkup());
+    function syncResponseLine(selector, show, markup) {
+      const line = log.querySelector(':scope > ' + selector);
+      if (!show) line?.remove();
+      else if (!line) log.insertAdjacentHTML('beforeend', markup());
     }
-    function removeIdleResponseLine(line, active) {
-      if (!active && !pendingResponses) line.remove();
+    function updateRecommendationButtons(busy) {
+      for (const button of form.querySelectorAll('[data-prompt-id]')) {
+        button.disabled = busy || !canAct();
+        button.toggleAttribute('data-prompt-sending', submission?.id === button.dataset.promptId);
+      }
     }
     function updateControls() {
       const current = session() || {};
       const active = running(current.status);
       root.toggleAttribute('data-discuss-actions-locked', Boolean(actionsLocked()));
-      syncResponseLine(active);
+      syncResponseLine('.chat-live', showLiveResponse(active), liveResponseMarkup);
+      syncResponseLine('[data-discuss-sending-response]', showSendingResponse(active), sendingResponseMarkup);
       const editingDisabled = !available || creating;
-      const busy = pending || creating;
+      const busy = composerBusy();
+      updateRecommendationButtons(busy);
       draft.disabled = editingDisabled;
       byId('discuss-files').disabled = editingDisabled;
       for (const id of ['discuss-model', 'discuss-effort', 'discuss-clarification']) byId(id).disabled = creating;
@@ -749,10 +768,20 @@
       else url.searchParams.delete('conversation');
       history.replaceState(history.state, '', url);
     }
-    async function submit(event) {
+    async function duringSubmission(entry, work) {
+      if (!canAct() || composerBusy()) return;
+      submission = entry;
+      updateControls();
+      try {
+        return await work();
+      } finally {
+        submission = null;
+        updateControls();
+      }
+    }
+    function submit(event) {
       event?.preventDefault();
-      if (!canAct() || (!draft.value.trim() && !attachments.length)) return;
-      clearTimeout(timer);
+      if (!draft.value.trim() && !attachments.length) return;
       const conversationId = selectedId;
       const submitted = {
         text: draft.value,
@@ -761,13 +790,18 @@
         revision: draftRevision,
         settings: settings(),
       };
+      return duringSubmission({ kind: editId ? 'edit-queued' : 'send' }, () => submitDraft(conversationId, submitted));
+    }
+    async function submitDraft(conversationId, submitted) {
+      clearTimeout(timer);
       await Promise.allSettled([draftSave, settingsSave]);
-      if (selectedId !== conversationId || !(await ensureConversation(submitted))) return;
+      if (!(await ensureConversation(conversationId, submitted))) return;
       const sentId = selectedId;
       const result = await sendDraft(submitted);
       if (result && sentId === selectedId) finishSubmission(submitted);
     }
-    async function ensureConversation(submitted) {
+    async function ensureConversation(conversationId, submitted) {
+      if (selectedId !== conversationId) return false;
       if (selectedId) return true;
       if (!(await create())) return false;
       draft.value = submitted.text;
@@ -831,7 +865,7 @@
         return;
       }
       const tab = event.target.closest('[data-discuss-conversation]');
-      if (!tab || tab.dataset.discussConversation === selectedId || pending) return;
+      if (!tab || tab.dataset.discussConversation === selectedId || composerBusy()) return;
       await openConversation(tab.dataset.discussConversation);
     });
     const tabMovement = { ArrowLeft: -1, ArrowRight: 1 };

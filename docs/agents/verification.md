@@ -602,6 +602,8 @@ Home/issue dispatch in disposable projects. `pnpm run test:project-discuss:brows
 checks that Home opens without a selected issue or a Branch Fix control, then
 drives Home/Discuss navigation, retained drafts, Markdown, model/effort and skill
 selection, Tab acceptance, downloading retained attachment copies, queued edits and Stop.
+It also holds draft saves while sending a prompt and clicking a suggestion to
+check that the animated dots and disabled controls appear before submission.
 The clarification dropdown offers setup while the fixture omits `grill-me` and
 removes the option when refreshed discovery finds the skill.
 It also checks opening a long conversation after delayed history and image loading,
@@ -1821,6 +1823,12 @@ it from its master while leaving its unselected sibling open. It then deletes
 the selected master and sibling together. Select all on unapproved proposals
 needs no Work approval, and a confirmed deletion includes selected reports
 hidden by the search. Unchecking Select all clears hidden selections.
+
+`scripts/store-report-access.check.mjs` measures packed Flow downloads in the
+Archive handler with a mock S3 client. With `TIMEY_INDEXED_DELETE_TEST_URL`
+pointing to a disposable PostgreSQL database, `scripts/store-deletion.check.mjs`
+checks that indexed Permanent Delete skips packed bodies with complete reference
+metadata and still preserves shared evidence and history.
 
 `node --test --test-name-pattern='Deleting an open sub-issue' scripts/store-deletion.check.mjs`
 checks that an unrelated incoming reference blocks deletion without changing

@@ -22,6 +22,9 @@ export function AppHeader({ onOpenMetronome, onOpenMidi }: AppHeaderProps) {
   return (
     <div className="p-2 flex justify-between items-center text-lg">
       <div className="flex gap-6 items-center ml-8">
+        <Link to="/" className="shrink-0" aria-label="themethod.live">
+          <img src="/logo.png" alt="" className="h-10 w-10 object-contain" />
+        </Link>
         <Link to="/" activeProps={{ className: 'font-bold' }} activeOptions={{ exact: true }}>
           Home
         </Link>

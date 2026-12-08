@@ -33,6 +33,7 @@ function Home() {
           <div className="flex flex-col mx-auto justify-center">
             <div className="flex flex-wrap p-8">
               <div className="flex flex-col">
+                <img src="/logo.png" alt="" className="h-28 w-28 object-contain" />
                 <h1 className="text-4xl font-bold tracking-tight text-white sm:text-6xl">themethod.live</h1>
                 <p className="mt-6 pr-8 text-2xl leading-8 text-white">Your intelligent meter management assistant</p>
               </div>

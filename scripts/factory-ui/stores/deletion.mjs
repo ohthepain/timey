@@ -132,7 +132,7 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
       scope.records.push(...plan.records.filter(({ key }) => id !== project.records.id || !pairedKeys.has(key)));
       scope.receipts.push(...plan.receipts);
       for (const { key, revision } of plan.replacements) scope.replacements.push({ key, revision });
-      for (const value of plan.values) files.own(value);
+      files?.own(plan.values);
       for (const ref of plan.refs) {
         if (ref.key === project.projectId + '/sha256/' + ref.sha256)
           refs.set(JSON.stringify([ref.storeId, ref.key, ref.sha256, ref.bytes, ref.purpose]), ref);
@@ -140,19 +140,19 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
       for (const ref of plan.survivingRefs) surviving.add(ref.sha256);
     };
     await store.retainedPayloads({
-      ...(indexed && { issueId }),
+      ...(indexed && { issueId, referencesOnly: true, decodeOwner: isOperationRecord }),
       excludeArtifactInventory: true,
       async onRecord(record) {
         await checkPreparation();
         const plan = planRetirement({ records: [record], receipts: [] }, issueId, options);
         retainPlan(plan);
-        if (!plan.records.length) files.retain(plan.replacements[0]?.value || record.value);
+        if (!plan.records.length) files?.retain(plan.replacements[0]?.value || record.value);
       },
       async onReceipt(receipt) {
         await checkPreparation();
         const plan = planRetirement({ records: [], receipts: [receipt] }, issueId, options);
         retainPlan(plan);
-        if (!plan.receipts.length) for (const record of receipt.records) files.retain(record.value);
+        if (!plan.receipts.length) for (const record of receipt.records) files?.retain(record.value);
       },
     });
     scopes.push(scope);
@@ -161,6 +161,10 @@ async function retirementScopes(project, operation, files, annotationPairs, seal
     scopes,
     refs: [...refs.values()].filter((ref) => !surviving.has(ref.sha256)),
   };
+}
+
+function isOperationRecord(key) {
+  return key.startsWith('operations/');
 }
 
 function candidates(refs) {
@@ -268,25 +272,21 @@ async function indexedRetentionForDeletion(project, current) {
   return indexed;
 }
 
+function readDeletionTarget(project, { issueId, purpose }) {
+  return purpose === 'archive' ? project.readIssueReport(issueId) : project.readIssue(issueId);
+}
+
 async function prepare(project, operation, seal) {
   const { issueId, purpose, masterId } = operation.value.input;
-  const current = await project.readIssue(issueId);
+  const current = await readDeletionTarget(project, operation.value.input);
   requireDeletionTarget(current, operation.value.input);
   const master = purpose === 'open' && (await planOpenDeletionMaster(project, current, masterId));
   await requireNoIncoming(project, issueId, master ? masterId : undefined);
   const annotationPairs = await outgoingAnnotationPairs(project.coordination, issueId);
   const memberships = await membershipRecords(project.coordination, issueId);
   const indexed = await indexedRetentionForDeletion(project, current);
-  const files = deletedFilePlanner(project.root, issueId);
+  const files = indexed ? null : deletedFilePlanner(project.root, issueId);
   const { scopes, refs } = await retirementScopes(project, operation, files, annotationPairs, seal, indexed);
-  const flowPath = join(project.root, '.issues/flows', issueId, 'flow.json');
-  try {
-    const bytes = readFileSync(flowPath);
-    if (inputDigest(JSON.parse(bytes.toString())) === inputDigest(current.flow))
-      files.own({ path: flowPath, sha256: createHash('sha256').update(bytes).digest('hex') });
-  } catch (error) {
-    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
-  }
   const cleanup = {
     phase: 'prepared',
     ...(master && { master }),
@@ -295,7 +295,7 @@ async function prepare(project, operation, seal) {
     memberships: memberships?.map(({ id, targetIssueId }) => ({ id, targetIssueId })),
     scopes,
     candidates: candidates(refs),
-    localFiles: files.finish(),
+    localFiles: files ? await planLocalFiles(files, project, current) : [],
     removed: 0,
     retained: 0,
   };
@@ -312,6 +312,30 @@ async function prepare(project, operation, seal) {
     seal.token
   );
   return saved.records[0];
+}
+
+async function localDeletionFlow(project, { id, flow }) {
+  if (flow !== undefined) return flow;
+  const stored = await project.coordination.get('flows/' + id);
+  return stored?.value ?? null;
+}
+
+function readLocalFlow(root, id) {
+  const path = join(root, '.issues/flows', id, 'flow.json');
+  try {
+    const bytes = readFileSync(path);
+    return { path, bytes, flow: JSON.parse(bytes.toString()) };
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+}
+
+async function planLocalFiles(files, project, current) {
+  const local = readLocalFlow(project.root, current.id);
+  if (local && inputDigest(local.flow) === inputDigest(await localDeletionFlow(project, current)))
+    files.own({ path: local.path, sha256: createHash('sha256').update(local.bytes).digest('hex') });
+  return files.finish();
 }
 
 async function removeAnnotationPairs(coordination, { value, seal }) {
@@ -832,7 +856,7 @@ export async function deleteIssue(
   const existing = await project.coordination.get('operations/' + encodeURIComponent(operationId));
   if (!existing) {
     await requireIdleForDeletion(project.coordination, proposalTarget(input));
-    const issue = await project.readIssue(issueId);
+    const issue = await readDeletionTarget(project, input);
     requireDeletionTarget(issue, input);
     await indexedRetentionForDeletion(project, issue);
   }

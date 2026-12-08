@@ -76,8 +76,8 @@ function isActive(service, id) {
   );
 }
 
-async function finishLocalMove(root, action, id, content) {
-  if (action === 'archive') await formatArchivedIssue(root, id, content);
+async function finishLocalMove(root, action, id, content, publication = {}) {
+  if (action === 'archive' && publication.status !== 'confirmed') await formatArchivedIssue(root, id, content);
   return { id, status: action === 'archive' ? 'archived' : 'restored' };
 }
 
@@ -119,8 +119,8 @@ async function moveOne(service, action, id) {
   );
   const result = service.sharedIssues?.moveStorage(id, action, content);
   if (result) return { id, ...result };
-  await moveStoredIssue(service.root, id, from, to, { expectedContent: content });
-  return finishLocalMove(service.root, action, id, content);
+  const moved = await moveStoredIssue(service.root, id, from, to, { expectedContent: content });
+  return finishLocalMove(service.root, action, id, content, moved);
 }
 
 function issueStorageAction(action, ids, issueNumbers) {

@@ -33,6 +33,7 @@
     "tf:apply:production": "./scripts/tf-apply.sh production",
     "test:auth": "python3 scripts/auth-fixture.py",
     "factory:setup": "node scripts/factory-setup.mjs",
+    "factory:restart:local": "pnpm factory:restart --url http://127.0.0.1:4317",
     "test:factory:env": "node --test scripts/factory-env.check.mjs scripts/factory-progress-view.check.mjs",
     "factory:ui": "node --report-exclude-env --report-exclude-network scripts/factory-ui.mjs",
     "test:factory:smoke": "node --test scripts/factory-env.check.mjs scripts/factory-progress-view.check.mjs scripts/factory-priorities.check.mjs scripts/factory-interface.check.mjs scripts/flow-delivery.check.mjs",
