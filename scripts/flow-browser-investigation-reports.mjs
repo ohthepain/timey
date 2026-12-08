@@ -17,14 +17,15 @@ async function assertTabSurface(tab) {
       tabColor: getComputedStyle(button).backgroundColor,
       panelColor: getComputedStyle(panel).backgroundColor,
       gap: panelBounds.top - tabBounds.bottom,
-      seamColor: getComputedStyle(document.elementFromPoint(tabBounds.x + tabBounds.width / 2, tabBounds.bottom - 0.5))
-        .backgroundColor,
+      tabBorder: getComputedStyle(button).borderBottomWidth,
+      panelBorder: getComputedStyle(panel).borderTopWidth,
     };
   });
   assert.equal(appearance.tabColor, appearance.panelColor);
   assert.notEqual(appearance.tabColor, 'rgba(0, 0, 0, 0)');
   assert.equal(appearance.gap, 0);
-  assert.equal(appearance.seamColor, appearance.panelColor);
+  assert.equal(appearance.tabBorder, '0px');
+  assert.equal(appearance.panelBorder, '0px');
 }
 
 export async function investigationReportsBrowserChecks({ page, service, project, poll, screenshot, output }) {
