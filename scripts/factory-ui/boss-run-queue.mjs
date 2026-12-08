@@ -194,13 +194,26 @@ export function bossRunQueue(store) {
     });
   }
 
-  function cancel(issueId) {
+  function requeue(ticket) {
     return update((state) => {
-      const entry = state.entries.find((row) => row.issueId === issueId && !row.owner);
+      const entry = state.entries.find(({ id, reservation }) => id === ticket.id && reservation === ticket.reservation);
+      if (!entry || entry.owner) return;
+      preserveReservation(entry, true);
+      return { result: true };
+    });
+  }
+
+  function cancel(issueId, ticketId) {
+    return update((state) => {
+      const entry = state.entries.find((row) => cancellable(row, issueId, ticketId));
       if (!entry) return;
       state.entries = state.entries.filter(({ id }) => id !== entry.id);
       return { result: true };
     });
+  }
+
+  function cancellable(row, issueId, ticketId) {
+    return [row.issueId === issueId, !row.owner, !ticketId || row.id === ticketId].every(Boolean);
   }
 
   async function reconcile(session, isActive, startingSnapshot) {
@@ -261,6 +274,7 @@ export function bossRunQueue(store) {
     noteWorkBatch,
     bind,
     transition,
+    requeue,
     cancel,
     reconcile,
   };

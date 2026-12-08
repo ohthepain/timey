@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { atMorningCutoff } from './boss-handoff.mjs';
 
 export const batchBranchPrefix = 'boss/batch/';
+export const batchFinalBranch = (id) => 'boss/final/' + id;
 export const bossBatchTarget = 'number_2';
 export const usesBossBatches = (target) => target.managed && target.branch === bossBatchTarget;
 
@@ -23,21 +24,21 @@ export function assignBatch(target, entry, now) {
 }
 
 function rememberRollover(previous, entry) {
-  if (!previous.rolledOver.includes(entry.issue)) previous.rolledOver.push(entry.issue);
+  if (!previous.sealedAt && !previous.rolledOver.includes(entry.issue)) previous.rolledOver.push(entry.issue);
   (entry.previousBranches ??= []).push(previous.branch);
 }
 
 function openBatch(target, now) {
   const batches = (target.batches ??= []);
   const current = batches.at(-1);
-  if (current && !current.sealedAt) return current;
+  if (acceptsAssignments(current)) return current;
   const id = randomUUID();
   const batch = {
     id,
     branch: batchBranchPrefix + id,
     issue: now.replace(/[-:.Z]/g, '') + '-' + id.replaceAll('-', '').slice(0, 16),
     openedAt: now,
-    base: previousBatchTip(batches),
+    base: null,
     included: {},
     rolledOver: [],
     repairs: [],
@@ -48,69 +49,72 @@ function openBatch(target, now) {
 
 export function reserveBatchWork(target, issueId, generation, now) {
   if (!usesBossBatches(target)) return null;
-  sealBatch(target, now);
+  noteBatchCutoff(target, now);
   const batch = openBatch(target, now);
   (batch.workReservations ??= {})[issueId] = generation;
   return { id: batch.id, branch: batch.branch, base: batch.base };
 }
 
-function previousBatchTip(batches) {
-  const previous = batches.findLast(({ tip, included }) => tip && Object.keys(included).length);
-  if (previous && !previous.delivery) return previous.tip;
-  return null;
-}
-
-export function sealBatch(target, now) {
-  const batch = target.batches?.at(-1);
-  noteCutoff(target, batch, now);
-  if (!canSealBatch(target, batch)) return;
+export function sealBatch(target, batch, now) {
+  if (batch.sealedAt) return;
   batch.sealedAt = now;
   batch.reason = batch.closing ?? 'drain';
-  if (batch.closing) batch.rolledOver = waitingIssues(target);
+  batch.sealedMembers = Object.keys(batch.included);
+  if (batch.closing) batch.rolledOver = [...new Set([...batch.rolledOver, ...waitingIssues(target, batch)])];
 }
 
-function noteCutoff(target, batch, now) {
+export function sealedBatchMembership(batch) {
+  return Object.fromEntries(
+    batch.sealedMembers.map((id) => [id, batch.included[id] ?? batch.deferrals[id].contribution])
+  );
+}
+
+export function noteBatchCutoff(target, now) {
   if (!unrecordedCutoff(target, now)) return;
   target.batchCutoff = target.handoff.id;
-  if (isOpenBatch(batch)) batch.closing = 'cutoff';
+  const batch = target.batches?.at(-1);
+  if (acceptsAssignments(batch)) batch.closing = 'cutoff';
 }
 
 function unrecordedCutoff(target, now) {
   return atMorningCutoff(target, now) && target.handoff.id !== target.batchCutoff;
 }
 
-function isOpenBatch(batch) {
-  return batch && !batch.sealedAt;
+function acceptsAssignments(batch) {
+  return batch && !batch.sealedAt && !batch.closed && !batch.closing;
 }
 
-function waitingIssues(target) {
-  return target.queue
-    .filter(
-      ({ batchFinal, issue, state }) => !batchFinal && (state !== 'paused' || !deferredContribution(target, issue))
-    )
-    .map(({ issue }) => issue);
+function waitingIssues(target, batch) {
+  return target.queue.filter((entry) => awaitsContribution(target, batch, entry)).map(({ issue }) => issue);
 }
 
-function canSealBatch(target, batch) {
+function awaitsContribution(target, batch, { batchFinal, issue, state, batch: assigned }) {
   return [
-    isOpenBatch(batch),
-    readyToSeal(target, batch),
-    target.active.length === 0,
-    Object.keys(target.writes).length === 0,
+    !batchFinal,
+    !Object.hasOwn(batch.included, issue),
+    belongsToBatch(target, batch, issue, assigned),
+    !(state === 'paused' && deferredContribution(target, issue)),
   ].every(Boolean);
 }
 
-function readyToSeal(target, batch = {}) {
-  const { included = {}, closing, workReservations } = batch;
-  const canDrain = !workReservations || Object.keys(included).length > 0;
-  return closing || [canDrain, waitingIssues(target).length === 0].every(Boolean);
+function belongsToBatch(target, batch, issue, assigned) {
+  if (assigned) return assigned === batch.id;
+  return batch === target.batches.at(-1) || Object.hasOwn(batch.workReservations ?? {}, issue);
+}
+
+export function readyForFinalMerge(target, batch) {
+  return [
+    !batch.closed,
+    !batch.delivery,
+    Object.keys(batch.included).length,
+    batch.sealedAt || batch.closing || !waitingIssues(target, batch).length,
+  ].every(Boolean);
 }
 
 export function recordBatchLanding(target, attempt, result) {
-  if (!result?.revision) return;
   const entry = target.queue.find((item) => item.attempt === attempt);
   const batch = assignedBatch(target, entry);
-  if (batch) addContribution(batch, entry.issue, attempt, result);
+  if ([result?.revision, batch, !batch?.sealedAt].every(Boolean)) addContribution(batch, entry.issue, attempt, result);
 }
 
 function addContribution(batch, issue, attemptId, result) {
@@ -122,8 +126,19 @@ function addContribution(batch, issue, attemptId, result) {
 }
 
 function contributionRecord(attemptId, { pr, revision, head, rejoin, mergedAt, slotWait, deliveryReceipt, batch }) {
-  const proof = batch?.proof;
-  return { pr, revision, head, attemptId, mergedAt, slotWait, receiptSha256: deliveryReceipt?.sha256, rejoin, proof };
+  const { proof, projected } = batch ?? {};
+  return {
+    pr,
+    revision,
+    head,
+    attemptId,
+    mergedAt,
+    slotWait,
+    receiptSha256: deliveryReceipt?.sha256,
+    rejoin,
+    proof,
+    projected,
+  };
 }
 
 export function assignedBatch(target, entry) {

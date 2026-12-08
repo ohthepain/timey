@@ -330,3 +330,51 @@ test('Pause withdraws a queued Start, and Night Run waits for shared capacity', 
   assert.equal(await queue.find(night.issueId), undefined);
   assert.equal((await stores.readIssue(night.issueId)).flow.blocks.at(-1).attempts.at(-1).nightRunId, run.id);
 });
+
+test('a late restart pause preserves a Night Run reservation for the next dispatch', async (t) => {
+  const started = [];
+  const { queue, stores, open, seed } = await fixture(t, ({ issue }) => {
+    started.push(issue.id);
+    return { summary: 'Finished ' + issue.id };
+  });
+  const night = await seed('20261202-night-restart');
+  await stores.refresh();
+  let flows = open();
+  const holder = await queue.grant(await queue.request({ issueId: 'holder' }), flows.runCapacity.session);
+  const draft = await start(flows, {
+    action: 'project-night-save',
+    issueIds: [night.issueId],
+    strategy: 'different-blast-radii',
+  });
+  const run = await start(flows, { action: 'project-night-start', runId: draft.id, revision: draft.revision });
+  const queued = await waitForState(queue, night.issueId, 'queued');
+  flows.close();
+  await queue.transition(holder);
+
+  flows = open();
+  const admit = flows.admitAttempt.bind(flows);
+  flows.admitAttempt = () => {
+    throw Object.assign(Error('Restart paused admission.'), { code: 'FACTORY_ADMISSION_PAUSED' });
+  };
+  await pumpRunCapacity(flows.runCapacity);
+  await until(
+    () => flows.overnight.projectRun(run.id),
+    (report) => report.status === 'interrupted'
+  );
+  const requeued = await waitForState(queue, night.issueId, 'queued');
+  assert.equal(requeued.id, queued.id);
+  assert.deepEqual(started, []);
+
+  flows.admitAttempt = admit;
+  await pumpRunCapacity(flows.runCapacity);
+  await until(
+    () => flows.overnight.projectRun(run.id),
+    (report) => report.status === 'finished'
+  );
+  const { flow } = await stores.readIssue(night.issueId);
+  assert.deepEqual(started, [night.issueId]);
+  assert.deepEqual(
+    flow.blocks.at(-1).attempts.map(({ status, nightRunId }) => [status, nightRunId]),
+    [['completed', run.id]]
+  );
+});

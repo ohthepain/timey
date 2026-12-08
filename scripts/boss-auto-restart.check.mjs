@@ -1,16 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -21,22 +12,54 @@ import { readRuntime } from './factory-ui/runtime.mjs';
 
 const branch = 'number_2';
 const repository = 'fixture/disposable';
-const launcher = `
+const launcher = String.raw`
 import { execFile } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createFactoryServer } from './factory-ui/http.mjs';
-import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { handoffRestart, waitForPrevious } from './factory-ui/restart-process.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
+import { createIssueFlows } from './factory-ui/flow-service.mjs';
+import { requestBlock } from './factory-ui/flow-block-data.mjs';
+import { makeBlock, newFlow } from './factory-ui/flow-store.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 
 const option = (flag) => process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : '';
 await waitForPrevious(Number(option('--after-pid')));
 const service = new FactoryUI(option('--project'));
+const logs = process.env.FACTORY_RESTART_PROOF_SPEECH;
+const note = (event) => appendFileSync(logs + '.blocks', JSON.stringify({ ...event, pid: process.pid }) + '\n');
+const waitForFile = async (label) => {
+  while (!existsSync(logs + '.' + label)) await delay(50);
+};
+const flows = createIssueFlows(service, {
+  observer: { observe: async () => ({}) },
+  executor: {
+    async run({ issue, block }) {
+      note({ issue: issue.id, block: block.id });
+      if (issue.id === 'active-route' && block.id === 'first') await waitForFile('finish-active');
+      return { summary: 'Fixture block completed.' };
+    },
+    close() {},
+  },
+});
+const admitAttempt = flows.admitAttempt.bind(flows);
+flows.admitAttempt = async (...input) => {
+  if (process.send && input[0].id === 'reserved-run') {
+    note({ waitingReservation: true });
+    await waitForFile('release-reservation');
+  }
+  try {
+    return await admitAttempt(...input);
+  } catch (error) {
+    if (error.code === 'FACTORY_ADMISSION_PAUSED') note({ denied: input[0].id });
+    throw error;
+  }
+};
 const address = () => 'http://127.0.0.1:' + server.address().port;
 const server = createFactoryServer(service, {
   restart: () => handoffRestart(service, server),
@@ -52,44 +75,42 @@ const server = createFactoryServer(service, {
     appendFileSync(process.env.FACTORY_RESTART_PROOF_SPEECH, JSON.stringify({
       message, health: health.status, instance: health.headers.get('x-factory-instance'), pid: runtime.pid,
       revision: runtime.revision,
-    }) + '\\n');
+    }) + '\n');
   },
 });
-let busy = false;
 server.on('error', (error) => {
   process.send?.({ error: error.message });
   process.exitCode = 1;
 });
+const replay = logs + '.replay';
+if (!process.send && existsSync(replay)) service.autoRestart.enqueue(JSON.parse(readFileSync(replay, 'utf8')));
 server.listen(Number(option('--port')), '127.0.0.1', () => {
-  if (process.send) service.bossBusy = () => busy;
   process.send?.({ url: address(), instance: server.instanceId });
 });
 process.on('message', async (input) => {
   if (input.merge) service.autoRestart.enqueue(input.merge);
-  else if (input.state) await setQueueState(input.state);
-  else busy = input.busy;
+  else if (input.route) await seedRoute(input.route);
+  else if (input.limit) await (await runQueue()).configure(input.limit);
   process.send({ acknowledged: true });
 });
-async function setQueueState({ target, issue, run }) {
+async function runQueue() {
   const stores = await ensureProjectStores(service, { display: true });
-  const queue = bossRunQueue(stores.coordination);
-  if (target) {
-    const boss = new BossDelivery(stores.coordination, target.repository, target.branch);
-    await boss.update((value) => Object.assign(value, target));
-  }
-  if (issue) {
-    const { id, branch, revision } = issue;
-    const report = '---\\nid: ' + id + '\\ntitle: ' + id + '\\nstate: backlog\\ncreated: 2026-11-22T12:00:00Z\\n---\\n\\n## Original request\\n\\nRestart queue fixture.\\n';
-    const flow = { issueId: id, target: { remote: 'origin', branch }, destination: { branch }, blocks: [] };
-    if (revision) flow.merged = { branch, revision, pr: 1 };
-    const key = 'flows/' + id;
-    const previous = await stores.coordination.get(key);
-    if (previous) {
-      await stores.coordination.commit('test-deliver-' + id, [{ key, revision: previous.revision }], [{ key, value: flow }]);
-    } else await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
-  }
-  if (run?.issueId) await queue.request({ issueId: run.issueId });
-  if (run?.cancel) await queue.cancel(run.cancel);
+  return bossRunQueue(stores.coordination);
+}
+async function seedRoute(id) {
+  const stores = await ensureProjectStores(service, { display: true });
+  const report = '---\nid: ' + id + '\ntitle: ' + id + '\nstate: backlog\ncreated: 2026-11-22T12:00:00Z\n---\n\n## Original request\n\nRestart queue fixture.\n';
+  const issue = { id, title: id, content: report, request_type: 'feature' };
+  const flow = newFlow(issue, { remote: 'origin', branch: 'number_2' });
+  const request = requestBlock(flow);
+  request.data.fields = { type: 'feature', goal: 'Exercise restart admission' };
+  const first = { ...makeBlock('understand', [request.id]), id: 'first' };
+  const blocks = id === 'active-route'
+    ? [first, { ...makeBlock('understand', [first.id]), id: 'second' }]
+    : [first];
+  flow.blocks = [request, ...blocks];
+  await stores.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
+  await stores.refresh();
 }
 process.once('SIGTERM', () => {
   service.close();
@@ -140,29 +161,8 @@ function prepareCheckouts(root) {
   git(upstream, 'switch', branch);
   git(upstream, 'merge', '--no-ff', 'batch', '-m', 'Merge Boss batch');
   const revision = git(upstream, 'rev-parse', 'HEAD');
-  return { upstream, checkout, project, initial, revision };
-}
-
-function fixtureTransport(root, upstream) {
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  writeFileSync(
-    join(bin, 'git'),
-    `#!/bin/sh
-export PATH="$FACTORY_RESTART_PROOF_PATH"
-if [ "$1" = fetch ]; then
-  [ "$#" = 6 ] && [ "$5" = origin ] || exit 2
-  exec git fetch --no-tags --no-recurse-submodules -- "$FACTORY_RESTART_PROOF_REMOTE" "$6"
-fi
-exec git "$@"
-`,
-    { mode: 0o700 }
-  );
-  return {
-    PATH: bin + ':' + process.env.PATH,
-    FACTORY_RESTART_PROOF_REMOTE: upstream,
-    FACTORY_RESTART_PROOF_PATH: process.env.PATH,
-  };
+  const integration = git(upstream, 'rev-parse', 'batch');
+  return { upstream, checkout, project, initial, revision, integration };
 }
 
 async function startFixture(t) {
@@ -170,7 +170,7 @@ async function startFixture(t) {
   mkdirSync(evidence, { recursive: true });
   const root = mkdtempSync(join(evidence, 'boss-auto-restart-'));
   const checkouts = prepareCheckouts(root);
-  const { checkout, project, upstream } = checkouts;
+  const { checkout, project } = checkouts;
   const speechFile = join(root, 'speech.jsonl');
   const audio = process.env.FACTORY_RESTART_PROOF_AUDIO;
   const child = fork(join(checkout, 'scripts/factory-ui.mjs'), ['--project', project, '--port', '0'], {
@@ -178,7 +178,6 @@ async function startFixture(t) {
     execArgv: [],
     env: {
       ...process.env,
-      ...fixtureTransport(root, upstream),
       FACTORY_RESTART_PROOF_SPEECH: speechFile,
       ...(audio && { FACTORY_RESTART_PROOF_AUDIO: resolve(audio) }),
     },
@@ -220,19 +219,30 @@ async function startFixture(t) {
     url,
     send,
     instance: started.instance,
-    speech: () =>
-      existsSync(speechFile)
-        ? readFileSync(speechFile, 'utf8')
-            .trim()
-            .split('\n')
-            .map((line) => JSON.parse(line))
-        : [],
+    speech: () => records(speechFile),
+    blocks: () => records(speechFile + '.blocks'),
+    release: (name) => writeFileSync(speechFile + '.' + name, ''),
+    replayOnBoot: (request) => writeFileSync(speechFile + '.replay', JSON.stringify(request)),
+    requests: () => JSON.parse(readFileSync(join(project, '.issues/factory-ui/boss-auto-restart.json'), 'utf8')),
   };
+}
+
+function records(path) {
+  return existsSync(path)
+    ? readFileSync(path, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    : [];
 }
 
 async function post(fixture, path, body) {
   const { url } = fixture;
   const { sessionCookie } = await readRuntime(url);
+  if (path === '/api/flow-action') {
+    const response = await fetch(url + '/api/flow?issue=' + body.issueId, { headers: { cookie: sessionCookie } });
+    body.revision = (await response.json()).flow.revision;
+  }
   const response = await fetch(url + path, {
     method: 'POST',
     headers: {
@@ -248,169 +258,155 @@ async function post(fixture, path, body) {
   return result;
 }
 
-async function liveStatus(fixture, phase, reason) {
-  await waitFor(async () => {
-    const { pid, revision, server } = await readRuntime(fixture.url);
-    if ((server.autoRestart?.phase ?? null) !== phase) return false;
-    if (reason && !reason.test(server.autoRestart.reason)) return false;
-    assert.equal(pid, fixture.child.pid);
-    assert.equal(revision, fixture.initial);
-    assert.deepEqual(fixture.speech(), []);
-    return true;
-  }, phase || 'no pending restart');
-  return (await readRuntime(fixture.url)).server.autoRestart;
-}
-
-test('Restart server clears the full Auto-restart queue at the same revision and preserves local edits', async (t) => {
-  const f = await startFixture(t);
-  const request = { id: 'blocked-batch', repository, remote: 'origin', branch, revision: f.revision };
-  const tracked = join(f.checkout, 'tracked.txt');
-  writeFileSync(tracked, 'preserve tracked changes\n');
-  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
-  await f.send({ merge: request });
-  await liveStatus(f, 'blocked', /local changes/);
-  await f.send({ merge: { ...request, id: 'queued-batch' } });
-
-  await post(f, '/api/server-restart', {});
-  let replacement;
+async function replacement(f, expected, phase = 'idle') {
+  let runtime;
   await waitFor(async () => {
     try {
-      replacement = await readRuntime(f.url, () => {}, false, { timeoutMs: 500 });
-      return replacement.pid !== f.child.pid;
+      runtime = await readRuntime(f.url, () => {}, false, { timeoutMs: 500 });
+      return runtime.pid !== f.child.pid && runtime.server.phase === phase;
     } catch {
       return false;
     }
   }, 'a healthy replacement Factory process');
-  assert.equal(replacement.revision, f.initial);
-  assert.equal(replacement.server.autoRestart, null);
-  assert.equal(readFileSync(tracked, 'utf8'), 'preserve tracked changes\n');
-  const directory = join(f.project, '.issues/factory-ui');
-  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'boss-auto-restart.json'), 'utf8')), []);
-  assert.equal(JSON.parse(readFileSync(join(directory, 'auto-restart-settings.json'), 'utf8')).autoRestart, true);
-  assert.deepEqual(f.speech(), []);
+  assert.equal(runtime.revision, expected);
+  const health = await fetch(f.url + '/api/health');
+  assert.equal(health.status, 204);
+  assert.notEqual(health.headers.get('x-factory-instance'), f.instance);
+  return runtime;
+}
+
+function request(f, source) {
+  return { id: source + '-merge', source, trigger: source + '-fixture', repository, branch, revision: f.revision };
+}
+
+function pull(f, source = branch) {
+  git(f.checkout, 'fetch', f.upstream, source);
+  git(f.checkout, 'merge', '--ff-only', 'FETCH_HEAD');
+}
+
+async function startRoutes(f) {
+  await f.send({ limit: 2 });
+  for (const id of ['active-route', 'reserved-run', 'queued-run']) {
+    await f.send({ route: id });
+    await post(f, '/api/flow-action', { issueId: id, action: 'play' });
+  }
+  await waitFor(() => f.blocks().some(({ waitingReservation }) => waitingReservation), 'Run reservation');
+  assert.ok(f.blocks().some(({ issue, block }) => issue === 'active-route' && block === 'first'));
+}
+
+async function drainRoutes(f) {
+  f.release('release-reservation');
+  await waitFor(() => f.blocks().some(({ denied }) => denied === 'reserved-run'), 'reservation admission denied');
+  assert.equal((await readRuntime(f.url)).pid, f.child.pid);
+  assert.deepEqual(
+    f
+      .blocks()
+      .filter(({ issue }) => issue)
+      .map(({ issue, block }) => [issue, block]),
+    [['active-route', 'first']]
+  );
+  f.release('finish-active');
+}
+
+async function assertResumed(f, runtime) {
+  await waitFor(() => f.blocks().filter(({ issue }) => issue).length >= 4, 'saved routes to resume', 18_000);
+  const started = f.blocks().filter(({ issue }) => issue);
+  assert.deepEqual(
+    started
+      .slice(1)
+      .map(({ issue, block }) => [issue, block])
+      .sort(),
+    [
+      ['active-route', 'second'],
+      ['queued-run', 'first'],
+      ['reserved-run', 'first'],
+    ]
+  );
+  assert.ok(started.slice(1).every(({ pid }) => pid === runtime.pid));
+  return started;
+}
+
+test('user restart pauses immediately, drains active work and resumes queued work at the same revision', async (t) => {
+  const f = await startFixture(t);
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
+  await f.send({ merge: request(f, 'batch') });
+  await startRoutes(f);
+  assert.equal((await post(f, '/api/server-restart', {})).phase, 'draining');
+  await drainRoutes(f);
+  const runtime = await replacement(f, f.initial);
+  const started = await assertResumed(f, runtime);
+  assert.deepEqual(
+    f.requests().map(({ source, phase }) => [source, phase]),
+    [
+      ['batch', 'pending'],
+      ['user', 'completed'],
+    ]
+  );
+  t.diagnostic(JSON.stringify({ revision: runtime.revision, started }));
 });
 
-test('Boss restarts once at the last delivered batch after every queue clears for that target', async (t) => {
+test('batch restart waits for its own merge and pull, then drains and resumes saved work once', async (t) => {
   const f = await startFixture(t);
-  const revision = updateFile(f.upstream, 'tracked.txt', 'last batch\n', 'Deliver the second batch');
-  const request = { id: 'first-batch', repository, remote: 'origin', branch, revision: f.revision };
-  const first = { included: { first: {} }, delivery: { revision: f.revision } };
-  const second = { included: { second: {} } };
-  const target = { repository, branch, managed: true, batches: [first, second] };
-  const issue = { id: 'outstanding', branch };
-  const unrelated = { id: 'another-target', branch: 'another-target' };
   await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
-  await f.send({ busy: true });
-  await f.send({ state: { target } });
-  await f.send({ state: { issue: unrelated, run: { issueId: unrelated.id } } });
-  await f.send({ merge: { ...request, id: 'unrelated-batch', branch: unrelated.branch } });
-  await f.send({ merge: request });
-  await f.send({ busy: false });
-  await liveStatus(f, 'pending', /remaining Boss batches/);
-
-  second.delivery = { revision };
-  target.queue = [{ issue: issue.id, state: 'paused', attempt: 'outstanding-merge' }];
-  await f.send({ state: { target } });
-  await liveStatus(f, 'pending', /merge queue/);
-
-  target.queue = [];
-  await f.send({ state: { target, issue, run: { issueId: issue.id } } });
-  await liveStatus(f, 'pending', /outstanding issues and Run requests/);
-  await f.send({ state: { run: { cancel: issue.id } } });
-  await delay(2400);
-  await liveStatus(f, 'pending', /outstanding issues and Run requests/);
-
-  await f.send({ state: { issue: { ...issue, revision }, run: { issueId: issue.id } } });
-  await delay(2400);
-  await liveStatus(f, 'pending', /outstanding issues and Run requests/);
-  await f.send({ state: { run: { cancel: issue.id } } });
-
-  await waitFor(async () => {
-    try {
-      const { pid, server } = await readRuntime(f.url, () => {}, false, { timeoutMs: 500 });
-      return pid !== f.child.pid && server.autoRestart?.branch === unrelated.branch && f.speech().length === 2;
-    } catch {
-      return false;
-    }
-  }, 'a healthy replacement at the final batch revision');
-  assert.equal((await readRuntime(f.url)).revision, revision);
-  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), revision);
+  pull(f, 'batch');
+  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.integration);
+  await f.send({ merge: request(f, 'batch') });
+  assert.equal((await readRuntime(f.url)).server.phase, 'idle');
+  await startRoutes(f);
+  assert.equal((await readRuntime(f.url)).server.autoRestart.phase, 'pending');
+  await f.send({ merge: request(f, 'batch') });
+  assert.equal(f.requests().length, 1);
+  pull(f);
+  await waitFor(async () => (await readRuntime(f.url)).server.phase === 'draining', 'merge-triggered admission pause');
+  await drainRoutes(f);
+  const runtime = await replacement(f, f.revision);
+  const started = await assertResumed(f, runtime);
+  const [saved] = f.requests();
+  assert.equal(saved.phase, 'completed');
+  assert.equal(saved.trigger, 'batch-fixture');
+  assert.equal(saved.replacementRevision, f.revision);
+  await waitFor(() => f.speech().length === 2, 'restart announcements');
+  assert.deepEqual(
+    f.speech().map(({ pid, health, revision }) => [pid, health, revision]),
+    [
+      [f.child.pid, 204, f.initial],
+      [runtime.pid, 204, f.revision],
+    ]
+  );
+  t.diagnostic(JSON.stringify({ started, request: saved, speech: f.speech() }));
 });
 
-test('Boss waits for idle, preserves blocked checkouts, and speaks across a healthy Factory replacement', async (t) => {
+test('an issue request persists across a replacement and restarts only after the configured branch contains it', async (t) => {
   const f = await startFixture(t);
-  const request = { id: 'merged-batch', repository, remote: 'origin', branch, revision: f.revision };
-  const tracked = join(f.checkout, 'tracked.txt');
-  await f.send({ merge: request });
-  await delay(400);
-  await liveStatus(f, null);
-  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.initial);
-
   await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
-  await f.send({ busy: true });
-  await f.send({ merge: request });
-  await f.send({ merge: { ...request, id: 'queued-batch' } });
-  await liveStatus(f, 'pending');
-  await delay(400);
-  const pending = await liveStatus(f, 'pending');
-  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.initial);
-
-  writeFileSync(tracked, 'preserve tracked changes\n');
-  await f.send({ busy: false });
-  const dirty = await liveStatus(f, 'blocked', /local changes/);
-  assert.equal(readFileSync(tracked, 'utf8'), 'preserve tracked changes\n');
-  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.initial);
-
-  const local = updateFile(f.checkout, 'tracked.txt', 'preserve local commit\n', 'Local divergent commit');
-  git(f.checkout, 'branch', 'kept-local-change', local);
-  await post(f, '/api/server-auto-restart-retry', {});
-  const divergent = await liveStatus(f, 'blocked', /diverged/);
-  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), local);
-  assert.equal(readFileSync(tracked, 'utf8'), 'preserve local commit\n');
-
-  git(f.checkout, 'switch', '--detach', f.initial);
-  git(f.checkout, 'branch', '--force', branch, f.initial);
+  const trigger = request(f, 'issue');
+  await f.send({ merge: trigger });
+  f.replayOnBoot(trigger);
+  assert.equal((await readRuntime(f.url)).server.phase, 'idle');
+  git(f.checkout, 'switch', '-c', 'different-target');
+  pull(f);
+  assert.equal((await readRuntime(f.url)).server.phase, 'idle');
+  await post(f, '/api/server-restart', {});
+  const intermediate = await replacement(f, f.revision);
+  assert.equal(intermediate.branch, 'different-target');
+  assert.equal(intermediate.server.autoRestart.phase, 'pending');
   git(f.checkout, 'switch', branch);
-  const collision = join(f.checkout, 'collision.txt');
-  writeFileSync(collision, 'preserve ignored local file\n');
-  await post(f, '/api/server-auto-restart-retry', {});
-  const conflict = await liveStatus(f, 'blocked', /would be overwritten.*collision\.txt/);
-  assert.equal(readFileSync(collision, 'utf8'), 'preserve ignored local file\n');
-  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.initial);
-  renameSync(collision, join(f.project, 'preserved-collision.txt'));
-
-  await post(f, '/api/server-auto-restart-retry', {});
+  pull(f);
   await waitFor(async () => {
     try {
       const current = await readRuntime(f.url, () => {}, false, { timeoutMs: 500 });
-      return current.pid !== f.child.pid && current.server.autoRestart === null && f.speech().length === 2;
+      return current.pid !== intermediate.pid && current.server.autoRestart === null;
     } catch {
       return false;
     }
-  }, 'a healthy replacement after manual retry');
-  const replacement = await readRuntime(f.url);
-  assert.equal(replacement.revision, f.revision);
-  assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), f.revision);
-  assert.equal(readFileSync(tracked, 'utf8'), 'delivered\n');
-  assert.equal(git(f.checkout, 'rev-parse', 'kept-local-change'), local);
-  const [before, after] = f.speech();
-  assert.equal(f.speech().length, 2);
-  assert.match(before.message, /Factory is restarting now/);
+  }, 'the issue-triggered replacement');
+  assert.equal((await readRuntime(f.url)).revision, f.revision);
   assert.deepEqual(
-    [before.pid, before.health, before.instance, before.revision],
-    [f.child.pid, 204, f.instance, f.initial]
+    f.requests().map(({ source, phase }) => [source, phase]),
+    [
+      ['issue', 'completed'],
+      ['user', 'completed'],
+    ]
   );
-  assert.match(after.message, /Factory is back online and healthy/);
-  assert.deepEqual([after.pid, after.health, after.revision], [replacement.pid, 204, f.revision]);
-  assert.notEqual(after.instance, before.instance);
-  t.diagnostic(
-    JSON.stringify({
-      disabled: { pid: f.child.pid, revision: f.initial },
-      pending,
-      dirty,
-      divergent,
-      conflict,
-      speech: [before, after],
-    })
-  );
+  t.diagnostic(JSON.stringify(f.requests()));
 });

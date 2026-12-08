@@ -204,10 +204,17 @@ function contributionTitle(report, id) {
   return reportMetadata(report)?.title ?? id;
 }
 
-async function contributionSnapshot(service, id, { proof, ...entry }) {
+async function contributionSnapshot(service, id, { proof, ...entry }, frozen) {
   const record = await readContribution(service.projectStores, id);
   const child = { id, title: id, ...entry, ...proof };
   if (!record) return child;
+  if (frozen)
+    return {
+      ...child,
+      title: contributionTitle(record.report, id),
+      number: record.number,
+      deliveryReceipt: contributionFile(child.deliveryReceipt, id),
+    };
   return hydrateContribution(service, child, record, entry);
 }
 
@@ -261,7 +268,9 @@ function contributionFile(file, issueId) {
 }
 
 export function bossContributionSnapshot(service, batch) {
-  return Promise.all(Object.entries(batch.included).map(([id, entry]) => contributionSnapshot(service, id, entry)));
+  return Promise.all(
+    Object.entries(batch.included).map(([id, entry]) => contributionSnapshot(service, id, entry, batch.sealedMembers))
+  );
 }
 
 const sameCommand = (left, right) => JSON.stringify(left) === JSON.stringify(right);

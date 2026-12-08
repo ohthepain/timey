@@ -1,4 +1,5 @@
 import { mergedDelivery } from './merged-issue.mjs';
+import { batchFinalBranch } from './boss-batches.mjs';
 import { readFileSync } from 'node:fs';
 import { digest } from './common.mjs';
 import { successfulInvestigationSource, successfulReportFindings } from './investigation-flow.mjs';
@@ -59,6 +60,7 @@ export function mergeAttemptPullRequest(flow) {
 }
 
 export function flowPullRequestNumber(flow, workspace) {
+  if (usesIndependentBatchSource(flow, workspace)) return independentBatchPR(flow, workspace);
   return [
     flow.destination?.pr,
     mergeAttemptPullRequest(flow)?.number,
@@ -66,6 +68,22 @@ export function flowPullRequestNumber(flow, workspace) {
     workspace?.result?.pr?.number,
     workspace?.pr,
   ].find(Number.isSafeInteger);
+}
+
+function usesIndependentBatchSource({ bossBatch }, workspace) {
+  return [bossBatch, workspace?.branch === batchFinalBranch(bossBatch)].every(Boolean);
+}
+
+function independentBatchPR(flow, workspace) {
+  if (flow.workspace?.branch !== workspace.branch) return;
+  return [mergedDelivery(flow)?.pr, flow.workspace.pr, independentBatchAttemptPR(flow, workspace)].find(
+    Number.isSafeInteger
+  );
+}
+
+function independentBatchAttemptPR(flow, workspace) {
+  const attemptPR = mergeAttemptPullRequest(flow);
+  if (attemptPR?.sourceBranch === workspace.branch) return attemptPR.number;
 }
 
 export function invalidateBlocks(flow, seeds, cascade = true) {

@@ -4,6 +4,8 @@ import {
   assignedBatch,
   batchForIssue,
   deferredContribution,
+  noteBatchCutoff,
+  readyForFinalMerge,
   recordBatchLanding,
   reserveBatchWork,
   sealBatch,
@@ -29,7 +31,7 @@ function queueEntry(target, issue, attempt, queuedAt, publishedAt, batchFinal) {
   if (entry) return updateQueueEntry(target, entry, attempt, publishedAt);
   const created = { issue, attempt, state: 'waiting', queuedAt };
   if (publishedAt) created.publishedAt = publishedAt;
-  if (batchFinal) created.batchFinal = true;
+  if (batchFinal) created.batchFinal = batchFinal;
   target.queue.push(created);
   orderQueue(target);
   return created;
@@ -58,27 +60,40 @@ function isNext(target, entry, attempt, now) {
     usesBossBatches(target) || !tooLateForDelivery(target, now),
     Object.keys(target.writes).length === 0,
     entry.attempt === attempt,
-    target.queue.find((item) => item.state === 'waiting') === entry,
-    !entry.batchFinal || Boolean(nextBatchForDelivery(target, entry.issue)),
+    target.queue.find((item) => eligibleWaiting(target, item)) === entry,
   ].every(Boolean);
+}
+
+function eligibleWaiting(target, entry) {
+  if (entry.state !== 'waiting') return false;
+  return !entry.batchFinal || waitsForFinalSlot(target, entry);
+}
+
+function waitsForFinalSlot(target, { issue, batchFinal }) {
+  const batch = namedFinalBatch(target, issue);
+  if (!batch || ![true, batch.id].includes(batchFinal)) return false;
+  return Boolean(batch.delivery || readyForFinalMerge(target, batch));
 }
 
 function admitManaged(target, request, now, requestId) {
   const { issueId: issue, attempt, publishedAt, batchFinal } = request;
   const batching = usesBossBatches(target);
-  if (batching) sealBatch(target, now);
+  if (batching) noteBatchCutoff(target, now);
   else updateCutoff(target, now);
   const entry = queueEntry(target, issue, attempt, now, publishedAt, batchFinal);
   if (entry.attempt === attempt) entry.requestId = requestId;
   if (!isNext(target, entry, attempt, now)) return false;
   assignAdmissionBatch(target, entry, now, batching);
-  startDelivery(target, entry, attempt);
+  startDelivery(target, entry, attempt, now);
   return true;
 }
 
-function startDelivery(target, entry, attempt) {
+function startDelivery(target, entry, attempt, now) {
   const batch = entry.batchFinal && savedBatches(target).find(({ issue }) => issue === entry.issue);
-  if (batch) delete batch.stoppedAttempt;
+  if (batch) {
+    sealBatch(target, batch, now);
+    delete batch.stoppedAttempt;
+  }
   entry.state = 'active';
   target.active.push(attempt);
   target.holder = attempt;
@@ -223,13 +238,17 @@ function retainWaitChange(saved = {}, wait) {
 }
 
 export function bossQueueWait(target = emptyTarget({}), entry, now) {
-  return queueBlocker(deliveryBlocker(target, now), target.queue.find(isWaiting), entry);
+  return queueBlocker(
+    deliveryBlocker(target, now),
+    target.queue.find((item) => eligibleWaiting(target, item)),
+    entry
+  );
 }
 
 const isWaiting = ({ state }) => state === 'waiting';
 
 function refreshBossWaits(target, now) {
-  const firstWaiting = target.queue.find(isWaiting);
+  const firstWaiting = target.queue.find((item) => eligibleWaiting(target, item));
   const blocker = deliveryBlocker(target, now);
   for (const entry of target.queue) {
     if (!isWaiting(entry)) {
@@ -383,48 +402,24 @@ function contributionBranches(batch, entry) {
   return [batch.branch, ...(entry?.previousBranches ?? [])];
 }
 
-function nextBatchForDelivery(target, issue) {
-  const batches = savedBatches(target);
-  const requested = batches.find((batch) => batch.issue === issue);
-  if (requested && finalBatchEligible(target, requested)) return requested;
+function namedFinalBatch(target, issue) {
+  return savedBatches(target).find((batch) => batch.issue === issue && availableForFinalMerge(batch));
 }
 
-function finalBatchEligible(target, batch) {
-  if (batch.delivery) return true;
-  if (!readyForFinalMerge(savedBatches(target), batch)) return false;
-  return [
-    batch.stoppedAttempt,
-    target.queue.some((entry) => entry.issue === batch.issue && entry.state === 'active'),
-    nextAutomaticBossBatch(target) === batch,
-  ].some(Boolean);
+function availableForFinalMerge({ closed, delivery, included }) {
+  return !closed && (delivery || Object.keys(included).length > 0);
 }
 
-export function nextAutomaticBossBatch(target) {
-  const batches = savedBatches(target);
-  return batches.find((batch) => !batch.stoppedAttempt && readyForFinalMerge(batches, batch));
-}
-
-function readyForFinalMerge(batches, batch) {
-  return awaitsFinalMerge(batch) && !inheritsUndeliveredTip(batches, batch);
+export function automaticBossBatches(target) {
+  return savedBatches(target).filter((batch) => !batch.stoppedAttempt && readyForFinalMerge(target, batch));
 }
 
 export function canScheduleFinalBatch(target) {
   return [target, !target?.hold, target?.active.length === 0, !Object.keys(target?.writes ?? {}).length].every(Boolean);
 }
 
-function inheritsUndeliveredTip(batches, batch) {
-  return (
-    batch.base &&
-    batches.some((earlier) => earlier.tip === batch.base && awaitsFinalMerge(earlier) && earlier !== batch)
-  );
-}
-
 function savedBatches(target) {
   return target?.batches ?? [];
-}
-
-function awaitsFinalMerge(batch) {
-  return [batch.sealedAt, !batch.closed, !batch.delivery, Object.keys(batch.included).length].every(Boolean);
 }
 
 export class BossDelivery {
@@ -470,7 +465,7 @@ export class BossDelivery {
 
   async requireWorkBatch(issueId, generation, batchId) {
     const { value: { batches = [] } = {} } = (await this.store.get(this.key)) ?? {};
-    const { id, sealedAt, workReservations = {} } = batches.at(-1) ?? {};
+    const { id, sealedAt, workReservations = {} } = batches.find((batch) => batch.id === batchId) ?? {};
     assertStoreState(
       [id === batchId, !sealedAt, workReservations[issueId] === generation].every(Boolean),
       'BOSS_BATCH_CLOSED',
@@ -514,18 +509,14 @@ export class BossDelivery {
 
   async batch(issue, { final = false } = {}) {
     const target = (await this.store.get(this.key))?.value;
-    if (final) return nextBatchForDelivery(target, issue);
+    if (final) return namedFinalBatch(target, issue);
     return target?.batches?.find((batch) => batch.issue === issue);
   }
 
   noteBatchIssue(issue, closed = false) {
     return this.update((target) => {
       const batch = target.batches?.find((entry) => entry.issue === issue);
-      assertStoreState(
-        batch && (!closed || batch.delivery),
-        'BOSS_BATCH_UNAVAILABLE',
-        'This Boss batch cannot be marked ready or closed.'
-      );
+      assertStoreState(batch, 'BOSS_BATCH_UNAVAILABLE', 'This Boss batch cannot be marked ready or closed.');
       batch.issueReady = true;
       if (closed) batch.closed = true;
     });
@@ -542,7 +533,7 @@ export class BossDelivery {
 
   checkpoint() {
     return this.update((target) => {
-      if (usesBossBatches(target)) sealBatch(target, this.store.now());
+      if (usesBossBatches(target)) noteBatchCutoff(target, this.store.now());
     });
   }
 
@@ -579,7 +570,7 @@ export class BossDelivery {
       if (!uncertain) delete target.writes[attempt];
       releaseAttempt(target, attempt, paused);
       retainDeliveryTime(target, elapsedMs);
-      if (usesBossBatches(target)) sealBatch(target, this.store.now());
+      if (usesBossBatches(target)) noteBatchCutoff(target, this.store.now());
     });
   }
 
@@ -602,22 +593,7 @@ export class BossDelivery {
 }
 
 function stoppedCandidate(target, issue) {
-  const batch = nextAutomaticBossBatch(target);
-  if ([canScheduleFinalBatch(target), batch?.issue === issue].every(Boolean)) return batch;
-}
-
-export async function priorUndeliveredDeferrals(boss, issue) {
-  const target = (await boss.store.get(boss.key))?.value;
-  const batches = savedBatches(target);
-  const current = batches.findIndex((batch) => batch.issue === issue);
-  return batches
-    .slice(0, current)
-    .filter((batch) => !batch.delivery)
-    .flatMap(batchDeferrals);
-}
-
-function batchDeferrals(batch) {
-  return Object.entries(batch.deferrals ?? {});
+  if (canScheduleFinalBatch(target)) return automaticBossBatches(target).find((batch) => batch.issue === issue);
 }
 
 function admit(target, request, now, id) {

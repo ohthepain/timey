@@ -4,7 +4,7 @@ import { projectUserSkills } from './skills.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
-import { batchBranchPrefix, bossBatchTarget } from './boss-batches.mjs';
+import { batchBranchPrefix, bossBatchTarget, sealedBatchMembership } from './boss-batches.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
@@ -273,7 +273,7 @@ function bossContributions(flow) {
 
 function includedBossIssues(flow) {
   if (!flow.bossBatch) return;
-  const contributions = bossContributions(flow);
+  const contributions = flow.bossContributions ?? bossContributions(flow);
   return contributions ? contributionIssues(contributions) : null;
 }
 
@@ -1096,6 +1096,10 @@ class IssueFlows {
       mergeTargets
         .get(bossBatchTarget)
         ?.batches?.find((entry) => entry.issue === flow.issueId && entry.id === flow.bossBatch);
+    if (batch?.sealedMembers) {
+      const bossContributions = openBatchContributions({ included: sealedBatchMembership(batch) }, issues);
+      return { membershipFlow: { ...flow, bossContributions } };
+    }
     if (!batch || batch.sealedAt) return { membershipFlow: await this.withBossContributions(flow) };
     return {
       membershipFlow: { ...flow, bossContributions: openBatchContributions(batch, issues) },
@@ -1615,16 +1619,19 @@ class IssueFlows {
     }
     return (await this.retainMerge(issue, flow, observed.pr)) ? this.read(issue) : flow;
   }
-  async requireEditableIssue(id) {
+  async requireEditableIssue(id, deliveryBlockId) {
     const issue = this.selected(id);
     const flow = await this.refreshMergeState(issue, this.read(issue));
     requireThat(!mergedDelivery(flow), mergedIssueMessage);
-    await this.requireSealedBatch(flow);
+    if (!flow.blocks.some(({ id, kind }) => id === deliveryBlockId && ['publish', 'merge'].includes(kind)))
+      await this.requireSealedBatch(flow);
   }
   async actionFlow(issue, input, catalog) {
     if (input.action === 'open-block') return this.refreshMergeState(issue, this.read(issue, catalog));
-    if (input.action !== 'rework-boss-contribution' && !allowsMergedAction(input.action))
-      await this.requireEditableIssue(issue.id);
+    if (input.action !== 'rework-boss-contribution' && !allowsMergedAction(input.action)) {
+      const deliveryBlockId = ['start', 'continue'].includes(input.action) ? input.blockId : undefined;
+      await this.requireEditableIssue(issue.id, deliveryBlockId);
+    }
     return this.read(issue, catalog);
   }
   visibleFlow(flow) {
@@ -2039,10 +2046,7 @@ class IssueFlows {
     this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId: id });
     this.service.ownServer();
     const workspace = await prepareBatchWorkspace(this.service, flow, config, batch);
-    if (!flow.workspace) {
-      const membershipFlow = flow.bossContributions ? flow : await this.withBossContributions(flow);
-      flow = await this.store.save({ ...membershipFlow, workspace }, flow.revision);
-    }
+    if (!flow.workspace) flow = await this.store.save({ ...flow, workspace }, flow.revision);
     this.service.serverControl?.allow('/api/flow-action', { action: 'play', issueId: id });
     return this.start(
       issue,
@@ -2236,6 +2240,19 @@ class IssueFlows {
     const mode = this.autoplay.get(issueId)?.mode;
     if (mode === 'playing' || mode === 'waiting') this.pause(issueId, reason);
   }
+  restartPlaybacks() {
+    return [...this.autoplay].filter(([, state]) => ['playing', 'waiting'].includes(state.mode));
+  }
+  async resumeRestartPlaybacks(playbacks) {
+    await ensureProjectStores(this.service);
+    const queue = this.runCapacity.queue();
+    for (const [issueId, playback] of playbacks) {
+      if (this.autoplay.get(issueId)?.userPaused) continue;
+      if (await queue?.find(issueId)) continue;
+      this.autoplay.set(issueId, playback);
+      if (playback.mode === 'playing') await this.advanceAutoplay(issueId);
+    }
+  }
   async advanceAutoplay(issueId, retry = false, admitted = false) {
     let blockedBlock;
     if (this.autoplay.get(issueId)?.mode !== 'playing' || this.active.has(issueId)) return;
@@ -2294,6 +2311,10 @@ class IssueFlows {
       }
       await this.start(issue, flow, { blockId: next.id, action: needsRetry ? 'continue' : 'start' }, catalog, 'play');
     } catch (error) {
+      if (error.code === 'FACTORY_ADMISSION_PAUSED') {
+        if (admitted) throw error;
+        return;
+      }
       await this.rememberBlockingFailure({ issueId, blockId: blockedBlock?.id, action: 'play' }, error);
       this.pauseAutoplay(issueId, redactValue(error.message));
     }
@@ -2527,7 +2548,8 @@ class IssueFlows {
     try {
       return await operation();
     } catch (error) {
-      if (error.code !== 'STORE_FLOW_CLAIM_HELD') await this.rememberBlockingFailure(input, error);
+      if (!['STORE_FLOW_CLAIM_HELD', 'FACTORY_ADMISSION_PAUSED'].includes(error.code))
+        await this.rememberBlockingFailure(input, error);
       throw error;
     }
   }
@@ -4089,7 +4111,7 @@ class IssueFlows {
     requireThat(!flow.discarding && !this.discards.has(issue.id), 'Finish discarding this run before starting work.');
     if (!input.closureId) {
       this.groups.requireChildren(issue);
-      await this.requireEditableIssue(issue.id);
+      await this.requireEditableIssue(issue.id, input.blockId);
     }
     requireInvestigationBlock(this, issue, flow, input);
     if (!stacked) this.groups.requireIndependent(issue.id);
@@ -4279,6 +4301,7 @@ class IssueFlows {
     }
     requireThat(!this.active.has(issue.id), 'An attempt already owns this issue.');
     const owned = { blockId: block.id, attemptId: attempt.id, controller, purpose };
+    this.service.serverControl?.allowNewBlock?.();
     this.active.set(issue.id, owned);
     try {
       if (block.kind === 'merge') {

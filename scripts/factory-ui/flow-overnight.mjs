@@ -736,13 +736,27 @@ export class FlowOvernight {
       this.save(run);
       await this.resumeQueuedBlock(ticket, run, row);
     } catch (error) {
-      end(row, 'paused', redactValue(error.message), 'Inspect the issue before continuing.');
+      this.handleQueuedRunError(run, row, error);
     } finally {
-      if (row.status === 'running') end(row, 'paused', 'The queued block finished.', 'Resume the saved route.');
-      this.release(run, row);
-      this.finish(run);
-      this.running.delete(runKey(run));
+      this.finishQueuedRun(run, row);
     }
+  }
+
+  handleQueuedRunError(run, row, error) {
+    if (error.code !== 'FACTORY_ADMISSION_PAUSED') {
+      end(row, 'paused', redactValue(error.message), 'Inspect the issue before continuing.');
+      return;
+    }
+    run.status = 'interrupted';
+    end(row, 'paused', 'Waiting to start after Factory restarts.', 'Factory will retry this Run request.');
+    throw error;
+  }
+
+  finishQueuedRun(run, row) {
+    if (row.status === 'running') end(row, 'paused', 'The queued block finished.', 'Resume the saved route.');
+    this.release(run, row);
+    if (run.status !== 'interrupted') this.finish(run);
+    this.running.delete(runKey(run));
   }
 
   async resumeQueuedBlock(ticket, run, row) {
