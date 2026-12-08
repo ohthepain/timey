@@ -571,7 +571,13 @@ async function reviewDeliveredIssue(page) {
       .locator('#issue-list')
       .getByRole('link', { name: /#11 Native parent/ })
       .click();
-    await page.locator('#issue-heading').getByText('Delivered', { exact: true }).waitFor();
+    const heading = page.locator('#issue-heading');
+    await heading.getByRole('heading', { name: parentTitle }).waitFor();
+    await heading.getByText('Delivered', { exact: true }).waitFor();
+    assert.equal(
+      await heading.getByRole('link', { name: 'Open on GitHub' }).getAttribute('href'),
+      `https://github.com/${repository}/issues/11`
+    );
     await page.locator('#issue-playback').getByText('Close', { exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Close this issue' });
     await dialog.locator('option[value="fixed"]:enabled').waitFor({ state: 'attached' });

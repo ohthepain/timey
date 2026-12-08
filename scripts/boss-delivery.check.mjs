@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
 import { answerBoss, bossMessages, mirroredBossMessages } from './factory-ui/boss-chat.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
@@ -114,6 +114,52 @@ test('Work reserves a stable Boss batch without holding Merge or delaying delive
   const successor = await second.reserveWorkBatch('second-issue', 'second-generation');
   assert.notEqual(successor.id, batch.id);
   assert.equal(successor.base, null);
+});
+
+test('killed contributions wait outside batch membership for the next delivery drain', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  await boss.enable();
+  assert.equal(await boss.admission('preserved-issue', 'preserved-merge'), true);
+  await boss.finish('preserved-merge', { result: { pr: 11, revision: 'original-tip', head: 'original-head' } });
+  const [original] = (await boss.store.get(boss.key)).value.batches;
+  const kill = {
+    issueId: original.issue,
+    batchId: original.id,
+    operationId: 'kill-fixture',
+    expected: [],
+    writes: () => [],
+  };
+  assert.equal((await boss.killBatch(kill)).successorIssueId, null);
+  await boss.checkpoint();
+  assert.equal((await boss.store.get(boss.key)).value.batches.length, 1, 'An already idle queue did not drain again.');
+  const pending = await boss.contribution('preserved-issue');
+  assert.equal(pending.status, 'Waiting for next batch');
+  assert.equal(pending.issue, undefined);
+
+  const replacement = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  assert.equal(await replacement.admission('unrelated-issue', 'unrelated-merge'), true);
+  await replacement.checkpoint();
+  assert.equal((await replacement.batch(original.issue)).killed.successorIssueId, null);
+  await replacement.finish('unrelated-merge', { result: { pr: 12, revision: 'next-tip', head: 'next-head' } });
+  await replacement.checkpoint();
+  assert.equal((await replacement.batch(original.issue)).killed.successorIssueId, null);
+  const ordinary = await replacement.contribution('unrelated-issue');
+  const normalBatch = await replacement.batch(ordinary.issue);
+  assert.equal(await replacement.admission(normalBatch.issue, 'ordinary-final', undefined, normalBatch.id), true);
+  await deliverBatch(replacement, normalBatch.issue, { pr: 13, revision: 'ordinary-target' });
+  await replacement.finish('ordinary-final');
+
+  await replacement.checkpoint();
+  const { successorIssueId } = (await replacement.batch(original.issue)).killed;
+  assert.ok(successorIssueId);
+  const successor = await replacement.batch(successorIssueId);
+  assert.deepEqual(successor.carriedFrom, { issue: original.issue, branch: original.branch });
+  assert.deepEqual(successor.included, original.included);
+  assert.equal((await replacement.contribution('preserved-issue')).issue, successorIssueId);
+  await replacement.checkpoint();
+  assert.equal((await replacement.killBatch(kill)).successorIssueId, successorIssueId);
+  assert.equal((await replacement.store.get(replacement.key)).value.batches.length, 3);
 });
 
 test('removing a waiting attempt prevents it from rejoining and preserves the current holder', async (t) => {

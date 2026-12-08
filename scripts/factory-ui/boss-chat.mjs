@@ -201,9 +201,21 @@ function describeQueue({ value: target }) {
   return target.repository + ' / ' + target.branch + ' · ' + state + ' · ' + waiting + ' waiting';
 }
 
+function bossMessageQuery(scope) {
+  if (!scope) return {};
+  const key = scopeKeys[scope.kind];
+  const id = scope[key];
+  if (typeof id === 'string') return { recipient: { key, id } };
+}
+
 export async function bossMessages(store, scope) {
   if (!store) return [];
-  const records = await store.list(prefix, ({ value }) => (visible(value, scope) ? value : undefined));
+  const query = bossMessageQuery(scope);
+  const select = ({ value }) => (visible(value, scope) ? value : undefined);
+  const records =
+    query && store.listBossMessages
+      ? (await store.listBossMessages(query)).map(select).filter((value) => value !== undefined)
+      : await store.list(prefix, select);
   return records.sort((a, b) => a.message.createdAt.localeCompare(b.message.createdAt) || a.id.localeCompare(b.id));
 }
 
@@ -327,9 +339,10 @@ async function recordBossMessage(store, write) {
 }
 
 export async function resumeBossRequests(store) {
-  const pending = await store.list(prefix, (record) =>
-    record.value.type === 'status-request' && !record.value.outcome ? record : undefined
-  );
+  const statusRequestPending = ({ value }) => value.type === 'status-request' && !value.outcome;
+  const pending = store.listBossMessages
+    ? (await store.listBossMessages({ pendingStatus: true })).filter(statusRequestPending)
+    : await store.list(prefix, (record) => (statusRequestPending(record) ? record : undefined));
   for (const record of pending) await reportStatus(store, record.key, record);
 }
 

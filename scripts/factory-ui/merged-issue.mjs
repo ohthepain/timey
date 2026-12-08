@@ -83,11 +83,11 @@ function canRework(receipt = {}, batch = {}, reopen = {}) {
 function readOnlyReason(readOnly, batchDeliveryPending, bossBatch = {}) {
   if (!readOnly) return null;
   if (!batchDeliveryPending) return mergedIssueMessage;
-  return bossBatch.status === 'Deferred' ? bossBatch.reason : batchDeliveryPendingMessage;
+  return bossBatch.reason ?? batchDeliveryPendingMessage;
 }
 
 function awaitingBatchDelivery(merged, bossBatch = {}) {
-  if (!merged?.batch) return bossBatch.status === 'Integrated';
+  if (!merged?.batch) return ['Integrated', 'Waiting for next batch'].includes(bossBatch.status);
   return bossBatch.issue !== merged.batch.issue || bossBatch.status !== 'Delivered';
 }
 

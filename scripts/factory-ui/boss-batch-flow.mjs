@@ -65,6 +65,7 @@ async function batchIssueInput(controller, config, batch) {
   flow.folder = batchFolder;
   flow.destination = { branch: target.branch };
   flow.bossBatch = batch.id;
+  if (batch.carriedFrom) flow.bossBatchCarriedFrom = batch.carriedFrom;
   if (batch.sealedAt) flow.bossContributions = await bossContributionSnapshot(controller.service, batch);
   flow.autoClose = true;
   return { id: batch.issue, report, flow, ...resolveIssueStorage(root, { folder: batchFolder }) };
@@ -120,11 +121,11 @@ function repairWording(attemptId, { failure, repairedRevision = {}, round, conve
 
 export async function prepareBatchWorkspace(service, flow, config, batch) {
   const { root } = service;
-  const { branch, directory, included } = batchWorkspaceSource(flow, batch);
+  const { branch, directory, included, carryover } = batchWorkspaceSource(flow, batch);
   const checkout = join(root, '.issues/issue-work', directory);
   assertFlowRemote({ checkout: root }, config.remote, config.repository, 'fetch');
   service.guard(root, { id: batch.id, issues: [batch.issue] }, 'implement');
-  if (!existsSync(checkout)) await restoreBatchCheckout(root, config.remote, branch, checkout);
+  if (!existsSync(checkout)) await restoreBatchCheckout(root, config.remote, branch, checkout, carryover);
   requireBatchCheckout(checkout, branch, included);
   return { checkout, branch, base: flow.workspace?.base ?? git(checkout, 'rev-parse', 'HEAD') };
 }
@@ -133,7 +134,8 @@ function batchWorkspaceSource(flow, batch) {
   const final = batchFinalBranch(batch.id);
   if (flow.workspace?.branch === final) return { branch: final, directory: batch.issue + '-final', included: {} };
   const { branch, issue: directory, included } = batch;
-  return { branch, directory, included };
+  const carryover = batch.carriedFrom && { branch: batch.carriedFrom.branch, tip: batch.tip };
+  return { branch, directory, included, carryover };
 }
 
 export async function prepareMissingBatchWorkspace(service, flow, kind) {
@@ -162,11 +164,15 @@ function requireBatchCheckout(checkout, branch, included) {
     requireThat(git(checkout, 'merge-base', 'HEAD', revision) === revision, 'The batch lost an integrated issue.');
 }
 
-async function restoreBatchCheckout(root, remote, branch, checkout) {
+async function restoreBatchCheckout(root, remote, branch, checkout, carryover) {
   mkdirSync(dirname(checkout), { recursive: true });
   const local = 'refs/heads/' + branch;
   if (git(root, 'for-each-ref', '--format=%(refname)', local) === local) {
     git(root, 'worktree', 'add', checkout, branch);
+    return;
+  }
+  if (carryover) {
+    await restoreCarryoverCheckout(root, remote, branch, checkout, carryover);
     return;
   }
   const tracking = `refs/remotes/${remote}/${branch}`;
@@ -176,6 +182,19 @@ async function restoreBatchCheckout(root, remote, branch, checkout) {
     timeout: 30_000,
   });
   git(root, 'worktree', 'add', '-b', branch, checkout, tracking);
+}
+
+async function restoreCarryoverCheckout(root, remote, branch, checkout, { branch: source, tip }) {
+  try {
+    git(root, 'cat-file', '-e', tip + '^{commit}');
+  } catch {
+    await exec('git', ['fetch', '--no-tags', '--no-write-fetch-head', '--', remote, `refs/heads/${source}`], {
+      cwd: root,
+      env: cleanEnvironment(),
+      timeout: 30_000,
+    });
+  }
+  git(root, 'worktree', 'add', '-b', branch, checkout, tip);
 }
 
 export async function reportBatchDelivery(boss, batch) {

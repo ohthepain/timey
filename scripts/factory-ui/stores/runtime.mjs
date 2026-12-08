@@ -80,7 +80,14 @@ const additionalMethods = {
   records: {
     files: ['readSnapshot'],
     git: ['readSnapshot', 'transaction'],
-    postgres: ['readSnapshot', 'getMany', 'assetCounts', 'rebuildRetentionIndex', 'releasedArtifactUploads'],
+    postgres: [
+      'readSnapshot',
+      'getMany',
+      'listBossMessages',
+      'assetCounts',
+      'rebuildRetentionIndex',
+      'releasedArtifactUploads',
+    ],
   },
   artifact: {
     files: ['localDirectory'],

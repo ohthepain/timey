@@ -286,12 +286,20 @@ still cancels the owning runner. Remote Stop remains a request until its owner
 acknowledges it, and neither a lost connection nor elapsed time releases a claim.
 
 Active attempts retain progress on the owning runner as it arrives. The runner
-checks shared ownership and remote Stop requests every five seconds. Other
+checks shared ownership and remote Stop requests every five seconds. A Stop
+request flags the claim in the same commit that saves the command. An attempt
+admitted by the current process uses that flag to skip reading the command
+history when Stop has not been requested. Recovered attempts read the commands
+directly so they also see older requests. Other
 runners receive periodic progress and Flow updates about every three minutes
 when the issue or Coordination artifact store uses S3, or about every 30 seconds
 for other stores. When an attempt enters a checkpoint wait or finishes, the
 runner flushes pending progress before yielding capacity or confirming the
-result.
+result. Repeated flushes with no new journal events reuse the confirmed
+progress after checking that the attempt still owns the claim.
+
+The Postgres record store batches the changed records, operation receipt and
+reference index updates within its checked transaction.
 
 ## Finish an interrupted deletion
 

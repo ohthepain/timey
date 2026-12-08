@@ -158,12 +158,14 @@ async function checkResolvedBulkClosure({ page, project, service, poll, screensh
     for (const id of [first, second, retro]) {
       const issue = service.flows.selected(id);
       assert.equal(issue.closure.reason, 'fixed');
-      await poll(
-        () => service.flows.read(service.flows.selected(id)).closing?.complete,
-        Boolean,
-        'Bulk closure did not finish.'
+      const closing = await poll(
+        () => service.flows.read(service.flows.selected(id)).closing,
+        (state) => state?.complete || state?.error,
+        'Bulk closure did not finish for ' + id,
+        60_000
       );
-      assert.equal(service.flows.read(issue).closing.retro, id === retro);
+      assert.equal(closing.complete, true, closing.error);
+      assert.equal(closing.retro, id === retro);
     }
     assert.equal(service.flows.selected(untouched).closed, false);
     return { closedWithoutRetro: [first, second], closedWithRetro: retro, leftOpen: untouched };

@@ -456,22 +456,32 @@ const serverControlUI = (() => {
     }
     void refresh();
   }
-  function watchConnection(onWaiting) {
+  function watchConnection(onWaiting, onRecovered) {
     watchHeap();
+    let instance = document.documentElement.dataset.factoryInstance;
+    function changedInstance(observed) {
+      if (!observed) return false;
+      instance ||= observed;
+      return instance !== observed;
+    }
+    function setWaiting(waiting) {
+      if (waitingForServer === waiting) return;
+      waitingForServer = waiting;
+      if (waiting) onWaiting();
+      else onRecovered();
+    }
     async function probe() {
       const response = await fetch('/api/health', {
         cache: 'no-store',
         credentials: 'omit',
         signal: AbortSignal.timeout(4000),
-      }).catch(() => {
-        if (waitingForServer) return;
-        waitingForServer = true;
-        onWaiting();
-      });
-      if (waitingForServer && response?.status === 204) {
+      }).catch(() => null);
+      const healthy = response?.status === 204;
+      if (healthy && changedInstance(response.headers.get('x-factory-instance'))) {
         location.reload();
         return;
       }
+      setWaiting(!healthy);
       setTimeout(probe, 2000);
     }
     void probe();

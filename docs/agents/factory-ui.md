@@ -808,7 +808,9 @@ folder name, and click **Create folder**. You can also ask in chat, for example,
 Both methods create a top-level issue folder that inherits the project's folder
 settings. You can select the new folder as an issue destination immediately.
 When an older Codex chat resumes, Discuss keeps its transcript and starts a
-provider thread that has the folder tool.
+provider thread that has the folder tool. If the original thread is unloaded,
+Discuss loads it without sending a message and confirms it is idle before the
+handoff.
 
 In Project Discuss, name an open, approved issue and a configured reason to close
 it. You can include details to save with the reason. If required child proof is
@@ -1014,6 +1016,11 @@ and blocks new chat responses during that handoff. Turning the switch off restor
 normal dispatch.
 The switch does not restart the server or start a build. Unknown locks still
 need their existing reconciliation workflow.
+
+If Factory briefly stops responding, Flow keeps the current view visible while
+it reconnects. A response from the same server refreshes the issue in place.
+Flow reloads the page when it detects a replacement server so the new server can
+issue a fresh page session.
 
 The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.

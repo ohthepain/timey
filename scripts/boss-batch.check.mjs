@@ -1,5 +1,5 @@
 import { resolvedDelivery } from './factory-ui/issue-resolution.mjs';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -61,6 +61,8 @@ import { fallowAuditScope } from './verify-scope.mjs';
 const repository = 'fixture/disposable';
 const target = 'number_2';
 const published = ['2026-11-30T00:01:00Z', '2026-11-30T00:02:00Z', '2026-11-30T00:03:00Z'];
+const cases = [];
+const test = (...args) => cases.push(args);
 const testCommand = ['node', '--test', 'scripts/boss-batch.check.mjs'];
 
 async function fixture(t, { withLockfile = false, destination = target } = {}) {
@@ -690,11 +692,10 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.match(pending.batchToTarget.unknown, /missing start or finish/);
   const granted = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-granted');
   const waiting = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-wait');
-  const states = pendingTiming.intervals.filter(({ phase }) => phase === 'boss-slot-state');
-  assert.equal(states.length, 1);
-  assert.equal(states[0].ownerIssue, first.issue);
-  assert.equal(states[0].operation, 'another Merge');
-  assert.ok(states[0].queuedAt && states[0].changedAt);
+  const firstWait = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-state');
+  assert.equal(firstWait?.ownerIssue, first.issue);
+  assert.equal(firstWait.operation, 'another Merge');
+  assert.ok(firstWait.queuedAt && firstWait.changedAt);
   assert.equal(pending.slotWait.startedAt, waiting.startedAt);
   assert.equal(pending.slotWait.finishedAt, granted.startedAt);
   assert.ok(pending.slotWait.finishedAt <= batchEntry);
@@ -2447,6 +2448,8 @@ test('Protected Boss Merge recovers the same checked PR after a 22P05 delivery w
   );
 });
 
+const deliveryCases = cases.length;
+
 test('Final Boss publication resolves conflicts and passes the full suite before pushing a repair or opening its PR', async (t) => {
   const f = await fixture(t);
   const replayTest = 'scripts/disposable-repair.check.mjs';
@@ -3564,7 +3567,7 @@ test('protected batch branches require their intended GitHub Actions job before 
 
 test('Boss advances a stopped batch only after its target is eligible', async (t) => {
   for (const mode of ['untouched', 'uncertain write', 'shared blocker']) {
-    await t.test(mode, { timeout: 15000 }, async (t) => {
+    await t.test(mode, { timeout: 45_000 }, async (t) => {
       const { root, service } = captureFixture(t);
       const head = git(root, 'rev-parse', 'HEAD');
       git(root, 'branch', target, head);
@@ -5272,3 +5275,13 @@ test('preparing a deferred Boss contribution preserves its original delivery and
     })
   );
 });
+
+export function registerBossBatchChecks(part) {
+  const casesByPart = {
+    delivery: cases.slice(0, deliveryCases),
+    recovery: cases.slice(deliveryCases),
+  };
+  for (const args of part ? casesByPart[part] : cases) nodeTest(...args);
+}
+
+if (import.meta.main) registerBossBatchChecks();

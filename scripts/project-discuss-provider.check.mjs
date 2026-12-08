@@ -34,6 +34,7 @@ function fixture(t, hook = async () => {}, { useProjectTools = false, ...provide
       if (method === 'skills/list') return { data: [{ skills }] };
       if (method === 'thread/start') return { thread: { id: 'thread' } };
       if (method === 'thread/read') return { thread: { id: 'thread', status: { type: this.status || 'idle' } } };
+      if (method === 'thread/resume' && this.status === 'notLoaded') this.status = this.resumedStatus ?? 'idle';
       return {};
     },
     async turn(threadId, cwd, prompt, schema, inputs, settings, receipt) {
@@ -123,9 +124,15 @@ void test('an older Codex Project Discuss chat keeps its context when it gains t
   const f = fixture(t, undefined, { useProjectTools: true });
   f.provider.injectedConnection = false;
   f.session.threadId = 'original-codex';
+  f.connection.status = 'notLoaded';
   f.session.messages = [{ role: 'user', text: 'Keep release work together.' }];
   const message = { ...f.message, text: 'Create a folder named Release.' };
   await f.provider.turn(f.session, message, f.context);
+  assert.deepEqual(f.calls.filter(({ method }) => method.startsWith('thread/')).slice(0, 3), [
+    { method: 'thread/read', params: { threadId: 'original-codex', includeTurns: false } },
+    { method: 'thread/resume', params: { threadId: 'original-codex', excludeTurns: true } },
+    { method: 'thread/read', params: { threadId: 'original-codex', includeTurns: false } },
+  ]);
   assert.equal(f.session.priorConversations[0].threadId, 'original-codex');
   const { prompt } = f.calls.find(({ method }) => method === 'provider/turn').params;
   assert.match(prompt, /Keep release work together/);
@@ -134,7 +141,7 @@ void test('an older Codex Project Discuss chat keeps its context when it gains t
   assert.ok(start.params.dynamicTools.some(({ name }) => name === 'issue_folder_create'));
 
   await f.provider.turn(f.session, f.message, f.context);
-  const resumed = f.calls.find(({ method }) => method === 'thread/resume');
+  const resumed = f.calls.findLast(({ method }) => method === 'thread/resume');
   assert.equal(resumed.params.threadId, f.session.threadId);
   assert.equal(f.calls.filter(({ method }) => method === 'thread/start').length, 1);
 });
@@ -258,6 +265,21 @@ test('handoff refuses an active original conversation and native skill discovery
   await assert.rejects(f.provider.selectAgent(f.session, { model: 'google:pro' }), /Stop or reconcile/);
   assert.equal(f.session.threadId, 'original-codex');
   assert.equal(f.session.priorConversations, undefined);
+});
+
+test('handoff keeps the original chat if resuming it reveals an active turn', async (t) => {
+  const f = fixture(t);
+  f.session.threadId = 'original-codex';
+  f.connection.status = 'notLoaded';
+  f.connection.resumedStatus = 'active';
+  f.provider.active = { ...f.context, session: f.session, message: f.message };
+  await assert.rejects(f.provider.selectAgent(f.session, { model: 'anthropic:sonnet' }), /Stop or reconcile/);
+  assert.equal(f.session.threadId, 'original-codex');
+  assert.equal(f.session.priorConversations, undefined);
+  assert.deepEqual(
+    f.calls.map(({ method }) => method),
+    ['thread/read', 'thread/resume', 'thread/read']
+  );
 });
 
 test('a prepared local note reaches the provider only with the later explicit prompt', async (t) => {

@@ -48,11 +48,16 @@
       nav.replaceChildren(...entries.map(chatLink));
       grip.hidden = entries.length <= 2;
     };
+    let reading = false;
     const refresh = () => {
-      if (!document.hidden)
-        request('/api/chat-index')
-          .then(update)
-          .catch(() => {});
+      if (document.hidden || reading) return;
+      reading = true;
+      request('/api/chat-index')
+        .then(update)
+        .catch(() => {})
+        .finally(() => {
+          reading = false;
+        });
     };
     const section = byId('sidebar-chats');
     section.open = window.timeyView.read('sidebar-chats-open', true);
@@ -205,7 +210,7 @@
     const card = document.createElement('article');
     card.id = 'boss-batch-' + batch.issue;
     const title = 'Batch ' + batch.id.slice(0, 8);
-    const status = batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
+    const status = batch.killed ? 'Killed' : batch.delivery ? 'Delivered' : batch.sealedAt ? 'Sealed' : 'Integrating';
     const heading = document.createElement('h3');
     heading.append(batchTitle(batch, title), ' · ' + status);
     card.append(
@@ -436,7 +441,14 @@
         .then(render)
         .catch(showError);
     const updateQueues = renderQueues(remove);
-    const refresh = () => request('/api/boss-chat').then(render).catch(showError);
+    let reading;
+    const refresh = () =>
+      (reading ??= request('/api/boss-chat')
+        .then(render)
+        .catch(showError)
+        .finally(() => {
+          reading = undefined;
+        }));
     bindControls(request, post, render);
     setInterval(() => {
       if (!panel.hidden && !document.hidden) void refresh();

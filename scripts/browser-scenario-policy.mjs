@@ -44,7 +44,7 @@ export const flowBrowserScenarioNames = {
   '--retro-report': 'Closed issue reports retain the Retro summary and open every follow-up',
   '--error-recovery': 'Rejected branch update errors can be dismissed',
   '--no-changes': 'Publication with no changes offers Cannot Reproduce closure',
-  '--connection-recovery': 'Flow reloads the selected issue after a lost connection without replaying the click',
+  '--connection-recovery': 'Flow reconnects in place after a lost connection without replaying the click',
   '--merge-recovery': 'Pending local merges are visible and can be aborted',
   '--merge-repair-rounds': 'Merge repair rounds retain failed verification history across retries',
   '--drag-and-drop': 'Issue folders retain every issue and accept drags between folders',

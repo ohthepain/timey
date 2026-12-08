@@ -823,10 +823,10 @@ class IssueFlows {
     }
     return errors;
   }
-  issues(selectedId) {
+  issues(selectedId, snapshot = this.service.projectStores && readSnapshot(this.service.root)) {
     const numbersPath = join(this.service.root, '.issues/issue-numbers.json');
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
-    const homes = this.service.projectStores ? snapshotIssueIndex(readSnapshot(this.service.root)) : null;
+    const homes = this.service.projectStores ? snapshotIssueIndex(snapshot) : null;
     const issues = [];
     const reportHeaders = selectedId ? this.reportHeaders : new Map();
     const closedState = closedIssueState(this.service.root);
@@ -867,9 +867,9 @@ class IssueFlows {
     this.reportHeaders = reportHeaders;
     return issues;
   }
-  selected(id) {
+  selected(id, snapshot) {
     requireIssueId(id);
-    const [issue] = this.issues(id);
+    const [issue] = this.issues(id, snapshot);
     requireThat(issue, 'This issue no longer exists. Choose a saved issue.');
     return issue;
   }
@@ -926,14 +926,14 @@ class IssueFlows {
       resolveFolder,
     });
   }
-  groupEligible(issue, flow, resolveFolder = resolveFolderSettings, issues = this.issues()) {
+  groupEligible(issue, flow, resolveFolder = resolveFolderSettings, issues = this.issues(), owned) {
     if (this.groups.hasStarted(flow)) return false;
     if (!this.groups.candidate(issue, flow, issues)) return false;
-    if (
-      this.service.projectStores &&
-      readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id)
-    )
-      return false;
+    const claimed =
+      owned ??
+      (this.service.projectStores &&
+        readSnapshot(this.service.root)?.claims?.some(({ issueId }) => issueId === issue.id));
+    if (claimed) return false;
     try {
       const folder = resolveFolder(this.service.root, flow.folder);
       return (
@@ -973,7 +973,7 @@ class IssueFlows {
     const needsInitialReport = id && !this.issues(id).length;
     return this.service.sharedIssues.refreshInBackground(Boolean(needsInitialReport));
   }
-  indexIssue(issue, flow, issues, resolveFolder, badgeIndex) {
+  indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim }) {
     const masterId = this.groups.masterId(issue.id, issues);
     const activeBlock = flow.blocks.find((block) =>
       ['running', 'stopping', 'in-progress'].includes(block.attempts.at(-1)?.status)
@@ -982,10 +982,7 @@ class IssueFlows {
       this.active.has(issue.id) ||
       this.service.lifecycleTasks?.has(issue.id) ||
       this.service.issueChats?.active?.has(issue.id) ||
-      Boolean(
-        this.service.projectStores &&
-        readSnapshot(this.service.root)?.claims?.some((claim) => claim.issueId === issue.id && claim.attemptId)
-      );
+      Boolean(claim?.attemptId);
     const approvals = this.agentApprovals(issue.id);
     const observation = issue.github_issue?.workflow && this.githubSync.saved(issue.id).observation;
     const github = githubWorkflowLink(issue, observation);
@@ -1010,7 +1007,7 @@ class IssueFlows {
       folderLocked: Boolean(flow.folderLocked),
       readOnly: Boolean(mergedDelivery(flow)),
       folderEligible: this.folderSelection.eligible(issue, flow),
-      groupEligible: this.groupEligible(issue, flow, resolveFolder, issues),
+      groupEligible: this.groupEligible(issue, flow, resolveFolder, issues, Boolean(claim)),
       groupingStarted: !issue.issue_group && !issue.closed && !mergedDelivery(flow) && this.groups.hasStarted(flow),
       storeId: issue.storeId,
       resolvedBranch: deliveryTarget(flow).branch,
@@ -1059,7 +1056,6 @@ class IssueFlows {
         this.service.storeStatus?.warning || this.deliveryObservations.get(id)?.warning || evidence?.warning || null,
       storeStatus: this.service.storeStatus,
       ...(evidence?.status ? { evidenceStatus: evidence.status } : {}),
-      ownership: readSnapshot(this.service.root)?.claims?.find((claim) => claim.issueId === id),
     };
   }
   agentApprovals(issueId) {
@@ -1110,14 +1106,17 @@ class IssueFlows {
       mergeTargets
         .get(bossBatchTarget)
         ?.batches?.find((entry) => entry.issue === flow.issueId && entry.id === flow.bossBatch);
+    const killed = batch?.killed ?? flow.bossBatchKilled;
+    const batchTermination = killed ? { id: flow.bossBatch, ...killed } : killableBossBatch(batch);
     if (batch?.sealedMembers) {
       const bossContributions = openBatchContributions({ included: sealedBatchMembership(batch) }, issues);
-      return { membershipFlow: { ...flow, bossContributions } };
+      return { membershipFlow: { ...flow, bossContributions }, batchTermination };
     }
-    if (!batch || batch.sealedAt) return { membershipFlow: await this.withBossContributions(flow) };
+    if (!batch || batch.sealedAt) return { membershipFlow: await this.withBossContributions(flow), batchTermination };
     return {
       membershipFlow: { ...flow, bossContributions: openBatchContributions(batch, issues) },
       openBatchState: { readOnly: true, batchDeliveryPending: true, readOnlyReason: openBatchMessage },
+      batchTermination,
     };
   }
   projectExecution(row, issue, flow, queues, contribution = this.viewBossContribution(flow, queues)) {
@@ -1176,11 +1175,12 @@ class IssueFlows {
     environment,
     flow,
     resolved,
+    ownership,
   }) {
     const id = issue.id;
     const selectedRow =
       requestOnly || issue.location === 'archive'
-        ? this.indexIssue(issue, savedFlow, issuesWithSelected, resolveFolder, badgeIndex)
+        ? this.indexIssue(issue, savedFlow, { issues: issuesWithSelected, resolveFolder, badgeIndex, claim: ownership })
         : selectedFlowRow(data.issues, id);
     selectedRow.badges = issueBadges(issue, badgeIndex, {
       masterId: selectedRow.masterId,
@@ -1207,10 +1207,10 @@ class IssueFlows {
     return issueAnnotations(this.service).view(ids);
   }
 
-  indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues }) {
+  indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
     return visibleIssues.map((issue) => {
       const flow = issue.id === id ? observedFlow : readFlow(issue);
-      const row = this.indexIssue(issue, flow, issues, resolveFolder, badgeIndex);
+      const row = this.indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim: claims.get(issue.id) });
       if (issue.id !== id) this.projectExecution(row, issue, flow, queues);
       return row;
     });
@@ -1237,10 +1237,17 @@ class IssueFlows {
     };
   }
 
+  issueViewContext(id) {
+    const snapshot = this.service.projectStores && readSnapshot(this.service.root);
+    const claims = new Map((snapshot?.claims ?? []).map((claim) => [claim.issueId, claim]));
+    const issues = this.issues(undefined, snapshot);
+    const issue = id ? (issues.find((entry) => entry.id === id) ?? this.selected(id, snapshot)) : null;
+    return { claims, ownership: claims.get(id), issues, issue };
+  }
+
   async view(id, { requestOnly = false, selectedOnly = false, refresh = false } = {}) {
-    const { ownership, ...storage } = await this.storageView(id, { refresh });
-    const issues = this.issues();
-    const issue = id ? this.selected(id) : null;
+    const storage = await this.storageView(id, { refresh });
+    const { claims, ownership, issues, issue } = this.issueViewContext(id);
     const visibleIssues = requestOnly ? [] : selectedOnly && issue ? issues.filter((entry) => entry.id === id) : issues;
     const { entries: catalog, errors: catalogErrors } = this.catalog.read();
     const folderSnapshot = createFolderSettingsSnapshot(this.service.root);
@@ -1266,6 +1273,7 @@ class IssueFlows {
       resolveFolder,
       badgeIndex,
       queues,
+      claims,
     });
     const data = {
       ...storage,
@@ -1303,7 +1311,7 @@ class IssueFlows {
     const savedFlow = delivery.flow;
     const bossBatch = this.viewBossContribution(savedFlow, queues);
     const resolved = await this.issueResolved(issue, readFlow(issue), { bossBatch });
-    const { membershipFlow, openBatchState } = await this.bossBatchView(savedFlow, queues, issues);
+    const { membershipFlow, openBatchState, batchTermination } = await this.bossBatchView(savedFlow, queues, issues);
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
     assignBlockSkills(flow, catalog, issueSettings);
@@ -1323,6 +1331,7 @@ class IssueFlows {
       environment,
       flow,
       resolved,
+      ownership,
     });
     this.projectExecution(selectedRow, issue, savedFlow, queues, bossBatch);
     const masterRun = this.observeIssueProgress({
@@ -1365,6 +1374,8 @@ class IssueFlows {
         incomingReferenceCount: selectedRow.incomingReferenceCount,
         ...mergedIssueState(flow, bossBatch),
         ...openBatchState,
+        ...(batchTermination?.at && { readOnly: true, readOnlyReason: 'This Boss batch was killed.' }),
+        batchTermination,
         bossBatch: visibleBossContribution(bossBatch, issues),
         includedIssues: includedBossIssues(membershipFlow),
         closure: issue.closure,
@@ -1635,7 +1646,9 @@ class IssueFlows {
   }
   async requireEditableIssue(id, deliveryBlockId) {
     const issue = this.selected(id);
-    const flow = await this.refreshMergeState(issue, this.read(issue));
+    const saved = this.read(issue);
+    requireThat(!saved.bossBatchKilled, 'This Boss batch was killed. Open the successor batch to follow delivery.');
+    const flow = await this.refreshMergeState(issue, saved);
     requireThat(!mergedDelivery(flow), mergedIssueMessage);
     if (!flow.blocks.some(({ id, kind }) => id === deliveryBlockId && ['publish', 'merge'].includes(kind)))
       await this.requireSealedBatch(flow);
@@ -1763,6 +1776,7 @@ class IssueFlows {
     if (!config || !projectStores?.coordination) return;
     const boss = new BossDelivery(projectStores.coordination, config.repository, deliveryTarget(flow).branch);
     const batch = await boss.batch(flow.issueId);
+    requireThat(!batch?.killed, 'This Boss batch was killed. Open the successor batch to follow delivery.');
     requireThat(!batch || batch.sealedAt, openBatchMessage);
   }
   async withBossContributions(flow) {
@@ -5671,6 +5685,10 @@ function visibleBossContribution(batch, issues) {
   const { delivery: _delivery, ...status } = batch;
   const number = issues.find(({ id }) => id === batch.issue)?.issueNumber;
   return number ? { ...status, number } : status;
+}
+
+function killableBossBatch(batch) {
+  if (batch && !batch.delivery && !batch.closed) return { id: batch.id };
 }
 
 function issueExecutionStatus({ issue, row, flow, delivered, contribution, run, merge }) {

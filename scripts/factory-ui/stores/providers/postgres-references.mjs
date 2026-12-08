@@ -17,32 +17,43 @@ export const referenceSchema = `
     PRIMARY KEY (project_id, asset_id)
   );`;
 
-export async function updateReferences(client, scope, kind, sourceId, projection) {
-  const source = [...scope, kind, sourceId];
-  if (projection?.issues.length) {
-    await client.query(
-      `INSERT INTO factory.store_reference_sources(project_id,store_id,kind,source_id,issue_ids)
-       VALUES($1,$2,$3,$4,$5) ON CONFLICT(project_id,store_id,kind,source_id)
-       DO UPDATE SET issue_ids=EXCLUDED.issue_ids`,
-      [...source, projection.issues]
-    );
-  } else {
-    await client.query(
-      `DELETE FROM factory.store_reference_sources WHERE project_id=$1 AND store_id=$2 AND kind=$3 AND source_id=$4`,
-      source
-    );
-  }
+export async function publishRecordOperation(client, scope, { operationId, receipt, records, references }) {
   await client.query(
-    `WITH removed AS (
-       DELETE FROM factory.store_asset_references
-       WHERE project_id=$1 AND store_id=$2 AND kind=$3 AND source_id=$4 AND NOT (asset_id=ANY($5::text[]))
-       RETURNING asset_id
+    `WITH writes AS (
+       SELECT * FROM unnest($5::text[],$6::text[],$7::jsonb[]) AS entries(key,revision,value)
+     ), removed_records AS (
+       DELETE FROM factory.store_records AS stored USING writes
+       WHERE stored.project_id=$1 AND stored.store_id=$2 AND stored.key=writes.key AND writes.revision IS NULL
+     ), saved_records AS (
+       INSERT INTO factory.store_records(project_id,store_id,key,revision,value)
+       SELECT $1,$2,key,revision,value FROM writes WHERE revision IS NOT NULL
+       ON CONFLICT(project_id,store_id,key) DO UPDATE SET revision=EXCLUDED.revision,value=EXCLUDED.value
+     ), saved_receipt AS (
+       INSERT INTO factory.store_operations(project_id,store_id,operation_id,receipt) VALUES($1,$2,$3,$4::jsonb)
+     ), sources AS (
+       SELECT * FROM jsonb_to_recordset($8::jsonb) AS source(kind text,source_id text,issues text[],assets text[])
+     ), removed_sources AS (
+       DELETE FROM factory.store_reference_sources AS stored USING sources
+       WHERE stored.project_id=$1 AND stored.store_id=$2 AND stored.kind=sources.kind
+         AND stored.source_id=sources.source_id AND cardinality(sources.issues)=0
+     ), saved_sources AS (
+       INSERT INTO factory.store_reference_sources(project_id,store_id,kind,source_id,issue_ids)
+       SELECT $1,$2,kind,source_id,issues FROM sources WHERE cardinality(issues)>0
+       ON CONFLICT(project_id,store_id,kind,source_id) DO UPDATE SET issue_ids=EXCLUDED.issue_ids
+       WHERE store_reference_sources.issue_ids IS DISTINCT FROM EXCLUDED.issue_ids
+     ), removed AS (
+       DELETE FROM factory.store_asset_references AS stored USING sources
+       WHERE stored.project_id=$1 AND stored.store_id=$2 AND stored.kind=sources.kind
+         AND stored.source_id=sources.source_id AND NOT (stored.asset_id=ANY(sources.assets))
+       RETURNING stored.asset_id
      ), added AS (
        INSERT INTO factory.store_asset_references(project_id,store_id,kind,source_id,asset_id)
-       SELECT $1,$2,$3,$4,asset_id FROM unnest($5::text[]) AS asset_id
+       SELECT $1,$2,kind,source_id,unnest(assets) FROM sources
        ON CONFLICT DO NOTHING RETURNING asset_id
-     ), changes AS (
+     ), deltas AS (
        SELECT asset_id, -1 AS delta FROM removed UNION ALL SELECT asset_id, 1 FROM added
+     ), changes AS (
+       SELECT asset_id,sum(delta) AS delta FROM deltas GROUP BY asset_id HAVING sum(delta)<>0
      ), locked AS (
        SELECT c.asset_id FROM factory.store_asset_counts AS c JOIN changes USING(asset_id)
        WHERE c.project_id=$1 ORDER BY c.asset_id FOR UPDATE OF c
@@ -55,7 +66,21 @@ export async function updateReferences(client, scope, kind, sourceId, projection
      SELECT $1,asset_id,delta FROM changes WHERE delta>0 AND asset_id NOT IN (SELECT asset_id FROM changed)
      ORDER BY asset_id ON CONFLICT(project_id,asset_id)
      DO UPDATE SET ref_count=factory.store_asset_counts.ref_count+EXCLUDED.ref_count`,
-    [...source, projection?.assets ?? []]
+    [
+      ...scope,
+      operationId,
+      receipt,
+      records.map(({ key }) => key),
+      records.map(({ revision }) => revision),
+      records.map(({ value }) => value),
+      JSON.stringify(
+        references.map(({ kind, sourceId, projection }) => ({
+          kind,
+          source_id: sourceId,
+          ...(projection ?? { issues: [], assets: [] }),
+        }))
+      ),
+    ]
   );
 }
 

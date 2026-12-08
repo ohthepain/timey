@@ -1,10 +1,27 @@
 # Verification
 
+`node scripts/flow-browser.mjs --boss-batch-included-issues` exercises the
+**Kill batch** control in a disposable Factory project. It checks that cancelling
+preserves the batch and that confirming releases a stale Merge claim, retains
+the included issues and their contribution records, and shows the contributions
+waiting for the next queue drain. It repeats the request, checks that the next
+delivery cycle creates the successor, and opens its checkout at the saved tip.
+
 `node --test scripts/factory-postgres-usage.check.mjs` runs the PostgreSQL
 header monitor against a disposable PostgreSQL server. It checks read and write
 increments, automatic Issue Storage refresh queries, and the details shown in
 the recent-call popover. It retains a screenshot and the rendered observations
 in its reported evidence directory.
+
+`node --test scripts/factory-postgres-lifecycle.check.mjs scripts/factory-postgres-boss-messages.check.mjs`
+uses disposable PostgreSQL databases to check query counts during attempt
+admission, progress, and completion, and verify that Boss still finds pending
+requests and recipient history among previously answered messages.
+
+`node --test scripts/factory-postgres-flow-annotations.check.mjs` checks that
+the Flow sidebar reads annotations, references, and memberships for 246
+visible issues in two PostgreSQL queries and returns the same data as the
+per-issue reads.
 
 `node scripts/flow-browser.mjs --workspace-header` opens all project tabs, a
 published report, an issue folder, and an issue detail in a disposable Factory
@@ -767,8 +784,8 @@ For an installed Chrome when the Playwright Chromium cache is unavailable, run
 recovery after a lost action response in Flow with a disposable issue.
 It waits for initialized controls and the pause request before dropping health
 responses, then checks the selected issue, saved pause state and single dispatch
-after recovery. The action uses a click because its deliberately lost response
-can reset the checkbox before reconnection restores the saved state.
+after recovery in the same page. The action uses a click because its deliberately
+lost response can reset the checkbox before reconnection restores the saved state.
 
 For default [draft PR handoff](issue-delivery.md#default-draft-pr-handoff), attempt
 relevant checks once per changed candidate and retain failures or unavailable
@@ -840,9 +857,19 @@ base and snapshot mode; a failed or unavailable check remains a failure/blocker.
 The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
-Stacked Work runs the Flow browser scenarios in the same four shards as GitHub
-Actions. Each shard gets its own browser project, deadline, log and evidence
-directory. A failure in any shard fails the assembled verification.
+Stacked Work runs the same five Flow browser shards as GitHub Actions. Each
+shard gets its own browser project, deadline, log, and evidence directory.
+Local Stacked Work uses up to two browser processes and overlaps the Factory
+Node suite with them on machines with at least four logical CPUs. Its Node
+suite uses half the available logical CPUs while the browser checks run.
+After both finish, Verify runs type checking, the app tests, and the build.
+Every shard must pass. Browser fixtures allow Git to use local file remotes and
+exercise GitHub behavior through their fixture providers. The included-issues
+scenario seeds its 101 contributions in bounded store transactions.
+The Boss batch delivery and recovery cases run in
+separate Node processes in the aggregate suite. The original
+`scripts/boss-batch.check.mjs` entry point still runs both groups and accepts
+the saved focused test patterns.
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its

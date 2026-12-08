@@ -42,6 +42,17 @@ advancement. If the stopped Merge recorded a GitHub write, Boss checks the exact
 PR and target ref before releasing the write. It keeps the target held when
 those observations cannot settle the outcome.
 
+Use **Kill batch** on an undelivered Boss batch to end its delivery attempt.
+Stop a running attempt before killing the batch. Factory retains the original
+issue, branch, included issue links, and attempt evidence. The included issues
+show **Waiting for next batch** until the delivery queue next drains. If the
+queue is already idle, Boss waits for a new delivery cycle. On drain, Boss
+carries the saved contributions into a successor batch and runs the normal
+delivery checks against the current target. The original issue links to its
+successor once Boss creates it.
+Reconcile any outstanding GitHub write and close any open final PR before
+killing the batch.
+
 Before sending the batch merge request, Factory reads the target branch's
 classic protection and active rules from GitHub. If those settings require
 review approval or Factory cannot confirm them, Merge waits for human action

@@ -1279,6 +1279,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function setBusy(busy) {
     $('inspect-github-claim').disabled = busy;
+    $('kill-boss-batch').disabled = busy || Boolean(state.view?.issue?.localOwner);
     branchRepairUI.update(state.view);
     $('folder-workspace').inert = busy;
     const frozenIssue = Boolean(state.view?.issue?.readOnly);
@@ -1371,6 +1372,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.view?.flow?.routeType === 'investigation' ||
       closed ||
       pending ||
+      Boolean(issue.batchTermination?.at) ||
       issue.batchDeliveryPending ||
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
@@ -1430,7 +1432,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const showArchive = mode === 'archive';
     const pending = playbackNeedsApproval(issue);
     const startBlocker = starting && playbackStartBlocker(state.view);
-    button.hidden = mode === 'hidden';
+    button.hidden = mode === 'hidden' || Boolean(issue?.batchTermination?.at);
     const issueState = playbackIssueState();
     const indicator = $('closed-issue-indicator');
     const indicatorLabel = issueState ? 'Issue ' + issueState : '';
@@ -4135,6 +4137,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const continuing = recovering || retrying;
     runButton.hidden =
       !block ||
+      Boolean(state.view.issue.batchTermination?.at) ||
       block.readOnly ||
       Boolean(state.view.issue.readOnly && !running) ||
       Boolean(state.view.grouping?.master) ||
@@ -4705,10 +4708,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderBossBatch(issue) {
     const batch = issue?.bossBatch;
+    const termination = issue?.batchTermination;
+    $('kill-boss-batch').hidden = !termination || Boolean(termination.at);
+    $('boss-batch-termination').hidden = !termination?.at;
+    $('boss-batch-carryover-wait').hidden =
+      !termination?.carriedIssueIds?.length || Boolean(termination.successorIssueId);
+    const successor = $('boss-batch-successor');
+    successor.hidden = !termination?.successorIssueId;
+    if (termination?.successorIssueId) successor.href = '/?issue=' + encodeURIComponent(termination.successorIssueId);
     $('rework-boss-contribution').hidden = !issue?.canReworkBossContribution || issue.status === 'closed';
     const link = $('issue-boss-batch');
-    link.hidden = !batch?.status;
-    if (!batch?.status) return;
+    link.hidden = !batch?.status || !batch.issue;
+    if (link.hidden) return;
     link.textContent = batch.status + ' · Boss batch' + (batch.number ? ' #' + batch.number : '');
     if (batch.issueReady || batch.number) link.href = '/?issue=' + encodeURIComponent(batch.issue);
     else link.removeAttribute('href');
@@ -4725,6 +4736,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderIncludedIssues(issues) {
     $('included-issues').hidden = issues === undefined;
+    $('included-issues-title').textContent = state.view?.issue?.batchTermination?.at
+      ? 'Previously included issues'
+      : 'Included issues';
     updateFolderMarkup($('included-issues-list'), (issues ?? []).map(includedIssueRow).join(''));
     const status = $('included-issues-status');
     status.hidden = Boolean(issues?.length);
@@ -4732,7 +4746,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderMergedIssueNotice(issue) {
-    const awaitingClose = issue?.readOnly && issue.status !== 'closed';
+    const awaitingClose = issue?.readOnly && issue.status !== 'closed' && !issue.batchTermination?.at;
     const deferral = issue?.bossBatch?.status === 'Deferred' ? issue.bossBatch.reason : null;
     $('merged-issue-notice').hidden = !awaitingClose && !deferral;
     $('merged-issue-notice').textContent =
@@ -6251,6 +6265,35 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     });
   }
   $('close-with-reason').addEventListener('click', () => openClosure());
+  $('kill-boss-batch').addEventListener('click', async () => {
+    const issue = state.view?.issue;
+    const batch = issue?.batchTermination;
+    if (!batch || batch.at || issue.localOwner || state.pending) return;
+    if (
+      !confirm(
+        'Kill this Boss batch? Confirm the original runner has stopped. Boss will keep the included issues and their progress for the next time the delivery queue drains.'
+      )
+    )
+      return;
+    state.pending = true;
+    setBusy(true);
+    try {
+      await post('boss-batch-kill', {
+        action: 'kill',
+        issueId: issue.id,
+        batchId: batch.id,
+        operationId: crypto.randomUUID(),
+        confirmed: true,
+      });
+      toast('Boss batch killed. Included issues were preserved.');
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      state.pending = false;
+      setBusy(false);
+      await load(true);
+    }
+  });
   function runClosureRecovery(name) {
     if (name === 'skip-retro' && !confirm('Continue to Cleanup without a completed retro?')) return;
     void action(name);
@@ -6844,11 +6887,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!document.hidden) queueUpdate();
   }, 60_000);
   function watchWorkspace() {
-    serverControlUI.watchConnection(() => {
-      $('connection-status').className = 'connection offline';
-      $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
-      renderErrors();
-    });
+    serverControlUI.watchConnection(
+      () => {
+        $('connection-status').className = 'connection offline';
+        $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
+        renderErrors();
+      },
+      () => {
+        renderErrors();
+        void updateProjectActions();
+        queueUpdate();
+      }
+    );
     if (window === window.top) composerDock.restore();
     syncChanges();
   }

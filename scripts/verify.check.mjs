@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { gitFixture } from './git-fixture.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
@@ -1051,8 +1051,12 @@ test('stack verification saves its first failure and keeps the original source a
     writeFileSync(join(dependencies, '.bin', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const manifestPath = join(root, 'package.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  Object.assign(manifest.scripts, { 'test:factory': 'node index.js', build: 'node index.js' });
+  Object.assign(manifest.scripts, { 'test:factory': 'node factory-fixture.mjs', build: 'node index.js' });
   writeFileSync(manifestPath, JSON.stringify(manifest));
+  writeFileSync(
+    join(root, 'factory-fixture.mjs'),
+    "import { writeFileSync } from 'node:fs'; writeFileSync('factory-started', process.env.TIMEY_FACTORY_TEST_CONCURRENCY || '');"
+  );
   const release = join(root, '.issues/release');
   const installed = join(dependencies, 'version.txt');
   writeFileSync(installed, 'original');
@@ -1066,11 +1070,15 @@ if (process.argv[2] === '--ci-part=1a-inbox') {
   assert.fail('Work did not finish and pause the route.\\n' + JSON.stringify(view));
 }
 if (process.argv[2] === '--ci-part=1b') {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15000;
   while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);
   assert.ok(existsSync(${JSON.stringify(release)}), 'Repair did not start while this check waited.');
   assert.match(readFileSync('index.js', 'utf8'), /baseline/);
   assert.equal(readFileSync('node_modules/version.txt', 'utf8'), 'original');
+  if (${availableParallelism() >= 4}) {
+    while (!existsSync('factory-started') && Date.now() < deadline) await delay(25);
+    assert.equal(readFileSync('factory-started', 'utf8'), '${Math.floor(availableParallelism() / 2)}');
+  }
 }`
   );
   git('add', '.');
@@ -1106,7 +1114,8 @@ if (process.argv[2] === '--ci-part=1b') {
   await assert.rejects(execution, (error) => {
     const report = JSON.parse(readFileSync(error.verificationFailure.summaries[0], 'utf8'));
     assert.deepEqual([report.revision, report.snapshot_tree, report.base], [head, tree, head]);
-    assert.equal(report.checks.find(({ name }) => name === 'flow-browser-1b').passed, true);
+    const laterBrowser = report.checks.find(({ name }) => name === 'flow-browser-1b');
+    assert.equal(laterBrowser.passed, true, readFileSync(laterBrowser.log, 'utf8'));
     assert.equal(report.checks.find(({ name }) => name === 'build').passed, true);
     assert.equal(report.passed, false);
     return true;

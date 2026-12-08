@@ -1,7 +1,9 @@
 import { readSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { writeFileSync, readFileSync, existsSync, realpathSync, mkdirSync, rmSync, cpSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { gitFixture } from './git-fixture.mjs';
 import { openIssueStore, openRecordStore } from './factory-ui/stores/providers.mjs';
@@ -91,6 +93,42 @@ test('opening the saved graph reads the selected issue without waiting for share
   );
   assert.equal(initial.flow.blocks.at(-1).attempts.at(-1).status, 'completed');
   assert.equal(JSON.stringify(initial).includes('Full output'), false);
+});
+
+test('opening the Flow sidebar checks each cached issue fragment once', async (t) => {
+  const f = await fixture(t);
+  const fleet = Array.from({ length: 7 }, (_, index) => '20261122-sidebar-' + index);
+  for (const id of fleet) {
+    const group = id === fleet[0] ? `issue_group:\n  children:\n    - id: ${fleet[1]}\n` : '';
+    const title = 'Saved issue ' + id;
+    const report = `---\nid: ${id}\ntitle: ${title}\nstate: backlog\n${group}---\n\n## Original request\n\nWork.\n`;
+    const flow = newFlow({ id, title, content: report }, { remote: 'origin', branch: 'dev', base: null });
+    await f.project.importIssue({ id, report, flow, storeId: 'files', operationId: 'import-' + id });
+  }
+  const owner = { issueId: f.id, attemptId: 'remote-work', runnerId: 'peer', token: 'remote-work' };
+  await f.project.coordination.acquire(owner, 'sidebar-peer-claim');
+  await f.project.refresh();
+  const fragmentDirectory = join(f.root, '.issues/store-runtime/snapshot-issues') + '/';
+  const fragmentChecks = new Map();
+  const statSync = fs.statSync;
+  const stat = t.mock.method(fs, 'statSync', (path, ...args) => {
+    if (typeof path === 'string' && path.startsWith(fragmentDirectory))
+      fragmentChecks.set(path, (fragmentChecks.get(path) ?? 0) + 1);
+    return statSync(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const view = await f.flows.view();
+    assert.equal(view.issues.length, fleet.length + 1);
+    assert.equal(view.issues.find(({ id }) => id === f.id).status, 'running');
+    assert.equal(view.issues.find(({ id }) => id === f.id).groupEligible, false);
+    assert.equal(view.issues.find(({ id }) => id === fleet[1]).masterId, fleet[0]);
+    assert.equal(fragmentChecks.size, view.issues.length);
+    assert.deepEqual([...new Set(fragmentChecks.values())], [1]);
+  } finally {
+    stat.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('saving Your words after a Request definition refresh admits clarification on shared storage', async (t) => {

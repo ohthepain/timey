@@ -7,9 +7,15 @@ export function fileGeneration(path) {
 }
 
 export class FileReadCache {
-  constructor(parse, maximumBytes = 32 * 1024 * 1024) {
+  constructor(
+    parse,
+    maximumBytes = 32 * 1024 * 1024,
+    { measure = (_value, content) => Buffer.byteLength(content), maximumEntries = 256 } = {}
+  ) {
     this.parse = parse;
     this.maximumBytes = maximumBytes;
+    this.measure = measure;
+    this.maximumEntries = maximumEntries;
     this.entries = new Map();
     this.bytes = 0;
   }
@@ -33,11 +39,12 @@ export class FileReadCache {
     this.forget(path);
     const content = readFileSync(path, 'utf8');
     const value = this.parse(content, path);
-    const bytes = Buffer.byteLength(content);
+    const bytes = this.measure(value, content);
     if (generation && fileGeneration(path) === generation && bytes <= this.maximumBytes) {
       this.entries.set(path, { generation, value, bytes });
       this.bytes += bytes;
-      while (this.bytes > this.maximumBytes || this.entries.size > 256) this.forget(this.entries.keys().next().value);
+      while (this.bytes > this.maximumBytes || this.entries.size > this.maximumEntries)
+        this.forget(this.entries.keys().next().value);
     }
     return structuredClone(value);
   }

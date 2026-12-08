@@ -109,8 +109,9 @@ async function moveGroup(service, input, pending) {
   if (!input.issueId) return undefined;
   const resumed = pending.find((operation) => resumableIssueMove(operation, input));
   if (resumed) return { issueIds: resumed.issueIds, resuming: true };
+  if (!migrationRequested(input)) return undefined;
   const reports =
-    migrationRequested(input) && !service.storeStatus?.unavailable && service.projectStores
+    !service.storeStatus?.unavailable && service.projectStores
       ? await service.projectStores.listIssues()
       : readSnapshot(service.root)?.issues || [];
   for (const issue of reports) {

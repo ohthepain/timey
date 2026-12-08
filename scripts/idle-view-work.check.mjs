@@ -86,7 +86,6 @@ test('unchanged Home reports reuse content and metadata without sharing caller m
   first[0].labels.push('mutated');
   const second = projectIssueRecords(f.root);
   assert.deepEqual(second[0].labels, ['one']);
-  assert.equal(projectHomeStats(f.root, new Date('2026-11-23T12:00:00Z')).created, 1);
   assert.equal(count(), 1, 'Unchanged Home inputs are read and parsed once.');
 });
 
@@ -106,6 +105,23 @@ test('Home reports observe edits, moves, deletion and another project', (t) => {
   assert.equal(projectIssueRecords(other.root)[0].title, 'Alpha');
   fs.unlinkSync(join(closed, '20261123-report.md'));
   assert.deepEqual(projectIssueRecords(f.root), []);
+});
+
+test('Home reporting caches the metadata of an archive larger than the report cache', (t) => {
+  const f = reportFixture(t);
+  const archive = join(f.root, '.issues/archive');
+  fs.mkdirSync(archive);
+  const path = join(archive, '20261122-large.md');
+  fs.writeFileSync(
+    path,
+    '---\nid: 20261122-large\ntitle: Large archive\nstate: closed\ncreated: 2026-11-22T10:00:00Z\n---\n' +
+      'x'.repeat(9 * 1024 * 1024)
+  );
+  const count = reads(t, path);
+  const now = new Date('2026-11-23T12:00:00Z');
+  assert.equal(projectHomeStats(f.root, now).created, 2);
+  assert.equal(projectHomeStats(f.root, now).created, 2);
+  assert.equal(count(), 1);
 });
 
 function artifactsFixture(t) {

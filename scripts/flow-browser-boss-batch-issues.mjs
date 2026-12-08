@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
+import { prepareBatchWorkspace } from './factory-ui/boss-batch-flow.mjs';
 import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { git } from './factory-ui/common.mjs';
@@ -19,26 +20,47 @@ const contributions = Array.from({ length: 101 }, (_, index) => ({
 const regularIssue = contributions.at(-1);
 const savedMergeSettings = { label: 'Saved batch Merge name', lane: 1 };
 
+async function fixtureNumbers(coordination, catalog) {
+  const key = 'project/numbers';
+  const previous = (await coordination.get(key)) ?? { revision: null, value: { next: 1 } };
+  const next = Math.max(previous.value.next, ...catalog.map(({ value }) => value.number + 1));
+  return { expected: { key, revision: previous.revision }, write: { key, value: { next } } };
+}
+
 async function seedBatch(service, project) {
   await ensureProjectStores(service);
   const stores = registeredProjectStores(project);
   const { storeId, artifactStoreId } = resolveIssueStorage(project);
   const included = [batch, ...contributions];
-  for (const { id, title, number } of included) {
-    const metadata = stringify({ id, title, state: 'backlog', request_type: 'feature' });
-    await stores.importIssue({
-      id,
-      number,
-      report: '---\n' + metadata + '---\n\n' + title + '\n',
-      location: 'open',
-      storeId,
-      artifactStoreId,
-      operationId: 'fixture-' + id,
+  assert.equal(stores.records.id, storeId, 'The fixture needs one local store for reports and Coordination.');
+  const reports = included.map(({ id, title }) => ({
+    issueId: id,
+    expectedRevision: null,
+    report: '---\n' + stringify({ id, title, state: 'backlog', request_type: 'feature' }) + '---\n\n' + title + '\n',
+    location: 'open',
+  }));
+  const catalog = included.map(({ id, number }) => ({
+    key: 'catalog/' + id,
+    value: { id, number, storeId, artifactStoreId, epoch: 'fixture-' + id, state: 'active' },
+  }));
+  // Three records per fixture issue and one number counter fit within the store's 99-key limit.
+  const batchSize = 32;
+  for (let offset = 0; offset < reports.length; offset += batchSize) {
+    const rows = catalog.slice(offset, offset + batchSize);
+    const numbers = await fixtureNumbers(stores.coordination, rows);
+    await stores.issueStore(storeId).commitGroup({
+      reports: reports.slice(offset, offset + batchSize),
+      operationId: 'fixture-' + batch.id + '-' + offset,
+      coordination: {
+        expected: [...rows.map(({ key }) => ({ key, revision: null })), numbers.expected],
+        writes: [...rows, numbers.write],
+      },
     });
   }
   await stores.refresh({ issueIds: included.map(({ id }) => id) });
   const flow = service.flows.read(service.flows.selected(batch.id));
   flow.bossBatch = 'included-issues-fixture';
+  flow.destination = { branch: bossBatchTarget };
   flow.bossContributions = [...contributions, { pr: 125 }];
   Object.assign(
     flow.blocks.find(({ kind }) => kind === 'merge'),
@@ -108,6 +130,103 @@ async function checkBatchMergeSettings(page, service) {
   assert.deepEqual({ label: saved.label, lane: saved.lane, prompt: saved.prompt }, { ...savedMergeSettings, prompt });
 }
 
+async function checkKillBatch(page, service, boss, screenshot) {
+  const stores = service.projectStores;
+  const attempt = 'interrupted-final-merge';
+  const { flow } = await stores.readIssue(batch.id);
+  await stores.beginAttempt({
+    issueId: batch.id,
+    blockId: 'merge',
+    attempt: { id: attempt, status: 'running', startedAt: new Date().toISOString() },
+    expectedRevision: flow.revision,
+    operationId: 'admit-interrupted-batch',
+  });
+  await stores.refresh({ issueIds: [batch.id] });
+  const previous = await boss.batch(batch.id);
+  await page.reload();
+  const kill = page.getByRole('button', { name: 'Kill batch…', exact: true });
+  await kill.waitFor();
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await kill.click();
+  assert.equal((await boss.batch(batch.id)).killed, undefined);
+
+  page.once('dialog', (dialog) => dialog.accept());
+  const [response] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/api/boss-batch-kill')),
+    kill.click(),
+  ]);
+  assert.ok(response.ok(), await response.text());
+  const { successorIssueId } = await response.json();
+  assert.equal(successorIssueId, null, 'Kill must not immediately create a successor batch.');
+  await page.getByText('Its contributions are waiting for the next queue drain.').waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Open the successor batch', exact: true }).count(), 0);
+  assert.equal(await kill.isVisible(), false);
+  assert.equal(await page.getByRole('button', { name: '■ Stop', exact: true }).isVisible(), false);
+  assert.equal(await stores.coordination.get('claims/' + batch.id), null);
+  const stoppedFlow = (await stores.readIssue(batch.id)).flow;
+  assert.equal(stoppedFlow.blocks.find(({ kind }) => kind === 'merge').attempts.at(-1).status, 'stopped');
+  assert.deepEqual((await boss.batch(batch.id)).included, previous.included);
+  assert.equal((await boss.contribution(regularIssue.id)).issue, undefined);
+  assert.ok(await stores.readIssue(regularIssue.id));
+  await checkRepeatedKill(page, response, successorIssueId);
+  await boss.checkpoint();
+  assert.equal((await boss.batch(batch.id)).killed.successorIssueId, null);
+  await screenshot('boss-batch-killed');
+  await page.goto('/?issue=' + regularIssue.id);
+  await page
+    .getByText('Boss will carry this contribution into a new batch when the delivery queue next drains.')
+    .waitFor();
+  assert.equal(await page.getByRole('link', { name: /^Integrated · Boss batch/ }).count(), 0);
+  const carried = await checkNextDrain(boss);
+  assert.deepEqual(carried.included, previous.included);
+  assert.equal((await boss.contribution(regularIssue.id)).issue, carried.issue);
+  await checkSuccessorWorkspace(service.root, carried, previous.tip);
+}
+
+async function checkNextDrain(boss) {
+  const attempt = 'later-delivery-work';
+  await boss.admission('later-delivery-issue', attempt);
+  await boss.checkpoint();
+  assert.equal((await boss.batch(batch.id)).killed.successorIssueId, null);
+  await boss.finish(attempt);
+  await boss.update((target) => {
+    delete target.hold;
+  });
+  await boss.checkpoint();
+  const { successorIssueId } = (await boss.batch(batch.id)).killed;
+  assert.ok(successorIssueId, 'The next queue drain should create the successor.');
+  await boss.update((target) => {
+    target.hold = { reason: 'The browser fixture must not start a batch delivery.' };
+  });
+  return boss.batch(successorIssueId);
+}
+
+async function checkRepeatedKill(page, firstResponse, successorIssueId) {
+  const replay = await page.request.post(firstResponse.url(), {
+    data: firstResponse.request().postDataJSON(),
+    headers: { origin: new URL(firstResponse.url()).origin, 'x-factory-action': 'manual' },
+  });
+  assert.ok(replay.ok(), await replay.text());
+  assert.equal((await replay.json()).successorIssueId, successorIssueId);
+}
+
+async function checkSuccessorWorkspace(root, successor, expectedTip) {
+  const remote = 'carryover-proof';
+  const repository = 'test/fixture';
+  git(root, 'remote', 'add', remote, `https://github.com/${repository}.git`);
+  const service = {
+    root,
+    guard(checkout, scope, phase) {
+      assert.equal(checkout, root);
+      assert.deepEqual(scope.issues, [successor.issue]);
+      assert.equal(phase, 'implement');
+    },
+  };
+  const workspace = await prepareBatchWorkspace(service, {}, { remote, repository }, successor);
+  assert.equal(git(workspace.checkout, 'rev-parse', 'HEAD'), expectedTip);
+  assert.equal(git(workspace.checkout, 'branch', '--show-current'), successor.branch);
+}
+
 export async function bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot }) {
   await seedBatch(service, project);
   await page.goto('/?issue=' + batch.id);
@@ -155,7 +274,9 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await page.locator('#block-form').getByLabel('Parallel lane').waitFor();
   const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', bossBatchTarget);
   await boss.enable();
+  const tip = git(project, 'rev-parse', 'HEAD');
   await boss.update((target) => {
+    target.hold = { reason: 'The browser fixture must not start a batch delivery.' };
     target.queue = [{ issue: 'paused-contribution', attempt: 'paused-merge', state: 'paused' }];
     target.batches = [
       {
@@ -163,7 +284,11 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
         issue: batch.id,
         branch: 'boss/batch/included-issues-fixture',
         issueReady: true,
-        included: Object.fromEntries(contributions.map(({ id, pr }) => [id, { pr }])),
+        openedAt: new Date().toISOString(),
+        tip,
+        included: Object.fromEntries(contributions.map(({ id, pr }) => [id, { pr, revision: tip }])),
+        rolledOver: [],
+        repairs: [],
       },
     ];
   });
@@ -179,6 +304,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   const includedStatus = memberLink.locator('[data-execution-status="implemented"]');
   await Promise.all([sidebarStatus.waitFor(), includedStatus.waitFor({ timeout: 5000 })]);
   assert.equal(await memberLink.getAttribute('aria-describedby'), `included-issue-status-${regularIssue.id}`);
+  await checkKillBatch(page, service, boss, screenshot);
   writeFileSync(
     join(output, 'boss-batch-included-issues.json'),
     JSON.stringify({ candidate, batch, directUrl, rendered, contributionPRs, opened }, null, 2) + '\n'

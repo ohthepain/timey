@@ -7,7 +7,7 @@ export const bossBatchTarget = 'number_2';
 export const usesBossBatches = (target) => target.managed && target.branch === bossBatchTarget;
 
 export function batchForIssue(target, issue) {
-  return target.batches?.find((batch) => Object.hasOwn(batch.included, issue));
+  return target.batches?.find((batch) => !batch.killed && Object.hasOwn(batch.included, issue));
 }
 
 export function deferredContribution(target, issue) {
@@ -32,8 +32,14 @@ function openBatch(target, now) {
   const batches = (target.batches ??= []);
   const current = batches.at(-1);
   if (acceptsAssignments(current)) return current;
+  const batch = newBatch(now);
+  batches.push(batch);
+  return batch;
+}
+
+function newBatch(now) {
   const id = randomUUID();
-  const batch = {
+  return {
     id,
     branch: batchBranchPrefix + id,
     issue: now.replace(/[-:.Z]/g, '') + '-' + id.replaceAll('-', '').slice(0, 16),
@@ -43,8 +49,6 @@ function openBatch(target, now) {
     rolledOver: [],
     repairs: [],
   };
-  batches.push(batch);
-  return batch;
 }
 
 export function reserveBatchWork(target, issueId, generation, now) {
@@ -105,10 +109,49 @@ function belongsToBatch(target, batch, issue, assigned) {
 export function readyForFinalMerge(target, batch) {
   return [
     !batch.closed,
+    !batch.killed,
     !batch.delivery,
     Object.keys(batch.included).length,
     batch.sealedAt || batch.closing || !waitingIssues(target, batch).length,
   ].every(Boolean);
+}
+
+export function killBatchMembership(target, batch, at) {
+  sealBatch(target, batch, at);
+  const carriedIssueIds = Object.keys(batch.included);
+  batch.killed = { at, successorIssueId: null, carriedIssueIds };
+  if (carriedIssueIds.length) batch.carryoverDrain = 'waiting';
+  return batch.killed;
+}
+
+export function waitingForBatchCarryover(target, issue) {
+  return target.batches?.some((batch) => batch.carryoverDrain && batch.killed.carriedIssueIds.includes(issue));
+}
+
+export function armBatchCarryovers(batches) {
+  for (const batch of batches) if (batch.carryoverDrain === 'waiting') batch.carryoverDrain = 'armed';
+}
+
+export function carryDrainedBatches(target, at) {
+  const ready = target.batches?.filter(({ carryoverDrain }) => carryoverDrain === 'armed') ?? [];
+  for (const batch of ready) {
+    batch.killed.successorIssueId = carryBatchContributions(target, batch, at).issue;
+    delete batch.carryoverDrain;
+  }
+}
+
+function carryBatchContributions(target, batch, at) {
+  const successor = {
+    ...newBatch(at),
+    closing: 'carryover',
+    base: batch.tip,
+    tip: batch.tip,
+    included: { ...batch.included },
+    repairs: batch.repairs.filter((issueId) => Object.hasOwn(batch.included, issueId)),
+    carriedFrom: batch.carriedFrom ?? { issue: batch.issue, branch: batch.branch },
+  };
+  target.batches.splice(target.batches.indexOf(batch) + 1, 0, successor);
+  return successor;
 }
 
 export function recordBatchLanding(target, attempt, result) {
@@ -163,11 +206,14 @@ function withDeliveryQueues(target, runBatches) {
 
 function indexBatchIssues(batches) {
   const byIssue = new Map();
-  for (const batch of batches) {
-    const issues = [...Object.keys(batch.included), ...Object.keys(batch.workReservations ?? {}), batch.issue];
-    for (const issue of issues) byIssue.set(issue, batch);
-  }
+  for (const batch of batches)
+    for (const issue of [batch.issue, ...activeBatchIssues(batch)]) byIssue.set(issue, batch);
   return byIssue;
+}
+
+function activeBatchIssues(batch) {
+  if (batch.killed) return [];
+  return [...Object.keys(batch.included), ...Object.keys(batch.workReservations ?? {})];
 }
 
 function addDeliveryEntries(batches, byIssue, entries) {

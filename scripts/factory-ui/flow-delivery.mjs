@@ -751,7 +751,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     provider.config.repository,
     deliveryTarget(ctx.flow).branch
   );
-  const batch = await boss.batch(merged.batch.issue);
+  const batch = await boss.contributionBatch(ctx.issue.id, merged);
   requireThat(batch?.delivery, 'Wait for the final Boss batch PR to deliver this issue before closing it.');
   const contribution = batch.included[ctx.issue.id];
   requireThat(
@@ -764,10 +764,11 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     'The final Boss batch PR no longer matches its delivery receipt.'
   );
   const pr = await lookupFlowPR(provider, workspace.branch, merged.pr);
+  const contributionBranch = batch.carriedFrom?.branch ?? batch.branch;
   requireThat(
     pr?.merged_at &&
       pr.merge_commit_sha === contribution.revision &&
-      pr.base.ref === batch.branch &&
+      pr.base.ref === contributionBranch &&
       pr.head.sha === contribution.head,
     'The integrated PR no longer matches its batch receipt.'
   );
@@ -802,7 +803,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     },
     tree
   );
-  const finalEvidence = await batchCloseEvidence(service, merged.batch.issue, batch.delivery, {
+  const finalEvidence = await batchCloseEvidence(service, batch.issue, batch.delivery, {
     commit: finalPR.head,
     tree: localDeliveryIdentity(workspace.checkout, finalPR.head)?.tree,
   });

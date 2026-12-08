@@ -45,10 +45,14 @@ PRs. `boss-batch-flow.mjs` creates the saved batch issue and checkout for the
 existing Publish, Merge, and closure route. `boss-batch-proof.mjs` snapshots
 sealed contributions and matches their requested checks to evidence for the final
 PR candidate. The delivery receipt and Close retain those checks and verdicts.
+`boss-batch-kill.mjs` ends an undelivered batch and releases its stale claim in
+the same Coordination store update that creates its successor.
 `boss-handoff.mjs` records the morning goal and result. `boss-runtime.mjs` runs
 the scheduled suite on an isolated checkout of the observed commit.
 `boss-chat.mjs` stores addressed status requests and projects their outcomes into
-the saved chats. `boss-policy.mjs` uses the Destination and automatic asset
+the saved chats. Postgres reads pending status requests and addressed replies
+directly from the matching records. The Boss panel waits for its current refresh
+before polling again. `boss-policy.mjs` uses the Destination and automatic asset
 cleanup operations. See [Boss coordination](../plans/boss-coordination.md).
 
 The Flow sidebar's In progress and Blocked pseudo-folders derive membership from
@@ -486,7 +490,10 @@ reference data for that issue and its group children. The browser applies that
 response before requesting the full sidebar in the background. It refreshes the
 sidebar during periodic refresh and after explicit reloads. A failed sidebar
 read keeps the previous list. A successful response preserves the most recently
-loaded selected row.
+loaded selected row. The server validates the sidebar's cached issue fragments
+once per response and uses that snapshot for all row ownership checks. Postgres
+reads the visible issues' annotations, incoming references, and catalog
+memberships in two queries against one snapshot.
 The Merge repair menu requests history when opened. The history response uses
 one evidence manifest for its retained log lookups. The Flow snapshot renders
 independently of that request.
@@ -920,6 +927,8 @@ attachment snapshots and explicit Stop/Resume/Retry/Steer. It never enters the i
 scheduler. `project-discuss-provider.mjs` connects those conversations to native
 Codex turns in the current project folder, handles permissions and conditional
 clarification, and registers the guarded tools in `project-discuss-tools.mjs`.
+The Chats sidebar shares one asynchronous scan per project and rereads only
+transcripts whose files have changed since the previous scan.
 Folder Chat uses the same conversation store. Its owner is the selected
 directory's path relative to the project, resolved by the same lookup as folder
 settings. The provider receives that path as workspace context.
@@ -1044,7 +1053,10 @@ Read-only flow views show saved reports while the shared queue refreshes in the
 background. Report reads reuse parsed metadata only when the exact frontmatter
 matches and read the current body each time. Mutation freshness checks remain
 independent of this display cache. A selected report missing locally waits for
-its first shared copy. `shared-issue-queue.mjs` reuses the archive preflight's
+its first shared copy. Home reporting and telemetry retain only creation and
+closure fields from each unchanged report. Home retains Work timing fields from
+unchanged Flow files. Storage settings resolve a move's group when preparing or
+resuming that move. `shared-issue-queue.mjs` reuses the archive preflight's
 target snapshot for initial claim validation, then fetches again after claiming
 to validate the report. A direct archive prepares its publication from that
 verified commit and requires the remote branch to retain the same hash. The

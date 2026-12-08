@@ -338,6 +338,11 @@ is **Integrated** once its PR lands on this branch and **Delivered** once
 the verified batch PR lands on the managed target. The batch issue keeps
 the final PR, delivery receipt, and Retro in the Boss folder.
 
+**Killed Boss batch**:
+A batch whose delivery the operator ended. It retains its membership and
+attempt history. Its contributions wait for the next delivery queue drain.
+Boss then carries them to a successor batch for verification and delivery.
+
 **Boss repair**:
 A linked issue and separate protected PR for a demonstrated Factory defect
 that stops Work or Merge on a bug issue. The originating runner tracks the
