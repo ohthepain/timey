@@ -593,7 +593,7 @@
     </header>
     <div id="auto-restart-banner" class="auto-restart-banner" hidden>
       <p data-auto-restart-message role="status"></p>
-      <button class="small-button" type="button" data-auto-restart-retry hidden>Retry checkout update</button>
+      <button class="small-button" type="button" data-auto-restart-retry hidden>Retry restart</button>
       <small data-auto-restart-error role="alert"></small>
     </div>
     <div id="app" class="workspace">
@@ -983,6 +983,7 @@
                   >Open on GitHub</a
                 >
                 <span id="github-workflow-status" class="muted" hidden></span>
+                <button class="small-button" id="inspect-github-claim" type="button" hidden>Run claim</button>
                 <button
                   class="icon-button issue-header-icon"
                   id="edit-issue-nickname"
@@ -1592,6 +1593,54 @@
                 <article><strong id="home-closed">—</strong><span>Issues closed</span></article>
               </div>
               <p id="home-stats-note" class="muted"></p>
+            </section>
+            <section id="home-closure-activity" class="home-closure-activity" aria-labelledby="home-closure-title">
+              <div class="home-section-title">
+                <h2 id="home-closure-title">All-time issue closures</h2>
+                <span class="muted">Includes archived issues</span>
+              </div>
+              <div class="home-stat-grid home-closure-totals">
+                <article class="home-closure-total">
+                  <strong id="home-closure-fixed">—</strong><span>Fixed</span>
+                </article>
+                <article class="home-closure-total">
+                  <strong id="home-closure-duplicate">—</strong><span>Duplicate</span>
+                </article>
+                <article class="home-closure-total">
+                  <strong id="home-closure-wont-do">—</strong><span>Won’t Do</span>
+                </article>
+              </div>
+              <figure class="home-reporting" aria-labelledby="home-reporting-title">
+                <figcaption>
+                  <h3 id="home-reporting-title">Fixed closures and Factory processing time</h3>
+                  <p id="home-reporting-zone" class="muted home-report-zone"></p>
+                </figcaption>
+                <div class="home-report-series home-report-fixed">
+                  <h4 class="home-report-label">Fixed closures (issues)</h4>
+                  <canvas id="home-fixed-chart" class="home-report-chart" aria-hidden="true"></canvas>
+                </div>
+                <div class="home-report-series home-report-average">
+                  <h4 class="home-report-label">Average processing time (minutes per Fixed closure)</h4>
+                  <canvas
+                    id="home-average-chart"
+                    class="home-report-chart home-report-average-chart"
+                    aria-hidden="true"
+                  ></canvas>
+                </div>
+                <details id="home-daily-values">
+                  <summary class="home-daily-summary">Daily values</summary>
+                  <table class="home-daily-table">
+                    <thead>
+                      <tr>
+                        <th class="home-daily-cell home-report-day" scope="col">Reporting day</th>
+                        <th class="home-daily-cell" scope="col">Fixed closures</th>
+                        <th class="home-daily-cell" scope="col">Minutes per Fixed closure</th>
+                      </tr>
+                    </thead>
+                    <tbody id="home-daily-rows"></tbody>
+                  </table>
+                </details>
+              </figure>
             </section>
             <section class="home-history">
               <h2>Investigations</h2>
@@ -2349,6 +2398,19 @@
           Delete permanently
         </button>
       </form>
+    </dialog>
+    <dialog id="github-claim-dialog" class="modal" aria-labelledby="github-claim-title">
+      <h2 id="github-claim-title">GitHub run claim</h2>
+      <p id="github-claim-details" role="status"></p>
+      <label id="github-claim-confirmation" hidden>
+        <input id="confirm-github-claim-clear" type="checkbox" />
+        I confirmed that the original run and its workers have stopped.
+      </label>
+      <div class="folder-controls">
+        <form method="dialog"><button class="small-button" type="submit">Done</button></form>
+        <button class="small-button" id="stop-claimed-run" type="button" hidden>Stop paused run</button>
+        <button class="small-button" id="clear-github-claim" type="button" hidden disabled>Clear claim</button>
+      </div>
     </dialog>
     <dialog id="github-issue-move-review" class="modal" aria-labelledby="github-issue-move-heading">
       <h2 id="github-issue-move-heading">Review issue move</h2>

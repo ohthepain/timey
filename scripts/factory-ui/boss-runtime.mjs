@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { BossDelivery, canScheduleFinalBatch, nextAutomaticBossBatch } from './boss-delivery.mjs';
+import { automaticBossBatches, BossDelivery, canScheduleFinalBatch } from './boss-delivery.mjs';
 import { runMorningHandoff } from './boss-handoff.mjs';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { executeCommand } from './flow-executor.mjs';
@@ -132,7 +132,12 @@ async function pendingCutoffBatch(target, boss, config, openFlows) {
 }
 
 function awaitingCutoffDelivery(batch) {
-  return [batch.reason === 'cutoff', !batch.delivery, Object.keys(batch.included).length].every(Boolean);
+  return [
+    batch.closing === 'cutoff' || batch.reason === 'cutoff',
+    !batch.closed,
+    !batch.delivery,
+    Object.keys(batch.included).length,
+  ].every(Boolean);
 }
 
 function hasPendingWork(batch) {
@@ -142,11 +147,11 @@ function hasPendingWork(batch) {
 async function continueBatches(controller, config, boss, target) {
   const batches = target.batches ?? [];
   const sealed = batches.filter(hasPendingWork);
-  await closeDeliveredBatches(
+  await closeResolvedBatches(
     controller,
     config,
     boss,
-    sealed.filter(({ delivery }) => delivery)
+    sealed.filter(({ delivery, stoppedAttempt }) => delivery || stoppedAttempt)
   );
   if (target.hold || Object.keys(target.writes).length) return;
   await prepareBatchIssues(
@@ -159,17 +164,27 @@ async function continueBatches(controller, config, boss, target) {
 }
 
 async function startNextBatch(controller, config, boss, target) {
-  const batch = nextAutomaticBossBatch(target);
-  if (![canScheduleFinalBatch(target), batch].every(Boolean)) return;
-  const outcome = await controller.advanceBossBatch(config, batch);
-  if (outcome?.stoppedAttempt) await boss.noteStoppedBatch(batch.issue, outcome.stoppedAttempt);
+  if (!canScheduleFinalBatch(target)) return;
+  for (const batch of automaticBossBatches(target)) {
+    if (await advanceBatch(controller, config, boss, batch)) return;
+  }
 }
 
-async function closeDeliveredBatches(controller, config, boss, delivered) {
-  for (const batch of delivered) {
-    await reportBatchDelivery(boss, batch);
-    if ((await controller.advanceBossBatch(config, batch)) === 'closed') await boss.noteBatchIssue(batch.issue, true);
-  }
+async function advanceBatch(controller, config, boss, batch) {
+  const outcome = (await controller.advanceBossBatch(config, batch).catch(reportBossError)) ?? {};
+  if (outcome.stoppedAttempt) await boss.noteStoppedBatch(batch.issue, outcome.stoppedAttempt);
+  if (outcome === 'closed') await boss.noteBatchIssue(batch.issue, true);
+  return outcome.accepted;
+}
+
+async function closeResolvedBatches(controller, config, boss, batches) {
+  for (const batch of batches) await closeResolvedBatch(controller, config, boss, batch);
+}
+
+async function closeResolvedBatch(controller, config, boss, batch) {
+  if (batch.delivery) await reportBatchDelivery(boss, batch);
+  else if (!controller.selected(batch.issue).closed) return;
+  if ((await controller.advanceBossBatch(config, batch)) === 'closed') await boss.noteBatchIssue(batch.issue, true);
 }
 
 async function prepareBatchIssues(controller, config, boss, pending) {

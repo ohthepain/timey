@@ -8,6 +8,7 @@ import { stringify } from 'yaml';
 import { recordDeliveryMessage } from './boss-chat.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
+import { batchFinalBranch } from './boss-batches.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { assertFlowRemote } from './flow-delivery.mjs';
@@ -119,13 +120,20 @@ function repairWording(attemptId, { failure, repairedRevision = {}, round, conve
 
 export async function prepareBatchWorkspace(service, flow, config, batch) {
   const { root } = service;
-  const branch = batch.branch;
-  const checkout = join(root, '.issues/issue-work', batch.issue);
+  const { branch, directory, included } = batchWorkspaceSource(flow, batch);
+  const checkout = join(root, '.issues/issue-work', directory);
   assertFlowRemote({ checkout: root }, config.remote, config.repository, 'fetch');
   service.guard(root, { id: batch.id, issues: [batch.issue] }, 'implement');
   if (!existsSync(checkout)) await restoreBatchCheckout(root, config.remote, branch, checkout);
-  requireBatchCheckout(checkout, branch, batch.included);
+  requireBatchCheckout(checkout, branch, included);
   return { checkout, branch, base: flow.workspace?.base ?? git(checkout, 'rev-parse', 'HEAD') };
+}
+
+function batchWorkspaceSource(flow, batch) {
+  const final = batchFinalBranch(batch.id);
+  if (flow.workspace?.branch === final) return { branch: final, directory: batch.issue + '-final', included: {} };
+  const { branch, issue: directory, included } = batch;
+  return { branch, directory, included };
 }
 
 export async function prepareMissingBatchWorkspace(service, flow, kind) {
@@ -144,7 +152,7 @@ async function eligibleBatch(service, flow, config) {
   requireThat(config && store, 'Boss coordination must be available to prepare this batch checkout.');
   const boss = new BossDelivery(store, config.repository, deliveryTarget(flow).branch);
   const batch = await boss.batch(flow.issueId, { final: true });
-  requireThat(batch?.id === flow.bossBatch, 'Earlier Boss batches must finish before this sealed batch can merge.');
+  requireThat(batch?.id === flow.bossBatch, 'This Boss batch is waiting for its contributions before final Merge.');
   return batch;
 }
 

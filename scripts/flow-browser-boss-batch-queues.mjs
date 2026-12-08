@@ -21,6 +21,9 @@ async function prepareBatches(boss) {
   const other = await boss.reserveWorkBatch(otherRun, otherRun);
   assert.equal(await boss.admission('other-batch-landed', 'other-batch-landed'), true);
   await boss.finish('other-batch-landed', { result: { revision: 'other-batch-tip' } });
+  const [delivering] = (await boss.store.get(boss.key)).value.batches;
+  assert.equal(delivering.sealedAt, undefined);
+  assert.equal(await boss.admission(delivering.issue, otherDelivery, undefined, other.id), true);
   const affected = await boss.reserveWorkBatch(stableRun, stableRun);
   assert.notEqual(affected.id, other.id);
   for (const issue of [changingRun, stableDelivery, nextDelivery, changingDelivery]) {
@@ -31,7 +34,8 @@ async function prepareBatches(boss) {
       batches: [sealedBatch, openBatch],
     },
   } = await boss.store.get(boss.key);
-  assert.equal(await boss.admission(sealedBatch.issue, otherDelivery, undefined, other.id), true);
+  assert.ok(sealedBatch.sealedAt);
+  assert.equal(openBatch.sealedAt, undefined);
   await boss.finish(otherDelivery, { paused: true });
   assert.equal(await boss.admission(stableDelivery, stableDelivery), true);
   return { affected: openBatch.issue, other: sealedBatch.issue };

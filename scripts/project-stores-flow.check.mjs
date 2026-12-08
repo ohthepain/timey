@@ -1002,7 +1002,9 @@ test('branch repair recovery releases only its own retired attempt after the wor
   assert.equal((await f.records.get(claimKey)).value.token, owner.token);
   await assert.rejects(action('update-worktree'), {
     code: 'STORE_FLOW_CLAIM_HELD',
-    message: 'Stop or explicitly recover the owning attempt before editing or starting this issue.',
+    message:
+      `Attempt ${owner.attemptId} on ${owner.runnerId} holds this issue. ` +
+      'Stop or explicitly recover the owning attempt before editing or starting this issue.',
   });
 
   repairs.reconcileWorker = async () => {};

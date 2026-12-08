@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Boss batch Merge recovery, Fixer restart, and branch repair ownership",
+  "expectedTests": [
+    "Protected Boss Merge recovers the same checked PR after a 22P05 delivery write failure",
+    "Boss restores both Fixers after one restart and leaves delivery waiting for the issue",
+    "branch repair recovery releases only its own retired attempt after the worker stops"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Protected Boss Merge recovers the same checked PR after a 22P05 delivery write failure$|^Boss restores both Fixers after one restart and leaves delivery waiting for the issue$|^branch repair recovery releases only its own retired attempt after the worker stops$",
+    "scripts/boss-batch.check.mjs",
+    "scripts/fixer.check.mjs",
+    "scripts/project-stores-flow.check.mjs"
+  ],
+  "source": {
+    "attemptId": "6fb96932-250e-4154-b4f7-b780ad084eed",
+    "checkout": "d1e0509fc0f310a1dffb0ac26c06259d8df54397",
+    "tree": "1a48e4615d7ca371b858983fafdc462acef9b859"
+  }
+}

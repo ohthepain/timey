@@ -170,11 +170,14 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     assert.equal(await service.flows.runCapacity.cancel(fixtures[1].id), true);
     await queued.waitFor({ state: 'detached', timeout: 5000 });
     await queuedRow.locator('.status-icon').waitFor();
+    const finalAttempt = 'inbox-fixture-final-merge';
+    assert.equal(await batchBoss.admission(contribution.issue, finalAttempt, undefined, true), true);
     await deliverBatch(batchBoss, contribution.issue, {
       pr: 115,
       revision: 'delivered-batch',
       mergedAt: '2026-12-04T09:10:00.000Z',
     });
+    await batchBoss.finish(finalAttempt);
     const delivered = { ...fixtures.at(-1), status: 'delivered', label: 'Delivered' };
     await page.clock.fastForward(60_000);
     observed.liveDelivery = await checkPair(page, delivered);

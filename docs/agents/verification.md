@@ -128,6 +128,11 @@ delivers response fragments during connection shutdown and after completion.
 The completed investigation response must keep its original bytes and checksum,
 so Generate report can verify and reuse its findings.
 
+`node --test scripts/boss-auto-restart.check.mjs` runs the restart lifecycle with
+disposable listeners and Git checkouts. It verifies all three request sources,
+the admission check for an existing Run reservation, and saved Flow progress
+after the replacement verifies its identity.
+
 `node scripts/flow-browser.mjs --investigation-reports` checks retained Markdown
 and HTML reports in the actual reader. The editorial HTML fixture checks embedded
 styles, mobile width, hidden mobile navigation, scroll restoration, retained and
@@ -448,6 +453,15 @@ responses for refresh, edits, and moves. The scenario also changes the GitHub
 body and comments while the issue is open and checks the inputs retained by Start
 and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
 comment ownership, and progress on a repository issue with no GitHub Project.
+
+`node --test scripts/github-workflow-queue.check.mjs` races manual Start and
+automatic route playback in separate Factory processes against one GitHub claim
+fixture. It verifies one admitted attempt, retention through a pause and a
+process killed with SIGKILL, exact confirmed recovery, and release after completion.
+`node --test scripts/github-issues-client.check.mjs` checks the GitHub request
+protocol for acquisition and release, including a false success response and
+a stale recovery.
+
 The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
 tools against a disposable project, including blocked removal, stale review,
 and the assignment guard while the directory moves to a fixture Trash location.
@@ -820,7 +834,9 @@ directory. A failure in any shard fails the assembled verification.
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its
-exported source and dependency copies. The original suite retains its full
+exported source and dependency copies. An execution preflight or listener
+diagnostic prevents a repair handoff. Permission text inside an assertion dump
+stays part of the test failure evidence. The original suite retains its full
 report. Checks that finish during repair stay with that suite in the repair
 history. After the original suite and repair finish, Factory replays applicable
 focused checks and requires full verification of the repaired candidate before
@@ -864,9 +880,11 @@ job can have a measured duration while its workflow interval is still open.
 `node scripts/flow-browser.mjs --merge-repair-rounds` runs Merge on a disposable
 issue, opens the repair history, and retries the block. The check compares the
 counts, chronological attempt dividers, suite start times, failed test names,
-and opened output. It also holds the history request open and checks that the
-issue and its Merge controls are already available. It saves the observed runs
-in `merge-repair-rounds.json`.
+and opened output. It holds the history request open and checks that the issue
+and its Merge controls are already available. After retrying, it opens
+**Full output** and checks the blocked attempt's summary, check log, and repair
+result. It saves the observations with the candidate commit, tree, and browser
+environment in `merge-repair-rounds.json`.
 
 Merge writes `merge-timing-live.json` in the attempt's local evidence directory
 as it observes phases, starting before Boss admission. It retains the runner

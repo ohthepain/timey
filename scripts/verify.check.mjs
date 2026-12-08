@@ -933,12 +933,20 @@ test('cancelling verification stops only its owned process group and retains fai
 
 test('listener refusal stops preflight with an actionable environment error', async () => {
   const { EventEmitter } = await import('node:events');
-  const { listenerPreflight } = await import('./verify-preflight.mjs');
+  const { hasVerificationPreflightError, listenerPreflight } = await import('./verify-preflight.mjs');
   const server = new EventEmitter();
   server.listen = () => queueMicrotask(() => server.emit('error', { code: 'EPERM' }));
   await assert.rejects(
     listenerPreflight(() => server),
-    (error) => error.code === 'PREFLIGHT_LISTENER' && /127.0.0.1/.test(error.message)
+    (error) => error.code === 'PREFLIGHT_LISTENER' && hasVerificationPreflightError(error.message)
+  );
+  assert.equal(hasVerificationPreflightError('Error: listen EACCES: permission denied 127.0.0.1:0'), true);
+  assert.equal(hasVerificationPreflightError('Error: listen EPERM: operation not permitted 127.0.0.1:0'), true);
+  assert.equal(
+    hasVerificationPreflightError(
+      'Execution preflight: installed dependencies do not match the snapshot lockfile. Run pnpm install --frozen-lockfile.'
+    ),
+    true
   );
 });
 
@@ -1053,7 +1061,10 @@ test('stack verification saves its first failure and keeps the original source a
     `import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-if (process.argv[2] === '--ci-part=1a-inbox') throw Error('Fast browser failure');
+if (process.argv[2] === '--ci-part=1a-inbox') {
+  const view = { instructions: 'If a local-server check fails with listen EPERM or listen EACCES, request native execution permission.', code: 'PREFLIGHT_LISTENER' };
+  assert.fail('Work did not finish and pause the route.\\n' + JSON.stringify(view));
+}
 if (process.argv[2] === '--ci-part=1b') {
   const deadline = Date.now() + 5000;
   while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);
@@ -1085,7 +1096,7 @@ if (process.argv[2] === '--ci-part=1b') {
     first.checks.map(({ name }) => name),
     ['flow-browser-1']
   );
-  assert.match(readFileSync(first.checks[0].log, 'utf8'), /Fast browser failure/);
+  assert.match(readFileSync(first.checks[0].log, 'utf8'), /Work did not finish and pause the route/);
   writeFileSync(join(root, 'index.js'), 'console.log("repaired");\n');
   git('add', 'index.js');
   git('commit', '-qm', 'repair');

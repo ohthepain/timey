@@ -1,3 +1,4 @@
+import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fixture.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
 import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
@@ -1198,6 +1199,8 @@ try {
       screenshot,
       selectBlock,
       clickAction,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch, ci: process.env.CI === 'true' },
     });
   });
   await check(reportsCheck, () =>
@@ -2981,6 +2984,7 @@ try {
       (data) => data.flow.blocks.find((item) => item.id === workId).attempts[0]?.output.includes('attempt 1'),
       'Progress output was not saved.'
     );
+    await page.getByRole('tab', { name: 'Full output', exact: true }).click();
     await page.locator('.attempt-output').filter({ hasText: 'explicit attempt 1' }).waitFor();
     assert.equal(logs.execution.length, 1);
     assert.equal(await page.locator('#run-block').innerText(), '■ Stop');
@@ -3077,7 +3081,11 @@ try {
       .locator('[data-block="' + workId + '"] .block-status')
       .filter({ hasText: 'Finished in ' + expected })
       .waitFor();
-    await page.locator('.detail-copy').filter({ hasText: 'Explicit browser retry completed.' }).waitFor();
+    await page
+      .getByRole('tabpanel', { name: 'Full output', exact: true })
+      .locator('#attempt-' + retry.id + ' .detail-copy')
+      .filter({ hasText: 'Explicit browser retry completed.' })
+      .waitFor();
     await screenshot('work-completed-desktop');
   });
   await check('Artifacts can be inspected through the real file route', async () => {
@@ -4029,6 +4037,9 @@ try {
     assert.equal(git(checkout, 'show', 'HEAD:saved-edit.txt'), 'Keep this local edit.');
     await screenshot('starting-branch-moved');
   });
+  await check(flowBrowserScenarioNames['--home-closure-activity'], () =>
+    projectHomeActivityBrowserCheck({ page, service, output })
+  );
   await check(homeCheck, () => projectHomeBrowserChecks({ page, service, poll, screenshot }));
   await check('Pending local merges are visible and can be aborted', () =>
     mergeStateBrowserChecks({ page, project, service, screenshot })

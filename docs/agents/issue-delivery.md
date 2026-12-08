@@ -20,14 +20,24 @@ configured destination. The batch issue uses the same PR dropdown for each
 contribution and for its own delivery PR once it exists.
 Open the batch issue to see **Included issues**. The section lists the complete
 recorded membership with each issue's display number, title, and issue page link.
-Boss saves each contribution's receipt requirements when the PR lands and copies
-them into the sealed batch. Close lists the focused commands and shows any
-retained replay from an earlier tree. A focused command is satisfied when a
+Boss saves each contribution's receipt requirements when the PR lands. The
+final Merge seals the batch when it takes the delivery slot and freezes the
+membership and its receipts. The child Merge queue can drain while the batch
+continues to accept assignments. A cutoff can send new assignments to a
+successor while the earlier batch remains open until its final Merge starts.
+
+Close lists the focused commands and shows any retained replay from an earlier
+tree. A focused command is satisfied when a
 matching passing result with retained evidence identifies the delivered
 candidate or its recorded verification commit on the delivered tree.
 
-For a sealed Boss batch, Merge fetches the destination and prepares the combined
-candidate locally before opening the final pull request. It resolves conflicts
+For a sealed Boss batch, Merge fetches the current destination and prepares the
+candidate from the batch's contributions before opening the final pull request.
+When an older integration branch includes changes from another batch, Merge
+replays the current batch's contributions from their recorded merge commits.
+The replay uses a separate delivery branch based on the destination's history,
+so the earlier batch keeps its own pull request. Each batch can deliver while
+another awaits repair or is abandoned. Conflicts from replay stop the affected batch. Merge resolves conflicts
 and runs the full local suite and compatibility checks on that candidate. A
 protected batch repair goes through the same local gates before Factory pushes
 its repair branch or opens its PR. Factory checks that the repair merge preserves

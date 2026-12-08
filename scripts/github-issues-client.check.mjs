@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { githubIssuesClient } from './factory-ui/github-issues-client.mjs';
 
@@ -134,4 +135,104 @@ test('identifies the authenticated comment owner and the original issue for a du
   assert.deepEqual(calls[1].body.variables, { issueId: 'issue-1' });
   assert.equal(await api.duplicateOf('issue-3'), null);
   await assert.rejects(api.duplicateOf('issue-4'), /did not return the duplicate issue target/);
+});
+
+function claimFixture() {
+  const git = '/repos/' + repository + '/git';
+  const absent = '0'.repeat(40);
+  const commits = new Map();
+  const refs = new Map();
+  const controls = { writes: [], readUnavailable: false, acknowledgeOnly: false, loseMutationReply: false };
+  const connect = () =>
+    githubIssuesClient(process.cwd(), repository, {
+      token: async () => 'fixture-token',
+      async request(url, options) {
+        const path = new URL(url).pathname;
+        if (path.startsWith(git + '/matching-refs/')) {
+          if (controls.readUnavailable) return Response.json({}, { status: 503 });
+          const ref = path.replace(git + '/matching-refs/', 'refs/');
+          const sha = refs.get(ref);
+          return page(sha ? [{ ref, object: { sha, type: 'commit' } }] : []);
+        }
+        if (path === git + '/trees') return page({ sha: 'a'.repeat(40) });
+        if (path === git + '/commits') {
+          const { message } = JSON.parse(options.body);
+          const sha = createHash('sha1').update(message).digest('hex');
+          const commit = { message, sha };
+          commits.set(sha, commit);
+          return page(commit);
+        }
+        if (path.startsWith(git + '/commits/')) return page(commits.get(path.split('/').at(-1)));
+        if (path === '/repos/' + repository) return page({ full_name: repository, node_id: 'repo-id' });
+        assert.equal(path, '/graphql');
+        const { clientMutationId, refUpdates, repositoryId } = JSON.parse(options.body).variables.input;
+        assert.equal(repositoryId, 'repo-id');
+        assert.equal(refUpdates.length, 1);
+        const [{ name, beforeOid, afterOid }] = refUpdates;
+        assert.match(name, /^refs\/heads\/timey-issue-claims\/[a-f0-9]{64}$/);
+        controls.writes.push({ name, beforeOid, afterOid });
+        if ((refs.get(name) ?? absent) !== beforeOid) return page({ errors: [{ type: 'STALE_DATA' }] });
+        if (!controls.acknowledgeOnly) {
+          if (afterOid === absent) refs.delete(name);
+          else refs.set(name, afterOid);
+        }
+        if (controls.loseMutationReply) throw Error('Fixture lost the mutation response.');
+        return page({ data: { updateRefs: { clientMutationId } } });
+      },
+    });
+  return { connect, controls };
+}
+
+test('confirms one shared claim when independent clients race and releases only the exact owner', async () => {
+  const { connect, controls } = claimFixture();
+  const sourceId = 'issue-42';
+  const laptop = connect();
+  const fargate = connect();
+  const entrants = [
+    { runId: 'laptop-run', runner: 'laptop' },
+    { runId: 'fargate-run', runner: 'fargate' },
+  ];
+  const attempts = await Promise.allSettled([
+    laptop.acquireRunClaim(sourceId, entrants[0]),
+    fargate.acquireRunClaim(sourceId, entrants[1]),
+  ]);
+  assert.equal(controls.writes.length, 2);
+  assert.equal(controls.writes[0].name, controls.writes[1].name);
+  assert.equal(attempts.filter(({ status }) => status === 'fulfilled').length, 1);
+  const winner = attempts.find(({ status }) => status === 'fulfilled').value;
+  const loser = attempts.find(({ status }) => status === 'rejected').reason;
+  assert.equal(loser.code, 'GITHUB_RUN_CLAIM_HELD');
+  assert.deepEqual(loser.claim, winner);
+  assert.match(loser.message, new RegExp(winner.runId));
+  assert.deepEqual(await connect().readRunClaim(sourceId), winner);
+  await fargate.releaseRunClaim(sourceId, winner.oid);
+  assert.equal(await laptop.readRunClaim(sourceId), null);
+  const next = await fargate.acquireRunClaim(sourceId, entrants[1]);
+  await assert.rejects(laptop.releaseRunClaim(sourceId, winner.oid), { code: 'GITHUB_RUN_CLAIM_HELD' });
+  assert.deepEqual(await laptop.readRunClaim(sourceId), next);
+});
+
+test('requires a remote read of the exact claim before reporting an acquisition', async () => {
+  const { connect, controls } = claimFixture();
+  const api = connect();
+  const owner = { runId: 'run-42', runner: 'runner' };
+  controls.acknowledgeOnly = true;
+  await assert.rejects(api.acquireRunClaim('issue-42', owner), {
+    code: 'GITHUB_RUN_CLAIM_UNVERIFIED',
+    message: /expected claim was missing/,
+  });
+  controls.readUnavailable = true;
+  await assert.rejects(api.acquireRunClaim('issue-42', owner), {
+    code: 'GITHUB_RUN_CLAIM_UNVERIFIED',
+    message: /HTTP 503/,
+  });
+  assert.equal(controls.writes.length, 1);
+  controls.readUnavailable = false;
+  controls.acknowledgeOnly = false;
+  controls.loseMutationReply = true;
+  const acquired = await api.acquireRunClaim('issue-42', owner);
+  assert.equal(acquired.runId, owner.runId);
+  assert.deepEqual(await connect().readRunClaim('issue-42'), acquired);
+  await api.releaseRunClaim('issue-42', acquired.oid);
+  assert.equal(await connect().readRunClaim('issue-42'), null);
 });

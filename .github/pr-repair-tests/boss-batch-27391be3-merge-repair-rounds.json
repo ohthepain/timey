@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Merge repair rounds retain failed verification history across retries",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1a-inbox", "--merge-repair-rounds"],
+  "environment": { "CI": "true" },
+  "source": {
+    "attemptId": "f654c81c-780c-4800-bc05-1a724d2432c1",
+    "checkout": "40e8d727aca9575c35bc8f48beafdecb4b9210b5",
+    "tree": "72230ff3dc9389f19f0379edd75fd7ba175515c6"
+  }
+}

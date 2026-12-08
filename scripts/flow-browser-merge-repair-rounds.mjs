@@ -180,7 +180,8 @@ async function verifyDeferredHistory(page, flows, selectMerge) {
 async function verifyBlockedRetry(page, { id, status, summary }, original) {
   assert.equal(status, 'blocked');
   assert.doesNotMatch(summary, /html_url|Result confirmation failed/);
-  const attempt = page.locator(`[data-attempt-id="${id}"]`);
+  await page.getByRole('tab', { name: 'Full output', exact: true }).click();
+  const attempt = page.getByRole('tabpanel', { name: 'Full output', exact: true }).locator(`[data-attempt-id="${id}"]`);
   await attempt.getByText(runPlans[1].summary, { exact: true }).waitFor();
 
   const check = attempt.getByRole('region', { name: original.file.label });
@@ -204,7 +205,8 @@ async function verifyBlockedRetry(page, { id, status, summary }, original) {
 }
 
 export async function mergeRepairRoundsBrowserCheck(harness) {
-  const { page, project, service, output, poll, screenshot, selectBlock, clickAction } = harness;
+  const { page, project, service, output, poll, screenshot, selectBlock, clickAction, candidate, sourceEnvironment } =
+    harness;
   const recorded = [];
   return withBrowserScenarioFixture({ project, service }, async () => {
     await writeBrowserIssue(service, { id: issueId, title, body: 'Keep failed verification rounds.' });
@@ -244,7 +246,19 @@ export async function mergeRepairRoundsBrowserCheck(harness) {
       );
       writeFileSync(
         join(output, 'merge-repair-rounds.json'),
-        JSON.stringify({ firstCount, retryCount, observed, retry }, null, 2) + '\n'
+        JSON.stringify(
+          {
+            sourceCommit: candidate.revision,
+            sourceTree: candidate.tree,
+            sourceEnvironment,
+            firstCount,
+            retryCount,
+            observed,
+            retry,
+          },
+          null,
+          2
+        ) + '\n'
       );
     } finally {
       await removeBrowserIssue(project, issueId);

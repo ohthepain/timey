@@ -594,10 +594,12 @@ cover HTTP/transport/decode failures, identity mismatches, successful readiness,
 bounded retention and failed-recovery lock preservation.
 
 `factory-ui/server-control.mjs` counts live actions, unfinished saved runs, cleanup
-and temporary chats. It blocks new UI work while paused or draining.
+and temporary chats. It blocks new UI work while paused or draining. Flow checks the same admission
+state when it registers an active attempt, including attempts with a Run reservation.
 `restart-process.mjs` hands the installed listener to a replacement process.
-`boss-auto-restart.mjs` queues confirmed Boss target merges, checks and advances
-the installed checkout, and records the Boss announcements around the handoff.
+`boss-auto-restart.mjs` records manual requests and confirmed Boss target merges.
+A merge request starts draining when the installed checkout contains its revision
+on the target branch. The replacement verifies its runtime before resuming routes.
 `server-control-ui.js` owns the header controls
 and reconnects without replacing the page or its draft. Disposable process and
 transport tests live in `factory-server-control.check.mjs`.

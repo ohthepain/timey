@@ -89,12 +89,20 @@ export function serverControl(service, restart) {
       locks,
     };
   }
+  function currentPhase() {
+    const request = restartState();
+    if (!request) return phase;
+    if (request.phase === 'blocked') return 'paused';
+    return request.phase;
+  }
+  const restartState = () => service.autoRestart?.active?.();
+  const restartError = () => restartState()?.reason ?? error;
   function status() {
     return {
       ...activity(),
       autoRestart: service.autoRestart?.status() ?? null,
-      phase,
-      error,
+      phase: currentPhase(),
+      error: restartError(),
       supported: Boolean(restart) && service.reviewMode !== 'preview',
       pauseSupported: service.reviewMode !== 'preview',
       pid: process.pid,
@@ -102,53 +110,65 @@ export function serverControl(service, restart) {
   }
   function pause() {
     requireThat(service.reviewMode !== 'preview', 'Pause new actions on the live server, not a preview.');
-    if (phase !== 'idle') return status();
+    if (currentPhase() !== 'idle') return status();
     service.ownServer();
     phase = 'paused';
     error = null;
     return status();
   }
   function request() {
-    requireThat(restart && service.reviewMode !== 'preview', 'Restart the live server, not a preview.');
-    if (phase === 'idle') pause();
+    requireThat([restart, service.reviewMode !== 'preview'].every(Boolean), 'Restart the live server, not a preview.');
+    if (service.autoRestart?.requestUser) {
+      service.ownServer();
+      service.autoRestart.requestUser();
+      phase = 'idle';
+      return status();
+    }
+    pause();
     if (phase === 'paused') phase = 'draining';
     return status();
   }
+  function allowNewBlock() {
+    const restarting = pollRestart();
+    if (currentPhase() === 'idle') return;
+    throw Object.assign(Error('New work is paused. Turn off No new actions to start more work.'), {
+      code: 'FACTORY_ADMISSION_PAUSED',
+      manualPause: phase === 'paused' && !restarting && !service.deploymentDraining,
+    });
+  }
   function allow(path, input = {}) {
-    if (phase === 'idle') return;
-    requireThat(
-      allowedWhilePaused(phase, path, input),
-      'New work is paused. Turn off No new actions to start more work.'
-    );
+    pollRestart();
+    const current = currentPhase();
+    if (current === 'idle') return;
+    if (!allowedWhilePaused(current, path, input)) allowNewBlock();
     requireThat(!input.continue, 'Save these results without continuing while new actions are paused.');
   }
   function cancel() {
-    requireThat(phase !== 'restarting', 'Restart has already started.');
+    requireThat(currentPhase() !== 'restarting', 'Restart has already started.');
+    const playbacks = service.autoRestart?.cancel?.();
     phase = 'idle';
     error = null;
+    if (playbacks?.length)
+      void service.flows?.resumeRestartPlaybacks(playbacks).catch((failure) => {
+        console.warn('Could not resume Flow routes: ' + failure.message);
+      });
     return status();
   }
-  function automaticAvailable() {
-    return restart && !service.deploymentDraining && service.autoRestart;
-  }
-  function bossIdle() {
-    return !service.bossBusy?.() && ready(activity());
-  }
-  async function startAutomatic() {
-    phase = 'restarting';
-    try {
-      if (!(await service.autoRestart.start(restart))) phase = 'idle';
-    } catch (failure) {
-      phase = 'idle';
-      console.warn('Could not start the Boss restart: ' + failure.message);
-    }
-  }
-  function tickAutomatic() {
-    if (automaticAvailable() && service.autoRestart.pending() && bossIdle()) return startAutomatic();
+  function pollRestart() {
+    if (phase === 'idle') service.autoRestart?.poll?.();
+    return restartState();
   }
   async function tick() {
-    if (phase === 'idle') return tickAutomatic();
     if (phase === 'draining') return drain();
+    if (phase === 'idle') await drainRestart();
+  }
+  async function drainRestart() {
+    if (pollRestart()?.phase !== 'draining') return;
+    if (!readyForRestart()) return;
+    await service.autoRestart.start(restart);
+  }
+  function readyForRestart() {
+    return !service.bossBusy?.() && ready(activity());
   }
   async function drain() {
     const current = activity();
@@ -165,7 +185,8 @@ export function serverControl(service, restart) {
   }
   return {
     status,
-    phase: () => phase,
+    phase: currentPhase,
+    allowNewBlock,
     actions: () => actionItems(service),
     request,
     pause,

@@ -109,6 +109,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   assert.equal(await recentError.isVisible(), false);
   assert.equal(await page.locator('#issue-blocker').isVisible(), false);
   await page.locator('[data-block="work"]').click();
+  await page.getByRole('tab', { name: 'Full output', exact: true }).click();
   const workHistory = page.locator('#inspector-body details.attempt-history');
   await workHistory.locator('summary').click();
   await workHistory.getByText(workError, { exact: true }).waitFor();
@@ -341,12 +342,15 @@ async function pendingBatch({ project, flows, observations }) {
   await flows.store.save(flow, flow.revision);
   return {
     id,
-    deliver() {
-      return deliverBatch(boss, batch.issue, {
+    async deliver() {
+      const finalAttempt = 'final-batch-merge';
+      assert.equal(await boss.admission(batch.issue, finalAttempt, undefined, true), true);
+      await deliverBatch(boss, batch.issue, {
         pr: 95,
         mergedAt: new Date().toISOString(),
         revision: 'final-batch-merge',
       });
+      await boss.finish(finalAttempt);
     },
   };
 }

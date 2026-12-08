@@ -39,35 +39,84 @@ export class FlowRunCapacity {
   }
 
   async accept(queue, ticket, work, detached) {
-    const slot = await queue.grant(ticket, this.session);
-    if (slot && !detached) return this.run(slot, work);
+    const slot = await this.grant(queue, ticket);
+    if ([slot, !detached].every(Boolean)) return this.run(slot, work);
     if (slot) this.runInBackground(slot, work);
     this.notify();
     return { accepted: true, queued: !slot, issueId: ticket.issueId, blockId: ticket.blockId };
   }
 
   runInBackground(slot, work) {
-    void this.run(slot, work).catch((error) => this.flows.pause(slot.issueId, redactValue(error.message)));
+    void this.run(slot, work).catch((error) => {
+      if (error.code !== 'FACTORY_ADMISSION_PAUSED') this.flows.pause(slot.issueId, redactValue(error.message));
+    });
   }
 
   async runWhenGranted(queue, ticket, work) {
     this.notify();
     while (!this.closed) {
-      if (!(await queue.has(ticket))) return;
-      const slot = await queue.grant(ticket, this.session);
-      if (slot) return this.run(slot, work);
+      if (!(await this.keepWaiting(queue, ticket))) return;
+      const slot = await this.grant(queue, ticket);
+      const result = await this.tryGranted(slot, work);
+      if (result) return result.value;
       await delay(2000, undefined, { ref: false });
     }
+  }
+
+  async keepWaiting(queue, ticket) {
+    if (!(await queue.has(ticket))) return false;
+    if ([ticket.kind === 'internal', this.paused()].every(Boolean)) {
+      await queue.cancel(ticket.issueId, ticket.id);
+      return false;
+    }
+    return true;
+  }
+
+  tryGranted(slot, work) {
+    if (slot)
+      return this.run(slot, work).then(
+        (value) => ({ value }),
+        (error) => this.deferredRun(error)
+      );
+  }
+
+  deferredRun(error) {
+    if (error.code !== 'FACTORY_ADMISSION_PAUSED') throw error;
+  }
+
+  grant(queue, ticket) {
+    if (!this.paused()) return queue.grant(ticket, this.session);
   }
 
   async run(slot, work) {
     this.slots.set(slot.issueId, slot);
     this.notify();
     try {
+      this.requireAdmission();
       return await work();
+    } catch (error) {
+      if (error.code === 'FACTORY_ADMISSION_PAUSED') {
+        await this.requeue(slot);
+      }
+      throw error;
     } finally {
-      if (!this.flows.active.get(slot.issueId)?.task) await this.release(slot);
+      await this.releaseUnstarted(slot);
     }
+  }
+
+  async releaseUnstarted(slot) {
+    if (!this.flows.active.get(slot.issueId)?.task) await this.release(slot);
+  }
+
+  requireAdmission() {
+    this.flows.service.serverControl?.allowNewBlock?.();
+  }
+
+  async requeue(slot) {
+    const queue = this.queue();
+    await queue.requeue(slot);
+    this.slots.delete(slot.issueId);
+    this.notify();
   }
 
   async release(slot) {
@@ -78,6 +127,11 @@ export class FlowRunCapacity {
     } finally {
       this.notify();
     }
+  }
+
+  paused() {
+    const control = this.flows.service.serverControl;
+    return (control?.phase?.() ?? 'idle') !== 'idle';
   }
 
   notify() {
@@ -147,7 +201,7 @@ export async function pumpRunCapacity(capacity, startingSnapshot) {
 }
 
 async function dispatchTicket(queue, capacity, ticket) {
-  if (capacity.closed) return;
+  if ([capacity.closed, capacity.paused()].some(Boolean)) return;
   const slot = await queue.grant(ticket, capacity.session);
   if (!slot) return;
   capacity.runInBackground(slot, async () => {

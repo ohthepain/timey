@@ -144,10 +144,10 @@ const serverControlUI = (() => {
   }
   function autoRestartMessage({ branch, phase, reason }) {
     const messages = {
-      pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for Boss to be idle.'}`,
-      updating: `Updating the Factory checkout from ${branch}.`,
+      pending: `Factory restart pending for ${branch}. ${reason || 'Waiting for the confirmed merge in the Factory checkout.'}`,
+      draining: 'Waiting for running work to finish.',
       blocked: `Factory is still running. Auto-restart is blocked. ${reason}`,
-      restarting: 'Restarting Factory after the Boss batch merge.',
+      restarting: 'Restarting Factory after the confirmed merge.',
     };
     return messages[phase];
   }
