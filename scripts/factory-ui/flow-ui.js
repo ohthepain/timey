@@ -1264,6 +1264,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function setBusy(busy) {
+    $('inspect-github-claim').disabled = busy;
     branchRepairUI.update(state.view);
     $('folder-workspace').inert = busy;
     const frozenIssue = Boolean(state.view?.issue?.readOnly);
@@ -4612,6 +4613,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderGitHubStatus(github) {
     const githubLink = $('open-issue-on-github');
     githubLink.hidden = !github;
+    $('inspect-github-claim').hidden = !github;
     if (github) githubLink.href = github.url;
     else githubLink.removeAttribute('href');
     const githubStatus = $('github-workflow-status');
@@ -6278,6 +6280,44 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     toast('Issue closed.');
     return true;
   }
+  let reviewedGitHubClaim;
+  function showGitHubClaim(result) {
+    const { claim, ownedHere, canStopHere } = result ?? {};
+    reviewedGitHubClaim = claim;
+    $('github-claim-details').textContent = claim
+      ? `Run ${claim.runId} on ${claim.runner} holds this claim.`
+      : 'This issue has no run claim.';
+    $('github-claim-confirmation').hidden = !claim || ownedHere;
+    $('confirm-github-claim-clear').checked = false;
+    $('clear-github-claim').hidden = !claim || ownedHere;
+    $('clear-github-claim').disabled = true;
+    $('stop-claimed-run').hidden = !ownedHere || !canStopHere;
+  }
+  $('inspect-github-claim').addEventListener('click', async () => {
+    const issueId = state.issueId;
+    const result = await action('inspect-github-claim', { issueId }, { global: true });
+    if (!result || state.issueId !== issueId) return;
+    showGitHubClaim(result);
+    $('github-claim-dialog').showModal();
+  });
+  $('confirm-github-claim-clear').addEventListener('change', (event) => {
+    $('clear-github-claim').disabled = !event.target.checked;
+  });
+  $('clear-github-claim').addEventListener('click', async () => {
+    const confirmed = $('confirm-github-claim-clear').checked;
+    $('clear-github-claim').disabled = true;
+    const result = await action(
+      'clear-github-claim',
+      { issueId: state.issueId, oid: reviewedGitHubClaim.oid, confirmed },
+      { global: true }
+    );
+    if (result) showGitHubClaim(result);
+    else $('github-claim-dialog').close();
+  });
+  $('stop-claimed-run').addEventListener('click', async () => {
+    $('github-claim-dialog').close();
+    await action('stop');
+  });
   $('stop-queued-run').addEventListener('click', () => {
     void action('stop', { blockId: state.view?.runRequest?.blockId });
   });

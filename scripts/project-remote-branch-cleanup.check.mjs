@@ -28,6 +28,7 @@ function fixture(t) {
       delivery: revision,
       trunk: older,
       queue: older,
+      'timey-issue-claims/fixture': older,
       'ready/first': older,
       'ready/second': older,
       changed: older,
@@ -97,12 +98,17 @@ test('remote cleanup protects both PR sides, GitHub rules, and project branches,
   const entries = new Map(preview.entries.map((entry) => [entry.name, entry.reason]));
   for (const name of ['delivery', 'trunk', 'queue']) assert.match(entries.get(name), /Kept/);
   assert.match(entries.get('protected-rule'), /Protected/);
+  assert.match(entries.get('timey-issue-claims/fixture'), /run claim branch/);
   for (const name of ['pr-base', 'pr-head', 'fork-pr-head']) assert.match(entries.get(name), /open pull request/);
   assert.match(entries.get('unmerged'), /outside/);
   assert.equal(entries.get('ready/first'), null);
   assert.deepEqual(f.mutations, []);
 
   await assert.rejects(f.cleanup.apply({ id: preview.id, selected: ['protected-rule'] }), /cannot be deleted/);
+  await assert.rejects(
+    f.cleanup.apply({ id: preview.id, selected: ['timey-issue-claims/fixture'] }),
+    /cannot be deleted/
+  );
   f.branches.set('changed', different);
   f.associated.add('new-pr');
   f.protectedNames.add('new-protection');

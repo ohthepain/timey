@@ -554,6 +554,22 @@ inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place.
 
+Every manual and automatic GitHub issue run acquires a claim in the issue’s
+repository and reads it back before starting. The claim identifies the run and
+the Timey instance. It stays in place during pauses and approval waits. Timey
+releases it when the run finishes. If GitHub cannot confirm ownership, the run
+stays unstarted and Factory shows the reason.
+
+Use **Run claim** on the issue page to see the owner. After a crash, confirm the
+original run and its workers have stopped, then select **Clear claim**. If Issue
+settings also shows a retained attempt, recover that ownership first. Clearing
+the claim allows a subsequent start.
+
+GitHub credentials need Contents write access, and repository rules must permit
+Timey to create and delete the reserved `timey-issue-claims/*` branches. The
+claim commit contains a run ID and a runner identifier that includes the host
+name. These identifiers are visible to readers of the repository.
+
 Factory updates a single progress comment with run state, blockers, input requests,
 and GitHub links. Repository-native statuses are used when available. They do not
 require a GitHub Project. Closing the issue in GitHub cancels queued work and

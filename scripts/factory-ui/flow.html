@@ -983,6 +983,7 @@
                   >Open on GitHub</a
                 >
                 <span id="github-workflow-status" class="muted" hidden></span>
+                <button class="small-button" id="inspect-github-claim" type="button" hidden>Run claim</button>
                 <button
                   class="icon-button issue-header-icon"
                   id="edit-issue-nickname"
@@ -2365,6 +2366,19 @@
           Delete permanently
         </button>
       </form>
+    </dialog>
+    <dialog id="github-claim-dialog" class="modal" aria-labelledby="github-claim-title">
+      <h2 id="github-claim-title">GitHub run claim</h2>
+      <p id="github-claim-details" role="status"></p>
+      <label id="github-claim-confirmation" hidden>
+        <input id="confirm-github-claim-clear" type="checkbox" />
+        I confirmed that the original run and its workers have stopped.
+      </label>
+      <div class="folder-controls">
+        <form method="dialog"><button class="small-button" type="submit">Done</button></form>
+        <button class="small-button" id="stop-claimed-run" type="button" hidden>Stop paused run</button>
+        <button class="small-button" id="clear-github-claim" type="button" hidden disabled>Clear claim</button>
+      </div>
     </dialog>
     <dialog id="github-issue-move-review" class="modal" aria-labelledby="github-issue-move-heading">
       <h2 id="github-issue-move-heading">Review issue move</h2>

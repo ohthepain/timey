@@ -1,3 +1,4 @@
+import { githubRunClaimFixture } from './github-run-claim-fixture.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -223,6 +224,7 @@ function workflowRunFixture() {
   });
   const comments = [makeComment(40, 'Original comment', author)];
   const client = {
+    ...githubRunClaimFixture(),
     async get() {
       return structuredClone(remote);
     },
@@ -429,6 +431,37 @@ async function exerciseSidebarWorkflows({ page, service, poll, screenshot }, fix
   } finally {
     flows.executor = executor;
   }
+}
+
+async function recoverWorkflowClaim({ page, service, poll }, { client }) {
+  const { flows } = service;
+  await poll(
+    () => flows.canStopGitHubClaim(flows.selected(githubWorkflowId)),
+    Boolean,
+    'The blocked route did not finish pausing.'
+  );
+  const dialog = page.getByRole('dialog', { name: 'GitHub run claim' });
+  const button = page.getByRole('button', { name: 'Run claim', exact: true });
+  await button.click();
+  await dialog.getByText(/holds this claim/).waitFor();
+  await dialog.getByRole('button', { name: 'Stop paused run' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await poll(
+    () => client.readRunClaim('I_native_parent'),
+    (claim) => claim === null,
+    'Paused run did not stop.'
+  );
+  const retained = await client.acquireRunClaim('I_native_parent', { runId: 'crashed-run', runner: 'fixture peer' });
+  await button.click();
+  await dialog.getByText('Run crashed-run on fixture peer holds this claim.').waitFor();
+  const clear = dialog.getByRole('button', { name: 'Clear claim' });
+  assert.equal(await clear.isDisabled(), true);
+  await dialog.getByRole('checkbox').check();
+  await clear.click();
+  await dialog.getByText('This issue has no run claim.').waitFor();
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  assert.equal(await client.readRunClaim('I_native_parent'), null);
+  return { recoveredRun: retained.runId, runner: retained.runner };
 }
 
 async function returnToFolder(page) {
@@ -704,6 +737,10 @@ export async function gitHubIssuesBrowserChecks({
     await refreshIssues(page);
     await openWorkflow(page);
     const playbackProof = await exerciseSidebarWorkflows({ page, service, poll, screenshot }, run);
+    await sidebarWorkflowRow(page, 'github', /#11 Native parent/)
+      .getByRole('link', { name: /#11 Native parent/ })
+      .click();
+    const claimRecovery = await recoverWorkflowClaim({ page, service, poll }, run);
     await returnToFolder(page);
     await checkSharedIssueViews(page);
     await screenshot('github-shared-issue-views');
@@ -720,6 +757,7 @@ export async function gitHubIssuesBrowserChecks({
           sharedViews: { creationPreservedSelection: true, sourceIcons: true, refreshUpdatedBothViews: true },
           ...moves,
           ...playbackProof,
+          claimRecovery,
           requests: fixture.calls,
         },
         null,
