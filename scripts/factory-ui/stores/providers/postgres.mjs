@@ -1,4 +1,4 @@
-import { createFactoryPool } from '../postgres-connection.mjs';
+import { createFactoryPool, withPostgresOperation } from '../postgres-connection.mjs';
 import { checkExpected, verifyReceipt, retireReceipt, storeError } from './records.mjs';
 import {
   rebuildReferenceIndex,
@@ -67,9 +67,12 @@ async function ensureRecordIndex(pool, name, columns, predicate = '') {
 
 export async function openPostgresRecords(config, { root, projectId, readOnly }) {
   const pool = createFactoryPool(config, { root });
+  const query = (operation, ...args) => withPostgresOperation(operation, () => pool.query(...args));
   try {
     if (!readOnly) {
-      await pool.query(`CREATE SCHEMA IF NOT EXISTS factory;
+      await query(
+        'Initialize Postgres record store',
+        `CREATE SCHEMA IF NOT EXISTS factory;
       CREATE TABLE IF NOT EXISTS factory.store_records (
         project_id text NOT NULL, store_id text NOT NULL, key text NOT NULL,
         revision text NOT NULL, value jsonb NOT NULL, PRIMARY KEY(project_id, store_id, key));
@@ -79,8 +82,11 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       CREATE TABLE IF NOT EXISTS factory.store_finished_operations (
         project_id text NOT NULL, store_id text NOT NULL, key text NOT NULL, revision text NOT NULL,
         PRIMARY KEY(project_id, store_id, key));
-      ${referenceSchema}`);
-      await ensureRecordIndex(pool, prefixIndex, 'key text_pattern_ops');
+      ${referenceSchema}`
+      );
+      await withPostgresOperation('Prepare Postgres record index', () =>
+        ensureRecordIndex(pool, prefixIndex, 'key text_pattern_ops')
+      );
     }
   } catch (error) {
     await pool.end();
@@ -92,7 +98,9 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
   let closing;
   function preparePendingOperations() {
     if (readOnly) return;
-    pendingIndexReady ??= ensureRecordIndex(pool, pendingIndex, 'key', ' WHERE ' + pendingOperations).catch((error) => {
+    pendingIndexReady ??= withPostgresOperation('Prepare pending operation index', () =>
+      ensureRecordIndex(pool, pendingIndex, 'key', ' WHERE ' + pendingOperations)
+    ).catch((error) => {
       pendingIndexReady = undefined;
       throw error;
     });
@@ -139,8 +147,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       ).rows[0]?.receipt ?? null
     );
   }
-  async function transaction(begin, work) {
-    const client = await pool.connect();
+  async function transaction(label, begin, work) {
+    const client = await withPostgresOperation(label, () => pool.connect());
     try {
       await client.query(begin);
       const result = await work(client);
@@ -193,10 +201,10 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     ).rows.map(deserializeReceiptEntry);
     return { records, receipts };
   }
-  function writeOperation(request, change) {
+  function writeOperation(label, request, change) {
     if (closing) return Promise.reject(storeError('STORE_UNAVAILABLE', 'The Postgres record store is closed.'));
     const write = writeTail.then(() =>
-      transaction('BEGIN', async (client) => {
+      transaction(label, 'BEGIN', async (client) => {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(scope)]);
         const prior = await operation(client, request.operationId);
         if (prior) return verifyReceipt(prior, request.inputDigest);
@@ -215,33 +223,39 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
   }
   return {
     inlineLimit: 1_048_576,
-    receipt: (id) => operation(pool, id),
+    receipt: (id) => withPostgresOperation('Read Factory store receipt', () => operation(pool, id)),
     retainedPayloads(visitors) {
-      return transaction('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', (client) =>
+      return transaction('Scan retained store payloads', 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', (client) =>
         visitors ? scanRetained(client, visitors) : readRetained(client)
       );
     },
     retainedIssuePayloads(issueId, visitBatch) {
-      return transaction('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', async (client) => {
-        let after = ['', ''];
-        for (;;) {
-          const page = await referencesForIssue(client, scope, issueId, after);
-          if (!page.length) return;
-          for (let offset = 0; offset < page.length; offset += 4) {
-            await visitBatch(
-              page.slice(offset, offset + 4).map((source) => ({
-                record: record(source.key ? source : null),
-                receipt: source.receipt && deserializeReceiptEntry({ id: source.source_id, receipt: source.receipt }),
-              }))
-            );
+      return transaction(
+        'Scan retained issue payloads',
+        'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
+        async (client) => {
+          let after = ['', ''];
+          for (;;) {
+            const page = await referencesForIssue(client, scope, issueId, after);
+            if (!page.length) return;
+            for (let offset = 0; offset < page.length; offset += 4) {
+              await visitBatch(
+                page.slice(offset, offset + 4).map((source) => ({
+                  record: record(source.key ? source : null),
+                  receipt: source.receipt && deserializeReceiptEntry({ id: source.source_id, receipt: source.receipt }),
+                }))
+              );
+            }
+            after = [page.at(-1).kind, page.at(-1).source_id];
           }
-          after = [page.at(-1).kind, page.at(-1).source_id];
         }
-      });
+      );
     },
-    assetCounts: (assets) => storedAssetCounts(pool, projectId, assets),
+    assetCounts: (assets) =>
+      withPostgresOperation('Count retained artifact references', () => storedAssetCounts(pool, projectId, assets)),
     async releasedArtifactUploads(limit) {
-      const { rows } = await pool.query(
+      const { rows } = await query(
+        'List released artifact uploads',
         `SELECT upload.key,upload.revision,upload.value FROM factory.store_records AS upload
          WHERE upload.project_id=$1 AND upload.store_id=$2
          AND upload.key>='artifact-uploads/' AND upload.key<'artifact-uploads0'
@@ -255,9 +269,10 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       );
       return rows.map(record);
     },
-    rebuildRetentionIndex: (scan) => transaction('BEGIN', (client) => rebuildReferenceIndex(client, scope, scan)),
+    rebuildRetentionIndex: (scan) =>
+      transaction('Rebuild artifact retention index', 'BEGIN', (client) => rebuildReferenceIndex(client, scope, scan)),
     retireReceipts(request) {
-      return writeOperation(request, async (client) => {
+      return writeOperation('Retire Factory store receipts', request, async (client) => {
         for (const item of request.receipts) {
           const retired = retireReceipt(await operation(client, item.id), item, request);
           await client.query(
@@ -269,7 +284,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       });
     },
     readSnapshot(read) {
-      return transaction('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', (client) =>
+      return transaction('Read Factory store snapshot', 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', (client) =>
         read({
           get: (key) => get(client, key),
           getMany: (keys) => getMany(client, keys),
@@ -278,13 +293,14 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         })
       );
     },
-    get: (key) => get(pool, key),
-    getMany: (keys) => getMany(pool, keys),
-    list: (prefix) => list(pool, prefix),
+    get: (key) => withPostgresOperation('Read Factory store record', () => get(pool, key)),
+    getMany: (keys) => withPostgresOperation('Read Factory store records', () => getMany(pool, keys)),
+    list: (prefix) => withPostgresOperation('List Factory store records', () => list(pool, prefix)),
     preparePendingOperations,
     async listPendingOperations() {
       await preparePendingOperations();
-      const { rows } = await pool.query(
+      const { rows } = await query(
+        'List pending Factory operations',
         `SELECT key, revision, value FROM factory.store_records
          WHERE project_id=$1 AND store_id=$2 AND ${pendingOperations}
          ${
@@ -303,7 +319,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     },
     async rememberFinishedOperations(entries) {
       if (!entries.length || readOnly) return;
-      await pool.query(
+      await query(
+        'Remember finished Factory operations',
         `INSERT INTO factory.store_finished_operations(project_id,store_id,key,revision)
          SELECT $1,$2,entry.key,entry.revision FROM unnest($3::text[],$4::text[]) AS entry(key,revision)
          ON CONFLICT(project_id,store_id,key) DO UPDATE SET revision=EXCLUDED.revision`,
@@ -311,7 +328,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       );
     },
     commit(request) {
-      return writeOperation(request, async (client) => {
+      return writeOperation('Commit Factory store records', request, async (client) => {
         const rows = await client.query(
           'SELECT key, revision, value FROM factory.store_records WHERE project_id=$1 AND store_id=$2 AND key=ANY($3::text[])',
           [...scope, request.expected.map((item) => item.key)]
