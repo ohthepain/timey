@@ -3179,3 +3179,35 @@ li[data-github-issue-row] {
 .master-run-commentary strong {
   text-transform: capitalize;
 }
+
+[data-sidebar-issue-shortcuts] {
+  display: flex;
+  align-items: flex-start;
+}
+[data-sidebar-issue-shortcuts] > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+[data-sidebar-issue-actions] {
+  display: flex;
+  flex: none;
+  padding-top: 5px;
+  opacity: 0;
+  pointer-events: none;
+}
+[data-sidebar-issue-actions] .icon-button {
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
+}
+[data-sidebar-issue-shortcuts]:hover [data-sidebar-issue-actions],
+[data-sidebar-issue-shortcuts]:focus-within [data-sidebar-issue-actions] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  [data-sidebar-issue-actions] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
