@@ -453,6 +453,15 @@ responses for refresh, edits, and moves. The scenario also changes the GitHub
 body and comments while the issue is open and checks the inputs retained by Start
 and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
 comment ownership, and progress on a repository issue with no GitHub Project.
+
+`node --test scripts/github-workflow-queue.check.mjs` races manual Start and
+automatic route playback in separate Factory processes against one GitHub claim
+fixture. It verifies one admitted attempt, retention through a pause and a
+process killed with SIGKILL, exact confirmed recovery, and release after completion.
+`node --test scripts/github-issues-client.check.mjs` checks the GitHub request
+protocol for acquisition and release, including a false success response and
+a stale recovery.
+
 The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
 tools against a disposable project, including blocked removal, stale review,
 and the assignment guard while the directory moves to a fixture Trash location.

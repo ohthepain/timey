@@ -175,7 +175,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       await readGitHubSnapshots();
     },
     notify: toast,
-    showWorkflow: (issue) => navigateWorkspace({ issue }, { replace: true }),
+    showWorkflow: (issue) =>
+      navigateWorkspace({ issue, chat: issueTabFromLocation(issue) === 'chat' ? 'issue' : null }, { replace: true }),
     updated: (folder, snapshot) => installGitHubSnapshots({ ...githubSnapshots, [folder]: snapshot }),
   });
 
@@ -343,24 +344,24 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return attempt?.supersededByPR ? null : attempt || null;
   }
 
-  function observedDeliveryReceipt(block) {
+  function observedDeliveryReceipt(block, snapshot = state.view) {
     if (!['publish', 'merge'].includes(block?.kind)) return;
-    const { issue, flow } = state.view;
+    const { issue, flow } = snapshot;
     if (issue.ownership || issue.localOwner) return;
     return flow.merged;
   }
 
-  function recoveredDelivery(block) {
+  function recoveredDelivery(block, snapshot) {
     if (latest(block)?.status === 'completed') return;
-    return observedDeliveryReceipt(block);
+    return observedDeliveryReceipt(block, snapshot);
   }
 
   function displayedAttempt(block) {
     return recoveredDelivery(block) ? null : latest(block);
   }
 
-  function status(block) {
-    if (recoveredDelivery(block)) return 'completed';
+  function status(block, snapshot) {
+    if (recoveredDelivery(block, snapshot)) return 'completed';
     const attempt = latest(block);
     if (attempt?.invalidatedAt && !runningStatuses.has(attempt.status) && attempt.status !== 'uncertain')
       return 'invalidated';
@@ -374,33 +375,35 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   const closureBlockKinds = new Set(['close', 'retro', 'cleanup']);
 
-  function routeComplete(blocks) {
+  function routeComplete(blocks, snapshot) {
     if (!blocks.length) return false;
     const closureStart = blocks.findIndex((block) => closureBlockKinds.has(block.kind));
     const routeBlocks = closureStart < 0 ? blocks : blocks.slice(0, closureStart);
     return routeBlocks.every(
       (block) =>
-        status(block) === 'completed' || (block.kind === 'request' && Boolean(block.data?.fields) && !latest(block))
+        status(block, snapshot) === 'completed' ||
+        (block.kind === 'request' && Boolean(block.data?.fields) && !latest(block))
     );
   }
 
-  function playbackAction(blocks) {
-    const { issue, autoplay, runRequest, grouping } = state.view ?? {};
+  function playbackAction(snapshot = state.view) {
+    const { issue, autoplay, runRequest, grouping, closurePreview, flow } = snapshot ?? {};
+    const blocks = flow?.blocks || [];
     const location = issue?.location;
     const closed = location === 'closed' || issue?.status === 'closed';
     const playing = ['playing', 'waiting'].includes(autoplay?.mode);
     if (playing || runRequest?.state === 'queued') return 'pause';
     if (!issue || location === 'archive' || issue.batchDeliveryPending || grouping?.master) return 'hidden';
     const canPlay = !closed && !issue.readOnly;
-    if (canPlay && !autoplay?.userPaused && blocks.some(isRunning)) return 'pause';
-    if (!closed && issue.github && state.view.closurePreview?.resolved) return 'close';
-    if (routeComplete(blocks)) return closed || state.view.flow.routeType === 'investigation' ? 'archive' : 'close';
+    if (canPlay && !autoplay?.userPaused && blocks.some((block) => runningStatuses.has(status(block, snapshot))))
+      return 'pause';
+    if (!closed && issue.github && closurePreview?.resolved) return 'close';
+    if (routeComplete(blocks, snapshot)) return closed || flow.routeType === 'investigation' ? 'archive' : 'close';
     if (!canPlay) return 'hidden';
-    return blocks.some(routeWasStarted) ? 'resume' : 'start';
+    return blocks.some((block) => routeWasStarted(block, flow.reopen)) ? 'resume' : 'start';
   }
 
-  function routeWasStarted(block) {
-    const reopen = state.view.flow.reopen;
+  function routeWasStarted(block, reopen) {
     return reopen ? block.attempts.some(({ reopenId }) => reopenId === reopen.id) : Boolean(block.attempts?.length);
   }
 
@@ -579,7 +582,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     document.querySelectorAll('#inspector-body input, #inspector-body select').forEach((field) => {
       field.disabled = true;
     });
-    $('issue-playback').disabled ||= !localStoreControl(playbackAction(state.view?.flow?.blocks || []));
+    $('issue-playback').disabled ||= !localStoreControl(playbackAction());
     $('worktree-menu').querySelector('option[value="update"]').disabled = true;
     updateIssueDecisionControls(true);
   }
@@ -708,13 +711,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('issue-chat-lock').hidden = fixer || !session?.flowLocked;
   }
 
-  async function mountIssueDiscuss(id) {
+  async function mountIssueDiscuss(id, key, fixer) {
     const error = $('issue-discuss-error');
-    const fixer = fixerConversationFromUrl();
     error.hidden = true;
     try {
       const conversation = fixer ?? (await post('issue-discuss-action', { issueId: id, action: 'create' })).selected.id;
-      if (discussIssue !== id || issueDiscuss) return;
+      if (discussIssue !== key || issueDiscuss) return;
       issueDiscuss = window.createProjectDiscussUI({
         ...window.workspaceDiscussion({ kind: 'issue', ownerId: id }, json, post),
         rootId: 'issue-discuss',
@@ -723,7 +725,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         workspaceChat: fixer ? undefined : { kind: 'issue', ownerId: id, context: state.view.issue.title },
         initialConversation: conversation,
         onSession: (session) => {
-          if (discussIssue === id) renderIssueChatLinks(id, fixer, session);
+          if (discussIssue === key) renderIssueChatLinks(id, fixer, session);
         },
         ...(fixer && {
           exactConversation: fixer,
@@ -737,7 +739,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       });
       await issueDiscuss.setVisible(true);
     } catch (failure) {
-      if (discussIssue !== id) return;
+      if (discussIssue !== key) return;
       error.hidden = false;
       error.textContent = failure.message;
     }
@@ -851,23 +853,27 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderIssueDiscuss(id) {
+    const fixer = fixerConversationFromUrl();
+    const key = id ? JSON.stringify([id, fixer]) : null;
     $('issue-discuss-panel').hidden = !id;
-    $('reopen-feedback').hidden =
-      !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixerConversationFromUrl());
-    if (id === discussIssue) return;
+    $('reopen-feedback').hidden = !state.view?.flow?.reopen || state.view?.issue?.status === 'closed' || Boolean(fixer);
+    if (key === discussIssue) return;
     destroyIssueDiscuss();
     $('issue-fixer-title').hidden = true;
     $('issue-related-chats').hidden = true;
     $('issue-chat-lock').hidden = true;
     $('reopen-feedback').open = false;
     $('reopen-feedback-form').reset();
-    discussIssue = id;
-    if (id) void mountIssueDiscuss(id);
+    discussIssue = key;
+    if (id) void mountIssueDiscuss(id, key, fixer);
   }
 
   function setIssueTab(tab) {
     const url = new URL(location.href);
-    if (tab !== 'chat' && url.searchParams.get('chat') === 'issue') {
+    if (tab === 'chat') {
+      url.searchParams.set('chat', 'issue');
+      history.replaceState(history.state, '', url);
+    } else if (url.searchParams.get('chat') === 'issue') {
       if (fixerConversationFromUrl(url)) url.searchParams.delete('conversation');
       url.searchParams.delete('chat');
       history.replaceState(history.state, '', url);
@@ -1258,6 +1264,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function setBusy(busy) {
+    $('inspect-github-claim').disabled = busy;
     branchRepairUI.update(state.view);
     $('folder-workspace').inert = busy;
     const frozenIssue = Boolean(state.view?.issue?.readOnly);
@@ -1344,7 +1351,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
     $('delete-issue').hidden = issue?.location !== 'open' || closed || pending;
     $('delete-issue').disabled = busy || Boolean(issue?.readOnly);
-    const routeAction = playbackAction(state.view?.flow?.blocks || []);
+    const routeAction = playbackAction();
     $('close-with-reason').hidden =
       !issue ||
       state.view?.flow?.routeType === 'investigation' ||
@@ -1387,17 +1394,28 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return issue?.state === 'needs-approval' || issue?.ownership?.attemptId?.startsWith('discard-work:');
   }
 
+  function playbackStartBlocker({ issue, autoplay, flow, storeStatus } = {}) {
+    if (!autoplay) return 'Restart the Timey server to start or resume this issue';
+    if (playbackNeedsApproval(issue))
+      return issue.state === 'needs-approval'
+        ? 'Approve this issue before starting or resuming it.'
+        : 'Wait for rewind to finish.';
+    if (flow?.discarding) return 'Finish rewind before starting or resuming this issue.';
+    if (storeUnavailable() || storeStatus?.unavailable) return 'Shared storage is unavailable.';
+    if (issue?.github?.state === 'closed') return 'Reopen this issue on GitHub to start or resume it';
+    if (state.newActionsPaused) return 'Turn off No new actions to start or resume this issue';
+  }
+
   function updatePlaybackAvailability(busy) {
     const button = $('issue-playback');
     const playback = state.view?.autoplay;
-    const mode = playbackAction(state.view?.flow?.blocks || []);
+    const mode = playbackAction();
     const issue = state.view?.issue;
     const starting = ['start', 'resume'].includes(mode);
     const routeAction = ['start', 'resume', 'pause'].includes(mode);
-    const closed = issue?.location === 'closed' || issue?.status === 'closed';
-    const githubClosed = issue?.github?.state === 'closed';
     const showArchive = mode === 'archive';
     const pending = playbackNeedsApproval(issue);
+    const startBlocker = starting && playbackStartBlocker(state.view);
     button.hidden = mode === 'hidden';
     const issueState = playbackIssueState();
     const indicator = $('closed-issue-indicator');
@@ -1406,19 +1424,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     indicator.innerHTML = issueState ? statusIcon(issueState) : '';
     indicator.setAttribute('aria-label', indicatorLabel);
     indicator.title = indicatorLabel;
-    button.disabled =
-      busy ||
-      !playback ||
-      (routeAction && pending) ||
-      (starting && (state.newActionsPaused || closed || githubClosed || issue?.readOnly));
+    button.disabled = busy || !playback || (routeAction && pending) || Boolean(startBlocker);
     const unavailableAction = mode === 'close' ? 'close' : mode === 'archive' ? 'archive' : 'start or resume';
-    button.title = !playback
-      ? `Restart the Timey server to ${unavailableAction} this issue`
-      : starting && githubClosed
-        ? 'Reopen this issue on GitHub to start or resume it'
-        : starting && state.newActionsPaused
-          ? 'Turn off No new actions to start or resume this issue'
-          : '';
+    button.title = !playback ? `Restart the Timey server to ${unavailableAction} this issue` : startBlocker || '';
     updateRewindAvailability(mode, busy);
   }
 
@@ -1453,7 +1461,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return state.search || state.badgeFilter ? state.collapsedSearchFolders : state.collapsedFolders;
   }
 
-  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation }, options) {
+  function navigateWorkspace({ issue, block, folder, fileFolder, projectTab, conversation, chat }, options) {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
       issue,
@@ -1463,12 +1471,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       fileRoot: fileFolder?.root,
       filePath: fileFolder?.path,
       projectTab: projectTab === 'home' ? null : projectTab,
-      chat: null,
+      chat,
     })) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
     if (conversation) url.searchParams.set('conversation', conversation);
+    else if (chat === 'issue') url.searchParams.delete('conversation');
     if (url.href === location.href) return;
     if (options?.replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
@@ -1482,6 +1491,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (projectTab === 'investigate') selectedInvestigation = issue;
     projectHome.selectTab(projectTab);
     if (issue && issue === state.issueId && state.view) {
+      const requestedTab = issueTabFromLocation(issue);
+      if (issueTab === 'chat' || requestedTab === 'chat') issueTab = requestedTab;
       if (block !== state.requestedBlock) {
         state.requestedBlock = block;
         restoreBlock();
@@ -1641,6 +1652,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       </div><div id="${group}"${collapsed ? ' hidden' : ''}>${folders}</div></section>`;
   }
 
+  function sidebarIssueShortcuts(row, destination) {
+    const chat = '?' + new URLSearchParams({ ...destination, chat: 'issue' });
+    return `<div data-sidebar-issue-shortcuts>${row}<div data-sidebar-issue-actions>
+      <a class="icon-button" href="${escape(chat)}" data-sidebar-issue-chat title="Chat" aria-label="Chat"><span aria-hidden="true">🗨︎</span></a>
+      <button class="icon-button" type="button" data-sidebar-issue-play title="Start or resume issue" aria-label="Play"><span aria-hidden="true">▶</span></button>
+      </div></div>`;
+  }
+
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
@@ -1654,7 +1673,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       ...new Set([...(state.index.folders || []), ...issues.map((issue) => issue.folder).filter(Boolean)]),
     ];
     const { issueGroups, issueBadges } = window.issueGroupUI;
-    const row = (issue, collectionId, subIssue = false) => {
+    const row = (issue, collectionId, subIssue, shortcuts) => {
       const master = progressMaster(issue);
       const locked = master && !master.subIssueOrder;
       const { icon, descriptionId } = issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`);
@@ -1663,15 +1682,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
         : `title="${escape(issue.title)}"`;
       const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issueInputLabel(issue)}</span></a>`;
-      return locked
+      const content = locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
         : row;
+      return shortcuts ? sidebarIssueShortcuts(content, { issue: issue.id }) : content;
     };
-    const rows = (items, collectionId) =>
+    const rows = (items, collectionId, shortcuts = false) =>
       issueGroups(items, state.attentionFirst)
         .map(
           ({ issue, children }) =>
-            row(issue, collectionId) + children.map((child) => row(child, collectionId, true)).join('')
+            row(issue, collectionId, false, shortcuts) +
+            children.map((child) => row(child, collectionId, true, shortcuts)).join('')
         )
         .join('');
     const githubFolders = folders.filter((folder) => githubRepository(folder));
@@ -1687,7 +1708,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         const name = escape(folder);
         const selected = state.folder === folder;
         const id = 'sidebar-folder-' + encodeURIComponent(folder);
-        const list = sidebarIssueList({ id, label: folder, content: rows(children, id), hidden: collapsed });
+        const list = sidebarIssueList({ id, label: folder, content: rows(children, id, true), hidden: collapsed });
         return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div>${list}</section>`;
       })
       .join('');
@@ -1741,7 +1762,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const repo = escape(repository);
     const id = 'sidebar-folder-' + encodeURIComponent(folder);
     const expanded = state.expandedGitHubFolders.has(folder) && !state.collapsedIssueSources.has('github');
-    const content = expanded ? issues.map((issue) => githubIssues.sidebarIssue(folder, issue)).join('') : '';
+    const content = expanded
+      ? issues
+          .map((issue) =>
+            sidebarIssueShortcuts(githubIssues.sidebarIssue(folder, issue), { folder, githubIssue: issue.number })
+          )
+          .join('')
+      : '';
     const list = sidebarIssueList({
       id,
       label: folder,
@@ -4177,7 +4204,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderPlayback(blocks) {
     const playback = state.view?.autoplay;
     const playing = playback?.mode === 'playing' || playback?.mode === 'waiting';
-    const mode = playbackAction(blocks);
+    const mode = playbackAction();
     const waiting = blocks.find((block) => playback?.mode === 'waiting' && playback.blockId === block.id);
     renderPlaybackButton(mode);
     const waitingButton = $('waiting-block');
@@ -4586,6 +4613,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderGitHubStatus(github) {
     const githubLink = $('open-issue-on-github');
     githubLink.hidden = !github;
+    $('inspect-github-claim').hidden = !github;
     if (github) githubLink.href = github.url;
     else githubLink.removeAttribute('href');
     const githubStatus = $('github-workflow-status');
@@ -5459,7 +5487,46 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     projectHome.openIssuesTab();
   });
 
+  async function useSidebarIssueShortcut(link, playButton) {
+    const destination = new URL(link.href).searchParams;
+    let issueId = destination.get('issue');
+    const page = location.href;
+    if (playButton) {
+      if (state.pending) return;
+      playButton.disabled = true;
+    }
+    try {
+      if (!issueId) {
+        const result = await post('github-issues', {
+          action: 'open-workflow',
+          folder: destination.get('folder'),
+          number: Number(destination.get('githubIssue')),
+        });
+        issueId = result.issueId;
+      }
+      if (!playButton) {
+        if (page === location.href) navigateWorkspace({ issue: issueId, chat: 'issue' });
+        return;
+      }
+      const { result } = await readFlowSnapshot(issueId);
+      if (result.issue?.id !== issueId) return showError('This issue is unavailable.');
+      if (await playIssueRoute(result, playbackAction(result))) void load(true);
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      if (playButton) playButton.disabled = false;
+    }
+  }
+
   $('issue-list').addEventListener('click', (event) => {
+    const chat = event.target.closest('[data-sidebar-issue-chat]');
+    if (chat && view.isPlainClick(event)) {
+      event.preventDefault();
+      return void useSidebarIssueShortcut(chat);
+    }
+    const play = event.target.closest('[data-sidebar-issue-play]');
+    if (play && !play.disabled)
+      return void useSidebarIssueShortcut(play.parentElement.querySelector('[data-sidebar-issue-chat]'), play);
     const link = event.target.closest('a[data-issue], a[data-folder]');
     if (link && view.isPlainClick(event)) {
       event.preventDefault();
@@ -6213,22 +6280,66 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     toast('Issue closed.');
     return true;
   }
+  let reviewedGitHubClaim;
+  function showGitHubClaim(result) {
+    const { claim, ownedHere, canStopHere } = result ?? {};
+    reviewedGitHubClaim = claim;
+    $('github-claim-details').textContent = claim
+      ? `Run ${claim.runId} on ${claim.runner} holds this claim.`
+      : 'This issue has no run claim.';
+    $('github-claim-confirmation').hidden = !claim || ownedHere;
+    $('confirm-github-claim-clear').checked = false;
+    $('clear-github-claim').hidden = !claim || ownedHere;
+    $('clear-github-claim').disabled = true;
+    $('stop-claimed-run').hidden = !ownedHere || !canStopHere;
+  }
+  $('inspect-github-claim').addEventListener('click', async () => {
+    const issueId = state.issueId;
+    const result = await action('inspect-github-claim', { issueId }, { global: true });
+    if (!result || state.issueId !== issueId) return;
+    showGitHubClaim(result);
+    $('github-claim-dialog').showModal();
+  });
+  $('confirm-github-claim-clear').addEventListener('change', (event) => {
+    $('clear-github-claim').disabled = !event.target.checked;
+  });
+  $('clear-github-claim').addEventListener('click', async () => {
+    const confirmed = $('confirm-github-claim-clear').checked;
+    $('clear-github-claim').disabled = true;
+    const result = await action(
+      'clear-github-claim',
+      { issueId: state.issueId, oid: reviewedGitHubClaim.oid, confirmed },
+      { global: true }
+    );
+    if (result) showGitHubClaim(result);
+    else $('github-claim-dialog').close();
+  });
+  $('stop-claimed-run').addEventListener('click', async () => {
+    $('github-claim-dialog').close();
+    await action('stop');
+  });
   $('stop-queued-run').addEventListener('click', () => {
     void action('stop', { blockId: state.view?.runRequest?.blockId });
   });
+  function playIssueRoute(snapshot, mode) {
+    const blocker = playbackStartBlocker(snapshot);
+    if (blocker) return showError(blocker);
+    if (!['start', 'resume'].includes(mode)) return showError('This issue cannot start or resume right now.');
+    const { issue, flow } = snapshot;
+    const hasDraft = [...state.drafts].some(
+      ([key, values]) =>
+        key.startsWith(issue.id + '/') && Object.keys(values).some((field) => !['comment', 'newEdit'].includes(field))
+    );
+    if (hasDraft) return showError('Save your block settings before starting or resuming. Your drafts are still here.');
+    return action('play', { issueId: issue.id, revision: flow.revision }, { global: issue.id !== state.issueId });
+  }
+
   $('issue-playback').addEventListener('click', () => {
-    const mode = playbackAction(state.view?.flow?.blocks || []);
+    const mode = playbackAction();
     if (mode === 'pause') return void action('pause');
     if (mode === 'close') return openClosure();
     if (mode === 'archive') return void archiveIssueWithUiState(state.view.issue.id);
-    if (!['start', 'resume'].includes(mode)) return;
-    const hasDraft = [...state.drafts].some(
-      ([key, values]) =>
-        key.startsWith(state.issueId + '/') &&
-        Object.keys(values).some((field) => !['comment', 'newEdit'].includes(field))
-    );
-    if (hasDraft) return showError('Save your block settings before starting or resuming. Your drafts are still here.');
-    void action('play');
+    if (['start', 'resume'].includes(mode)) void playIssueRoute(state.view, mode);
   });
   function confirmRewind(title, warning = '') {
     return window.confirm(

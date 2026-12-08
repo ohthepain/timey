@@ -65,6 +65,25 @@ implementation evidence remain below.
   issues and count each issue closed during the period once, even if subsequently
   reopened. The interface identifies periods with incomplete closure history.
 
+## Closure and processing statistics
+
+Home shows all-time Fixed, Duplicate, and Won’t Do totals for the current
+project. Each dated closure counts once, including retained closures on
+reopened and archived issues. Closing an issue again records a new closure.
+
+The chart covers six completed reporting days and the current partial day.
+Each day starts at 6 a.m. in the computer’s time zone for local Factory.
+AWS runtimes use their region’s time zone. Set `FACTORY_AWS_REGION` on a
+hosted Factory runner that does not expose AWS runtime metadata.
+
+Processing minutes come from retained Work, TDD, and Edit attempts. A minute
+with overlapping attempts counts once. Factory records input waits on the
+attempt so waiting time counts only when another block is active. Waits answered
+before that history was recorded cannot be recovered. An interrupted attempt
+without a recorded end counts through its last saved activity. The chart divides
+each day’s active minutes by its Fixed closures and leaves a gap when the count
+is zero.
+
 ## Investigation lifecycle and repeated runs
 
 The user approved this revision on 2026-11-18. It supersedes the original

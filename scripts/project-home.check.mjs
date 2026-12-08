@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { gitFixture } from './git-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
@@ -13,6 +13,8 @@ import { digest } from './factory-ui/common.mjs';
 import { conversationMessages } from './factory-ui/conversation-store.mjs';
 import { moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { createIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
+import { projectReportingZone } from './factory-ui/project-reporting-days.mjs';
+import { finishInputWait, projectWorkHistory } from './factory-ui/project-work-intervals.mjs';
 
 function legacyFixture(t, options = {}) {
   const { root, git } = gitFixture(t, 'project-home-');
@@ -577,4 +579,86 @@ test('legacy compatibility, each new run resolves current defaults and branch ti
   const saved = f.investigations.issueView(created.issueId).runs.find(({ id }) => id === original.attemptId);
   assert.deepEqual(saved.settings, firstSettings);
   assert.equal(saved.revision, firstRevision);
+});
+
+test('Home closure activity uses the computer zone locally and the runtime region on AWS', () => {
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.equal(projectReportingZone({ AWS_REGION: 'ap-northeast-1' }), local);
+  assert.equal(
+    projectReportingZone({ AWS_REGION: 'eu-central-1', ECS_CONTAINER_METADATA_URI_V4: 'fixture' }),
+    'Europe/Berlin'
+  );
+  assert.equal(projectReportingZone({ FACTORY_AWS_REGION: 'ap-northeast-1' }), 'Asia/Tokyo');
+});
+
+test('Home closure activity uses elapsed time across daylight saving and caps active and abandoned attempts', (t) => {
+  const evidence = join(process.cwd(), '.issues/evidence');
+  mkdirSync(evidence, { recursive: true });
+  const root = mkdtempSync(join(evidence, 'home-closure-activity-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const timeZone = 'Europe/Berlin';
+  const id = '20261025-fixture';
+  const path = join(root, '.issues/flows', id, 'flow.json');
+  const attempt = {
+    id: 'active',
+    status: 'running',
+    startedAt: '2026-10-24T04:00:00Z',
+    inputRequestedAt: '2026-10-24T06:00:00Z',
+  };
+  finishInputWait(attempt, '2026-10-24T07:00:00Z');
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    JSON.stringify({
+      blocks: [
+        {
+          kind: 'work',
+          attempts: [
+            attempt,
+            {
+              id: 'abandoned',
+              status: 'running',
+              startedAt: '2026-10-22T04:00:00Z',
+              lastActiveAt: '2026-10-22T04:15:00Z',
+            },
+          ],
+        },
+        {
+          kind: 'publish',
+          attempts: [
+            {
+              status: 'completed',
+              startedAt: '2026-10-22T04:00:00Z',
+              endedAt: '2026-10-24T04:00:00Z',
+            },
+          ],
+        },
+      ],
+    })
+  );
+  writeFileSync(
+    join(root, '.issues', id + '.md'),
+    [
+      '---',
+      'title: Fixture',
+      'state: closed',
+      'closure_history:',
+      '  - { at: 2026-10-22T05:30:00Z, reason: fixed }',
+      '  - { at: 2026-10-25T04:30:00Z, reason: fixed }',
+      'closure: { at: 2026-10-25T05:00:00Z, reason: fixed }',
+      '---',
+    ].join('\n')
+  );
+  const flows = { service: {}, active: new Map([[id, { attemptId: attempt.id }]]) };
+  const stats = projectHomeStats(root, '2026-10-25T05:30:00Z', null, {
+    timeZone,
+    workHistory: projectWorkHistory(root, flows),
+  });
+  assert.equal(stats.closureTotals.fixed, 3);
+  assert.deepEqual(stats.reporting.days.slice(-4), [
+    { date: '2026-10-22', fixed: 1, averageMinutes: 15 },
+    { date: '2026-10-23', fixed: 0, averageMinutes: null },
+    { date: '2026-10-24', fixed: 1, averageMinutes: 1440 },
+    { date: '2026-10-25', fixed: 1, averageMinutes: 30 },
+  ]);
 });

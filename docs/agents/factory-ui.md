@@ -526,6 +526,12 @@ Reopen decisions made from the issue page are saved to GitHub.
 When delivery is confirmed, **Close** appears in the issue header, including
 for issues delivered through a Boss batch. Select it to review and confirm
 closure.
+Hover over an issue row inside a GitHub Issues or Factory Issues sidebar folder,
+or focus the row with the keyboard, to reveal **Chat** and **Play**. Chat opens
+that issue's conversation. Play starts or resumes its planned route on the
+current page and requires the same approvals as the issue's Start and Resume
+controls.
+
 **In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,
@@ -545,6 +551,22 @@ Factory refreshes the issue body and comments before each attempt and pins the
 inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place.
+
+Every manual and automatic GitHub issue run acquires a claim in the issue’s
+repository and reads it back before starting. The claim identifies the run and
+the Timey instance. It stays in place during pauses and approval waits. Timey
+releases it when the run finishes. If GitHub cannot confirm ownership, the run
+stays unstarted and Factory shows the reason.
+
+Use **Run claim** on the issue page to see the owner. After a crash, confirm the
+original run and its workers have stopped, then select **Clear claim**. If Issue
+settings also shows a retained attempt, recover that ownership first. Clearing
+the claim allows a subsequent start.
+
+GitHub credentials need Contents write access, and repository rules must permit
+Timey to create and delete the reserved `timey-issue-claims/*` branches. The
+claim commit contains a run ID and a runner identifier that includes the host
+name. These identifiers are visible to readers of the repository.
 
 Factory updates a single progress comment with run state, blockers, input requests,
 and GitHub links. Repository-native statuses are used when available. They do not

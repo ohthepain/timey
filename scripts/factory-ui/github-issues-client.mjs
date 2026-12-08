@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { redactValue } from './activity.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
 import { githubFetch } from './github-http.mjs';
+import { githubRunClaims } from './github-run-claim-transport.mjs';
 
 const apiOrigin = 'https://api.github.com';
 const gh = promisify(execFile);
@@ -203,6 +204,7 @@ function issueClient(repository, read, write) {
   const child = (number) => `${issue(number)}/sub_issue`;
   const subIssue = (id) => ({ sub_issue_id: issueNumber(id) });
   return {
+    ...githubRunClaims(repository, write),
     async list() {
       const all = await read(`${issues}?state=all&sort=created&direction=asc&per_page=100`, issueFields);
       return all.filter((entry) => !entry.pull_request);

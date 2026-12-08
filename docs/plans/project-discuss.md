@@ -70,6 +70,12 @@ authorizes this documentation update; it does not authorize implementation.
 - Each completed response offers one suggested next prompt based on that
   conversation. Generate it alongside the response, without separate background
   work. The person can accept it with Tab, type something else, or ignore it.
+- Project Discuss and chats opened from local notes also offer buttons based on
+  the latest completed reply. **Prototype** sends a request to build the specific
+  UI change discussed once it is clear enough to prototype. **Yes to all** sends
+  `Yes to all` when the assistant is waiting on multiple questions that can all
+  meaningfully be answered yes. Both buttons send immediately through chat, where
+  existing approval controls apply.
 - Switching tabs, changing conversations, or refreshing leaves existing responses
   running. Restore history and the draft on return. Only explicit Stop interrupts
   a chat response; issue operations remain independent.

@@ -2,6 +2,7 @@ import { FileReadCache } from './file-read-cache.mjs';
 import { basename } from 'node:path';
 import { parse } from 'yaml';
 import { listStoredIssues } from './issue-report-storage.mjs';
+import { projectReportingDays, projectReportingZone } from './project-reporting-days.mjs';
 
 const reportCaches = new Map();
 
@@ -31,7 +32,49 @@ function timestamp(value) {
   return Number.isFinite(result) ? result : null;
 }
 
-export function projectHomeStats(root, now = new Date(), historySince = null) {
+function closureIdentity(entry, at) {
+  return entry.review_id || JSON.stringify([at, entry.reason]);
+}
+
+function retainedHistory(history) {
+  return Array.isArray(history) ? history : [];
+}
+
+function recordedClosures({ id, closure, closure_history }, end) {
+  const history = retainedHistory(closure_history);
+  const records = new Map();
+  for (const entry of [...history, closure].filter(Boolean)) {
+    const at = timestamp(entry.at) ?? -Infinity;
+    if (at > end) continue;
+    records.set(closureIdentity(entry, at), { id, reason: entry.reason, at });
+  }
+  return [...records.values()];
+}
+
+function closureCount(closures, reason) {
+  return closures.filter((entry) => entry.reason === reason).length;
+}
+
+function dailyClosureStats(days, fixed, work) {
+  return days.map(({ date, from, until }, index) => {
+    const count = fixed.filter(
+      (at) => at >= from && (at < until || (index === days.length - 1 && at === until))
+    ).length;
+    const activeMs = work.reduce(
+      (total, [start, end]) => total + Math.max(0, Math.min(until, end) - Math.max(from, start)),
+      0
+    );
+    return { date, fixed: count, averageMinutes: count ? activeMs / (count * 60_000) : null };
+  });
+}
+
+function dailyReporting(closures, reports, end, { timeZone = projectReportingZone(), workHistory = () => [] }) {
+  const fixed = closures.filter(({ reason }) => reason === 'fixed').map(({ at }) => at);
+  const work = workHistory(reports, end);
+  return { timeZone, days: dailyClosureStats(projectReportingDays(end, timeZone), fixed, work) };
+}
+
+export function projectHomeStats(root, now = new Date(), historySince = null, options = {}) {
   const windowEnd = new Date(now).toISOString();
   const end = timestamp(windowEnd);
   const start = end - 7 * 24 * 60 * 60 * 1000;
@@ -40,16 +83,18 @@ export function projectHomeStats(root, now = new Date(), historySince = null) {
     const time = timestamp(value);
     return time !== null && time >= start && time <= end;
   };
-  const closedIds = new Set();
-  const coverage = timestamp(historySince);
-  const incompleteHistory = coverage === null || coverage > start;
-  for (const report of reports) {
-    const history = Array.isArray(report.closure_history) ? report.closure_history : [];
-    if ([...history, report.closure].some((entry) => entry && within(entry.at))) closedIds.add(report.id);
-  }
+  const closures = reports.flatMap((report) => recordedClosures(report, end));
+  const closureTotals = {
+    fixed: closureCount(closures, 'fixed'),
+    duplicate: closureCount(closures, 'duplicate'),
+    'wont-do': closureCount(closures, 'wont-do'),
+  };
+  const incompleteHistory = (timestamp(historySince) ?? Infinity) > start;
   return {
+    closureTotals,
+    reporting: dailyReporting(closures, reports, end, options),
     created: new Set(reports.filter((report) => within(report.created)).map(({ id }) => id)).size,
-    closed: closedIds.size,
+    closed: new Set(closures.filter(({ at }) => at >= start).map(({ id }) => id)).size,
     total: new Set(reports.map(({ id }) => id)).size,
     windowStart: new Date(start).toISOString(),
     windowEnd,
