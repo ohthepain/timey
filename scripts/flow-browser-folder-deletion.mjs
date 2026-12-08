@@ -43,6 +43,11 @@ async function readBlockedReasons(page, dialog, cancel, blocked) {
   return reasons;
 }
 
+async function assertDeletionSummary(dialog, summary) {
+  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).waitFor({ timeout: 60_000 });
+  assert.equal(await dialog.locator('#folder-delete-status').innerText(), summary);
+}
+
 export async function folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command }) {
   const folder = 'Delete selection fixture';
   const { id: folderId } = createIssueFolderSettings(project, folder);
@@ -100,7 +105,7 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     const firstReview = await eligibleTitles();
     assert.deepEqual(firstReview, [first.title]);
     await confirm.click();
-    await dialog.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    await assertDeletionSummary(dialog, 'Deleted 1 issue.');
     await dismiss.click();
     await checkbox(first).waitFor({ state: 'detached' });
     assert.deepEqual(
@@ -147,8 +152,7 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     service.lifecycleTasks.delete(busy.id);
     service.lifecycleTasks.set(changed.id, operation);
     await confirm.click();
-    await dialog.getByText('Deleted 3 issues.', { exact: true }).waitFor();
-    await dismiss.waitFor();
+    await assertDeletionSummary(dialog, 'Deleted 3 issues.');
     const kept = dialog.getByRole('listitem').filter({ hasText: changed.title });
     await kept.locator('summary').press('Enter');
     await kept.getByText(busy.reason, { exact: true }).waitFor();
@@ -174,7 +178,7 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     const single = page.getByRole('dialog', { name: 'Permanently delete issue', exact: true });
     await single.getByText(untouched.title, { exact: false }).waitFor();
     await single.getByRole('button', { name: 'Delete permanently', exact: true }).click();
-    await single.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    await assertDeletionSummary(single, 'Deleted 1 issue.');
     assert.equal(exists(untouched), false);
     writeFileSync(
       join(output, 'folder-delete-selection.json'),
@@ -201,8 +205,8 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
   } finally {
     service.lifecycleTasks.delete(busy.id);
     service.lifecycleTasks.delete(changed.id);
-    await page.goto('about:blank');
-    git(project, 'worktree', 'remove', checkout);
-    for (const { id } of issues.filter(exists)) await removeBrowserIssue(project, id);
   }
+  await page.goto('about:blank');
+  git(project, 'worktree', 'remove', checkout);
+  for (const { id } of issues.filter(exists)) await removeBrowserIssue(project, id);
 }

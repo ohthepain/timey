@@ -57,8 +57,10 @@ reasons for active work and workspace cleanup, and the exact confirmation list.
 It checks the saved reports after deleting a proposal and an open backlog issue
 from the same selection, including a proposal that becomes busy while the dialog
 is open.
-It waits for the dialog to finish refreshing the folder before opening the
-result's blocked reason by keyboard.
+The fixture gives each deletion up to 60 seconds to complete and refresh the
+folder. It checks the exact result before opening the blocked reason by
+keyboard. On failure it retains the disposable project for diagnosis, since
+cleanup could collide with a deletion still in progress.
 It also deletes a selected master and sub-issue together, preserves an unmanaged
 checkout, and deletes an open issue from its own page. The disposable browser
 fixture saves `folder-delete-selection.json` and screenshots of the review and
@@ -459,7 +461,9 @@ indented GitHub folder, opens the full Factory issue page with Flow, Chat,
 Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
 responses for refresh, edits, and moves. The scenario also changes the GitHub
 body and comments while the issue is open and checks the inputs retained by Start
-and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
+and Resume. It verifies hover reveals sidebar shortcuts, then hovers the row
+again after scrolling Play into view before clicking it. The focused GitHub
+workflow fixture covers refresh failures, closure,
 comment ownership, and progress on a repository issue with no GitHub Project.
 
 `node --test scripts/github-workflow-queue.check.mjs` races manual Start and

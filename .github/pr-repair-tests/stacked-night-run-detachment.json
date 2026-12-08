@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "Typed Night Run dependencies wait after stack detachment until independent delivery",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Typed Night Run dependencies (order Stacked Work and check the current destination before acceptance|wait after stack detachment until independent delivery)$",
+    "scripts/flow-stacked-master.check.mjs"
+  ],
+  "expectedTests": [
+    "Typed Night Run dependencies order Stacked Work and check the current destination before acceptance",
+    "Typed Night Run dependencies wait after stack detachment until independent delivery"
+  ],
+  "source": {
+    "attemptId": "1bb9fcb9-8224-4815-8ecf-20db1bb3442b",
+    "checkout": "6291fa8a016539a03ba6d831705f6b97f0a33d18",
+    "tree": "a5a2f4b1ade609695cb9d1af274411d9b691b69f"
+  }
+}
