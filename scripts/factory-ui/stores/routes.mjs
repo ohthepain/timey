@@ -190,7 +190,7 @@ export async function postgresDiskUsage(service, storeId) {
   const { root } = service;
   const store = readStoreConfig(root).stores.find(({ id }) => id === storeId);
   requireThat(store?.kind === 'postgres', 'Choose a configured Postgres store.');
-  const pool = createFactoryPool(store, { root });
+  const pool = createFactoryPool(store, { root, operation: 'Read Postgres disk usage' });
   try {
     const { rows } = await pool.query(
       `WITH table_sizes AS (

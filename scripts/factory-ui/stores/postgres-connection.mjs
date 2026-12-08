@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 import { recordMergePostgresFailure } from '../merge-store-failures.mjs';
 import pg from 'pg';
 import { createMonitoredPostgresPool } from '../../../src/server/postgres-pool.mjs';
-import { beginActivity, diagnosticContext } from '../diagnostic-activity.mjs';
+import { beginActivity, diagnosticContext, recordActivity } from '../diagnostic-activity.mjs';
 import { readProjectEnv } from '../project-env.mjs';
 import { storeUnavailable } from './availability.mjs';
 import { assertStore, storeError } from './providers/records.mjs';
@@ -30,6 +31,12 @@ const disconnectCodes = new Set([
 ]);
 const disconnectMessages = new Set(['Connection terminated', 'Connection terminated unexpectedly']);
 const networkCodes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET']);
+const databaseOperation = new AsyncLocalStorage();
+const slowPoolWaitMs = 250;
+
+export function withPostgresOperation(operation, run) {
+  return databaseOperation.run(operation, run);
+}
 
 function acquireFailureReason(code, message) {
   if (code === 'ETIMEDOUT') return 'connection-timeout';
@@ -120,7 +127,7 @@ function diagnosticAttempt(pool, root, foreground = false) {
   const started = performance.now();
   const finish = beginActivity('stores', 'Factory database', diagnosticContext(root));
   return (error) => {
-    const { postgresReason } = error;
+    const { postgresReason, databaseOperation, waitMs } = error;
     if (!postgresReason) return;
     const { totalCount, idleCount, waitingCount } = pool;
     if (foreground)
@@ -129,8 +136,55 @@ function diagnosticAttempt(pool, root, foreground = false) {
         totalCount,
         idleCount,
         waitingCount,
+        databaseOperation,
+        waitMs,
       });
-    finish('Failed', { reason: postgresReason, totalCount, idleCount, waitingCount });
+    if (postgresReason !== 'pool-timeout')
+      finish('Failed', { reason: postgresReason, totalCount, idleCount, waitingCount });
+  };
+}
+
+function acquisitionFailure(error, operation, waitMs) {
+  const failure = postgresFailure(error, true);
+  if (failure.postgresReason !== 'pool-timeout') return failure;
+  const explanation = `Factory timed out waiting for a free database connection while running "${operation}".`;
+  return Object.assign(failure, {
+    message: explanation,
+    postgresExplanation: explanation,
+    databaseOperation: operation,
+    waitMs,
+  });
+}
+
+function observeAcquisition(pool, root, operation, failures) {
+  const started = performance.now();
+  const startedAt = Date.now();
+  const scope = diagnosticContext(root);
+  const queued = pool.totalCount >= pool.options.max && pool.idleCount <= pool.waitingCount;
+  const recordWait = (status, reason, waitMs) => {
+    const { totalCount, idleCount, waitingCount } = pool;
+    recordActivity('stores', {
+      ...scope,
+      operation,
+      startedAt,
+      durationMs: waitMs,
+      waitMs,
+      status,
+      reason,
+      totalCount,
+      idleCount,
+      waitingCount,
+    });
+  };
+  const recordFailure = (error, waitMs) => {
+    const failure = acquisitionFailure(error, operation, waitMs);
+    failures.set(error, failure);
+    if (failure.postgresReason === 'pool-timeout') recordWait('Failed', 'pool-timeout', waitMs);
+  };
+  return (error) => {
+    const waitMs = performance.now() - started;
+    if (error) return recordFailure(error, waitMs);
+    if (queued && waitMs >= slowPoolWaitMs) recordWait('Completed', 'pool-wait', waitMs);
   };
 }
 
@@ -163,13 +217,26 @@ function checkedOutClient(client, query, recordFailure) {
   };
 }
 
-function safePool(options, root) {
-  const acquisitionErrors = new WeakSet();
+function safePool(options, root, defaultOperation = 'Access Factory database') {
+  const acquisitionErrors = new WeakMap();
   class FactoryPool extends pg.Pool {
     connect(callback) {
-      if (!callback) return super.connect();
+      const operation = databaseOperation.getStore() ?? defaultOperation;
+      const finish = observeAcquisition(this, root, operation, acquisitionErrors);
+      if (!callback) {
+        return super.connect().then(
+          (client) => {
+            finish();
+            return client;
+          },
+          (error) => {
+            finish(error);
+            throw error;
+          }
+        );
+      }
       return super.connect((error, client, release) => {
-        if (error) acquisitionErrors.add(error);
+        finish(error);
         return callback(error, client, release);
       });
     }
@@ -188,7 +255,7 @@ function safePool(options, root) {
     try {
       return await target.query(...args);
     } catch (error) {
-      const failure = postgresFailure(error, acquisitionErrors.has(error));
+      const failure = acquisitionErrors.get(error) ?? postgresFailure(error, false);
       record(failure);
       throw failure;
     }
@@ -203,7 +270,7 @@ function safePool(options, root) {
       try {
         client = await pool.connect();
       } catch (error) {
-        const failure = postgresFailure(error, true);
+        const failure = acquisitionErrors.get(error) ?? postgresFailure(error, true);
         record(failure);
         throw failure;
       }
@@ -215,13 +282,14 @@ function safePool(options, root) {
   };
 }
 
-export function createFactoryPool(config = {}, { root }) {
-  return safePool(connection(config, root).options, root);
+export function createFactoryPool(config = {}, { root, operation }) {
+  return safePool(connection(config, root).options, root, operation);
 }
 
 export async function testFactoryDatabaseServer({ root, config = {} }) {
   const { options, database } = connection(config, root);
-  const target = safePool(options, root);
+  const operation = 'Test Postgres server connection';
+  const target = safePool(options, root, operation);
   try {
     await target.query('SELECT 1');
     return { database, exists: true };
@@ -230,7 +298,7 @@ export async function testFactoryDatabaseServer({ root, config = {} }) {
   } finally {
     await target.end();
   }
-  const maintenance = safePool({ ...options, database: 'postgres' }, root);
+  const maintenance = safePool({ ...options, database: 'postgres' }, root, operation);
   try {
     await maintenance.query('SELECT 1');
     return { database, exists: false };
@@ -250,7 +318,8 @@ function databaseCreateFailure(error) {
 
 export async function ensureFactoryDatabase({ root, config = {} }) {
   const { options, database } = connection(config, root);
-  const target = safePool(options, root);
+  const operation = 'Create Factory database';
+  const target = safePool(options, root, operation);
   try {
     await target.query('SELECT 1');
     return { created: false, database };
@@ -259,7 +328,7 @@ export async function ensureFactoryDatabase({ root, config = {} }) {
   } finally {
     await target.end();
   }
-  const maintenance = safePool({ ...options, database: 'postgres' }, root);
+  const maintenance = safePool({ ...options, database: 'postgres' }, root, operation);
   try {
     const existing = await maintenance.query('SELECT 1 FROM pg_database WHERE datname = $1', [database]);
     if (existing.rowCount) return { created: false, database };
