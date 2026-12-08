@@ -247,8 +247,8 @@ async function checkAutoRestartSetting(page, screenshot) {
   assert.equal(await dialog.locator('[data-settings-page]').first().getAttribute('aria-current'), 'page');
   assert.equal(await toggle.isChecked(), false);
   const help = await dialog.locator('#auto-restart-help').innerText();
-  assert.match(help, /checks GitHub’s approval policy before merging/);
-  assert.match(help, /restarts after all batches for that branch have merged and its queues are clear/);
+  assert.match(help, /drains running work and restarts/);
+  assert.match(help, /installed checkout contains the confirmed issue or batch merge on its target branch/);
   await toggle.check();
   await clickSave(dialog);
   await page.reload();
@@ -263,7 +263,7 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
   const controller = service.autoRestart;
   const banner = page.locator('#auto-restart-banner');
   const message = banner.getByRole('status');
-  const button = banner.getByRole('button', { name: 'Retry checkout update' });
+  const button = banner.getByRole('button', { name: 'Retry restart' });
   const branch = 'dev';
   const reason = 'The Factory checkout has local changes. Preserve them before retrying.';
   let state = null;
@@ -287,7 +287,7 @@ export async function autoRestartBrowserChecks({ page, service, screenshot, outp
     assert.ok(instance);
     assert.equal(await banner.isVisible(), false);
     change('pending');
-    await message.filter({ hasText: 'Waiting for Boss to be idle.' }).waitFor();
+    await message.filter({ hasText: 'Waiting for the confirmed merge in the Factory checkout.' }).waitFor();
     assert.equal(await button.isVisible(), false);
     const pending = await message.innerText();
     await screenshot('boss-auto-restart-pending');

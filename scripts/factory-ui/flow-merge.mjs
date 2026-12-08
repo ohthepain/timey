@@ -1,7 +1,7 @@
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { deliveryProofRevisions, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
-import { usesBossBatches } from './boss-batches.mjs';
+import { batchFinalBranch, usesBossBatches } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
@@ -19,16 +19,15 @@ import {
   saveBatchRepairExpectation,
   savedBatchRepairExpectation,
 } from './boss-batch-github.mjs';
-import { isolateBatchFailure, passedBatchChecks, removeInheritedDeferrals } from './boss-batch-isolation.mjs';
-import { recordBatchMergeStart, recordDeliveryMessage } from './boss-chat.mjs';
 import {
-  assignmentFor,
-  BossDelivery,
-  deferBatchContributions,
-  deliverBatch,
-  priorUndeliveredDeferrals,
-  waitForBoss,
-} from './boss-delivery.mjs';
+  isolateBatchFailure,
+  passedBatchChecks,
+  projectBatchHead,
+  projectRolledContribution,
+  usedRolledContribution,
+} from './boss-batch-isolation.mjs';
+import { recordBatchMergeStart, recordDeliveryMessage } from './boss-chat.mjs';
+import { assignmentFor, BossDelivery, deferBatchContributions, deliverBatch, waitForBoss } from './boss-delivery.mjs';
 import { authorizeBossRepairMerge } from './boss-repair-issue.mjs';
 import { stackedMergeBase } from './stacked-master.mjs';
 import {
@@ -71,7 +70,7 @@ import {
 } from './flow-repair-evidence.mjs';
 import { githubCheckRuns, mergeCICheckpoint } from './flow-ci-evidence.mjs';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -959,14 +958,18 @@ async function updateProtectedBatch(ctx, workspace, provider, pr, invoke, state)
 }
 
 function stageProtectedCandidate(ctx, workspace, provider, pr, invoke, state) {
-  if (!state.batchFinal || pr.head.sha === state.candidate.head) return;
+  if ([!requiresProtectedBatchUpdate(state), pr.head.sha === state.candidate.head].some(Boolean)) return;
   return updateProtectedBatch(ctx, workspace, provider, pr, invoke, state);
 }
 
 async function stageMergeCandidate(ctx, workspace, provider, pr, invoke, state) {
-  if (state.batchFinal) return;
+  if (requiresProtectedBatchUpdate(state)) return;
   await pushMergeCandidate(ctx, workspace, provider, pr, invoke, state);
   if (pr.head.sha !== state.candidate.head) throw pending('Waiting for GitHub to observe the pushed PR commit.');
+}
+
+function requiresProtectedBatchUpdate({ batchFinal, workspaceBranch }) {
+  return batchFinal && !independentBatchWorkspace(batchFinal, workspaceBranch);
 }
 
 function acknowledgePRHead(state, pr) {
@@ -1281,13 +1284,15 @@ function requireMergeBranch(workspace) {
 async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
   requireMergeBranch(workspace);
   const target = await fetchTarget(ctx, workspace, invoke, state, { head: headOf(workspace), tree: treeOf(workspace) });
-  if (state.batch && ctx.flow.bossContribution)
+  const moved = rolledContributionBase(ctx, state, workspace);
+  if (state.batch && ctx.flow.bossContribution && !moved)
     requireThat(
       includesCommit(workspace, target, workspace.base),
       'The assigned batch no longer contains the original Work base. Reconcile the contribution before publishing.'
     );
   state.comparisonTarget = target;
   const prepare = async () => {
+    await projectMovedContribution(ctx, workspace, invoke, moved, target);
     const prepareDependencies = (logFolder) => prepareBatchSync(ctx, workspace, state, execute, logFolder);
     await synchronize(workspace, target, invoke, prepareDependencies, state);
     const head = headOf(workspace);
@@ -1298,6 +1303,29 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
   state.candidate = await state.timing.measure('candidate-preparation', basis, prepare);
   state.timing.candidate(timingOf(state.candidate));
   return state.candidate;
+}
+
+function rolledContributionBase(ctx, state, workspace) {
+  if (!state.batch) return;
+  const { bossContribution = { branch: state.batch.branch } } = ctx.flow;
+  const published = parkedContributionTarget(ctx.block, state);
+  if (published) return published;
+  if (bossContribution.branch !== state.batch.branch) return workspace.base;
+}
+
+function parkedContributionTarget(block, { sourcePR, boss }) {
+  if (!sourcePR || sourcePR.base.ref === boss.scope.branch) return;
+  const parked = block.attempts.findLast(({ result = {} }) => result.head === sourcePR.head.sha);
+  return parked && parked.result.target;
+}
+
+async function projectMovedContribution(ctx, workspace, invoke, moved, target) {
+  if ([!moved, pendingIssueMerge(workspace.checkout)].some(Boolean)) return;
+  const head = headOf(workspace);
+  const projected = projectRolledContribution(workspace.checkout, ctx.issue.id, moved, head, target);
+  if (head === projected) return;
+  requireCleanCandidate(workspace, head);
+  await invoke('git', ['merge', '--ff-only', projected]);
 }
 
 async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
@@ -1786,8 +1814,14 @@ async function finishMerge(ctx, state, provider, workspace, outcome, observed = 
 async function reportBatchPullRequest(ctx, state, pr) {
   if (!state.batchFinal || state.reportedBatchPR === pr.number) return;
   await recordBatchMergeStart(state.boss, state.batchFinal, pr.number);
-  ctx.onMergePullRequest?.({ number: pr.number, url: pr.html_url, title: pr.title });
+  ctx.onMergePullRequest?.(batchPullRequestLink(state, pr));
   state.reportedBatchPR = pr.number;
+}
+
+function batchPullRequestLink(state, pr) {
+  const link = { number: pr.number, url: pr.html_url, title: pr.title };
+  if (independentBatchWorkspace(state.batchFinal, pr.head.ref)) link.sourceBranch = pr.head.ref;
+  return link;
 }
 
 async function reviewMerge(service, ctx, workspace, provider, pr, invoke, options, state, originalHead) {
@@ -1801,7 +1835,6 @@ async function reviewMerge(service, ctx, workspace, provider, pr, invoke, option
   await installBatchRebuild(workspace, invoke, state.batchFinal);
   state.pullRequest = repairPullRequest(provider, pr);
   await updateMergeCandidate(ctx, workspace, invoke, state, options.execute);
-  await updateInheritedBatchCandidate(ctx, workspace, invoke, state);
   const outcome = await advanceMerge(service, ctx, workspace, provider, pr, invoke, options, state);
   if (outcome) return finishMerge(ctx, state, provider, workspace, outcome);
 }
@@ -1819,7 +1852,6 @@ async function publishVerifiedBatch(service, ctx, workspace, provider, invoke, o
   await adoptBatchHead(ctx, workspace, { head: { sha: remoteHead } }, invoke, state);
   await installBatchRebuild(workspace, invoke, state.batchFinal);
   await updateMergeCandidate(ctx, workspace, invoke, state, options.execute);
-  await updateInheritedBatchCandidate(ctx, workspace, invoke, state);
   await checkLocalMergeEvidence(service, ctx, workspace, options, state);
   const { head } = state.candidate;
   if (head !== remoteHead)
@@ -1900,26 +1932,6 @@ function publishVerifiedPR(ctx, workspace, provider, state, validate) {
   );
 }
 
-async function updateInheritedBatchCandidate(ctx, workspace, invoke, state) {
-  if (!state.batchFinal) return;
-  ctx.signal.throwIfAborted();
-  const { candidate, batchFinal, inheritedDeferrals } = state;
-  const entries = inheritedDeferrals
-    .filter(([id, entry]) => inheritsDeferral(workspace, batchFinal, id, entry))
-    .map(([id, { contribution }]) => [id, contribution]);
-  const head = removeInheritedDeferrals(workspace.checkout, candidate, entries);
-  if (head === candidate.head) return;
-  await invoke('git', ['merge', '--ff-only', head]);
-  state.candidate = { ...candidate, head, tree: treeOf(workspace) };
-  state.timing.candidate(timingOf(state.candidate));
-}
-
-function inheritsDeferral(workspace, batch, id, { contribution }) {
-  return (
-    batch.base && !Object.hasOwn(batch.included, id) && includesCommit(workspace, batch.base, contribution.revision)
-  );
-}
-
 async function requireOpenMergePR(workspace, provider, pr, target) {
   requireThat(pr.state === 'open' && !pr.draft, 'Open the PR and mark it ready for review on GitHub.');
   await assertPublicationIdle(provider, pr, workspace.branch, target);
@@ -1950,12 +1962,20 @@ function canIsolateFailure(ctx, error, stop) {
 }
 
 async function installBatchRebuild(workspace, invoke, batch) {
-  const rebuild = batch?.rebuilds?.at(-1);
+  const rebuild = latestApplicableBatchRebuild(workspace, batch);
   if (!rebuild) return;
   const head = headOf(workspace);
   if (includesCommit(workspace, head, rebuild.rebuilt)) return;
   requireCleanCandidate(workspace, rebuild.failure.head);
   await invoke('git', ['merge', '--ff-only', rebuild.rebuilt]);
+}
+
+function latestApplicableBatchRebuild(workspace, batch = {}) {
+  const { rebuilds = [] } = batch;
+  const rebuild = rebuilds.at(-1);
+  if (!rebuild) return;
+  if (!independentBatchWorkspace(batch, workspace.branch)) return rebuild;
+  if (includesCommit(workspace, rebuild.failure.head, workspace.base)) return rebuild;
 }
 
 function batchFailure(error, candidate) {
@@ -2249,11 +2269,91 @@ async function retainMergeTiming(timing, execute) {
   }
 }
 
+function needsIndependentBatchSource(batch = {}) {
+  const { base, included = {}, delivery } = batch;
+  return [!delivery, [base, Object.values(included).some(({ projected }) => projected)].some(Boolean)].every(Boolean);
+}
+
+function independentBatchWorkspace(batch, branch) {
+  return batch && branch === batchFinalBranch(batch.id);
+}
+
+async function prepareIndependentBatchSource(service, ctx, workspace, batch, provider, options, log) {
+  if ([!needsIndependentBatchSource(batch), independentBatchWorkspace(batch, workspace.branch)].some(Boolean))
+    return workspace;
+  if (await alreadyMergedBatchSource(provider, workspace, ctx.flow)) return workspace;
+  const next = await independentBatchCheckout(service, ctx, workspace, batch, provider.config.repository, options, log);
+  await ctx.onWorkspace?.(next);
+  return next;
+}
+
+async function alreadyMergedBatchSource(provider, workspace, flow) {
+  const pr = await mergePRLookup(provider, workspace, flow)();
+  return Boolean(pr?.merged_at);
+}
+
+async function independentBatchCheckout(service, ctx, workspace, batch, repository, options, log) {
+  const checkout = join(service.root, '.issues/issue-work', batch.issue + '-final');
+  const branch = batchFinalBranch(batch.id);
+  const { root } = service;
+  assertFlowRemote(workspace, deliveryTarget(ctx.flow).remote, repository, 'fetch');
+  service.guard(root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
+  if (!existsSync(checkout))
+    await createIndependentBatchCheckout(ctx, workspace, { checkout, branch }, batch, options, log);
+  requireIndependentBatchCheckout(workspace, { checkout, branch });
+  const base = git(
+    checkout,
+    'log',
+    'HEAD',
+    '--first-parent',
+    '-1',
+    '--format=%H',
+    '--fixed-strings',
+    '--grep=Prepare isolated Boss batch ' + batch.id
+  );
+  requireThat(base, 'The independently prepared batch checkout has no replay commit.');
+  return { checkout, branch, base };
+}
+
+function requireIndependentBatchCheckout(original, workspace) {
+  requireMergeBranch(workspace);
+  const top = git(workspace.checkout, 'rev-parse', '--show-toplevel');
+  const common = ({ checkout }) => git(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  requireThat(
+    [top === realpathSync(workspace.checkout), common(original) === common(workspace)].every(Boolean),
+    'The final Boss batch checkout must be a worktree of the batch repository.'
+  );
+}
+
+async function createIndependentBatchCheckout(ctx, workspace, { checkout, branch }, batch, options, log) {
+  const existing = git(workspace.checkout, 'for-each-ref', '--format=%(refname)', 'refs/heads/' + branch);
+  if (existing === 'refs/heads/' + branch) {
+    git(workspace.checkout, 'worktree', 'add', checkout, branch);
+    return;
+  }
+  const target = await fetchIssueTarget(workspace.checkout, deliveryTarget(ctx.flow), (command, args) =>
+    mergeCommand(options.execute, {
+      command,
+      args,
+      cwd: workspace.checkout,
+      log,
+      signal: ctx.signal,
+      onProgress: ctx.onProgress,
+    })
+  );
+  const { head, conflict } = projectBatchHead(workspace.checkout, batch, target);
+  if (conflict) ctx.onProgress(conflict + '\n', true);
+  ctx.signal.throwIfAborted();
+  mkdirSync(join(checkout, '..'), { recursive: true });
+  git(workspace.checkout, 'worktree', 'add', '-b', branch, checkout, head);
+}
+
 async function executeMergeFlow(service, ctx, workspace, folder, options, source, delivery) {
   const { connection, workflow, boss, contribution, finalBatch, timing } = delivery;
   const { batch, deferred: rejoin, sourcePR } = contribution;
   const provider = mergeGitHubProvider(source, ctx, connection);
   const log = join(folder, 'merge.log');
+  workspace = await prepareIndependentBatchSource(service, ctx, workspace, finalBatch, provider, options, log);
   const invoke = (command, args) =>
     mergeCommand(options.execute, {
       command,
@@ -2305,7 +2405,6 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
   try {
     state.bossContributions = await finalBatchContributions(service, finalBatch);
     await checkFinalPrerequisites(boss, ctx, finalBatch);
-    state.inheritedDeferrals = await inheritedDeferrals(boss, finalBatch);
     state.originalHead = headOf(workspace);
     state.conflicts.validatePriorResolutions(workspace.checkout, state.originalHead);
     state.stackBase = requireStackMergeLineage(ctx, workspace, state.originalHead);
@@ -2327,10 +2426,6 @@ function finishMergeAttempt(service, ctx, state, provider, workspace, pr, outcom
   if (!pr || ctx.block.kind === 'publish')
     return { ...outcome, evidence: mergeEvidence(state, log), workspace: { ...workspace, pr: pr?.number } };
   return completeMergeResult(service, ctx, state, provider, workspace, pr, outcome, log);
-}
-
-async function inheritedDeferrals(boss, batch) {
-  if (batch) return priorUndeliveredDeferrals(boss, batch.issue);
 }
 
 function finalBatchContributions(service, batch) {
@@ -2355,15 +2450,19 @@ async function completeBatchMerge(state, ctx, workspace, provider, completed, ou
     );
   }
   await recordRejoinedContribution(provider, state.rejoinProof, result);
-  recordBatchContribution(state, ctx, outcome);
+  recordBatchContribution(state, ctx, workspace, outcome);
   return completed(state.pr, outcome);
 }
 
-function recordBatchContribution(state, ctx, outcome) {
+function recordBatchContribution(state, ctx, { checkout }, outcome) {
   const { batch } = state;
   if (!batch) return;
   const { result } = outcome;
-  result.batch = { issue: batch.issue, branch: batch.branch };
+  result.batch = {
+    issue: batch.issue,
+    branch: batch.branch,
+    ...(usedRolledContribution(checkout, ctx.issue.id, result.head) && { projected: true }),
+  };
   result.repaired = state.repairHistory.hasRepairs;
   outcome.summary = 'Integrated into the Boss batch.';
   retainBossDeliveryTiming(state, [
@@ -2410,7 +2509,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
   try {
     await timing.measure('boss-reconciliation', undefined, async () => {
       await reconcileBossAdmission(boss, ctx, source, workspace, lookup);
-      await requireFinalBatch(boss, ctx, workspace);
+      await requireFinalBatch(boss, ctx, workspace, { beforeAdmission: true });
     });
     const request = {
       issueId: ctx.issue.id,
@@ -2536,18 +2635,21 @@ function authorizeBatchAssignment(service, ctx, workspace, provider) {
   service.guard(service.root, { id: ctx.attempt.id, issues: [ctx.issue.id] }, 'implement', workspace.base);
 }
 
-async function requireFinalBatch(boss, ctx, workspace) {
+async function requireFinalBatch(boss, ctx, workspace, { beforeAdmission = false } = {}) {
   if (!ctx.flow.bossBatch) return;
-  const batch = await boss.batch(ctx.issue.id, { final: true });
+  const batch = (await boss.batch(ctx.issue.id, { final: true })) ?? {};
   requireThat(
-    batch?.sealedAt && ownsBatchWorkspace(batch, ctx.flow.bossBatch, workspace.branch),
-    'Earlier Boss batches must finish before this sealed batch can merge from its saved branch.'
+    [
+      [beforeAdmission, batch.sealedAt].some(Boolean),
+      ownsBatchWorkspace(batch, ctx.flow.bossBatch, workspace.branch),
+    ].every(Boolean),
+    'This Boss batch is not ready to merge from its saved branch.'
   );
   return batch;
 }
 
 function ownsBatchWorkspace(batch, id, branch) {
-  return batch.id === id && batch.branch === branch;
+  return batch.id === id && [batch.branch, batchFinalBranch(id)].includes(branch);
 }
 
 function withBatchTarget(ctx, branch) {
@@ -2585,6 +2687,8 @@ function queueBossRestart(autoRestart, scope, ctx, { revision }) {
       ...scope,
       remote: deliveryTarget(ctx.flow).remote,
       id: ctx.attempt.id,
+      source: ctx.flow.bossBatch ? 'batch' : 'issue',
+      trigger: ctx.flow.bossBatch ?? ctx.issue.id,
       revision,
     });
   } catch (error) {
@@ -2614,22 +2718,28 @@ async function reconcileBossAdmission(boss, ctx, provider, workspace, lookup) {
 }
 
 export async function reconcileInterruptedBossBatch(flows, stores, flow, owner) {
-  const workspace = flow.workspace;
-  requireThat(workspace?.branch, 'The interrupted Boss batch has no saved source branch.');
-  const provider = flows.deliveryProvider(flow, workspace);
-  const { branch } = deliveryTarget(flow);
-  const boss = new BossDelivery(stores.coordination, provider.config.repository, branch);
-  const batch = await boss.batch(owner.issueId);
-  requireThat(
-    [batch?.sealedAt, batch && ownsBatchWorkspace(batch, flow.bossBatch, workspace.branch)].every(Boolean),
-    'The saved Boss batch or its source branch changed.'
-  );
+  const { workspace, provider, boss, batch } = await interruptedBossBatch(flows, stores, flow, owner.issueId);
+  if (!batch.sealedAt) return boss.recover(owner.attemptId, () => 'unknown');
   const target = await stores.coordination.get(boss.key);
   const write = target?.value.writes[owner.attemptId];
   const pr = await interruptedBatchPR(provider, workspace, flow, batch, write);
   const result = await observeInterruptedBatch({ boss, batch, provider, flow, pr, write }, flows.service.root);
   await boss.recover(owner.attemptId, () => result ?? 'rejected');
   return result;
+}
+
+async function interruptedBossBatch(flows, stores, flow, issueId) {
+  const workspace = flow.workspace;
+  requireThat(workspace?.branch, 'The interrupted Boss batch has no saved source branch.');
+  const provider = flows.deliveryProvider(flow, workspace);
+  const { branch } = deliveryTarget(flow);
+  const boss = new BossDelivery(stores.coordination, provider.config.repository, branch);
+  const batch = await boss.batch(issueId);
+  requireThat(
+    batch && ownsBatchWorkspace(batch, flow.bossBatch, workspace.branch),
+    'The saved Boss batch or its source branch changed.'
+  );
+  return { workspace, provider, boss, batch };
 }
 
 export async function reconcileStoppedBossWrite(boss, provider, flow, entry, write) {
@@ -2839,8 +2949,11 @@ function reviewOrPublishResult(service, ctx, workspace, provider, invoke, option
 }
 
 function batchPublicationAction(flow, state) {
-  if (state.batchFinal) return publishVerifiedBatch;
-  if (state.batch && flow.bossContribution) return publishVerifiedContribution;
+  if (state.batchFinal)
+    return independentBatchWorkspace(state.batchFinal, state.workspaceBranch)
+      ? publishVerifiedContribution
+      : publishVerifiedBatch;
+  if ([state.batch, flow.bossContribution].every(Boolean)) return publishVerifiedContribution;
 }
 
 function pendingRepairReplay(workspace, repair) {

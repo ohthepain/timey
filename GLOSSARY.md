@@ -331,7 +331,9 @@ candidate to a managed repository and target branch.
 
 **Boss batch**:
 A temporary integration branch and the issues that merged into it. A new
-contribution saves its Work starting commit from this branch. An issue
+contribution saves its Work starting commit from this branch. Boss seals
+the batch when its final Merge takes the delivery slot, freezing membership
+and proof. Each batch delivers against the current target independently. An issue
 is **Integrated** once its PR lands on this branch and **Delivered** once
 the verified batch PR lands on the managed target. The batch issue keeps
 the final PR, delivery receipt, and Retro in the Boss folder.

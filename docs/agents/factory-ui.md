@@ -1,23 +1,21 @@
 # Local factory UI
 
 The Factory settings gear opens **General** first. **Auto-restart** is off by
-default. Switch it on and save to restart this Factory after Boss finishes
-delivery to a target branch. The pending banner shows what Factory is waiting
-for. Factory waits until every batch with contributions for that branch has a
-confirmed delivery and the branch has no outstanding issues, Run requests,
-merge queue entries, or unresolved merge writes. Issues already delivered to
-the target can stay open for acceptance. Once the branch is clear and Factory
-is idle, Factory fast-forwards its installed checkout on that branch to the
-latest confirmed batch merge. Boss speaks on the Factory host before shutdown
-and again after the replacement is listening. Speech uses `say` on macOS and
-`espeak` on other hosts.
-A blocked update keeps Factory running. The banner explains the blocker and
-offers **Retry checkout update** after it is resolved. If the checkout has
-local changes, save those changes before retrying. If Git has an unfinished
-operation, inspect it in the installed checkout. An automatic restart clears
-the requests for the updated target. Use **Restart server** to clear all saved
-Auto-restart requests on the current checkout, including at the same revision.
-Future Boss merges can still request a restart when Auto-restart is on.
+default. When you enable it, a confirmed Boss issue or final batch merge records
+a restart request for that merge revision and destination branch. The pending
+banner appears while the installed Factory checkout still needs the revision.
+Other issues and batches can continue during that wait.
+
+Update the installed checkout on the destination branch. Once it contains the
+confirmed merge, Factory pauses new Flow blocks and lets active work finish.
+Boss speaks on the Factory host before shutdown and after the replacement passes
+its health and revision checks. Speech uses `say` on macOS and `espeak` on other
+hosts. If local changes block the restart, preserve them before choosing
+**Retry restart**.
+
+**Restart server** pauses new Flow blocks immediately and restarts after active
+work finishes. Both restart paths preserve pending Run requests and continue
+playing routes from their saved Flow progress after verification.
 
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
