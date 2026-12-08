@@ -834,7 +834,9 @@ directory. A failure in any shard fails the assembled verification.
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its
-exported source and dependency copies. The original suite retains its full
+exported source and dependency copies. An execution preflight or listener
+diagnostic prevents a repair handoff. Permission text inside an assertion dump
+stays part of the test failure evidence. The original suite retains its full
 report. Checks that finish during repair stay with that suite in the repair
 history. After the original suite and repair finish, Factory replays applicable
 focused checks and requires full verification of the repaired candidate before

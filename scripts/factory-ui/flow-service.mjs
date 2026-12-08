@@ -2360,13 +2360,17 @@ class IssueFlows {
       }
       await this.start(issue, flow, { blockId: next.id, action: needsRetry ? 'continue' : 'start' }, catalog, 'play');
     } catch (error) {
-      if (error.code === 'FACTORY_ADMISSION_PAUSED') {
-        if (admitted) throw error;
-        return;
-      }
-      await this.rememberBlockingFailure({ issueId, blockId: blockedBlock?.id, action: 'play' }, error);
-      this.pauseAutoplay(issueId, redactValue(error.message));
+      await this.handleAutoplayFailure(issueId, blockedBlock, admitted, error);
     }
+  }
+  async handleAutoplayFailure(issueId, blockedBlock, admitted, error) {
+    if (error.code === 'FACTORY_ADMISSION_PAUSED') {
+      if (admitted) throw error;
+      if (error.manualPause) this.pauseAutoplay(issueId, error.message);
+      return;
+    }
+    await this.rememberBlockingFailure({ issueId, blockId: blockedBlock?.id, action: 'play' }, error);
+    this.pauseAutoplay(issueId, redactValue(error.message));
   }
   async finishGitHubRoute(issue, reason) {
     const held = this.githubClaims.local(issue);
