@@ -60,6 +60,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   const initialDestination = readDestination();
   const savedInboxFilters = readInboxFilters();
+  const progressTabs = { commentary: 'Codex commentary', 'full-output': 'Full output' };
+  const savedProgressTab = view.read('block-progress-tab', 'commentary');
   const state = {
     index: { issues: [], folders: [], catalog: [] },
     view: null,
@@ -75,6 +77,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     sidebarWidth: null,
     inspectorWidth: null,
     tab: 'details',
+    progressTab: Object.hasOwn(progressTabs, savedProgressTab) ? savedProgressTab : 'commentary',
+    showBlockErrorOutput: false,
     search: '',
     badgeFilter: Object.hasOwn(window.issueGroupUI.badgeLabels, savedInboxFilters.badge) ? savedInboxFilters.badge : '',
     attentionFirst: savedInboxFilters.attentionFirst === true,
@@ -1476,6 +1480,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function restoreWorkspace({ reveal = false } = {}) {
+    state.showBlockErrorOutput = false;
     markdownEditor.close();
     finishInitialPreview();
     const { issue, block, folder, fileFolder, projectTab } = readDestination();
@@ -3854,6 +3859,36 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<p class="inline-empty">${published ? `PR #${escape(published)} has been published. Run Merge to check it.` : 'This block has not run yet. Review its inputs before starting.'}</p>`;
   }
 
+  function blockCommentary(attempt) {
+    const updates = (attempt.chatActivity || []).filter((entry) => entry.commentary);
+    const summary = !runningStatuses.has(attempt.status) && attempt.summary;
+    const feedback = !updates.length && attemptFeedback(attempt);
+    const messages = updates.map(
+      ({ id, text }) => `<p class="detail-copy" data-view-key="${escape(id)}">${escape(text)}</p>`
+    );
+    if (feedback) messages.push(`<p class="detail-copy">${escape(feedback)}</p>`);
+    return (
+      (summary ? `<p class="detail-copy" data-progress-summary>${escape(summary)}</p>` : '') +
+      `<div role="log" aria-label="Commentary updates">${messages.join('') || (summary ? '' : '<p class="inline-empty">No Codex commentary yet.</p>')}</div>`
+    );
+  }
+
+  function blockProgressSection(block, last, attempts) {
+    const output = blockProgress(block, last, attempts, attempts.at(-1)?.supersededByPR);
+    const previous = last ? attempts.slice(0, -1) : attempts;
+    const tab = state.showBlockErrorOutput ? 'full-output' : state.progressTab;
+    const tabs = Object.entries(progressTabs).map(
+      ([id, label]) =>
+        `<button type="button" role="tab" id="progress-tab-${id}" aria-controls="progress-panel-${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}" data-progress-tab="${id}">${label}</button>`
+    );
+    const history = previous.length
+      ? `<details class="attempt-history" data-preserve="attempt-history"><summary>${previous.length} earlier ${previous.length === 1 ? 'attempt' : 'attempts'}</summary>${previous.map((attempt, index) => attemptCard(attempt, index, block.kind === 'merge')).join('')}</details>`
+      : '';
+    const panel = (id, content) =>
+      `<div role="tabpanel" id="progress-panel-${id}" aria-labelledby="progress-tab-${id}" tabindex="0"${id === tab ? '' : ' hidden'}>${content}</div>`;
+    return `<section class="detail-section"><div class="section-label">${isRunning(block) ? 'Current progress' : 'Progress'}<span data-ui-value="Status comes from the saved block.">${escape(statusText(status(block), last))}</span></div><div class="inspector-tabs" role="tablist" aria-label="Progress">${tabs.join('')}</div>${panel('commentary', last ? blockCommentary(last) : tab === 'commentary' ? output : '')}${panel('full-output', (last || tab === 'full-output' ? output : '') + history)}</section>`;
+  }
+
   function mergeProofSummary(block, attempt) {
     if (block.kind !== 'merge' || recoveredDelivery(block)) return '';
     const count = (state.view.artifacts || []).filter(
@@ -3876,11 +3911,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const values = { ...block, ...changes };
     const attempts = block.attempts || [];
     const last = displayedAttempt(block);
-    const previousAttempts = last ? attempts.slice(0, -1) : attempts;
-    const published = attempts.at(-1)?.supersededByPR;
     const permissions = (state.view.agentApprovals || []).filter((request) => request.blockId === block.id);
-    const progress = blockProgress(block, last, attempts, published);
-    const running = isRunning(block);
     if (['retro', 'cleanup'].includes(block.kind))
       return `${window.factoryBlockModel(state.view.blockModels?.[block.id])}<section class="detail-section">${last ? attemptCard(last, attempts.length - 1) : '<p>This block runs during Close.</p>'}${closureRecoveryControls(block, last)}${block.kind === 'cleanup' ? cleanupResults(last) : ''}${
         attempts.length > 1
@@ -3893,7 +3924,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const locked = state.pending ? ' disabled' : '';
     const sections = {
       settings: `<form id="block-form">${window.factoryBlockModel(state.view.blockModels?.[block.id], values.model || '', definitionActions(block))}${investigationSourcePicker(block)}${declaredDetails(block, true)}${outputsSection(block)}${systemPromptEditor(block, values, locked)}${editChecklist(block, changes)}<section class="detail-section"><div class="section-label">Block settings</div><label class="field">Name<input name="label" data-field="label" value="${escape(values.label || '')}" /></label><div class="field-row"><label class="field">Parallel lane<select name="lane" data-field="lane">${[0, 1, 2, 3].map((lane) => `<option value="${lane}"${Number(values.lane || 0) === lane ? ' selected' : ''}>${lane === 0 ? 'Main lane' : `Parallel lane ${lane + 1}`}</option>`).join('')}</select></label>${block.kind === 'sol' ? `<label class="field">Iterations<input type="number" name="iterations" data-field="iterations" min="1" max="20" value="${escape(values.iterations || 1)}" /></label>` : ''}</div></section>${saveRow()}</form>`,
-      progress: `<section class="detail-section"><div class="section-label">${running ? 'Current progress' : 'Progress'}<span data-ui-value="Status comes from the saved block.">${escape(statusText(status(block), last))}</span></div>${progress}${previousAttempts.length ? `<details class="attempt-history" data-preserve="attempt-history"><summary>${previousAttempts.length} earlier ${previousAttempts.length === 1 ? 'attempt' : 'attempts'}</summary>${previousAttempts.map((attempt, index) => attemptCard(attempt, index, block.kind === 'merge')).join('')}</details>` : ''}</section>`,
+      progress: blockProgressSection(block, last, attempts),
       notes: comments(block),
     };
     return (
@@ -3933,7 +3964,27 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return children.filter(({ id }) => !excluded.has(id)).map(({ id }) => id);
   }
 
+  $('inspector-body').addEventListener('keydown', (event) => {
+    const button = event.target.closest('[data-progress-tab]');
+    if (!button) return;
+    const keys = { ArrowLeft: true, ArrowRight: true, Home: true, End: true };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    const tabs = button.parentElement.querySelectorAll('[data-progress-tab]');
+    const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[1] : tabs[button === tabs[0] ? 1 : 0];
+    next.click();
+    next.focus();
+  });
+
   $('inspector-body').addEventListener('click', (event) => {
+    const progressTab = event.target.closest('[data-progress-tab]');
+    if (progressTab) {
+      state.progressTab = progressTab.dataset.progressTab;
+      state.showBlockErrorOutput = false;
+      view.write('block-progress-tab', state.progressTab);
+      renderInspector();
+      return;
+    }
     if (!event.target.closest('[data-open-merge-artifacts]')) return;
     event.preventDefault();
     $('tab-artifacts').click();
@@ -4440,6 +4491,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     issueExpanded = false;
     setIssueTab('flow');
     selectBlock(blockId);
+    state.showBlockErrorOutput = true;
     renderInspector();
     $('inspector-body')
       .querySelector('[data-block-model-error], [name="model"], .block-progress')

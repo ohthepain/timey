@@ -2981,6 +2981,7 @@ try {
       (data) => data.flow.blocks.find((item) => item.id === workId).attempts[0]?.output.includes('attempt 1'),
       'Progress output was not saved.'
     );
+    await page.getByRole('tab', { name: 'Full output', exact: true }).click();
     await page.locator('.attempt-output').filter({ hasText: 'explicit attempt 1' }).waitFor();
     assert.equal(logs.execution.length, 1);
     assert.equal(await page.locator('#run-block').innerText(), '■ Stop');
