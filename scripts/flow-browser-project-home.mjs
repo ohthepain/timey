@@ -183,7 +183,7 @@ async function controlsAboveGraph(page, controls) {
 async function checkInvestigationToolbarLayout(page) {
   const toolbar = page.locator('#issue-disclosures');
   const issueSettingsTab = page.getByRole('tab', { name: 'Issue settings' });
-  const investigationSettings = toolbar.getByText('Investigation settings', { exact: true });
+  const investigationSettings = page.getByRole('tab', { name: 'Investigation settings' });
   const [issueSettings, ...investigation] = await controlsAboveGraph(page, [
     issueSettingsTab,
     investigationSettings,
@@ -199,11 +199,12 @@ async function checkInvestigationToolbarLayout(page) {
 
 async function checkInvestigationSettings(page, owner, issueId, poll, screenshot) {
   const toolbar = page.locator('#issue-disclosures');
-  const settings = toolbar.locator('details');
+  const settingsTab = page.getByRole('tab', { name: 'Investigation settings' });
+  const settings = page.getByRole('tabpanel', { name: 'Investigation settings' });
   const prompt = settings.getByLabel('Investigation prompt');
   const archive = toolbar.getByRole('button', { name: 'Archive issue' });
   await archive.waitFor();
-  await settings.locator('summary').click();
+  await settingsTab.click();
   await prompt.waitFor();
   assert.equal(await archive.isVisible(), true);
   await screenshot('investigation-settings-open');
@@ -216,6 +217,8 @@ async function checkInvestigationSettings(page, owner, issueId, poll, screenshot
     (value) => value === instructions,
     'Settings were not saved.'
   );
+  assert.equal(await settingsTab.getAttribute('aria-selected'), 'true');
+  await page.getByRole('tab', { name: 'Flow', exact: true }).click();
 }
 
 async function rerunInvestigation(page, service, issueId, poll) {
@@ -363,6 +366,18 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   await live.waitFor();
   await checkInvestigationToolbarLayout(page);
   await screenshot('investigation-toolbar-layout');
+  const issueSettings = page.getByRole('tab', { name: 'Issue settings' });
+  const tab = page.getByRole('tab', { name: 'Investigation settings' });
+  const settings = page.getByRole('tabpanel', { name: 'Investigation settings' });
+  await issueSettings.focus();
+  await issueSettings.press('ArrowRight');
+  assert.equal(await tab.getAttribute('aria-selected'), 'true');
+  await settings.getByLabel('Investigation prompt').waitFor();
+  assert.equal(await page.locator('#graph-region').isVisible(), false);
+  await screenshot('investigation-settings-tab');
+  await page.getByRole('tab', { name: 'Flow', exact: true }).click();
+  await settings.waitFor({ state: 'hidden' });
+  await page.locator('#graph-region').waitFor();
   const saved = service.flows.read(service.flows.selected(id));
   saved.routeType = originalType;
   await service.flows.store.save(saved, saved.revision);
@@ -370,7 +385,7 @@ export async function investigationToolbarBrowserChecks({ page, service, screens
   await live.waitFor();
   await page.getByRole('tab', { name: 'Issue settings' }).waitFor();
   const toolbar = page.locator('#issue-disclosures');
-  await toolbar.getByText('Investigation settings', { exact: true }).waitFor({ state: 'hidden' });
+  await tab.waitFor({ state: 'hidden' });
   await toolbar.getByRole('button', { name: 'Archive issue' }).waitFor({ state: 'hidden' });
 }
 

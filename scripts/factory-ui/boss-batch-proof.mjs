@@ -257,7 +257,8 @@ function mergeChildProof(prior = [], current = []) {
 }
 
 function contributionFile(file, issueId) {
-  if (file) return { ...file, issueId };
+  if (file && issueId) return { issueId, ...file };
+  return file;
 }
 
 export function bossContributionSnapshot(service, batch) {
@@ -367,7 +368,8 @@ function recoveredAttachments(origin, files = []) {
 
 function proofRecords(
   root,
-  { browserReplays, browser, orderedBrowserReplays = [], repairBrowserProof, bossChecks = [], focusedReplays = [] }
+  { browserReplays, browser, orderedBrowserReplays = [], repairBrowserProof, bossChecks = [], focusedReplays = [] },
+  issueId
 ) {
   const replays = [...(browserReplays ?? [browser].filter(Boolean)), ...orderedBrowserReplays];
   return [
@@ -380,7 +382,10 @@ function proofRecords(
       evidence: [check.log],
       requiredEvidence: recoveredAttachments(check.recoveredFrom),
     })),
-  ].map((record) => retainedRecord(root, record));
+  ].map((record) => {
+    const retained = retainedRecord(root, record);
+    return { ...retained, evidence: retained.evidence.map((file) => contributionFile(file, issueId)) };
+  });
 }
 
 function focusedRecord({ candidate: { head, tree } = {}, log, ...replay }) {
@@ -548,32 +553,47 @@ function distinctRequirements(requirements) {
 
 function evaluateContribution(root, child, records, candidate) {
   const { children = [], requirements = [], ...entry } = child;
-  const scoped = proofRecords(root, entry).map((record) => ({
-    ...record,
-    evidence: record.evidence.map((ref) => contributionFile(ref, child.id)),
-  }));
+  const scoped = proofRecords(root, entry, child.id);
   const earlier = scoped.map((record) => ({ ...record, contributionOnly: true }));
   const evaluated = evaluateRequirements(
+    root,
     entry,
     contributionChecks(child, requirements),
     [...earlier, ...records],
-    candidate
+    candidate,
+    child.id
   );
   return {
     ...evaluated,
     ...(children.length && {
-      children: children.map((row) => evaluateRequirements(row, row.requirements, [...earlier, ...records], candidate)),
+      children: children.map((row) =>
+        evaluateRequirements(root, row, row.requirements, [...earlier, ...records], candidate, child.id)
+      ),
     }),
   };
 }
 
-function evaluateRequirements(child, requirements, records, candidate) {
-  const checked = requirements.map((check) => requirementVerdict(check, records, candidate, child.id));
+function verifyRequirementEvidence(root, { evidence = [], ...requirement }, issueId) {
+  const verified = evidence.filter((file) => readProofAttachment(root, file).status === 'verified');
+  return { ...requirement, evidence: verified.map((file) => contributionFile(file, issueId)) };
+}
+
+function evaluateRequirements(root, child, requirements, records, candidate, owner) {
+  const checked = requirements.map((check) =>
+    requirementVerdict(verifyRequirementEvidence(root, check, owner), records, candidate, child.id)
+  );
   const outstanding = checked.filter(({ status }) => status === 'unresolved').map(({ check }) => check);
   return { ...child, requirements: checked, outstandingProof: outstanding.join('\n') || null };
 }
 
-export function bossClosureProof(root, file, candidate, sealedContributions, recovery, { delivered, repairs } = {}) {
+export function bossClosureProof(
+  root,
+  file,
+  candidate,
+  sealedContributions,
+  recovery,
+  { delivered, repairs, issueId } = {}
+) {
   const receipt = batchProofReceipt(root, file, candidate, recovery);
   const contributions = batchProofContributions(sealedContributions, receipt);
   const suite = batchSuite(receipt, candidate);
@@ -583,11 +603,12 @@ export function bossClosureProof(root, file, candidate, sealedContributions, rec
     delivered: delivered ?? receipt.delivered,
     deliveryReceipt: file,
     repairs,
+    issueId,
     ...suite,
   };
   if (!contributions?.length) return { ...base, children: [], scopeUnavailable: true };
   const target = batchProofTarget(candidate, base.delivered, suite.fullSuite);
-  const records = proofRecords(root, receipt);
+  const records = proofRecords(root, receipt, issueId);
   return { ...base, children: contributions.map((child) => evaluateContribution(root, child, records, target)) };
 }
 
@@ -602,8 +623,8 @@ function batchProofTarget(candidate, delivered, fullSuite) {
   return { ...candidate, verificationCommit: fullSuite?.tested.verificationCommit };
 }
 
-export function bossContributionClosureProof(root, child, receipt, candidate) {
-  return evaluateContribution(root, child, proofRecords(root, receipt), candidate);
+export function bossContributionClosureProof(root, child, receipt, candidate, batchIssueId) {
+  return evaluateContribution(root, child, proofRecords(root, receipt, batchIssueId), candidate);
 }
 
 function batchProofContributions(sealed, { bossContributions: verified }) {

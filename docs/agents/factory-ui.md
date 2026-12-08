@@ -100,7 +100,8 @@ as Needs approval and links matching existing issues without changing them.
 Approval does not start work. Reports retains dated publications and evidence,
 with optional discussion below the reader. Recommended prompts sit above the
 report composer and send their full text with the selected report as context.
-Use **Archive issue** beside **Investigation settings** to archive an investigation.
+Open the **Investigation settings** tab to edit the branch, prompt, instructions,
+or reusable setting. Use **Archive issue** beside the issue tabs to archive an investigation.
 Archived investigations retain report access and discussion without starting another inquiry. See the
 [investigation reports design](../plans/investigation-reports.md).
 

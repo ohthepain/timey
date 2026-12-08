@@ -523,7 +523,9 @@
     if (!issueId) return '';
     return evidence
       .map((file) => {
-        const url = `/api/flow-file?issue=${encodeURIComponent(file.issueId ?? issueId)}&path=${encodeURIComponent(file.path)}`;
+        const query = new URLSearchParams({ issue: file.issueId ?? issueId, path: file.path });
+        if (file.sha256) query.set('sha256', file.sha256);
+        const url = `/api/flow-file?${query}`;
         return ` <a href="${esc(url)}" target="_blank" rel="noopener">${esc(file.label || 'Proof')}</a>`;
       })
       .join('');

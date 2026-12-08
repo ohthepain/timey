@@ -488,19 +488,22 @@ function isPassingReplay({ source, status }) {
 function replayedRequirement(root, proof, { id }, row, liveProof) {
   const record = matchingReplay(root, proof, replayRequirementHash(id, row), liveProof);
   if (!record) return row;
+  const evidence = proof.issueId
+    ? record.evidence.map((file) => ({ issueId: proof.issueId, ...file }))
+    : record.evidence;
   const { reason: _reason, ...saved } = row;
   return {
     ...saved,
     status: 'satisfied',
     relationship: 'exact-commit',
     attachmentId: record.id,
-    evidence: [...new Map([...(row.evidence ?? []), ...record.evidence].map((file) => [file.sha256, file])).values()],
+    evidence: [...new Map([...(row.evidence ?? []), ...evidence].map((file) => [file.sha256, file])).values()],
     result: {
       candidate: { commit: record.candidate.head, tree: record.candidate.tree },
       command: row.command,
       exit: 0,
       authorizationId: record.authorizationId,
-      evidence: record.evidence,
+      evidence,
     },
   };
 }

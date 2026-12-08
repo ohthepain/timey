@@ -268,7 +268,12 @@ function contributionPullRequests(root, flow) {
 }
 
 function bossContributions(flow) {
-  return mergedDelivery(flow)?.bossContributions ?? flow.bossContributions;
+  const delivered = mergedDelivery(flow)?.bossContributions;
+  return delivered?.length ? delivered : flow.bossContributions;
+}
+
+function closureProofOwners({ id, children = [] }) {
+  return [/^[\w-]+$/.test(id ?? '') ? id : null, ...children.flatMap(closureProofOwners)].filter(Boolean);
 }
 
 function includedBossIssues(flow) {
@@ -1687,6 +1692,13 @@ class IssueFlows {
     const retained = await openProjectEvidence(this.service, id, path);
     return retained ? readShownFile(this.service.root, retained, options) : readShownFile(root, path, options);
   }
+  async proofFile(id, path, sha256) {
+    this.selected(id);
+    requireThat(typeof path === 'string' && path && /^[a-f0-9]{64}$/.test(sha256), 'Choose a saved proof attachment.');
+    const root = this.service.root;
+    const retained = await openProjectEvidence(this.service, id, path, sha256);
+    return readShownFile(root, retained ?? path, { sha256 });
+  }
   async manualClosureArtifact(id, revision) {
     await this.requireResolved(id);
     const issue = this.selected(id);
@@ -1702,8 +1714,8 @@ class IssueFlows {
         'This flow changed. Reopen the close dialog to review the current result.'
       );
     assertCurrent();
-    await hydrateProjectEvidence(this.service, id);
-    const artifact = await manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions);
+    const proofFlow = await this.hydrateClosureProof(issue, flow);
+    const artifact = await manualFlowClosureArtifact(this.service, issue, proofFlow, this.deliveryOptions);
     assertCurrent();
     return artifact;
   }
@@ -1748,6 +1760,28 @@ class IssueFlows {
     if (batch?.sealedAt && batch.id === flow.bossBatch)
       return { ...flow, bossContributions: await bossContributionSnapshot(this.service, batch) };
     return flow;
+  }
+  async hydrateClosureProof(issue, flow) {
+    await hydrateProjectEvidence(this.service, issue.id);
+    const proofFlow = await this.withBossContributions(flow);
+    if (!proofFlow.bossBatch) return proofFlow;
+    const owners = new Set((bossContributions(proofFlow) ?? []).flatMap(closureProofOwners));
+    owners.delete(issue.id);
+    for (const id of owners) await hydrateProjectEvidence(this.service, id);
+    return proofFlow;
+  }
+  async reviewBossClosure(id) {
+    const issue = this.selected(id);
+    const flow = this.read(issue);
+    requireThat(flow.bossBatch, 'Choose a Boss batch.');
+    await this.hydrateClosureProof(issue, flow);
+    const view = await this.view(id, { selectedOnly: true });
+    requireThat(view.closurePreview, 'Close options are unavailable for this issue.');
+    requireThat(
+      view.flow.revision === flow.revision,
+      'The flow changed. Open Close again to review the current proof.'
+    );
+    return { ...view.closurePreview, flowRevision: view.flow.revision };
   }
   async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
     const batchDelivery = bossBatch?.delivery;
@@ -1798,8 +1832,7 @@ class IssueFlows {
       requireThat(artifact?.revision, 'Verify the master’s recorded result before closing its attached sub-issues.');
     }
     const checkout = flowWorkspace(this.service, flow)?.checkout;
-    if (issue.issue_group || flow.bossBatch) await hydrateProjectEvidence(this.service, issue.id);
-    const proofFlow = await this.withBossContributions(flow);
+    const proofFlow = issue.issue_group || flow.bossBatch ? await this.hydrateClosureProof(issue, flow) : flow;
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
     const { groupProof, childProof } = groupClosureSnapshot(
       this.service.root,

@@ -23,6 +23,7 @@ import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { retainFlowEvidence } from './factory-ui/stores/flow-evidence.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { batchProvider } from './factory-ui/boss-batch-github.mjs';
 import { withBatchQueues } from './factory-ui/boss-batches.mjs';
@@ -3971,6 +3972,10 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   const result = mixedProofDelivery(root, { commit: head, tree }, revision, targetRevision, children);
   flow.blocks.find(({ kind }) => kind === 'merge').attempts = [{ id: 'batch-merge', status: 'completed', result }];
   await flows.store.save(flow, flow.revision);
+  await retainFlowEvidence(service.projectStores, batch.issue, { evidence: [result.deliveryReceipt] }, 'batch-proof');
+  const receipt = JSON.parse(readFileSync(result.deliveryReceipt.path, 'utf8'));
+  for (const { path } of [result.deliveryReceipt, ...receipt.bossChecks.map(({ log }) => log)])
+    rmSync(path, { force: true });
 
   const { proof, panel, text } = await bossCloseDialog(t, flows, batch.issue);
   assert.deepEqual(proof.candidate, { head, tree });
@@ -3986,7 +3991,23 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   for (const child of proof.children.slice(2, 4)) assert.match(child.requirements[0].reason, /different candidate/);
   assert.equal(proof.children[3].requirements[0].relationship, 'different-tree');
   assert.deepEqual(proof.children[3].requirements[0].result.candidate, { commit: targetRevision, tree: earlierTree });
-  assert.match(proof.children[4].requirements[0].reason, /No retained result/);
+  assert.match(proof.children[4].requirements[0].reason, /evidence file is missing/);
+  assert.deepEqual(proof.children[4].requirements[0].evidence, []);
+  const [proofFile] = proof.children[0].requirements[0].result.evidence;
+  assert.equal(proofFile.issueId, batch.issue);
+  const links = [...panel.querySelectorAll('a[href^="/api/flow-file?"]')].map(
+    (anchor) => new URL(anchor.href, 'http://localhost')
+  );
+  assert.ok(
+    links.some(
+      ({ searchParams }) =>
+        searchParams.get('issue') === batch.issue &&
+        searchParams.get('path') === proofFile.path &&
+        searchParams.get('sha256') === proofFile.sha256
+    )
+  );
+  assert.equal((await flows.proofFile(batch.issue, proofFile.path, proofFile.sha256)).content, '"Check 0"');
+  await assert.rejects(() => flows.proofFile(batch.issue, proofFile.path, '0'.repeat(64)), /unavailable/);
   for (const child of children) assert.ok(text.includes(child.requirements[0].check));
   assert.match(text, /Different tree from delivery/);
   assert.match(text, /Outstanding proof/);
@@ -4612,6 +4633,12 @@ function mixedProofDelivery(root, candidate, revision, targetRevision, children)
     exit: index === 1 ? 1 : 0,
     log: retainFixture(root, 'boss-child-' + index + '.log', 'Check ' + index),
   }));
+  receipt.bossChecks.push({
+    candidate,
+    command: children[4].requirements[0].command,
+    exit: 0,
+    log: { path: join(root, '.issues', 'evidence', 'missing-child.log'), sha256: digest('Missing proof body') },
+  });
   receipt.bossContributions = [];
   return { ...result, deliveryReceipt: retainFixture(root, 'delivery-receipt.json', receipt) };
 }
@@ -4740,7 +4767,7 @@ function conversationDelivery(root, candidate, revision, targetRevision, coverag
 }
 
 async function bossCloseDialog(t, flows, id) {
-  const view = await flows.view(id);
+  const context = await flows.reviewBossClosure(id);
   const dom = new JSDOM('<dialog><div id="panel"></div><button></button><div id="error"></div></dialog>', {
     runScripts: 'outside-only',
   });
@@ -4754,7 +4781,6 @@ async function bossCloseDialog(t, flows, id) {
   const panel = document.querySelector('#panel');
   const error = document.querySelector('#error');
   const ui = dom.window.createIssueClosureDialog({ dialog, panel, error, approve: document.querySelector('button') });
-  const context = { ...view.closurePreview, flowRevision: view.flow.revision };
   await ui.open(() => context);
   assert.equal(error.textContent, '');
   return { proof: context.groupProof, panel, ui, text: panel.textContent.replace(/\s+/g, ' ').trim() };

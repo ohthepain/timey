@@ -1124,7 +1124,12 @@ async function read(service, request, response, owner) {
       }),
     '/api/flow-files': () => flows(service).files(issue(selectedIssue)),
     '/api/merge-repair-history': () => flows(service).mergeRepairHistory(issue(selectedIssue)),
-    '/api/flow-file': () => flows(service).file(issue(selectedIssue), url.searchParams.get('path')),
+    '/api/flow-file': () => {
+      const owner = issue(selectedIssue);
+      const path = url.searchParams.get('path');
+      const sha256 = url.searchParams.get('sha256');
+      return sha256 ? flows(service).proofFile(owner, path, sha256) : flows(service).file(owner, path);
+    },
     '/api/native-chat': () => nativeChatStatus(service.root, issue(url.searchParams.get('issue'))),
     '/api/runtime': () => ({ ...runtimeInfo(service), server: service.serverControl.status() }),
     '/api/server-status': () => service.serverControl.status(),
@@ -1164,8 +1169,13 @@ async function read(service, request, response, owner) {
     '/api/issue-report': () => service.readSavedReport(issue(url.searchParams.get('issue'))),
     '/api/issue': () => issueResponse(service, owner, issue(selectedIssue)),
     '/api/closure-review': () => readClosureReview(service),
-    '/api/issue-closure': () =>
-      issueClosureContext(service, issue(selectedIssue), url.searchParams.get('kind') === 'reopen'),
+    '/api/issue-closure': () => {
+      const id = issue(selectedIssue);
+      const kind = url.searchParams.get('kind');
+      return kind === 'boss-close'
+        ? flows(service).reviewBossClosure(id)
+        : issueClosureContext(service, id, kind === 'reopen');
+    },
     '/api/queue': () =>
       selectedIssue
         ? issueResponse(service, owner, issue(selectedIssue))
