@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stringify } from 'yaml';
+import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
+import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { importBrowserIssues, removeBrowserIssues } from './flow-browser-fixture.mjs';
+
+const fixture = [
+  [143, 'Help panel'],
+  [98, 'App shortcut'],
+  [8, 'Close receipt'],
+  [101, 'Theme picker'],
+  [112, 'Empty state'],
+  [20, 'Search filters'],
+  [116, 'Merge summary'],
+  [110, 'Sidebar width'],
+  [126, 'Workspace'],
+  [105, 'Delivery'],
+].map(([number, nickname]) => {
+  const id = '20261208-queue-header-' + number;
+  const metadata = stringify({
+    id,
+    title: nickname + ' issue report',
+    nickname,
+    state: 'backlog',
+    request_type: 'feature',
+  });
+  return { id, number, nickname, report: '---\n' + metadata + '---\n\nQueue header fixture.\n' };
+});
+
+function issueId(number) {
+  return fixture.find((entry) => entry.number === number).id;
+}
+
+function savedBatch(name, number, members, openedAt) {
+  return {
+    id: 'queue-header-' + name,
+    issue: issueId(number),
+    branch: 'boss/batch/queue-header-' + name,
+    openedAt,
+    base: null,
+    included: {},
+    rolledOver: [],
+    repairs: [],
+    workReservations: Object.fromEntries(members.map((member) => [issueId(member), 'fixture-run'])),
+  };
+}
+
+function rgb(value) {
+  const match = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(value);
+  assert.ok(match, value);
+  return match.slice(1).map(Number);
+}
+
+function luminance(channels) {
+  const [red, green, blue] = channels.map((channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+function contrast(first, second) {
+  const values = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
+function queueRows(strip) {
+  return strip.getByRole('link').evaluateAll((links) =>
+    links.map((link) => {
+      const style = getComputedStyle(link);
+      const background = getComputedStyle(link.closest('#factory-queue-strip').parentElement).backgroundColor;
+      return {
+        id: new URL(link.href).searchParams.get('issue'),
+        number: link.querySelector('[data-queue-number]').innerText,
+        nickname: link.querySelector('[data-queue-nickname]').innerText,
+        status: link.querySelector('[data-queue-status]').innerText,
+        color: style.borderTopColor,
+        width: style.borderTopWidth,
+        style: style.borderTopStyle,
+        background,
+      };
+    })
+  );
+}
+
+function verifyOutlines(rows) {
+  const colorAt = (number) => rows.find((row) => row.id === issueId(number)).color;
+  const delivery = colorAt(8);
+  const workspace = colorAt(101);
+  const neutral = colorAt(20);
+  assert.equal(delivery, colorAt(116));
+  assert.equal(workspace, colorAt(110));
+  const workspaceRgb = rgb(workspace);
+  const distance = Math.hypot(...rgb(delivery).map((channel, index) => channel - workspaceRgb[index]));
+  assert.ok(distance >= 64, `Batch outline RGB distance: ${distance}`);
+  assert.notEqual(delivery, neutral);
+  assert.notEqual(workspace, neutral);
+  assert.equal(neutral, colorAt(112));
+  const neutralRgb = rgb(neutral);
+  assert.ok(Math.max(...neutralRgb) - Math.min(...neutralRgb) <= 40, 'Neutral outline uses a low-saturation gray');
+  for (const color of [delivery, workspace]) {
+    assert.ok(rgb(color).reduce((sum, channel) => sum + channel, 0) >= 345, color);
+  }
+  for (const row of rows) {
+    assert.equal(row.style, 'solid');
+    assert.equal(row.width, '2px');
+    assert.ok(contrast(rgb(row.color), rgb(row.background)) >= 3, JSON.stringify(row));
+  }
+  return { delivery, workspace, neutral, background: rows[0].background };
+}
+
+async function observeScroll(page, strip, screenshot) {
+  const geometry = () =>
+    strip.evaluate((element) => {
+      const strip = element.getBoundingClientRect();
+      const links = [...element.querySelectorAll('a')];
+      const first = links[0].getBoundingClientRect();
+      const last = links.at(-1).getBoundingClientRect();
+      return {
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+        scrollLeft: element.scrollLeft,
+        right: strip.right,
+        lastRight: last.right,
+        sameRow: links.every((link) => link.getBoundingClientRect().top === first.top),
+      };
+    });
+  const start = await geometry();
+  assert.ok(start.sameRow);
+  assert.ok(start.scrollWidth > start.clientWidth && start.lastRight > start.right);
+  await strip.hover();
+  await page.mouse.wheel(start.scrollWidth, 0);
+  await page.waitForFunction(() => {
+    const strip = document.querySelector('#factory-queue-strip');
+    return strip.scrollWidth - strip.clientWidth - strip.scrollLeft <= 1;
+  });
+  const end = await geometry();
+  assert.ok(end.scrollLeft > 0 && end.lastRight <= end.right + 1);
+  await screenshot('queue-header-scrolled');
+  await strip.evaluate((element) => (element.scrollLeft = 0));
+  return { start, end };
+}
+
+async function observeBatchName(page, strip, screenshot) {
+  const tile = strip.getByRole('link').filter({ hasText: 'Close receipt' });
+  const tooltip = page.locator('#factory-queue-tooltip').filter({ hasText: 'Delivery issue report' });
+  await tile.hover();
+  await tooltip.waitFor();
+  const hover = await tooltip.innerText();
+  await screenshot('queue-header-hover');
+  await page.mouse.move(0, 0);
+  await tooltip.waitFor({ state: 'hidden' });
+  // Shift+Tab reaches the first tile from the second without using the pointer.
+  await strip.getByRole('link').nth(1).focus();
+  await page.keyboard.press('Shift+Tab');
+  await tooltip.waitFor();
+  assert.equal(await tile.evaluate((link) => document.activeElement === link), true);
+  const focus = await tooltip.innerText();
+  assert.equal(focus, hover);
+  const description = await tile.evaluate(
+    (link) => document.getElementById(link.getAttribute('aria-describedby'))?.textContent
+  );
+  assert.equal(description, focus);
+  await screenshot('queue-header-keyboard');
+  await page.keyboard.press('Escape');
+  await tooltip.waitFor({ state: 'hidden' });
+  return { hover, focus, description, dismissedWithEscape: true };
+}
+
+export async function queueHeaderBrowserChecks({ page, service, project, screenshot, output, candidate }) {
+  const { coordination } = await ensureProjectStores(service);
+  const boss = new BossDelivery(coordination, 'test/fixture', bossBatchTarget);
+  const { value = {} } = (await coordination.get(boss.key)) ?? {};
+  const { managed = false, batches: priorBatches = [] } = value;
+  const run = bossRunQueue(coordination);
+  const viewport = page.viewportSize();
+  const batches = [
+    { ...savedBatch('delivery', 105, [8, 116], '2026-12-08T10:00:00Z'), sealedAt: '2026-12-08T11:00:00Z' },
+    savedBatch('workspace', 126, [101, 110], '2026-12-08T11:00:00Z'),
+  ];
+  await importBrowserIssues(project, fixture);
+  try {
+    await boss.update((target) => {
+      target.managed = true;
+      target.batches = batches;
+    });
+    await run.request({ issueId: issueId(101), title: 'Theme picker', createdBy: service.flows.runCapacity.session });
+
+    await page.setViewportSize({ width: 1150, height: 900 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto('/');
+    const strip = page.locator('#factory-queue-strip');
+    await strip.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    assert.equal(await strip.evaluate((node) => !!node.closest('.factory-header')), true);
+
+    const darkRows = await queueRows(strip);
+    assert.deepEqual(
+      darkRows.map(({ id, number, nickname, status }) => ({ id, number, nickname, status })),
+      fixture
+        .toSorted((a, b) => a.number - b.number)
+        .map(({ id, number, nickname }) => ({
+          id,
+          number: '#' + number,
+          nickname,
+          status: number === 101 ? 'Waiting for Run slot' : 'New',
+        }))
+    );
+    const dark = verifyOutlines(darkRows);
+    await screenshot('queue-header-dark');
+    const scroll = await observeScroll(page, strip, screenshot);
+    const tooltip = await observeBatchName(page, strip, screenshot);
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    const light = verifyOutlines(await queueRows(strip));
+    assert.notEqual(light.background, dark.background);
+    assert.deepEqual([light.delivery, light.workspace], [dark.delivery, dark.workspace]);
+    await screenshot('queue-header-light');
+
+    await page.reload();
+    await strip.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    const refreshed = verifyOutlines(await queueRows(strip));
+    assert.deepEqual(refreshed, light);
+    const stored = (await coordination.get(boss.key)).value.batches.map(({ id, outlineColor }) => ({
+      id,
+      outlineColor,
+    }));
+    assert.deepEqual(
+      stored.map(({ outlineColor }) => outlineColor),
+      [rgb(dark.delivery), rgb(dark.workspace)]
+    );
+    const updatedTile = strip.getByRole('link').filter({ hasText: 'Theme picker' });
+    assert.equal(await service.flows.runCapacity.cancel(issueId(101)), true);
+    await updatedTile.getByText('New', { exact: true }).waitFor();
+    const statusAfterCancel = await updatedTile.locator('[data-queue-status]').innerText();
+    writeFileSync(
+      join(output, 'queue-header-proof.json'),
+      JSON.stringify(
+        { candidate, darkRows, dark, light, scroll, tooltip, refreshed, stored, statusAfterCancel },
+        null,
+        2
+      ) + '\n'
+    );
+  } finally {
+    await page.goto('about:blank', { waitUntil: 'commit' });
+    await page.emulateMedia({ colorScheme: null });
+    await page.setViewportSize(viewport);
+    await run.cancel(issueId(101));
+    await boss.update((target) => {
+      target.managed = managed;
+      target.batches = priorBatches;
+    });
+    await removeBrowserIssues(
+      project,
+      fixture.map(({ id }) => id)
+    );
+  }
+}
