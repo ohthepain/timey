@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "GitHub issue sidebar playback and run claim recovery",
+  "command": ["node", "scripts/flow-browser.mjs", "--github-issues"],
+  "source": {
+    "attemptId": "7662e0ed-ea3d-4725-a282-d07b6b4bc975",
+    "checkout": "323ccbf2187e646f446cb5cd4f47ecfadc91b81d",
+    "tree": "08fb5584bad177584405bc2ef37951b552ec755e"
+  }
+}

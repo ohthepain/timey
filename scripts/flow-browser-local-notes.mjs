@@ -7,6 +7,37 @@ import { listAvailableSkills } from './factory-ui/skills.mjs';
 import { assertUserMessageBox } from './flow-browser-chat-style.mjs';
 import { removeBrowserIssue, writeBrowserIssue } from './flow-browser-fixture.mjs';
 
+const uiChange = 'Add an Undo button above Archived issues that restores only the last archived issue.';
+const prototypePrompt = `Build a prototype of this change. ${uiChange}`;
+const yesQuestions = 'Should Undo restore only the last archived issue? Should it appear above Archived issues?';
+const noteReplies = new Map([
+  [
+    uiChange,
+    {
+      text: 'The Undo behavior is clear enough to prototype.',
+      recommendations: [{ id: 'context-prototype', label: 'Prototype', prompt: prototypePrompt }],
+    },
+  ],
+  [
+    'Ask me to confirm both Undo details',
+    {
+      text: yesQuestions,
+      recommendations: [{ id: 'context-yes-to-all', label: 'Yes to all', prompt: 'Yes to all' }],
+    },
+  ],
+  [prototypePrompt, { text: 'Started the Undo prototype.' }],
+  ['Yes to all', { text: 'Both Undo details confirmed.' }],
+  [
+    'How can I clarify this note?',
+    {
+      text: 'Clarify the expected save behavior before capturing the issue.',
+      recommendations: [
+        { id: 'context-0', label: 'Clarify save behavior', prompt: 'What save behavior should the issue describe?' },
+      ],
+    },
+  ],
+]);
+
 export async function floatNoteBrowserChecks({ page, project, poll, screenshot, output, candidate }) {
   const issueId = '20261130-floating-note-fixture';
   const title = 'Original issue for floating notes';
@@ -163,20 +194,9 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     createProvider: () => ({
       async turn(session, message, context) {
         turns.push(message);
-        if (message.text === 'How can I clarify this note?')
-          return {
-            text: 'Clarify the expected save behavior before capturing the issue.',
-            recommendations: [
-              {
-                id: 'context-0',
-                label: 'Clarify save behavior',
-                prompt: 'What save behavior should the issue describe?',
-              },
-            ],
-          };
         if (message.recommendation?.id === 'create-delete-next')
           return fixtureCreateAndAdvance(service, session, context);
-        return { text: 'Let’s discuss this note.' };
+        return noteReplies.get(message.text) ?? { text: 'Let’s discuss this note.' };
       },
       close() {},
     }),
@@ -748,6 +768,7 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
   );
   assert.equal(turns.length, before);
   const contextual = await checkNotePromptContext(page);
+  const suggestions = await checkContextualActions(page, turns, screenshot);
   await screenshot('local-note-discussion-user-message');
   writeFileSync(
     join(output, 'note-recommendations.json'),
@@ -756,6 +777,7 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
         aboveComposer: above,
         noteTabTitle,
         contextual,
+        suggestions,
         top,
         nextAndPrev: true,
         sent,
@@ -769,6 +791,57 @@ async function checkNoteRecommendations({ page, notes, turns, poll, screenshot, 
       2
     )
   );
+}
+
+async function checkContextualActions(page, turns, screenshot) {
+  const messages = page.locator('#discuss-messages');
+  const draft = page.locator('#discuss-draft');
+  const recommendations = page.locator('#discuss-recommendations');
+  const prototype = recommendations.getByRole('button', { name: 'Prototype', exact: true });
+  const yesToAll = recommendations.getByRole('button', { name: 'Yes to all', exact: true });
+  const send = async (text) => {
+    await draft.fill(text);
+    await page.locator('#discuss-send').click();
+  };
+  assert.equal(await prototype.count(), 0);
+  assert.equal(await yesToAll.count(), 0);
+  await send(uiChange);
+  await prototype.waitFor();
+  assert.equal(await yesToAll.count(), 0);
+  await screenshot('local-note-prototype-suggestion');
+  await prototype.click();
+  await assertUserMessageBox(messages, prototypePrompt);
+  await messages.getByText('Started the Undo prototype.', { exact: true }).waitFor();
+  assert.equal(turns.at(-1).text, prototypePrompt);
+  assert.equal(turns.at(-1).recommendation, undefined);
+  const prototypeSent = turns.at(-1).text;
+
+  await send('Ask me to confirm both Undo details');
+  await messages.getByText(yesQuestions, { exact: true }).waitFor();
+  await yesToAll.waitFor();
+  assert.equal(await prototype.count(), 0);
+  await screenshot('local-note-yes-to-all-suggestion');
+  await yesToAll.click();
+  await assertUserMessageBox(messages, 'Yes to all');
+  await messages.getByText('Both Undo details confirmed.', { exact: true }).waitFor();
+  const clicked = turns.at(-1);
+  assert.equal(clicked.text, 'Yes to all');
+  assert.equal(clicked.recommendation, undefined);
+  assert.equal(await yesToAll.count(), 0);
+  await send('Yes to all');
+  await messages.getByText('Both Undo details confirmed.', { exact: true }).nth(1).waitFor();
+  const typed = turns.at(-1);
+  const chatInput = ({ text, role, settings, attachments, recommendation }) => ({
+    text,
+    role,
+    settings,
+    attachments,
+    recommendation,
+  });
+  assert.deepEqual(chatInput(clicked), chatInput(typed));
+  assert.equal(await prototype.count(), 0);
+  assert.equal(await yesToAll.count(), 0);
+  return { prototypeSent, clicked: chatInput(clicked), typed: chatInput(typed), bothAbsentAfterReply: true };
 }
 
 async function checkNoteAdvanceButton(page, notes, turns) {

@@ -1,4 +1,5 @@
 import { deliverBatch } from './boss-delivery.mjs';
+import { batchFinalBranch } from './boss-batches.mjs';
 import { git, requireThat } from './common.mjs';
 
 export function commitIdentity(workspace, commit) {
@@ -22,6 +23,10 @@ export function includesCommit(workspace, head, revision) {
 
 export function requireBatchLineage(batch, workspace, head) {
   if (!batch) return;
+  if (workspace.branch === batchFinalBranch(batch.id)) {
+    requireThat(includesCommit(workspace, head, workspace.base), 'The combined candidate lost its batch replay.');
+    return;
+  }
   for (const { revision } of Object.values(batch.included))
     requireThat(includesCommit(workspace, head, revision), 'The combined candidate lost an integrated issue.');
 }

@@ -834,8 +834,14 @@ export function createFactoryServer(service, options = {}) {
   let stopBoss;
   server.once('listening', () => {
     service.telemetry.start();
-    void service.autoRestart?.ready().catch((error) => console.warn('Boss restart announcement: ' + error.message));
     const url = options.restart ? 'http://127.0.0.1:' + server.address().port : undefined;
+    const healthy = async () => {
+      const response = await fetch(url + '/api/health', { signal: AbortSignal.timeout(5000) });
+      return response.status === 204 && response.headers.get('x-factory-instance') === server.instanceId;
+    };
+    void service.autoRestart
+      ?.ready(healthy, (playbacks) => flows(service).resumeRestartPlaybacks(playbacks))
+      .catch((error) => console.warn('Factory restart verification: ' + error.message));
     stopBoss = startBossRuntime(service, () => flows(service), options.fixer?.manual, url);
   });
   server.once('close', () => {

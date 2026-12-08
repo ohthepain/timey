@@ -32,20 +32,23 @@ can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
 continue to apply to the current PR head and target.
 
-Boss delivers eligible sealed batches in order. When a batch stops, Boss keeps
-its attempt, checkout, and evidence for Retry and starts the next eligible batch.
-A batch that inherits an undelivered batch tip or needs an undelivered
-contribution waits. A shared blocker, a target hold, or **No new actions** also
-prevents automatic advancement. If the stopped Merge recorded a GitHub write,
-Boss checks the exact PR and target ref before releasing the write. It keeps
-the target held when those observations cannot settle the outcome. A manual
-Merge on an eligible batch prepares its batch checkout when needed.
-Before sending the batch merge request, Factory reads the target
-branch’s classic protection and active rules from GitHub. If those settings
-require review approval or Factory cannot confirm them, the Merge block waits
-for human action and keeps its PR and check results. Once all batches with
-contributions have confirmed delivery, Auto-restart still waits for the
-target’s issue, Run, and merge queues to clear.
+Boss keeps a batch open until its final Merge takes the delivery slot. A cutoff
+can redirect new assignments to a successor before that happens. When Boss
+grants the final Merge slot, it freezes the batch's membership and proof.
+A stopped batch keeps its attempt, checkout, and evidence for Retry. Boss can
+deliver another ready batch against the current target while the stopped batch
+waits. A shared blocker, a target hold, or **No new actions** prevents automatic
+advancement. If the stopped Merge recorded a GitHub write, Boss checks the exact
+PR and target ref before releasing the write. It keeps the target held when
+those observations cannot settle the outcome.
+
+Before sending the batch merge request, Factory reads the target branch's
+classic protection and active rules from GitHub. If those settings require
+review approval or Factory cannot confirm them, Merge waits for human action
+and keeps its PR and check results. With Auto-restart enabled, a confirmed issue
+or final batch merge schedules a restart for its destination branch and merge
+revision. Factory keeps admitting Flow work until the installed checkout
+contains that revision on the destination branch.
 
 Once Boss grants the slot, Merge fetches the effective destination and merges
 that commit into the managed issue checkout. This is the delivery branch for

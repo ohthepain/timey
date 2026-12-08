@@ -10,13 +10,14 @@
     "an unknown deployment lock is preserved without pausing or stopping the server",
     "real restart changes the listener PID and preserves existing chat and progress records",
     "Factory header removes the Flow badge and copies the startup revision until restart",
-    "Restart server clears the full Auto-restart queue at the same revision and preserves local edits",
-    "Boss waits for idle, preserves blocked checkouts, and speaks across a healthy Factory replacement"
+    "user restart pauses immediately, drains active work and resumes queued work at the same revision",
+    "batch restart waits for its own merge and pull, then drains and resumes saved work once",
+    "an issue request persists across a replacement and restarts only after the configured branch contains it"
   ],
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^(?:restart replaces a changed installed|Boss restart drains work and|restart runs the current working|restart waits for a held|restart discovers matching saved evidence|an unknown deployment lock is|real restart changes the listener|Factory header removes the Flow|Restart server clears the full Auto-restart queue|Boss waits for idle, preserves)",
+    "--test-name-pattern=^(?:restart replaces a changed installed|Boss restart drains work and|restart runs the current working|restart waits for a held|restart discovers matching saved evidence|an unknown deployment lock is|real restart changes the listener|Factory header removes the Flow|user restart pauses immediately|batch restart waits for its own merge|an issue request persists across a replacement)",
     "scripts/factory-restart.check.mjs",
     "scripts/factory-server-control.check.mjs",
     "scripts/factory-header.check.mjs",
