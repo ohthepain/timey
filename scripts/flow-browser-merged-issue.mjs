@@ -342,12 +342,15 @@ async function pendingBatch({ project, flows, observations }) {
   await flows.store.save(flow, flow.revision);
   return {
     id,
-    deliver() {
-      return deliverBatch(boss, batch.issue, {
+    async deliver() {
+      const finalAttempt = 'final-batch-merge';
+      assert.equal(await boss.admission(batch.issue, finalAttempt, undefined, true), true);
+      await deliverBatch(boss, batch.issue, {
         pr: 95,
         mergedAt: new Date().toISOString(),
         revision: 'final-batch-merge',
       });
+      await boss.finish(finalAttempt);
     },
   };
 }
