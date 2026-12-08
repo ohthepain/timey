@@ -141,7 +141,8 @@ class FactoryTelemetry {
     const registry = readStoreConfig(root);
     const config = metricsConnection(root, registry);
     if (!config) return;
-    const database = createFactoryTelemetryStore(createFactoryPool(config, { root }), projectKey(root, registry));
+    const pool = createFactoryPool(config, { root, operation: 'Access Factory telemetry' });
+    const database = createFactoryTelemetryStore(pool, projectKey(root, registry));
     try {
       const since = await database.init();
       return { database, since };

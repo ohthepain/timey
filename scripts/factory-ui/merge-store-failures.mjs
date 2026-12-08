@@ -40,12 +40,13 @@ function persistFailure({ root, attemptId }, record) {
 
 function failureObservation(context, category, counters) {
   const { phase, role, operationId, receiptId, startedAt } = context;
-  const { elapsedMs, totalCount, idleCount, waitingCount } = counters;
+  const { elapsedMs, totalCount, idleCount, waitingCount, databaseOperation, waitMs } = counters;
   return {
     startedAt,
     observedAt: new Date().toISOString(),
     role,
     operation: phase,
+    ...(databaseOperation && { databaseOperation, waitMs: sample(waitMs) }),
     operationId: safeId(operationId) ? operationId : null,
     receiptId: safeId(receiptId) ? receiptId : null,
     category,

@@ -15,6 +15,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { readProjectEnv } from '../project-env.mjs';
 import { beginActivity } from '../diagnostic-activity.mjs';
+import { createFactoryPool, withPostgresOperation } from './postgres-connection.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const validDigest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -542,15 +543,22 @@ class PostgresArtifacts extends ArtifactStore {
     super(config, options);
     this.pool = pool;
   }
+  query(operation, ...args) {
+    return withPostgresOperation(operation, () => this.pool.query(...args));
+  }
   async initialize() {
-    await this.pool.query('CREATE SCHEMA IF NOT EXISTS factory');
-    await this.pool.query(`CREATE TABLE IF NOT EXISTS factory.artifact_objects (
+    await this.query('Initialize Postgres artifact store', 'CREATE SCHEMA IF NOT EXISTS factory');
+    await this.query(
+      'Initialize Postgres artifact store',
+      `CREATE TABLE IF NOT EXISTS factory.artifact_objects (
       project_id text NOT NULL, store_id text NOT NULL, digest text NOT NULL,
       bytes bigint NOT NULL, media_type text NOT NULL, body bytea NOT NULL,
-      PRIMARY KEY(project_id,store_id,digest))`);
+      PRIMARY KEY(project_id,store_id,digest))`
+    );
   }
   async write(ref, bytes) {
-    await this.pool.query(
+    await this.query(
+      'Write retained artifact',
       `INSERT INTO factory.artifact_objects(project_id,store_id,digest,bytes,media_type,body)
       VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
       [this.projectId, this.id, ref.sha256, ref.bytes, ref.mediaType, bytes]
@@ -558,7 +566,8 @@ class PostgresArtifacts extends ArtifactStore {
     verified(ref, await this.read(ref));
   }
   async read(ref) {
-    const result = await this.pool.query(
+    const result = await this.query(
+      'Read retained artifact',
       'SELECT body FROM factory.artifact_objects WHERE project_id=$1 AND store_id=$2 AND digest=$3',
       [this.projectId, this.id, ref.sha256]
     );
@@ -566,14 +575,15 @@ class PostgresArtifacts extends ArtifactStore {
     return result.rows[0].body;
   }
   async delete(ref) {
-    await this.pool.query('DELETE FROM factory.artifact_objects WHERE project_id=$1 AND store_id=$2 AND digest=$3', [
-      this.projectId,
-      this.id,
-      ref.sha256,
-    ]);
+    await this.query(
+      'Delete retained artifact',
+      'DELETE FROM factory.artifact_objects WHERE project_id=$1 AND store_id=$2 AND digest=$3',
+      [this.projectId, this.id, ref.sha256]
+    );
   }
   async list() {
-    const result = await this.pool.query(
+    const result = await this.query(
+      'List retained artifacts',
       'SELECT digest,bytes,media_type FROM factory.artifact_objects WHERE project_id=$1 AND store_id=$2',
       [this.projectId, this.id]
     );
@@ -646,7 +656,6 @@ class GitArtifacts extends ArtifactStore {
 }
 
 async function openPostgresArtifacts(config, options) {
-  const { createFactoryPool } = await import('./postgres-connection.mjs');
   const store = new PostgresArtifacts(config, options, createFactoryPool(config, options));
   try {
     if (!options.readOnly) await store.initialize();

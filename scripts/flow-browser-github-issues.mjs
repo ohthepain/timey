@@ -12,6 +12,7 @@ const folder = 'GitHub issues fixture';
 const repository = 'fixture/issues';
 const localFolder = 'GitHub transfer destination';
 const localId = '20261206-github-issue-transfer-fixture';
+const secondLocalId = '20261208-second-github-transfer-fixture';
 const githubWorkflowId = '20261206-github-issue-workflow-fixture';
 const localWorkflowId = '20261208-factory-sidebar-workflow-fixture';
 const parentTitle = 'Native parent';
@@ -27,9 +28,16 @@ function sample(number, title, state = 'open', children = []) {
 
 function moveFixture(input, issues) {
   if (input.sourceFolder) return remoteMoveFixture(input, issues);
+  const { issueIds } = input;
   return input.action === 'move'
-    ? { results: [{ id: localId, title: 'Local issue for GitHub' }] }
-    : { links: [], deletions: [], issueIds: [localId], basis: 'local-move' };
+    ? { results: issueIds.map((id) => ({ id })) }
+    : {
+        links:
+          issueIds.length > 1 ? [{ parent: 'Local issue for GitHub', child: 'Second local issue for GitHub' }] : [],
+        deletions: [],
+        issueIds,
+        basis: 'local-move',
+      };
 }
 
 function remoteMoveFixture(input, issues) {
@@ -353,8 +361,7 @@ async function useSidebarWorkflow(
   await folderLink.click();
 
   const playWhileBrowsing = async (count) => {
-    await issueRow.locator('.issue-row').hover();
-    await play.click();
+    await play.press('Enter');
     const recorded = await poll(
       attempts,
       (rows) => rows.length === count && rows.at(-1).status === 'blocked',
@@ -644,6 +651,50 @@ async function dragLocalIssue(page, calls) {
   assert.equal(move.confirmed, false);
 }
 
+async function checkLocalIssueGroup({ page, project, folderId, calls, poll }) {
+  await importBrowserIssue(
+    project,
+    secondLocalId,
+    `---\nid: ${secondLocalId}\ntitle: Second local issue for GitHub\nstate: backlog\nfolder_id: ${folderId}\n---\n\nBrowser fixture.\n`
+  );
+  try {
+    await page.reload();
+    return await dragLocalIssueGroup(page, calls, poll);
+  } finally {
+    await removeBrowserIssue(project, secondLocalId);
+  }
+}
+
+async function dragLocalIssueGroup(page, calls, poll) {
+  const sidebar = page.locator('#open-issues');
+  const ids = [localId, secondLocalId];
+  const row = (id) => sidebar.locator(`[data-issue="${id}"]`);
+  const target = sidebar.locator(`[data-issue-folder-drop="${folder}"]`);
+  const dialog = page.getByRole('dialog', { name: 'Review issue move' });
+  const confirm = dialog.getByRole('button', { name: 'Move issues to GitHub' });
+  const selected = sidebar.locator('[data-drag-selected]');
+  for (const id of ids) await row(id).click({ modifiers: ['Shift'] });
+  const before = calls.filter(({ action }) => action === 'move').length;
+  await row(localId).dragTo(target);
+  await confirm.waitFor();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await selected.count(), 2);
+  assert.equal(calls.filter(({ action }) => action === 'move').length, before);
+  await row(secondLocalId).dragTo(target);
+  await confirm.click();
+  await page.getByText('Moved 2 issues to ' + folder + '.', { exact: true }).waitFor();
+  await poll(
+    () => selected.count(),
+    (count) => count === 0,
+    'GitHub folder selection stayed after success'
+  );
+  const move = calls.filter(({ action }) => action === 'move').at(-1);
+  assert.deepEqual([...move.issueIds].sort(), ids);
+  assert.equal(move.folder, folder);
+  return { canceledSelection: ids, confirmedIssueIds: move.issueIds };
+}
+
 async function createIssueFolders(page, project) {
   await page.goto('/');
   const sidebar = page.locator('#issue-list');
@@ -750,6 +801,7 @@ export async function gitHubIssuesBrowserChecks({
     const title = await editIssue(page, fixture.calls);
     const moves = await reviewRemoteMoves(page, fixture.calls, title, screenshot);
     await dragLocalIssue(page, fixture.calls);
+    const groupMove = await checkLocalIssueGroup({ page, project, folderId, calls: fixture.calls, poll });
     writeFileSync(
       join(output, 'github-issues.json'),
       JSON.stringify(
@@ -758,6 +810,7 @@ export async function gitHubIssuesBrowserChecks({
           environment: runner,
           sharedViews: { creationPreservedSelection: true, sourceIcons: true, refreshUpdatedBothViews: true },
           ...moves,
+          groupMove,
           ...playbackProof,
           claimRecovery,
           requests: fixture.calls,
