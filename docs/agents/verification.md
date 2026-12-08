@@ -51,8 +51,10 @@ reasons for active work and workspace cleanup, and the exact confirmation list.
 It checks the saved reports after deleting a proposal and an open backlog issue
 from the same selection, including a proposal that becomes busy while the dialog
 is open.
-It waits for the dialog to finish refreshing the folder before opening the
-result's blocked reason by keyboard.
+The fixture gives each deletion up to 60 seconds to complete and refresh the
+folder. It checks the exact result before opening the blocked reason by
+keyboard. On failure it retains the disposable project for diagnosis, since
+cleanup could collide with a deletion still in progress.
 It also deletes a selected master and sub-issue together, preserves an unmanaged
 checkout, and deletes an open issue from its own page. The disposable browser
 fixture saves `folder-delete-selection.json` and screenshots of the review and
