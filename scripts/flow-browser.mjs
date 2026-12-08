@@ -3079,7 +3079,11 @@ try {
       .locator('[data-block="' + workId + '"] .block-status')
       .filter({ hasText: 'Finished in ' + expected })
       .waitFor();
-    await page.locator('.detail-copy').filter({ hasText: 'Explicit browser retry completed.' }).waitFor();
+    await page
+      .getByRole('tabpanel', { name: 'Full output', exact: true })
+      .locator('#attempt-' + retry.id + ' .detail-copy')
+      .filter({ hasText: 'Explicit browser retry completed.' })
+      .waitFor();
     await screenshot('work-completed-desktop');
   });
   await check('Artifacts can be inspected through the real file route', async () => {
