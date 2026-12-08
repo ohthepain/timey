@@ -194,9 +194,8 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     createProvider: () => ({
       async turn(session, message, context) {
         turns.push(message);
-        if (message.recommendation?.id === 'create-delete-next')
-          return fixtureCreateAndAdvance(service, session, context);
-        return noteReplies.get(message.text) ?? { text: 'Let’s discuss this note.' };
+        const action = replyToNote(service, session, context, message.recommendation?.id);
+        return action ?? noteReplies.get(message.text) ?? { text: 'Let’s discuss this note.' };
       },
       close() {},
     }),
@@ -244,12 +243,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     'Only explicit Send starts a reply'
   );
   await page.getByText('Let’s discuss this note.', { exact: true }).waitFor();
-  await row.getByRole('button', { name: 'Create issue from note' }).click();
-  await page.locator('#capture-dialog[open]').waitFor();
-  const prefilledDescription = await page.locator('#capture-description').inputValue();
-  assert.equal(prefilledDescription, second.text);
-  await page.locator('#capture-description').fill('An issue from the quick note');
-  await page.locator('#capture-form button[type="submit"]').click();
+  await page.locator('#discuss-note-actions').getByRole('button', { name: 'Create issue', exact: true }).click();
   await page.locator('[data-discuss-delete-note]').waitFor();
   const link = page.locator('#discuss-messages').getByRole('link', { name: 'the new issue', exact: true });
   assert.match(await link.getAttribute('href'), /\?issue=/);
@@ -258,7 +252,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
   await createdPrompts.locator('[data-prompt-id="delete"]').waitFor();
   assert.equal(await createdPrompts.locator('[data-prompt-id="create"]').count(), 0);
   assert.equal(await createdPrompts.locator('[data-prompt-id="create-delete-next"]').count(), 0);
-  assert.equal(turns.length, 1);
+  assert.equal(turns.length, 2);
   await screenshot('local-note-created-issue');
   const issueId = notes.get(second.id).issueId;
   const { issueNumber } = service.flows.selected(issueId);
@@ -300,7 +294,6 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
         previewOpenedFullText: second.text,
         completionCheckedAfterReload: true,
         discussionUrl: conversationUrl,
-        prefilledDescription,
         noteId: second.id,
         issueId,
         label,
@@ -325,7 +318,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     'Explicit original note deletion'
   );
   await page.getByText('Original note deleted.', { exact: true }).waitFor();
-  assert.equal(turns.length, 1);
+  assert.equal(turns.length, 2);
   await quick.click();
   await field.fill('Draft survives reload');
   await page.reload();
@@ -360,7 +353,7 @@ export async function localNotesBrowserChecks({ page, service, project, poll, sc
     'An unsaved draft stays visible and can be saved after using the issue sidebar',
     'Always-visible note controls support completion, pointer and keyboard ordering, and immediate deletion',
     'Discuss prepares quietly and only Send starts a reply',
-    'Issue creation is prefilled and links back before optional deletion',
+    'Issue creation from the discussion links back before optional deletion',
     `The sidebar issue icon shows #${issueNumber} after reload and opens that issue`,
     'Unsaved capture draft survives reload',
     'Multi-sentence notes show only their first sentence and retain the full text in the editor',
@@ -375,9 +368,10 @@ async function checkSidebarControls({ page, quick, field, shortcut, poll }) {
   const rows = page.locator('#local-note-list > li');
   const temporary = rows.filter({ has: page.getByRole('button', { name: text, exact: true }) });
   await temporary.waitFor();
-  const visibleButtons = ['Discuss note', 'Reorder note', 'Create issue from note', 'Delete note'];
+  const visibleButtons = ['Discuss note', 'Reorder note', 'Delete note'];
   for (const row of await rows.all()) {
     assert.equal(await row.getByRole('checkbox').isVisible(), true);
+    assert.equal(await row.getByRole('button', { name: 'Create issue from note' }).count(), 0);
     for (const name of visibleButtons)
       assert.equal(await row.getByRole('button', { name, exact: true }).isVisible(), true);
   }
@@ -673,6 +667,22 @@ async function checkNotesDisclosure({ page, screenshot, candidate, output }) {
     ) + '\n'
   );
   await page.locator('#local-note-edit-cancel').click();
+}
+
+function replyToNote(service, session, context, recommendation) {
+  if (recommendation === 'create') return fixtureCreateNoteIssue(service, context);
+  if (recommendation === 'create-delete-next') return fixtureCreateAndAdvance(service, session, context);
+}
+
+async function fixtureCreateNoteIssue(service, context) {
+  const input = context.prepareIssueCreation({
+    action: 'capture',
+    description: 'An issue from the quick note',
+    storageProfile: resolveIssueStorage(service.root).profileId,
+  });
+  const { issue } = await service.flows.action(input);
+  await context.issueCreated(issue.id);
+  return { text: 'Fixture issue created.' };
 }
 
 async function fixtureCreateAndAdvance(service, session, context) {

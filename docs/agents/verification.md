@@ -2012,15 +2012,15 @@ the real clipboard, and verifies that only a clicked Install sends that action.
 Both Anthropic and Google are exercised. Saving and ordinary Settings navigation
 retain their existing checks.
 
-`node scripts/flow-browser.mjs --investigation-toolbar` checks the investigation
-controls above the graph and their removal for an ordinary flow. It uses a saved
+`node scripts/flow-browser.mjs --investigation-toolbar` checks that the
+Investigation settings tab opens its panel by keyboard and that the investigation
+controls appear above the graph and disappear for an ordinary flow. It uses a saved
 fixture flow, starts no investigation, and does not archive an issue.
 The toolbar check waits for the live issue and measures the controls and graph
 in a single browser evaluation. The batch repair replay includes the preceding
 Inbox and investigation report scenarios.
-The geometry assertion also runs in the full investigation browser scenario;
-that broader scenario currently stops earlier at an investigation-creation HTTP
-400 and therefore does not establish coverage of the remaining workflow.
+The full investigation browser scenario also checks that saving settings keeps
+the tab selected and persists the new instructions.
 
 ## Block models and blocking errors
 

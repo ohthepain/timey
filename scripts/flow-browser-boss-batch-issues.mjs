@@ -99,6 +99,11 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
     rendered,
     contributions.map(({ id, number, title }) => ({ id, label: `#${number} ${title}` }))
   );
+  const review = await page.request.get('/api/issue-closure?kind=boss-close&issue=' + encodeURIComponent(batch.id));
+  assert.ok(review.ok(), await review.text());
+  const preview = await review.json();
+  assert.equal(preview.issueId, batch.id);
+  assert.equal(preview.groupProof.kind, 'boss-batch');
   await screenshot('boss-batch-included-issues');
   const contributionPRs = await observeContributionPRs(page, screenshot);
 

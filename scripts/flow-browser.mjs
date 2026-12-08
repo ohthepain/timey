@@ -4069,9 +4069,10 @@ try {
   await check(flowBrowserScenarioNames['--closure-review'], () =>
     closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
   );
-  await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () =>
-    bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot })
-  );
+  await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () => {
+    ensureFixtureLifecycle();
+    return bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot });
+  });
   if (process.argv.includes('--animation-frames')) {
     await check(flowBrowserScenarioNames['--animation-frames'], () =>
       page.waitForFunction(

@@ -1,84 +1,88 @@
-window.createInvestigationFlowControls = ({ request, post, changed, archive }) => {
+window.createInvestigationFlowControls = ({ request, post, changed, archive, settingsSaved }) => {
   const panel = document.createElement('section');
   panel.className = 'environment investigation-flow-controls';
   panel.hidden = true;
   panel.innerHTML =
     '<button type="button" class="small-button" data-investigation-again hidden>Run again</button><span role="alert"></span>';
   document.getElementById('graph-region').before(panel);
-  const settingsSection = document.createElement('details');
-  settingsSection.className = 'issue-settings';
-  settingsSection.innerHTML = `<summary>
-    <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-      <use href="#settings-gear"></use>
-    </svg> Investigation settings
-    </summary>
-    <form hidden><label class="field"><span>Reusable</span><input name="reusable" type="checkbox"></label>
-    <label class="field">Branch<select name="branch"></select></label>
-    <label class="field">Investigation prompt<textarea name="prompt" rows="3" required></textarea></label>
-    <label class="field">Additional instructions<textarea name="instructions" rows="2"></textarea></label>
-    <button class="small-button" type="submit">Save investigation settings</button></form>`;
+  const settingsSection = document.getElementById('issue-investigation-settings');
   const archiveButton = document.createElement('button');
   archiveButton.type = 'button';
   archiveButton.className = 'small-button';
   archiveButton.textContent = 'Archive issue';
   archiveButton.hidden = true;
-  document.getElementById('issue-disclosures').append(settingsSection, archiveButton);
+  document.getElementById('issue-disclosures').append(archiveButton);
   const form = settingsSection.querySelector('form');
+  const settingsError = settingsSection.querySelector('[role="alert"]');
   const error = panel.querySelector('[role="alert"]');
   const again = panel.querySelector('[data-investigation-again]');
   let current;
   let configuration;
+  let settingsSelected = false;
+  let loadingSettings;
   let pending = false;
   const send = (action, data = {}) =>
     post('project-home-action', { action, issueId: current.issue.id, requestId: crypto.randomUUID(), ...data });
-  async function perform(task) {
+  function showError(node, message = '') {
+    node.textContent = message;
+    node.hidden = !message;
+  }
+  async function perform(task, feedback = error) {
     if (pending) return;
+    const id = identity(current);
     pending = true;
-    error.textContent = '';
+    showError(feedback);
     render(current);
     try {
       await task();
       await changed();
     } catch (failure) {
-      error.textContent = failure.message;
+      if (id === identity(current)) showError(feedback, failure.message);
     } finally {
       pending = false;
       render(current);
     }
   }
-  async function settings() {
-    const id = current.issue.id;
-    const [saved, options] = await Promise.all([
-      request('/api/investigation?issue=' + encodeURIComponent(id)),
-      request('/api/project-home'),
-    ]);
-    if (id !== identity(current)) return;
+  function applySettings(saved, defaultBranch) {
     configuration = saved;
     form.elements.reusable.checked = saved.reusable;
-    form.elements.branch.replaceChildren(...options.branches.map(({ ref, name }) => new Option(name, ref)));
-    form.elements.branch.value = saved.configuration.branch || options.defaultBranch;
+    form.elements.branch.value = saved.configuration.branch || defaultBranch;
     form.elements.prompt.value = saved.configuration.prompt;
     form.elements.instructions.value = saved.configuration.instructions;
+  }
+  async function loadSettings(id) {
+    if (loadingSettings) return;
+    const token = (loadingSettings = {});
+    showError(settingsError);
+    const result = await Promise.all([
+      request('/api/investigation?issue=' + encodeURIComponent(id)),
+      request('/api/project-home'),
+    ]).catch((failure) => ({ error: failure.message }));
+    if (loadingSettings !== token) return;
+    loadingSettings = null;
+    if ('error' in result) return showError(settingsError, result.error);
+    const [saved, options] = result;
+    form.elements.branch.replaceChildren(...options.branches.map(({ ref, name }) => new Option(name, ref)));
+    applySettings(saved, options.defaultBranch);
     form.hidden = false;
   }
-  settingsSection.addEventListener('toggle', () => {
-    if (settingsSection.open && form.hidden && !settingsSection.hidden) void perform(settings);
-  });
   archiveButton.addEventListener('click', () => void perform(() => archive(current.issue.id)));
   again.addEventListener('click', () => void perform(() => send('investigation-run')));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
+    const id = identity(current);
     void perform(async () => {
-      await send('investigation-save', {
+      const saved = await send('investigation-save', {
         revision: configuration.revision,
         reusable: form.elements.reusable.checked,
         branch: form.elements.branch.value,
         prompt: form.elements.prompt.value,
         instructions: form.elements.instructions.value,
       });
-      settingsSection.open = false;
-      form.hidden = true;
-    });
+      if (id !== identity(current)) return;
+      applySettings(saved, form.elements.branch.value);
+      settingsSaved();
+    }, settingsError);
   });
   function identity(view) {
     return view?.issue?.id;
@@ -95,20 +99,27 @@ window.createInvestigationFlowControls = ({ request, post, changed, archive }) =
       block.attempts.some((attempt) => attempt.status === 'completed')
     );
   }
-  function render(view) {
+  function render(view, selected = settingsSelected) {
     if (identity(current) !== identity(view)) {
-      settingsSection.open = false;
+      settingsSelected = false;
+      loadingSettings = null;
       form.hidden = true;
-      error.textContent = '';
+      showError(error);
+      showError(settingsError);
     }
     current = view;
     panel.hidden = view?.flow?.routeType !== 'investigation';
-    settingsSection.hidden = panel.hidden;
     if (panel.hidden) {
       archiveButton.hidden = true;
       return;
     }
     updateControls(view);
+    syncSettingsTab(selected);
+  }
+  function syncSettingsTab(selected) {
+    const opening = selected && !settingsSelected;
+    settingsSelected = selected;
+    if (opening && form.hidden) void loadSettings(identity(current));
   }
   function updateControls(view) {
     const locked = controlsLocked(view);

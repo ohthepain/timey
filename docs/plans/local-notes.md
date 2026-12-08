@@ -62,9 +62,9 @@ note and open the next discussion in sidebar order. When there is no next
 note, Discuss confirms the deletion in the current conversation. The command
 works only while discussing a current note and leaves any linked issue in place.
 
-For an unlinked note, the issue icon opens the existing issue form with the note prefilled. The
-person can revise the description and settings before creation. Creation uses
-the ordinary issue flow and does not start its work. After creation, the note's
+For an unlinked note, open its discussion and choose **Create issue** after
+agreeing on the wording and scope. Creation uses the ordinary issue flow.
+After creation, the note's
 project conversation contains a response linking to the issue and offering
 **Delete original note**. The note remains until that action is chosen, and a
 retained note shows the display number beside its issue icon. Click the icon

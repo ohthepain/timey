@@ -1,7 +1,7 @@
 import { evidencePath } from './stores/evidence.mjs';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
-import { requireThat } from './common.mjs';
+import { digest, requireThat } from './common.mjs';
 
 const maxBytes = 2 * 1048576;
 
@@ -10,7 +10,7 @@ function withLocation(result, absolutePath, includeAbsolutePath) {
 }
 
 // A filename the issue screen already showed. Read-only, and only inside this project.
-export function readShownFile(project, input, { includeAbsolutePath } = {}) {
+export function readShownFile(project, input, { includeAbsolutePath, sha256 } = {}) {
   requireThat(
     typeof input === 'string' && input.length > 0 && input.length < 8192 && !input.includes('\0'),
     'Choose a file shown for this project.'
@@ -18,7 +18,7 @@ export function readShownFile(project, input, { includeAbsolutePath } = {}) {
   let descriptor;
   try {
     const root = realpathSync(project);
-    const candidate = evidencePath(root, isAbsolute(input) ? input : join(root, input));
+    const candidate = evidencePath(root, isAbsolute(input) ? input : join(root, input), sha256);
     let listed;
     try {
       listed = lstatSync(candidate);
@@ -39,6 +39,7 @@ export function readShownFile(project, input, { includeAbsolutePath } = {}) {
     requireThat(info.isFile(), 'Choose a regular file from this project.');
     requireThat(info.size < maxBytes, 'The file must be smaller than 2 MB.');
     const raw = readFileSync(descriptor);
+    verifyProofDigest(raw, sha256);
     let nulls = 0;
     for (const byte of raw) if (byte === 0) nulls += 1;
     requireThat(raw.length === 0 || nulls * 20 < raw.length, 'This file is not text.');
@@ -53,4 +54,8 @@ export function readShownFile(project, input, { includeAbsolutePath } = {}) {
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
   }
+}
+
+function verifyProofDigest(bytes, sha256) {
+  if (sha256) requireThat(digest(bytes) === sha256, 'The saved proof attachment changed.');
 }

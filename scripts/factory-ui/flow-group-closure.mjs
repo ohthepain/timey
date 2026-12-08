@@ -214,7 +214,7 @@ function batchClosureProof(root, flow, checkout, delivery, record) {
       candidate,
       sealedProofContributions(delivery, flow),
       bossCloseRecovery(flow, delivery),
-      { delivered: delivery.batchDelivery?.merge, repairs: closureRepairRevisions(root, flow) }
+      { issueId: flow.issueId, delivered: delivery.batchDelivery?.merge, repairs: closureRepairRevisions(root, flow) }
     ),
     proofRevisions: record ?? previewProofRevisions(root, receipt, { batchDelivery: delivery.batchDelivery }),
   };
@@ -326,12 +326,18 @@ function contributionReceiptData(root, receipt, flow) {
   return { ...saved, workProof: saved.workProof ?? recoveredGroupWork(root, flow) };
 }
 
-function evaluateDeliveredContribution(root, contribution, source = {}, target, { receipt = {} }) {
+function evaluateDeliveredContribution(root, contribution, source = {}, target, { receipt = {}, issueId }) {
   const deliveredReplayOnly = source.tree !== target.tree;
-  const evaluated = bossContributionClosureProof(root, contribution, receipt, {
-    ...target,
-    deliveredReplayOnly,
-  });
+  const evaluated = bossContributionClosureProof(
+    root,
+    contribution,
+    receipt,
+    {
+      ...target,
+      deliveredReplayOnly,
+    },
+    issueId
+  );
   return evaluated.children ?? [];
 }
 
