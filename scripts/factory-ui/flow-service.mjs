@@ -4785,36 +4785,46 @@ class IssueFlows {
       reportAttemptBlocker(this, issue, flow, block, outcome, error);
     } finally {
       providerGuard?.close();
-      await stopCheckpoint();
-      await this.groups.waitForScope(issue.id);
-      if (owner && outcome) await this.finalizeAttempt(issue, owner, outcome, block);
-      if (claim && outcome && !unresolvedAttempt(outcome)) {
-        try {
-          queue.releaseFlowBlock(claim);
-        } catch (error) {
-          this.changeAttempt(issue, blockId, attemptId, (current) => {
-            const message = redactValue(error.message);
-            current.claimReleaseFailure = { status: current.status, summary: current.summary, message };
-            current.summary += '\nShared issue claim release failed: ' + message;
-            current.status = 'uncertain';
-            outcome = current;
-          });
-        }
-      }
+      const checkpoint = stopCheckpoint();
       await this.runCapacity
         .release(runSlot)
         .catch((error) => this.pauseAutoplay(issue.id, redactValue(error.message)));
-      await this.finishGitHubAttempt(issue, block, outcome);
-      if (this.active.get(issue.id)?.attemptId === attemptId) this.active.delete(issue.id);
-      this.service.flowChanges?.notify('inbox');
-      await this.syncGitHubAttempt(issue, input);
-      if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
-        await this.closureTasks.get(issue.id);
-        this.resumeClosure(issue.id);
-      } else if (autoCloseMerge(block, outcome, () => this.read(issue))) {
-        await this.autoClose(issue.id);
-      } else this.finishAttemptPlayback(issue, block, attempt, outcome);
+      await checkpoint;
+      await this.groups.waitForScope(issue.id);
+      await this.finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue });
     }
+  }
+  async finishBlockExecution({ issue, input, block, attempt, owner, outcome, claim, queue }) {
+    const { id: attemptId } = attempt;
+    const { id: blockId } = block;
+    const confirmation = owner && outcome && (await this.finalizeAttempt(issue, owner, outcome, block));
+    if (confirmation === 'deferred') return this.releaseActiveBlock(issue.id, attemptId);
+    if (claim && outcome && !unresolvedAttempt(outcome)) {
+      try {
+        queue.releaseFlowBlock(claim);
+      } catch (error) {
+        this.changeAttempt(issue, blockId, attemptId, (current) => {
+          const message = redactValue(error.message);
+          current.claimReleaseFailure = { status: current.status, summary: current.summary, message };
+          current.summary += '\nShared issue claim release failed: ' + message;
+          current.status = 'uncertain';
+          outcome = current;
+        });
+      }
+    }
+    await this.finishGitHubAttempt(issue, block, outcome);
+    this.releaseActiveBlock(issue.id, attemptId);
+    await this.syncGitHubAttempt(issue, input);
+    if (['retro', 'cleanup'].includes(block.kind) && outcome?.status === 'completed') {
+      await this.closureTasks.get(issue.id);
+      this.resumeClosure(issue.id);
+    } else if (autoCloseMerge(block, outcome, () => this.read(issue))) {
+      await this.autoClose(issue.id);
+    } else this.finishAttemptPlayback(issue, block, attempt, outcome);
+  }
+  releaseActiveBlock(issueId, attemptId) {
+    if (this.active.get(issueId)?.attemptId === attemptId) this.active.delete(issueId);
+    this.service.flowChanges?.notify('inbox');
   }
   async finishGitHubAttempt(issue, block, outcome) {
     const held = this.githubClaims.local(issue);
@@ -4930,7 +4940,7 @@ class IssueFlows {
           });
         await this.service.projectStores.flushProgress(owner);
         await this.store.flush(issue.id);
-      } else await this.confirmAttempt(issue, owner, outcome, block);
+      } else return await this.confirmAttempt(issue, owner, outcome, block);
     } catch (error) {
       timing?.storeFailure('result-confirmation', error);
       reportFlowBlocker(
@@ -4996,7 +5006,7 @@ class IssueFlows {
         if (!storeUnavailable(error) || assignment) throw error;
         const retained = reportFlowBlocker(this, issue, this.read(issue), block, outcome, error, 'STORE_UNAVAILABLE');
         this.pause(issue.id, 'Work finished locally. Waiting for shared storage confirmation.');
-        if (retained) return;
+        if (retained) return ['retro', 'cleanup'].includes(block.kind) ? 'deferred' : undefined;
         await new Promise((resolve) => {
           const timer = setTimeout(resolve, 5000);
           timer.unref();

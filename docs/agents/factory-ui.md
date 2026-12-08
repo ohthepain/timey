@@ -17,6 +17,12 @@ hosts. If local changes block the restart, preserve them before choosing
 work finishes. Both restart paths preserve pending Run requests and continue
 playing routes from their saved Flow progress after verification.
 
+If shared storage is unavailable after a Retro or Cleanup finishes locally,
+Factory saves the result for its Fixer and releases the active action so
+restart can drain. The Fixer keeps the original issue claim until it confirms
+the result and resumes closure without repeating the finished block. Its chat
+shows the storage error and provides the Pause and Stop controls.
+
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
 the contents of `.issues/triage-labels.md`.

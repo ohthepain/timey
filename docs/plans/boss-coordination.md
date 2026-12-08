@@ -183,7 +183,8 @@ blocks finish and holds new grants until capacity is available.
 
 **The Boss** shows the Run queue, grants, and wait reasons above the Merge
 queue. Boss Chat keeps each issue's request and the reply when Boss grants
-the slot. The Work reply includes the assigned batch branch when available.
+the slot. Each Run grant greets the issue first, and issue sender names link
+to the issue. The Work reply includes the assigned batch branch when available.
 Releasing the slot leaves the conversation in history. Start, Resume, and
 Night Run use the Run queue after their existing
 eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
@@ -195,11 +196,12 @@ a batch assignment appears in the project-wide queue until Boss assigns it.
 
 A managed batch contribution receives its batch assignment before first Work
 creates its checkout. Its later Merge request controls when it may update the
-integration branch. A Flow returns its Run slot when its worker finishes a block or saves a
-checkpoint before waiting for GitHub checks or a Merge slot. When the wait
-ends, the worker requests capacity again before continuing. Its saved Flow,
-evidence, and execution claim are retained. The protected Merge approval and
-verification rules still apply.
+integration branch. A Flow returns its Run slot when its worker finishes or
+stops on a blocker. Factory retains the issue claim while confirming the
+result in shared storage. A saved wait for GitHub checks or a Merge slot
+also returns Run capacity. When the wait ends, the worker requests capacity
+again before continuing with its saved Flow, evidence, and execution claim.
+The protected Merge approval and verification rules still apply.
 
 Queued work stays with the runner that accepted it. This preserves that
 runner's checkout and provider context. On restart, that runner reads its
