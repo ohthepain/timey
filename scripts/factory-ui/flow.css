@@ -3180,6 +3180,26 @@ li[data-github-issue-row] {
   text-transform: capitalize;
 }
 
+.surface-tabs {
+  border-bottom: 1px solid var(--line);
+}
+.surface-tabs [role='tab'][aria-selected='true'] {
+  position: relative;
+  margin-bottom: -1px;
+  border-radius: 6px 6px 0 0;
+}
+.surface-tabs [role='tab'][aria-selected='true'],
+.surface-tab-panel {
+  background: var(--tab-panel-background, #202222);
+}
+.dialog-close {
+  width: 44px;
+  height: 44px;
+}
+.dialog-close:hover {
+  background: transparent;
+}
+
 [data-sidebar-issue-shortcuts] {
   display: flex;
   align-items: flex-start;

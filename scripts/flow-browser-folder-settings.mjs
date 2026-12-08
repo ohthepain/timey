@@ -30,6 +30,56 @@ async function checkProjectSettings({ page, project, poll }) {
   await page.keyboard.press('Escape');
 }
 
+async function respondToDiscard(page, dismiss, response) {
+  const confirmation = page.waitForEvent('dialog');
+  const dismissed = dismiss();
+  const prompt = await confirmation;
+  assert.equal(prompt.type(), 'confirm');
+  assert.equal(prompt.message(), 'Discard unsaved changes?');
+  await prompt[response]();
+  await dismissed;
+}
+
+async function checkFolderDismissal(page, screenshot) {
+  const open = page.locator('#new-folder');
+  const dialog = page.getByRole('dialog', { name: /New folder/ });
+  const close = dialog.getByRole('button', { name: 'Close new folder' });
+  const name = dialog.getByRole('textbox', { name: 'Folder name' });
+
+  await open.click();
+  await close.hover();
+  const placement = await close.evaluate((button) => {
+    const heading = button.closest('dialog').querySelector('h2').getBoundingClientRect();
+    const bounds = button.getBoundingClientRect();
+    return {
+      glyph: button.textContent.trim(),
+      background: getComputedStyle(button).backgroundColor,
+      topRight: bounds.left >= heading.right && Math.abs(heading.top - bounds.top) < 1,
+    };
+  });
+  assert.deepEqual(placement, { glyph: '×', background: 'rgba(0, 0, 0, 0)', topRight: true });
+  await screenshot('new-folder-dialog-close');
+  await close.click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  for (const dismiss of [() => page.keyboard.press('Escape'), () => close.click()]) {
+    await open.click();
+    assert.equal(await name.inputValue(), '');
+    await dismiss();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await open.click();
+    await name.fill('Unsaved folder');
+    await respondToDiscard(page, dismiss, 'dismiss');
+    assert.equal(await name.inputValue(), 'Unsaved folder');
+    await respondToDiscard(page, dismiss, 'accept');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+
+  await open.click();
+  assert.equal(await name.inputValue(), '');
+}
+
 async function writeFixtureIssues(project, ids, folderId) {
   const closedState = closedIssueState(project);
   for (const [index, id] of ids.entries()) {
@@ -136,7 +186,7 @@ export async function flowFolderSettingsBrowserChecks({
     assert.equal(await page.locator('[data-settings-create]').isVisible(), true);
     assert.equal(await page.locator('#issue-folder-content').isVisible(), false);
 
-    await page.locator('#new-folder').click();
+    await checkFolderDismissal(page, screenshot);
     await page.locator('#folder-name').fill(folder);
     await page.locator('#folder-form button[type="submit"]').click();
     await page.locator('#folder-dialog').waitFor({ state: 'hidden' });

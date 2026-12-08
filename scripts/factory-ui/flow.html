@@ -2477,7 +2477,13 @@
       <form id="folder-form">
         <div class="modal-heading">
           <h2 id="folder-dialog-title">New folder</h2>
-          <button class="icon-button" type="button" data-close-dialog="folder-dialog" aria-label="Close new folder">
+          <button
+            class="icon-button dialog-close"
+            type="button"
+            commandfor="folder-dialog"
+            command="request-close"
+            aria-label="Close new folder"
+          >
             ×
           </button>
         </div>
@@ -2925,81 +2931,83 @@
           </svg>
         </button>
       </header>
-      <div class="report-tabs" role="tablist" aria-label="Investigation report sections">
-        <button
-          type="button"
-          role="tab"
-          id="report-tab-report"
-          aria-controls="report-panel-report"
-          aria-selected="true"
-          data-report-tab="report"
-        >
-          Report
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="report-tab-issues"
-          aria-controls="report-panel-issues"
-          aria-selected="false"
-          tabindex="-1"
-          data-report-tab="issues"
-        >
-          Created issues
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="report-tab-discussion"
-          aria-controls="report-panel-discussion"
-          aria-selected="false"
-          tabindex="-1"
-          data-report-tab="discussion"
-        >
-          Discussion
-        </button>
-      </div>
       <p data-report-error role="alert"></p>
-      <div class="report-workspace">
-        <article
-          class="report-reading"
-          id="report-panel-report"
-          role="tabpanel"
-          aria-labelledby="report-tab-report"
-          tabindex="0"
-        >
-          <header>
-            <p class="muted report-heading-meta">{{publishedAt}} · Run {{runNumber}}</p>
-            <h1>{{title}}</h1>
-            <p class="report-source">Source revision <code>{{revision}}</code></p>
-          </header>
-          <div class="report-content">{{content}}</div>
-          <div class="report-resources">
-            <section class="report-evidence" aria-label="Retained evidence">
-              <h2>Evidence</h2>
-              {{evidence}}
-            </section>
-          </div>
-        </article>
-        <section
-          class="report-created-issues"
-          id="report-panel-issues"
-          role="tabpanel"
-          aria-labelledby="report-tab-issues"
-          tabindex="0"
-          hidden
-        >
-          {{createdIssues}}
-        </section>
-        <section
-          class="report-discussion-panel"
-          id="report-panel-discussion"
-          role="tabpanel"
-          aria-labelledby="report-tab-discussion"
-          hidden
-        >
-          <div id="report-discussion" class="project-discuss"></div>
-        </section>
+      <div class="report-tabbed-content">
+        <div class="report-tabs surface-tabs" role="tablist" aria-label="Investigation report sections">
+          <button
+            type="button"
+            role="tab"
+            id="report-tab-report"
+            aria-controls="report-panel-report"
+            aria-selected="true"
+            data-report-tab="report"
+          >
+            Report
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="report-tab-issues"
+            aria-controls="report-panel-issues"
+            aria-selected="false"
+            tabindex="-1"
+            data-report-tab="issues"
+          >
+            Created issues
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="report-tab-discussion"
+            aria-controls="report-panel-discussion"
+            aria-selected="false"
+            tabindex="-1"
+            data-report-tab="discussion"
+          >
+            Discussion
+          </button>
+        </div>
+        <div class="report-workspace">
+          <article
+            class="report-reading surface-tab-panel"
+            id="report-panel-report"
+            role="tabpanel"
+            aria-labelledby="report-tab-report"
+            tabindex="0"
+          >
+            <header>
+              <p class="muted report-heading-meta">{{publishedAt}} · Run {{runNumber}}</p>
+              <h1>{{title}}</h1>
+              <p class="report-source">Source revision <code>{{revision}}</code></p>
+            </header>
+            <div class="report-content">{{content}}</div>
+            <div class="report-resources">
+              <section class="report-evidence" aria-label="Retained evidence">
+                <h2>Evidence</h2>
+                {{evidence}}
+              </section>
+            </div>
+          </article>
+          <section
+            class="report-created-issues surface-tab-panel"
+            id="report-panel-issues"
+            role="tabpanel"
+            aria-labelledby="report-tab-issues"
+            tabindex="0"
+            hidden
+          >
+            {{createdIssues}}
+          </section>
+          <section
+            class="report-discussion-panel surface-tab-panel"
+            id="report-panel-discussion"
+            role="tabpanel"
+            aria-labelledby="report-tab-discussion"
+            hidden
+          >
+            <div id="report-discussion" class="project-discuss"></div>
+          </section>
+        </div>
       </div>
     </template>
     <template id="telemetry-heading-template">

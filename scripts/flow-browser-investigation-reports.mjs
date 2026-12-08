@@ -8,6 +8,26 @@ import { appendMessage } from './factory-ui/conversation-store.mjs';
 import { InvestigationReports } from './factory-ui/investigation-reports.mjs';
 import { git } from './factory-ui/common.mjs';
 
+async function assertTabSurface(tab) {
+  const appearance = await tab.evaluate((button) => {
+    const panel = document.getElementById(button.getAttribute('aria-controls'));
+    const tabBounds = button.getBoundingClientRect();
+    const panelBounds = panel.getBoundingClientRect();
+    return {
+      tabColor: getComputedStyle(button).backgroundColor,
+      panelColor: getComputedStyle(panel).backgroundColor,
+      gap: panelBounds.top - tabBounds.bottom,
+      tabBorder: getComputedStyle(button).borderBottomWidth,
+      panelBorder: getComputedStyle(panel).borderTopWidth,
+    };
+  });
+  assert.equal(appearance.tabColor, appearance.panelColor);
+  assert.notEqual(appearance.tabColor, 'rgba(0, 0, 0, 0)');
+  assert.equal(appearance.gap, 0);
+  assert.equal(appearance.tabBorder, '0px');
+  assert.equal(appearance.panelBorder, '0px');
+}
+
 export async function investigationReportsBrowserChecks({ page, service, project, poll, screenshot, output }) {
   const calls = [];
   service.projectDiscuss?.close();
@@ -175,7 +195,10 @@ export async function investigationReportsBrowserChecks({ page, service, project
   const issuesTab = page.getByRole('tab', { name: 'Created issues' });
   const discussionTab = page.getByRole('tab', { name: 'Discussion' });
   assert.equal(await reportTab.getAttribute('aria-selected'), 'true');
+  await assertTabSurface(reportTab);
+  await screenshot('investigation-report-tab-surface');
   await issuesTab.click();
+  await assertTabSurface(issuesTab);
   const createdIssues = page.getByRole('tabpanel', { name: 'Created issues' });
   await createdIssues.getByRole('link', { name: 'Add validation boundary' }).waitFor();
   await page.locator('[data-report-run]').selectOption(second.id);
@@ -192,6 +215,7 @@ export async function investigationReportsBrowserChecks({ page, service, project
   await page.locator('[data-report-run]').selectOption(first.id);
   await createdIssues.getByRole('link', { name: 'Add validation boundary' }).waitFor();
   await discussionTab.click();
+  await assertTabSurface(discussionTab);
   await page.locator('#report-discuss-draft').waitFor();
   const context = page.locator('#report-discussion').getByRole('button', { name: 'Context usage' });
   assert.equal(

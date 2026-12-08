@@ -4477,7 +4477,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const unavailable = state.view?.liveVerificationReviews?.find(({ error }) => error);
     const archived = issueWorkReadOnly(issue);
     const recent = recentIssueError(archived);
-    renderRecentIssueError(recent, permission || (unavailable && !archived));
+    const urgent = permission || (unavailable && !archived);
+    renderRecentIssueError(recent, urgent);
     const error = permission
       ? {
           blockId: permission.blockId,
@@ -4495,7 +4496,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
           .filter(Boolean)
           .join(' · ')
       : '';
-    $('issue-blocker-open').hidden = !error?.blockId;
+    $('issue-blocker-open').hidden = !urgent || !error?.blockId;
     $('issue-permission').hidden = !permission;
     $('issue-permission-review').hidden = !permission;
     updateFolderMarkup($('issue-permission-scope'), permission ? permissionScopeMarkup(permission) : '');
@@ -6510,7 +6511,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('folder-repository-field').hidden = !github;
     repository.disabled = !github;
     repository.required = github;
-    repository.value = github ? state.index.projectGitHubRepository || '' : '';
+    repository.defaultValue = github ? state.index.projectGitHubRepository || '' : '';
+    $('folder-form').reset();
     $('folder-error').hidden = true;
     $('folder-dialog').showModal();
     $('folder-name').focus();
@@ -6617,6 +6619,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     toast('Moved existing issue folders.');
   });
 
+  $('folder-dialog').addEventListener('cancel', (event) => {
+    const repository = $('folder-repository');
+    const changed = $('folder-name').value !== '' || repository.value !== repository.defaultValue;
+    if (changed && !window.confirm('Discard unsaved changes?')) event.preventDefault();
+  });
+
   $('folder-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const name = $('folder-name').value.trim();
@@ -6632,7 +6640,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!result) return;
     setIssueSourceCollapsed(repository ? 'github' : 'factory', false);
     window.dispatchEvent(new CustomEvent('factory-issue-folder-created', { detail: name }));
-    $('folder-name').value = '';
     $('folder-dialog').close();
     toast('Folder created.');
     await load(true);
