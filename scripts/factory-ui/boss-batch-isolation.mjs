@@ -6,7 +6,7 @@ import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs'
 
 const treeOf = (checkout, commit) => git(checkout, 'rev-parse', commit + '^{tree}');
 
-function comparisonCommit(checkout, tree, parent, message) {
+function comparisonCommit(checkout, tree, parent, message, target) {
   return git(
     checkout,
     '-c',
@@ -17,13 +17,14 @@ function comparisonCommit(checkout, tree, parent, message) {
     tree,
     '-p',
     parent,
+    ...(target ? ['-p', target] : []),
     '-m',
     message
   );
 }
 
-function applyDelta(checkout, current, base, revision) {
-  const comparison = comparisonCommit(checkout, treeOf(checkout, current), base, 'Compare Boss batch contribution');
+function applyDelta(checkout, currentTree, base, revision) {
+  const comparison = comparisonCommit(checkout, currentTree, base, 'Compare Boss batch contribution');
   try {
     return { tree: git(checkout, 'merge-tree', '--write-tree', comparison, revision) };
   } catch (error) {
@@ -34,18 +35,55 @@ function applyDelta(checkout, current, base, revision) {
 
 function reverseContribution(checkout, failed, revision) {
   const reverse = comparisonCommit(checkout, treeOf(checkout, revision + '^1'), revision, 'Reverse Boss contribution');
-  return applyDelta(checkout, failed, revision, reverse);
+  return applyDelta(checkout, treeOf(checkout, failed), revision, reverse);
 }
 
-export function removeInheritedDeferrals(checkout, candidate, entries) {
-  let head = candidate.head;
-  for (const [issue, { revision }] of orderedContributions(checkout, entries, candidate).reverse()) {
-    const { tree, diagnostic } = reverseContribution(checkout, head, revision);
-    requireThat(tree, 'Boss could not remove inherited deferred contribution ' + issue + '. ' + diagnostic);
-    if (tree !== treeOf(checkout, head))
-      head = comparisonCommit(checkout, tree, head, 'Remove inherited deferred contribution ' + issue);
+export function projectBatchHead(checkout, batch, target) {
+  const entries = orderedContributions(checkout, batch, batch.tip);
+  const candidate = replayContributions(checkout, treeOf(checkout, target), entries);
+  if (candidate.tree) return { head: projectionCommit(checkout, batch, candidate.tree, target) };
+  const conflict = 'Boss batch ' + batch.issue + ' conflicts with its target. ' + candidate.diagnostic;
+  const base = originalTargetBase(checkout, batch.tip, target);
+  requireThat(base, conflict);
+  const original = replayContributions(checkout, treeOf(checkout, base), entries);
+  requireThat(original.tree, conflict);
+  return { head: projectionCommit(checkout, batch, original.tree, base), conflict };
+}
+
+function originalTargetBase(checkout, tip, target) {
+  const common = git(checkout, 'merge-base', tip, target);
+  const range = git(checkout, 'rev-list', '--first-parent', '--boundary', target, '^' + common);
+  return range
+    .split('\n')
+    .find((revision) => revision.startsWith('-'))
+    ?.slice(1);
+}
+
+function projectionCommit(checkout, batch, tree, target) {
+  return comparisonCommit(checkout, tree, target, 'Prepare isolated Boss batch ' + batch.id);
+}
+
+export function projectRolledContribution(checkout, issue, base, head, target) {
+  const marker = 'Boss contribution projection ' + issue;
+  const previous = projectionTarget(checkout, head, marker);
+  if (previous === target) return head;
+  base = previous ?? base;
+  requireThat(git(checkout, 'merge-base', head, base) === base, 'The contribution lost its saved starting commit.');
+  const { tree, diagnostic } = applyDelta(checkout, treeOf(checkout, target), base, head);
+  requireThat(tree, 'Boss contribution ' + issue + ' conflicts with its successor batch. ' + diagnostic);
+  return comparisonCommit(checkout, tree, head, marker, target);
+}
+
+export function usedRolledContribution(checkout, issue, head) {
+  return Boolean(projectionTarget(checkout, head, 'Boss contribution projection ' + issue));
+}
+
+function projectionTarget(checkout, head, marker) {
+  const records = git(checkout, 'log', '--format=%s%x09%P', '--fixed-strings', '--grep=' + marker, head).split('\n');
+  for (const record of records) {
+    const [subject, parents] = record.split('\t');
+    if (subject === marker && parents) return parents.split(' ')[1];
   }
-  return head;
 }
 
 function exactProbeReport(path, { head, tree, target }) {
@@ -186,13 +224,18 @@ function excludedContributions(entries, culprit, prerequisites) {
 }
 
 function rebuildBatch(checkout, failure, retained) {
-  let current = failure.target;
+  const { tree, diagnostic } = replayContributions(checkout, treeOf(checkout, failure.target), retained);
+  if (!tree) return { diagnostic };
+  return { rebuilt: comparisonCommit(checkout, tree, failure.head, 'Rebuild Boss batch') };
+}
+
+function replayContributions(checkout, tree, retained) {
   for (const [issue, { revision }] of retained) {
-    const { tree, diagnostic } = applyDelta(checkout, current, revision + '^1', revision);
-    if (!tree) return { diagnostic: `Could not replay ${issue}: ${diagnostic}` };
-    current = comparisonCommit(checkout, tree, current, 'Replay Boss contribution ' + issue);
+    const applied = applyDelta(checkout, tree, revision + '^1', revision);
+    if (!applied.tree) return { diagnostic: `Could not replay ${issue}: ${applied.diagnostic}` };
+    tree = applied.tree;
   }
-  return { rebuilt: comparisonCommit(checkout, treeOf(checkout, current), failure.head, 'Rebuild Boss batch') };
+  return { tree };
 }
 
 async function measureIsolation(context, entries) {
@@ -210,15 +253,13 @@ function uniquelyPassingRemoval(probes) {
   if (passed.length === 1 && !probes.some(({ status }) => status === 'unknown')) return passed[0].issue;
 }
 
-function orderedContributions(checkout, entries, { head, target }) {
+function orderedContributions(checkout, batch, head) {
+  const entries = Object.entries(batch.included);
   if (!entries.length) return [];
   const revisions = new Map(entries.map((entry) => [entry[1].revision, entry]));
-  const order = git(checkout, 'rev-list', '--first-parent', '--reverse', head, '^' + target).split('\n');
+  const order = git(checkout, 'rev-list', '--first-parent', '--reverse', batch.tip ?? head).split('\n');
   const ordered = order.filter((revision) => revisions.has(revision)).map((revision) => revisions.get(revision));
-  requireThat(
-    ordered.length === entries.length,
-    'Could not verify the batch contribution order on the failed candidate.'
-  );
+  requireThat(ordered.length === entries.length, 'Could not verify the order of the batch contributions.');
   return ordered;
 }
 
@@ -235,7 +276,7 @@ export async function isolateBatchFailure(context) {
     base === failure.target && treeOf(checkout, failure.head) === failure.tree,
     'The failed batch candidate changed.'
   );
-  const entries = orderedContributions(checkout, Object.entries(batch.included), failure);
+  const entries = orderedContributions(checkout, batch, failure.head);
   const probes = await measureIsolation(context, entries);
   const culprit = uniquelyPassingRemoval(probes);
   if (!culprit) return { probes };

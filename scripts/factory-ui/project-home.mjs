@@ -8,15 +8,18 @@ import {
   projectDefaultBranch,
 } from './project-investigations.mjs';
 import { projectHomeStats } from './project-home-stats.mjs';
+import { projectWorkHistory } from './project-work-intervals.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { createFolderSettingsSnapshot } from './issue-folder-settings.mjs';
 import { requireThat, writeJson } from './common.mjs';
 
 export class ProjectHome {
-  constructor(service, flows, options = {}) {
+  constructor(service, flows, { now = Date.now, timeZone, ...options } = {}) {
     this.service = service;
-    this.flows = flows;
+    this.workHistory = projectWorkHistory(service.root, flows);
+    this.now = now;
+    this.timeZone = timeZone;
     this.readOnly = options.readOnly === true;
     this.investigations = new ProjectInvestigations(service, flows, {
       ...options.investigations,
@@ -52,7 +55,10 @@ export class ProjectHome {
       storeStatus: this.service.storeStatus,
       project: { name: basename(this.service.root), path: this.service.root },
       activeCount: this.activeCount,
-      stats: projectHomeStats(this.service.root, new Date(), this.historySince),
+      stats: projectHomeStats(this.service.root, this.now(), this.historySince, {
+        workHistory: this.workHistory,
+        timeZone: this.timeZone,
+      }),
       branches,
       defaultBranch: defaultBranch?.ref || null,
       configuredBranch: values.branch,

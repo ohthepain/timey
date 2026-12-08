@@ -102,14 +102,18 @@ test('Work reserves a stable Boss batch without holding Merge or delaying delive
   assert.equal(await first.admission('first-issue', 'first-merge'), true);
   const landing = { pr: 1, revision: 'landed-revision', head: 'landed-head' };
   await first.finish('first-merge', { result: landing });
-  assert.ok((await first.store.get(first.key)).value.batches[0].sealedAt);
+  const [drained] = (await first.store.get(first.key)).value.batches;
+  assert.equal(drained.sealedAt, undefined);
+  assert.equal(await first.admission(drained.issue, 'final-merge', undefined, drained.id), true);
+  assert.ok((await first.batch(drained.issue)).sealedAt);
+  await first.finish('final-merge');
   await assert.rejects(
     second.requireWorkBatch('second-issue', 'second-generation', batch.id),
     /assigned Boss batch changed/
   );
   const successor = await second.reserveWorkBatch('second-issue', 'second-generation');
   assert.notEqual(successor.id, batch.id);
-  assert.equal(successor.base, landing.revision);
+  assert.equal(successor.base, null);
 });
 
 test('removing a waiting attempt prevents it from rejoining and preserves the current holder', async (t) => {

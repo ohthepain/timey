@@ -1,23 +1,21 @@
 # Local factory UI
 
 The Factory settings gear opens **General** first. **Auto-restart** is off by
-default. Switch it on and save to restart this Factory after Boss finishes
-delivery to a target branch. The pending banner shows what Factory is waiting
-for. Factory waits until every batch with contributions for that branch has a
-confirmed delivery and the branch has no outstanding issues, Run requests,
-merge queue entries, or unresolved merge writes. Issues already delivered to
-the target can stay open for acceptance. Once the branch is clear and Factory
-is idle, Factory fast-forwards its installed checkout on that branch to the
-latest confirmed batch merge. Boss speaks on the Factory host before shutdown
-and again after the replacement is listening. Speech uses `say` on macOS and
-`espeak` on other hosts.
-A blocked update keeps Factory running. The banner explains the blocker and
-offers **Retry checkout update** after it is resolved. If the checkout has
-local changes, save those changes before retrying. If Git has an unfinished
-operation, inspect it in the installed checkout. An automatic restart clears
-the requests for the updated target. Use **Restart server** to clear all saved
-Auto-restart requests on the current checkout, including at the same revision.
-Future Boss merges can still request a restart when Auto-restart is on.
+default. When you enable it, a confirmed Boss issue or final batch merge records
+a restart request for that merge revision and destination branch. The pending
+banner appears while the installed Factory checkout still needs the revision.
+Other issues and batches can continue during that wait.
+
+Update the installed checkout on the destination branch. Once it contains the
+confirmed merge, Factory pauses new Flow blocks and lets active work finish.
+Boss speaks on the Factory host before shutdown and after the replacement passes
+its health and revision checks. Speech uses `say` on macOS and `espeak` on other
+hosts. If local changes block the restart, preserve them before choosing
+**Retry restart**.
+
+**Restart server** pauses new Flow blocks immediately and restarts after active
+work finishes. Both restart paths preserve pending Run requests and continue
+playing routes from their saved Flow progress after verification.
 
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
@@ -319,9 +317,14 @@ you can filter and sort saved issues, edit shared fields across an open selectio
 and archive a closed selection.
 
 Editable work and protected operations require the project policy, human input,
-credentials, and retained evidence. Blocked commands show the error lines in
-**Progress** and link to the full log. Known errors include a plain-language
-explanation beside the original output.
+credentials, and retained evidence. In the block inspector, **Progress** opens
+to **Codex commentary** by default. It shows live updates from the selected
+block and puts the saved attempt summary above them when the run finishes.
+Choose **Full output** for detailed output and earlier attempts. The selected
+tab carries across blocks in the same browser session.
+
+Blocked commands show the error lines in **Full output** and link to the full
+log. Known errors include a plain-language explanation beside the original output.
 
 The Artifacts tab shows the selected block’s latest run. Expand **Previous
 artifacts** to see the surviving files for an earlier run. **Inspect** opens the
@@ -528,6 +531,12 @@ Reopen decisions made from the issue page are saved to GitHub.
 When delivery is confirmed, **Close** appears in the issue header, including
 for issues delivered through a Boss batch. Select it to review and confirm
 closure.
+Hover over an issue row inside a GitHub Issues or Factory Issues sidebar folder,
+or focus the row with the keyboard, to reveal **Chat** and **Play**. Chat opens
+that issue's conversation. Play starts or resumes its planned route on the
+current page and requires the same approvals as the issue's Start and Resume
+controls.
+
 **In progress**,
 **Blocked**, **Closed**, and **Archived** are separate status views. Each Factory
 folder shows its assigned issues and count. Expand or collapse it with the arrow,
@@ -547,6 +556,22 @@ Factory refreshes the issue body and comments before each attempt and pins the
 inputs in its Details. A failed refresh prevents the attempt from starting.
 GitHub status appears beside the issue link. An incoming Todo leaves Factory
 approval in place.
+
+Every manual and automatic GitHub issue run acquires a claim in the issue’s
+repository and reads it back before starting. The claim identifies the run and
+the Timey instance. It stays in place during pauses and approval waits. Timey
+releases it when the run finishes. If GitHub cannot confirm ownership, the run
+stays unstarted and Factory shows the reason.
+
+Use **Run claim** on the issue page to see the owner. After a crash, confirm the
+original run and its workers have stopped, then select **Clear claim**. If Issue
+settings also shows a retained attempt, recover that ownership first. Clearing
+the claim allows a subsequent start.
+
+GitHub credentials need Contents write access, and repository rules must permit
+Timey to create and delete the reserved `timey-issue-claims/*` branches. The
+claim commit contains a run ID and a runner identifier that includes the host
+name. These identifiers are visible to readers of the repository.
 
 Factory updates a single progress comment with run state, blockers, input requests,
 and GitHub links. Repository-native statuses are used when available. They do not

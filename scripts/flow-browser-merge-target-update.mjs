@@ -377,6 +377,7 @@ async function inspectFailure({ page, selectBlock, screenshot }, block, attempt,
   assert.equal(attempt.status, 'blocked', attempt.summary);
   await page.reload();
   await selectBlock(block.id);
+  await page.getByRole('tab', { name: 'Full output', exact: true }).click();
   const card = page.locator(`[data-attempt-id="${attempt.id}"] .command-error`).filter({ hasText: expected }).first();
   const original = await card.locator('pre').textContent();
   if (explanation) await card.getByText(explanation, { exact: true }).waitFor();

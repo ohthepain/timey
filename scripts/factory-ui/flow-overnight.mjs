@@ -605,6 +605,7 @@ export class FlowOvernight {
       if (recordDeliveredRoute(row, entry.flow)) return;
       const blocker = await this.issueBlocker(row, entry);
       if (blocker) return end(row, 'paused', blocker, 'Review the issue dependencies before continuing.');
+      await this.flows.githubClaims.acquire(entry.issue, run.id, 'night');
       this.owners.set(row.id, run);
       row.status = 'running';
       this.save(run);
@@ -612,7 +613,7 @@ export class FlowOvernight {
     } catch (error) {
       end(row, 'paused', redactValue(error.message), 'Inspect the issue before continuing.');
     } finally {
-      this.release(run, row);
+      await this.release(run, row);
     }
   }
 
@@ -628,9 +629,21 @@ export class FlowOvernight {
     return protocol || issueDependencyBlocker(this.flows, issue, flow);
   }
 
-  release(run, row) {
+  async release(run, row) {
     if (this.owns(row.id, run.id)) this.owners.delete(row.id);
+    if (['merged', 'stopped'].includes(row.status)) await this.releaseGitHubClaim(run, row);
     this.saveTiming(run, row);
+  }
+
+  async releaseGitHubClaim(run, row) {
+    const [issue] = this.flows.issues(row.id);
+    const claim = this.flows.githubClaims.local(issue);
+    if (claim?.scope !== 'night' || claim.runId !== run.id) return;
+    await this.flows.githubClaims
+      .release(issue, claim)
+      .catch((error) =>
+        end(row, 'paused', this.flows.githubClaims.releaseFailure(error), 'Inspect the GitHub run claim.')
+      );
   }
 
   saveTiming(run, row) {
@@ -733,16 +746,32 @@ export class FlowOvernight {
     this.running.set(runKey(run), run);
     this.owners.set(row.id, run);
     try {
+      const issue = this.flows.selected(row.id);
+      await this.flows.githubClaims.acquire(issue, run.id, 'night');
       this.save(run);
       await this.resumeQueuedBlock(ticket, run, row);
     } catch (error) {
-      end(row, 'paused', redactValue(error.message), 'Inspect the issue before continuing.');
+      this.handleQueuedRunError(run, row, error);
     } finally {
-      if (row.status === 'running') end(row, 'paused', 'The queued block finished.', 'Resume the saved route.');
-      this.release(run, row);
-      this.finish(run);
-      this.running.delete(runKey(run));
+      await this.finishQueuedRun(run, row);
     }
+  }
+
+  handleQueuedRunError(run, row, error) {
+    if (error.code !== 'FACTORY_ADMISSION_PAUSED') {
+      end(row, 'paused', redactValue(error.message), 'Inspect the issue before continuing.');
+      return;
+    }
+    run.status = 'interrupted';
+    end(row, 'paused', 'Waiting to start after Factory restarts.', 'Factory will retry this Run request.');
+    throw error;
+  }
+
+  async finishQueuedRun(run, row) {
+    if (row.status === 'running') end(row, 'paused', 'The queued block finished.', 'Resume the saved route.');
+    await this.release(run, row);
+    if (run.status !== 'interrupted') this.finish(run);
+    this.running.delete(runKey(run));
   }
 
   async resumeQueuedBlock(ticket, run, row) {

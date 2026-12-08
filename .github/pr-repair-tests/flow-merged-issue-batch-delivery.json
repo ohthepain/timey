@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Merged issues preserve history and expose only closure controls",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--codex-block-feedback",
+    "--capture-folder-issue",
+    "--save-request-route",
+    "--stop-work",
+    "--merged-issue",
+    "--live-verification",
+    "--merge-target-update",
+    "--folder-workspace-grouping"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "1c6e82fd-65c6-479b-98c7-2f8aad683e73",
+    "checkout": "ac8dc41aae696cbf352b7ae6ba11ac2ef711f794",
+    "tree": "734ca5a20f024f7ebc902f4c98f8cd2e930dcf49"
+  }
+}

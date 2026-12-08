@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, requireThat } from './common.mjs';
 import { sharedIssueQueueConfig } from './shared-issue-config.mjs';
+import { githubRunClaimBranchPrefix } from './github-run-claim-transport.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 
 const oid = /^[a-f0-9]{40}$/;
@@ -86,19 +87,20 @@ async function repositoryState(provider, config) {
   );
   const target = branches.find(({ name }) => name === config.target)?.commit.sha;
   requireThat(target, 'The configured delivery branch is missing on GitHub.');
+  const claims = branches.map(({ name }) => name).filter((name) => name.startsWith(githubRunClaimBranchPrefix));
   return {
     id: repo.node_id,
     path,
     target,
     branches,
-    kept: new Set([repo.default_branch, config.target, config.queue, 'main', 'master', 'dev']),
+    kept: new Set([repo.default_branch, config.target, config.queue, 'main', 'master', 'dev', ...claims]),
     protected: names,
     open: openPRRefs(pulls, config.repository),
   };
 }
 
 function branchBlocker(state, branch) {
-  if (state.kept.has(branch.name)) return 'Kept as a default, delivery, queue, or long-lived branch.';
+  if (state.kept.has(branch.name)) return 'Kept as a default, delivery, queue, long-lived, or run claim branch.';
   if (branch.protected || state.protected.has(branch.name)) return 'Protected by GitHub.';
   if (state.open.has(branch.name)) return 'Used by an open pull request.';
   return null;

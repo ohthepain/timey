@@ -128,6 +128,11 @@ delivers response fragments during connection shutdown and after completion.
 The completed investigation response must keep its original bytes and checksum,
 so Generate report can verify and reuse its findings.
 
+`node --test scripts/boss-auto-restart.check.mjs` runs the restart lifecycle with
+disposable listeners and Git checkouts. It verifies all three request sources,
+the admission check for an existing Run reservation, and saved Flow progress
+after the replacement verifies its identity.
+
 `node scripts/flow-browser.mjs --investigation-reports` checks retained Markdown
 and HTML reports in the actual reader. It checks that each selected tab shares
 its panel's background and meets the panel without a gap. The editorial HTML fixture checks embedded
@@ -449,6 +454,15 @@ responses for refresh, edits, and moves. The scenario also changes the GitHub
 body and comments while the issue is open and checks the inputs retained by Start
 and Resume. The focused GitHub workflow fixture covers refresh failures, closure,
 comment ownership, and progress on a repository issue with no GitHub Project.
+
+`node --test scripts/github-workflow-queue.check.mjs` races manual Start and
+automatic route playback in separate Factory processes against one GitHub claim
+fixture. It verifies one admitted attempt, retention through a pause and a
+process killed with SIGKILL, exact confirmed recovery, and release after completion.
+`node --test scripts/github-issues-client.check.mjs` checks the GitHub request
+protocol for acquisition and release, including a false success response and
+a stale recovery.
+
 The folder deletion check in `scripts/flow.check.mjs` exercises the shared chat
 tools against a disposable project, including blocked removal, stale review,
 and the assignment guard while the directory moves to a fixture Trash location.

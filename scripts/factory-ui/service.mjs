@@ -379,6 +379,12 @@ export class FactoryUI {
     return selection.kind === 'launch' ? this.launch(selection) : this.integrate(selection);
   }
   launch(selection) {
+    requireThat(
+      !selection.queue.issues.some(
+        (issue) => issue.github_issue?.workflow && selection.action.issues.includes(issue.id)
+      ),
+      'Use Start in the linked GitHub issue’s Flow to acquire and verify its run claim.'
+    );
     return classicOperation(this, {
       issueIds: selection.action.issues,
       label: 'Classic worker',

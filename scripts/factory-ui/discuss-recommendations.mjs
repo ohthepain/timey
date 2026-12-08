@@ -4,6 +4,29 @@ function recommendation(id, label, prompt) {
   return { id, label, prompt };
 }
 
+const prototypeSuggestion = 'context-prototype';
+const yesToAllSuggestion = 'context-yes-to-all';
+const prototypeLabel = 'Prototype';
+const yesToAllLabel = 'Yes to all';
+
+export const projectSuggestionInstructions =
+  'In the timey-recommendations object, include prototypePrompt only when the conversation defines a specific UI change clearly enough to prototype and a prototype is a useful next step. Write the prompt as a request to build that prototype now. Name the affected UI and include the agreed behavior and constraints. Omit prototypePrompt when the change is still unclear or a prototype is no longer needed. Include yesToAll: true only when your reply asks at least two unresolved questions and answering yes to every question is meaningful. Omit yesToAll for a single question, open-ended questions, or mutually exclusive choices. Use these fields for Prototype and Yes to all instead of adding them to the recommendations array. Suggestions are chat prompts and never replace required approvals.';
+
+export function projectDiscussionSuggestions({ prototypePrompt, yesToAll }, recommendations) {
+  const prompt = typeof prototypePrompt === 'string' ? prototypePrompt.trim().slice(0, 2000) : '';
+  return [
+    ...(prompt ? [recommendation(prototypeSuggestion, prototypeLabel, prompt)] : []),
+    ...(yesToAll === true ? [recommendation(yesToAllSuggestion, yesToAllLabel, yesToAllLabel)] : []),
+    ...recommendations.filter(
+      ({ label }) => ![prototypeLabel.toLowerCase(), yesToAllLabel.toLowerCase()].includes(label.toLowerCase())
+    ),
+  ];
+}
+
+export function isProjectDiscussionSuggestion(id) {
+  return id === prototypeSuggestion || id === yesToAllSuggestion;
+}
+
 const createPrompt =
   'Create the issue from the wording and scope agreed in this conversation. Use the issue creation tool and report its result.';
 
