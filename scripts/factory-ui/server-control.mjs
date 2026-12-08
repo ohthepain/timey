@@ -129,10 +129,11 @@ export function serverControl(service, restart) {
     return status();
   }
   function allowNewBlock() {
-    pollRestart();
+    const restarting = pollRestart();
     if (currentPhase() === 'idle') return;
     throw Object.assign(Error('New work is paused. Turn off No new actions to start more work.'), {
       code: 'FACTORY_ADMISSION_PAUSED',
+      manualPause: phase === 'paused' && !restarting && !service.deploymentDraining,
     });
   }
   function allow(path, input = {}) {

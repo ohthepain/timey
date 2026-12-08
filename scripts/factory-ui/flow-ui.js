@@ -843,7 +843,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function renderIssueTabs(issue) {
     $('issue-tab-bar').hidden = !issue;
     $('issue-tab-settings').hidden = !state.view?.issueSettings;
-    if (issueTab === 'settings' && $('issue-tab-settings').hidden) issueTab = 'flow';
+    $('issue-tab-investigation-settings').hidden = !showsInvestigationSettings();
+    if (issueTabs.find((button) => button.dataset.issueTab === issueTab)?.hidden) issueTab = 'flow';
     for (const button of issueTabs) {
       const selected = button.dataset.issueTab === issueTab;
       button.setAttribute('aria-selected', String(selected));
@@ -852,8 +853,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (issue) $('graph-region').hidden = issueTab !== 'flow';
     $('issue-annotations').hidden = !issue || issueTab !== 'annotations';
     $('issue-settings').hidden = !issue || issueTab !== 'settings';
+    $('issue-investigation-settings').hidden = !issue || issueTab !== 'investigation-settings';
     renderIssueAreaSize();
     renderIssueDiscuss(issueTab === 'chat' ? issue?.id : null);
+  }
+
+  function showsInvestigationSettings() {
+    return (
+      state.view?.flow?.routeType === 'investigation' &&
+      document.documentElement.dataset.projectIssueRequestEmbed !== 'true'
+    );
   }
 
   function renderIssueDiscuss(id) {
@@ -1002,6 +1011,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     post,
     changed: () => load(true),
     archive: archiveIssueWithUiState,
+    settingsSaved: () => toast('Investigation settings saved.'),
   });
 
   function investigationActions(block) {
@@ -4723,7 +4733,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderInvestigationPage() {
     if (document.documentElement.dataset.projectIssueRequestEmbed === 'true') return;
-    investigationControls.render(state.view);
+    investigationControls.render(state.view, issueTab === 'investigation-settings');
     const investigation = state.view?.flow?.routeType === 'investigation';
     investigationUI.show(null);
     $('app').dataset.investigation = 'closed';
@@ -4843,7 +4853,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   async function openCapture(folder) {
-    state.captureNote = null;
     if (!state.index.folders.length) await load(true);
     const selected =
       typeof folder === 'string'
@@ -5955,12 +5964,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   });
 
   window.openFlowCapture = openCapture;
-  window.openFlowCaptureFromNote = (note) => {
-    openCapture();
-    state.captureNote = note;
-    state.captureId = null;
-    $('capture-description').value = note.text;
-  };
   $('new-issue').addEventListener('click', openCapture);
   $('rename-issue').addEventListener('click', () => {
     const form = $('rename-issue-form');
@@ -6221,13 +6224,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       showError('Refresh the issue to load its Close options, then try again.');
       return;
     }
-    void closureDialog.open(() => ({
-      ...closurePreview,
-      kind: 'close',
-      flowRevision,
-      fixedRetroDefault: flow.blocks.find((block) => block.kind === 'request')?.data.runRetro === true,
-      suggestedResolution,
-    }));
+    void closureDialog.open(async () => {
+      const preview = flow.bossBatch
+        ? await json('/api/issue-closure?kind=boss-close&issue=' + encodeURIComponent(closurePreview.issueId))
+        : closurePreview;
+      return {
+        flowRevision,
+        ...preview,
+        kind: 'close',
+        fixedRetroDefault: flow.blocks.find((block) => block.kind === 'request')?.data.runRetro === true,
+        suggestedResolution,
+      };
+    });
   }
   $('close-with-reason').addEventListener('click', () => openClosure());
   function runClosureRecovery(name) {
@@ -6584,16 +6592,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('capture-dialog').close();
     toast('Issue created. Its blocks are ready for you to choose.');
     const id = result.issue?.id || result.issueId;
-    if (id && state.captureNote) {
-      const note = state.captureNote;
-      state.captureNote = null;
-      try {
-        await window.localNotesUI.issueCreated(note, id);
-      } catch (error) {
-        toast('Issue created. Open it from Local notes. Discussion could not be prepared: ' + error.message);
-      }
-      return;
-    }
     if (id) selectIssue(id);
     else await load(true);
   });

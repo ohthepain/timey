@@ -1199,6 +1199,8 @@ try {
       screenshot,
       selectBlock,
       clickAction,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch, ci: process.env.CI === 'true' },
     });
   });
   await check(reportsCheck, () =>
@@ -3079,7 +3081,11 @@ try {
       .locator('[data-block="' + workId + '"] .block-status')
       .filter({ hasText: 'Finished in ' + expected })
       .waitFor();
-    await page.locator('.detail-copy').filter({ hasText: 'Explicit browser retry completed.' }).waitFor();
+    await page
+      .getByRole('tabpanel', { name: 'Full output', exact: true })
+      .locator('#attempt-' + retry.id + ' .detail-copy')
+      .filter({ hasText: 'Explicit browser retry completed.' })
+      .waitFor();
     await screenshot('work-completed-desktop');
   });
   await check('Artifacts can be inspected through the real file route', async () => {
@@ -4063,9 +4069,10 @@ try {
   await check(flowBrowserScenarioNames['--closure-review'], () =>
     closureReviewBrowserChecks({ page, service, project, output, root, poll, candidate, runner, command, screenshot })
   );
-  await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () =>
-    bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot })
-  );
+  await check(flowBrowserScenarioNames['--boss-batch-included-issues'], () => {
+    ensureFixtureLifecycle();
+    return bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot });
+  });
   if (process.argv.includes('--animation-frames')) {
     await check(flowBrowserScenarioNames['--animation-frames'], () =>
       page.waitForFunction(

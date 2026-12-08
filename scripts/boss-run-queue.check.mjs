@@ -366,9 +366,11 @@ test('a late restart pause preserves a Night Run reservation for the next dispat
   assert.deepEqual(started, []);
 
   flows.admitAttempt = admit;
-  await pumpRunCapacity(flows.runCapacity);
   await until(
-    () => flows.overnight.projectRun(run.id),
+    async () => {
+      await pumpRunCapacity(flows.runCapacity);
+      return flows.overnight.projectRun(run.id);
+    },
     (report) => report.status === 'finished'
   );
   const { flow } = await stores.readIssue(night.issueId);

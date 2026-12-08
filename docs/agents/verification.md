@@ -834,7 +834,9 @@ directory. A failure in any shard fails the assembled verification.
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its
-exported source and dependency copies. The original suite retains its full
+exported source and dependency copies. An execution preflight or listener
+diagnostic prevents a repair handoff. Permission text inside an assertion dump
+stays part of the test failure evidence. The original suite retains its full
 report. Checks that finish during repair stay with that suite in the repair
 history. After the original suite and repair finish, Factory replays applicable
 focused checks and requires full verification of the repaired candidate before
@@ -878,9 +880,11 @@ job can have a measured duration while its workflow interval is still open.
 `node scripts/flow-browser.mjs --merge-repair-rounds` runs Merge on a disposable
 issue, opens the repair history, and retries the block. The check compares the
 counts, chronological attempt dividers, suite start times, failed test names,
-and opened output. It also holds the history request open and checks that the
-issue and its Merge controls are already available. It saves the observed runs
-in `merge-repair-rounds.json`.
+and opened output. It holds the history request open and checks that the issue
+and its Merge controls are already available. After retrying, it opens
+**Full output** and checks the blocked attempt's summary, check log, and repair
+result. It saves the observations with the candidate commit, tree, and browser
+environment in `merge-repair-rounds.json`.
 
 Merge writes `merge-timing-live.json` in the attempt's local evidence directory
 as it observes phases, starting before Boss admission. It retains the runner
@@ -2010,15 +2014,15 @@ the real clipboard, and verifies that only a clicked Install sends that action.
 Both Anthropic and Google are exercised. Saving and ordinary Settings navigation
 retain their existing checks.
 
-`node scripts/flow-browser.mjs --investigation-toolbar` checks the investigation
-controls above the graph and their removal for an ordinary flow. It uses a saved
+`node scripts/flow-browser.mjs --investigation-toolbar` checks that the
+Investigation settings tab opens its panel by keyboard and that the investigation
+controls appear above the graph and disappear for an ordinary flow. It uses a saved
 fixture flow, starts no investigation, and does not archive an issue.
 The toolbar check waits for the live issue and measures the controls and graph
 in a single browser evaluation. The batch repair replay includes the preceding
 Inbox and investigation report scenarios.
-The geometry assertion also runs in the full investigation browser scenario;
-that broader scenario currently stops earlier at an investigation-creation HTTP
-400 and therefore does not establish coverage of the remaining workflow.
+The full investigation browser scenario also checks that saving settings keeps
+the tab selected and persists the new instructions.
 
 ## Block models and blocking errors
 

@@ -916,7 +916,11 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
         candidate,
         mergedDelivery(ctx.flow)?.bossContributions ?? ctx.flow.bossContributions,
         bossCloseRecovery(ctx.flow, mergedDelivery(ctx.flow)),
-        { delivered: delivered.batchDelivery?.merge, repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow) }
+        {
+          issueId: ctx.issue.id,
+          delivered: delivered.batchDelivery?.merge,
+          repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
+        }
       )
     : undefined;
   const deliveredMergeRevision = delivered.batchDelivery?.revision ?? delivered.mergeCommit;

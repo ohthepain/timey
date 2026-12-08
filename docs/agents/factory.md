@@ -243,7 +243,10 @@ Closing a Boss batch shows every integrated issue from the sealed batch. Each
 focused command or named check needs passing retained evidence on the final
 PR candidate commit and tree. Several results can cover different checks. Close
 shows the retained full-suite and required CI results alongside the contribution
-checks. Outstanding contribution checks still pause automatic Close. An explicit
+checks. Opening Close restores retained evidence from the batch and its
+contributions. Proof links identify the issue that owns the file and verify its
+saved digest when opened. Missing or changed evidence leaves its check outstanding.
+Outstanding contribution checks still pause automatic Close. An explicit
 Close can use the existing outstanding-proof
 confirmation, and the closure record keeps the checklist and the decision.
 

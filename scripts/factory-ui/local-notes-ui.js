@@ -160,9 +160,8 @@
     return result;
   }
   function issueControl(note) {
+    if (!note.issueId) return '';
     const icon = '<img src="/assets/chat-icons/chat_issue.png" alt="" width="24" height="24" draggable="false" />';
-    if (!note.issueId)
-      return `<button type="button" class="icon-button chat-icon-button" data-note-action="issue" aria-label="Create issue from note" title="Create issue from note">${icon}</button>`;
     const number = current.issueNumbers[note.issueId];
     const label = number == null ? 'Open issue' : `Open issue #${number}`;
     return `<a class="icon-button chat-icon-button local-note-linked-issue" data-note-linked-issue href="/?issue=${encodeURIComponent(note.issueId)}" aria-label="${escape(label)}" title="${escape(label)}">${icon}${number == null ? '' : `<span>#${escape(number)}</span>`}</a>`;
@@ -436,7 +435,6 @@
   });
   const noteActions = {
     edit: openSavedNote,
-    issue: (note) => window.openFlowCaptureFromNote(note),
     discuss: async (note) => openDiscuss(await change({ action: 'discuss', id: note.id })),
     delete: async (note) => {
       await change({ action: 'delete', id: note.id });
@@ -454,20 +452,7 @@
       status.textContent = error.message;
     }
   });
-  window.localNotesUI = {
-    refresh,
-    async issueCreated(note, issueId) {
-      status.replaceChildren();
-      const link = document.createElement('a');
-      link.href = '/?issue=' + encodeURIComponent(issueId);
-      link.textContent = 'Issue created. Open issue';
-      status.append(link);
-      const value = await request('local-notes');
-      const result = await request('local-notes-action', { action: 'link', id: note.id, issueId, basis: value.basis });
-      render(result);
-      openDiscuss(result);
-    },
-  };
+  window.localNotesUI = { refresh };
   async function watchNotes() {
     await window.factoryIssueStartup?.ready;
     void refresh();

@@ -1,4 +1,9 @@
-import { listenerPreflight, dependencyPreflight, workspacePackages } from './verify-preflight.mjs';
+import {
+  listenerPreflight,
+  dependencyPreflight,
+  hasVerificationPreflightError,
+  workspacePackages,
+} from './verify-preflight.mjs';
 import { formatArgs, formattingFiles } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
@@ -224,7 +229,7 @@ function saveFirstFailure(check, output) {
 }
 
 function actionableCheckFailure(check, output) {
-  return !check.passed && Number.isInteger(check.exit) && !/listen (EPERM|EACCES)|PREFLIGHT_/i.test(output);
+  return !check.passed && Number.isInteger(check.exit) && !hasVerificationPreflightError(output);
 }
 
 function printCheckFailure(name, output, log, reasons = []) {
