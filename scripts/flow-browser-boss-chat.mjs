@@ -363,7 +363,7 @@ export async function bossQueueMessageBrowserChecks({
   await setFixtureRunCapacity(page);
   const coordination = service.projectStores.coordination;
   const run = bossRunQueue(coordination);
-  const request = await run.request({ issueId: 'running-issue', title: 'Run fixture with capacity' });
+  const request = await run.request({ issueId: 'running-issue', issueNumber: 214, title: 'Run fixture with capacity' });
   const slot = await run.grant(request, service.flows.runCapacity.session);
   assert.ok(slot);
   await run.request({ issueId: 'queued-issue', title: 'Run fixture waiting' });
@@ -375,7 +375,22 @@ export async function bossQueueMessageBrowserChecks({
     assert.equal(await boss.requestSlot({ ...admitted, blockId: 'merge' }), true);
     assert.equal(await boss.requestSlot({ ...queued, blockId: 'merge' }), false);
     await page.goto('/?projectTab=boss');
-    const chat = page.locator('#boss-messages article.assistant[data-speaker]');
+    const messages = page.locator('#boss-messages');
+    const chat = messages.locator('article.assistant[data-speaker]');
+    const runGrant = chat.filter({ hasText: 'I granted you a Run slot.' });
+    await runGrant.getByText('Hello issue #214.', { exact: true }).waitFor();
+    assert.deepEqual(await runGrant.locator('[data-chat-body] p').allTextContents(), [
+      'Hello issue #214.',
+      'I granted you a Run slot.',
+    ]);
+    for (const [number, id] of [
+      [214, request.issueId],
+      [215, admitted.issueId],
+      [216, queued.issueId],
+    ]) {
+      const link = messages.getByRole('link', { name: 'Issue #' + number, exact: true });
+      assert.equal(await link.getAttribute('href'), '/?issue=' + id);
+    }
     const replies = [];
     for (const [status, message] of [
       ['admitted', 'You have the merge slot for Issue #215 (Refresh cache & drafts) on boss-queue-proof.'],

@@ -121,11 +121,21 @@ function sameStoredFile(file, storeId, ref = {}) {
   return ref.storeId === storeId && ref.sha256 === file.sha256 && ref.bytes === file.bytes;
 }
 
-async function retainReference(artifacts, file, body, journal, previous) {
+function evidenceUploader(artifacts) {
+  const uploads = new Map();
+  return (file, body) => {
+    const mediaType = media[extname(file.path)] || 'application/octet-stream';
+    const key = JSON.stringify([file.sha256, mediaType]);
+    if (!uploads.has(key)) uploads.set(key, artifacts.put({ body, mediaType, reuse: true }));
+    return uploads.get(key);
+  };
+}
+
+async function retainReference(artifacts, file, body, journal, previous, upload) {
   if (journal?.path === file.path && coversJournal(body, journal.progress))
     return { ...file, chunks: journal.progress.chunks };
   if (sameStoredFile(file, artifacts.id, previous)) return { ...file, ref: previous };
-  const ref = await artifacts.put({ body, mediaType: media[extname(file.path)] || 'application/octet-stream' });
+  const ref = await upload(file, body);
   return { ...file, ref };
 }
 
@@ -160,6 +170,7 @@ export async function collectEvidence({
   const manifest = { version: 1, originId, root: resolve(root), files: [], gaps: [] };
   const tasks = references(flow, null, root);
   const seen = new Set();
+  const upload = evidenceUploader(artifacts);
   const retained = new Map(previousFiles.filter(({ ref }) => ref).map((file) => [fileIdentity(file), file.ref]));
   async function collect(reference) {
     const identity = reference.path + '\0' + (reference.sha256 || '');
@@ -182,13 +193,16 @@ export async function collectEvidence({
     const file = { path: reference.path, sha256, bytes: bytes.length };
     const existing = manifest.files.find((entry) => entry.path === reference.path && entry.sha256 === sha256);
     if (existing) return;
-    manifest.files.push(await retainReference(artifacts, file, bytes, journal, retained.get(fileIdentity(file))));
+    manifest.files.push(
+      await retainReference(artifacts, file, bytes, journal, retained.get(fileIdentity(file)), upload)
+    );
     if (reference.leaf || extname(reference.path) !== '.json') return;
     tasks.push(...nestedReferences(bytes, reference.path, root));
   }
   let cursor = 0;
+  const batchSize = 12;
   while (cursor < tasks.length) {
-    const batch = tasks.slice(cursor, cursor + 4);
+    const batch = tasks.slice(cursor, cursor + batchSize);
     cursor += batch.length;
     await Promise.all(batch.map(collect));
   }

@@ -165,8 +165,13 @@ fetches only the chunks for that log. Execution paths that
 verify multiple pieces of evidence can still hydrate them in bulk.
 Work retains its source issue snapshot as a single evidence file. The
 snapshot's historical file references remain with their original issues.
+Evidence collection retains every verified file path and reuses uploads for
+identical contents of the same media type within a single save.
 When an evidence file matches the path, digest, and size already recorded for
-the same S3 store, Factory keeps its existing reference.
+the same S3 store, Factory keeps its existing reference. When a recovery finds
+the same contents at another path, it verifies the stored S3 object before
+reusing it. Factory reserves and releases the references in bounded batches
+when it publishes an evidence manifest.
 
 Rebuilding an idle flow saves its changed structure and confirmed operation in
 one Coordination transaction. The transaction checks the catalog, original flow,

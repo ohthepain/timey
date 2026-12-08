@@ -254,6 +254,11 @@ test('a saved Retro lets Factory restart during a storage outage and resumes at 
     if (retro || pending?.flow.blocks.find(({ kind }) => kind === 'retro')?.attempts.at(-1)?.status === 'completed')
       return (await before.stores.coordination.get('claims/' + issue.id))?.value;
   }, 'a durable Retro outcome');
+  await waitFor(() => !before.service.flows.active.has(issue.id), 'the saved Retro to hand off to recovery');
+  before.service.flows.resumeClosure(issue.id);
+  await before.service.flows.closureTasks.get(issue.id);
+  assert.deepEqual(calls, ['retro']);
+  assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);
   await before.request('server-restart', {});
   await waitFor(() => restarts === 1, 'restart to drain without confirming the Retro');
   assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);

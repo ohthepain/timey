@@ -1161,6 +1161,19 @@ test('Flow actions describe their block purpose and operations outside blocks', 
   const service = new FactoryUI(root);
   const control = serverControl(service);
   const originalFlows = service.flows;
+  const retro = {
+    id: 'closure-retro',
+    kind: 'retro',
+    label: 'Retro',
+    attempts: [
+      {
+        id: 'retro-attempt',
+        status: 'completed',
+        endedAt: '2026-12-01T10:00:00Z',
+        summary: 'Retrospective saved locally.',
+      },
+    ],
+  };
   service.flows = {
     active: new Map([[issueId, { blockId: 'publish', attemptId: 'attempt-one' }]]),
     selected: () => ({ id: issueId, title: 'Explain manual closure' }),
@@ -1172,6 +1185,7 @@ test('Flow actions describe their block purpose and operations outside blocks', 
           label: 'Publish PR',
           attempts: [{ id: 'attempt-one', status: 'running', step: 'Checking the destination branch' }],
         },
+        retro,
       ],
     }),
     catalog: {
@@ -1187,6 +1201,19 @@ test('Flow actions describe their block purpose and operations outside blocks', 
     assert.equal(action.purpose, 'Publish the checked issue changes as a pull request.');
     assert.equal(action.details, 'Checking the destination branch');
     assert.equal(action.issues[0].title, 'Explain manual closure');
+    service.flows.active.set(issueId, { blockId: retro.id, attemptId: 'retro-attempt' });
+    const saving = control.actions()[0];
+    assert.equal(saving.title, 'Saving Retro result');
+    assert.equal(saving.status, 'saving');
+    assert.equal(saving.active, true);
+    assert.equal(saving.startedAt, retro.attempts[0].endedAt);
+    assert.equal(saving.endedAt, undefined);
+    assert.equal(saving.outputHref, `/?issue=${issueId}&block=closure-retro`);
+    service.flows.active.delete(issueId);
+    assert.equal(
+      control.actions().some(({ blockId }) => blockId === retro.id),
+      false
+    );
     service.flows.active.set(issueId, { blockId: 'abort-merge' });
     const outside = control.actions()[0];
     assert.equal(outside.title, 'Abort merge');

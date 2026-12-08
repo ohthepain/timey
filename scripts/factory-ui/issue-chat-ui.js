@@ -212,10 +212,11 @@ function messageActionMarkup({ aiSource, user, copySource, actions }, escape) {
   return { heading, menu: messageMenu(aiSource, user, escape) };
 }
 
-function chatMessageHeading(heading, { compact, meta, actions }, time, escape) {
+function chatMessageHeading(heading, { compact, meta, actions, speakerHref }, time, escape) {
   const senderClass = compact ? ' class="visually-hidden"' : '';
   const metadata = meta ? `<span class="muted">${escape(meta)}</span>` : '';
-  return `<div class="discuss-message-heading"><div data-chat-sender><strong${senderClass}>${escape(heading)}</strong>${metadata}${actions}</div>${time}</div>`;
+  const name = speakerHref ? `<a href="${escape(speakerHref)}">${escape(heading)}</a>` : escape(heading);
+  return `<div class="discuss-message-heading"><div data-chat-sender><strong${senderClass}>${name}</strong>${metadata}${actions}</div>${time}</div>`;
 }
 
 function chatMessageMarkup(
@@ -227,6 +228,7 @@ function chatMessageMarkup(
     name,
     compact,
     icon,
+    speakerHref,
     meta = '',
     content = '',
     tail = '',
@@ -245,7 +247,7 @@ function chatMessageMarkup(
   const actionMarkup = messageActionMarkup({ aiSource, user, copySource, actions }, escape);
   const heading = chatMessageHeading(
     chatSpeakerName(name, label, user),
-    { compact, meta, actions: actionMarkup.heading },
+    { compact, meta, actions: actionMarkup.heading, speakerHref },
     time,
     escape
   );

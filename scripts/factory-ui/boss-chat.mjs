@@ -24,6 +24,10 @@ function confirmationId(id) {
   return id + '-confirmation';
 }
 
+function shouldGreet({ greet, type, outcome }) {
+  return greet || (type === 'run-slot-request' && outcome?.status === 'granted');
+}
+
 function greeting({ scope }, projectName) {
   const project = projectName.charAt(0).toUpperCase() + projectName.slice(1);
   const names = {
@@ -41,14 +45,19 @@ function bossReplyText({ type, outcome: { summary, batchBranch } }, salutation) 
   return salutation + body + batch;
 }
 
+function withIssueSender({ message, scope }) {
+  return scope.kind === 'issue' && message.role === 'user' ? { ...message, issueId: scope.issueId } : message;
+}
+
 export function bossExchange(record, projectName = 'project', { includeOutcomeLink = false } = {}) {
-  const { message, greet } = record;
-  const salutation = greet ? greeting(record, projectName) : '';
+  const { message, outcome } = record;
+  const salutation = shouldGreet(record) ? greeting(record, projectName) : '';
   if (announcements.has(record.type)) return [{ ...message, text: salutation + message.text }];
-  const { id, outcome, completedAt } = record;
-  if (!outcome) return [message];
+  const { id, completedAt } = record;
+  const request = withIssueSender(record);
+  if (!outcome) return [request];
   return [
-    message,
+    request,
     {
       id: confirmationId(id),
       role: 'assistant',

@@ -3,6 +3,11 @@ import { artifactLocationKey, inputDigest, storeFailure } from './coordination.m
 
 const uploadKey = ({ bucket, objectKey }) => 'artifact-uploads/' + inputDigest([bucket, objectKey]);
 const deletionKey = (key) => key.replace('artifact-uploads/', 'asset-deletions/');
+const reservationBatchSize = 64;
+
+function readBatch(store, keys) {
+  return store.getMany?.(keys) ?? Promise.all(keys.map((key) => store.get(key)));
+}
 
 async function update(registry, changes) {
   try {
@@ -71,45 +76,54 @@ function reservationValue(value, upload, writer, uploading) {
   };
 }
 
-async function reserve(registry, upload, writer, uploading) {
-  const key = uploadKey(upload);
+async function reserveBatch(registry, uploads, writer, uploading) {
+  const keys = uploads.map(({ upload }) => uploadKey(upload));
   for (;;) {
-    const current = (await registry.get(key)) ?? { key, revision: null, value: freshUpload(upload) };
-    const value = reservationValue(current.value, upload, writer, uploading);
-    if (await update(registry, [{ ...current, value }])) return key;
+    const records = await readBatch(registry, keys);
+    const changes = uploads.map(({ upload }, index) => {
+      const current = records[index] ?? { key: keys[index], revision: null, value: freshUpload(upload) };
+      return { ...current, value: reservationValue(current.value, upload, writer, uploading) };
+    });
+    if (await update(registry, changes)) return keys;
   }
 }
 
-async function releaseChanges(registry, key, writer, uploaded) {
-  const current = await registry.get(key);
+function releaseChange(current, writer) {
   const writers = current.value.writers.filter(({ token }) => token !== writer.token);
-  const changes = [{ ...current, value: { ...current.value, writers } }];
-  const status = uploaded && (await registry.get(deletionKey(key)));
-  if (status) changes.push({ ...status, value: null });
-  return changes;
+  return { ...current, value: { ...current.value, writers } };
 }
 
-async function release(registry, key, writer, uploaded) {
+async function releaseChanges(registry, keys, writer, uploaded) {
+  const records = await readBatch(registry, keys);
+  const changes = records.map((record) => releaseChange(record, writer));
+  if (!uploaded) return changes;
+  const deletions = await readBatch(registry, keys.map(deletionKey));
+  return changes.concat(deletions.filter(Boolean).map((deletion) => ({ ...deletion, value: null })));
+}
+
+async function releaseBatch(registry, keys, writer, uploaded) {
   for (;;) {
-    if (await update(registry, await releaseChanges(registry, key, writer, uploaded))) return;
+    if (await update(registry, await releaseChanges(registry, keys, writer, uploaded))) return;
   }
 }
 
-async function verifyAfterDeletion(registry, key, verify) {
-  if (verify && (await registry.get(deletionKey(key)))) await verify();
+async function verifyAfterDeletion(registry, keys, batch) {
+  const marked = await readBatch(registry, keys.map(deletionKey));
+  for (const [index, record] of marked.entries()) if (record) await batch[index].verify?.();
 }
 
 async function reserveReferences(registry, uploads, writer, { acquired, held, uploading }) {
-  for (const { upload, verify } of uploads) {
-    if (held.has(uploadKey(upload))) continue;
-    const key = await reserve(registry, upload, writer, uploading);
-    acquired.push(key);
-    await verifyAfterDeletion(registry, key, verify);
+  const pending = Array.from(uploads).filter(({ upload }) => !held.has(uploadKey(upload)));
+  for (let offset = 0; offset < pending.length; offset += reservationBatchSize) {
+    const batch = pending.slice(offset, offset + reservationBatchSize);
+    const keys = await reserveBatch(registry, batch, writer, uploading);
+    acquired.push(...keys);
+    if (!uploading) await verifyAfterDeletion(registry, keys, batch);
   }
 }
 
 function rememberReservations(held, acquired, registry, writer) {
-  for (const key of acquired.splice(0)) held.set(key, () => release(registry, key, writer, false));
+  for (const key of acquired.splice(0)) held.set(key, () => releaseBatch(registry, [key], writer, false));
 }
 
 async function withReservations(registry, owner, uploads, work, { uploading = false, held } = {}) {
@@ -125,7 +139,8 @@ async function withReservations(registry, owner, uploads, work, { uploading = fa
     uploaded = uploading;
     return result;
   } finally {
-    await Promise.all(acquired.map((key) => release(registry, key, writer, uploaded)));
+    for (let offset = 0; offset < acquired.length; offset += reservationBatchSize)
+      await releaseBatch(registry, acquired.slice(offset, offset + reservationBatchSize), writer, uploaded);
   }
 }
 
@@ -133,8 +148,7 @@ export function withProtectedUpload(registry, owner, upload, work) {
   return withReservations(registry, owner, [{ upload }], work, { uploading: true });
 }
 
-async function referenceUpload(project, ref) {
-  const location = await project.coordination.get(artifactLocationKey(ref));
+async function referenceUpload(project, ref, location) {
   const mapped = location ? location.value.ref : ref;
   const store = project.artifactStores.get(mapped.storeId);
   if (store?.kind !== 's3') return null;
@@ -143,9 +157,13 @@ async function referenceUpload(project, ref) {
 
 export async function withProtectedReferences(project, registry, owner, refs, work, held) {
   const uploads = new Map();
-  for (const ref of refs) {
-    const target = await referenceUpload(project, ref);
-    if (target) uploads.set(uploadKey(target.upload), target);
+  for (let offset = 0; offset < refs.length; offset += reservationBatchSize) {
+    const batch = refs.slice(offset, offset + reservationBatchSize);
+    const locations = await readBatch(project.coordination, batch.map(artifactLocationKey));
+    const targets = await Promise.all(batch.map((ref, index) => referenceUpload(project, ref, locations[index])));
+    for (const target of targets) {
+      if (target) uploads.set(uploadKey(target.upload), target);
+    }
   }
   return withReservations(registry, owner, uploads.values(), work, { held });
 }

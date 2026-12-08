@@ -2168,6 +2168,7 @@ class IssueFlows {
     const flow = this.read(issue, catalog);
     const closing = flow.closing;
     if (!issue.closed || !closing || closing.complete || this.active.has(id)) return;
+    if (await this.service.projectStores?.coordination.get('claims/' + id)) return;
     if (this.service.sharedIssues && issue.location === 'open') {
       if (!retry || !groupChildren(issue).length) return;
       const publication = this.service.sharedIssues.publishGroupClosure(issue, 'Issue closed');
@@ -2242,17 +2243,24 @@ class IssueFlows {
   resumeClosure(id, retry = false, resourceId) {
     if (this.closureTasks.has(id)) return;
     const task = this.advanceClosure(id, retry, resourceId)
-      .catch(async (error) => {
-        const [issue] = this.issues(id);
-        if (!issue?.closed) return;
-        const flow = this.read(issue);
-        if (!flow.closing) return;
-        flow.closing.error = redactValue(error.message);
-        flow.closing.errorAt = new Date().toISOString();
-        await this.store.save(flow, flow.revision);
-      })
+      .catch((error) => this.recordClosureFailure(id, error))
       .finally(() => this.closureTasks.delete(id));
     this.closureTasks.set(id, task);
+  }
+  async recordClosureFailure(id, error) {
+    if (error.code === 'STORE_CLAIMED') return;
+    try {
+      const [issue] = this.issues(id);
+      if (!issue?.closed) return;
+      const flow = this.read(issue);
+      if (!flow.closing) return;
+      flow.closing.error = redactValue(error.message);
+      flow.closing.errorAt = new Date().toISOString();
+      await this.store.save(flow, flow.revision);
+    } catch (failure) {
+      if (failure.code !== 'STORE_CLAIMED')
+        console.warn('Could not retain the closure error: ' + redactValue(failure.message));
+    }
   }
   async fileRetroItems(recommendations, sourceIssue) {
     if (!recommendations.length) return [];

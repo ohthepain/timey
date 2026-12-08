@@ -137,6 +137,12 @@ test('republishing retained nested S3 evidence writes only newly changed content
       ...options,
       s3Client: {
         async send({ constructor, input }) {
+          if (constructor.name === 'HeadObjectCommand') {
+            assert.equal(input.ChecksumMode, 'ENABLED');
+            const bytes = objects.get(input.Key);
+            if (!bytes) throw Object.assign(Error('Missing object'), { name: 'NotFound' });
+            return { ContentLength: bytes.length, ChecksumSHA256: Buffer.from(sha(bytes), 'hex').toString('base64') };
+          }
           if (constructor.name === 'PutObjectCommand') {
             traffic.puts++;
             traffic.sent += input.Body.length;
@@ -168,6 +174,12 @@ test('republishing retained nested S3 evidence writes only newly changed content
   assert.deepEqual(await retain('initial'), []);
   const key = 'evidence/s3-evidence';
   const initial = await coordination.get(key);
+  const copied = join(issueRoot, 'copied-transcript.log');
+  await writeFile(copied, bodies[0]);
+  const beforeCopy = { ...traffic };
+  const copyManifest = await collectEvidence({ root, artifacts, flow: { evidence: [{ path: copied }] } });
+  assert.equal(copyManifest.files[0]?.sha256, sha(bodies[0]));
+  assert.deepEqual(traffic, beforeCopy, 'An exact S3 checksum reuses retained bytes without a read or upload.');
   assert.equal(initial.value.files.length, 3);
   assert.equal(traffic.puts, 3);
   assert.equal(traffic.gets, 0);

@@ -17,7 +17,9 @@ hosts. If local changes block the restart, preserve them before choosing
 work finishes. Both restart paths preserve pending Run requests and continue
 playing routes from their saved Flow progress after verification.
 
-If shared storage is unavailable after a Retro or Cleanup finishes locally,
+After a Retro or Cleanup finishes locally, the Actions list shows the result
+save while Factory retains evidence and confirms the result in shared storage.
+If shared storage is unavailable during that save,
 Factory saves the result for its Fixer and releases the active action so
 restart can drain. The Fixer keeps the original issue claim until it confirms
 the result and resumes closure without repeating the finished block. Its chat
