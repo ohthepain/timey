@@ -129,7 +129,8 @@ The completed investigation response must keep its original bytes and checksum,
 so Generate report can verify and reuse its findings.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained Markdown
-and HTML reports in the actual reader. The editorial HTML fixture checks embedded
+and HTML reports in the actual reader. It checks that each selected tab shares
+its panel's background and meets the panel without a gap. The editorial HTML fixture checks embedded
 styles, mobile width, hidden mobile navigation, scroll restoration, retained and
 missing evidence links, blocked scripts, and blocked external resources. It uses
 saved fixture content, not live model generation, so it does not establish that a
@@ -1001,7 +1002,12 @@ timer scenario. Repair workers reproduce the named failures, include necessary
 predecessor scenarios, and return after focused proof so GitHub can check the repaired commit.
 The Run again repair record replays the investigation reports and controls
 scenarios before the investigation flows scenario in part 1a.
-The `--issue-blocker-retries` scenario waits for the prior attempt to release
+The `--folder-settings` scenario checks that Escape and × close New folder
+when clean. With unsaved input, it checks that both show the same confirmation,
+cancelling preserves the draft, and confirming closes and clears it.
+The `--issue-blocker-retries` scenario checks that Most recent error omits
+**Open block details** and that retry remains available through the Flow graph.
+The scenario waits for the prior attempt to release
 the issue, then refreshes the browser snapshot before the Block retry submits
 its revision. The repair record replays the preceding part 1a scenarios in order.
 The `--closure-review` scenario waits for the archive request to complete before

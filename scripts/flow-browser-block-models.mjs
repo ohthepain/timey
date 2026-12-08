@@ -157,7 +157,7 @@ export async function blockModelsBrowserChecks({ page, project, service, poll, s
     assert.equal(await page.locator('#issue-blocker').isVisible(), true);
     await page.reload();
     await page.locator('#issue-blocker').waitFor();
-    await page.locator('#issue-blocker-open').click();
+    await block(work.id);
     await select.waitFor();
     assert.equal(await page.locator(`.block-card[data-block="${work.id}"]`).getAttribute('aria-pressed'), 'true');
     await page.locator('[data-block-model-error]').scrollIntoViewIfNeeded();

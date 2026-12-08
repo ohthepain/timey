@@ -1071,6 +1071,7 @@ async function checkDifferentBlock({ page, issueId, flows, poll, screenshot, don
   await poll(other, (attempt) => attempt?.status === 'completed', 'The different block did not complete.');
   await page.reload();
   await recentError.getByRole('heading', { name: 'Most recent error' }).waitFor();
+  assert.equal(await recentError.getByRole('button', { name: 'Open block details' }).count(), 0);
   await assertBlocker(page, 'Fixture Work failure 4');
   await screenshot('issue-error-retained-after-success');
   return {
@@ -1090,7 +1091,7 @@ async function retryInChat(page) {
 
 async function retryInBlock(page) {
   await page.locator('#tab-details').click();
-  await page.locator('#issue-blocker-open').click();
+  await page.locator('.block-card[data-block="work"]').click();
   const [response] = await Promise.all([
     page.waitForResponse(
       (entry) => entry.url().endsWith('/api/flow-action') && entry.request().postDataJSON()?.action === 'continue'

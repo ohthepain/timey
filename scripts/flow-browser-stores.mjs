@@ -152,7 +152,7 @@ async function checkOwnershipRecovery({ page, service, issueId, poll, screenshot
   await page.goto('/?issue=' + issueId);
   const banner = page.getByRole('region', { name: 'Issue blocker', exact: true });
   const release = page.locator('#issue-heading #release-issue-claim');
-  await banner.locator('#issue-blocker-open').waitFor({ state: 'visible' });
+  await banner.getByText('Fixture runner disconnected.', { exact: true }).waitFor();
   await release.click();
   await page.locator('#issue-ownership-controls').waitFor({ state: 'visible' });
   assert.equal((await stores.records.get('claims/' + issueId)).value.token, owner.token);

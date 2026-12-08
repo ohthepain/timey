@@ -726,7 +726,7 @@ the inspector. **Most recent error** shows the full message below the tabs when
 Factory has retained an issue error. When delivery makes Work read-only, earlier
 errors remain in their block attempts. The banner can still show a current Close,
 Retro, or Cleanup error. Select **×** to hide the banner for the current page
-session.
+session. To inspect the affected block, select it in **Flow**.
 
 The issue inspector’s **Conversation** tab retains Flow block messages and
 responses from capture through closure. Opening or refreshing either

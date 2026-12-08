@@ -11,7 +11,7 @@
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
@@ -64,8 +64,14 @@
 .report-library-item time {
   color: var(--muted);
 }
+.report-tabbed-content {
+  grid-row: 3;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
 .report-workspace {
-  grid-row: 4;
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
@@ -76,18 +82,15 @@
 .report-tabs {
   display: flex;
   gap: 16px;
-  border-bottom: 1px solid var(--line);
 }
 .report-tabs button {
   background: transparent;
   color: var(--muted);
   border: 0;
-  border-bottom: 2px solid transparent;
-  padding: 8px 4px;
+  padding: 8px 12px;
   cursor: pointer;
 }
 .report-tabs [aria-selected='true'] {
-  border-bottom-color: #c39b62;
   color: inherit;
 }
 .report-created-issues {
@@ -97,9 +100,6 @@
 .report-created-issues a {
   color: #b6cce5;
 }
-.project-reports:has(.report-library) {
-  grid-template-rows: auto auto minmax(0, 1fr);
-}
 [data-report-error]:empty,
 .report-workspace > [hidden] {
   display: none;
@@ -108,8 +108,6 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 20px clamp(16px, 4vw, 72px) 40px;
-  background: #202222;
-  border-radius: 7px;
   line-height: 1.8;
 }
 .report-reading h1 {
