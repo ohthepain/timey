@@ -93,6 +93,14 @@ across restarts. Counts include failed calls and SDK attempts. Byte totals
 cover complete object downloads and accepted uploads. Requests such as HEAD
 and LIST count as calls and contribute zero object bytes.
 
+For packed coordination objects, each S3 Artifact store keeps up to 256 recently
+read bodies within 64 MiB in memory. A later GET sends the cached ETag. If S3
+returns HTTP 304, Factory verifies and uses the cached body and records a
+completed call with zero downloaded bytes. A new body still goes through the
+size and digest check. Missing objects and access errors still surface to callers.
+Ordinary evidence reads and upload verification use full reads when they need
+the body.
+
 ## Prepare DynamoDB when selected
 
 1. Create a table with string partition key `PK` and string sort key `SK` in the

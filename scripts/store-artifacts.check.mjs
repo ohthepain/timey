@@ -86,6 +86,61 @@ test('S3 diagnostics count commands and completed object bytes without retaining
   );
 });
 
+test('S3 revalidates unchanged coordination reads and reports changed or missing objects', async () => {
+  const body = Buffer.from('retained bytes');
+  const etag = '"original"';
+  const objects = new Map();
+  const requests = [];
+  let downloaded = 0;
+  const store = await s3ProbeFixture(async ({ constructor, input }) => {
+    if (constructor.name === 'PutObjectCommand') {
+      objects.set(input.Key, { bytes: input.Body, etag });
+      return {};
+    }
+    assert.equal(constructor.name, 'GetObjectCommand');
+    requests.push(input);
+    const object = objects.get(input.Key);
+    if (!object) throw Object.assign(Error('Missing'), { $metadata: { httpStatusCode: 404 } });
+    if (input.IfNoneMatch === object.etag)
+      throw Object.assign(Error('Not Modified'), { $metadata: { httpStatusCode: 304, attempts: 1 } });
+    return {
+      ETag: object.etag,
+      Body: {
+        async transformToByteArray() {
+          downloaded += object.bytes.length;
+          return object.bytes;
+        },
+      },
+    };
+  });
+  const coordinationRef = await store.put({ body, purpose: 'coordination' });
+  const evidenceRef = await store.put({ body });
+
+  const first = await store.get(coordinationRef);
+  assert.deepEqual(first, body);
+  first.fill(0);
+  const second = await store.get(coordinationRef);
+  assert.deepEqual(second, body);
+  second.fill(0);
+  assert.deepEqual(await store.get(coordinationRef), body);
+  assert.equal(downloaded, body.length);
+  assert.deepEqual(
+    requests.map(({ IfNoneMatch }) => IfNoneMatch),
+    [undefined, etag, etag]
+  );
+  const { Key: coordinationKey } = requests[0];
+
+  assert.deepEqual(await store.get(evidenceRef), body);
+  assert.deepEqual(await store.get(evidenceRef), body);
+  assert.equal(downloaded, body.length * 3);
+  assert.ok(requests.slice(3).every(({ Key, IfNoneMatch }) => Key !== coordinationKey && IfNoneMatch === undefined));
+
+  objects.set(coordinationKey, { bytes: Buffer.alloc(body.length), etag: '"changed"' });
+  await assert.rejects(store.get(coordinationRef), { code: 'ARTIFACT_CORRUPT' });
+  objects.delete(coordinationKey);
+  await assert.rejects(store.get(coordinationRef), { code: 'ARTIFACT_MISSING' });
+});
+
 test('S3 cleanup removes versions and delete markers only for the registered key', async () => {
   const versions = [];
   const deletions = [];

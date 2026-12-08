@@ -102,10 +102,13 @@ class ArtifactStore {
   async get(ref) {
     validateRef(this, ref);
     try {
-      return verified(ref, await this.read(ref));
+      return await this.readVerified(ref);
     } catch (error) {
       throw storageFailure(error, 'read');
     }
+  }
+  async readVerified(ref) {
+    return verified(ref, await this.read(ref));
   }
   async open(ref) {
     return Readable.from(await this.get(ref));
@@ -223,6 +226,11 @@ function s3Transfer(attempts, bytesRead = 0, bytesWritten = 0) {
 }
 
 class S3Artifacts extends ArtifactStore {
+  #coordinationBodies = new Map();
+  #coordinationBytes = 0;
+  static #cacheByteLimit = 64 * 1024 * 1024;
+  static #cacheEntryLimit = 256;
+
   constructor(config, options) {
     super(config, options);
     const env = { ...readProjectEnv(options.root), ...process.env };
@@ -234,7 +242,7 @@ class S3Artifacts extends ArtifactStore {
     this.registerUpload = options.registerUpload;
     this.withUpload = options.withUpload;
   }
-  async send(command) {
+  async send(command, cached) {
     const operation = command.constructor.name.replace(/Command$/, '');
     const record = beginActivity('s3', operation, { project: this.projectId, store: this.id });
     let metadata;
@@ -243,9 +251,13 @@ class S3Artifacts extends ArtifactStore {
       metadata = result?.$metadata;
       const body = operation === 'GetObject' ? Buffer.from(await result.Body.transformToByteArray()) : null;
       record('Completed', s3Transfer(metadata?.attempts ?? 1, body?.byteLength, command.input.ContentLength));
-      return body ?? result;
+      return body === null ? result : { body, etag: result.ETag };
     } catch (error) {
       const attempts = (metadata ?? error.$metadata)?.attempts ?? 0;
+      if (cached && error.$metadata?.httpStatusCode === 304) {
+        record('Completed', s3Transfer(attempts || 1));
+        return cached;
+      }
       record('Failed', s3Transfer(attempts));
       throw error;
     }
@@ -423,8 +435,36 @@ class S3Artifacts extends ArtifactStore {
     if (verify) verified(ref, await this.read(ref));
   }
   async read(ref) {
+    return (await this.readObject(this.objectKey(ref))).body;
+  }
+  async readVerified(ref) {
+    if (ref.purpose !== 'coordination' || ref.bytes > S3Artifacts.#cacheByteLimit) return super.readVerified(ref);
+    const key = this.objectKey(ref);
+    const cached = this.#coordinationBodies.get(key);
+    const result = await this.readObject(key, cached);
+    const body = verified(ref, result.body);
+    if (!result.etag || result.etag === '*') return body;
+    this.rememberCoordinationBody(key, result === cached ? cached : { etag: result.etag, body: Buffer.from(body) });
+    return result === cached ? Buffer.from(body) : body;
+  }
+  rememberCoordinationBody(key, entry) {
+    const entries = this.#coordinationBodies;
+    this.#coordinationBytes -= entries.get(key)?.body.length ?? 0;
+    entries.delete(key);
+    entries.set(key, entry);
+    this.#coordinationBytes += entry.body.length;
+    while (this.#coordinationBytes > S3Artifacts.#cacheByteLimit || entries.size > S3Artifacts.#cacheEntryLimit) {
+      const oldest = entries.keys().next().value;
+      this.#coordinationBytes -= entries.get(oldest).body.length;
+      entries.delete(oldest);
+    }
+  }
+  async readObject(Key, cached) {
     try {
-      return await this.send(new GetObjectCommand({ Bucket: this.bucket, Key: this.objectKey(ref) }));
+      return await this.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key, ...(cached && { IfNoneMatch: cached.etag }) }),
+        cached
+      );
     } catch (error) {
       if (missingS3(error))
         throw Object.assign(Error('The retained artifact is missing.'), { code: 'ARTIFACT_MISSING' });
