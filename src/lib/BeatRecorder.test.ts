@@ -1,435 +1,153 @@
-import { describe, it, expect, beforeEach, afterEach, beforeAll } from 'vite-plus/test';
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BeatRecorder } from './BeatRecorder';
-import { TempoService } from './TempoService';
-import { midiService } from './MidiService';
-import { moduleRepository } from '~/repositories/moduleRepository';
-import { Performance } from '~/types/Performance';
-import { PerformanceFeedback } from './PerformanceFeedback';
-import { Beat } from '~/types/Beat';
-import { BeatNote } from '~/types/BeatNote';
-import { GeneralMidiService } from './GeneralMidiService';
-import { BeatNoteFeedback } from './PerformanceFeedback';
+import { createTestBeat } from './createTestBeat';
 import { EventRecorderService } from './EventRecorderService';
+import { midiService } from './MidiService';
+import { TempoService } from './TempoService';
 
-// Helper function to dump performance and feedback data
-function dump(performance: Performance, feedback: BeatNoteFeedback[]) {
-  console.log('\nPerformance Notes:');
-  performance.notes.forEach((note, i) => {
-    console.log(`  ${i + 1}. ${note.noteString} - timing: ${note.microtiming}ms, velocity: ${note.velocity}`);
-  });
+vi.mock('webmidi', () => ({ WebMidi: { time: 1000, outputs: [] } }));
+vi.mock('~/lib/MidiService', async () => {
+  const { EventEmitter } = await import('node:events');
+  const emitter = new EventEmitter();
+  return {
+    midiService: Object.assign(emitter, {
+      emitMidiNote: (note: number, velocity: number) => emitter.emit('midiNote', { note, velocity }),
+    }),
+  };
+});
+vi.mock('~/services/performanceService', () => ({
+  fetchUserPerformancesForBeatServerFn: vi.fn(),
+  savePerformanceServerFn: vi.fn(),
+}));
 
-  console.log('\nFeedback:');
-  feedback.forEach((f, i) => {
-    console.log(`  ${i + 1}. Beat ${f.index}:`);
-    if (f.missedNotes?.length) {
-      console.log(`     Missed: ${f.missedNotes.join(', ')}`);
-    }
-    if (f.performanceNote) {
-      console.log(
-        `     Played: ${f.performanceNote.noteString} - timing: ${f.timingDifferenceMs}ms, velocity diff: ${f.velocityDifference}`
-      );
-    }
-  });
-  console.log('\n');
-}
+let recorder: BeatRecorder;
+let tempo: TempoService;
 
-describe('BeatRecorder', () => {
-  let csvDirectory: string;
-  const csvPath = (filename: string) => join(csvDirectory, filename);
-  let beat: Beat;
-  let eventRecorder: EventRecorderService;
-  let tempoService: TempoService;
-  let beatRecorder: BeatRecorder;
+beforeEach(() => {
+  tempo = TempoService.getInstance();
+  tempo.startSimulatedIntervalTimerForTesting();
+  tempo.bpm = 120;
+  recorder = BeatRecorder.getInstance();
+  recorder.setBeat(createTestBeat());
+  tempo.record();
+});
 
-  beforeAll(async () => {
-    // Fetch the real module
-    const module = await moduleRepository.getModuleById('c55b83e4-11d9-48f3-acc9-bbcbfb8a1a1f');
-    if (!module || !module.beats || module.beats.length === 0) {
-      throw new Error('Module not found or has no beats');
-    }
+afterEach(() => {
+  BeatRecorder.shutdown();
+  TempoService.shutdown();
+  EventRecorderService.shutdown();
+});
 
-    beat = new Beat(module.beats[0]); // Properly instantiate the Beat class
-  });
+it('loads a CSV performance, scores it, and backs up the original before saving', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'timey-beat-recorder-'));
+  const filename = join(directory, 'practice.csv');
+  const backup = join(directory, 'practice-prev.csv');
+  const csv = [
+    'timestamp,noteIndex,type,note,timing,velocity',
+    '0,0,midi,kick,,100',
+    '0,0,midi,hihat,,100',
+    '250,0,timing,,250,',
+  ].join('\n');
 
-  beforeEach(async () => {
-    csvDirectory = mkdtempSync(join(tmpdir(), 'timey-beat-recorder-'));
-    EventRecorderService.shutdown();
-    TempoService.shutdown();
-    BeatRecorder.shutdown();
-    eventRecorder = EventRecorderService.getInstance();
-    tempoService = TempoService.getInstance();
-    beatRecorder = BeatRecorder.getInstance();
+  try {
+    writeFileSync(filename, csv);
+    expect(existsSync(backup)).toBe(false);
+    const events = EventRecorderService.getInstance();
+    events.loadFromCsvFile(filename);
+    recorder.replay();
 
-    // Start the tempo service with simulated timer
-    tempoService.reset();
-    tempoService.startSimulatedIntervalTimerForTesting();
-    tempoService.bpm = 120; // Set a standard BPM for testing
-
-    // Reset the beat recorder
-    beatRecorder.performance = new Performance({ beatId: beat.id });
-    beatRecorder.performanceFeedback = new PerformanceFeedback([]);
-
-    // Reset the recorder state
-    beatRecorder.setBeat(beat);
-    tempoService.record();
-  });
-
-  afterEach(() => {
-    try {
-      tempoService?.stop();
-    } finally {
-      // Remove only this test's directory, including sibling CSV backups.
-      rmSync(csvDirectory, { recursive: true, force: true });
-    }
-  });
-
-  function eighthNoteMsec() {
-    return 60000 / tempoService.bpm / 2;
-  }
-
-  function sixteenthNoteMsec() {
-    return 60000 / tempoService.bpm / 4;
-  }
-
-  // Helper function to simulate a bar of time
-  function simulateEighth() {
-    tempoService.simulateInterval(eighthNoteMsec());
-  }
-
-  function simulateSixteenth() {
-    tempoService.simulateInterval(sixteenthNoteMsec());
-  }
-
-  // Use GeneralMidiService instead of local map
-  function getNote(drumName: string): number {
-    const note = GeneralMidiService.getNoteNumber(drumName);
-    if (!note) throw new Error(`Unknown drum name: ${drumName}`);
-    return note;
-  }
-
-  it('play the beat perfectly!', () => {
-    // Play through all notes in the beat
-    let numNotes = 0;
-    for (const beatNote of beat.beatNotes) {
-      // Parse the noteString to get the expected notes
-      const expectedNotes = beatNote.noteString
-        .replace(/[\[\]]/g, '')
-        .split(',')
-        .map((note: string) => note.trim());
-
-      // Play each expected note
-      for (const note of expectedNotes) {
-        const midiNote = getNote(note);
-        midiService.emitMidiNote(midiNote, 100);
-        numNotes++;
-        // debugger; // This will force a breakpoint
-      }
-      simulateEighth();
-    }
-
-    const checkResults = () => {
-      console.log('Final state:', {
-        performanceNotes: beatRecorder.performance.notes,
-        feedback: beatRecorder.performanceFeedback.beatNoteFeedback,
-        numNotes,
-      });
-      expect(beatRecorder.performance.notes).toHaveLength(numNotes);
-      expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(numNotes);
-
-      // Verify each note was recorded correctly
-      const notes = beatRecorder.performance.notes;
-      notes.forEach((note: BeatNote) => {
-        expect(note.microtiming).toBe(0);
-        // Add more specific assertions based on the expected note structure
-      });
-    };
-
-    checkResults();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    eventRecorder.loadFromCsvFile(csvPath('test.csv'));
-    beatRecorder.replay();
-    eventRecorder.saveToCsv(csvPath('test2.csv'), true);
-    checkResults();
-  });
-
-  it('replay test.csv', () => {
-    // A deterministic input owned by this test; no preceding capture is required.
-    const csv = [
-      'timestamp,noteIndex,type,note,timing,velocity',
-      '0,0,midi,kick,,100',
-      '0,0,midi,hihat,,100',
-      '250,0,timing,,250,',
-    ].join('\n');
-    writeFileSync(csvPath('test.csv'), csv);
-    expect(existsSync(csvPath('test-prev.csv'))).toBe(false);
-
-    eventRecorder.loadFromCsvFile(csvPath('test.csv'));
-    beatRecorder.replay();
-    expect(beatRecorder.performance.notes.map((note) => note.noteString)).toEqual([
-      String(getNote('kick')),
-      String(getNote('hihat')),
+    expect(recorder.performance.notes.map(({ noteString, microtiming }) => [noteString, microtiming])).toEqual([
+      ['36', 0],
+      ['42', 0],
     ]);
-    expect(beatRecorder.performance.notes.map((note) => note.microtiming)).toEqual([0, 0]);
-    expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(2);
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    expect(readFileSync(csvPath('test.csv'), 'utf8')).toBe(eventRecorder.toCsv());
-    expect(readFileSync(csvPath('test-prev.csv'), 'utf8')).toBe(csv);
-  });
+    expect(recorder.performanceFeedback.beatNoteFeedback.map(({ index, missedNotes }) => [index, missedNotes])).toEqual(
+      [
+        [0, undefined],
+        [0, undefined],
+      ]
+    );
+    events.saveToCsv(filename, true);
+    expect(readFileSync(filename, 'utf8')).toBe(events.toCsv());
+    expect(readFileSync(backup, 'utf8')).toBe(csv);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
-  it('first note', () => {
-    midiService.emitMidiNote(getNote('kick'), 100);
+it('advances once when a repeated hit belongs to the next position', () => {
+  midiService.emitMidiNote(36, 100);
+  expect(recorder.performanceFeedback.beatNoteFeedback.map(({ index }) => index)).toEqual([0]);
 
-    expect(beatRecorder.performance.notes).toHaveLength(1);
-    expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(1);
+  midiService.emitMidiNote(42, 100);
+  midiService.emitMidiNote(42, 100);
+  midiService.emitMidiNote(42, 100);
 
-    // Verify each note was recorded correctly
-    const notes = beatRecorder.performance.notes;
-    notes.forEach((note: BeatNote) => {
-      expect(note.microtiming).toBe(0);
-      // Add more specific assertions based on the expected note structure
-    });
-  });
+  expect(recorder.performance.notes.map(({ noteString }) => noteString)).toEqual(['36', '42', '42', '42']);
+  expect(recorder.performanceFeedback.beatNoteFeedback.map(({ index, missedNotes }) => [index, missedNotes])).toEqual([
+    [0, undefined],
+    [0, undefined],
+    [1, undefined],
+  ]);
+});
 
-  it('missing first note', () => {
-    // midiService.emitMidiNote(getNote('kick'), 100);
-    midiService.emitMidiNote(getNote('hihat'), 100);
-    simulateEighth();
+it('scores every hit in an on-time bar and wraps to the first position', () => {
+  const bar = [[36, 42], [42], [38, 42], [42], [36, 42], [42], [38, 42], [42]];
+  for (const notes of bar) {
+    for (const note of notes) midiService.emitMidiNote(note, 100);
+    tempo.simulateInterval(250);
+  }
+  midiService.emitMidiNote(36, 100);
 
-    const checkResults = () => {
-      expect(beatRecorder.performance.notes).toHaveLength(1);
-      expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(2);
+  expect(recorder.performance.notes.map(({ noteString, microtiming }) => [noteString, microtiming])).toEqual(
+    [...bar.flat(), 36].map((note) => [String(note), 0])
+  );
+  expect(recorder.performanceFeedback.beatNoteFeedback.map(({ index, missedNotes }) => [index, missedNotes])).toEqual(
+    [...bar.flatMap((notes, index) => notes.map(() => index)), 0].map((index) => [index, undefined])
+  );
+});
 
-      // Verify each note was recorded correctly
-      let numMissedNotes = 0;
-      const notes = beatRecorder.performance.notes;
-      notes.forEach((note: BeatNote) => {
-        expect(note.microtiming).toBe(0);
-      });
+it('reports a missed kick when the first position closes with only a hi-hat', () => {
+  midiService.emitMidiNote(42, 100);
+  tempo.simulateInterval(250);
 
-      beatRecorder.performanceFeedback.beatNoteFeedback.forEach((feedback) => {
-        const f = feedback;
-        if (feedback.missedNotes?.length) {
-          numMissedNotes += feedback.missedNotes.length;
-          expect(feedback.beat).toBe(beat);
-          expect(feedback.index).toBe(0);
-          expect(feedback.beatNote!.barNum).toBe(0);
-          expect(feedback.beatNote!.noteString).toBe('kick, hihat');
-          expect(feedback.performanceNote).toBe(undefined);
-          expect(feedback.timingDifferenceMs).toBe(undefined);
-          expect(feedback.velocityDifference).toBe(undefined);
-          expect(feedback.missedNotes).toEqual(['kick']);
-        }
-      });
+  expect(recorder.performance.notes.map(({ noteString, microtiming }) => [noteString, microtiming])).toEqual([
+    ['42', 0],
+  ]);
+  expect(recorder.performanceFeedback.beatNoteFeedback.map(({ index, missedNotes }) => [index, missedNotes])).toEqual([
+    [0, undefined],
+    [0, ['kick']],
+  ]);
+});
 
-      expect(numMissedNotes).toBe(1);
-    };
+it('preserves an unmatched snare in the recording without scoring it as a hit', () => {
+  midiService.emitMidiNote(42, 100);
+  midiService.emitMidiNote(38, 90);
+  tempo.simulateInterval(250);
+  midiService.emitMidiNote(42, 100);
 
-    checkResults();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    beatRecorder.replay();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    checkResults();
-  });
+  expect(recorder.performance.notes.map(({ noteString }) => noteString)).toEqual(['42', '38', '42']);
+  expect(recorder.performanceFeedback.beatNoteFeedback.map(({ index, missedNotes }) => [index, missedNotes])).toEqual([
+    [0, undefined],
+    [0, ['kick']],
+    [1, undefined],
+  ]);
+  expect(EventRecorderService.getInstance().toCsv()).toContain('0,0,extra,snare,,');
+});
 
-  it('miss first note 2, with extra note', () => {
-    // midiService.emitMidiNote(getNote('kick'), 100);
-    tempoService.simulateInterval(10);
-    midiService.emitMidiNote(getNote('hihat'), 100);
-    midiService.emitMidiNote(getNote('snare'), 100);
-    simulateEighth();
-    midiService.emitMidiNote(getNote('hihat'), 100);
+it('scores the first hit immediately with its recorded velocity', () => {
+  midiService.emitMidiNote(36, 78);
 
-    const checkResults = () => {
-      const a = beatRecorder;
-      expect(beatRecorder.performance.notes).toHaveLength(3);
-      expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(3);
+  expect(recorder.performance.notes).toMatchObject([{ noteString: '36', microtiming: 0, velocity: 78 }]);
+  expect(recorder.performanceFeedback.beatNoteFeedback).toMatchObject([{ index: 0, timingDifferenceMs: 0 }]);
+});
 
-      // Verify each note was recorded correctly
-      let numMissedNotes = 0;
-      let notes = beatRecorder.performance.notes;
-      notes.forEach((note: BeatNote) => {
-        expect(note.microtiming).toBe(0);
-      });
+it('refuses replay when the recorder has no selected beat', () => {
+  BeatRecorder.shutdown();
+  const fresh = BeatRecorder.getInstance();
 
-      beatRecorder.performanceFeedback.beatNoteFeedback.forEach((feedback) => {
-        const f = feedback;
-        if (feedback.missedNotes?.length) {
-          numMissedNotes += feedback.missedNotes.length;
-          expect(feedback.index).toBe(0);
-          expect(feedback.missedNotes).toEqual(['kick']);
-        }
-      });
-
-      expect(numMissedNotes).toBe(1);
-    };
-
-    checkResults();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    beatRecorder.replay();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    checkResults();
-  });
-
-  it('auto-advance on extra note', () => {
-    midiService.emitMidiNote(getNote('kick'), 100);
-    midiService.emitMidiNote(getNote('hihat'), 100);
-    midiService.emitMidiNote(getNote('hihat'), 100);
-
-    const checkResults = () => {
-      expect(beatRecorder.performance.notes).toHaveLength(3);
-      const f = beatRecorder.performanceFeedback.beatNoteFeedback;
-      expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(3);
-
-      // Verify each note was recorded correctly
-      let numMissedNotes = 0;
-      const notes = beatRecorder.performance.notes;
-      notes.forEach((note: BeatNote) => {
-        expect([0, -sixteenthNoteMsec()]).toContain(note.microtiming);
-      });
-
-      beatRecorder.performanceFeedback.beatNoteFeedback.forEach((feedback) => {
-        const f = feedback;
-        if (feedback.missedNotes?.length) {
-          numMissedNotes += feedback.missedNotes.length;
-          expect(feedback.beat).toBe(beat);
-          expect(feedback.index).toBe(0);
-          expect(feedback.beatNote!.barNum).toBe(0);
-          expect(feedback.beatNote!.noteString).toBe('kick, hihat');
-          expect(feedback.performanceNote).toBe(undefined);
-          expect(feedback.timingDifferenceMs).toBe(undefined);
-          expect(feedback.velocityDifference).toBe(undefined);
-          expect(feedback.missedNotes).toEqual(['kick']);
-        }
-      });
-
-      expect(numMissedNotes).toBe(0);
-    };
-
-    checkResults();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    beatRecorder.replay();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    checkResults();
-  });
-
-  it('auto-advance only works during interval of current index', () => {
-    midiService.emitMidiNote(getNote('kick'), 100);
-    midiService.emitMidiNote(getNote('hihat'), 100);
-    midiService.emitMidiNote(getNote('hihat'), 100);
-    midiService.emitMidiNote(getNote('hihat'), 100);
-
-    const checkResults = () => {
-      expect(beatRecorder.performance.notes).toHaveLength(4);
-      const f = beatRecorder.performanceFeedback.beatNoteFeedback;
-      expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(3);
-
-      // Verify each note was recorded correctly
-      let numMissedNotes = 0;
-      const notes = beatRecorder.performance.notes;
-      notes.forEach((note: BeatNote) => {
-        expect([0, -sixteenthNoteMsec()]).toContain(note.microtiming);
-      });
-
-      beatRecorder.performanceFeedback.beatNoteFeedback.forEach((feedback) => {
-        const f = feedback;
-        if (feedback.missedNotes?.length) {
-          numMissedNotes += feedback.missedNotes.length;
-          expect(feedback.beat).toBe(beat);
-          expect(feedback.index).toBe(0);
-          expect(feedback.beatNote!.barNum).toBe(0);
-          expect(feedback.beatNote!.noteString).toBe('kick, hihat');
-          expect(feedback.performanceNote).toBe(undefined);
-          expect(feedback.timingDifferenceMs).toBe(undefined);
-          expect(feedback.velocityDifference).toBe(undefined);
-          expect(feedback.missedNotes).toEqual(['kick']);
-        }
-      });
-
-      expect(numMissedNotes).toBe(0);
-    };
-
-    checkResults();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    beatRecorder.replay();
-    eventRecorder.saveToCsv(csvPath('test.csv'), true);
-    checkResults();
-  });
-
-  // it('wip: test miss first note', () => {
-  //   beatRecorder.setBeat(beat);
-  //   tempoService.record();
-
-  //   // midiService.emitMidiNote(getNote('kick'), 100);
-  //   midiService.emitMidiNote(getNote('hihat'), 100);
-  //   simulateEighth();
-  //   midiService.emitMidiNote(getNote('hihat'), 100);
-  //   simulateEighth();
-  //   midiService.emitMidiNote(getNote('kick'), 100);
-  //   midiService.emitMidiNote(getNote('snare'), 100);
-  //   simulateEighth();
-  //   midiService.emitMidiNote(getNote('hihat'), 100);
-  //   simulateEighth();
-  //   midiService.emitMidiNote(getNote('kick'), 100);
-  //   midiService.emitMidiNote(getNote('hihat'), 100);
-  //   simulateEighth();
-  //   midiService.emitMidiNote(getNote('hihat'), 100);
-  //   simulateEighth();
-  //   midiService.emitMidiNote(getNote('kick'), 100);
-  //   midiService.emitMidiNote(getNote('snare'), 100);
-  //   simulateEighth();
-  //   midiService.emitMidiNote(getNote('hihat'), 100);
-  //   simulateEighth();
-
-  //   // Check the results
-  //   expect(beatRecorder.performance.notes).toHaveLength(12);
-  //   expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(12);
-  //   expect(beatRecorder.performanceFeedback.beatNoteFeedback[0].missedNotes?.length).toBe(1);
-
-  //   // Verify each note was recorded correctly
-  //   const notes = beatRecorder.performance.notes;
-  //   notes.forEach((note: BeatNote) => {
-  //     expect(note.microtiming).toBe(0);
-  //     // Add more specific assertions based on the expected note structure
-  //   });
-
-  //   it('manual play of beat', () => {
-  //     beatRecorder.setBeat(beat);
-  //     tempoService.record();
-
-  //     midiService.emitMidiNote(getNote('kick'), 100);
-  //     midiService.emitMidiNote(getNote('hihat'), 100);
-  //     simulateEighth();
-  //     midiService.emitMidiNote(getNote('hihat'), 100);
-  //     simulateEighth();
-  //     midiService.emitMidiNote(getNote('kick'), 100);
-  //     midiService.emitMidiNote(getNote('snare'), 100);
-  //     simulateEighth();
-  //     midiService.emitMidiNote(getNote('hihat'), 100);
-  //     simulateEighth();
-  //     midiService.emitMidiNote(getNote('kick'), 100);
-  //     midiService.emitMidiNote(getNote('hihat'), 100);
-  //     simulateEighth();
-  //     midiService.emitMidiNote(getNote('hihat'), 100);
-  //     simulateEighth();
-  //     midiService.emitMidiNote(getNote('kick'), 100);
-  //     midiService.emitMidiNote(getNote('snare'), 100);
-  //     simulateEighth();
-  //     midiService.emitMidiNote(getNote('hihat'), 100);
-  //     simulateEighth();
-
-  //     // Check the results
-  //     expect(beatRecorder.performance.notes).toHaveLength(12);
-  //     expect(beatRecorder.performanceFeedback.beatNoteFeedback).toHaveLength(12);
-
-  //     // Verify each note was recorded correctly
-  //     const notes = beatRecorder.performance.notes;
-  //     notes.forEach((note: BeatNote) => {
-  //       expect(note.microtiming).toBe(0);
-  //       // Add more specific assertions based on the expected note structure
-  //     });
-  //   });
-  // });
+  expect(() => fresh.replay()).toThrow('Select a beat before replaying.');
 });

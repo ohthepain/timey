@@ -23,17 +23,24 @@ export async function writeBrowserIssue(project, { id, title, body }) {
   return importBrowserIssue(project, id, report);
 }
 
-export async function importBrowserIssue(project, id, report, location = 'open', number) {
+export function importBrowserIssue(project, id, report, location = 'open', number) {
+  return importBrowserIssues(project, [{ id, report, location, number }]);
+}
+
+export async function importBrowserIssues(project, issues) {
   const stores = registeredProjectStores(project);
   if (!stores) {
-    const path = storedIssuePath(project, id, location);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, report);
+    for (const { id, report, location = 'open' } of issues) {
+      const path = storedIssuePath(project, id, location);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, report);
+    }
     return;
   }
   const { storeId, artifactStoreId } = resolveIssueStorage(project);
-  await stores.importIssue({ id, number, report, location, storeId, artifactStoreId, operationId: 'fixture-' + id });
-  await stores.refresh({ issueIds: [id] });
+  for (const { id, report, location = 'open', number } of issues)
+    await stores.importIssue({ id, number, report, location, storeId, artifactStoreId, operationId: 'fixture-' + id });
+  await stores.refresh({ issueIds: issues.map(({ id }) => id) });
 }
 
 export async function removeBrowserIssue(project, id) {

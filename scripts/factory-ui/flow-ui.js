@@ -3872,6 +3872,19 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<section class="detail-section" aria-label="Merge proof"><p>${count} proof ${count === 1 ? 'artifact' : 'artifacts'} from the latest run. <a href="#tab-artifacts" data-open-merge-artifacts>Open Artifacts</a></p></section>`;
   }
 
+  function blockSettings(block, values) {
+    if (block.kind === 'merge' && state.view.flow.bossBatch) return '';
+    const lanes = [0, 1, 2, 3].map(
+      (lane) =>
+        `<option value="${lane}"${Number(values.lane || 0) === lane ? ' selected' : ''}>${lane === 0 ? 'Main lane' : `Parallel lane ${lane + 1}`}</option>`
+    );
+    const iterations =
+      block.kind === 'sol'
+        ? `<label class="field">Iterations<input type="number" name="iterations" data-field="iterations" min="1" max="20" value="${escape(values.iterations || 1)}" /></label>`
+        : '';
+    return `<section class="detail-section"><div class="section-label">Block settings</div><label class="field">Name<input name="label" data-field="label" value="${escape(values.label || '')}" /></label><div class="field-row"><label class="field">Parallel lane<select name="lane" data-field="lane">${lanes.join('')}</select></label>${iterations}</div></section>`;
+  }
+
   function blockDetails(block) {
     if (state.view.flow.request)
       return '<section class="detail-section"><p class="detail-copy">Restart the Factory server to edit this flow. Your saved issue is available.</p></section>';
@@ -3902,7 +3915,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       }</section>`;
     const locked = state.pending ? ' disabled' : '';
     const sections = {
-      settings: `<form id="block-form">${window.factoryBlockModel(state.view.blockModels?.[block.id], values.model || '', definitionActions(block))}${investigationSourcePicker(block)}${declaredDetails(block, true)}${outputsSection(block)}${systemPromptEditor(block, values, locked)}${editChecklist(block, changes)}<section class="detail-section"><div class="section-label">Block settings</div><label class="field">Name<input name="label" data-field="label" value="${escape(values.label || '')}" /></label><div class="field-row"><label class="field">Parallel lane<select name="lane" data-field="lane">${[0, 1, 2, 3].map((lane) => `<option value="${lane}"${Number(values.lane || 0) === lane ? ' selected' : ''}>${lane === 0 ? 'Main lane' : `Parallel lane ${lane + 1}`}</option>`).join('')}</select></label>${block.kind === 'sol' ? `<label class="field">Iterations<input type="number" name="iterations" data-field="iterations" min="1" max="20" value="${escape(values.iterations || 1)}" /></label>` : ''}</div></section>${saveRow()}</form>`,
+      settings: `<form id="block-form">${window.factoryBlockModel(state.view.blockModels?.[block.id], values.model || '', definitionActions(block))}${investigationSourcePicker(block)}${declaredDetails(block, true)}${outputsSection(block)}${systemPromptEditor(block, values, locked)}${editChecklist(block, changes)}${blockSettings(block, values)}${saveRow()}</form>`,
       progress: `<section class="detail-section"><div class="section-label">${running ? 'Current progress' : 'Progress'}<span data-ui-value="Status comes from the saved block.">${escape(statusText(status(block), last))}</span></div>${progress}${previousAttempts.length ? `<details class="attempt-history" data-preserve="attempt-history"><summary>${previousAttempts.length} earlier ${previousAttempts.length === 1 ? 'attempt' : 'attempts'}</summary>${previousAttempts.map((attempt, index) => attemptCard(attempt, index, block.kind === 'merge')).join('')}</details>` : ''}</section>`,
       notes: comments(block),
     };
@@ -4952,11 +4965,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const values = new FormData(event.target);
     const promptMode = values.get('prompt-mode') || 'text';
     let changes = {
-      label: String(values.get('label') || ''),
       prompt: promptMode === 'text' ? String(values.get('prompt') || '') : '',
-      lane: Number(values.get('lane') || 0),
       ...blockSkillChanges(values, promptMode),
     };
+    if (values.has('label')) changes.label = String(values.get('label') || '');
+    if (values.has('lane')) changes.lane = Number(values.get('lane') || 0);
     if (values.has('model')) changes.model = String(values.get('model') || '');
     const details = blockDetailChanges(event.target, values, block);
     if (!details) return;

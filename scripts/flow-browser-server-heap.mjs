@@ -93,6 +93,11 @@ function assertStableHeapLayouts(observations) {
   }
 }
 
+async function pauseHeapClock(page) {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+}
+
 async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
   // Playwright pauses the clock for the entire browser context.
   const layoutPage = await page
@@ -119,8 +124,7 @@ async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
       const { response } = fixtures[fixtureIndex++ % fixtures.length];
       return route.fulfill(response);
     });
-    await layoutPage.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
-    await layoutPage.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await pauseHeapClock(layoutPage);
     const widths = [240, ...wrapWidths, 320, 390, 1180, 1181, 1440];
     const reading = layoutPage.locator('header .server-heap');
     const observations = [];
@@ -142,12 +146,8 @@ async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
             'The Factory action controls did not finish loading.'
           );
         } else await layoutPage.clock.fastForward(2000);
-        const sample = await poll(
-          () => reading.evaluate(measureHeapLayout),
-          (sample) => sample.label === label,
-          `The heap sample "${label}" did not render at ${width}px.`
-        );
-        samples.push(sample);
+        await reading.and(layoutPage.getByText(label, { exact: true })).waitFor({ timeout: 15_000 });
+        samples.push(await reading.evaluate(measureHeapLayout));
       }
       observations.push({ width, samples });
     }
@@ -158,8 +158,21 @@ async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
   }
 }
 
-export async function serverHeapBrowserChecks({ page, output, poll, screenshot }) {
+export async function serverHeapBrowserChecks({ page, baseURL, output, poll, observeBrowserPage }) {
+  const context = await page.context().browser().newContext({ baseURL, viewport: page.viewportSize() });
+  try {
+    const heapPage = await context.newPage();
+    observeBrowserPage(heapPage);
+    await pauseHeapClock(heapPage);
+    await checkHeapReadings({ page: heapPage, output, poll });
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkHeapReadings({ page, output, poll }) {
   const header = page.locator('header .server-heap');
+  const screenshot = (name) => page.screenshot({ path: join(output, name + '.png'), fullPage: true });
   const expectedLimitBytes = getHeapStatistics().heap_size_limit;
   const sampleObserver = await observeHeapSamples(page);
 
@@ -200,19 +213,18 @@ export async function serverHeapBrowserChecks({ page, output, poll, screenshot }
   try {
     await page.goto('/');
     const initial = await readSample((samples) => samples[0]);
+    await page.clock.fastForward(2000);
     const refreshed = await readSample((samples) => samples[1]);
     assert.equal(refreshed.navigationTime, initial.navigationTime);
     await screenshot('server-heap-live');
 
     removeHeap = await fixtureRoute(page, heapRoute, fulfillFixture, { times: fixtures.length });
     const firstRounded = (samples) => samples.findIndex(({ usedBytes }) => usedBytes === sameLabelBytes[0]);
-    const sameLabel = [
-      await readSample((samples) => samples[firstRounded(samples)]),
-      await readSample((samples) => {
-        const index = firstRounded(samples);
-        return index >= 0 ? samples[index + 1] : undefined;
-      }),
-    ];
+    await page.clock.fastForward(2000);
+    const first = await readSample((samples) => samples[firstRounded(samples)]);
+    await page.clock.fastForward(2000);
+    const second = await readSample((samples) => samples[firstRounded(samples) + 1]);
+    const sameLabel = [first, second];
     assert.deepEqual(
       sameLabel.map(({ usedBytes }) => usedBytes),
       sameLabelBytes
@@ -220,9 +232,11 @@ export async function serverHeapBrowserChecks({ page, output, poll, screenshot }
     assert.equal(sameLabel[0].label, sameLabel[1].label);
     for (const sample of sameLabel) assert.equal(sample.navigationTime, initial.navigationTime);
 
+    await page.clock.fastForward(2000);
     const unavailable = await readSample((samples) => samples.find(({ status }) => status === 503), 503);
     assert.equal(unavailable.navigationTime, initial.navigationTime);
     await screenshot('server-heap-unavailable');
+    await page.clock.fastForward(2000);
     const recovered = await readSample((samples) => {
       const index = samples.findIndex(({ status }) => status === 503);
       return index >= 0 ? samples[index + 1] : undefined;

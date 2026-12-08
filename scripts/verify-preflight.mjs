@@ -1,6 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
+import { stripVTControlCharacters } from 'node:util';
+
+export function hasVerificationPreflightError(output) {
+  const diagnostics = stripVTControlCharacters(output);
+  return /^ *(?:Error: )?(?:listen (?:EPERM|EACCES): (?:operation not permitted|permission denied)\b|Execution preflight: (?:localhost listener unavailable|installed dependenc(?:ies|y lock)|workspace dependencies)\b)/im.test(
+    diagnostics
+  );
+}
 
 export async function listenerPreflight(createListener = createServer) {
   return new Promise((resolve, reject) => {

@@ -1,10 +1,14 @@
+import { beatRepository } from '~/repositories/beatRepository';
+import { Beat } from '~/types/Beat';
 import { describe, expect, it, vi } from 'vite-plus/test';
 
 const { identity, remove } = vi.hoisted(() => ({ identity: vi.fn(), remove: vi.fn() }));
 vi.mock('~/server/domain-session', () => ({ requireDomainUser: identity }));
 vi.mock('~/repositories/contentDeletion', () => ({ deleteContent: remove }));
+vi.mock('~/repositories/beatRepository', () => ({ beatRepository: { getBeatById: vi.fn() } }));
 import { Route } from '../routes/api/beats.$id';
 const route = Route.options.server!.handlers as unknown as {
+  GET: (ctx: { params: { id: string } }) => Promise<Response>;
   DELETE: (ctx: { params: { id: string }; request: Request }) => Promise<Response>;
 };
 
@@ -31,4 +35,18 @@ describe('beat DELETE boundary', () => {
     remove.mockRejectedValueOnce(new Error('write failed'));
     expect((await request()).status).toBe(500);
   });
+});
+
+it('reads the requested beat and distinguishes a missing beat from a storage error', async () => {
+  vi.mocked(beatRepository.getBeatById)
+    .mockResolvedValueOnce(new Beat({ id: 'target', name: 'Target beat', beatNotes: [] }))
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new Error('Unavailable'));
+  const params = { id: 'target' };
+  const found = await route.GET({ params });
+  expect(found.status).toBe(200);
+  expect(await found.json()).toMatchObject({ id: 'target', name: 'Target beat' });
+  expect(beatRepository.getBeatById).toHaveBeenCalledWith('target');
+  expect((await route.GET({ params })).status).toBe(404);
+  expect((await route.GET({ params })).status).toBe(500);
 });

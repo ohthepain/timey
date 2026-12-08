@@ -28,7 +28,9 @@ interactive walkthrough in a separate disposable project.
 directly and compares every visible issue link with its saved membership. It
 checks contribution PR buttons and menus with one, multiple, and zero
 associated issues. It follows the last membership link to the regular issue,
-checks its delivery PR, and saves the observations in
+checks its delivery PR, and verifies that Name and Parallel lane appear only
+on the regular Merge block. Saving another batch Merge setting preserves
+both stored values. It saves the observations in
 `boss-batch-included-issues.json`.
 
 `node scripts/flow-browser.mjs --inbox-execution-status` compares the Inbox icon
@@ -764,6 +766,11 @@ never describe that result as verified implementation.
 Factory protocol fixtures use `factoryGitFixture` to stage project and Inbox settings
 before their initial commit, so later queue reads preserve the clean source tree.
 Deployment and restart fixtures copy `factory/system` with the server scripts.
+Deployment timeout tests advance the fixture clock after observing the expected
+readiness failure from a real localhost listener.
+The project Issues browser scenario imports its fixture reports before refreshing
+their display rows together. The archive and deletion actions still go through
+the live UI and stores.
 The legacy UI rendering fixture loads all inline scripts in document order,
 including both the embed setup and the application script.
 Chat startup tests use disposable project settings and wait for actual request
@@ -795,10 +802,15 @@ regular target files retain their own formatting checks.
 | `pnpm run verify -- --base REF`     | Changed-file formatting and Fallow gate the browser, Factory, type, test, and build checks                             |
 | `pnpm run format-check`             | Repository-wide formatting, including inherited drift                                                                  |
 
-Recorder tests create a unique directory under the system temporary directory for
-each test and remove it in teardown, including after assertion failures. Replay
-inputs are self-contained; individual replay tests do not depend on earlier tests
-or root CSV files. Existing root CSVs are never test cleanup targets.
+Vitest runs in Node by default. Tests that render components or exercise browser
+event subscriptions opt into jsdom in the test file. Each file declares the
+mocks it needs. The recorder CSV test creates its own temporary directory and
+removes it even if an assertion fails.
+
+Boss batch Retry exercises the repair and merge path with both reusable evidence
+and a missing browser artifact. The suite receipt tests in
+`scripts/boss-batch.check.mjs` check evidence completeness, log integrity,
+attempt identity, and runtime identity directly against saved reports and files.
 
 `verify` exports source into a disposable local clone, shares installed dependencies
 only when lockfiles match, and deletes the clone afterward. Each command prints
@@ -820,7 +832,9 @@ directory. A failure in any shard fails the assembled verification.
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its
-exported source and dependency copies. The original suite retains its full
+exported source and dependency copies. An execution preflight or listener
+diagnostic prevents a repair handoff. Permission text inside an assertion dump
+stays part of the test failure evidence. The original suite retains its full
 report. Checks that finish during repair stay with that suite in the repair
 history. After the original suite and repair finish, Factory replays applicable
 focused checks and requires full verification of the repaired candidate before
@@ -1876,8 +1890,9 @@ covers refresh and recovery without navigation and saves `server-heap.json` and
 screenshots of the live and unavailable readings. It also saves
 `server-heap-layout.json` with the readout position, header height, workspace top
 and text fit across successive heap updates at each fixed viewport width.
-The layout check uses a separate browser context so its paused clock leaves
-animation frames running for later scenarios. The focused repair check runs
+The heap check advances Playwright's clock in disposable browser contexts. It
+waits for each real response to update the header before advancing another
+poll. The main browser context keeps its normal clock for later scenarios. The focused repair check runs
 `--ci-part=1a --server-heap --project-investigate --inbox-flow` to verify the
 Inbox after the heap and investigation checks. Publish PR uses this saved command
 when the heap fixture changes. For other clock and shared browser changes,

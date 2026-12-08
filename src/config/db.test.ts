@@ -2,11 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 const { client, drizzleMock } = vi.hoisted(() => {
   const client = { end: vi.fn(), query: vi.fn() };
-  const db = { transaction: vi.fn(), select: vi.fn() };
   return {
     client,
-    drizzleMock: vi.fn(() => db),
-    db,
+    drizzleMock: vi.fn(() => ({ transaction: vi.fn(), select: vi.fn() })),
   };
 });
 
@@ -43,6 +41,7 @@ afterEach(() => {
 
 describe('server database access', () => {
   it('allows browser imports without constructing a client and rejects query execution', async () => {
+    vi.stubGlobal('window', {});
     const { getServerDb, safeQuery } = await import('./db');
     const query = vi.fn();
     expect(drizzleMock).not.toHaveBeenCalled();
@@ -52,7 +51,6 @@ describe('server database access', () => {
   });
 
   it('passes the checked server client to the query and returns its result', async () => {
-    vi.stubGlobal('window', undefined);
     const { getServerDb, safeQuery } = await import('./db');
     const query = vi.fn(async () => ({ id: 'fixture' }));
     const db = getServerDb();
@@ -61,22 +59,27 @@ describe('server database access', () => {
     expect(drizzleMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    new Error('Timed out'),
-    new Error('Connection pool unavailable'),
-    new Error('connection terminated unexpectedly'),
-  ])('reconnects and retries once for an existing retry condition: %o', async (error) => {
-    vi.stubGlobal('window', undefined);
-    const { safeQuery } = await import('./db');
-    const query = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce('ok');
-    await expect(safeQuery(query)).resolves.toBe('ok');
-    expect(query).toHaveBeenCalledTimes(2);
-    expect(client.end).toHaveBeenCalledTimes(1);
-    expect(drizzleMock).toHaveBeenCalledTimes(2);
+  it('reconnects once for each transient error and retries on the replacement client', async () => {
+    const { getServerDb, safeQuery } = await import('./db');
+    const retryableMessages = [
+      'Timed out',
+      'Connection pool unavailable',
+      'connection terminated unexpectedly',
+      'ECONNREFUSED',
+      'Cannot connect to server',
+    ];
+    for (const message of retryableMessages) {
+      const previous = getServerDb();
+      const query = vi.fn().mockRejectedValueOnce(new Error(message)).mockResolvedValueOnce('ok');
+      await expect(safeQuery(query), message).resolves.toBe('ok');
+      expect(getServerDb(), message).not.toBe(previous);
+      expect(query.mock.calls, message).toEqual([[previous], [getServerDb()]]);
+    }
+    expect(client.end).toHaveBeenCalledTimes(retryableMessages.length);
+    expect(drizzleMock).toHaveBeenCalledTimes(retryableMessages.length + 1);
   });
 
   it('propagates the second failure without retrying again', async () => {
-    vi.stubGlobal('window', undefined);
     const { safeQuery } = await import('./db');
     const error = new Error('Timed out');
     const query = vi.fn().mockRejectedValue(error);
@@ -86,12 +89,12 @@ describe('server database access', () => {
   });
 
   it('does not reconnect for unrelated errors', async () => {
-    vi.stubGlobal('window', undefined);
     const { safeQuery } = await import('./db');
-    const error = new Error('Invalid query');
-    const query = vi.fn().mockRejectedValue(error);
-    await expect(safeQuery(query)).rejects.toBe(error);
-    expect(query).toHaveBeenCalledTimes(1);
+    for (const error of [new Error('Invalid query'), 'Timed out']) {
+      const query = vi.fn().mockRejectedValue(error);
+      await expect(safeQuery(query)).rejects.toBe(error);
+      expect(query).toHaveBeenCalledTimes(1);
+    }
     expect(client.end).not.toHaveBeenCalled();
   });
 });

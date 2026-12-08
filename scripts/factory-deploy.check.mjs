@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   symlinkSync,
@@ -143,6 +144,35 @@ test('draining rejects new mutations until cancellation', async (t) => {
   assert.match((await response.json()).error, /restarting/);
   assert.deepEqual(await session.action('cancel'), { cancelled: true });
 });
+async function rejectDeploymentAfterObservations(t, fixture, options, expected, message) {
+  const ownerPath = join(fixture.queue.root, '.issues/factory-deploy.lock/owner.json');
+  const now = Date.now;
+  const pending = Object.entries(expected);
+  let offset = 0;
+  const clock = t.mock.method(Date, 'now', () => {
+    if (pending.length && existsSync(ownerPath)) {
+      const { receipt } = JSON.parse(readFileSync(ownerPath, 'utf8'));
+      const path = receipt + '.readiness.json';
+      if (existsSync(path)) {
+        const [phase, failure] = pending[0];
+        const { waits } = JSON.parse(readFileSync(path, 'utf8'));
+        if (waits[phase]?.failures[failure]) {
+          pending.shift();
+          // Let the real wait expire after its expected HTTP or transport observation.
+          offset += 20_001;
+        }
+      }
+    }
+    return now() + offset;
+  });
+  try {
+    await assert.rejects(deployFactory(options), message);
+    assert.deepEqual(pending, [], 'Each controlled timeout must observe the expected readiness failure');
+  } finally {
+    clock.mock.restore();
+  }
+}
+
 test('a failed replacement restores the previous listener and records recovery', async (t) => {
   const f = await deploymentFixture(t),
     candidate = gitFixture(t, 'deployment-candidate-').root;
@@ -159,9 +189,12 @@ test('a failed replacement restores the previous listener and records recovery',
   summary.snapshot_tree = git('rev-parse', 'HEAD^{tree}');
   const verification = join(candidate, '.issues/replacement.json');
   writeFileSync(verification, JSON.stringify(summary));
-  await assert.rejects(
-    deployFactory({ ...f.options, checkout: candidate, verification, base: summary.base }),
-    /verified candidate/
+  await rejectDeploymentAfterObservations(
+    t,
+    f,
+    { ...f.options, checkout: candidate, verification, base: summary.base },
+    { candidate: 'transport' },
+    /Timed out waiting for the verified candidate/
   );
   const runtime = await readRuntime(f.url);
   assert.equal(runtime.checkout, realpathSync(f.source.root));
@@ -298,7 +331,13 @@ function diagnosticListener() {
 }
 test('unsuccessful candidate and recovery waits retain HTTP failures and identity mismatches with the recovery lock intact', async (t) => {
   const f = await deploymentFixture(t, true);
-  await assert.rejects(deployFactory(f.options), /Timed out waiting for the verified candidate/);
+  await rejectDeploymentAfterObservations(
+    t,
+    f,
+    f.options,
+    { candidate: 'http', recovery: 'identity' },
+    /Timed out waiting for the verified candidate/
+  );
   const owner = JSON.parse(readFileSync(join(f.queue.root, '.issues/factory-deploy.lock/owner.json')));
   const receipt = JSON.parse(readFileSync(owner.receipt));
   assert.equal(receipt.status, 'failed');

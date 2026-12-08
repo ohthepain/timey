@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { BeatRecorder } from './BeatRecorder';
 import { TempoService } from './TempoService';

@@ -42,7 +42,7 @@ Assessment date: 2026-10-23 (America/Vancouver).
 - src/lib/MidiService.ts:83–131 — initListeners
 - src/lib/MidiService.ts:185–240 — listenToInput
 - src/state/MidiSettingsStore.ts — input device/channel changes
-- src/test/setup.ts:1–12 — MIDI mock
+- src/lib/MidiService.test.ts — MIDI listener lifetime coverage
 
 **Friction:** The MIDI module hides listener installation but leaks its lifetime: replacing midiInputDevice loses the old device reference before cleanup, and store/global subscriptions have no retained disposer.
 

@@ -1,4 +1,9 @@
-import { importBrowserIssue, installBrowserHumanInput, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import {
+  importBrowserIssue,
+  importBrowserIssues,
+  installBrowserHumanInput,
+  removeBrowserIssues,
+} from './flow-browser-fixture.mjs';
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,24 +31,21 @@ async function createFixtures(project, root) {
   writeFileSync(join(project, '.issues/preferences.json'), '{"commit":true}');
   copyFileSync(join(root, '.issues/triage-labels.md'), join(project, '.issues/triage-labels.md'));
   installBrowserHumanInput(project, root);
-  for (const id of closed)
-    await importBrowserIssue(
-      project,
+  await importBrowserIssues(project, [
+    ...closed.map((id) => ({
       id,
-      `---\nid: ${id}\ntitle: ${titles[id]}\nstate: closed\n---\n\nClosed fixture.\n`,
-      'closed'
-    );
-  await importBrowserIssue(
-    project,
-    open,
-    `---\nid: ${open}\ntitle: Open this normal issue\nstate: backlog\n---\n\nOpen the normal issue view.\n`
-  );
-  for (const id of proposals)
-    await importBrowserIssue(
-      project,
+      location: 'closed',
+      report: `---\nid: ${id}\ntitle: ${titles[id]}\nstate: closed\n---\n\nClosed fixture.\n`,
+    })),
+    {
+      id: open,
+      report: `---\nid: ${open}\ntitle: Open this normal issue\nstate: backlog\n---\n\nOpen the normal issue view.\n`,
+    },
+    ...proposals.map((id) => ({
       id,
-      `---\nid: ${id}\ntitle: ${id}\nstate: needs-approval\n---\n\nProposal fixture.\n`
-    );
+      report: `---\nid: ${id}\ntitle: ${id}\nstate: needs-approval\n---\n\nProposal fixture.\n`,
+    })),
+  ]);
   return { closed, titles, open, proposals, configuration };
 }
 
@@ -225,8 +227,13 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
       requestedProof: 'Show its result.',
     },
   ];
-  for (const id of [child, sibling])
-    await importBrowserIssue(project, id, `---\nid: ${id}\ntitle: ${id}\nstate: backlog\n---\n\nOpen child.\n`);
+  await importBrowserIssues(
+    project,
+    [child, sibling].map((id) => ({
+      id,
+      report: `---\nid: ${id}\ntitle: ${id}\nstate: backlog\n---\n\nOpen child.\n`,
+    }))
+  );
   const select = frame.locator(`[data-select-issue="${child}"]`);
   const refresh = Promise.withResolvers();
   const queueUrl = '**/api/queue?includeClosed=true';
@@ -276,8 +283,8 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
   } finally {
     refresh.resolve();
     await page.unroute(queueUrl, delayQueueRefresh);
-    for (const id of [master, child, sibling])
-      if (existsSync(join(project, '.issues', id + '.md'))) await removeBrowserIssue(project, id);
+    const remaining = [master, child, sibling].filter((id) => existsSync(join(project, '.issues', id + '.md')));
+    if (remaining.length) await removeBrowserIssues(project, remaining);
   }
 }
 
@@ -387,7 +394,10 @@ export async function projectIssuesBrowserChecks({ page, project, root, output, 
     await page.screenshot({ path: join(output, 'issue-opened-from-issues.png'), fullPage: true });
   } finally {
     await page.goto('about:blank');
-    for (const id of [...closed, ...proposals, open]) if (!deleted.has(id)) await removeBrowserIssue(project, id);
+    await removeBrowserIssues(
+      project,
+      [...closed, ...proposals, open].filter((id) => !deleted.has(id))
+    );
     restoreConfiguration(configuration);
   }
 }

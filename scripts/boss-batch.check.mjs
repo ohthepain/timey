@@ -33,7 +33,7 @@ import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
-import { bossSuiteInputs } from './factory-ui/boss-local-suite.mjs';
+import { bossSuiteInputs, readBossSuite, saveBossSuite } from './factory-ui/boss-local-suite.mjs';
 import { bossClosureProof, bossContributionProof, bossContributionSnapshot } from './factory-ui/boss-batch-proof.mjs';
 import { flowClosureArtifact } from './factory-ui/flow-delivery.mjs';
 import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
@@ -1702,54 +1702,10 @@ const protectedRetryCases = [
     reuses: true,
   },
   {
-    title: 'reruns after losing the full suite report',
-    beforeRetry(_t, { report }) {
-      rmSync(report.path);
-    },
-  },
-  {
-    title: 'reruns after losing a completed check log',
-    beforeRetry(_t, { report }) {
-      const { checks } = JSON.parse(readFileSync(report.path, 'utf8'));
-      rmSync(checks.at(-1).log);
-    },
-  },
-  {
     title: 'reruns when a browser shard loses its results artifact',
     beforeRetry(_t, { report }) {
       const { checks } = JSON.parse(readFileSync(report.path, 'utf8'));
       rmSync(checks.find(({ name }) => ciSuites[name]?.flowPart).artifacts[0].path);
-    },
-  },
-  {
-    title: 'reruns when coverage is incomplete',
-    amendReport(report) {
-      report.checks.pop();
-    },
-  },
-  {
-    title: 'reruns when the prior command differs',
-    amendReport(report) {
-      report.invocation[2] = '--boss-compatibility';
-    },
-  },
-  {
-    title: 'reruns after an environment change',
-    beforeRetry(t) {
-      const original = process.env.TZ;
-      process.env.TZ = original === 'Etc/GMT+7' ? 'Etc/GMT+8' : 'Etc/GMT+7';
-      t.after(() => {
-        if (original === undefined) delete process.env.TZ;
-        else process.env.TZ = original;
-      });
-    },
-  },
-  {
-    title: 'reruns after the installed dependency lock changes',
-    beforeRetry(_t, { finalPR }) {
-      const directory = join(finalPR.checkout, 'node_modules/.pnpm');
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, 'lock.yaml'), "lockfileVersion: '9.0'\n");
     },
   },
   {
@@ -3632,6 +3588,80 @@ const conversationChild = {
     { command: ['node', 'scripts/flow-browser.mjs', '--boss-conversation'] },
   ].map(({ command }) => ({ check: command.join(' '), command })),
 };
+
+function savedSuiteFixture(t) {
+  const { root: checkout } = captureFixture(t);
+  const base = git(checkout, 'rev-parse', 'HEAD');
+  const head = addChange(checkout, 'tested.txt');
+  const workspace = { checkout, base };
+  const candidate = { head, tree: git(checkout, 'rev-parse', 'HEAD^{tree}'), workspace };
+  const inputs = () => bossSuiteInputs(workspace, { tree: candidate.tree, target: base }, [repository]);
+  const attempt = 'suite-attempt';
+  const originalInputs = inputs();
+  assert.ok(originalInputs);
+  const save = (amend) => {
+    const evidence = passingFullSuite(candidate, amend);
+    saveBossSuite(workspace, head, originalInputs, attempt, evidence);
+    return evidence[0].path;
+  };
+  const read = (suiteInputs = originalInputs, attempts = [attempt]) =>
+    readBossSuite(workspace, head, suiteInputs, attempts);
+  return { checkout, attempt, originalInputs, inputs, save, read };
+}
+
+test('Boss suite reuse requires a complete summary and unchanged retained files', (t) => {
+  const { attempt, save, read } = savedSuiteFixture(t);
+  save((report) => report.checks.pop());
+  assert.equal(read(), undefined, 'Incomplete checks cannot be reused');
+  save((report) => (report.invocation[2] = '--boss-compatibility'));
+  assert.equal(read(), undefined, 'A different verification command cannot be reused');
+
+  const path = save();
+  const proof = read();
+  assert.equal(proof?.attempt, attempt);
+  assert.equal(read(undefined, ['another-attempt']), undefined);
+
+  const summary = readFileSync(path);
+  const log = JSON.parse(summary).checks.at(-1).log;
+  const logBody = readFileSync(log);
+  rmSync(log);
+  assert.equal(read(), undefined, 'A missing check log invalidates the suite');
+  writeFileSync(log, 'Changed check output');
+  assert.equal(read(), undefined, 'A changed check log invalidates the suite');
+  writeFileSync(log, logBody);
+  assert.deepEqual(read(), proof);
+
+  rmSync(path);
+  assert.equal(read(), undefined, 'A missing summary invalidates the suite');
+});
+
+test('Boss suite reuse requires the original environment and installed dependency lock', (t) => {
+  const { checkout, originalInputs, inputs, save, read } = savedSuiteFixture(t);
+  save();
+  assert.ok(read());
+
+  const key = 'TIMEY_TEST_SUITE_INPUT';
+  const original = process.env[key];
+  try {
+    process.env[key] = original === 'changed' ? 'different' : 'changed';
+    const changed = inputs();
+    assert.ok(changed);
+    assert.notEqual(changed.environment, originalInputs.environment);
+    assert.equal(read(changed), undefined);
+  } finally {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  }
+  assert.ok(read(inputs()));
+
+  const directory = join(checkout, 'node_modules/.pnpm');
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'lock.yaml'), "lockfileVersion: '9.0'\n");
+  const changed = inputs();
+  assert.ok(changed);
+  assert.notEqual(changed.environment, originalInputs.environment);
+  assert.equal(read(changed), undefined);
+});
 
 test('Boss suite reuse tracks the effective browser preflight record', (t) => {
   const { root } = captureFixture(t);

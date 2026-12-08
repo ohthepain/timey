@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { Route as authRoute } from '../routes/api/auth/$';
 import { Route as sessionRoute } from '../routes/api/session';
@@ -35,14 +34,19 @@ describe('auth HTTP response boundaries', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
-  it.each([401, 503])('preserves boundary failure %s without returning an identity', async (status) => {
-    vi.mocked(requireDomainUser).mockRejectedValue(new Response('Blocked', { status }));
+  it('preserves session and profile failures without returning an identity', async () => {
     const sessionHandlers = sessionRoute.options.server!.handlers as unknown as {
       GET: (ctx: { request: Request }) => Promise<Response>;
     };
-    const response = await sessionHandlers.GET({ request });
-    expect(response.status).toBe(status);
-    expect(await response.text()).toBe('Blocked');
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    for (const [status, message] of [
+      [401, 'Sign-in required'],
+      [503, 'Profile unavailable'],
+    ] as const) {
+      vi.mocked(requireDomainUser).mockRejectedValue(new Response(message, { status }));
+      const response = await sessionHandlers.GET({ request });
+      expect(response.status).toBe(status);
+      expect(await response.text()).toBe(message);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+    }
   });
 });

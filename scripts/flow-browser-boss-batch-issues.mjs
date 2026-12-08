@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
+import { git } from './factory-ui/common.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
@@ -16,6 +17,7 @@ const contributions = Array.from({ length: 101 }, (_, index) => ({
   pr: [123, 124, 124][index],
 }));
 const regularIssue = contributions.at(-1);
+const savedMergeSettings = { label: 'Saved batch Merge name', lane: 1 };
 
 async function seedBatch(service, project) {
   await ensureProjectStores(service);
@@ -38,10 +40,18 @@ async function seedBatch(service, project) {
   const flow = service.flows.read(service.flows.selected(batch.id));
   flow.bossBatch = 'included-issues-fixture';
   flow.bossContributions = [...contributions, { pr: 125 }];
+  Object.assign(
+    flow.blocks.find(({ kind }) => kind === 'merge'),
+    savedMergeSettings
+  );
   await service.flows.store.save(flow, flow.revision);
   const regularFlow = service.flows.read(service.flows.selected(regularIssue.id));
   regularFlow.destination = { branch: 'dev', pr: 126, url: 'https://github.com/test/fixture/pull/126' };
-  regularFlow.bossContribution = { batchId: flow.bossBatch, branch: 'boss/batch/' + flow.bossBatch };
+  regularFlow.bossContribution = {
+    batchId: flow.bossBatch,
+    branch: 'boss/batch/' + flow.bossBatch,
+    base: git(project, 'rev-parse', 'HEAD'),
+  };
   await service.flows.store.save(regularFlow, regularFlow.revision);
 }
 
@@ -80,6 +90,24 @@ async function observeContributionPRs(page, screenshot) {
   return observed;
 }
 
+async function checkBatchMergeSettings(page, service) {
+  await page.locator('[data-block="merge"]').click();
+  const form = page.locator('#block-form');
+  await form.waitFor();
+  assert.equal(await form.getByLabel('Name', { exact: true }).count(), 0);
+  assert.equal(await form.getByLabel('Parallel lane').count(), 0);
+  await form.locator('.system-prompt summary').click();
+  const prompt = 'Keep the saved Merge route.';
+  await form.getByLabel('Prompt text').fill(prompt);
+  const [response] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/api/flow-action')),
+    form.locator('[type="submit"]').click(),
+  ]);
+  assert.ok(response.ok(), await response.text());
+  const saved = service.flows.read(service.flows.selected(batch.id)).blocks.find(({ kind }) => kind === 'merge');
+  assert.deepEqual({ label: saved.label, lane: saved.lane, prompt: saved.prompt }, { ...savedMergeSettings, prompt });
+}
+
 export async function bossBatchIssuesBrowserChecks({ page, service, project, output, candidate, screenshot }) {
   await seedBatch(service, project);
   await page.goto('/?issue=' + batch.id);
@@ -106,6 +134,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   assert.equal(preview.groupProof.kind, 'boss-batch');
   await screenshot('boss-batch-included-issues');
   const contributionPRs = await observeContributionPRs(page, screenshot);
+  await checkBatchMergeSettings(page, service);
 
   await links.last().click();
   await page.waitForURL((url) => url.searchParams.get('issue') === regularIssue.id);
@@ -121,6 +150,9 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   assert.equal(opened.title, `#${regularIssue.number} - ${regularIssue.title}`);
   assert.deepEqual(opened.pullRequests, ['PR#126']);
   await screenshot('boss-batch-included-issue-opened');
+  await page.locator('[data-block="merge"]').click();
+  await page.locator('#block-form').getByLabel('Name', { exact: true }).waitFor();
+  await page.locator('#block-form').getByLabel('Parallel lane').waitFor();
   const boss = new BossDelivery(service.projectStores.coordination, 'test/fixture', bossBatchTarget);
   await boss.enable();
   await boss.update((target) => {

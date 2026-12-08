@@ -16,7 +16,8 @@ describe('recorded event replay', () => {
 
   it('replays only original inputs in capture order; derived feedback is recalculated by the target', () => {
     const events = EventRecorderService.getInstance();
-    events.loadFromCsvText(capturedCsv);
+    events.loadFromCsvText('75,0,midi,snare,,100');
+    events.loadFromCsvText(capturedCsv + '\n255,1,unknown,crash,1,20\n');
     expect(events.toCsv()).toBe(capturedCsv);
     const inputs: number[][] = [];
     events.replay({

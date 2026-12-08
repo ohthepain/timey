@@ -2,7 +2,7 @@ import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dependencyPreflight, workspacePackages } from '../verify-preflight.mjs';
+import { dependencyPreflight, hasVerificationPreflightError, workspacePackages } from '../verify-preflight.mjs';
 import { git, requireThat } from './common.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { commandSummary } from './checks.mjs';
@@ -294,7 +294,7 @@ function stackFailureEvidence(log, evidence = []) {
 }
 
 function stackCheckFailure(error) {
-  return error.exitCode && !/listen (EPERM|EACCES)|PREFLIGHT_/i.test(error.commandOutput ?? '');
+  return error.exitCode && !hasVerificationPreflightError(error.commandOutput ?? '');
 }
 
 async function runStackFocused(ctx, workspace, folder, execute, invoke, focused, observeCheck) {

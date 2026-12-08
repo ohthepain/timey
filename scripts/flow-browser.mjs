@@ -135,7 +135,7 @@ import { issueStoresBrowserChecks } from './flow-browser-stores.mjs';
 
 const timingStarted = performance.now();
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ciCoverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR);
+const coverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR || process.env.NODE_V8_COVERAGE);
 const ciPart = process.argv.find((argument) => argument.startsWith('--ci-part='));
 assert.ok(
   !ciPart || flowBrowserCiParts.has(ciPart),
@@ -607,6 +607,65 @@ function browserErrors(scenario, expected, shard) {
   ];
 }
 
+function observeBrowserPage(page) {
+  page.setDefaultTimeout(15000);
+  page.on('console', (message) =>
+    logs.console.push({
+      scenario: activeScenario,
+      type: message.type(),
+      text: message.text(),
+      location: message.location(),
+    })
+  );
+  page.on('pageerror', (error) => logs.pageErrors.push({ scenario: activeScenario, stack: error.stack }));
+  page.on('request', (request) => {
+    requestScenarios.set(request, activeScenario);
+    logs.requests.push({
+      scenario: activeScenario,
+      at: Date.now(),
+      method: request.method(),
+      path: new URL(request.url()).pathname,
+      body: request.postData(),
+    });
+  });
+  page.on('requestfailed', (request) => {
+    const failure = {
+      scenario: requestScenarios.get(request),
+      method: request.method(),
+      url: request.url(),
+      error: request.failure(),
+    };
+    logs[cancelledBrowserRead(failure) ? 'cancelledReads' : 'failedRequests'].push(failure);
+  });
+  page.on('response', (response) => {
+    const request = response.request();
+    const url = response.url();
+    const path = new URL(url).pathname;
+    const entry = {
+      scenario: requestScenarios.get(request) ?? null,
+      at: Date.now(),
+      method: request.method(),
+      path,
+      url,
+      status: response.status(),
+      ...(path === '/api/flow-action' && { request: request.postData() }),
+    };
+    logs.responses.push(entry);
+    if (response.status() >= 400)
+      pendingResponses.push(
+        response
+          .text()
+          .then((body) => {
+            entry.body = body.slice(0, 4000);
+            entry.request = request.postData();
+          })
+          .catch((error) => {
+            entry.body = error.message;
+          })
+      );
+  });
+}
+
 async function assertCleanBrowser({ expected = [], shard = false } = {}) {
   const scenario = activeScenario;
   if (!shard) expectedScenarioErrors.set(scenario, expected);
@@ -930,9 +989,9 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const baseURL = 'http://127.0.0.1:' + server.address().port;
-  ciCoverage?.addOrigin(baseURL, 'factory');
+  coverage?.addOrigin(baseURL, 'factory');
   browser = await chromium.launch({ headless: true, channel: 'chrome', ignoreDefaultArgs: ['--hide-scrollbars'] });
-  ciCoverage?.watch(browser);
+  coverage?.watch(browser);
   runner.browser = browser.version();
   const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
   if (traceFailures) {
@@ -940,63 +999,7 @@ try {
     tracing = context.tracing;
   }
   page = await context.newPage();
-  if (!ciCoverage && process.env.NODE_V8_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
-  page.setDefaultTimeout(15000);
-  page.on('console', (message) =>
-    logs.console.push({
-      scenario: activeScenario,
-      type: message.type(),
-      text: message.text(),
-      location: message.location(),
-    })
-  );
-  page.on('pageerror', (error) => logs.pageErrors.push({ scenario: activeScenario, stack: error.stack }));
-  page.on('request', (request) => {
-    requestScenarios.set(request, activeScenario);
-    logs.requests.push({
-      scenario: activeScenario,
-      at: Date.now(),
-      method: request.method(),
-      path: new URL(request.url()).pathname,
-      body: request.postData(),
-    });
-  });
-  page.on('requestfailed', (request) => {
-    const failure = {
-      scenario: requestScenarios.get(request),
-      method: request.method(),
-      url: request.url(),
-      error: request.failure(),
-    };
-    logs[cancelledBrowserRead(failure) ? 'cancelledReads' : 'failedRequests'].push(failure);
-  });
-  page.on('response', (response) => {
-    const request = response.request();
-    const url = response.url();
-    const path = new URL(url).pathname;
-    const entry = {
-      scenario: requestScenarios.get(request) ?? null,
-      at: Date.now(),
-      method: request.method(),
-      path,
-      url,
-      status: response.status(),
-      ...(path === '/api/flow-action' && { request: request.postData() }),
-    };
-    logs.responses.push(entry);
-    if (response.status() >= 400)
-      pendingResponses.push(
-        response
-          .text()
-          .then((body) => {
-            entry.body = body.slice(0, 4000);
-            entry.request = request.postData();
-          })
-          .catch((error) => {
-            entry.body = error.message;
-          })
-      );
-  });
+  observeBrowserPage(page);
   await check(flowBrowserScenarioNames['--workspace-header'], () =>
     withQueueConfiguration({ page, project, root }, () => {
       installBrowserHumanInput(project, root);
@@ -1122,7 +1125,9 @@ try {
   );
   part = '--ci-part=1a-inbox';
   await check(serverHeapCheck, () =>
-    withQueueConfiguration({ page, project, root }, () => serverHeapBrowserChecks({ page, output, poll, screenshot }))
+    withQueueConfiguration({ page, project, root }, () =>
+      serverHeapBrowserChecks({ page, baseURL, output, poll, observeBrowserPage })
+    )
   );
   await check(flowBrowserScenarioNames['--inbox-group-drag'], () =>
     withHealthyBrowserFixture(page, () => masterDragBrowserChecks({ page, project, root, output, service, poll }))
@@ -4082,19 +4087,7 @@ try {
   await tracing?.stop(passed ? {} : { path: join(output, 'trace.zip') }).catch((error) => {
     console.error('Unable to finish the browser trace: ' + error.message);
   });
-  if (ciCoverage) await ciCoverage.save();
-  else if (page && process.env.NODE_V8_COVERAGE) {
-    const scripts = await page.coverage.stopJSCoverage().catch(() => []);
-    const result = scripts.flatMap((script) => {
-      const filename = new URL(script.url).pathname;
-      if (!/^\/[\w-]+\.js$/.test(filename)) return [];
-      const path = join(dirname(fileURLToPath(import.meta.url)), 'factory-ui', filename.slice(1));
-      if (!existsSync(path) || readFileSync(path, 'utf8') !== script.source) return [];
-      return [{ ...script, url: pathToFileURL(path).href }];
-    });
-    mkdirSync(process.env.NODE_V8_COVERAGE, { recursive: true });
-    writeFileSync(join(process.env.NODE_V8_COVERAGE, 'browser-' + randomUUID() + '.json'), JSON.stringify({ result }));
-  }
+  await coverage?.save();
   await browser?.close();
   await Promise.all(pendingResponses);
   server.closeAllConnections();

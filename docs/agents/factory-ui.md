@@ -1284,6 +1284,7 @@ contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
 each integrated member by issue number and title under **Included issues**,
 with the same current status indicator as the sidebar.
+The batch's Merge inspector omits the **Name** and **Parallel lane** controls.
 Select a member to open its issue page. Each contribution
 PR menu shows the associated issue numbers on its button and lists the issue
 numbers and titles when opened. A PR with an empty association shows
