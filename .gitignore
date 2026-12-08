@@ -34,6 +34,7 @@ coverage/
 /blob-report/
 /playwright/.cache/
 .vitest/
+.tanstack/
 
 # Terraform local state config and plans. Examples stay tracked.
 terraform/backend.hcl
