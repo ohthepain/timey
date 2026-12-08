@@ -13,6 +13,7 @@
     "--merge-target-update",
     "--folder-workspace-grouping"
   ],
+  "timeoutMs": 240000,
   "source": {
     "attemptId": "1c6e82fd-65c6-479b-98c7-2f8aad683e73",
     "checkout": "ac8dc41aae696cbf352b7ae6ba11ac2ef711f794",

@@ -620,9 +620,10 @@ async function batchMergeMessages(page, service, screenshot) {
         batches: [batch],
       },
     } = await boss.store.get(boss.key);
-    assert.ok(batch.sealedAt);
+    assert.equal(batch.sealedAt, undefined);
     const attempt = 'boss-browser-batch-final';
     assert.equal(await boss.admission(batch.issue, attempt, undefined, batch.id), true);
+    assert.ok((await boss.batch(batch.issue)).sealedAt);
     await recordBatchMergeStart(boss, batch, pr);
     await page.goto('/?projectTab=boss');
     const messages = page.locator('#boss-messages article.assistant');
