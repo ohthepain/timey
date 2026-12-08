@@ -1,3 +1,4 @@
+import { finishInputWait } from './project-work-intervals.mjs';
 import { observeMergeStore } from './merge-store-failures.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { projectUserSkills } from './skills.mjs';
@@ -2864,9 +2865,9 @@ class IssueFlows {
       );
     }
     this.executor.answer(issue.id, blockId, attemptId, requestId, response);
-    this.changeAttempt(issue, blockId, attemptId, (attempt) => {
-      delete attempt.inputRequestedAt;
-    });
+    if (!this.agentApprovals(issue.id).length) {
+      this.changeAttempt(issue, blockId, attemptId, (attempt) => finishInputWait(attempt, new Date().toISOString()));
+    }
     return this.view(issue.id);
   }
   liveProofAction(issue, flow, input, catalog) {

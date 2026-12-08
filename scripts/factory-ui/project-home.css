@@ -388,3 +388,80 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
     grid-column: 1;
   }
 }
+
+.home-closure-activity {
+  max-width: 850px;
+}
+.home-closure-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+.home-closure-total,
+.home-reporting {
+  border: 1px solid #373737;
+  border-radius: 10px;
+  background: #1c1d1d;
+  padding: clamp(12px, 2vw, 20px);
+}
+.home-reporting {
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+.home-report-zone {
+  margin: 6px 0 2px;
+}
+.home-report-label {
+  color: #dfdfdf;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.home-report-label::before {
+  content: '';
+  width: 14px;
+  flex: 0 0 14px;
+  border-top: 2px solid currentColor;
+  align-self: center;
+}
+.home-report-label::before,
+.home-report-chart {
+  color: var(--series-color);
+}
+.home-report-fixed {
+  --series-color: #9ec3ff;
+}
+.home-report-average {
+  --series-color: #9ad6b0;
+}
+.home-report-chart {
+  display: block;
+  width: 100%;
+  height: 95px;
+}
+.home-report-average-chart {
+  height: 128px;
+}
+.home-daily-summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.home-daily-table {
+  border-collapse: collapse;
+  margin-top: 8px;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.home-daily-cell {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+.home-report-day {
+  text-align: left;
+}

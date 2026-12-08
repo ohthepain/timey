@@ -7,6 +7,121 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
   const busy = (session) => ['running', 'starting', 'stopping'].includes(session?.status);
+  const reportingDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const compactReportingDate = new Intl.DateTimeFormat(undefined, {
+    month: 'numeric',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+  const reportingNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+  const reportingPlots = new WeakMap();
+  const reportingResize = new ResizeObserver((entries) => {
+    for (const { target } of entries) paintReportingPlot(target);
+  });
+
+  function drawReportingLine(context, values, x, y, color) {
+    context.strokeStyle = context.fillStyle = color;
+    context.lineWidth = 2;
+    context.beginPath();
+    values.forEach((value, index) => {
+      if (value === null) return;
+      if (index === 0 || values[index - 1] === null) context.moveTo(x(index), y(value));
+      else context.lineTo(x(index), y(value));
+    });
+    context.stroke();
+    values.forEach((value, index) => {
+      if (value === null) return;
+      context.beginPath();
+      context.arc(x(index), y(value), 3, 0, Math.PI * 2);
+      context.fill();
+    });
+  }
+
+  function reportingStep(values, dateLabels) {
+    const maximum = Math.max(0, ...values);
+    if (!dateLabels || !maximum) return Math.max(1, Math.ceil(maximum / 2));
+    const unit = Math.max(0.01, 10 ** Math.floor(Math.log10(maximum / 2)));
+    return Math.max(1, Math.ceil(maximum / (2 * unit))) * unit;
+  }
+
+  function reportingPlotAxes(context, { width, height, days, values, dateLabels }) {
+    const last = days.length - 1;
+    const left = 44;
+    const right = width - 25;
+    const top = 10;
+    const bottom = height - (dateLabels ? 47 : 12);
+    const x = (index) => left + ((right - left) * index) / last;
+    const step = reportingStep(values, dateLabels);
+    const y = (value) => bottom - ((bottom - top) * value) / (step * 2);
+
+    const partial = (x(last - 1) + x(last)) / 2;
+    context.fillStyle = '#282d30';
+    context.fillRect(partial, top, width - partial, bottom - top);
+    context.fillStyle = '#a5aaa7';
+    context.strokeStyle = '#404544';
+    context.font = '12px system-ui';
+    context.textAlign = 'right';
+    for (const value of [0, step, step * 2]) {
+      context.fillText(reportingNumber.format(value), left - 8, y(value) + 4);
+      context.strokeRect(left, y(value), right - left, 0);
+    }
+    if (dateLabels) drawReportingDates(context, days, x, bottom, width);
+    return { x, y };
+  }
+
+  function drawReportingDates(context, days, x, bottom, width) {
+    const last = days.length - 1;
+    const format = width < 430 ? compactReportingDate : reportingDate;
+    context.textAlign = 'center';
+    days.forEach(({ date }, index) => {
+      if (width < 310 && index % 2 !== 0) return;
+      context.fillText(format.format(new Date(date)), x(index), bottom + 20);
+    });
+    context.fillText('Partial', x(last), bottom + 37);
+  }
+
+  function paintReportingPlot(canvas) {
+    const { width, height } = canvas.getBoundingClientRect();
+    if (!width || !height) return;
+    const { days, values, dateLabels } = reportingPlots.get(canvas);
+    const ratio = window.devicePixelRatio;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const context = canvas.getContext('2d');
+    context.scale(ratio, ratio);
+    const { x, y } = reportingPlotAxes(context, { width, height, days, values, dateLabels });
+    drawReportingLine(context, values, x, y, getComputedStyle(canvas).color);
+  }
+
+  function updateReportingPlot(id, days, key, dateLabels) {
+    const canvas = $(id);
+    const firstRender = !reportingPlots.has(canvas);
+    reportingPlots.set(canvas, { days, values: days.map((day) => day[key]), dateLabels });
+    if (firstRender) reportingResize.observe(canvas);
+    paintReportingPlot(canvas);
+  }
+
+  function renderClosureActivity({ closureTotals, reporting: { timeZone, days } }) {
+    for (const reason of ['fixed', 'duplicate', 'wont-do'])
+      $('home-closure-' + reason).textContent = reportingNumber.format(closureTotals[reason]);
+    $('home-reporting-zone').textContent = `Reporting days start at 6 a.m. (${timeZone}).`;
+    updateReportingPlot('home-fixed-chart', days, 'fixed', false);
+    updateReportingPlot('home-average-chart', days, 'averageMinutes', true);
+    const rows = days.map(({ date, fixed, averageMinutes }, index) => {
+      const partial = index === days.length - 1 ? ' (partial)' : '';
+      const minutes =
+        averageMinutes === null
+          ? '<td class="home-daily-cell" title="No Fixed closures">—</td>'
+          : `<td class="home-daily-cell">${reportingNumber.format(averageMinutes)}</td>`;
+      return `<tr data-reporting-day="${escape(date)}">
+        <th class="home-daily-cell home-report-day" scope="row">${reportingDate.format(new Date(date))}${partial}</th>
+        <td class="home-daily-cell">${reportingNumber.format(fixed)}</td>
+        ${minutes}
+      </tr>`;
+    });
+    window.timeyView.render($('home-daily-rows'), rows.join(''));
+  }
+
   function homeMessage(message, key, renderMessage) {
     const text = message.text || message.content;
     return renderMessage({
@@ -256,6 +371,7 @@
       $('home-stats-note').textContent = stats.incompleteHistory
         ? 'Includes archived issues. Older closure history is incomplete; shown counts include known closures.'
         : 'Includes archived issues. Each issue closed during the period counts once, including reopened issues.';
+      renderClosureActivity(stats);
       renderRuns('home-investigations', investigationSessions(), 'investigation');
       renderRuns('home-automate-sessions', automateSessions(), 'automate');
     }
