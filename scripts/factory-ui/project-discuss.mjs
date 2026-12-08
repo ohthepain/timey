@@ -15,6 +15,7 @@ import {
   currentNoteRecommendation,
   discussionRecommendations,
   executeNoteRecommendation,
+  isProjectDiscussionSuggestion,
 } from './discuss-recommendations.mjs';
 import { LocalNotes } from './local-notes.mjs';
 import { agentRecovery, recoverAgentSession } from './agent-recovery.mjs';
@@ -246,6 +247,12 @@ function isNoteCreation(message) {
   return ['create', 'create-delete-next'].includes(message.recommendation?.id);
 }
 
+function recommendationInput(input, recommendation) {
+  if (isProjectDiscussionSuggestion(recommendation.id))
+    return { ...input, settings: { ...input.settings, skills: [] } };
+  return { ...input, text: recommendation.prompt, recommendation };
+}
+
 function exposeNightPlan(plan) {
   if (plan) plan.proposal = publicNightProposal(plan.proposal);
 }
@@ -469,7 +476,7 @@ export class ProjectDiscuss {
     if (!input.recommendationId) return input;
     const recommendation = this.recommendations(session).find(({ id }) => id === input.recommendationId);
     requireThat(recommendation?.prompt === input.text, 'This recommendation changed. Choose a current prompt.');
-    return { ...input, text: recommendation.prompt, recommendation };
+    return recommendationInput(input, recommendation);
   }
   readOwned(id, ownership) {
     const session = this.read(id);
