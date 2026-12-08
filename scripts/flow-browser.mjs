@@ -3504,8 +3504,32 @@ try {
     await close.click();
     await dialog.locator('#closure-reason').selectOption('duplicate');
     await dialog.locator('#reopen-reason').fill('Already covered by issue #44');
-    await dialog.locator('#confirm-issue-closure').click();
-    await dialog.waitFor({ state: 'hidden' });
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const dispatched = Promise.withResolvers();
+    let intercepted = false;
+    const slowClose = async (route) => {
+      intercepted = true;
+      entered.resolve();
+      await release.promise;
+      try {
+        await route.continue();
+      } finally {
+        dispatched.resolve();
+      }
+    };
+    await page.route('**/api/issue-decision', slowClose);
+    try {
+      await dialog.locator('#confirm-issue-closure').click();
+      await entered.promise;
+      await dialog.waitFor({ state: 'hidden', timeout: 2500 });
+      await page.locator('#project-tab-reports').click({ trial: true, timeout: 2500 });
+      assert.equal(service.flows.selected(closureIssueId).location, 'open');
+    } finally {
+      release.resolve();
+      if (intercepted) await dispatched.promise;
+      await page.unroute('**/api/issue-decision', slowClose);
+    }
     await close.waitFor({ state: 'hidden' });
     await poll(() => !service.flows.closureBusy(closureIssueId), Boolean, 'Close did not finish Cleanup.');
     const saved = service.flows.selected(closureIssueId);

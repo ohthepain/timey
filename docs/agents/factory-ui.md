@@ -1106,6 +1106,8 @@ details, and the page shows them after closure. Reopening preserves the decision
 in history.
 Changed reports or reason lists invalidate an open decision. In Flow, manual
 Close records the decision, runs Retro if selected, then starts Cleanup.
+Submitting Close dismisses the confirmation dialog while Factory saves the
+decision, so you can navigate and queue other issues during that save.
 Close archives logs and browser attachments referenced by retained Work proof
 before Cleanup removes the issue checkout. It can resolve nested relative Work
 paths under the checkout's `.issues/evidence/` folder. The archive keeps the Work

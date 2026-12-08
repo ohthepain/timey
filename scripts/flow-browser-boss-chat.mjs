@@ -417,7 +417,7 @@ export async function bossQueueMessageBrowserChecks({
 export async function bossChatBrowserChecks({ page, service, poll, output, screenshot, calls }) {
   const fixture = await prepareChats(service);
   const before = calls.length;
-  await sidebarDisclosure(page, poll, screenshot, discussChatIndex(service.projectDiscuss));
+  await sidebarDisclosure(page, poll, screenshot, await discussChatIndex(service.projectDiscuss));
   await browserLinkActions(page);
   await sidebarChat(page, 'The Boss').click();
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();

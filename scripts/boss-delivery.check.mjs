@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
 import { answerBoss, bossMessages, mirroredBossMessages } from './factory-ui/boss-chat.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
@@ -106,7 +107,16 @@ test('Work reserves a stable Boss batch without holding Merge or delaying delive
   assert.equal(drained.sealedAt, undefined);
   assert.equal(await first.admission(drained.issue, 'final-merge', undefined, drained.id), true);
   assert.ok((await first.batch(drained.issue)).sealedAt);
-  await first.finish('final-merge');
+  const run = bossRunQueue(second.store);
+  await run.configure(2);
+  const finalWork = await run.request({ issueId: drained.issue });
+  assert.ok(await run.grant(finalWork, 'session'));
+  const nextWork = await run.request({ issueId: 'second-issue' });
+  const nextSlot = await run.grant(nextWork, 'session');
+  assert.ok(nextSlot);
+  const queuedWork = await run.request({ issueId: 'third-issue' });
+  assert.equal(queuedWork.state, 'queued');
+  assert.equal(await run.grant(queuedWork, 'session'), undefined);
   await assert.rejects(
     second.requireWorkBatch('second-issue', 'second-generation', batch.id),
     /assigned Boss batch changed/
@@ -114,6 +124,11 @@ test('Work reserves a stable Boss batch without holding Merge or delaying delive
   const successor = await second.reserveWorkBatch('second-issue', 'second-generation');
   assert.notEqual(successor.id, batch.id);
   assert.equal(successor.base, null);
+  assert.deepEqual((await first.batch(drained.issue)).sealedMembers, ['first-issue']);
+  await run.transition(nextSlot);
+  assert.ok(await run.grant(queuedWork, 'session'));
+  assert.deepEqual((await second.store.get(second.key)).value.active, ['final-merge']);
+  await first.finish('final-merge');
 });
 
 test('killed contributions wait outside batch membership for the next delivery drain', async (t) => {

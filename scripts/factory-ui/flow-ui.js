@@ -6349,6 +6349,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         return;
       }
       pendingCloseConfirmation = null;
+      closureModal.close();
       const result = await post('issue-decision', decision, AbortSignal.timeout(30000));
       if (state.view?.issue.id === decision.issueId) {
         const issue = state.view.issue;
@@ -6357,7 +6358,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         state.view.autoplay = { mode: 'paused', reason: 'Issue closed' };
         render();
       }
-      closureModal.close();
       toast(
         result.publication?.status === 'review'
           ? 'Saved locally. The queue PR is awaiting merge.'
@@ -6383,7 +6383,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function followCloseConfirmation(decision) {
     pendingCloseConfirmation = decision.issueId;
     if (confirmObservedClose(state.view)) return;
-    if (closureModal.open) closureStatus.textContent = 'Checking whether Factory saved the closure…';
+    toast('Checking whether Factory saved the closure…');
     void load(true, true);
   }
 
@@ -6392,7 +6392,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (view.issue.status !== 'closed' || view.storeStatus?.unavailable) return false;
     pendingCloseConfirmation = null;
     closureStatus.textContent = '';
-    closureModal.close();
     toast('Issue closed.');
     return true;
   }
