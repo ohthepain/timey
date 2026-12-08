@@ -32,10 +32,15 @@ can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
 continue to apply to the current PR head and target.
 
-Boss delivers sealed batches in order. If you request Merge before an earlier
-batch finishes, Factory reports the queue dependency before it starts a Merge
-attempt. A manual Merge on an eligible batch prepares its batch checkout when
-needed. Before sending the batch merge request, Factory reads the target
+Boss delivers eligible sealed batches in order. When a batch stops, Boss keeps
+its attempt, checkout, and evidence for Retry and starts the next eligible batch.
+A batch that inherits an undelivered batch tip or needs an undelivered
+contribution waits. A shared blocker, a target hold, or **No new actions** also
+prevents automatic advancement. If the stopped Merge recorded a GitHub write,
+Boss checks the exact PR and target ref before releasing the write. It keeps
+the target held when those observations cannot settle the outcome. A manual
+Merge on an eligible batch prepares its batch checkout when needed.
+Before sending the batch merge request, Factory reads the target
 branch’s classic protection and active rules from GitHub. If those settings
 require review approval or Factory cannot confirm them, the Merge block waits
 for human action and keeps its PR and check results. Once all batches with

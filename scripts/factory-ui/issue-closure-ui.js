@@ -47,7 +47,7 @@
           approve.textContent = 'Run Cleanup';
         }
         initializeFields(session, closureReasons, sharedQueue);
-        session.heading.insertAdjacentHTML('afterend', closureProofSummary(subIssues, groupProof, decision.issueId));
+        session.heading.insertAdjacentHTML('afterend', closureReviewSummary(subIssues, groupProof, decision.issueId));
         addProofDecision(groupProof);
       } catch (failure) {
         showError(session, failure);
@@ -57,7 +57,7 @@
     }
 
     function addProofDecision(groupProof) {
-      if (groupProof?.children.some(({ requirements }) => requirements?.some(({ status }) => status === 'unresolved')))
+      if (groupProof?.children.some(hasOutstandingProof))
         panel.insertAdjacentHTML(
           'beforeend',
           '<label data-closure-checkbox><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
@@ -227,12 +227,36 @@
   const sharedExplanation = 'The factory prepares a queue PR for the report. Local work is preserved.';
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
 
-  function closureProofSummary(subIssues, groupProof, issueId) {
-    if (!groupProof) return subIssueSummary(subIssues);
-    const revisions = revisionProofSummary(groupProof.proofRevisions, issueId);
-    if (groupProof.kind === 'boss-batch') return revisions + bossProofSummary(groupProof, issueId);
-    return revisions + subIssueSummary(subIssues, groupProof) + featureCheckSummary(groupProof.featureProof, issueId);
+  function hasOutstandingProof({ requirements = [], children = [] }) {
+    return requirements.some(({ status }) => status === 'unresolved') || children.some(hasOutstandingProof);
   }
+
+  function closureReviewSummary(subIssues, groupProof, issueId) {
+    const warning = subIssues?.some(({ removed }) => !removed)
+      ? '<p>Closing as Fixed also closes the attached sub-issues.</p>'
+      : '';
+    return warning + closureProofSummary(subIssues, groupProof, issueId);
+  }
+
+  function closureProofSummary(subIssues, groupProof, issueId, headingPrefix = 'closure') {
+    if (!groupProof) return subIssueSummary(subIssues);
+    const revisions =
+      revisionProofSummary(groupProof.proofRevisions, issueId) + deliveryReferences(groupProof, issueId);
+    if (groupProof.kind === 'boss-batch') return revisions + bossProofSummary(groupProof, issueId, headingPrefix);
+    return (
+      revisions +
+      subIssueSummary(subIssues, groupProof, issueId, headingPrefix) +
+      featureCheckSummary(groupProof.featureProof, issueId)
+    );
+  }
+
+  window.renderSavedClosureProof = (groupProof, issueId, attemptId) => {
+    const decision = groupProof.proofDecision;
+    const recorded = decision
+      ? `<p>Closed with outstanding child proof · ${esc(decision.resolution)} ${esc(decision.reason)}</p>`
+      : '';
+    return recorded + closureProofSummary([], groupProof, issueId, 'closure-' + attemptId);
+  };
 
   const revisionLabels = {
     issueCandidate: 'Issue candidate',
@@ -351,17 +375,49 @@
     return `<li>${esc(file.label ?? 'Browser attachment')} · ${esc(evidenceStatus(status))}</li>`;
   }
 
-  function bossProofSummary(groupProof, issueId) {
+  function bossProofSummary(groupProof, issueId, headingPrefix) {
     if (groupProof.scopeUnavailable) return '<p>The sealed Boss batch contribution list is unavailable.</p>';
-    const rows = groupProof.children
-      .map(({ id, title, number, requestedProof, requirements }) => {
-        const label = number == null ? title : '#' + number + ' ' + title;
-        const request =
-          requestedProof && requirements.some(({ command }) => command) ? `<p>${esc(requestedProof)}</p>` : '';
-        return `<li><a href="/?issue=${encodeURIComponent(id)}">${esc(label)}</a>${request}${requirementSummary(requirements, issueId)}</li>`;
-      })
-      .join('');
-    return `${batchCheckSummary(groupProof)}<section aria-labelledby="closure-boss-issues"><h3 id="closure-boss-issues">Integrated issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
+    const rows = groupProof.children.map((row) => bossProofIssue(row, issueId)).join('');
+    const headingId = esc(headingPrefix + '-boss-issues');
+    return `${batchCheckSummary(groupProof)}<section aria-labelledby="${headingId}"><h3 id="${headingId}">Integrated issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
+  }
+
+  function bossProofIssue(
+    { id, title, number, requestedProof, requirements = [], children = [], deliveryReceipt },
+    issueId
+  ) {
+    const label = issueProofLabel(number, title);
+    const request = proofRequestText(requestedProof, requirements);
+    const receipt = receiptLink(id, deliveryReceipt, 'Contribution receipt');
+    const subIssues = children.map((child) => bossProofIssue(child, id)).join('');
+    return `<li><a href="/?issue=${encodeURIComponent(id)}">${esc(label)}</a>${receipt}${request}${requirementSummary(requirements, issueId)}${subIssues ? `<ul aria-label="Sub-issues">${subIssues}</ul>` : ''}</li>`;
+  }
+
+  function issueProofLabel(number, title) {
+    return number == null ? title : '#' + number + ' ' + title;
+  }
+
+  function proofRequestText(request, requirements) {
+    return request && requirements.some(({ command }) => command) ? `<p>${esc(request)}</p>` : '';
+  }
+
+  function receiptLink(issueId, receipt, label) {
+    return receipt ? `<p>${proofLinks(issueId, [{ ...receipt, label }])}</p>` : '';
+  }
+
+  function deliveryReferences({ contributionReceipt, deliveryReceipt, repairs = [] }, issueId) {
+    const receipt =
+      receiptLink(issueId, contributionReceipt, 'Contribution receipt') +
+      receiptLink(issueId, deliveryReceipt, 'Batch delivery receipt');
+    const rows = repairs.map((repair) => deliveryRepairRow(repair, issueId)).join('');
+    return receipt + proofSection('Merge repairs', rows);
+  }
+
+  function deliveryRepairRow({ candidate, repairAttemptId, attemptId, round, evidence = [] }, issueId) {
+    const origin = proofOrigin({ round, attemptId: repairAttemptId ?? attemptId })
+      .filter(Boolean)
+      .map(esc);
+    return `<li>${origin.join(' · ')}${proofLinks(issueId, evidence)}<p>${revisionText(candidate)}</p></li>`;
   }
 
   function batchCheckSummary({ fullSuite, requiredChecks = [] }) {
@@ -372,11 +428,13 @@
     return suite + checks;
   }
 
-  function subIssueSummary(subIssues, groupProof) {
-    if (!subIssues?.length) return '';
+  function subIssueSummary(subIssues = [], groupProof, issueId, headingPrefix = 'closure') {
     const proof = new Map(groupProof?.children?.map((row) => [row.id, row]));
-    const rows = subIssues.map((child) => subIssueRow(child, proof.get(child.id))).join('');
-    return `<section aria-labelledby="closure-sub-issues"><h3 id="closure-sub-issues">Sub-issues</h3><p>Closing as Fixed also closes the attached sub-issues.</p>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
+    const children = new Map([...proof, ...subIssues.map((row) => [row.id, row])]);
+    if (!children.size) return '';
+    const rows = [...children.values()].map((child) => subIssueRow(child, proof.get(child.id), issueId)).join('');
+    const headingId = esc(headingPrefix + '-sub-issues');
+    return `<section aria-labelledby="${headingId}"><h3 id="${headingId}">Sub-issues</h3>${candidateTree(groupProof)}<ul>${rows}</ul></section>`;
   }
 
   function featureCheckSummary(featureProof, issueId) {
@@ -427,9 +485,9 @@
     return `<p>Candidate tree <code>${esc(groupProof.candidate.tree || 'Unavailable')}</code></p>`;
   }
 
-  function subIssueRow({ title, number, removed }, proof) {
-    const label = number == null ? title : '#' + number + ' ' + title;
-    return `<li>${esc(label)} · ${removed ? 'Removed' : 'Attached'}${proof ? subIssueProof(proof) : ''}</li>`;
+  function subIssueRow({ title, number, removed }, proof, issueId) {
+    const label = issueProofLabel(number, title);
+    return `<li>${esc(label)} · ${removed ? 'Removed' : 'Attached'}${proof ? subIssueProof(proof, issueId) : ''}</li>`;
   }
 
   function proofVerdict({ status, tree } = {}) {
@@ -437,11 +495,14 @@
     return tree ? `${label} · Proof tree <code>${esc(tree)}</code>` : label;
   }
 
-  function subIssueProof({ verdict, applicability, outstandingProof, browserReplay, repairObservation, requirements }) {
+  function subIssueProof(
+    { verdict, applicability, outstandingProof, browserReplay, repairObservation, requirements },
+    issueId
+  ) {
     const prior = `<p>Latest verdict · ${proofVerdict(verdict ?? undefined)}</p>`;
     const evidence = replaySummary(browserReplay) + repairSummary(repairObservation);
     const detail = requirements?.length
-      ? requirementSummary(requirements)
+      ? requirementSummary(requirements, issueId)
       : workProofSummary(applicability, outstandingProof);
     return prior + evidence + detail;
   }
@@ -458,30 +519,51 @@
     return `<p>Repair proof · ${status} · ${esc(proof.observation)}${fixture}</p>`;
   }
 
-  function proofLinks(issueId, evidence) {
+  function proofLinks(issueId, evidence = []) {
     if (!issueId) return '';
     return evidence
       .map((file) => {
-        const url = `/api/flow-file?issue=${encodeURIComponent(issueId)}&path=${encodeURIComponent(file.path)}`;
+        const url = `/api/flow-file?issue=${encodeURIComponent(file.issueId ?? issueId)}&path=${encodeURIComponent(file.path)}`;
         return ` <a href="${esc(url)}" target="_blank" rel="noopener">${esc(file.label || 'Proof')}</a>`;
       })
       .join('');
   }
 
   function requirementSummary(requirements, issueId) {
-    return requirements
-      .map(({ check, status, reason, result, relationship, evidence = [] }) => {
-        const label = status === 'satisfied' ? 'Satisfied' : 'Outstanding proof';
-        const detail = [check, reason, result && `Exit ${result.exit}`].filter(Boolean).map(esc).join(' · ');
-        const source = requirementRevision(result, relationship);
-        return `<p>${label} · ${detail}${proofLinks(issueId, evidence)}</p>${source}`;
-      })
-      .join('');
+    return requirements.map((requirement) => requirementRow(requirement, issueId)).join('');
   }
 
-  function requirementRevision({ candidate } = {}, relationship) {
+  function requirementRow(
+    { check, status, reason, candidate, attemptId, result, relationship, evidence = [] },
+    issueId
+  ) {
+    const label = status === 'satisfied' ? 'Satisfied' : 'Outstanding proof';
+    const detail = [check, reason, proofExit(result)].filter(Boolean).map(esc).join(' · ');
+    const source = requirementSource(candidate, attemptId);
+    const replay = requirementReplay(result, relationship, issueId);
+    return `<p>${label} · ${detail}${proofLinks(issueId, evidence)}</p>${source}${replay}`;
+  }
+
+  function proofExit({ exit } = {}) {
+    if (Number.isInteger(exit)) return `Exit ${exit}`;
+  }
+
+  function requirementSource(candidate = {}, attemptId) {
+    if (![candidate.commit, candidate.tree].some(Boolean)) return '';
+    const attempt = attemptId ? ` · Attempt ${esc(attemptId)}` : '';
+    return `<p>Requested in Work · ${revisionText(candidate)}${attempt}</p>`;
+  }
+
+  function requirementReplay(
+    { candidate, repairOrigin, recoveredFrom, authorizationId, evidence } = {},
+    relationship,
+    issueId
+  ) {
     if (!candidate) return '';
-    return `<p>${revisionText(candidate)} · ${esc(evidenceLabels[relationship] ?? 'Recorded evidence')}</p>`;
+    const origin = proofOrigin([repairOrigin, recoveredFrom, {}].find(Boolean));
+    const authorization = authorizationId ? `Authorization ${authorizationId}` : '';
+    const details = [evidenceLabels[relationship], ...origin, authorization].filter(Boolean).map(esc);
+    return `<p>${['Replay', revisionText(candidate), ...details].join(' · ')}${proofLinks(issueId, evidence)}</p>`;
   }
 
   function replaySummary(replay) {

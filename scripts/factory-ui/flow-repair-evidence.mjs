@@ -1,3 +1,4 @@
+import { proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { legacyBrowserProofRequirements, requestedBrowserVerdicts } from './boss-batch-proof.mjs';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
@@ -8,6 +9,7 @@ import { mergeAttempts } from './flow-block-data.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
 import { coversFocusedCommands } from './flow-browser-evidence.mjs';
 import { flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
+import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 
 function readEvidence(root, file) {
   if (!file) return;
@@ -77,12 +79,13 @@ export function previousRepairRevisions(root, attempts) {
 }
 
 function attemptRepairRevisions(root, attempt) {
-  const history = readEvidence(root, repairIndexes([attempt]).at(-1));
+  const file = repairIndexes([attempt]).at(-1);
+  const history = readEvidence(root, file);
   if (!history || history.attemptId !== attempt.id) return [];
-  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair));
+  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair, file));
 }
 
-function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }) {
+function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }, file) {
   if (!repairedRevision || repairedRevision.tree === failure.revision.tree) return [];
   const { threadId, turnId } = conversation ?? {};
   return [
@@ -90,14 +93,19 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       attemptId,
       round,
       repairAttemptId: attemptId + '-repair-' + round,
+      evidence: [file].filter(Boolean),
       before: failure.revision,
-      failedChecks: failure.checks,
+      failedChecks: repairReplayChecks(failure),
       candidate: repairedRevision,
       browserProof,
       replays,
       repairOrigin: { attemptId, round, threadId, turnId },
     },
   ];
+}
+
+function repairReplayChecks({ skipFocusedReplay, checks }) {
+  return skipFocusedReplay ? [] : checks;
 }
 
 export function pausedMergeRepair(root, attempts = [], head) {
@@ -107,7 +115,8 @@ export function pausedMergeRepair(root, attempts = [], head) {
 
 function pausedRepairFromAttempt(root, attempt, head) {
   if (attempt.invalidatedAt) return;
-  const history = readEvidence(root, repairIndexes([attempt]).at(-1));
+  const file = repairIndexes([attempt]).at(-1);
+  const history = readEvidence(root, file);
   if (history?.attemptId === attempt.id) return pausedRepairFailure(history.attempts.at(-1), head, attempt.id);
 }
 
@@ -169,21 +178,27 @@ export function receiptFeatureProof(
   root,
   receipt,
   { head, tree },
-  { delivered, workProof, repairs, includeChildRequirements = true } = {}
+  { delivered, workProof, repairs, boss, includeChildRequirements = true } = {}
 ) {
   const candidate = { commit: head, tree };
   const data = matchingFeatureReceipt(root, receipt, candidate);
+  const proof = receiptWorkProof(workProof, data.workProof, boss);
   const summary = deliveryFeatureProof(
     root,
     {
       ...data,
       candidate,
       delivered: delivered ?? data.delivered,
-      workProof: featureWorkProof(data.workProof ?? workProof, includeChildRequirements),
+      workProof: featureWorkProof(proof, includeChildRequirements),
     },
-    recordedFeatureRepairs(data, repairs)
+    recordedFeatureRepairs(data, repairs),
+    boss
   );
   return summary ?? emptyFeatureSummary(data, includeChildRequirements);
+}
+
+function receiptWorkProof(workProof, recorded, boss) {
+  return boss ? bossWorkRequirements(workProof, recorded, boss.commands) : (recorded ?? workProof);
 }
 
 function featureWorkProof(workProof, includeChildRequirements) {
@@ -192,6 +207,26 @@ function featureWorkProof(workProof, includeChildRequirements) {
 
 function emptyFeatureSummary(receipt, includeChildRequirements) {
   if (!includeChildRequirements && receipt.featureProof) return { outstandingHosted: [] };
+}
+
+function bossWorkRequirements(work = {}, recorded = {}, commands) {
+  const attempts = [...workAttempts(work), ...workAttempts(recorded)];
+  const ordered = [...orderedWork(work), ...orderedWork(recorded)];
+  const required = [...commands, ...ordered.map(({ command }) => command)];
+  return {
+    ...work,
+    focusedScopeRecorded: required.length > 0 || attempts.some(({ focusedTests }) => Array.isArray(focusedTests)),
+    openBrowserReplays: ordered,
+    attempts: [...attempts, { focusedTests: required }],
+  };
+}
+
+function workAttempts({ attempts = [] }) {
+  return attempts;
+}
+
+function orderedWork({ openBrowserReplays = [], attempts = [] }) {
+  return [...openBrowserReplays, ...attempts.flatMap(({ orderedBrowserReplay }) => orderedBrowserReplay ?? [])];
 }
 
 function matchingFeatureReceipt(root, receipt, { commit, tree }) {
@@ -203,26 +238,140 @@ function recordedFeatureRepairs(data, repairs) {
   return data.featureProof?.repairs ?? repairs;
 }
 
-export function deliveryFeatureProof(root, receipt, repairs = []) {
+export function deliveryFeatureProof(root, receipt, repairs = [], boss) {
   const { workProof, candidate, delivered = candidate } = receipt;
   if (!workProof) return;
   const commands = workFocusedCommands(workProof.attempts);
   const outstandingHosted = outstandingHostedChecks(workProof);
   const requestedBrowser = browserProofRequirements(workProof);
-  if (!needsFeatureProof({ outstandingHosted, requestedBrowser, workProof, candidate, delivered, commands, repairs }))
+  if (
+    !needsFeatureProof({
+      boss,
+      outstandingHosted,
+      requestedBrowser,
+      workProof,
+      candidate,
+      delivered,
+      commands,
+      repairs,
+    })
+  )
     return;
   const retainedWork = workProof.attempts.filter(
     ({ focusedTests, file }) => focusedTests?.length && retainedProofFile(root, file)
   );
   const replay = { workProof, commands, replays: receiptReplays(receipt) };
+  const timeline = featureTimeline(root, receipt, delivered, repairs, replay);
+  const current = boss ? deliveredBossChecks(root, delivered, replay, boss, repairs) : timeline.current;
   return {
     requested: workProof.requested,
     commands,
     retainedWork,
     outstandingHosted,
-    outstandingBrowser: featureBrowserGaps(root, receipt, delivered, requestedBrowser),
-    ...featureTimeline(root, receipt, delivered, repairs, replay),
+    outstandingBrowser: featureBrowserGaps(root, receipt, delivered, requestedBrowser).filter(
+      ({ command }) => !boss || !checkedByBoss(current, command)
+    ),
+    ...timeline,
+    current,
   };
+}
+
+function checkedByBoss({ checks }, command) {
+  return checks.some((check) => check.status === 'passed' && sameCommand(check.command, command));
+}
+
+function deliveredBossChecks(root, candidate, { workProof, commands, replays }, boss, repairs) {
+  const sources = [
+    ...repairs.flatMap(({ replays = [] }) => replays),
+    ...orderedWork(workProof),
+    ...replays,
+    ...receiptReplays(boss.receipt),
+  ];
+  const verify = deliveredTreeVerifier(boss.checkout, candidate);
+  const verified = sources.filter(({ candidate: source = {} }) => verify(source.head ?? source.commit, source.tree));
+  const work = workProof.attempts.filter(
+    ({ head, tree, file, uncommitted }) => uncommitted !== true && verify(head, tree) && retainedProofFile(root, file)
+  );
+  const policy = candidateBrowserTestPolicy(boss.checkout, candidate.commit);
+  const checks = commands.map((command) => bossFocusedCheck(root, command, verified, work, policy));
+  return { candidate, checks, ...passingBrowserCheck(checks), ...bossFeatureStatus(workProof, checks) };
+}
+
+function bossFeatureStatus({ focusedScopeRecorded, requested }, checks) {
+  const status =
+    focusedScopeRecorded && checks.every(({ status }) => status === 'passed')
+      ? { status: 'passed' }
+      : featureStatus(checks, requested);
+  return { focusedScopeRecorded, ...status };
+}
+
+function deliveredTreeVerifier(checkout, candidate) {
+  const trees = new Map([[candidate.commit, candidate.tree]]);
+  return (commit, tree) => {
+    if (!tree || tree !== candidate.tree) return false;
+    if (!trees.has(commit)) trees.set(commit, verifiedSourceTree(checkout, commit));
+    return trees.get(commit) === tree;
+  };
+}
+
+function verifiedSourceTree(checkout, commit) {
+  if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) return localDeliveryIdentity(checkout, commit).tree;
+}
+
+function bossFocusedCheck(root, command, replays, work, policy) {
+  const matching = replays
+    .filter((replay) => bossReplayCovers(command, replay.command))
+    .map((replay) => {
+      const { head, commit = head, tree } = replay.candidate;
+      return { command, replay, status: bossReplayStatus(root, { commit, tree }, replay, command, policy) };
+    });
+  const passed = matching.findLast(({ status }) => status === 'passed');
+  return (
+    passed ??
+    passingFocusedWork(command, work) ??
+    matching.findLast(({ status }) => status === 'failed') ?? { command, status: 'missing' }
+  );
+}
+
+function passingFocusedWork(command, work) {
+  if (flowBrowserCommand(command)) return;
+  const workAttempt = work.find(({ focusedTests }) => focusedTests?.some((entry) => sameCommand(entry, command)));
+  if (workAttempt) return { command, status: 'passed', workAttempt };
+}
+
+function bossReplayCovers(command, observed = []) {
+  return sameCommand(observed, command) || (command.length === 3 && coversFocusedCommands(observed, [command]));
+}
+
+function bossReplayStatus(root, candidate, replay, command, policy) {
+  if (flowBrowserCommand(command)) return bossBrowserStatus(root, candidate, replay, command, policy);
+  return retainedWholeCommand(root, replay) ? commandExitStatus(replay) : 'missing';
+}
+
+function retainedWholeCommand(root, { selectedCases = [], log }) {
+  return !selectedCases.length && retainedProofFile(root, log);
+}
+
+function bossBrowserStatus(root, candidate, replay, command, policy) {
+  const result = readEvidence(root, replay.results);
+  if (!result?.candidate) return absentBrowserResult(replay, command);
+  if (!matchesBrowserReplay(result, candidate, replay.command)) return 'missing';
+  return browserScenarioStatus(result.results, browserScenarioNames(policy, command));
+}
+
+function matchesBrowserReplay(result, { commit, tree }, command) {
+  return sameCommand(result.command, command) && observedCandidateMatches(result.candidate, commit, tree);
+}
+
+function browserScenarioNames(policy, command) {
+  try {
+    return command
+      .slice(2)
+      .map((flag) => policy.scenarioName(flag))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 function browserProofRequirements(workProof) {
@@ -234,6 +383,7 @@ function browserProofRequirements(workProof) {
 }
 
 function needsFeatureProof({
+  boss,
   outstandingHosted,
   requestedBrowser,
   workProof,
@@ -243,8 +393,7 @@ function needsFeatureProof({
   repairs,
 }) {
   return (
-    outstandingHosted.length ||
-    requestedBrowser.length ||
+    [boss, outstandingHosted.length, requestedBrowser.length].some(Boolean) ||
     requiresFeatureProof(workProof, candidate, delivered, commands, repairs)
   );
 }
@@ -458,15 +607,71 @@ function commandExitStatus({ exit }) {
   return Number.isInteger(exit) ? 'failed' : 'missing';
 }
 
-export function exactDeliveryReceipt(root, flow, { head, tree, pr, revision }) {
-  const attempts = mergeAttempts(flow).filter(({ status }) => status === 'completed');
-  const results = [flow.merged, ...attempts.map(({ result }) => result)]
-    .filter(Boolean)
-    .filter((result) => result.pr === pr && result.head === head && result.revision === revision);
-  const match = results.findLast(({ deliveryReceipt }) =>
-    receiptMatches(readEvidence(root, deliveryReceipt)?.candidate, head, tree)
+function localOperationResult(root, id) {
+  if (!/^[\w-]{1,120}$/.test(id)) return;
+  try {
+    const path = join(realpathSync(root), '.issues/factory-ui/flow-evidence', id, 'result.json');
+    if ([lstatSync(path).isFile(), realpathSync(path) === path].every(Boolean)) return JSON.parse(readFileSync(path));
+  } catch {
+    // The executing runner may no longer have its local operation result.
+  }
+}
+
+function observedDeliveryResult(root, { id, result }) {
+  if (result.mergeOrigin !== 'observed-merged') return;
+  const saved = localOperationResult(root, id) ?? {};
+  if ([saved.mergeOrigin === 'factory-confirmed', saved.url === result.url].every(Boolean)) return saved;
+}
+
+function matchesDeliveryResult(result, { head, pr, revision, batchIssueId }) {
+  const { batch = {} } = result;
+  return [
+    result.pr === pr,
+    result.head === head,
+    result.revision === revision,
+    !batchIssueId || batch.issue === batchIssueId,
+  ].every(Boolean);
+}
+
+function deliveryReceiptMismatch(data, { head, tree, revision }) {
+  if (!receiptMatches(data.candidate, head, tree)) return 'Delivery receipt candidate commit or tree differs.';
+  if (data.delivered && data.delivered.commit !== revision) return 'Delivery receipt revision differs.';
+}
+
+function checkDeliveryReceipt(root, result, expected) {
+  const file = result.deliveryReceipt;
+  if (!file) return { unavailable: 'The matching Merge has no linked delivery receipt.' };
+  const mismatch = expected.receiptSha256 && expected.receiptSha256 !== file.sha256;
+  if (mismatch) return { file, unavailable: 'The recorded delivery receipt digest differs.' };
+  return checkReceiptContents(root, file, { ...expected, revision: result.revision });
+}
+
+function checkReceiptContents(root, file, expected) {
+  const { status, data } = proofJson((ref) => readProofAttachment(root, ref), file);
+  if (status !== 'verified' || !data) return { file, unavailable: 'Delivery receipt ' + status + '.' };
+  const unavailable = deliveryReceiptMismatch(data, expected);
+  return unavailable ? { file, unavailable } : { file, data };
+}
+
+export function resolveDeliveryReceipt(root, flow, expected) {
+  const attempts = mergeAttempts(flow).filter(({ status, result }) => status === 'completed' && result);
+  const sources = [...attempts].reverse().flatMap((attempt) => [
+    { result: attempt.result, attempt },
+    { result: observedDeliveryResult(root, attempt), attempt },
+  ]);
+  sources.push({ result: flow.merged });
+  const matches = sources.filter(({ result }) => result && matchesDeliveryResult(result, expected));
+  const checked = matches.map((source) => ({ ...source, ...checkDeliveryReceipt(root, source.result, expected) }));
+  return (
+    checked.find(({ data }) => data) ??
+    checked.find(({ file }) => file) ??
+    checked[0] ?? { unavailable: 'No completed Merge matches the recorded PR, head and delivery revision.' }
   );
-  return match?.deliveryReceipt;
+}
+
+export function exactDeliveryReceipt(root, flow, expected) {
+  const receipt = resolveDeliveryReceipt(root, flow, expected);
+  if (receipt.data) return receipt.file;
 }
 
 export function receiptBrowserReplay(root, receipt, { head, tree }) {
@@ -581,6 +786,7 @@ export function mergeRepairHistory(folder, attemptId, log) {
           ciRuns: error.githubRuns ?? [],
           ciFailure: error.ciFailure,
           resumedFrom: error.resumeRepair,
+          skipFocusedReplay: error.skipFocusedReplay,
         },
         log: existsSync(log) ? retainRepairFile(directory, 'merge.log', readFileSync(log)) : null,
         conversation: {},
@@ -636,7 +842,11 @@ export function mergeRepairHistory(folder, attemptId, log) {
     },
     validateAttachments,
     evidence() {
-      return attempts.length ? [{ path: index, label: 'Merge repair index', sha256: digest(readFileSync(index)) }] : [];
+      if (!attempts.length) return [];
+      return [
+        { path: index, label: 'Merge repair index', sha256: digest(readFileSync(index)) },
+        ...attempts.filter(({ result }) => result).map(({ result }) => ({ ...result, label: 'Merge repair result' })),
+      ];
     },
   };
 }
@@ -679,7 +889,7 @@ export function retainMergeRepairEvidence(root, checkout, attemptId, error, roun
   }
   const { reports, evidence } = verificationRecords(error);
   for (const file of evidence) retain(file);
-  const failedChecks = failedCheckRecords(reports, retain, error.skipFocusedReplay ? [] : error.retainedChecks);
+  const failedChecks = failedCheckRecords(reports, retain, error.retainedChecks);
   return {
     evidence: [...retained.values()].map(({ worker }) => worker),
     failedChecks: failedChecks.map((check) => ({ ...check, log: check.log?.worker.path })),

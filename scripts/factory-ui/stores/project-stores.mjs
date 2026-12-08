@@ -117,7 +117,40 @@ function permitsReopen(before, after, purpose) {
 }
 
 function permitsMergedFlowWrite(before, after, purpose) {
+  if (purpose === 'delivered-replay')
+    return inputDigest(replayProtectedFlow(before)) === inputDigest(replayProtectedFlow(after));
   return permitsClosure(before, after, purpose) || permitsReopen(before, after, purpose);
+}
+
+function replayProtectedFlow({ revision, updatedAt, liveProof, closing, blocks, ...flow }) {
+  return {
+    ...flow,
+    liveProof: existingLiveProof(liveProof),
+    closing: protectedCloseProof(closing),
+    blocks: blocks.map(replayProtectedBlock),
+  };
+}
+
+function existingLiveProof({ authorizations = [], attachments = [] } = {}) {
+  const original = ({ source }) => source !== 'delivered-replay';
+  return { authorizations: authorizations.filter(original), attachments: attachments.filter(original) };
+}
+
+function protectedCloseProof(record) {
+  if (!record) return record;
+  const { groupProof, ...saved } = record;
+  return { ...saved, proofDecision: groupProof?.proofDecision };
+}
+
+function replayProtectedBlock(block) {
+  if (block.kind !== 'close') return block;
+  return {
+    ...block,
+    attempts: block.attempts.map(({ result, ...attempt }) => ({
+      ...attempt,
+      result: protectedCloseProof(result),
+    })),
+  };
 }
 
 function assertFlowVersion(record, expected) {

@@ -405,7 +405,7 @@ class FactoryIssueRecords {
     const closedState = configuredClosedState(this.root) ?? 'closed';
     const next = projectedMetadata({ issue, folder, original, id, source, closedState });
     const content = encodeReport(next, current ? bodyOf(current.content) : source.body);
-    const location = workflowLocation(current?.location, issue.state);
+    const location = activeWorkflowLocation(current);
     return { content, location, changed: workflowChanged(current, location, original, next) };
   }
 
@@ -582,7 +582,21 @@ function workflowLocation(current, state) {
 }
 
 function workflowSource(issue) {
-  return { ...sourceMetadata(issue), workflow: true, body: issue.body ?? '', state: issue.state };
+  return {
+    ...sourceMetadata(issue),
+    workflow: true,
+    body: issue.body ?? '',
+    state: issue.state,
+    ...workflowStatus(issue),
+  };
+}
+
+function workflowStatus({ status, state_reason: stateReason = null }) {
+  return { status: status?.name ?? null, stateReason };
+}
+
+function activeWorkflowLocation({ location = 'open' } = {}) {
+  return location === 'github' ? 'open' : location;
 }
 
 function projectedMetadata({ issue, folder, original, id, source, closedState }) {
@@ -591,7 +605,7 @@ function projectedMetadata({ issue, folder, original, id, source, closedState })
     ...restoredDates(original, issue),
     id,
     title: issue.title,
-    state: restoredState(original, issue, closedState),
+    state: original.state ?? 'backlog',
     folder_id: folder.id,
     request_type: original.request_type ?? inferType(issue.title + '\n' + source.body),
     github_issue: source,

@@ -1,3 +1,4 @@
+import { mergeStoreContext } from './merge-store-failures.mjs';
 import {
   assignBatch,
   assignedBatch,
@@ -10,6 +11,7 @@ import {
 } from './boss-batches.mjs';
 import { atMorningCutoff, tooLateForDelivery } from './boss-handoff.mjs';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
 import { batchMergeWrite, bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
@@ -57,6 +59,7 @@ function isNext(target, entry, attempt, now) {
     Object.keys(target.writes).length === 0,
     entry.attempt === attempt,
     target.queue.find((item) => item.state === 'waiting') === entry,
+    !entry.batchFinal || Boolean(nextBatchForDelivery(target, entry.issue)),
   ].every(Boolean);
 }
 
@@ -69,10 +72,16 @@ function admitManaged(target, request, now, requestId) {
   if (entry.attempt === attempt) entry.requestId = requestId;
   if (!isNext(target, entry, attempt, now)) return false;
   assignAdmissionBatch(target, entry, now, batching);
+  startDelivery(target, entry, attempt);
+  return true;
+}
+
+function startDelivery(target, entry, attempt) {
+  const batch = entry.batchFinal && savedBatches(target).find(({ issue }) => issue === entry.issue);
+  if (batch) delete batch.stoppedAttempt;
   entry.state = 'active';
   target.active.push(attempt);
   target.holder = attempt;
-  return true;
 }
 
 function updateCutoff(target, now) {
@@ -111,10 +120,11 @@ function releaseAttempt(target, attempt, paused) {
 
 const readRevision = (read) => read?.revision ?? null;
 
-function changeTarget(read, scope, change) {
+function changeTarget(read, scope, change, store) {
   const target = read?.value ?? emptyTarget(scope);
   const basis = inputDigest(target);
   const result = change(target);
+  refreshBossWaits(target, store.now());
   return { target, result, changed: inputDigest(target) !== basis, revision: readRevision(read) };
 }
 
@@ -154,14 +164,15 @@ export async function waitForBoss(boss, request, signal, progress, checkpoint, t
     return target;
   }
   function noteBossWait(target) {
-    const wait = bossWait(target, request.attempt);
+    const entry = target?.queue.find(({ attempt }) => attempt === request.attempt);
+    const wait = { ...bossQueueWait(target, entry, boss.store.now()), queuedAt: entry?.queuedAt };
     const signature = JSON.stringify(wait);
     if (signature === previous) return;
     previous = signature;
     reportBossWait(wait);
   }
   function reportBossWait(wait) {
-    const changedAt = boss.store.now();
+    const changedAt = wait.changedAt ?? boss.store.now();
     timing?.mark('boss-slot-state', { ...wait, changedAt, status: 'queued' });
     progress(bossWaitMessage(wait, changedAt) + '\n', true);
   }
@@ -176,68 +187,58 @@ export async function waitForBoss(boss, request, signal, progress, checkpoint, t
 }
 
 function openForBossWait(target) {
-  return usesBossBatches(target) || !target?.cutoff;
+  return !target?.cutoff || usesBossBatches(target);
 }
 
-function bossList(value) {
-  return value ?? [];
+function deliveryBlocker(target, now) {
+  const writeAttempt = Object.keys(target.writes)[0];
+  const ownerAttempt = [target.holder, target.active[0], writeAttempt].find(Boolean) ?? null;
+  const ownerIssue = target.queue.find(({ attempt }) => attempt === ownerAttempt)?.issue ?? null;
+  const operation = blockingOperation(target, now, ownerAttempt, writeAttempt);
+  return { ownerAttempt, ownerIssue, operation };
 }
 
-function bossTarget(target) {
-  const state = target ?? {};
-  return {
-    queue: bossList(state.queue),
-    active: bossList(state.active),
-    writes: state.writes ?? {},
-    holder: state.holder,
-    hold: state.hold,
-    cutoff: state.cutoff,
-  };
-}
-
-function ownerOf(state) {
-  return state.holder ?? state.active[0] ?? null;
-}
-
-function fieldAt(queue, attempt, field) {
-  const item = queue.find((entry) => entry.attempt === attempt);
-  return item?.[field] ?? null;
-}
-
-function currentOperation(writes, ownerAttempt, hold) {
-  if (Object.keys(writes).length) return 'GitHub write or reconciliation';
+function blockingOperation(target, now, ownerAttempt, writeAttempt) {
+  if (writeAttempt) return 'GitHub write or reconciliation';
   if (ownerAttempt) return 'another Merge';
-  if (hold) return 'delivery hold';
-  return '';
+  if (target.hold) return 'delivery hold';
+  return handoffBlocker(target, now);
 }
 
-function waitingOther(queue, attempt) {
-  return queue.find((item) => item.state === 'waiting' && item.attempt !== attempt);
+function handoffBlocker(target, now) {
+  if (usesBossBatches(target)) return;
+  if (target.cutoff) return 'morning cutoff';
+  if (tooLateForDelivery(target, now)) return 'morning handoff deadline';
 }
 
-function earlierOrUnknown(queue, attempt) {
-  if (waitingOther(queue, attempt)) return 'earlier queued contribution';
-  return 'unknown';
+function queueBlocker(blocker, firstWaiting, entry = {}) {
+  const operation =
+    blocker.operation ?? (firstWaiting && firstWaiting !== entry ? 'earlier queued contribution' : 'unknown');
+  return retainWaitChange(entry.wait, { ...blocker, operation });
 }
 
-function queuedOperation(state, attempt) {
-  if (state.cutoff) return 'morning cutoff';
-  return earlierOrUnknown(state.queue, attempt);
+function retainWaitChange(saved = {}, wait) {
+  const { changedAt, ...previous } = saved;
+  return isDeepStrictEqual(previous, wait) ? saved : wait;
 }
 
-function bossOperation(state, attempt, ownerAttempt) {
-  return currentOperation(state.writes, ownerAttempt, state.hold) || queuedOperation(state, attempt);
+export function bossQueueWait(target = emptyTarget({}), entry, now) {
+  return queueBlocker(deliveryBlocker(target, now), target.queue.find(isWaiting), entry);
 }
 
-function bossWait(target, attempt) {
-  const state = bossTarget(target);
-  const ownerAttempt = ownerOf(state);
-  return {
-    ownerAttempt,
-    ownerIssue: fieldAt(state.queue, ownerAttempt, 'issue'),
-    operation: bossOperation(state, attempt, ownerAttempt),
-    queuedAt: fieldAt(state.queue, attempt, 'queuedAt'),
-  };
+const isWaiting = ({ state }) => state === 'waiting';
+
+function refreshBossWaits(target, now) {
+  const firstWaiting = target.queue.find(isWaiting);
+  const blocker = deliveryBlocker(target, now);
+  for (const entry of target.queue) {
+    if (!isWaiting(entry)) {
+      delete entry.wait;
+      continue;
+    }
+    const next = queueBlocker(blocker, firstWaiting, entry);
+    if (!next.changedAt) entry.wait = { ...next, changedAt: now };
+  }
 }
 
 function describeBlocker(operation) {
@@ -384,9 +385,38 @@ function contributionBranches(batch, entry) {
 
 function nextBatchForDelivery(target, issue) {
   const batches = savedBatches(target);
-  const next = batches.find(awaitsFinalMerge);
-  if (next?.issue === issue) return next;
-  return batches.find((batch) => batch.issue === issue && batch.delivery);
+  const requested = batches.find((batch) => batch.issue === issue);
+  if (requested && finalBatchEligible(target, requested)) return requested;
+}
+
+function finalBatchEligible(target, batch) {
+  if (batch.delivery) return true;
+  if (!readyForFinalMerge(savedBatches(target), batch)) return false;
+  return [
+    batch.stoppedAttempt,
+    target.queue.some((entry) => entry.issue === batch.issue && entry.state === 'active'),
+    nextAutomaticBossBatch(target) === batch,
+  ].some(Boolean);
+}
+
+export function nextAutomaticBossBatch(target) {
+  const batches = savedBatches(target);
+  return batches.find((batch) => !batch.stoppedAttempt && readyForFinalMerge(batches, batch));
+}
+
+function readyForFinalMerge(batches, batch) {
+  return awaitsFinalMerge(batch) && !inheritsUndeliveredTip(batches, batch);
+}
+
+export function canScheduleFinalBatch(target) {
+  return [target, !target?.hold, target?.active.length === 0, !Object.keys(target?.writes ?? {}).length].every(Boolean);
+}
+
+function inheritsUndeliveredTip(batches, batch) {
+  return (
+    batch.base &&
+    batches.some((earlier) => earlier.tip === batch.base && awaitsFinalMerge(earlier) && earlier !== batch)
+  );
 }
 
 function savedBatches(target) {
@@ -394,7 +424,7 @@ function savedBatches(target) {
 }
 
 function awaitsFinalMerge(batch) {
-  return [batch.sealedAt, !batch.delivery, Object.keys(batch.included).length].every(Boolean);
+  return [batch.sealedAt, !batch.closed, !batch.delivery, Object.keys(batch.included).length].every(Boolean);
 }
 
 export class BossDelivery {
@@ -406,7 +436,7 @@ export class BossDelivery {
 
   async update(change, effect = () => undefined) {
     const read = await this.store.get(this.key);
-    const { target, result, changed, revision } = changeTarget(read, this.scope, change);
+    const { target, result, changed, revision } = changeTarget(read, this.scope, change, this.store);
     if (!changed) return result;
     const { checks, effects } = await newMessages(this.store, [effect(target, result)].flat());
     if (await this.save(revision, target, checks, effects)) return result;
@@ -455,9 +485,11 @@ export class BossDelivery {
   requestSlot(request) {
     const id = slotRequestId(this.scope, request.attempt);
     const now = this.store.now();
-    return this.update(
-      (target) => admit(target, request, this.store.now(), id),
-      (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted)
+    return mergeStoreContext({ phase: 'boss-slot-request', receiptId: 'boss/messages/' + id }, () =>
+      this.update(
+        (target) => admit(target, request, this.store.now(), id),
+        (target, admitted) => acceptedRequestMessage(target, request, id, now, admitted)
+      )
     );
   }
 
@@ -497,6 +529,15 @@ export class BossDelivery {
       batch.issueReady = true;
       if (closed) batch.closed = true;
     });
+  }
+
+  async noteStoppedBatch(issue, attempt) {
+    const read = await this.store.get(this.key);
+    if (!read) return false;
+    const batch = stoppedCandidate(read.value, issue);
+    if (!batch) return false;
+    batch.stoppedAttempt = attempt;
+    return this.save(read.revision, read.value, [{ key: 'claims/' + issue, revision: null }]);
   }
 
   checkpoint() {
@@ -560,6 +601,11 @@ export class BossDelivery {
   }
 }
 
+function stoppedCandidate(target, issue) {
+  const batch = nextAutomaticBossBatch(target);
+  if ([canScheduleFinalBatch(target), batch?.issue === issue].every(Boolean)) return batch;
+}
+
 export async function priorUndeliveredDeferrals(boss, issue) {
   const target = (await boss.store.get(boss.key))?.value;
   const batches = savedBatches(target);
@@ -602,6 +648,7 @@ export async function reconcileBossEntry(boss, entry, write, message) {
   if (inputDigest([current, target.writes[entry.attempt]]) !== inputDigest([entry, write])) return;
   delete target.writes[entry.attempt];
   releaseAttempt(target, entry.attempt, false);
+  refreshBossWaits(target, boss.store.now());
   const { checks, effects } = await newMessage(boss.store, message);
   await boss.save(read.revision, target, [{ key: 'claims/' + entry.issue, revision: null }, ...checks], effects);
 }

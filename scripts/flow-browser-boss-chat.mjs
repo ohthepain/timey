@@ -3,6 +3,7 @@ import { discussChatIndex, recordFixerMessage } from './factory-ui/project-discu
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
 import { recordAutoRestartAnnouncement, recordBatchMergeStart } from './factory-ui/boss-chat.mjs';
@@ -48,6 +49,7 @@ async function prepareChats(service) {
   const owners = await prepareChatOwners(service, 'Boss fixture', 'boss-browser-night');
   for (let index = 1; index <= 24; index++) {
     await service.projectDiscuss.prepareNote({ id: 'boss-browser-note-' + index, text: 'Older note ' + index });
+    await setImmediate();
   }
   const note = await service.projectDiscuss.prepareNote({ id: 'boss-browser-note', text: 'Boss browser note.' });
   return { ...owners, note: note.selected.id };
@@ -67,11 +69,16 @@ async function sidebarDisclosure(page, poll, screenshot, recent) {
   const nav = page.getByRole('navigation', { name: 'Recent chats' });
   const links = nav.getByRole('link');
   const grip = page.getByRole('separator', { name: 'Resize chat list' });
-  await grip.waitFor();
-  assert.deepEqual(
-    await links.allTextContents(),
-    recent.map(({ title }) => title)
+  const expectedTitles = recent.map(({ title }) => title);
+  const titlesMatch = (titles) =>
+    titles.length === expectedTitles.length && titles.every((title, index) => title === expectedTitles[index]);
+  await poll(
+    () => links.allTextContents(),
+    titlesMatch,
+    'Recent chats did not list the current notes and discussions.\nExpected ' + JSON.stringify(expectedTitles)
   );
+  await grip.waitFor();
+  assert.deepEqual(await links.allTextContents(), expectedTitles);
   assert.deepEqual(await page.locator('#sidebar-chat-shortcuts a').allTextContents(), [
     'Project Discussion',
     'The Boss',

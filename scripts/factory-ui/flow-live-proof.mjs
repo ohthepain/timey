@@ -13,6 +13,8 @@ const checkText = z.string().trim().min(1).max(2000);
 const oid = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const identity = z.object({ head: oid, tree: oid }).strict();
 const proofSource = z.enum(['live-github', 'live-observation']);
+const deliveredReplay = 'delivered-replay';
+const attachmentSource = z.enum([...proofSource.options, deliveredReplay]);
 const scopeSchema = z
   .object({
     repository: z
@@ -28,7 +30,7 @@ const authorizationSchema = z
     childId: z.string(),
     check: checkText,
     candidate: identity,
-    source: proofSource.optional(),
+    source: attachmentSource.optional(),
     scope: scopeSchema.optional(),
     confirmed: z.literal(true),
   })
@@ -36,7 +38,8 @@ const authorizationSchema = z
 const attachmentSchema = z
   .object({
     authorizationId: z.string().regex(/^[a-f0-9]{64}$/),
-    source: proofSource,
+    source: attachmentSource,
+    candidate: identity.optional(),
     status: z.enum(['passed', 'failed']),
     pr: scopeSchema.extend({ number: z.number().int().positive(), head: oid }).optional(),
     observations: z
@@ -70,7 +73,7 @@ export const liveProofRequirementKey = (record) =>
   JSON.stringify([record.childId ?? record.id, record.check, sourceOf(record)]);
 
 const requirementHash = (child) => digest(JSON.stringify([child.id, child.wording, child.requestedProof]));
-const matchesCandidate = (a, b) => a.head === b.head && a.tree === b.tree;
+const matchesCandidate = (a, b = {}) => a.head === b.head && a.tree === b.tree;
 
 function proofChildren(ctx, ids = ctx.attempt?.groupIssueIds) {
   return (ctx.proofChildren ?? groupChildren(ctx.issue)).filter(({ id }) => !ids || ids.includes(id));
@@ -236,6 +239,7 @@ function requireBranch(workspace, ref) {
 
 function authorize(root, issue, flow, workspace, candidate, input, authorizations) {
   const { childId, check, source, candidate: expected, scope } = parseRequest(authorizationSchema, input);
+  requireThat(source !== deliveredReplay, 'Select a delivered requirement before authorizing a replay.');
   const child = groupChildren(issue).find(({ id }) => id === childId);
   requireThat(child, 'Select an attached sub-issue.');
   requireThat(
@@ -304,18 +308,38 @@ function requireAuthorizedPR(authorization, pr, attachments) {
   );
 }
 
-function attach(root, issue, candidate, input, { authorizations, attachments }) {
-  const { authorizationId, source, status, pr, observations, logs } = parseRequest(attachmentSchema, input);
+function attach(root, issue, candidate, input, { authorizations, attachments }, groupProof) {
+  const {
+    authorizationId,
+    source,
+    candidate: observed,
+    status,
+    pr,
+    observations,
+    logs,
+  } = parseRequest(attachmentSchema, input);
   const authorization = authorizations.find(({ id }) => id === authorizationId);
-  requireAuthorizedCandidate(issue, candidate, authorization);
+  validateProofAttachment(issue, candidate, source, observed, authorization, groupProof);
   requireThat(source === sourceOf(authorization), 'Attach evidence from the authorized live proof source.');
   requireProofTarget(authorization, pr, attachments);
-  const details = attachmentDetails({ authorizationId, source, status, pr, observations });
+  const details = attachmentDetails({
+    authorizationId,
+    source,
+    status,
+    pr,
+    observations,
+    ...(observed && { candidate: observed }),
+  });
   const retainedLogs = logs.map(({ name, text }) => ({ name, text: redactValue(text) }));
   const id = digest(JSON.stringify([details, retainedLogs]));
   const existing = attachments.find((record) => record.id === id);
   if (existing && attachmentIntact(root, existing.evidence)) return { record: existing, retained: true };
   return recordAttachment(root, attachments, existing, id, details, authorization, retainedLogs);
+}
+
+function validateProofAttachment(issue, candidate, source, observed, authorization, groupProof) {
+  if (source === deliveredReplay) requireReplayAttachment(groupProof, candidate, observed, authorization);
+  else requireAuthorizedCandidate(issue, candidate, authorization);
 }
 
 function requireProofTarget(authorization, pr, attachments) {
@@ -325,11 +349,12 @@ function requireProofTarget(authorization, pr, attachments) {
   } else requireThat(!pr, 'Live observations do not use a GitHub PR.');
 }
 
-function attachmentDetails({ authorizationId, source, status, pr, observations }) {
+function attachmentDetails({ authorizationId, source, status, pr, observations, candidate }) {
   return redactValue({
     authorizationId,
     source,
     status,
+    ...(candidate && { candidate }),
     ...(pr && { pr: { ...pr, url: `https://github.com/${pr.repository}/pull/${pr.number}` } }),
     observations,
   });
@@ -397,15 +422,158 @@ async function shareLiveProof(stores, issueId, record) {
   requireThat(!gaps.length, 'The shared Artifact store could not retain the live proof. Retry the same attachment.');
 }
 
-export async function saveLiveProof(service, issue, flow, workspace, action, input, store) {
-  const candidate = currentCandidate(workspace, flow);
-  const proof = (flow.liveProof ??= { authorizations: [], attachments: [] });
-  const { record, retained } =
-    action === 'live-proof-authorize'
-      ? authorize(service.root, issue, flow, workspace, candidate, input, proof.authorizations)
-      : attach(service.root, issue, candidate, input, proof);
+function replayTarget(groupProof) {
+  const { commit: head, tree } = groupProof?.delivered ?? {};
+  requireThat(head && tree, 'Close needs a recorded delivered commit and tree before attaching a replay.');
+  return { head, tree };
+}
+
+function replayRequirements({ children = [] }, childId) {
+  return children.flatMap((row) => [
+    ...(row.id === childId ? (row.requirements ?? []) : []),
+    ...replayRequirements(row, childId),
+  ]);
+}
+
+function exactReplayRequirement(groupProof, { childId, check }) {
+  const matches = replayRequirements(groupProof, childId).filter((row) => row.check === check);
+  requireThat(matches.length === 1, 'Select one saved child check with its exact description.');
+  const [requirement] = matches;
+  requireThat(
+    !requirement.liveStatus && !['hosted', 'historical-browser'].includes(requirement.source),
+    'Use the required hosted or historical evidence for this check.'
+  );
+  return replayRequirementHash(childId, requirement);
+}
+
+function replayRequirementHash(id, { check, command, source, attemptId }) {
+  return digest(JSON.stringify([id, check, command, source, attemptId]));
+}
+
+function authorizeReplay(groupProof, input, candidate, authorizations) {
+  const { childId, check, candidate: expected, scope } = parseRequest(authorizationSchema, input);
+  requireThat(!scope && matchesCandidate(candidate, expected), 'Authorize the exact delivered commit and tree.');
+  const requirementHash = exactReplayRequirement(groupProof, { childId, check });
+  return recordAuthorization(authorizations, { childId, check, candidate, source: deliveredReplay, requirementHash });
+}
+
+function requireReplayAttachment(groupProof, candidate, observed, authorization) {
+  requireThat(
+    authorization?.source === deliveredReplay &&
+      [observed, authorization.candidate].every((identity) => matchesCandidate(candidate, identity)),
+    'The replay must match its authorized delivered commit and tree.'
+  );
+  requireThat(
+    exactReplayRequirement(groupProof, authorization) === authorization.requirementHash,
+    'The saved child check changed. Authorize the current requirement.'
+  );
+}
+
+function matchingReplay(root, proof, hash, { authorizations = [], attachments = [] }) {
+  const ids = new Set(authorizations.filter(({ requirementHash }) => requirementHash === hash).map(({ id }) => id));
+  const candidate = replayTarget(proof);
+  return attachments.findLast(
+    (record) =>
+      isPassingReplay(record) &&
+      ids.has(record.authorizationId) &&
+      matchesCandidate(candidate, record.candidate) &&
+      attachmentIntact(root, record.evidence)
+  );
+}
+
+function isPassingReplay({ source, status }) {
+  return source === deliveredReplay && status === 'passed';
+}
+
+function replayedRequirement(root, proof, { id }, row, liveProof) {
+  const record = matchingReplay(root, proof, replayRequirementHash(id, row), liveProof);
+  if (!record) return row;
+  const { reason: _reason, ...saved } = row;
+  return {
+    ...saved,
+    status: 'satisfied',
+    relationship: 'exact-commit',
+    attachmentId: record.id,
+    evidence: [...new Map([...(row.evidence ?? []), ...record.evidence].map((file) => [file.sha256, file])).values()],
+    result: {
+      candidate: { commit: record.candidate.head, tree: record.candidate.tree },
+      command: row.command,
+      exit: 0,
+      authorizationId: record.authorizationId,
+      evidence: record.evidence,
+    },
+  };
+}
+
+function replayedChild(root, proof, child, liveProof) {
+  const requirements = child.requirements?.map((row) => replayedRequirement(root, proof, child, row, liveProof));
+  return {
+    ...child,
+    ...(requirements && {
+      requirements,
+      outstandingProof:
+        requirements
+          .filter(({ status }) => status === 'unresolved')
+          .map(({ check }) => check)
+          .join('\n') || null,
+    }),
+    ...(child.children && { children: child.children.map((row) => replayedChild(root, proof, row, liveProof)) }),
+  };
+}
+
+export function applyDeliveredReplays(root, groupProof, liveProof) {
+  if (!groupProof?.delivered?.tree || !liveProof?.attachments?.some(({ source }) => source === deliveredReplay))
+    return groupProof;
+  return { ...groupProof, children: groupProof.children.map((row) => replayedChild(root, groupProof, row, liveProof)) };
+}
+
+function replaceClosureProof(root, flow, proof) {
+  const closing = flow.closing;
+  if (!closing?.groupProof) return;
+  const groupProof = applyDeliveredReplays(root, closing.groupProof, proof);
+  closing.groupProof = groupProof;
+  const closes = flow.blocks.filter(({ kind }) => kind === 'close').flatMap(({ attempts }) => attempts);
+  for (const attempt of closes.filter(({ closureId, result }) => closureId === closing.id && result?.groupProof)) {
+    attempt.result.groupProof = groupProof;
+  }
+}
+
+function retainProofAction(root, issue, workspace, flow, action, input, scope, proof) {
+  const replay = input?.source === deliveredReplay;
+  const candidate = replay ? replayTarget(scope) : currentCandidate(workspace, flow);
+  if (action !== 'live-proof-authorize') return attach(root, issue, candidate, input, proof, scope);
+  return authorizeProofAction(root, issue, workspace, flow, candidate, input, scope, proof.authorizations);
+}
+
+function authorizeProofAction(root, issue, workspace, flow, candidate, input, scope, authorizations) {
+  return input?.source === deliveredReplay
+    ? authorizeReplay(scope, input, candidate, authorizations)
+    : authorize(root, issue, flow, workspace, candidate, input, authorizations);
+}
+
+function storedLiveProof(flow) {
+  return (flow.liveProof ??= { authorizations: [], attachments: [] });
+}
+
+function isReplayAttachment(record) {
+  return record.source === deliveredReplay && Boolean(record.evidence);
+}
+
+function savedReplayScope({ groupProof } = {}, preview) {
+  return groupProof ?? preview;
+}
+
+function proofSaveOptions({ source }) {
+  if (source === deliveredReplay) return { purpose: deliveredReplay };
+}
+
+export async function saveLiveProof(service, issue, flow, workspace, action, input, store, groupProof) {
+  const scope = savedReplayScope(flow.closing, groupProof);
+  const proof = storedLiveProof(flow);
+  const { record, retained } = retainProofAction(service.root, issue, workspace, flow, action, input, scope, proof);
   if (retained) return { issueId: issue.id, revision: flow.revision, record };
   await shareLiveProof(service.projectStores, issue.id, record);
-  const saved = await store.save(flow, flow.revision);
+  if (isReplayAttachment(record)) replaceClosureProof(service.root, flow, proof);
+  const saved = await store.save(flow, flow.revision, proofSaveOptions(record));
   return { issueId: issue.id, revision: saved.revision, record };
 }

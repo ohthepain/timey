@@ -96,6 +96,16 @@ test('repair manifests and dependencies select checks from both sides of a combi
 
 test('grouped repair verifies the individual Node cases reported by the saved command', async (t) => {
   const fixtureOptions = '--no-warnings --title="Merge fixture"';
+  const cases = ['deployment #454 replaces the listener', String.raw`deployment records \# recovery`];
+  const namedRecord = {
+    ...record,
+    expectedTests: cases,
+    command: record.command.map((arg) =>
+      arg.startsWith('--test-name-pattern=')
+        ? String.raw`--test-name-pattern=^(?:deployment #454 replaces the listener|deployment records \\# recovery)$`
+        : arg
+    ),
+  };
   for (const outcome of ['passes', 'passes with CI reporters', 'missing', 'fails', 'skipped', 'todo']) {
     await t.test(outcome, async (subtest) => {
       const fixture = gitFixture(subtest, 'timey-merge-node-');
@@ -114,7 +124,7 @@ test('grouped repair verifies the individual Node cases reported by the saved co
         else process.env.NODE_OPTIONS = originalOptions;
       });
       const base = commit(fixture, 'README.md', 'base\n');
-      commit(fixture, manifest, JSON.stringify(record));
+      commit(fixture, manifest, JSON.stringify(namedRecord));
       const passes = outcome.startsWith('passes');
       const body =
         {

@@ -143,9 +143,54 @@
   }
 
   function queueItem(branch, entry, remove) {
-    const item = issueQueueItem(entry.issue, entry.issue, entry.state);
+    const item = deliveryQueueItem(entry);
     if (entry.removable) item.append(removeButton(branch, entry, remove));
     return item;
+  }
+
+  function deliveryQueueItem({ issue, state, queuedAt, wait }, title = issue) {
+    const item = issueQueueItem(issue, title, state);
+    if (state === 'waiting') item.append(deliveryWaitDetails(queuedAt, wait));
+    return item;
+  }
+
+  function deliveryWaitDetails(queuedAt, { ownerIssue, ownerAttempt, operation, changedAt } = {}) {
+    const details = document.createElement('span');
+    details.dataset.bossWait = '';
+    const owner = [ownerIssue, ownerAttempt].find(Boolean);
+    if (owner) details.append(' · Slot owner ' + owner);
+    details.append(' · Blocking operation ' + (operation ?? 'Unknown'));
+    const elapsed = document.createElement('span');
+    elapsed.dataset.bossQueuedAt = queuedAt ?? '';
+    details.append(' · Queued for ', elapsed, ' · Last state change ', waitChangedTime(changedAt));
+    return details;
+  }
+
+  function waitChangedTime(changedAt) {
+    const date = new Date(changedAt ?? '');
+    if (!Number.isFinite(date.getTime())) return 'Unknown';
+    const time = document.createElement('time');
+    time.dateTime = date.toISOString();
+    time.textContent = date.toLocaleString();
+    return time;
+  }
+
+  function queueDuration(queuedAt, now) {
+    const elapsed = Math.floor(Math.max(0, now - Date.parse(queuedAt)) / 1000);
+    if (!Number.isFinite(elapsed)) return 'Unknown';
+    const hours = Math.floor(elapsed / 3600);
+    const minutes = Math.floor((elapsed % 3600) / 60);
+    return [hours && hours + ' h', minutes && minutes + ' min', (elapsed % 60) + ' s'].filter(Boolean).join(' ');
+  }
+
+  function refreshQueueDurations() {
+    const now = Date.now();
+    for (const elapsed of document.querySelectorAll(
+      '#boss-targets [data-boss-queued-at], #boss-batches [data-boss-queued-at]'
+    )) {
+      const duration = queueDuration(elapsed.dataset.bossQueuedAt, now);
+      if (elapsed.textContent !== duration) elapsed.textContent = duration;
+    }
   }
 
   function renderBatches(batches) {
@@ -168,8 +213,8 @@
       batchQueue('Run', batch.runQueue.map(batchRunItem)),
       batchQueue(
         'Delivery',
-        batch.deliveryQueue.map(({ issue, state }) =>
-          issueQueueItem(issue, issue === batch.issue ? 'Batch delivery' : issue, state)
+        batch.deliveryQueue.map((entry) =>
+          deliveryQueueItem(entry, entry.issue === batch.issue ? 'Batch delivery' : entry.issue)
         )
       )
     );
@@ -286,6 +331,7 @@
         renderTargets(targets, remove);
         renderedTargets = signature;
       }
+      refreshQueueDurations();
     };
   }
 

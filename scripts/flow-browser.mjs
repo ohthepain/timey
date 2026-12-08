@@ -16,6 +16,8 @@ import { blockModelsBrowserChecks } from './flow-browser-block-models.mjs';
 import { providerSettingsBrowserChecks } from './flow-browser-provider-settings.mjs';
 import { activityBrowserChecks } from './flow-browser-activity.mjs';
 import { chatProgressBrowserChecks } from './flow-browser-chat-progress.mjs';
+import { codexFeedbackBrowserCheck } from './flow-browser-codex-feedback.mjs';
+import { chatContextBrowserChecks } from './flow-browser-chat-context.mjs';
 import { inboxDiscussBrowserChecks, inboxFlowBrowserChecks } from './flow-browser-inbox.mjs';
 import { inboxStatusBrowserChecks } from './flow-browser-inbox-status.mjs';
 import { mergeRepairRoundsBrowserCheck } from './flow-browser-merge-repair-rounds.mjs';
@@ -104,6 +106,7 @@ import {
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
+import { discussFoldersBrowserChecks } from './flow-browser-project-discuss-folders.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
 import { bossBatchQueueBrowserChecks } from './flow-browser-boss-batch-queues.mjs';
 import { pinnedChatComposerBrowserChecks } from './flow-browser-pinned-chat-composer.mjs';
@@ -139,15 +142,17 @@ assert.ok(
   'Choose Flow browser CI part ' + [...flowBrowserCiParts].map((flag) => flag.split('=')[1]).join(', ') + '.'
 );
 const parts = {
-  '--ci-part=1': ['--ci-part=1a', '--ci-part=1b'],
-  '--ci-part=1a': ['--ci-part=1a'],
+  '--ci-part=1': ['--ci-part=1a-workspace', '--ci-part=1a-inbox', '--ci-part=1b'],
+  '--ci-part=1a': ['--ci-part=1a-workspace', '--ci-part=1a-inbox'],
+  '--ci-part=1a-workspace': ['--ci-part=1a-workspace'],
+  '--ci-part=1a-inbox': ['--ci-part=1a-inbox'],
   '--ci-part=1b': ['--ci-part=1b'],
   '--ci-part=2': ['--ci-part=2a', '--ci-part=2b'],
   '--ci-part=2a': ['--ci-part=2a'],
   '--ci-part=2b': ['--ci-part=2b'],
 };
 const selectedParts = parts[ciPart] ?? Object.keys(parts);
-let part = '--ci-part=1a';
+let part = '--ci-part=1a-workspace';
 const outputPath = resolve(
   process.env.TIMEY_FLOW_BROWSER_OUTPUT ||
     (process.env.TIMEY_BROWSER_OUTPUT && join(process.env.TIMEY_BROWSER_OUTPUT, 'flow')) ||
@@ -231,9 +236,11 @@ const assets = [
   'project-discuss-ui.js',
   'chat-composer-dock.js',
   'project-reports-ui.js',
+  'report-pdf.js',
   'project-reports.css',
   'project-discuss.css',
   'chat-progress.css',
+  'chat-context-ui.js',
   'local-notes-ui.js',
   'local-notes.css',
   'issue-chat-ui.js',
@@ -1078,7 +1085,7 @@ try {
   await check(flowBrowserScenarioNames['--github-issues'], () => {
     ensureFixtureLifecycle();
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
-    return gitHubIssuesBrowserChecks({ page, project, output, candidate, screenshot });
+    return gitHubIssuesBrowserChecks({ page, project, root, service, output, candidate, runner, poll, screenshot });
   });
   await check(flowBrowserScenarioNames['--sequential-master'], async () => {
     const { attachment } = await sequentialWorkspaceChecks({
@@ -1090,6 +1097,8 @@ try {
       output,
       root,
       sourceCommit: candidate.revision,
+      sourceTree: candidate.tree,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
     });
     expectedScenarioErrors.set(activeScenario, [
       ['/api/flow-action', attachment.denied.status, attachment.denied.error],
@@ -1111,6 +1120,7 @@ try {
   await check('Closed issue selections archive together and issue links open the normal view', () =>
     projectIssuesBrowserChecks({ page, project, root, output, service })
   );
+  part = '--ci-part=1a-inbox';
   await check(serverHeapCheck, () =>
     withQueueConfiguration({ page, project, root }, () => serverHeapBrowserChecks({ page, output, poll, screenshot }))
   );
@@ -1206,6 +1216,10 @@ try {
     await projectDiscussBrowserChecks({ page, project, service, poll, screenshot, output });
     await assertCleanBrowser();
   });
+  await check(flowBrowserScenarioNames['--project-discuss-folders'], async () => {
+    await discussFoldersBrowserChecks({ page, project, service, screenshot, output, candidate, clickAction });
+    await assertCleanBrowser();
+  });
   await check(flowBrowserScenarioNames['--boss-conversation'], () =>
     bossConversationBrowserChecks({ page, service, poll, screenshot, output, sourceCommit: candidate.revision })
   );
@@ -1220,7 +1234,15 @@ try {
     })
   );
   await check(flowBrowserScenarioNames['--boss-batch-queues'], () =>
-    bossBatchQueueBrowserChecks({ page, service, poll, screenshot, output, candidate })
+    bossBatchQueueBrowserChecks({
+      page,
+      service,
+      poll,
+      screenshot,
+      output,
+      candidate,
+      sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+    })
   );
   await check(flowBrowserScenarioNames['--pinned-chat-composer'], () =>
     pinnedChatComposerBrowserChecks({ page, project, service, poll, screenshot, output, candidate })
@@ -1355,7 +1377,18 @@ try {
     await assertCleanBrowser();
   });
   await check('Automate me dots follow each active response', () =>
-    automateActivityBrowserChecks({ page, service, screenshot, poll, output })
+    automateActivityBrowserChecks({
+      page,
+      service,
+      screenshot,
+      poll,
+      output,
+      source: {
+        sourceCommit: candidate.revision,
+        sourceTree: candidate.tree,
+        sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
+      },
+    })
   );
   await check('Activity dots stay anchored and reflect actual work', () =>
     activityBrowserChecks({ page, project, service, poll, screenshot, output })
@@ -1368,6 +1401,12 @@ try {
       []
     );
   });
+  await check(flowBrowserScenarioNames['--codex-block-feedback'], () =>
+    codexFeedbackBrowserCheck({ page, service, project, root, poll, screenshot, output, clickAction })
+  );
+  await check(flowBrowserScenarioNames['--chat-context'], () =>
+    chatContextBrowserChecks({ page, project, service, poll, screenshot, output })
+  );
   await check('Issue flow scrollbar appears only while scrolling', async () => {
     const id = '20261122-issue-scrollbar-fixture';
     await writeBrowserIssue(project, {

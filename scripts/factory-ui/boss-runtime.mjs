@@ -8,9 +8,9 @@ import { redactValue } from './activity.mjs';
 import { resumeBossRequests } from './boss-chat.mjs';
 import { randomUUID } from 'node:crypto';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { BossDelivery } from './boss-delivery.mjs';
+import { BossDelivery, canScheduleFinalBatch, nextAutomaticBossBatch } from './boss-delivery.mjs';
 import { runMorningHandoff } from './boss-handoff.mjs';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
 import { executeCommand } from './flow-executor.mjs';
@@ -127,7 +127,7 @@ async function pendingCutoffBatch(target, boss, config, openFlows) {
   await boss.checkpoint();
   const { value: latest } = await boss.store.get(boss.key);
   const batches = latest.batches ?? [];
-  await continueBatches(openFlows(), { ...config, target: boss.scope.branch }, boss, batches);
+  await continueBatches(openFlows(), { ...config, target: boss.scope.branch }, boss, latest);
   return batches.some(awaitingCutoffDelivery);
 }
 
@@ -139,7 +139,8 @@ function hasPendingWork(batch) {
   return [batch.sealedAt, !batch.closed, Object.keys(batch.included).length].every(Boolean);
 }
 
-async function continueBatches(controller, config, boss, batches) {
+async function continueBatches(controller, config, boss, target) {
+  const batches = target.batches ?? [];
   const sealed = batches.filter(hasPendingWork);
   await closeDeliveredBatches(
     controller,
@@ -147,14 +148,21 @@ async function continueBatches(controller, config, boss, batches) {
     boss,
     sealed.filter(({ delivery }) => delivery)
   );
-  const pending = sealed.filter(({ delivery }) => !delivery);
+  if (target.hold || Object.keys(target.writes).length) return;
   await prepareBatchIssues(
     controller,
     config,
     boss,
     batches.filter(({ issueReady, delivery, included }) => !issueReady && !delivery && Object.keys(included).length)
   );
-  if (pending.length) await controller.advanceBossBatch(config, pending[0]);
+  await startNextBatch(controller, config, boss, target);
+}
+
+async function startNextBatch(controller, config, boss, target) {
+  const batch = nextAutomaticBossBatch(target);
+  if (![canScheduleFinalBatch(target), batch].every(Boolean)) return;
+  const outcome = await controller.advanceBossBatch(config, batch);
+  if (outcome?.stoppedAttempt) await boss.noteStoppedBatch(batch.issue, outcome.stoppedAttempt);
 }
 
 async function closeDeliveredBatches(controller, config, boss, delivered) {
@@ -203,6 +211,8 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const runner = randomUUID();
   const run = () => {
     if (url) dispatch('factory-recovery', () => tickRestarts(service, openFlows, url, signal));
+    if (existsSync(join(service.root, '.issues', 'github-issues')))
+      dispatch('github-workflows', () => openFlows().syncGitHubWorkflows());
     dispatch('checkpoints', () => tick(service, { signal, runner, dispatch, openFlows }));
     if (canTickFixer(service, manualFixer)) dispatch('fixer', () => service.fixer?.tick());
   };

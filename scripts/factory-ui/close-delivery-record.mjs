@@ -1,6 +1,6 @@
 import { closeDecisionAttribution } from '../factory-authorization.mjs';
 import { deliveryProofRevisions, proofJson } from './delivery-proof-revisions.mjs';
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { digest, requireThat, writeJson } from './common.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
@@ -295,7 +295,7 @@ function archiveAttachments(root, checkout, directory, record, { parent, output,
     for (const [field, item] of Object.entries(value)) visit(item, child, field, digests[field]);
   }
   visit({ ...record, proofRevisions: undefined }, { expected: base, parent, output, workProof });
-  const unique = new Map(attachments.map((entry) => [JSON.stringify([entry.source, entry.sha256]), entry]));
+  const unique = new Map(attachments.map((entry) => [archivedAttachmentKey(entry), entry]));
   return { attachments: [...unique.values()], gaps };
 }
 
@@ -350,7 +350,7 @@ export function retainCloseDeliveryRecord(root, directory, artifact, closure) {
     kind: 'close-delivery',
     version: 1,
     attachments,
-    proofRevisions: proofRevisions && { ...proofRevisions, exception: childProof?.proofDecision },
+    proofRevisions: savedProofRevisions(childProof, proofRevisions),
     gaps: [...gaps, ...[browserCandidateGap].filter(Boolean)],
   });
   const retained = attachments.map(({ path, sha256, source }) => ({
@@ -363,6 +363,45 @@ export function retainCloseDeliveryRecord(root, directory, artifact, closure) {
     ...new Map(retained.map((file) => [JSON.stringify(file), file])).values(),
     { path, sha256: digest(readFileSync(path)), source: original.path, recorded_sha256: original.sha256 },
   ];
+}
+
+function savedProofRevisions({ proofRevisions, proofDecision } = {}, fallback) {
+  const revisions = proofRevisions ?? fallback;
+  return revisions && { ...revisions, exception: proofDecision };
+}
+
+function deliveredReplays({ children = [], requirements = [] }) {
+  const results = requirements.map(({ result }) => result).filter((result) => result?.authorizationId);
+  return [...results, ...children.flatMap(deliveredReplays)];
+}
+
+function sameDelivery({ commit, tree } = {}, observed = {}) {
+  return [commit, tree, commit === observed.commit, tree === observed.tree].every(Boolean);
+}
+
+export function exportCloseReplayAttachments(
+  root,
+  directory,
+  { attachments: prior = [], gaps: priorGaps = [], ...record },
+  groupProof
+) {
+  if (!sameDelivery(record.delivered, groupProof?.delivered)) return;
+  const replays = deliveredReplays(groupProof);
+  if (!replays.length) return;
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const { attachments, gaps } = archiveAttachments(root, null, directory, { replays });
+  const copied = new Map([...prior, ...attachments].map((entry) => [archivedAttachmentKey(entry), entry]));
+  return {
+    ...record,
+    childProof: groupProof,
+    attachments: [...copied.values()],
+    gaps: [...priorGaps, ...gaps],
+    proofRevisions: savedProofRevisions(groupProof, record.proofRevisions),
+  };
+}
+
+export function archivedAttachmentKey({ source, sha256 }) {
+  return JSON.stringify([source, sha256]);
 }
 
 function recordedClosure(closure = {}, autoCloseOptIn) {

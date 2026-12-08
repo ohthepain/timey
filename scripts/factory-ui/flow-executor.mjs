@@ -6,6 +6,7 @@ import { modelAvailability } from './provider-runtime.mjs';
 import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
 import { chatProgressInstructions } from './chat-progress.mjs';
+import { singleRunMaster } from './issue-group.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
 import { blockDefinitionId, deliveryTarget, modelManifest, startingPoint } from './flow-block-data.mjs';
@@ -54,7 +55,7 @@ import { git, cleanEnvironment, requireThat, writeJson, digest } from './common.
 import { redactValue } from './activity.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
-import { flowClosureArtifact, publishFlowPR } from './flow-delivery.mjs';
+import { flowClosureArtifact, publishFlowPR, requireBossFocusedProof } from './flow-delivery.mjs';
 import { mergeFlowPR } from './flow-merge.mjs';
 import { runWorkVerification, resumeWorkDependencies, workVerificationScript } from './flow-verification.mjs';
 import { fetchIssueTarget, moveIssueBase, startingBranchUpstream, updateIssueBranch } from './flow-update-branch.mjs';
@@ -867,7 +868,7 @@ async function reconcileMergeRepair(service, ctx, workspace, options) {
 }
 
 function modelCommandProgress(ctx) {
-  const commands = new Map();
+  const commands = new Set();
   let phase;
   return {
     begin(step) {
@@ -877,13 +878,10 @@ function modelCommandProgress(ctx) {
     },
     event(method, item) {
       if (method === 'item/started' && item?.type === 'commandExecution' && item.command) {
-        commands.set(item.id, item.command);
-        ctx.onStep(item.command);
+        commands.add(item.id);
+        ctx.onStep('Running a shell command.');
       }
-      if (method === 'item/completed' && commands.delete(item?.id)) {
-        const current = [...commands.values()].at(-1) || phase;
-        if (current) ctx.onStep(current);
-      }
+      if (method === 'item/completed' && commands.delete(item?.id) && !commands.size && phase) ctx.onStep(phase);
     },
     inputRequired() {
       ctx.onInputRequired?.();
@@ -1101,6 +1099,8 @@ function modelInstructions(ctx, workspace, outputExecution, inquiry) {
       : '',
     ctx.block.kind === 'investigate' ? liveVerificationInstructions : executionPermissionInstructions,
     chatProgressInstructions,
+    singleRunMaster(ctx.issue) &&
+      'On this single-run master, use an explicit tag after the progress marker to share an update with specific sub-issues. For example, [Progress: Editing] [Issues: first-full-issue-id, second-full-issue-id] Update text. Use only the full attached issue IDs. Leave updates about the whole run untagged.',
     blockInstruction(ctx),
     ctx.nightExecutionSkill &&
       ['work', 'merge', 'update-branch'].includes(ctx.block.kind) &&
@@ -1251,14 +1251,12 @@ function modelNotifications(service, ctx, owned, outputPath) {
       ctx.onEvent?.(message);
       const params = message.params || {};
       if (message.method === 'item/agentMessage/delta') {
-        liveText = (liveText + redactValue(String(params.delta || ''))).slice(-32000);
-        appendFileSync(outputPath, redactValue(String(params.delta || '')), { mode: 0o600 });
-      }
-      if (params.delta) ctx.onProgress(params.delta);
-      else if (message.method === 'ui/mcpElicitationDeclined')
+        const delta = redactValue(String(params.delta || ''));
+        liveText = (liveText + delta).slice(-32000);
+        appendFileSync(outputPath, delta, { mode: 0o600 });
+        if (delta) ctx.onProgress(delta);
+      } else if (message.method === 'ui/mcpElicitationDeclined')
         ctx.onProgress('Interactive tool request declined. Work can continue with available tools.\n');
-      else if (message.method === 'item/started')
-        ctx.onProgress(params.item?.command || params.item?.tool || params.item?.type || 'Working');
       progress.event(message.method, params.item);
       if (
         message.method === 'ui/approval' &&
@@ -1692,6 +1690,7 @@ async function runCommand(service, ctx, options) {
       evidenceDirectory(service, ctx),
       options
     );
+    requireBossFocusedProof(ctx.flow, artifact);
     const result = await (options.closeIssue || decideIssue)(
       service,
       issue.id,

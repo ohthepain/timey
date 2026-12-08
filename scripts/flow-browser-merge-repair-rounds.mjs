@@ -8,6 +8,7 @@ import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs'
 
 const issueId = '20261204-merge-repair-rounds';
 const title = 'Keep Merge repair rounds across retries';
+const stopReason = 'The repair dependency was unavailable.';
 const runPlans = [
   {
     status: 'blocked',
@@ -20,8 +21,8 @@ const runPlans = [
     ],
   },
   {
-    status: 'completed',
-    summary: 'Retry finished.',
+    status: 'blocked',
+    summary: 'Retry browser suite failed. Repair stopped: ' + stopReason,
     suites: [
       { name: 'Retry browser suite', failedTests: ['shows the saved attempt'] },
       { name: 'Retry passing run', failedTests: [] },
@@ -78,7 +79,14 @@ function installExecutor(service, attempts) {
     const recorded = [];
     for (const [index, suite] of suites.entries()) recorded.push(await runFixtureSuite(ctx, folder, suite, index));
     attempts.push(recorded);
-    return { status, summary, evidence: recorded.map(({ file }) => file) };
+    const evidence = recorded.map(({ file }) => file);
+    if (ctx.continuing) {
+      const path = join(folder, 'repair-result.json');
+      writeFileSync(path, JSON.stringify({ status: 'failed', message: stopReason }, null, 2) + '\n');
+      evidence.push({ path, label: 'Merge repair result' });
+      throw Object.assign(Error(summary), { evidence });
+    }
+    return { status, summary, evidence };
   };
 }
 
@@ -146,11 +154,10 @@ async function verifyDeferredHistory(page, flows, selectMerge) {
     return readHistory.call(flows, id);
   };
   try {
-    const snapshot = page.waitForResponse(
-      (response) => response.url().includes('/api/flow?issue=' + issueId) && response.ok()
-    );
     await page.reload();
-    const data = await (await snapshot).json();
+    const snapshot = await page.request.get('/api/flow?issue=' + issueId, { maxRetries: 1 });
+    assert.equal(snapshot.status(), 200);
+    const data = await snapshot.json();
     assert.ok(data.flow.blocks.every((block) => !Object.hasOwn(block, 'repairHistory')));
     await selectMerge();
     assert.equal(requests, 0);
@@ -168,6 +175,32 @@ async function verifyDeferredHistory(page, flows, selectMerge) {
     release.resolve();
     flows.mergeRepairHistory = readHistory;
   }
+}
+
+async function verifyBlockedRetry(page, { id, status, summary }, original) {
+  assert.equal(status, 'blocked');
+  assert.doesNotMatch(summary, /html_url|Result confirmation failed/);
+  const attempt = page.locator(`[data-attempt-id="${id}"]`);
+  await attempt.getByText(runPlans[1].summary, { exact: true }).waitFor();
+
+  const check = attempt.getByRole('region', { name: original.file.label });
+  const opened = page.waitForEvent('popup');
+  await check.getByRole('link', { name: 'Open full log' }).click();
+  const log = await opened;
+  const checkOutput = await log.locator('pre').textContent();
+  assert.ok(checkOutput.includes(original.output));
+  await log.close();
+
+  await attempt.getByRole('button', { name: 'Merge repair result' }).click();
+  const viewer = page.locator('#file-dialog');
+  await viewer.waitFor();
+  const content = viewer.locator('#file-content');
+  await content.getByText(stopReason, { exact: false }).waitFor();
+  const repairOutput = await content.textContent();
+  assert.equal(JSON.parse(repairOutput).message, stopReason);
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({ state: 'hidden' });
+  return { status, summary, checkOutput, repairOutput };
 }
 
 export async function mergeRepairRoundsBrowserCheck(harness) {
@@ -197,19 +230,21 @@ export async function mergeRepairRoundsBrowserCheck(harness) {
       await clickAction(run);
       await poll(
         () => savedMerge().attempts,
-        (attempts) => attempts.length === 2 && attempts[1].status === 'completed' && !service.flows.active.has(issueId),
-        'The Merge retry did not retain a second attempt.'
+        (attempts) => attempts.length === 2 && attempts[1].status === 'blocked' && !service.flows.active.has(issueId),
+        'The Merge retry did not retain its blocked attempt.'
       );
       await page.reload();
       await selectBlock(savedMerge().id);
       const [retryFailure] = recorded[1];
       const retryCount = await verifyHistory(page, [firstAttempt, [[retryFailure]]], screenshot);
+      const retry = await verifyBlockedRetry(page, savedMerge().attempts[1], retryFailure);
+      await screenshot('merge-retry-blocked');
       const observed = recorded.map((suites) =>
         suites.map(({ name, startedAt, failedTests }) => ({ name, startedAt, failedTests }))
       );
       writeFileSync(
         join(output, 'merge-repair-rounds.json'),
-        JSON.stringify({ firstCount, retryCount, observed }, null, 2) + '\n'
+        JSON.stringify({ firstCount, retryCount, observed, retry }, null, 2) + '\n'
       );
     } finally {
       await removeBrowserIssue(project, issueId);

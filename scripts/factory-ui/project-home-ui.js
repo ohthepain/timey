@@ -17,18 +17,13 @@
       aiSource: text,
     });
   }
-  function renderMessages(id, messages, sessionId, working) {
+  function renderMessages(log, messages, sessionId, working) {
     const renderMessage = window.createChatMessageRenderer();
     const markup =
       (messages || [])
-        .map((message, index) => homeMessage(message, `home-${id}-${sessionId}-${index}`, renderMessage))
+        .map((message, index) => homeMessage(message, `home-${log.id}-${sessionId}-${index}`, renderMessage))
         .join('') + window.timeyChatProgress.live(undefined, working);
-    const scope = 'home-messages:' + id + ':' + sessionId;
-    const log = $(id);
-    const first = log.dataset.chatScope !== scope;
-    window.timeyView.render(log, markup, scope);
-    log.dataset.chatScope = scope;
-    if (first) log.scrollTop = log.scrollHeight;
+    window.timeyView.render(log, markup, 'home-messages:' + log.id + ':' + sessionId);
   }
 
   function markAutomateContent(content, sessionId) {
@@ -89,6 +84,14 @@
       draftBasis: null,
       submissions: new Map(),
     };
+
+    const automateContext = window.createChatContextControls({
+      form: $('home-automate-reply'),
+      draft: $('home-automate-message'),
+      prefix: 'automate-discuss',
+      selected: () => state.automate?.id,
+      load: (automate, details) => request('/api/chat-context?' + new URLSearchParams({ automate, details })),
+    });
 
     function loadIssuesFrame() {
       if (!state.visible || projectTab !== 'issues') return;
@@ -350,7 +353,8 @@
       const hasSession = Boolean(session.id);
       $('home-automate-start').hidden = hasSession;
       $('home-automate-reply').hidden = !hasSession || session.status === 'applied';
-      $('home-automate-reply').querySelector('button').disabled = busy(session) || state.pending;
+      automateContext.submit.disabled = busy(session) || state.pending;
+      automateContext.button.disabled = automateContext.submit.disabled;
       for (const id of ['home-automate-duration', 'home-automate-unit']) $(id).disabled = hasSession;
     }
     function coverageText(history) {
@@ -364,16 +368,36 @@
       $('home-automate-apply').disabled = disabled || !state.draftBasis;
       for (const id of ['home-automate-content', 'home-automate-name']) $(id).disabled = disabled;
     }
+    function interactingWithMessages(log) {
+      const view = window.timeyView;
+      return view.dragging(log) || Boolean(view.captureSelection(log));
+    }
+    function followAutomateMessages(log, sessionId) {
+      log.scrollTop = log.scrollHeight;
+      const top = log.scrollTop;
+      // The dialog can reflow after the transcript is patched.
+      requestAnimationFrame(() => {
+        if (log.dataset.sessionId !== sessionId || log.scrollTop !== top) return;
+        if (interactingWithMessages(log)) return;
+        log.scrollTop = log.scrollHeight;
+      });
+    }
     function renderAutomate(fillDraft = false) {
       const session = state.automate;
+      const log = $('home-automate-messages');
+      const sessionId = String(session.id);
+      const follow = log.dataset.sessionId !== sessionId || window.timeyView.follows(log, interactingWithMessages(log));
       setRunButtons('automate', session);
-      renderMessages('home-automate-messages', session.messages, session.id, busy(session) || state.responding);
+      renderMessages(log, session.messages, session.id, busy(session) || state.responding);
       automateReplyControls(session);
+      automateContext.update(session.id, session.updatedAt);
       renderAutomatePrompts(session);
       $('home-automate-coverage').textContent = coverageText(session.history);
       $('home-automate-review').hidden = !session.draft;
       fillAutomateDraft(session, fillDraft);
       automateReviewControls(session);
+      log.dataset.sessionId = sessionId;
+      if (follow) followAutomateMessages(log, sessionId);
     }
     function automatePrompts(session) {
       if (['running', 'starting', 'stopping', 'applied'].includes(session.status)) return [];

@@ -10,27 +10,13 @@ import { digest, git, requireThat } from './common.mjs';
 import { permissionFailure } from './strategy-repair.mjs';
 import { reportMetadata } from './issue-report-storage.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
-import { readProofAttachment } from './delivery-proof-revisions.mjs';
-import { retainedEvidencePath } from './stores/evidence.mjs';
+import { groupChildren } from './issue-group.mjs';
+import { proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 
-function bossEvidencePath(root, file) {
-  if (!file?.sha256) return;
-  try {
-    return retainedEvidencePath(root, file.path, file.sha256);
-  } catch {
-    return null;
-  }
-}
-
 function evidenceJson(root, file) {
-  const path = bossEvidencePath(root, file);
-  try {
-    if (path) return JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    // Unreadable evidence cannot establish coverage.
-  }
+  return proofJson((reference) => readProofAttachment(root, reference), file).data;
 }
 
 function inheritedWork(flow) {
@@ -53,11 +39,21 @@ function contributionWork(flow, root, entry) {
   const results = [...attempts.map(({ result }) => result), match].filter(Boolean);
   const identity = ({ revision, head, pr }) => [revision, head, pr];
   const matching = results.filter((result) => sameCommand(identity(result), identity(entry)));
-  for (const { deliveryReceipt } of matching.toReversed()) {
-    const receipt = evidenceJson(root, deliveryReceipt);
-    if (receipt && contributionReceiptMatches(receipt.candidate, entry)) return retainedContributionWork(flow, receipt);
-  }
-  if (matching.length) return retainedContributionWork(flow);
+  const retained = matching
+    .toReversed()
+    .map((result) => matchingContributionReceipt(root, result, entry))
+    .find(Boolean);
+  if (matching.length) return retainedContributionWork(flow, retained);
+}
+
+function matchingContributionReceipt(root, { deliveryReceipt }, entry) {
+  if (!receiptDigestMatches(entry, deliveryReceipt)) return;
+  const receipt = evidenceJson(root, deliveryReceipt);
+  if (receipt && contributionReceiptMatches(receipt.candidate, entry)) return { ...receipt, deliveryReceipt };
+}
+
+function receiptDigestMatches({ receiptSha256 }, file = {}) {
+  return !receiptSha256 || file.sha256 === receiptSha256;
 }
 
 function contributionReceiptMatches(candidate, entry) {
@@ -73,13 +69,65 @@ function retainedContributionWork(flow, receipt = {}) {
   };
 }
 
-export function bossContributionProof({ workProof = {}, focusedReplays = [] }) {
+export function bossContributionProof({ workProof = {}, focusedReplays = [], ...receipt } = {}, scopes = []) {
   const { requested: requestedProof, attempts = [] } = workProof;
   const requirements = workRequirements({
     ...workProof,
-    attempts: [...attempts, { focusedTests: focusedReplays.map(({ command }) => command) }],
+    attempts: [{ focusedTests: focusedReplays.map(({ command }) => command) }, ...attempts],
   });
-  return { requestedProof, requirements, ...(focusedReplays.length && { focusedReplays }) };
+  const children = contributionChildren(workProof, scopes);
+  return {
+    requestedProof,
+    requirements: requirements.filter(({ id }) => !id),
+    children,
+    ...(focusedReplays.length && { focusedReplays }),
+    ...contributionBrowser(receipt),
+  };
+}
+
+function contributionBrowser({ browser, browserReplays, orderedBrowserReplays, repairBrowserProof }) {
+  return { browser, browserReplays, orderedBrowserReplays, repairBrowserProof };
+}
+
+function childVerdicts({ groupAttempts = [] }) {
+  return new Map(groupAttempts.flatMap(scopedVerdicts));
+}
+
+function scopedVerdicts({ verdicts = [], scope = [], ...attempt }) {
+  return verdicts.filter(({ id }) => scope.includes(id)).map((row) => [row.id, { ...row, ...attempt }]);
+}
+
+function contributionChildren({ children = [], requirements = [], ...work }, scopes) {
+  const verdicts = childVerdicts(work);
+  const ids = [...verdicts.keys(), ...requirements.map(({ id }) => id)].filter(Boolean);
+  const fallback = ids.map((id) => ({ id, title: id }));
+  const byId = new Map([...fallback, ...scopes, ...children].map((child) => [child.id, child]));
+  return [...byId.values()].map((child) => contributionChild(child, verdicts.get(child.id), requirements));
+}
+
+function contributionChild(child, verdict = {}, live = []) {
+  const { focusedTests = [] } = verdict;
+  const requested = childRequest(child, verdict);
+  const declared = live
+    .filter(({ id }) => id === child.id)
+    .map(({ status, ...row }) => ({ ...row, liveStatus: status }));
+  const commands = focusedTests.map(commandRequirement);
+  const checks = [...commands, ...declared];
+  const requirements = checks.length ? checks : [{ check: requested, source: 'requested-browser' }];
+  return {
+    ...child,
+    requestedProof: requested,
+    verdict,
+    requirements: requirements.map((row) => childCheck(row, verdict)),
+  };
+}
+
+function childCheck({ evidence = [], ...row }, { attemptId, head, tree, file }) {
+  return { candidate: { commit: head, tree }, attemptId, ...row, evidence: [...evidence, ...[file].filter(Boolean)] };
+}
+
+function childRequest({ requestedProof }, { nextAction, observation } = {}) {
+  return requestedProof || nextAction || observation || 'Requested sub-issue proof';
 }
 
 export function legacyBrowserProofRequirements({ requested, attempts = [], openBrowserReplays = [] }) {
@@ -102,13 +150,37 @@ function commandRequirement(command) {
   return { check: command.join(' '), command };
 }
 
+function recordedCommands(attempts) {
+  const bindings = new Map(attempts.flatMap(workCommandSources));
+  return workFocusedCommands(attempts).map((command) => ({
+    ...commandRequirement(command),
+    ...bindings.get(JSON.stringify(command)),
+  }));
+}
+
+function workCommandSources({ attemptId, head, tree, file, focusedTests = [] }) {
+  const source = {
+    ...(attemptId && { attemptId }),
+    ...(head && { candidate: { commit: head, tree } }),
+    ...(file && { evidence: [file] }),
+  };
+  return focusedTests.map((command) => [JSON.stringify(command), source]);
+}
+
+function orderedCommandRequirement({ command, candidate, attemptId, log, results }) {
+  return {
+    ...commandRequirement(command),
+    source: 'ordered-browser',
+    candidate,
+    attemptId,
+    evidence: [log, results].filter(Boolean),
+  };
+}
+
 function workRequirements({ attempts = [], openBrowserReplays = [], hostedProof = [], requirements = [], requested }) {
   return [
-    ...workFocusedCommands(attempts).map(commandRequirement),
-    ...openBrowserReplays.map(({ command }) => ({
-      ...commandRequirement(command),
-      source: 'ordered-browser',
-    })),
+    ...recordedCommands(attempts),
+    ...openBrowserReplays.map(orderedCommandRequirement),
     ...hostedProof.map(({ check, attemptId, head, tree }) => ({
       check,
       source: 'hosted',
@@ -133,26 +205,59 @@ function contributionTitle(report, id) {
 }
 
 async function contributionSnapshot(service, id, { proof, ...entry }) {
-  const { root, projectStores } = service;
-  const record = await readContribution(projectStores, id);
+  const record = await readContribution(service.projectStores, id);
   const child = { id, title: id, ...entry, ...proof };
   if (!record) return child;
-  const { report, flow, number } = record;
-  child.title = contributionTitle(report, id);
-  child.number = number;
-  if (!flow) return child;
-  await hydrateProjectEvidence(service, id);
-  const recovered = bossContributionProof(contributionWork(flow, root, entry) ?? {});
-  return mergeContributionProof(child, recovered);
+  return hydrateContribution(service, child, record, entry);
 }
 
-function mergeContributionProof(child, recovered) {
+async function hydrateContribution(service, child, { report, flow, number }, entry) {
+  child.title = contributionTitle(report, child.id);
+  child.number = number;
+  if (!flow) return child;
+  await hydrateProjectEvidence(service, child.id);
+  const work = contributionWork(flow, service.root, entry);
+  return restoreContributionProof(child, report, work);
+}
+
+function restoreContributionProof(child, report, { deliveryReceipt, ...work } = {}) {
+  const scopes = groupChildren(reportMetadata(report) ?? {}).map(({ id, title, requestedProof }) => ({
+    id,
+    title,
+    requestedProof,
+  }));
+  return mergeContributionProof(child, bossContributionProof(work, scopes), deliveryReceipt);
+}
+
+function mergeContributionProof(
+  child,
+  { children, requirements, ...recovered },
+  deliveryReceipt = child.deliveryReceipt
+) {
   return {
     ...child,
-    requestedProof: recovered.requestedProof ?? child.requestedProof,
-    requirements: distinctRequirements([...(child.requirements ?? []), ...recovered.requirements]),
-    focusedReplays: recovered.focusedReplays ?? child.focusedReplays,
+    ...Object.fromEntries(Object.entries(recovered).filter(([, value]) => value)),
+    deliveryReceipt: contributionFile(deliveryReceipt, child.id),
+    children: mergeChildProof(child.children, children),
+    requirements: distinctRequirements([...(child.requirements ?? []), ...requirements]),
   };
+}
+
+function mergeChildProof(prior = [], current = []) {
+  const rows = new Map(prior.map((row) => [row.id, row]));
+  for (const row of current) {
+    const earlier = rows.get(row.id);
+    rows.set(row.id, {
+      ...earlier,
+      ...row,
+      requirements: distinctRequirements([...row.requirements, ...(earlier?.requirements ?? [])]),
+    });
+  }
+  return [...rows.values()];
+}
+
+function contributionFile(file, issueId) {
+  if (file) return { ...file, issueId };
 }
 
 export function bossContributionSnapshot(service, batch) {
@@ -330,23 +435,27 @@ function proofResult(record) {
     ...(comparisonTarget && { comparisonTarget }),
     ...(recoveredFrom && { recoveredFrom }),
   };
-  return { result, evidence };
+  return { result: { ...result, evidence }, evidence };
 }
 
 function requirementVerdict(requirement, records, candidate, childId) {
   const pending = recordedRequirementGap(requirement);
   if (pending) return { ...requirement, status: 'unresolved', reason: pending };
   const matching = records.filter((record) => matchesRequirement(requirement, record, childId));
-  const current = matching.filter((record) => matchesVerifiedCandidate(record, candidate));
+  const current = matching.filter((record) => eligibleProof(record, candidate));
   const passed = current.findLast((record) => record.exit === 0 && record.valid);
   if (passed) return passingRequirement(requirement, passed, candidate);
   const last = current.at(-1);
   return unresolvedRequirement(requirement, last, matching, records, candidate);
 }
 
+function eligibleProof(record, candidate) {
+  return !(record.contributionOnly && candidate.deliveredReplayOnly) && matchesVerifiedCandidate(record, candidate);
+}
+
 function passingRequirement(requirement, passed, candidate) {
   const relationship = passed.candidate.commit === candidate.head ? 'exact-commit' : 'same-tree';
-  return { ...requirement, status: 'satisfied', relationship, ...proofResult(passed) };
+  return { ...requirement, status: 'satisfied', relationship, ...requirementResult(requirement, passed) };
 }
 
 function unresolvedRequirement(requirement, current, matching, records, candidate) {
@@ -357,8 +466,14 @@ function unresolvedRequirement(requirement, current, matching, records, candidat
     status: 'unresolved',
     reason,
     ...differentProofTree(result, candidate.tree),
-    ...proofResult(result),
+    ...requirementResult(requirement, result),
   };
+}
+
+function requirementResult(requirement, record) {
+  const result = proofResult(record);
+  const evidence = [...(requirement.evidence ?? []), ...(result.evidence ?? [])];
+  return { ...result, evidence: [...new Map(evidence.map((file) => [file.sha256, file])).values()] };
 }
 
 function differentProofTree({ candidate: { tree } = {} } = {}, expected) {
@@ -431,25 +546,77 @@ function distinctRequirements(requirements) {
   return [...new Map(requirements.map((row) => [JSON.stringify([row.check, row.source]), row])).values()];
 }
 
-function evaluateContribution(root, { requirements = [], focusedReplays = [], ...child }, records, candidate) {
-  const retained = [...focusedReplays.map((replay) => retainedRecord(root, focusedRecord(replay))), ...records];
-  const evaluated = contributionChecks(child, requirements).map((check) =>
-    requirementVerdict(check, retained, candidate, child.id)
+function evaluateContribution(root, child, records, candidate) {
+  const { children = [], requirements = [], ...entry } = child;
+  const scoped = proofRecords(root, entry).map((record) => ({
+    ...record,
+    evidence: record.evidence.map((ref) => contributionFile(ref, child.id)),
+  }));
+  const earlier = scoped.map((record) => ({ ...record, contributionOnly: true }));
+  const evaluated = evaluateRequirements(
+    entry,
+    contributionChecks(child, requirements),
+    [...earlier, ...records],
+    candidate
   );
-  const outstanding = evaluated.filter(({ status }) => status === 'unresolved').map(({ check }) => check);
-  return { ...child, requirements: evaluated, outstandingProof: outstanding.join('\n') || null };
+  return {
+    ...evaluated,
+    ...(children.length && {
+      children: children.map((row) => evaluateRequirements(row, row.requirements, [...earlier, ...records], candidate)),
+    }),
+  };
 }
 
-export function bossClosureProof(root, file, candidate, sealedContributions, recovery) {
-  const current = matchingBatchReceipt(root, file, candidate);
-  const receipt = recovery ? recoverBossProof(root, current, recovery.attempts, recovery) : current;
-  const contributions = sealedContributions ?? receipt.bossContributions;
+function evaluateRequirements(child, requirements, records, candidate) {
+  const checked = requirements.map((check) => requirementVerdict(check, records, candidate, child.id));
+  const outstanding = checked.filter(({ status }) => status === 'unresolved').map(({ check }) => check);
+  return { ...child, requirements: checked, outstandingProof: outstanding.join('\n') || null };
+}
+
+export function bossClosureProof(root, file, candidate, sealedContributions, recovery, { delivered, repairs } = {}) {
+  const receipt = batchProofReceipt(root, file, candidate, recovery);
+  const contributions = batchProofContributions(sealedContributions, receipt);
   const suite = batchSuite(receipt, candidate);
-  const base = { kind: 'boss-batch', candidate, ...suite };
-  if (!contributions) return { ...base, children: [], scopeUnavailable: true };
+  const base = {
+    kind: 'boss-batch',
+    candidate,
+    delivered: delivered ?? receipt.delivered,
+    deliveryReceipt: file,
+    repairs,
+    ...suite,
+  };
+  if (!contributions?.length) return { ...base, children: [], scopeUnavailable: true };
+  const target = batchProofTarget(candidate, base.delivered, suite.fullSuite);
   const records = proofRecords(root, receipt);
-  const verified = { ...candidate, verificationCommit: suite.fullSuite?.tested.verificationCommit };
-  return { ...base, children: contributions.map((child) => evaluateContribution(root, child, records, verified)) };
+  return { ...base, children: contributions.map((child) => evaluateContribution(root, child, records, target)) };
+}
+
+function batchProofReceipt(root, file, candidate, recovery) {
+  const current = matchingBatchReceipt(root, file, candidate);
+  return recovery ? recoverBossProof(root, current, recovery.attempts, recovery) : current;
+}
+
+function batchProofTarget(candidate, delivered, fullSuite) {
+  if (delivered?.tree && delivered.tree !== candidate.tree)
+    return { head: delivered.commit, tree: delivered.tree, deliveredReplayOnly: true };
+  return { ...candidate, verificationCommit: fullSuite?.tested.verificationCommit };
+}
+
+export function bossContributionClosureProof(root, child, receipt, candidate) {
+  return evaluateContribution(root, child, proofRecords(root, receipt), candidate);
+}
+
+function batchProofContributions(sealed, { bossContributions: verified }) {
+  if (!sealed?.length) return verified;
+  return contributionIdentities(sealed) === contributionIdentities(verified) ? verified : sealed;
+}
+
+function contributionIdentities(contributions) {
+  if (!Array.isArray(contributions)) return;
+  return contributions
+    .map(({ id, pr, head, revision }) => JSON.stringify([id, pr, head, revision]))
+    .sort()
+    .join('\n');
 }
 
 function matchingBatchReceipt(root, file, candidate) {
@@ -478,7 +645,10 @@ function distinctCommands(commands) {
 }
 
 function contributionCommands(contributions) {
-  const requirements = contributions.flatMap(({ requirements = [] }) => requirements);
+  const requirements = contributions.flatMap(({ requirements = [], children = [] }) => [
+    ...requirements,
+    ...children.flatMap((child) => child.requirements),
+  ]);
   return distinctCommands(requirements.map(({ command }) => command).filter(Boolean));
 }
 

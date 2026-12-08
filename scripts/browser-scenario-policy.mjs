@@ -10,6 +10,8 @@ const proposalsCheck = 'Pending proposals can be approved or deleted after confi
 export const flowBrowserScenarioNames = {
   '--activity-indicators': 'Activity dots stay anchored and reflect actual work',
   '--chat-progress': 'Issue and project chats retain semantic progress',
+  '--codex-block-feedback': 'Codex commands preserve readable Flow feedback and keep their detailed log',
+  '--chat-context': 'Chat composers show current context and update their breakdown after compaction',
   '--automate-activity': 'Automate me dots follow each active response',
   '--issue-scrollbar': 'Issue flow scrollbar appears only while scrolling',
   '--issue-status-folders': 'Status pseudo-folders track project issues without moving them',
@@ -56,6 +58,7 @@ export const flowBrowserScenarioNames = {
   '--server-heap': 'The Factory header refreshes live server heap usage and shows an unavailable reading',
   '--animation-frames': 'The shared browser page still runs normal animation frames',
   '--project-discuss': 'Project Discuss retains independent conversations, settings and explicit controls',
+  '--project-discuss-folders': 'Project Discuss creates sibling folders and immediately accepts issues in each',
   '--boss-queue-messages': 'Boss queue replies identify the issue that received or is waiting for the merge slot',
   '--boss-batch-queues': 'Boss refreshes both queues for each batch as issues join, change status, and leave',
   '--boss-conversation': 'Boss greetings and both sides of each exchange survive reopening the chats',
@@ -136,6 +139,8 @@ export const flowBrowserScenarioNames = {
 export const flowBrowserCiParts = new Set([
   '--ci-part=1',
   '--ci-part=1a',
+  '--ci-part=1a-workspace',
+  '--ci-part=1a-inbox',
   '--ci-part=1b',
   '--ci-part=2',
   '--ci-part=2a',

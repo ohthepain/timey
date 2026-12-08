@@ -296,9 +296,8 @@ function recordDecision(
     const review = afterReportWrite(preparation, () => {
       const publish = () =>
         appendReview(service.root, issue, result, run, evidence, target, publishedMove ? { location: moveTo } : {});
-      if (!issue.github_issue?.workflow) return publish();
-      const state = result.closure ? 'closed' : 'open';
-      return writeGitHubWorkflowField(service, issue, 'state', state).then(publish);
+      if (!issue.github_issue?.workflow || result.closure) return publish();
+      return writeGitHubWorkflowField(service, issue, 'state', 'open').then(publish);
     });
     return afterReportWrite(
       review,
@@ -308,6 +307,8 @@ function recordDecision(
           moveTo && !publishedMove ? moveStoredIssue(service.root, id, location, moveTo) : undefined,
           () => {
             service.store.update(run, { issueId: id, issueState: state, status: 'completed', summary, result });
+            if (issue.github_issue?.workflow)
+              return service.flows.syncGitHubProgress(id).then(() => ({ state: target }));
             return { state: target };
           }
         );

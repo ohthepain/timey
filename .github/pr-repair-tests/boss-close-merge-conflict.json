@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "name": "Close retains delivered Boss proof and single-run master child records",
+  "expectedTests": [
+    "Close carries the five #454 Work verdicts through a repaired Boss batch and saved export",
+    "Close after Boss batch delivery keeps CI and browser proof on their observed revisions (#188)",
+    "Merge Repairs #267 keeps contribution-browser proof and five delivered checks outstanding",
+    "Metrics #413 keeps five contribution passes and advances only the delivered Metrics check",
+    "a single-run master closes without accepting its child’s outstanding live proof"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-reporter=spec",
+    "--test-name-pattern=^(Close carries the five #454 Work verdicts through a repaired Boss batch and saved export|Close after Boss batch delivery keeps CI and browser proof on their observed revisions \\(#188\\)|Merge Repairs #267 keeps contribution-browser proof and five delivered checks outstanding|Metrics #413 keeps five contribution passes and advances only the delivered Metrics check|a single-run master closes without accepting its child’s outstanding live proof)$",
+    "scripts/boss-batch.check.mjs",
+    "scripts/flow-delivery.check.mjs",
+    "scripts/closure-menu.check.mjs"
+  ],
+  "source": {
+    "attemptId": "d2738ebd-ff5c-432a-9d43-7ecc49acec37",
+    "checkout": "09d3b53169104ce739c30a0ae346c05d05eeb3b8",
+    "tree": "96224fe489b1daff48439606220cf2948c40af4f"
+  }
+}

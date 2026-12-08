@@ -1,4 +1,7 @@
+import { chatContext } from './chat-context.mjs';
+import { mergeStoreFailures } from './merge-store-failures.mjs';
 import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution.mjs';
+import { individualBossContribution } from './merged-issue.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
@@ -8,7 +11,7 @@ import { createBossAutoRestart } from './boss-auto-restart.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { flowBranches } from './flow-branches.mjs';
 import { scheduleMorning } from './boss-handoff.mjs';
-import { BossDelivery, canRemoveBossEntry } from './boss-delivery.mjs';
+import { BossDelivery, bossQueueWait, canRemoveBossEntry } from './boss-delivery.mjs';
 import { validIdentity } from './stores/coordination.mjs';
 import { bossExchange, bossMessages, recordFixerCompletion, recordFixerRestart } from './boss-chat.mjs';
 import { createFixerRuntime } from './fixer-runtime.mjs';
@@ -66,6 +69,7 @@ import { ViewSources } from './view-sources.mjs';
 import { prepareNativeChat, nativeChatStatus } from '../factory-native-chat.mjs';
 import { recoverMergedStrategyDelivery } from './strategy-delivery-recovery.mjs';
 import { createIssueFlows, prepareFlowActionStores, readInitialIssueView } from './flow-service.mjs';
+import { requireIssueId } from './flow-store.mjs';
 import { SidebarFiles, revealMarkdownInFinder, skillDraft } from './sidebar-files.mjs';
 import { markdownDraft } from './markdown-discuss.mjs';
 import { previewFlowDefinition } from './flow-definitions.mjs';
@@ -87,6 +91,7 @@ import {
   ProjectDiscuss,
   readClarificationSkills,
   projectDiscussionSkills,
+  discussionContext,
   discussChatIndex,
   recordFixerMessage,
 } from './project-discuss.mjs';
@@ -146,6 +151,7 @@ function isFlowDecision(value, kind) {
 
 export async function decideIssueAndCleanup(service, value, reviewProof) {
   if (reviewProof && !reviewProof.current()) return { closureReview: {} };
+  value = bossClosureInput(service, value);
   if (value.flowRevision !== undefined) {
     requireThat(!flowOwnsIssue(service, value.issueId), 'Wait for the running block or stop it before closing.');
     service.serverControl?.allow('/api/issue-decision', value);
@@ -162,6 +168,15 @@ export async function decideIssueAndCleanup(service, value, reviewProof) {
   }
   if (isFlowDecision(value, 'close')) return flows(service).closeWithReason(value, artifact, reviewProof);
   return decideWithoutFlowClosure(service, value, artifact);
+}
+
+function bossClosureInput(service, value) {
+  if (value.flowRevision !== undefined || !isFixedAcceptance(value)) return value;
+  requireIssueId(value.issueId);
+  if (!existsSync(join(service.root, '.issues/flows', value.issueId, 'flow.json'))) return value;
+  const workflow = flows(service);
+  const flow = workflow.read(workflow.selected(value.issueId));
+  return individualBossContribution(flow) ? { ...value, flowRevision: flow.revision } : value;
 }
 
 async function decideWithoutFlowClosure(service, value, artifact) {
@@ -544,6 +559,7 @@ const independentActions = new Set([
 ]);
 
 const localActions = new Map([
+  ['/api/github-issues', ['view-all']],
   ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen']],
@@ -592,6 +608,7 @@ function storeReadNeeded(path, query) {
     '/api/project-home',
     '/api/closure-review',
     '/api/project-discuss',
+    '/api/chat-context',
     '/api/issue-discuss',
     '/api/markdown-discuss',
     '/api/night-discuss',
@@ -915,6 +932,11 @@ async function respondToAction(service, request, response, path) {
 }
 function page(service, request, response, token, port, accountOrigin) {
   const url = new URL(request.url, 'http://127.0.0.1');
+  if (url.pathname === '/factory/reports') {
+    url.searchParams.set('projectTab', 'reports');
+    response.writeHead(302, { Location: '/?' + url.searchParams });
+    return response.end();
+  }
   response.setHeader('Set-Cookie', `timey_factory_${port}=${token}; HttpOnly; SameSite=Strict; Path=/`);
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
@@ -1049,6 +1071,15 @@ async function read(service, request, response, owner) {
     '/api/night-discuss': () =>
       discussView(service, conversation, nightDiscussOwner(service, url.searchParams.get('run'))),
     '/api/project-discuss': () => discussView(service, conversation),
+    '/api/chat-context': () => {
+      const details = url.searchParams.get('details') === 'true';
+      const automate = url.searchParams.get('automate');
+      if (automate) {
+        const { threadId, contextPath } = projectHome(service).automateMe.selected(automate);
+        return chatContext(threadId, contextPath, null, details);
+      }
+      return discussionContext(projectDiscuss(service), conversation, details);
+    },
     '/api/markdown-discuss': async () => {
       const { ownership } = await markdownDiscussion(service, Object.fromEntries(url.searchParams));
       return projectDiscuss(service).view(conversation, ownership);
@@ -1107,6 +1138,13 @@ async function read(service, request, response, owner) {
     '/api/project-tests': () => service.telemetry.tests(url.searchParams),
     '/api/project-local-failures': () => service.telemetry.localFailures(url.searchParams),
     '/api/diagnostic-activity': readDiagnosticActivity,
+    '/api/merge-store-failures': () =>
+      mergeStoreFailures(
+        service.root,
+        service.projectStores?.coordination,
+        url.searchParams.get('attempt'),
+        url.searchParams.get('operation')
+      ),
     '/api/codex-quota': async () => {
       if (!providerIsActive(service.root, 'codex')) return { status: 'disabled' };
       const quota = await readCodexQuota({ force: url.searchParams.has('refresh') });
@@ -1228,7 +1266,8 @@ function issueResponse(service, owner, id) {
 
 function isPage(request) {
   return (
-    request.method === 'GET' && ['/', '/flow', '/native-chat', '/project-issues'].includes(request.url.split('?')[0])
+    request.method === 'GET' &&
+    ['/', '/flow', '/native-chat', '/project-issues', '/factory/reports'].includes(request.url.split('?')[0])
   );
 }
 
@@ -1271,14 +1310,18 @@ async function readFlowCommandLog(service, request, response) {
 const resourceReaders = new Map([
   ['/api/report-evidence', readReportEvidence],
   ['/api/flow-command-log', readFlowCommandLog],
-  [
-    '/node_modules/markdown-it/dist/markdown-it.min.js',
-    (_service, _request, response) => {
-      response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
-      return response.end(readFileSync(createRequire(import.meta.url).resolve('markdown-it/dist/markdown-it.min.js')));
-    },
-  ],
 ]);
+for (const script of [
+  'markdown-it/dist/markdown-it.min.js',
+  'pdfmake/build/pdfmake.min.js',
+  'pdfmake/build/vfs_fonts.js',
+  'html-to-pdfmake/browser.js',
+]) {
+  resourceReaders.set('/node_modules/' + script, (_service, _request, response) => {
+    response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+    return response.end(readFileSync(createRequire(import.meta.url).resolve(script)));
+  });
+}
 
 const chatIcons = new Set([
   'chat_folder.png',
@@ -1337,11 +1380,13 @@ function readResource(service, request, response, owner) {
     '/local-notes.css': 'local-notes.css',
     '/chat-composer-dock.js': 'chat-composer-dock.js',
     '/project-discuss-ui.js': 'project-discuss-ui.js',
+    '/chat-context-ui.js': 'chat-context-ui.js',
     '/boss-chat-ui.js': 'boss-chat-ui.js',
     '/project-night-ui.js': 'project-night-ui.js',
     '/project-telemetry-ui.js': 'project-telemetry-ui.js',
     '/project-telemetry.css': 'project-telemetry.css',
     '/project-reports-ui.js': 'project-reports-ui.js',
+    '/report-pdf.js': 'report-pdf.js',
     '/project-reports.css': 'project-reports.css',
     '/skill-select.js': 'skill-select.js',
     '/project-discuss.css': 'project-discuss.css',
@@ -1464,7 +1509,7 @@ async function bossView(service) {
   return {
     run: { limit: run.limit, entries: runEntries },
     targets: withBatchQueues(
-      targets.map((target) => bossTargetView(service.root, target)),
+      targets.map((target) => bossTargetView(service.root, target, store.now())),
       runEntries
     ),
     messages: messages.map((record) => ({ id: record.id, entries: bossExchange(record, basename(service.root)) })),
@@ -1476,9 +1521,10 @@ function closedBossIssue(root, issueId) {
   return ['closed', 'archive'].some((location) => existsSync(storedIssuePath(root, issueId, location)));
 }
 
-function bossTargetView(root, target) {
+function bossTargetView(root, target, now) {
   const queue = target.queue.map((entry) => ({
     ...entry,
+    wait: entry.state === 'waiting' ? bossQueueWait(target, entry, now) : undefined,
     removable: canRemoveBossEntry(target, entry, entry.state === 'active' && closedBossIssue(root, entry.issue)),
   }));
   return { ...target, queue };

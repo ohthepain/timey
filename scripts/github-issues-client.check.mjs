@@ -95,3 +95,43 @@ test('reports issue fields that GitHub did not apply', async () => {
   await assert.rejects(api.update(1, { labels: ['bug'] }), /did not apply the requested labels/);
   await assert.rejects(api.update(1, { assignees: ['developer'] }), /did not apply the requested assignees/);
 });
+
+test('reads and writes repository issue status and refuses unconfirmed changes', async () => {
+  const todo = { ...issue(1), status: { id: 3, name: 'Todo', category: 'planned' } };
+  const duplicate = {
+    ...issue(1, 'closed'),
+    status: { id: 7, name: 'Duplicate', category: 'duplicate' },
+    state_reason: 'duplicate',
+  };
+  const { api, calls } = client(page(todo), page(duplicate), page(issue(2)), page(issue(3, 'closed')));
+  assert.deepEqual(await api.get(1), todo);
+  const closure = { status: 'Duplicate', state: 'closed', state_reason: 'duplicate', duplicate_issue_id: 102 };
+  assert.deepEqual(await api.update(1, closure), duplicate);
+  assert.equal(calls[1].method, 'PATCH');
+  assert.equal(calls[1].url.pathname, `${issues}/1`);
+  assert.deepEqual(calls[1].body, closure);
+  await assert.rejects(api.update(2, { status: 'In progress' }), /did not apply the requested issue status/);
+  await assert.rejects(
+    api.update(3, { state: 'closed', state_reason: 'not_planned' }),
+    /did not apply the requested issue state reason/
+  );
+});
+
+test('identifies the authenticated comment owner and the original issue for a duplicate', async () => {
+  const owner = { id: 24, login: 'factory' };
+  const target = { number: 2, url: `https://github.com/${repository}/issues/2` };
+  const { api, calls } = client(
+    page(owner),
+    page({ data: { node: { duplicateOf: target } } }),
+    page({ data: { node: { duplicateOf: null } } }),
+    page({ errors: [{ message: 'Cannot read duplicate target' }] })
+  );
+  assert.deepEqual(await api.viewer(), owner);
+  assert.equal(calls[0].url.pathname, '/user');
+  assert.deepEqual(await api.duplicateOf('issue-1'), target);
+  assert.equal(calls[1].url.pathname, '/graphql');
+  assert.match(calls[1].body.query, /duplicateOf/);
+  assert.deepEqual(calls[1].body.variables, { issueId: 'issue-1' });
+  assert.equal(await api.duplicateOf('issue-3'), null);
+  await assert.rejects(api.duplicateOf('issue-4'), /did not return the duplicate issue target/);
+});

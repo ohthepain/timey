@@ -68,7 +68,7 @@ function reportPrompt(session, message) {
   }
   const parts = [];
   parts.push(
-    'Selected retained investigation report context. Earlier messages retain their original report. Discussion never restores or starts the source investigation. Follow-up issues use the existing guarded tools and require approval.\n' +
+    'Selected retained investigation report context. Base next-prompt recommendations on this report and the latest exchange. Earlier messages retain their original report. Discussion never restores or starts the source investigation. Follow-up issues use the existing guarded tools and require approval.\n' +
       JSON.stringify(message.reportContext)
   );
   parts.push(
@@ -246,7 +246,11 @@ class ProjectDiscussProvider {
   turnTools(session) {
     if (session.ownership?.kind === 'markdown') return [];
     const names = this.tools.definitions.map(({ name }) => name);
-    return names.filter((name) => name.startsWith('night_plan_') === (session.ownership?.kind === 'night'));
+    return names.filter(
+      (name) =>
+        name.startsWith('night_plan_') === (session.ownership?.kind === 'night') &&
+        (name !== 'issue_folder_create' || !session.ownership)
+    );
   }
 
   createCodexConnection() {
@@ -358,8 +362,7 @@ class ProjectDiscussProvider {
     }
   }
   async handoff(session, target) {
-    if (!session.threadId) return;
-    if (sessionProvider(session.threadId) === target) return;
+    if (!this.needsHandoff(session, target)) return;
     await this.requireHandoffIdle(session);
     const handoff = {
       threadId: session.threadId,
@@ -376,11 +379,23 @@ class ProjectDiscussProvider {
       threadId: null,
       turnId: null,
       startup: null,
+      contextPath: null,
+      contextUsage: null,
     });
     this.active.message = {
       ...this.active.message,
       text: `Conversation handoff from ${handoff.threadId}. Retained context:\n${handoff.summary}\n\nCurrent request:\n${this.active.message.text}`,
     };
+  }
+  needsHandoff(session, target) {
+    if (!session.threadId) return false;
+    if (sessionProvider(session.threadId) !== target) return true;
+    return this.needsFolderTool(session, target);
+  }
+  needsFolderTool(session, target) {
+    return (
+      target === 'codex' && !session.startup?.issueFolderTool && this.turnTools(session).includes('issue_folder_create')
+    );
   }
   connectAgent(target, settings) {
     this.connection.close();
@@ -432,6 +447,9 @@ class ProjectDiscussProvider {
       developerInstructions: instructions,
     };
   }
+  retainContextPath(path) {
+    if (path && path !== this.active.session.contextPath) this.retain({ contextPath: path });
+  }
   async attach(session, settings, instructions) {
     const connection = this.connection;
     await connection.ready();
@@ -445,27 +463,33 @@ class ProjectDiscussProvider {
         thread.status?.type === 'idle',
         'The original project conversation is not confirmed idle. Stop or reconcile it before retrying.'
       );
+      this.retainContextPath(thread.path);
     } else {
       requireThat(
         !session.startup || session.startup.status === 'ready',
         'Project chat creation is uncertain. Reconcile the original chat before retrying.'
       );
       this.retain({ startup: { status: 'starting' } });
+      const dynamicTools = this.tools.definitions.filter(
+        ({ name }) =>
+          this.turnTools(session).includes(name) &&
+          !(connection instanceof DiscussConnection && folderRemovalTools.has(name))
+      );
       const { thread } = await connection.call(
         'thread/start',
         {
           ...params,
           model: settings.model,
-          dynamicTools: this.tools.definitions.filter(
-            ({ name }) =>
-              this.turnTools(session).includes(name) &&
-              !(connection instanceof DiscussConnection && folderRemovalTools.has(name))
-          ),
+          dynamicTools,
           serviceName: 'timey-project-discuss',
         },
         () => this.retain({ startup: { status: 'waiting' } })
       );
-      this.retain({ threadId: thread.id, startup: { status: 'ready' } });
+      this.retain({
+        threadId: thread.id,
+        contextPath: thread.path,
+        startup: { status: 'ready', issueFolderTool: dynamicTools.some(({ name }) => name === 'issue_folder_create') },
+      });
     }
     connection.approvalReviewers?.set(session.threadId, 'auto_review');
   }

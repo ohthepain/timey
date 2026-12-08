@@ -255,7 +255,7 @@ async function checkDraftTabs(page) {
   await page.locator('[data-night-tab="' + firstDraftId + '"][aria-selected="true"]').waitFor();
 }
 
-async function checkExecutionSkillControls(page, flows) {
+async function checkExecutionSkillControls(page, flows, poll) {
   const panel = page.locator('#project-night');
   const source = page.getByRole('dialog', { name: 'Execution skill Markdown' });
   assert.equal(await panel.locator('#night-default-skill').inputValue(), 'delivery');
@@ -277,6 +277,11 @@ async function checkExecutionSkillControls(page, flows) {
   await dialog.getByRole('button', { name: 'Create and select' }).click();
   await panel.getByText('Execution skill · browser-delivery').waitFor();
   const id = await panel.locator('[data-night-tab][aria-selected="true"]').getAttribute('data-night-tab');
+  await poll(
+    () => flows.overnight.projectView().find((run) => run.id === id)?.executionSkillId,
+    (skillId) => skillId === 'project:browser-delivery',
+    'Night Run saves its selected project execution skill'
+  );
   assert.equal(flows.overnight.projectRun(id).executionSkillId, 'project:browser-delivery');
   assert.equal(flows.overnight.skills.read('project:browser-delivery').markdown, custom);
   await panel.locator('#night-run-skill').selectOption('');
@@ -293,6 +298,12 @@ async function checkFinishedRunTab(page, flows) {
   await page.reload();
   await page.locator('#night-new').waitFor();
   assert.equal(await page.locator('[data-night-tab="' + id + '"]').count(), 0);
+  const history = page.locator('#night-timing-history');
+  if ((await history.getAttribute('open')) === null) await history.locator(':scope > summary').click();
+  const entry = history.locator('[data-view-key="' + id + '"]');
+  await entry.locator(':scope > summary').click();
+  await entry.getByText('Execution skill · ' + retained.executionSkill.name, { exact: true }).click();
+  assert.equal(await entry.getByLabel('Retained skill Markdown').inputValue(), retained.executionSkill.markdown);
   return { id, status: retained.status, retainedIssues: retained.issues.length };
 }
 
@@ -565,7 +576,7 @@ export async function projectNightBrowserChecks({
     assert.equal((await moon.innerText()).trim(), '☾');
     await page.locator('#project-night').getByRole('heading', { name: 'Night Run' }).waitFor();
     await checkDraftTabs(page);
-    await checkExecutionSkillControls(page, flows);
+    await checkExecutionSkillControls(page, flows, poll);
     const rows = page.locator('#night-order > li');
     await add(page, awaitingApproval);
     await page.getByRole('button', { name: 'Save draft' }).click();
