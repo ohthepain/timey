@@ -1,18 +1,58 @@
 export const ciSuites = {
   early: { name: 'Early checks', checks: ['fallow', 'typecheck'] },
-  'non-browser-1': { name: 'Non-browser tests (1/3)', checks: ['factory'], factoryShard: '1/3' },
-  'non-browser-2': { name: 'Non-browser tests (2/3)', checks: ['factory'], factoryShard: '2/3' },
-  'non-browser-3': { name: 'Non-browser tests (3/3)', checks: ['factory'], factoryShard: '3/3' },
-  'non-browser-app': { name: 'Non-browser tests (2b/2)', checks: ['tests', 'build'] },
+  'non-browser-1': {
+    name: 'Non-browser tests 1',
+    previousName: 'Non-browser tests (1/3)',
+    checks: ['factory'],
+    factoryShard: '1/3',
+  },
+  'non-browser-2': {
+    name: 'Non-browser tests 2',
+    previousName: 'Non-browser tests (2/3)',
+    checks: ['factory'],
+    factoryShard: '2/3',
+  },
+  'non-browser-3': {
+    name: 'Non-browser tests 3',
+    previousName: 'Non-browser tests (3/3)',
+    checks: ['factory'],
+    factoryShard: '3/3',
+  },
+  'non-browser-app': {
+    name: 'Non-browser tests 4',
+    previousName: 'Non-browser tests (2b/2)',
+    checks: ['tests', 'build'],
+  },
   'flow-browser-1-workspace': {
-    name: 'Flow browser (1a workspace/2)',
+    name: 'Flow browser 5',
+    previousName: 'Flow browser (1a workspace/2)',
     checks: ['flow-browser'],
     flowPart: '1a-workspace',
   },
-  'flow-browser-1': { name: 'Flow browser (1a/2)', checks: ['flow-browser'], flowPart: '1a-inbox' },
-  'flow-browser-1b': { name: 'Flow browser (1b/2)', checks: ['flow-browser'], flowPart: '1b' },
-  'flow-browser-2': { name: 'Flow browser (2a/2)', checks: ['flow-browser'], flowPart: '2a' },
-  'flow-browser-2b': { name: 'Flow browser (2b/2)', checks: ['flow-browser'], flowPart: '2b' },
+  'flow-browser-1': {
+    name: 'Flow browser 1',
+    previousName: 'Flow browser (1a/2)',
+    checks: ['flow-browser'],
+    flowPart: '1a-inbox',
+  },
+  'flow-browser-1b': {
+    name: 'Flow browser 2',
+    previousName: 'Flow browser (1b/2)',
+    checks: ['flow-browser'],
+    flowPart: '1b',
+  },
+  'flow-browser-2': {
+    name: 'Flow browser 3',
+    previousName: 'Flow browser (2a/2)',
+    checks: ['flow-browser'],
+    flowPart: '2a',
+  },
+  'flow-browser-2b': {
+    name: 'Flow browser 4',
+    previousName: 'Flow browser (2b/2)',
+    checks: ['flow-browser'],
+    flowPart: '2b',
+  },
   'timey-browser': { name: 'Timey browser', checks: ['timey-browser'] },
 };
 
@@ -36,8 +76,21 @@ export const bossBrowserChecks = [
   ['boss-preflight-browser-import-readiness', 'flow-issue-nicknames'],
 ];
 
+const suiteIdsByName = new Map(
+  Object.entries(ciSuites).flatMap(([id, { name, previousName }]) =>
+    previousName
+      ? [
+          [name, id],
+          [previousName, id],
+        ]
+      : [[name, id]]
+  )
+);
+
+export const ciSuiteId = (name) => suiteIdsByName.get(name);
+
 export const ciSuiteNames = new Set([
-  ...Object.values(ciSuites).map(({ name }) => name),
+  ...suiteIdsByName.keys(),
   'Non-browser tests (2/2)',
   'Flow browser (1/2)',
   'Flow browser (2/2)',

@@ -224,18 +224,21 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
-The Verify workflow runs factory checks in three Node test shards. Boss batch,
+The Verify workflow runs factory checks in **Non-browser tests 1** through
+**Non-browser tests 3**. **Non-browser tests 4** runs the app tests and build. Boss batch,
 restart, repair and delivery checks lead the third shard so failures in that area
 appear early in a smaller, isolated run.
 
-The Verify workflow runs five Flow browser shards. Part `--ci-part=1a-workspace`
-ends with archiving closed issues. Part `--ci-part=1a-inbox` starts with the
+The Verify workflow runs five Flow browser shards. **Flow browser 5**
+(`--ci-part=1a-workspace`) ends with archiving closed issues.
+**Flow browser 1** (`--ci-part=1a-inbox`) starts with the
 server heap check and keeps Inbox and investigation scenarios in order. Separate
 jobs give each part its own deadline with CI coverage enabled. Use
 `--ci-part=1a` to replay both parts in their original order.
-Part `--ci-part=1b` keeps Project Discuss, Night Run, and
-the dependent discussion scenarios in their original order. Part `--ci-part=2a`
-keeps the scenarios that share an issue and worktree together. Part `--ci-part=2b`
+**Flow browser 2** (`--ci-part=1b`) keeps Project Discuss, Night Run, and
+the dependent discussion scenarios in their original order. **Flow browser 3**
+(`--ci-part=2a`) keeps the scenarios that share an issue and worktree together.
+**Flow browser 4** (`--ci-part=2b`)
 starts at the Issue Results scenario, which creates its own issue.
 `--ci-part=1` and `--ci-part=2` replay their respective pairs in order.
 The browser runner logs each scenario before it starts so a shard deadline
@@ -465,7 +468,8 @@ checks also reject grouping after its preview's settings change.
 
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
 the sidebar, reads their `folder.md` files, and checks collapse persistence,
-status views, and the logo beside open and closed GitHub issues. It expands an
+status indicators before GitHub issue titles, and the GitHub logo after the
+title. It compares approval and pause indicators on both issue types. It expands an
 indented GitHub folder, opens the full Factory issue page with Flow, Chat,
 Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
 responses for refresh, edits, and moves. The scenario also changes the GitHub
@@ -982,8 +986,8 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub runs Early checks first. The Factory Node tests run in two jobs.
-Vitest and the build share a separate job. These jobs run alongside the four
+GitHub runs Early checks first. The Factory Node tests run in three jobs.
+Vitest and the build share a separate job. These jobs run alongside the five
 Flow browser shards and the Timey browser job. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.

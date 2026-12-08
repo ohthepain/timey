@@ -144,6 +144,31 @@ async function refreshIssues(page) {
   await caret.click();
   const sidebarIssue = sidebar.getByRole('link', { name: /#11 Native parent/ });
   await sidebarIssue.waitFor();
+  const githubMark = sidebarIssue.getByRole('img', { name: 'GitHub issue' });
+  await githubMark.waitFor();
+  const title = sidebarIssue.locator('.issue-title-text');
+  assert.equal((await title.textContent()).trim(), '#11 Native parent');
+  const { lastWord, follows, sameLine } = await githubMark.evaluate((mark) => {
+    const word = mark.previousSibling;
+    const range = document.createRange();
+    range.selectNode(word);
+    const wordBounds = range.getBoundingClientRect();
+    const markBounds = mark.getBoundingClientRect();
+    return {
+      lastWord: word.textContent.trim(),
+      follows: wordBounds.right <= markBounds.left,
+      sameLine: wordBounds.bottom > markBounds.top && markBounds.bottom > wordBounds.top,
+    };
+  });
+  assert.deepEqual({ lastWord, follows, sameLine }, { lastWord: 'parent', follows: true, sameLine: true });
+  await sidebar
+    .getByRole('link', { name: /#12 Native child/ })
+    .locator(':scope > .status-icon[aria-label="closed"]')
+    .waitFor();
+  await sidebar
+    .getByRole('link', { name: /#99 Stale issue/ })
+    .locator(':scope > .status-icon[aria-label="open"]')
+    .waitFor();
   await sidebar.getByRole('button', { name: 'Collapse ' + folder, exact: true }).click();
   assert.equal(await sidebarIssue.isVisible(), false);
   await caret.click();
@@ -328,6 +353,8 @@ async function useSidebarWorkflow(
   await folderLink.click();
   const folderContent = page.locator(source === 'github' ? '#github-issue-list' : '#folder-member-list');
   await folderContent.getByRole('link', { name: title }).waitFor();
+  await issueRow.locator('.issue-row > .status-icon[aria-label="needs approval"]').waitFor();
+  await issueRow.getByText('Needs approval', { exact: true }).waitFor();
   assert.equal(await folderContent.getByRole('link', { name: 'Chat', includeHidden: true }).count(), 0);
   assert.equal(await folderContent.getByRole('button', { name: 'Play', includeHidden: true }).count(), 0);
   const hover = await hoverShortcuts({ page, poll, screenshot }, issueRow, source);
@@ -371,6 +398,7 @@ async function useSidebarWorkflow(
   await playWhileBrowsing(1);
   const paused = await flows.action({ action: 'pause', issueId });
   assert.equal(paused.autoplay.userPaused, true);
+  await issueRow.locator('.issue-row > .status-icon[aria-label="paused"]').waitFor();
   beforePlay?.(2);
   const recorded = await playWhileBrowsing(2);
   assert.equal(Boolean(flows.autoplay.get(issueId).userPaused), false);

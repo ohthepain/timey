@@ -222,7 +222,7 @@ void test('Investigate reads exact-attempt job phases and retained partial Flow 
       completed_at: '2026-12-05T20:01:30Z',
     },
   ];
-  const job = { id: 237, name: 'Flow browser (2b/2)', conclusion: 'failure', labels: ['ubuntu-latest'], steps };
+  const job = { id: 237, name: 'Flow browser 4', conclusion: 'failure', labels: ['ubuntu-latest'], steps };
   let retained = [artifact];
   const reads = [];
   t.mock.method(globalThis, 'fetch', async (input, options) => {
@@ -274,6 +274,7 @@ void test('Investigate reads exact-attempt job phases and retained partial Flow 
   assert.deepEqual(withoutSetup.value.timing.scenarios, timing.scenarios);
 
   retained = [{ ...artifact, name: 'verify-browser-timings-flow-browser-2b-1', expired: true }];
+  job.name = 'Flow browser (2b/2)';
   const old = await invoke({ ...input, attempt: 1 });
   assert.equal(old.status, 'ok');
   assert.equal(old.value.timing, null);

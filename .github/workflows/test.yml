@@ -40,7 +40,7 @@ jobs:
           base: ${{ env.AUDIT_BASE }}
 
   non-browser-1:
-    name: Non-browser tests (1/3)
+    name: Non-browser tests 1
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -57,7 +57,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   non-browser-2:
-    name: Non-browser tests (2/3)
+    name: Non-browser tests 2
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -74,7 +74,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   non-browser-3:
-    name: Non-browser tests (3/3)
+    name: Non-browser tests 3
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -91,7 +91,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   non-browser-app:
-    name: Non-browser tests (2b/2)
+    name: Non-browser tests 4
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -108,7 +108,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   flow-browser-1-workspace:
-    name: Flow browser (1a workspace/2)
+    name: Flow browser 5
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -125,7 +125,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   flow-browser-1:
-    name: Flow browser (1a/2)
+    name: Flow browser 1
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -142,7 +142,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   flow-browser-1b:
-    name: Flow browser (1b/2)
+    name: Flow browser 2
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -159,7 +159,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   flow-browser-2:
-    name: Flow browser (2a/2)
+    name: Flow browser 3
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -176,7 +176,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   flow-browser-2b:
-    name: Flow browser (2b/2)
+    name: Flow browser 4
     needs: early
     runs-on: ubuntu-latest
     outputs:

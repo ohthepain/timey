@@ -530,8 +530,9 @@ store assignments on the issue reports. The sidebar lists **GitHub Issues** abov
 **Factory Issues**. Each section remembers its collapsed state. Its **+** creates
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
 repository in the creation dialog. Factory shows that repository beside the
-folder name and puts the GitHub logo beside each GitHub issue. Expand a GitHub
-folder to see its saved issues. Select an issue to open the full Factory issue
+folder name. Expand a GitHub folder to see its saved issues. Each row
+starts with a status indicator, like a Factory issue, and shows the GitHub
+logo after the title. Select an issue to open the full Factory issue
 page with Flow, Chat, Issue settings, Start, Rebuild flow, and the same approval
 checks. Opening the page keeps the issue on GitHub and starts no work. **Open
 on GitHub** opens the authoritative issue. Factory retains its own flow, approval

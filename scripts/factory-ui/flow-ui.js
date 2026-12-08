@@ -1677,6 +1677,32 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       </div></div>`;
   }
 
+  function sidebarIssueLink({
+    href,
+    title,
+    label = title,
+    status,
+    github,
+    extra = '',
+    className = '',
+    attributes = '',
+  }) {
+    const { icon, descriptionId } = status;
+    const nameId = `${descriptionId}-name`;
+    const description = descriptionId
+      ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
+      : `title="${escape(title)}"`;
+    const text = escape(label);
+    const name = github
+      ? text.replace(
+          /\S+$/,
+          (word) =>
+            `<span style="display:inline-block;max-width:100%">${word}&nbsp;${window.issueGroupUI.sourceIcon('github')}</span>`
+        )
+      : text;
+    return `<a href="${escape(href)}" class="issue-row${className}" ${description}${attributes}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${name}</span> ${extra}</span></a>`;
+  }
+
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
@@ -1693,12 +1719,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const row = (issue, collectionId, subIssue, shortcuts) => {
       const master = progressMaster(issue);
       const locked = master && !master.subIssueOrder;
-      const { icon, descriptionId } = issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`);
-      const nameId = `${descriptionId}-name`;
-      const description = descriptionId
-        ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
-        : `title="${escape(issue.title)}"`;
-      const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issueInputLabel(issue)}</span></a>`;
+      const selected = issue.id === state.issueId;
+      const row = sidebarIssueLink({
+        href: `?issue=${encodeURIComponent(issue.id)}`,
+        title: issue.title,
+        label: issue.issueNumber ? `#${issue.issueNumber} - ${issue.title}` : issue.title,
+        status: issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`),
+        github: issue.github,
+        extra: issueBadges(issue, true) + issueInputLabel(issue),
+        className: selected ? ' selected' : '',
+        attributes: ` data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}"${selected ? ' aria-current="page"' : ''}`,
+      });
       const content = locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
         : row;
@@ -1713,6 +1744,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         )
         .join('');
     const githubFolders = folders.filter((folder) => githubRepository(folder));
+    const githubWorkflows = new Map(
+      (state.index.issues || []).flatMap((issue) => (issue.github ? [[issue.github.url.toLowerCase(), issue]] : []))
+    );
     const groups = folders
       .filter((folder) => !githubRepository(folder))
       .map((folder) => {
@@ -1756,7 +1790,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     view.render(
       $('issue-list'),
       statusCollections.join('') +
-        `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
+        `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering, githubWorkflows)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
         collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
         collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
           placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
@@ -1765,7 +1799,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
   }
 
-  function githubSidebarFolder(folder, filtering) {
+  function githubSidebarFolder(folder, filtering, githubWorkflows) {
     const query = state.search.toLowerCase();
     const matchingFolder = folder.toLowerCase().includes(query);
     const issues = (githubSnapshots[folder]?.issues ?? []).filter(
@@ -1781,9 +1815,29 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const expanded = state.expandedGitHubFolders.has(folder) && !state.collapsedIssueSources.has('github');
     const content = expanded
       ? issues
-          .map((issue) =>
-            sidebarIssueShortcuts(githubIssues.sidebarIssue(folder, issue), { folder, githubIssue: issue.number })
-          )
+          .map((issue) => {
+            const destination = { folder, githubIssue: issue.number };
+            const href = '?' + new URLSearchParams(destination);
+            const issueUrl = window.issueGroupUI.githubIssueUrl(repository, issue.number);
+            const workflow = githubWorkflows.get(issueUrl.toLowerCase());
+            const master = workflow && progressMaster(workflow);
+            const status = workflow
+              ? issueStatusIndicator(workflow, master, `${id}-status-${issue.number}`)
+              : { icon: statusIcon(issue.state === 'closed' ? 'closed' : 'open') };
+            const row = sidebarIssueLink({
+              href,
+              title: issue.title,
+              label: `#${issue.number} ${issue.title}`,
+              status,
+              github: true,
+              extra: workflow ? window.issueGroupUI.issueBadges(workflow, true) + issueInputLabel(workflow) : '',
+            });
+            const content =
+              master && !master.subIssueOrder
+                ? `<div class="sidebar-folder-row">${progressLock(workflow, master)}${row}</div>`
+                : row;
+            return sidebarIssueShortcuts(content, destination);
+          })
           .join('')
       : '';
     const list = sidebarIssueList({
