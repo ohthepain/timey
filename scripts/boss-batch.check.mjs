@@ -310,6 +310,7 @@ function mergeContext(
     publishOnly,
     onProgress = () => {},
     onMergePullRequest,
+    workResult = { focusedTests: [testCommand] },
   } = {}
 ) {
   const attempt = { id: attemptId, startedAt: f.boss.store.now() };
@@ -323,7 +324,7 @@ function mergeContext(
     ...(contribution && { bossContribution: contribution }),
     blocks: [
       { kind: 'publish', attempts: [{ status: 'completed', endedAt: pr.at, result: { pr: pr.number } }] },
-      { kind: 'work', attempts: [{ status: 'completed', result: { focusedTests: [testCommand] } }] },
+      { kind: 'work', attempts: [{ status: 'completed', result: workResult }] },
       { kind: 'merge', ...block },
     ],
   };
@@ -376,7 +377,7 @@ function runMerge(f, world, pr, id, runs, setup) {
       const head = git(workspace.checkout, 'rev-parse', 'HEAD');
       const tree = git(workspace.checkout, 'rev-parse', 'HEAD^{tree}');
       runs.push({ issue: ctx.issue.id, head, tree, base: workspace.base, kind: commands ? 'focused' : 'full' });
-      if (commands) assert.deepEqual(commands, [testCommand]);
+      if (commands) assert.deepEqual(commands, setup?.expectedFocusedCommands ?? [testCommand]);
       return setup?.verifySuite?.({ head, tree, folder, workspace, commands, onFailure });
     },
   });
@@ -2336,38 +2337,12 @@ test('Protected Boss Merge recovers the same checked PR after a 22P05 delivery w
   git(f.root, 'add', 'scripts');
   git(f.root, 'commit', '-m', 'Register focused browser fixture');
   world.refs.set(target, git(f.root, 'rev-parse', 'HEAD'));
-  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
   const commands = [
     ['node', '--test', 'scripts/first.check.mjs'],
     ['node', '--test', 'scripts/second.check.mjs'],
     ['node', 'scripts/flow-browser.mjs', '--project-issues'],
   ];
   const hosted = 'Observe a protected repair retry on the hosted runner';
-  const projectStores = {
-    coordination: f.boss.store,
-    async readIssue(id) {
-      assert.equal(id, 'child');
-      const contribution = batch.included[id];
-      return {
-        report: '---\ntitle: Child contribution\n---\n',
-        flow: {
-          merged: contribution,
-          blocks: [
-            {
-              kind: 'work',
-              attempts: [
-                {
-                  id: 'child-work',
-                  status: 'completed',
-                  result: { focusedTests: commands, hostedProof: [hosted] },
-                },
-              ],
-            },
-          ],
-        },
-      };
-    },
-  };
   const executed = [];
   const execute = world.execute;
   world.execute = async (input) => {
@@ -2394,6 +2369,21 @@ test('Protected Boss Merge recovers the same checked PR after a 22P05 delivery w
         files: [{ name: 'proof.png', sha256: digest(readFileSync(path)) }],
       })
     );
+  };
+  const childPR = pullRequest(f, world, 'child', 1, published[0]);
+  await runMerge(f, world, childPR, 'prepare-child', [], {
+    workResult: { focusedTests: [testCommand, ...commands], hostedProof: [hosted] },
+    expectedFocusedCommands: [testCommand, commands[0], commands[1]],
+  });
+  executed.length = 0;
+  const [batch] = (await current(f)).batches;
+  const finalPR = finalPullRequest(f, world, batch);
+  const projectStores = {
+    coordination: f.boss.store,
+    async readIssue(id) {
+      assert.equal(id, 'child');
+      return { report: '---\ntitle: Child contribution\n---\n' };
+    },
   };
   const head = git(finalPR.checkout, 'rev-parse', 'HEAD');
   const tree = git(finalPR.checkout, 'rev-parse', 'HEAD^{tree}');
