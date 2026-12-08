@@ -2,6 +2,7 @@ import { retireRecoveredPending } from './flow-store.mjs';
 import { observedMergeReceipt } from './merged-issue.mjs';
 import { assertStoreState, sameOwner } from './stores/coordination.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
+import { batchFinalBranch } from './boss-batches.mjs';
 import { deliveryTarget, mergeAttemptPullRequest } from './flow-block-data.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { retainObservedBatchDelivery } from './flow-merge-identity.mjs';
@@ -79,9 +80,13 @@ function recoveredOutcome(flow, attempt, environment) {
 }
 
 function linkedMergeDestination(flow) {
-  if (flow.destination?.pr) return flow.destination;
   const pr = mergeAttemptPullRequest(flow);
+  if ([flow.destination?.pr, !matchesWorkspacePR(flow, pr)].every(Boolean)) return flow.destination;
   if (pr) return { pr: pr.number, url: pr.url, branch: deliveryTarget(flow).branch };
+}
+
+function matchesWorkspacePR(flow, pr) {
+  return [pr?.sourceBranch, pr?.sourceBranch === flow.workspace?.branch].every(Boolean);
 }
 
 function canRecoverFromGitHub(destination, attempt, environment, receipt) {
@@ -97,11 +102,11 @@ function canRecoverFromGitHub(destination, attempt, environment, receipt) {
 export async function confirmedBossBatchMerge(flows, flow, receipt) {
   const context = await bossBatchObservationContext(flows, flow);
   if (!context || !receipt.revision) return;
-  const { root, branch, target, provider, boss, batch } = context;
-  const pr = await lookupFlowPR(provider, branch, receipt.pr, { metadataOnly: true });
+  const { workspace, target, provider, boss, batch } = context;
+  const pr = await lookupFlowPR(provider, workspace.branch, receipt.pr, { metadataOnly: true });
   if (!matchesConfirmedBatchPR(pr, receipt, target)) return;
   flows.service.ownServer();
-  const batchDelivery = await retainObservedBatchDelivery(boss, batch, provider, { checkout: root }, receipt);
+  const batchDelivery = await retainObservedBatchDelivery(boss, batch, provider, workspace, receipt);
   return {
     ...receipt,
     target: batchDelivery.target,
@@ -115,16 +120,17 @@ async function bossBatchObservationContext(flows, flow) {
   const { projectStores: stores, root } = flows.service;
   const workspace = flowWorkspace(flows.service, flow);
   if (![stores, workspace?.branch].every(Boolean)) return;
-  const { branch } = workspace;
-  const provider = flows.deliveryProvider(flow, { ...workspace, checkout: root });
+  const local = { ...workspace, checkout: root };
+  const provider = flows.deliveryProvider(flow, local);
   const { branch: target } = deliveryTarget(flow);
   const boss = new BossDelivery(stores.coordination, provider.config.repository, target);
   const batch = await boss.batch(flow.issueId);
-  if (matchesSavedBatch(batch, flow.bossBatch, branch)) return { root, branch, target, provider, boss, batch };
+  if (matchesSavedBatch(batch, flow.bossBatch, workspace.branch))
+    return { workspace: local, target, provider, boss, batch };
 }
 
 function matchesSavedBatch(batch = {}, id, branch) {
-  return [batch.sealedAt, batch.id === id, batch.branch === branch].every(Boolean);
+  return [batch.sealedAt, batch.id === id, [batch.branch, batchFinalBranch(id)].includes(branch)].every(Boolean);
 }
 
 function matchesConfirmedBatchPR(pr, receipt, target) {

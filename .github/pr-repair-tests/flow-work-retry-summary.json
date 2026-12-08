@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Retry retains both attempts and does not start the next block",
+  "command": [
+    "node",
+    "scripts/flow-browser.mjs",
+    "--ci-part=2a",
+    "--capture-folder-issue",
+    "--save-request-route",
+    "--stop-work",
+    "--retry-work"
+  ],
+  "source": {
+    "attemptId": "af774505-f497-47de-9cb2-282b63f13155",
+    "checkout": "9ddb74ffb5cf5ce1433aede08e91f7ad8d5bd6d1",
+    "tree": "c924bd66be442d3a2b935e1a55b06467f90f6104"
+  }
+}

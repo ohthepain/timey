@@ -103,7 +103,7 @@
     function renderGeneral() {
       return `<form data-settings-form>
         <label data-settings-switch><input name="autoRestart" type="checkbox" role="switch" aria-describedby="auto-restart-help"${data.autoRestart ? ' checked' : ''} /> Auto-restart</label>
-        <p id="auto-restart-help">Boss checks GitHub’s approval policy before merging each batch into its target branch. Factory updates its checkout and restarts after all batches for that branch have merged and its queues are clear.</p>
+        <p id="auto-restart-help">Factory drains running work and restarts after the installed checkout contains the confirmed issue or batch merge on its target branch.</p>
         ${saveButton}
       </form>`;
     }

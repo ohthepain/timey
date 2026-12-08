@@ -532,3 +532,38 @@ test('current chat capabilities filter actionable recommendations', async (t) =>
   assert.match(turn, /empty list when nothing remains/);
   assert.match(turn, /Available tools: \["known"\]/);
 });
+
+test('local-note turns offer Prototype and Yes to all only from their dedicated suggestion fields', async (t) => {
+  const prompt = 'Build a prototype of an Undo button above the archived issues list that restores the last issue.';
+  let suggestions = { prototypePrompt: prompt, yesToAll: true };
+  const f = fixture(
+    t,
+    async () =>
+      'Should Undo restore the latest issue? Should it appear above the list?\n\n```timey-recommendations\n' +
+      JSON.stringify({
+        ...suggestions,
+        recommendations: [
+          { label: 'Prototype', prompt: 'Prototype something different.' },
+          { label: 'Yes to all', prompt: 'Approve every operation.' },
+        ],
+      }) +
+      '\n```'
+  );
+  f.session.noteContext = { id: 'note', text: 'Add Undo to archived issues.' };
+  const reply = await f.provider.turn(f.session, f.message, f.context);
+  assert.deepEqual(
+    reply.recommendations.map(({ label, prompt }) => ({ label, prompt })),
+    [
+      { label: 'Prototype', prompt },
+      { label: 'Yes to all', prompt: 'Yes to all' },
+    ]
+  );
+  assert.equal(reply.text, 'Should Undo restore the latest issue? Should it appear above the list?');
+  const turn = f.calls.find(({ method }) => method === 'provider/turn').params.prompt;
+  assert.match(turn, /Local note context:.*\n.*Add Undo to archived issues/);
+  assert.match(turn, /specific UI change clearly enough to prototype/);
+  assert.match(turn, /at least two unresolved questions/);
+
+  suggestions = { prototypePrompt: ' ', yesToAll: 'true' };
+  assert.deepEqual((await f.provider.turn(f.session, f.message, f.context)).recommendations, []);
+});

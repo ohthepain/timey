@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "name": "Boss greetings and both sides of each exchange survive reopening the chats",
+  "command": ["node", "scripts/flow-browser.mjs", "--ci-part=1b", "--boss-conversation", "--boss-queue-messages"],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "1c6e82fd-65c6-479b-98c7-2f8aad683e73",
+    "checkout": "17215cf4e73fe6daf682fd8287c2c19551686feb",
+    "tree": "bfb2b08dc1e32a50f9b34d2c33248247777b4740"
+  }
+}

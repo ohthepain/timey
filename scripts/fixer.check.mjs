@@ -294,6 +294,13 @@ test(
     await waitFor(() => restartCalls === 1, 'Boss to drain Factory and call its replacement');
     await before.close();
 
+    const restartPath = join(before.service.store.directory, 'boss-auto-restart.json');
+    const [restart] = JSON.parse(readFileSync(restartPath, 'utf8'));
+    assert.equal(restart.phase, 'restarting');
+    assert.equal(restart.previousPid, process.pid);
+    // Both HTTP servers run in this test process. Model a replacement with a distinct PID.
+    writeFileSync(restartPath, JSON.stringify([{ ...restart, previousPid: 1 }]));
+
     let writesAfter;
     const after = await startFactory(
       fixture,

@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "name": "Local Notes merge fixture passes the staged Fallow checkpoint against the failed base",
+  "command": [
+    "node",
+    "scripts/verify.mjs",
+    "--work-checks",
+    "--base",
+    "43304b4a416c099757aab32043e8529573491353",
+    "--checkpoint-only"
+  ],
+  "timeoutMs": 240000,
+  "source": {
+    "attemptId": "f4f9074b-cfbe-4dc8-bda5-2ee95a6b62b4",
+    "checkout": "43304b4a416c099757aab32043e8529573491353",
+    "tree": "67beced9d46fe44a74d79e41d057bb0d8e3a1906"
+  }
+}
