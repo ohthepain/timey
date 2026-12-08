@@ -297,6 +297,7 @@ async function project(
     });
     return { id: issue.id, grouping };
   };
+  const nightRun = t.mock.method(flows.overnight, 'run');
   const runNight = async (id, executionSkillId) => {
     const draft = await action('project-night-save', {
       issueIds: Array.isArray(id) ? id : [id],
@@ -304,7 +305,12 @@ async function project(
       executionSkillId,
     });
     const run = await action('project-night-start', { runId: draft.id, revision: draft.revision });
-    for (let poll = 0; poll < 1000 && flows.overnight.running.has(run.id); poll++) await delay(10);
+    const watchdog = new AbortController();
+    try {
+      await Promise.race([nightRun.mock.calls.at(-1).result, delay(60_000, undefined, { signal: watchdog.signal })]);
+    } finally {
+      watchdog.abort();
+    }
     assert.ok(!flows.overnight.running.has(run.id), 'The overnight run did not finish.');
     return flows.overnight.projectRun(run.id);
   };

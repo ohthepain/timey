@@ -3,6 +3,7 @@
   grid-template-areas:
     'project tabs settings'
     'tools tools tools'
+    'queue queue queue'
     'status status status';
   align-items: center;
 }
@@ -26,6 +27,98 @@
 :where(#factory-revision) {
   font-family: ui-monospace, monospace;
 }
+.factory-queue-row {
+  --queue-surface: #1a2030;
+  --queue-ink: #f2f4ff;
+  --queue-muted: #afb9d0;
+  --queue-neutral: #8792a9;
+  --queue-focus: #b0bbff;
+  color-scheme: dark;
+  grid-area: queue;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--queue-ink);
+  background: var(--queue-surface);
+  font-size: 12px;
+}
+:where(#factory-queue-strip) {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-color: var(--queue-neutral) transparent;
+  scrollbar-width: thin;
+  margin: 0;
+  padding: 5px 3px 8px;
+  list-style: none;
+}
+:where(#factory-queue-strip) > li {
+  display: flex;
+  flex: none;
+}
+[data-queue-issue] {
+  display: block;
+  width: max-content;
+  min-width: 151px;
+  max-width: 22rem;
+  padding: 6px 8px;
+  border: 2px solid var(--queue-batch-outline, var(--queue-neutral));
+  border-radius: 7px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+[data-queue-issue]:hover [data-queue-nickname] {
+  text-decoration: underline;
+}
+[data-queue-issue]:focus-visible,
+:where(#factory-queue-strip):focus-visible {
+  outline: 2px solid var(--queue-focus);
+  outline-offset: 1px;
+}
+[data-queue-title] {
+  display: flex;
+  gap: 5px;
+}
+[data-queue-number],
+[data-queue-status] {
+  color: var(--queue-muted);
+}
+[data-queue-number] {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-queue-status] {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+}
+:where(#factory-queue-tooltip) {
+  position: fixed;
+  z-index: 30;
+  max-width: calc(100vw - 12px);
+  padding: 4px 8px;
+  border-radius: 5px;
+  color: var(--queue-surface);
+  background: var(--queue-ink);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+@media (prefers-color-scheme: light) {
+  .factory-queue-row {
+    --queue-surface: #fff;
+    --queue-ink: #192039;
+    --queue-muted: #525d73;
+    --queue-neutral: #778198;
+    --queue-focus: #404eba;
+    color-scheme: light;
+  }
+}
 @media (max-width: 1050px) {
   .factory-header {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -33,6 +126,7 @@
       'project settings'
       'tools tools'
       'tabs tabs'
+      'queue queue'
       'status status';
     row-gap: 4px;
   }
