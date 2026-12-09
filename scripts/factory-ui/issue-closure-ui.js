@@ -42,13 +42,13 @@
         const { closureReasons, sharedQueue, subIssues, groupProof, ...decision } = await getContext();
         if (!showing(session)) return;
         session.decision = decision;
+        session.requiresProofReason = addProofDecision(groupProof, decision.cleanupOnly);
         if (decision.cleanupOnly) {
           session.heading.textContent = 'Clean up this issue';
           approve.textContent = 'Run Cleanup';
         }
         initializeFields(session, closureReasons, sharedQueue);
         session.heading.insertAdjacentHTML('afterend', closureReviewSummary(subIssues, groupProof, decision.issueId));
-        addProofDecision(groupProof);
       } catch (failure) {
         showError(session, failure);
       } finally {
@@ -56,19 +56,20 @@
       }
     }
 
-    function addProofDecision(groupProof) {
-      if (groupProof?.children.some(hasOutstandingProof))
-        panel.insertAdjacentHTML(
-          'beforeend',
-          '<label data-closure-checkbox><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
-        );
+    function addProofDecision(groupProof, cleanupOnly) {
+      if (!groupProof?.children.some(hasOutstandingProof)) return false;
+      panel.insertAdjacentHTML(
+        'beforeend',
+        '<label data-closure-checkbox><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
+      );
+      return groupProof.kind === 'boss-batch' && !cleanupOnly;
     }
 
     function proofDecision() {
       return panel.querySelector('#close-with-unresolved-proof')?.checked ? { closeWithUnresolvedProof: true } : {};
     }
 
-    function closureFields({ decision }, reasons, sharedQueue) {
+    function closureFields({ decision, requiresProofReason }, reasons, sharedQueue) {
       const fixedUnavailable = decision.resolved === false && !decision.cleanupOnly;
       const explanation = closureExplanation(decision.cleanupOnly, sharedQueue);
       const options = reasons.map((choice) => reasonOption(choice, fixedUnavailable)).join('');
@@ -76,7 +77,14 @@
       return `<p>${explanation}</p>
         ${fixedUnavailable ? '<p>Fixed becomes available after this issue is Resolved.</p>' : ''}
         <label>Reason<select class="closure-reason" id="closure-reason" aria-label="Reason">${placeholder}${options}</select></label>
-        <label>Details or related issue (optional)<textarea id="reopen-reason" maxlength="4000"></textarea></label>`;
+        ${closureDetailsField(requiresProofReason)}`;
+    }
+
+    function closureDetailsField(required) {
+      const label = required
+        ? 'Reason for closing with outstanding proof (required)'
+        : 'Details or related issue (optional)';
+      return `<label>${label}<textarea id="reopen-reason" maxlength="4000"${required ? ' required' : ''}></textarea></label>`;
     }
 
     function closureExplanation(cleanupOnly, sharedQueue) {
@@ -88,18 +96,20 @@
     function initializeFields(session, reasons, sharedQueue) {
       session.heading.insertAdjacentHTML('afterend', closureFields(session, reasons, sharedQueue));
       const reason = panel.querySelector('#closure-reason');
+      const details = panel.querySelector('#reopen-reason');
       selectSuggestedReason(reason, session.decision.suggestedResolution);
       addRetroChoice(session, reason);
       if (session.decision.cleanupOnly) {
         reason.closest('label').hidden = true;
-        panel.querySelector('#reopen-reason').closest('label').hidden = true;
+        details.closest('label').hidden = true;
         reason.value = session.decision.resolution || reason.value;
       }
       if (!session.decision.cleanupOnly || !reason.value) {
         const updateApproval = () => {
-          approve.disabled = !reason.value;
+          approve.disabled = !reason.value || (session.requiresProofReason && !details.value.trim());
         };
         reason.addEventListener('change', updateApproval);
+        details.addEventListener('input', updateApproval);
         updateApproval();
         return;
       }

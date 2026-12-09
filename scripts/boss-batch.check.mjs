@@ -4533,10 +4533,21 @@ test('Close carries the five #454 Work verdicts through a repaired Boss batch an
     priorityChildren.map(({ id, title }) => [id, title])
   );
   const initial = conversationDelivery(root, candidate, delivered.commit, original, 'missing');
+  const matchingLog = retainFixture(
+    root,
+    'priority-batch-retro.log',
+    'Passed on the batch candidate and delivered tree'
+  );
   const batchReceipt = retainFixture(root, 'priority-batch-receipt.json', {
     ...JSON.parse(readFileSync(initial.deliveryReceipt.path, 'utf8')),
     bossContributions: [],
     delivered,
+    focusedReplays: [candidate, delivered].map(({ commit: head, tree }) => ({
+      candidate: { head, tree },
+      command: priorityCommands.retro,
+      exit: 0,
+      log: matchingLog,
+    })),
     browserReplays: [
       priorityBrowser(root, 'unrelated', candidate, ['node', 'scripts/flow-browser.mjs', '--project-issues']),
     ],
@@ -4586,11 +4597,18 @@ test('Close carries the five #454 Work verdicts through a repaired Boss batch an
       priorityChildren[index].commands
     );
     for (const requirement of focused) {
-      assert.equal(requirement.status, 'unresolved');
-      assert.match(requirement.reason, /different candidate/);
       assert.equal(requirement.attemptId, historical.attemptId);
       assert.deepEqual(requirement.candidate, { commit: work.head, tree: work.tree });
-      assert.deepEqual(requirement.result.candidate, contribution);
+      if (requirement.check === priorityCommands.retro.join(' ')) {
+        assert.equal(requirement.status, 'satisfied');
+        assert.deepEqual(requirement.result.candidate, candidate);
+        assert.ok(text.includes('Satisfied · ' + requirement.check));
+      } else {
+        assert.equal(requirement.status, 'unresolved');
+        assert.match(requirement.reason, /different candidate/);
+        assert.deepEqual(requirement.result.candidate, contribution);
+        assert.ok(text.includes('Outstanding proof · ' + requirement.check));
+      }
     }
   }
   assert.ok(panel.querySelector('#close-with-unresolved-proof'));
@@ -4625,7 +4643,7 @@ test('Close carries the five #454 Work verdicts through a repaired Boss batch an
     }
   );
   const reason = 'Close with the outstanding Priority checks recorded.';
-  await confirmOutstandingBossProof(t, flows, batch.issue, artifact, reason);
+  await confirmOutstandingBossProof(t, flows, batch.issue, artifact, '  ' + reason + '  ');
   await waitForClosure(flows, batch.issue);
   const closed = flows.selected(batch.issue);
   const manifest = closed.accepted_result.evidence.find(({ source }) => source === artifact.deliveryRecord.path);
@@ -5122,7 +5140,11 @@ async function confirmOutstandingBossProof(t, flows, id, artifact, details) {
   assert.equal(flows.selected(id).closed, false);
   const confirmed = await bossCloseDialog(t, flows, id);
   confirmed.panel.querySelector('#close-with-unresolved-proof').checked = true;
-  confirmed.panel.querySelector('#reopen-reason').value = details;
+  const reason = confirmed.panel.querySelector('#reopen-reason');
+  reason.value = '   ';
+  await assert.rejects(flows.closeWithReason(confirmed.ui.decision(), artifact), /explain|enter a reason/i);
+  assert.equal(flows.selected(id).closed, false);
+  reason.value = details;
   await flows.closeWithReason(confirmed.ui.decision(), artifact);
 }
 
