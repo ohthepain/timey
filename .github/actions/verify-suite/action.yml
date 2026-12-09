@@ -83,11 +83,28 @@ runs:
           export FALLOW_COVERAGE="$coverage"
           export FALLOW_COVERAGE_ROOT="$GITHUB_WORKSPACE"
         fi
+        verify=(node scripts/verify.mjs --base "$AUDIT_BASE" --ci-suite "$VERIFY_SUITE")
+        if [[ "$VERIFY_SUITE" == non-browser-1 && "$GITHUB_HEAD_REF" == codex/456-ci-e2326952 ]]; then
+          command -v strace >/dev/null || sudo apt-get install -y strace
+          evidence="$GITHUB_WORKSPACE/.issues/evidence"
+          mkdir -p "$evidence"
+          (
+            while true; do
+              date -u +'%Y-%m-%dT%H:%M:%S.%NZ'
+              ps -eo pid,ppid,pgid,comm
+              sleep 1
+            done
+          ) > "$evidence/sigterm-processes.log" &
+          sample_pid=$!
+          trap 'kill "$sample_pid" 2>/dev/null || true' EXIT
+          verify=(strace -f -qq -tt -e trace=kill,tkill,tgkill,pidfd_send_signal -e signal=SIGTERM
+            -o "$evidence/sigterm-trace.log" "${verify[@]}")
+        fi
         status=0
         exec 3>&1 4>&2
         elapsed=$(
           TIMEFORMAT='%3R'
-          { time node scripts/verify.mjs --base "$AUDIT_BASE" --ci-suite "$VERIFY_SUITE" >&3 2>&4; } 2>&1
+          { time "${verify[@]}" >&3 2>&4; } 2>&1
         ) || status=$?
         if [[ -n ${GITHUB_OUTPUT:-} ]]; then
           printf 'duration-ms=%s\n' "${elapsed/./}" >> "$GITHUB_OUTPUT"
