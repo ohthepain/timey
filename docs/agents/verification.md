@@ -129,6 +129,8 @@ The `project-discuss-note-fixture-polling` PR repair check runs Project Discuss,
 issue disposition, and paused Inbox Discuss in the order used by Merge
 compatibility. The Boss sidebar fixture yields between note writes so the
 running browser can continue to read server health and heap usage.
+The wheel check runs at the initial five-row height, where the recent chats
+overflow, before the resize checks expand the list.
 
 `node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
 folder with **New folder** and another through a chat turn with a fixture

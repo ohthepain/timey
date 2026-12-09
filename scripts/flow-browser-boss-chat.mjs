@@ -94,8 +94,8 @@ async function sidebarDisclosure(page, poll, screenshot, recent) {
   assert.equal(dimensions.viewport / dimensions.row, 5);
   assert.ok(dimensions.content > dimensions.viewport);
   await screenshot('sidebar-chats');
-  await checkChatListHeight(page, nav, grip, dimensions.row);
   await checkChatListScroll(page, poll, nav);
+  await checkChatListHeight(page, nav, grip, dimensions.row);
   await screenshot('sidebar-chats-expanded');
 }
 
