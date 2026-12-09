@@ -18,6 +18,7 @@ import { mergedDelivery } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
+import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 
 function evidenceJson(root, file) {
@@ -703,12 +704,20 @@ function requireUnchangedCandidate(checkout, head) {
   );
 }
 
-async function replayBossCheck(ctx, workspace, directory, candidate, command, execute, policy, repair) {
+async function replayBossCheck(
+  ctx,
+  workspace,
+  directory,
+  candidate,
+  command,
+  execute,
+  { policy, repair, requireTests }
+) {
   mkdirSync(directory, { recursive: true });
   const origin = repair && { repairAttemptId: repair.repairAttemptId, repairOrigin: repair.repairOrigin };
   const record = flowBrowserCommand(command)
     ? { browser: await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute) }
-    : { check: await runBossCommand(ctx, workspace, directory, candidate, command, execute) };
+    : { check: await runBossCommand(ctx, workspace, directory, candidate, command, execute, requireTests) };
   if (record.browser) {
     record.browser.coverage = browserReplayCoverage(record.browser, [command], policy);
     Object.assign(record.browser, origin);
@@ -717,6 +726,8 @@ async function replayBossCheck(ctx, workspace, directory, candidate, command, ex
   return record;
 }
 
+const untimedBossReplay = { measure: (_phase, _identity, replay) => replay() };
+
 export async function replayBossContributions(
   ctx,
   workspace,
@@ -724,7 +735,7 @@ export async function replayBossContributions(
   candidate,
   contributions,
   execute,
-  timing,
+  timing = untimedBossReplay,
   { repair, target } = {}
 ) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
@@ -734,7 +745,12 @@ export async function replayBossContributions(
     if (!supportedCommand(command, policy)) continue;
     const directory = join(folder, 'boss-focused-' + candidate.head + '-' + records.length);
     const phase = command[1] === 'scripts/flow-browser.mjs' ? 'focused-replay' : 'focused-command';
-    const replay = () => replayBossCheck(ctx, workspace, directory, candidate, command, execute, policy, repair);
+    const replay = () =>
+      replayBossCheck(ctx, workspace, directory, candidate, command, execute, {
+        policy,
+        repair,
+        requireTests: timing === untimedBossReplay,
+      });
     records.push(await timing.measure(phase, { ...identity, command }, replay, replayTiming));
   }
   return records;
@@ -761,32 +777,45 @@ function supportedCommand(command, policy) {
   }
 }
 
-async function runBossCommand(ctx, workspace, folder, candidate, argv, execute) {
+function deliveredTestArgs(requireTests, [tool, subcommand, ...args]) {
+  if (!requireTests || tool !== 'node' || subcommand !== '--test') return;
+  return [subcommand, '--test-reporter=spec', ...args.filter((arg) => !arg.startsWith('--test-reporter'))];
+}
+
+async function runBossCommand(ctx, workspace, folder, candidate, argv, execute, requireTests) {
   const [command, ...args] = argv;
+  const testArgs = deliveredTestArgs(requireTests, argv);
   const path = join(folder, 'focused-check.log');
   const output = join(folder, 'files');
   const exit = await execute({
     command,
-    args,
+    args: testArgs ?? args,
     log: path,
     cwd: workspace.checkout,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
     ...(args[0] === '--test' && { environment: focusedTestOutput(output) }),
   }).then(
-    () => 0,
+    (stdout) => (testArgs && ![...observedFocusedPasses(stdout)].some((name) => !args.includes(name)) ? 1 : 0),
     (error) => {
       if (ctx.signal.aborted || permissionFailure(error) || !Number.isInteger(error.exitCode)) throw error;
       return error.exitCode;
     }
   );
+  return {
+    candidate: { commit: candidate.head, tree: candidate.tree },
+    command: argv,
+    ...(testArgs && { runnerCommand: [command, ...testArgs] }),
+    exit,
+    ...focusedBossCheckEvidence(path, output),
+  };
+}
+
+function focusedBossCheckEvidence(path, output) {
   const log = existsSync(path)
     ? { path, sha256: digest(readFileSync(path)), label: 'Focused Boss check output' }
     : undefined;
   return {
-    candidate: { commit: candidate.head, tree: candidate.tree },
-    command: argv,
-    exit,
     log,
     files: focusedTestFiles(output),
   };

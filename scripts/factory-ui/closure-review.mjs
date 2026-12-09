@@ -2,10 +2,20 @@ import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { digest, readJson, requireThat, writeJson } from './common.mjs';
+import { FileReadCache } from './file-read-cache.mjs';
+import { savedIssueNumbers } from './issue-numbers.mjs';
 
 const directory = (root) => join(root, '.issues/closure-review');
 const entryPath = (root, id, suffix = '.json') => join(directory(root), id + suffix);
 const validId = (id) => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
+const reportingCache = new FileReadCache(
+  (content) => {
+    const { issueId, title, issueNumber, closedAt, reason } = JSON.parse(content);
+    return { issueId, title, issueNumber, closedAt, reason };
+  },
+  2 * 1024 * 1024,
+  { maximumEntries: 4096 }
+);
 
 function recordedObservations(issue) {
   const human = (issue.human_checks ?? [])
@@ -56,7 +66,9 @@ export function prepareClosureReview(root, issue, closure, artifact) {
     id,
     issueId: issue.id,
     title: issue.title,
+    issueNumber: reviewIssueNumber(root, issue),
     closedAt: closure.at,
+    reason: closure.reason,
     reviewedAt: null,
     ...reviewObservations(root, issue, closure, artifact),
   };
@@ -65,16 +77,33 @@ export function prepareClosureReview(root, issue, closure, artifact) {
   closure.review_id = id;
 }
 
+// The report's closure ID confirms the transition even if the runner stopped before the rename.
 function confirmReview(root, issueId, id) {
   const pending = entryPath(root, id, '.pending');
   if (existsSync(pending) && readJson(pending).issueId === issueId) renameSync(pending, entryPath(root, id));
 }
 
-// The report's closure ID confirms the transition even if the runner stopped before the rename.
-export function retainClosureReviews(root, { id: issueId, closure_history = [], closure = {} } = {}) {
+function reviewIssueNumber(root, issue) {
+  if (issue.github_issue?.workflow) return issue.github_issue.number;
+  return issue.issueNumber ?? savedIssueNumbers(root, [issue.id])[issue.id];
+}
+
+export function retainClosureReviews(root, issue = {}) {
+  const { id: issueId, closure_history = [], closure = {} } = issue;
   const closures = [...closure_history, closure].filter(Boolean);
-  const ids = new Set(closures.map(({ review_id }) => review_id).filter(validId));
-  for (const id of ids) confirmReview(root, issueId, id);
+  const reviews = new Map(
+    closures.filter(({ review_id }) => validId(review_id)).map(({ review_id, reason }) => [review_id, reason])
+  );
+  for (const [id, reason] of reviews) {
+    confirmReview(root, issueId, id);
+    if (reason === 'fixed') retainFixedReviewReason(root, issue, id);
+  }
+}
+
+function retainFixedReviewReason(root, issue, id) {
+  const entry = findReviewEntry(root, id);
+  if (!entry || entry.issueId !== issue.id || entry.reason !== undefined) return;
+  writeJson(entryPath(root, id), { ...entry, reason: 'fixed', issueNumber: reviewIssueNumber(root, issue) });
 }
 
 function findReviewEntry(root, id) {
@@ -99,10 +128,22 @@ function pendingReviews(root) {
     .map(({ name }) => readJson(join(directory(root), name)));
 }
 
-function byDate(root) {
+function reviewIds(root) {
   return readdirSync(directory(root))
     .filter((name) => name.endsWith('.json') && validId(name.slice(0, -5)))
-    .map((name) => closureReviewEntry(root, name.slice(0, -5)))
+    .map((name) => name.slice(0, -5));
+}
+
+export function fixedClosureReviews(root) {
+  if (!existsSync(directory(root))) return [];
+  return reviewIds(root)
+    .map((id) => reportingCache.read(entryPath(root, id)))
+    .filter(({ reason }) => reason === 'fixed');
+}
+
+function byDate(root) {
+  return reviewIds(root)
+    .map((id) => closureReviewEntry(root, id))
     .sort((a, b) => b.closedAt.localeCompare(a.closedAt) || b.id.localeCompare(a.id));
 }
 

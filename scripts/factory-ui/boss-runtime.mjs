@@ -202,6 +202,19 @@ function canTickFixer(service, manualFixer) {
   return !manualFixer && !['updating', 'restarting'].includes(service.autoRestart?.status()?.phase);
 }
 
+async function dispatchRunQueue(service, openFlows) {
+  if (!runQueueStarted(service.root) || service.serverControl.status().phase !== 'idle') return;
+  const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
+  await pumpSavedRunQueue(service, openFlows, bossRunQueue(coordination));
+}
+
+async function pumpSavedRunQueue(service, openFlows, queue) {
+  const current = await queue.snapshot();
+  if (!current.value.entries.length) return;
+  service.ownServer();
+  await pumpRunCapacity(openFlows().runCapacity, current);
+}
+
 export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
@@ -219,15 +232,7 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   };
   const { signal } = controller;
   const runQueue = () => {
-    if (signal.aborted || !runQueueStarted(service.root)) return;
-    dispatch('run-queue', async () => {
-      if (service.serverControl.status().phase !== 'idle') return;
-      const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
-      const current = await bossRunQueue(coordination).snapshot();
-      if (!current.value.entries.length) return;
-      service.ownServer();
-      await pumpRunCapacity(openFlows().runCapacity, current);
-    });
+    if (!signal.aborted) dispatch('run-queue', () => dispatchRunQueue(service, openFlows));
   };
   service.wakeBossRunQueue = () => {
     const active = pending.get('run-queue');

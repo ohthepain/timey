@@ -10,6 +10,7 @@ import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membe
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
+import { implicitRunRequest } from './boss-run-queue.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { prepareBatchWorkspace, prepareMissingBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
@@ -60,12 +61,14 @@ import {
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
 import { fileGeneration } from './file-read-cache.mjs';
 import {
+  individualBossContribution,
   mergedDelivery,
   mergedIssueMessage,
   allowsMergedAction,
   mergedIssueState,
   observedMergeReceipt,
 } from './merged-issue.mjs';
+import { startBackgroundAction } from './server-action-inventory.mjs';
 import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { confirmedMergeOutcome, mergeTiming, withMergeOutcome } from './flow-merge-timing.mjs';
@@ -303,6 +306,7 @@ function contributionIssues(contributions) {
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
 const confirmationBlocks = new Set(['close', 'delete-worktree']);
+const autoplayEndBlocks = new Set(['close', 'retro', 'cleanup']);
 
 const branchActions = new Set([
   'abort-merge',
@@ -1086,7 +1090,8 @@ class IssueFlows {
   }
   async executionQueues() {
     const queue = this.runCapacity.queue();
-    if (!queue || this.service.storeStatus?.unavailable) return { runRequests: new Map(), mergeTargets: new Map() };
+    if (!queue || this.service.storeStatus?.unavailable)
+      return { runCapacity: null, runRequests: new Map(), mergeTargets: new Map() };
     const repository = bossDeliveryConfig(this.service.root)?.repository.toLowerCase();
     const [run, targets] = await Promise.all([
       queue.read().catch(() => undefined),
@@ -1099,7 +1104,10 @@ class IssueFlows {
           }),
     ]);
     return {
-      runRequests: new Map(run?.entries.map((entry) => [entry.issueId, entry])),
+      runCapacity: runCapacityUsage(run),
+      runRequests: new Map(
+        run?.entries.filter((entry) => !implicitRunRequest(entry)).map((entry) => [entry.issueId, entry])
+      ),
       mergeTargets: new Map((targets || []).map((target) => [target.branch, target])),
     };
   }
@@ -1306,7 +1314,12 @@ class IssueFlows {
         observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly }),
         this.executionQueues(),
       ]);
-    queues.headerBatches = await this.visibleHeaderBatches(queues, visibleIssues, issues);
+    const queued = bossQueuedIssues(queues);
+    queues.headerBatches = await this.visibleHeaderBatches(
+      queues,
+      visibleIssues.filter(({ id }) => queued.has(id)),
+      issues
+    );
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const index = this.indexRows(visibleIssues, {
       id,
@@ -1340,6 +1353,8 @@ class IssueFlows {
       catalog,
       catalogErrors,
       issues: index,
+      queuedIssueIds: [...queued],
+      runCapacity: queues.runCapacity,
     };
     if (!requestOnly) {
       try {
@@ -1793,7 +1808,7 @@ class IssueFlows {
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
   }
-  async manualClosureArtifact(id, revision) {
+  async manualClosureArtifact(id, revision, { replayBossProof } = {}) {
     await this.requireResolved(id);
     const issue = this.selected(id);
     const children = groupChildren(issue);
@@ -1809,9 +1824,34 @@ class IssueFlows {
       );
     assertCurrent();
     const proofFlow = await this.hydrateClosureProof(issue, flow);
-    const artifact = await manualFlowClosureArtifact(this.service, issue, proofFlow, this.deliveryOptions);
+    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, replayBossProof);
     assertCurrent();
     return artifact;
+  }
+  async reviewManualClosureArtifact(issue, flow, replayBossProof) {
+    const review = () => manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions, replayBossProof);
+    if (!replayBossProof || !individualBossContribution(flow)) return review();
+    const service = this.service;
+    const task = {
+      ...startBackgroundAction('boss-close-proof', issue.id, 'Check delivered Boss proof', issue.title),
+      issueId: issue.id,
+      outputHref: `/?issue=${encodeURIComponent(issue.id)}`,
+    };
+    service.issueStorageTasks ||= new Set();
+    requireThat(
+      ![...service.issueStorageTasks].some(({ id }) => id === task.id),
+      'Delivered proof is already being checked.'
+    );
+    service.serverControl?.allowNewBlock?.();
+    service.ownServer();
+    service.issueStorageTasks.add(task);
+    service.flowChanges?.notify('actions');
+    try {
+      return await review();
+    } finally {
+      service.issueStorageTasks.delete(task);
+      service.flowChanges?.notify('actions');
+    }
   }
   cleanupContext(id) {
     const issue = this.selected(id);
@@ -2412,8 +2452,7 @@ class IssueFlows {
       blockedBlock = next;
       if (this.autoplay.get(issueId)?.mode !== 'playing') return;
       if (!next) return await this.finishGitHubRoute(issue, 'Flow complete');
-      if (['close', 'retro', 'cleanup'].includes(next.kind))
-        return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
+      if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
       const status = latestCurrentAttempt(next)?.status;
       const needsRetry = ['failed', 'blocked', 'stopped'].includes(status);
       if (needsRetry && !retry)
@@ -2944,7 +2983,8 @@ class IssueFlows {
     if (!['playing', 'waiting'].includes(playback?.mode)) {
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
-      if (['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode)) return this.view(issue.id);
+      const current = this.autoplay.get(issue.id);
+      if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
       this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId });
       if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id, true);
@@ -5843,6 +5883,16 @@ function visibleBossContribution(batch, issues) {
 
 function killableBossBatch(batch) {
   if (batch && !batch.delivery && !batch.closed) return { id: batch.id };
+}
+
+function bossQueuedIssues({ runRequests, mergeTargets }) {
+  const merges = [...mergeTargets.values()].flatMap(({ queue }) => queue.map(({ issue }) => issue));
+  return new Set([...runRequests.keys(), ...merges]);
+}
+
+function runCapacityUsage(run) {
+  if (!run) return null;
+  return { limit: run.limit, granted: run.entries.filter(({ state }) => state === 'granted').length };
 }
 
 function issueExecutionStatus({ issue, row, flow, delivered, contribution, run, merge }) {

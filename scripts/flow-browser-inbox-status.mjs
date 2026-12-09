@@ -105,6 +105,9 @@ async function checkSelection(page, fixture) {
   const selector = rowSelector(fixture);
   const row = page.locator(selector);
   const before = await readIcon(page, selector, fixture.status);
+  const queueTile = page.locator(`#factory-queue-strip [data-queue-issue="${fixture.id}"]`);
+  const queued = ['run', 'merge', 'implemented-merge'].includes(fixture.name);
+  assert.equal(await queueTile.count(), Number(queued));
   assert.match(await row.ariaSnapshot(), new RegExp('link ".*' + fixture.title + '"'));
   assert.equal(await row.getAttribute('href'), '?issue=' + encodeURIComponent(fixture.id));
   await checkHoverAndFocus(page, row, fixture);

@@ -489,6 +489,7 @@ const server = createFactoryServer(service, {
     if (name === 'flow/overrides/blocks/work.md') workOverrideWatcherEvents.push({ at: Date.now() });
   },
 });
+service.serverControl.play();
 const traceFailures = process.env.TIMEY_FLOW_BROWSER_TRACE === '1';
 const serverLog = { requests: [] };
 if (traceFailures) {

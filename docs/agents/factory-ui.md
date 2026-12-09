@@ -166,13 +166,13 @@ An hourglass identifies a queued Run or Merge slot. When implemented work queues
 for Merge, the label reads **Implemented · waiting for Merge slot.** Hover over
 an Inbox row or focus it with the keyboard to read its status.
 
-The Factory header's **Queue** row uses Factory's dark appearance and opens at
-the left with the newest issue numbers first. Each tile shows the current status
-to the left of the issue title. Killed Boss batches show **Killed**. GitHub issues
-show the GitHub logo after the title. Scroll right to reach more issues, or tab through the row to
-select an issue. Hover over or focus a batched issue to reveal its Boss batch
-name. Issues in the same batch share a saved outline color, and unbatched issues
-have a neutral outline.
+The Factory header's **Queue** row shows issues with a saved Boss Run or Merge
+request. Find unstarted issues in the left sidebar and select **Start** to
+request a Run slot. Each tile shows the current status to the left of the issue
+title. Tiles open with the newest issue numbers first. Scroll right or tab
+through the row to reach more issues. Hover over or focus a batched issue to
+reveal its Boss batch name. Issues in the same batch share a saved outline
+color. GitHub issues show the GitHub logo after the title.
 
 The pen beside the issue title opens **Edit nickname**. Open views update as
 saved data changes. In Project Issues, **Refresh queue** checks remote queue
@@ -1040,13 +1040,18 @@ heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
 The server controls reserve a stable space for the reading as its value changes.
 
-The header counts running actions and open temporary chats. The Factory control
-shows **Running** or **Paused**. **Pause Factory** lets active blocks finish and
-keeps waiting Boss Run requests in place. Chats, permission replies, and saving
-or ending a temporary chat remain available. **Play Factory** fills available Run
-slots with eligible requests and restores Start and Resume. Factory saves the
-mode for this runner and restores it when the server restarts. A requested server
-restart still drains current work and blocks new chat responses during the handoff.
+The header shows how many Boss Run slots are in use across runners and how many
+actions and temporary chats are open on this server. The Action list shows when
+a Flow action has released its Run slot while waiting, for example for a Merge
+slot or a check. Factory still tracks those actions until they finish. Select
+**Play Factory** to dispatch saved Boss Run requests as slots become available. **Pause Factory**
+lets active blocks finish and keeps waiting requests in place. Chats, permission
+replies, and saving or ending a temporary chat remain available. Factory saves
+Play and Pause for this runner and restores that choice on restart.
+
+A server restart holds new actions while current work finishes. The header
+shows the restart status separately from Play or Pause. The replacement server
+checks the queue on startup when the saved choice is Running.
 
 If Factory briefly stops responding, Flow keeps the current view visible while
 it reconnects. A response from the same server refreshes the issue in place.

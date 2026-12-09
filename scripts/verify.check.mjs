@@ -220,6 +220,8 @@ void test('CI gates the parallel suites on early checks and keeps test as their 
   assert.equal(repair?.if, "inputs.suite == 'early'");
   assert.deepEqual(jobs.test.needs, requiredCiSuites);
   const regression = parse(readFileSync('.github/workflows/flow-browser-regression.yml', 'utf8'));
+  assert.deepEqual(regression.on, { push: { branches: ['dev'] }, workflow_dispatch: null });
+  assert.deepEqual(jobs['deploy-staging'].needs, ['test', 'terraform']);
   const strategy = regression.jobs.browser.strategy;
   assert.equal(strategy['fail-fast'], false);
   assert.deepEqual(

@@ -36,7 +36,7 @@ test('open actions menu refreshes changed work at the same count and preserves u
     await show();
     assert.equal(document.querySelectorAll('.server-action-card').length, 1);
     assert.equal(document.querySelector('.server-action-card h3').textContent, 'Second action');
-    assert.equal(document.getElementById('project-actions').textContent, '1 action running');
+    assert.equal(document.getElementById('project-actions').textContent, '1 open action');
   } finally {
     dom.window.close();
   }

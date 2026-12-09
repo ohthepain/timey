@@ -55,6 +55,12 @@ shard order. It retains the archive response and permanent deletion assertions.
 `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
 
+`node scripts/flow-browser.mjs --home-closure-activity` checks the Fixed closure
+totals, point labels and processing minutes against a set of saved issues. It
+hovers a day on both plots, opens its details with the keyboard, and compares
+the linked number of an existing issue with the plain number retained after
+deletion. It saves the observed values and a screenshot.
+
 `node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch
 directly and compares every visible issue link with its saved membership. It
 checks contribution PR buttons and menus with one, multiple, and zero
@@ -270,8 +276,11 @@ The Factory smoke opens the workspace, checks that opening starts no work, and
 captures an issue from a folder. The required `test` job verifies that both smoke
 scenarios passed on the exact candidate.
 
-The scheduled and manually dispatched **Factory browser regression** workflow runs
-all five Flow shards independently. The suite IDs map to these runner parts.
+The **Factory browser regression** workflow runs all five Flow shards
+independently on each push to `dev`, including merges. It tests the combined
+commit on `dev` and reports its own results. The Verify checks still gate staging
+deployment. For a replay, manually dispatch the regression workflow on the
+branch you want to test. The suite IDs map to these runner parts.
 
 | Suite                      | Runner part              |
 | -------------------------- | ------------------------ |
@@ -378,8 +387,10 @@ test-merge requests follow publication of the reconciled candidate.
 and archival of saved issues.
 
 `node scripts/flow-browser.mjs --manual-close` checks the Resolved view's
-filtered Select all, cancellation, and both closure actions. It checks the
-saved Fixed decisions and Retro choices and confirms an unselected issue stays open.
+filtered Select all, cancellation, and both closure actions. Submitting Close
+dismisses the dialog while the save is in progress, and another Close waits
+for that request. It checks the saved Fixed decisions and Retro choices and
+confirms an unselected issue stays open.
 
 `node scripts/flow-browser.mjs --artifact-cleanup-actions` holds a Flow block and
 artifact cleanup open in a disposable project. It checks the header and Action
@@ -546,7 +557,11 @@ regression drains queued prompts through an injected provider while Factory is
 paused and another action is running. It starts no live model work.
 `node --test scripts/boss-run-queue.check.mjs` lets an active block finish while
 Factory is paused, reopens Factory, and verifies that Play fills two Run slots
-from the retained requests.
+from the retained requests. It also verifies that Play leaves unstarted backlog
+issues untouched. The queue header browser scenario uses **Start** to request a
+Run slot and checks that cancelling the request removes the tile from the header.
+The saved checkpoint regression checks that Run usage drops when a Flow waits
+and another issue takes the freed slot.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
 before sending through Project Discuss. Its repair check runs the preceding Discuss
 and Night Run scenarios in the same browser session.
@@ -633,8 +648,10 @@ guard preserves alternate-index semantics. These tests start no production work.
 
 `node scripts/flow-browser.mjs --actions-menu` holds two FlowService executions
 with an injected executor, expires the page session, and opens the actions menu.
-The menu renews its session and shows both running rows and their Flow output
-links. The check verifies the Boss batch name fits on one line, elapsed time
+The menu renews its session and shows both open rows and their Flow output links.
+The header counts only granted slots, and the menu shows the checkpoint reason
+for the action that released its slot. The check verifies the Boss batch name
+fits on one line, elapsed time
 refreshes in place, the six icon buttons have accessible names, and keyboard
 focus is visible. The open menu removes completed work. The disposable fixture
 saves screenshots and `actions-menu-proof.json`
@@ -2259,6 +2276,12 @@ Resolved and open, and stops before cleanup. Sequential and stacked masters
 require manual confirmation for outstanding child proof. That confirmation
 applies only to child checks. Historical closure records retain the decisions
 made at the time.
+
+When you confirm **Fixed** on an individual Boss contribution, Factory first
+checks the owning batch's retained evidence. It reruns supported focused commands
+with missing proof in a clean checkout of the delivered commit. A successful
+Close keeps the output and browser results with their commit, tree, and digests.
+If a check fails or cannot be verified, the issue stays open.
 
 Boss carries the child IDs, Work verdicts, and requested check bindings in the
 contribution receipt. The delivered Close checklist retains the source commit,

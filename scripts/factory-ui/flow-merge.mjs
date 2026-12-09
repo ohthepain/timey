@@ -103,6 +103,7 @@ import { queueReportPaths } from './shared-issue-config.mjs';
 import { observeMergeWait, startMergeWait } from './flow-merge-wait.mjs';
 import { bossDeliveryTiming, mergeTiming } from './flow-merge-timing.mjs';
 import { pendingIssueMerge, recordLocalMergeConflict, stagedTargetMergeTree } from './flow-merge-state.mjs';
+import { prepareQueuedMerge, promoteQueuedMerge } from './flow-merge-preparation.mjs';
 import { mergeConflictJournal, requireConflictResolution } from './flow-merge-conflicts.mjs';
 import {
   commitIdentity,
@@ -1345,7 +1346,8 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
   const prepare = async () => {
     await projectMovedContribution(ctx, workspace, invoke, moved, target);
     const prepareDependencies = (logFolder) => prepareBatchSync(ctx, workspace, state, execute, logFolder);
-    await synchronize(workspace, target, invoke, prepareDependencies, state);
+    if (!(await adoptQueuedPreparation(ctx, workspace, state, target, invoke)))
+      await synchronize(workspace, target, invoke, prepareDependencies, state);
     const head = headOf(workspace);
     requireCleanCandidate(workspace, head);
     return { head, tree: treeOf(workspace), target };
@@ -1360,6 +1362,29 @@ async function updateMergeCandidate(ctx, workspace, invoke, state, execute) {
     ...repairTimingContext(state, state.candidate.head),
   });
   return state.candidate;
+}
+
+async function adoptQueuedPreparation(ctx, workspace, state, target, invoke) {
+  const prepared = takeQueuedPreparation(ctx, workspace, state);
+  if (!prepared) return false;
+  const result = await promoteQueuedMerge(workspace, prepared, state.batch?.branch, headOf(workspace), target, invoke);
+  if (!result) return false;
+  recordPreparationVerification(state, target, result);
+  ctx.onProgress('Reused the prepared Boss contribution against the confirmed batch tip.\n', true);
+  return true;
+}
+
+function takeQueuedPreparation(ctx, workspace, state) {
+  const prepared = state.preparedMerge;
+  state.preparedMerge = undefined;
+  if (!prepared || pendingIssueMerge(workspace.checkout) || !cleanCheckout(workspace)) return;
+  return prepared;
+}
+
+function recordPreparationVerification(state, target, result) {
+  if (!result.verification) return;
+  state.checked = result.head + ':' + target;
+  state.evidence.push(...result.verification.evidence);
 }
 
 function rolledContributionBase(ctx, state, workspace) {
@@ -1841,8 +1866,38 @@ async function waitForMergeChecks(ctx, state, error, head, options) {
   ctx.onProgress(error.message + '\n', true);
   const interval = Math.min(state.workflow.pollSeconds * 1000, next.remaining);
   const wait = () => waitForReadinessPoll(ctx, state, head, error.ciProgress, interval, options.mergeDelay ?? delay);
-  if (ctx.waitAtCheckpoint) await ctx.waitAtCheckpoint(error.message, wait);
-  else await wait();
+  const basis = contributionPreparationBasis(ctx, state, error.ciProgress, head);
+  const checkpoint = () => waitForChecksWithPreparation(ctx, state.boss, basis, wait);
+  if (ctx.waitAtCheckpoint) await ctx.waitAtCheckpoint(error.message, checkpoint);
+  else await checkpoint();
+}
+
+function contributionPreparationBasis(ctx, { batch, pr }, progress, head) {
+  if (!preparationCandidateMatches(ctx, batch, pr, progress, head)) return;
+  return { batchBranch: batch.branch, candidateRef: pr.head.ref, candidateHead: head };
+}
+
+function preparationCandidateMatches(ctx, batch, pr, progress, head) {
+  return [
+    ctx.flow.bossContribution,
+    batch,
+    pr?.head.ref,
+    progress?.head === head,
+    pr?.base.ref === batch?.branch,
+    pr?.head.sha === head,
+  ].every(Boolean);
+}
+
+async function waitForChecksWithPreparation(ctx, boss, basis, wait) {
+  if (!basis) return wait();
+  const setBasis = (value) => boss.setPreparationBasis(ctx.attempt.id, value).catch(() => undefined);
+  await setBasis(basis);
+  try {
+    ctx.signal.throwIfAborted();
+    return await wait();
+  } finally {
+    await setBasis(null);
+  }
 }
 
 function waitForReadinessPoll(ctx, state, head, progress, interval, wait) {
@@ -2345,7 +2400,7 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
       workspace,
       connection,
       timing,
-      (deliveryCtx, effectiveProvider, contribution, finalBatch) =>
+      (deliveryCtx, effectiveProvider, contribution, finalBatch, preparedMerge) =>
         executeMergeFlow(
           service,
           deliveryCtx,
@@ -2359,13 +2414,53 @@ export async function mergeFlowPR(service, ctx, workspace, folder, options) {
             boss,
             contribution,
             finalBatch,
+            preparedMerge,
             timing,
             previousAttemptId: previous?.id,
           }
-        )
+        ),
+      (basis) => prepareBehindBoss(service, ctx, workspace, basis, provider.config.repository, folder, options)
     );
   };
   return ctx.mergeTiming ? execute() : retainMergeTiming(timing, execute);
+}
+
+async function prepareBehindBoss(service, ctx, workspace, basis, repository, folder, options) {
+  if (!canPrepareBehindBoss(service, workspace)) return;
+  try {
+    requireMergeBranch(workspace);
+    const { remote } = deliveryTarget(ctx.flow);
+    assertFlowRemote(workspace, remote, repository, 'fetch');
+    const log = join(folder, 'queued-merge-preparation.log');
+    const invoke = (command, args) =>
+      mergeCommand(options.execute, {
+        command,
+        args: [args[0], '--no-write-fetch-head', ...args.slice(1)],
+        cwd: workspace.checkout,
+        log,
+        signal: ctx.signal,
+        onProgress: ctx.onProgress,
+      });
+    return await prepareQueuedMerge({
+      workspace,
+      basis,
+      remote,
+      invoke,
+      verify: (checkout) => options.verifyWork(ctx, checkout, join(folder, 'queued-merge-verification')),
+      folder,
+      progress: ctx.onProgress,
+    });
+  } catch {
+    ctx.signal.throwIfAborted();
+    ctx.onProgress(
+      'Local Merge preparation could not finish. Merge will check the confirmed batch tip after admission.\n',
+      true
+    );
+  }
+}
+
+function canPrepareBehindBoss(service, workspace) {
+  return (service.serverControl?.phase?.() ?? 'idle') === 'idle' && cleanCheckout(workspace);
 }
 
 function timeMergeCommands(options, timing) {
@@ -2518,7 +2613,7 @@ async function fetchImportedContributions(workspace, destination, batch, invoke)
 }
 
 async function executeMergeFlow(service, ctx, workspace, folder, options, source, delivery) {
-  const { connection, workflow, boss, contribution, finalBatch, timing, previousAttemptId } = delivery;
+  const { connection, workflow, boss, contribution, finalBatch, preparedMerge, timing, previousAttemptId } = delivery;
   const { batch, deferred: rejoin, sourcePR } = contribution;
   const provider = mergeGitHubProvider(source, ctx, connection);
   const log = join(folder, 'merge.log');
@@ -2539,6 +2634,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     batch,
     sourcePR,
     batchFinal: finalBatch,
+    preparedMerge,
     authorizeDelivery() {
       return requireOpenDeliveryIssues(service, ctx, Object.keys(this.batchFinal?.included ?? {}));
     },
@@ -2678,7 +2774,7 @@ function mergeCoordinator(service, repository, flow) {
   if (store) return new BossDelivery(store, repository, deliveryTarget(flow).branch);
 }
 
-async function withBossAdmission(service, boss, ctx, source, workspace, connection, timing, execute) {
+async function withBossAdmission(service, boss, ctx, source, workspace, connection, timing, execute, prepare) {
   if (!boss) return execute(ctx, source, {});
   const provider = mergeGitHubProvider(source, ctx, connection);
   const lookup = mergePRLookup(provider, workspace, ctx.flow);
@@ -2699,13 +2795,18 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       nightRunId: ctx.attempt.nightRunId,
       publishedAt: firstPublication(ctx.flow, workspace.pr),
       batchFinal: ctx.flow.bossBatch,
+      batchBranch: ctx.flow.bossContribution?.branch,
     };
+    let preparedMerge;
+    const prepareQueued = queuedMergePreparation(request, prepare, (prepared) => {
+      preparedMerge = prepared;
+    });
     const progress = (...args) => {
       service.flowChanges?.notify('inbox');
       ctx.onProgress(...args);
     };
     await observeMergeStore(service.root, attempt, 'boss-slot-wait', () =>
-      waitForBoss(boss, request, ctx.signal, progress, ctx.waitAtCheckpoint, timing)
+      waitForBoss(boss, request, ctx.signal, progress, ctx.waitAtCheckpoint, timing, prepareQueued)
     );
     service.flowChanges?.notify('inbox');
     const [finalBatch, contribution] = await timing.measure('boss-assignment', undefined, async () => [
@@ -2713,7 +2814,7 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       await prepareContribution(service, boss, ctx, provider, workspace, connection, lookup),
     ]);
     requireContributionAssignment(ctx.flow, contribution);
-    result = await executeBossMerge(ctx, source, execute, contribution, finalBatch);
+    result = await executeBossMerge(ctx, source, execute, contribution, finalBatch, preparedMerge);
     await timing.measure('boss-result-recording', undefined, () =>
       reportBossMerge(service, boss, ctx, result, source.config.repository)
     );
@@ -2733,6 +2834,11 @@ async function withBossAdmission(service, boss, ctx, source, workspace, connecti
       });
     service.flowChanges?.notify('inbox');
   }
+}
+
+function queuedMergePreparation(request, prepare, save) {
+  if (!request.batchBranch) return;
+  return async (basis) => save(await prepare(basis));
 }
 
 function requireContributionAssignment(flow, contribution) {
@@ -2795,10 +2901,10 @@ async function requireDeliveredPrerequisite(boss, id) {
   );
 }
 
-function executeBossMerge(ctx, source, execute, contribution, finalBatch) {
+function executeBossMerge(ctx, source, execute, contribution, finalBatch, preparedMerge) {
   if (contribution) {
     const { branch } = contribution.batch;
-    return execute(withBatchTarget(ctx, branch), batchProvider(source, branch), contribution);
+    return execute(withBatchTarget(ctx, branch), batchProvider(source, branch), contribution, undefined, preparedMerge);
   }
   const provider = finalBatch ? batchProvider(source, source.config.target, true) : source;
   return execute(ctx, provider, {}, finalBatch);

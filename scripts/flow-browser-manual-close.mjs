@@ -248,10 +248,10 @@ async function checkManualClose({ page, flows, id, close, screenshot }) {
   await dialog.locator('#confirm-issue-closure').click();
   const request = await submitted.promise;
   try {
-    await dialog.locator('#cancel-issue-closure').click({ timeout: 5000 });
     await dialog.waitFor({ state: 'hidden' });
     await close.click();
     assert.equal(await dialog.isVisible(), false, 'A pending Close cannot be submitted twice from this page.');
+    await page.getByText('Factory is still waiting for the earlier Close request.', { exact: true }).waitFor();
     await request.fulfill({ status: 400, json: { error: 'The test rejected the pending close.' } });
     await page.getByText('The test rejected the pending close.').waitFor();
     assert.equal(flows.selected(id).closed, false);
