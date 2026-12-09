@@ -2635,8 +2635,8 @@ class IssueFlows {
       )
     );
   }
-  async action(input, { storesReady = false } = {}) {
-    return this.withBlockingError(input, () => this.preparedAction(input, storesReady));
+  async action(input, { storesReady = false, deletionOptions } = {}) {
+    return this.withBlockingError(input, () => this.preparedAction(input, storesReady, deletionOptions));
   }
   async requireAvailableClaim(input) {
     const claim = await this.service.projectStores.coordination.get('claims/' + input.issueId);
@@ -2655,7 +2655,7 @@ class IssueFlows {
       holder + ' Stop or explicitly recover the owning attempt before editing or starting this issue.'
     );
   }
-  async preparedAction(input, storesReady) {
+  async preparedAction(input, storesReady, deletionOptions) {
     if (['inspect-github-claim', 'clear-github-claim'].includes(input.action)) return this.githubClaimAction(input);
 
     if (!storesReady && this.actionNeedsFreshStore(input)) await prepareFlowActionStores(this.service, input);
@@ -2687,7 +2687,7 @@ class IssueFlows {
         this.runCapacity.queue()
       )
         return await this.dispatchRunAction(input);
-      return await this.dispatch(input);
+      return await this.dispatch(input, deletionOptions);
     } catch (error) {
       if (
         this.autoplay.get(input.issueId) === waiting &&
@@ -2974,7 +2974,7 @@ class IssueFlows {
     };
     return this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket));
   }
-  async dispatch(input) {
+  async dispatch(input, deletionOptions) {
     this.service.ownServer();
     if (input.action === 'capture') return this.capture(input);
     if (['investigation-followups-preview', 'investigation-followups-create'].includes(input.action))
@@ -2991,7 +2991,7 @@ class IssueFlows {
     this.overnight.requireManualAction(issue.id, input.action);
     if (['approve-issue', 'delete-pending-issue'].includes(input.action)) {
       requireThat(input.revision === flow.revision, 'This issue changed. Refresh before deciding.');
-      return await this.decidePendingIssue(issue, flow, input);
+      return await this.decidePendingIssue(issue, flow, input, deletionOptions);
     }
     this.requireAvailableAction(issue, flow, input.action);
     if (input.action === 'pause' || input.action === 'cancel-confirmation') return this.pausePlayback(issue.id, input);
@@ -3034,11 +3034,36 @@ class IssueFlows {
       typeof wording === 'string' && wording.trim() && wording.length <= 24000,
       'Enter Your words in up to 24,000 characters.'
     );
+    const intake = {};
+    if (input.action === 'request') {
+      if (input.type !== undefined) {
+        validateCaptureType(input.type);
+        intake.confirmedType = input.type || null;
+        requireThat(
+          !input.type ||
+            !issue.issue_group ||
+            this.groups.investigative(issue, flow) === (input.type === 'investigation'),
+          'The issue type must match the work type of the master’s sub-issues.'
+        );
+      }
+      for (const [key, label] of [
+        ['expectedBehavior', 'expected behavior'],
+        ['observableCheck', 'observable proof'],
+      ]) {
+        if (input[key] === undefined) continue;
+        requireThat(
+          typeof input[key] === 'string' && input[key].length <= 12000,
+          `Enter ${label} in up to 12,000 characters.`
+        );
+        intake[key] = input[key].trim() || null;
+      }
+    }
     if (input.action === 'request' && wording !== request.data.wording)
       issue = await this.saveGitHubRequestBody(issue, wording);
     if (input.action !== 'run-request')
       return this.refreshRequest(issue, flow, wording, catalog, {
         background: input.background === true,
+        intake,
       });
     requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
     if (input[admittedRunAction] || this.githubClaims.source(issue))
@@ -3274,7 +3299,8 @@ class IssueFlows {
       const request = requestBlock(flow);
       const fields = request.data.fields || {};
       const currentType = fields.type ?? flow.routeType;
-      if (currentType !== input.type || fields.type !== input.type) {
+      if (request.data.confirmedType !== input.type || fields.type !== input.type || currentType !== input.type) {
+        request.data.confirmedType = input.type;
         request.data.fields = { ...fields, type: input.type };
         if (currentType !== input.type)
           return this.applyFlowDefinition(issue, flow, catalog, { action: 'rebuild-flow' });
@@ -3825,19 +3851,27 @@ class IssueFlows {
     );
     return investigate ? true : groupType;
   }
-  async prepareRequest(issue, flow, wording, catalog, { keepPlaying = false, background = false, nightOwner } = {}) {
+  async prepareRequest(
+    issue,
+    flow,
+    wording,
+    catalog,
+    { keepPlaying = false, background = false, nightOwner, intake = {} } = {}
+  ) {
     const githubContext = await this.githubSync.context(issue);
     if (githubContext) wording = githubContext.body || githubContext.title;
     const previousRequest = requestBlock(flow);
     const priorFields = previousRequest.data.fields;
     const wordingChanged = previousRequest.data.wording !== wording;
+    const intakeChanged = Object.entries(intake).some(([key, value]) => (previousRequest.data[key] ?? null) !== value);
     await this.checkDefinition(issue, flow, previousRequest.id, catalog);
     const block = requestBlock(flow);
     block.data.wording = wording;
+    Object.assign(block.data, intake);
     if (wordingChanged) block.data.wordingChanged = true;
     const revision = (block.data.editId = randomUUID());
     const previous = this.active.get(issue.id);
-    const affected = wordingChanged ? flow.blocks.map((item) => item.id) : [block.id];
+    const affected = wordingChanged || intakeChanged ? flow.blocks.map((item) => item.id) : [block.id];
     await this.saveEdit(flow, new Set(affected), false, keepPlaying);
     await previous?.task;
     flow = this.read(this.selected(issue.id));
@@ -4021,6 +4055,15 @@ class IssueFlows {
     const definitions = definitionMap(catalog);
     const definition = definitions.get(blockDefinitionId(block));
     const details = blockDetails(flow, issue, block, definitions).map(({ candidates, ...detail }) => detail);
+    if (block.kind === 'request') {
+      for (const [key, label] of [
+        ['confirmedType', 'Confirmed issue type'],
+        ['expectedBehavior', 'Expected behavior from reporter'],
+        ['observableCheck', 'Observable check from reporter'],
+      ]) {
+        if (block.data[key]) details.push({ key, label, value: block.data[key] });
+      }
+    }
     const groupIssueIds = issue.issue_group && (workIssueIds ?? groupScope(issue));
     if (
       groupIssueIds &&
@@ -5376,6 +5419,7 @@ class IssueFlows {
         .replace(/^#+\s*/, '')
         .trim()
         .slice(0, 160) || 'Untitled issue';
+    const type = input.type || inferType(input.description);
     const metadata = {
       id,
       title,
@@ -5384,9 +5428,9 @@ class IssueFlows {
       updated: at,
       grill_later: false,
       autonomy: 'ask',
-      request_type: input.type || inferType(input.description),
+      request_type: type,
       ...captureInvestigationMetadata(input),
-      category: (input.type || inferType(input.description)) === 'bug' ? 'bug' : 'enhancement',
+      category: type === 'bug' ? 'bug' : 'enhancement',
       ...(input.runRetro && { run_retro: true }),
       ...(input.sourceIssue && { source_issue: this.selected(input.sourceIssue).id }),
       ...(input.sourceAttempt && { source_attempt: input.sourceAttempt }),
@@ -5405,6 +5449,7 @@ class IssueFlows {
     const flow = await this.initialFlow(issue, startingPoint);
     flow.captureId = input.requestId;
     requestBlock(flow).data.wording = input.description;
+    if (input.type) requestBlock(flow).data.confirmedType = input.type;
     if (input.runRetro) requestBlock(flow).data.runRetro = true;
     if (input.runRetro) setRetroBlock(flow, this.catalog.read().entries);
     flow.folder = folder;
@@ -5501,7 +5546,7 @@ class IssueFlows {
     writeJson(receiptPath, { ...receipt, complete: true });
     return this.view(receipt.id);
   }
-  async decidePendingIssue(issue, flow, input) {
+  async decidePendingIssue(issue, flow, input, deletionOptions) {
     requireThat(issue.state === 'needs-approval' && !issue.closed, 'This issue is no longer awaiting approval.');
     requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
     if (input.action === 'approve-issue') {
@@ -5522,9 +5567,9 @@ class IssueFlows {
       if (publication.status !== 'published') return { publication };
       return this.view();
     }
-    await deletePendingIssueReport(this.service.root, issue, flow.revision);
+    const deletion = await deletePendingIssueReport(this.service.root, issue, flow.revision, deletionOptions);
     this.removePendingFlow(issue.id);
-    return this.view();
+    return deletion?.queuedUploads ? { queuedUploads: deletion.queuedUploads } : this.view();
   }
   removePendingFlow(id) {
     const path = this.store.path(id);

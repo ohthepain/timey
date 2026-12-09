@@ -319,6 +319,14 @@ report and history. For a shared archive move, report checks use the report and
 its revision. Factory still reads the Flow to confirm the result and refresh the
 display. An already confirmed move does not require a second publication.
 
+When Factory accepts a confirmed Permanent Delete from an issue or issue list,
+it closes the dialog and hides the accepted issues while the background Action
+runs. A failed removal returns any surviving issue to the list. Actions shows
+the result of issue removal and of any S3 cleanup released by that deletion.
+The store guards the issue and its affected membership while removing records.
+Legacy shared local artifact removal retains its exclusive reference check.
+Unrelated issue navigation and local notes remain available.
+
 Postgres uses a partial index to find pending operations before Factory checks
 deletion admission. The first admission builds the index concurrently on an
 existing database. Other storage operations can continue while it builds.
@@ -333,8 +341,10 @@ migration. Upgrade all runners that share the store before they read newly
 escaped rows.
 
 Permanent Delete releases the selected issue's indexed S3 references. It queues
-objects with no remaining indexed references. The idle cleanup worker verifies
-surviving shared records and receipts before removing those objects. The worker
+objects with no remaining indexed references. The deletion Action waits for
+the collector to check and remove its queued S3 objects after the issue seal
+is released. A failed object deletion remains queued for the idle collector
+to retry. The collector verifies surviving shared records and receipts. It
 also checks publications and Discuss
 attachments in the current checkout. Publications and attachments on another
 runner have their own local copies. If a reference source is unavailable,
@@ -348,8 +358,8 @@ as they are written. It changes the stored asset counts in the same transaction.
 Delete reads that issue's index and checks only its candidate counts. The
 request uses stored reference metadata for packed issue records and receipts
 when available. It still opens payloads with incomplete metadata and operation
-records whose contents determine which issues they belong to. The request
-completes after queueing zero-count candidates. Shared content and
+records whose contents determine which issues they belong to. The issue
+removal receipt confirms after queueing zero-count candidates. Shared content and
 copies outside the indexed stores remain subject to the worker's ownership
 check. Older issues and issues whose stores moved use the retained-history
 path until a project requires the reference index. Run

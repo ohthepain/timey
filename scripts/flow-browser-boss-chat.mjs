@@ -108,8 +108,8 @@ async function sidebarDisclosure(page, poll, screenshot, recent) {
   assert.equal(dimensions.viewport / dimensions.row, 5);
   assert.ok(dimensions.content > dimensions.viewport);
   await screenshot('sidebar-chats');
-  await checkChatListHeight(page, nav, grip, dimensions.row);
   await checkChatListScroll(page, poll, nav);
+  await checkChatListHeight(page, nav, grip, dimensions.row);
   await screenshot('sidebar-chats-expanded');
 }
 
@@ -165,13 +165,14 @@ async function checkChatListScroll(page, poll, list) {
 }
 
 async function browserLinkActions(page) {
+  const issueRow = '#issue-list a[data-issue]';
   const links = [
     '.brand',
     '#project-tab-reports',
     '.sidebar-issues-link',
     '#sidebar-file-tree a[data-file-root]',
     '#issue-list a[data-folder]',
-    '#issue-list a[data-issue]',
+    issueRow,
     '#sidebar-chat-shortcuts a',
     '#sidebar-chat-list a',
   ];
@@ -197,10 +198,8 @@ async function browserLinkActions(page) {
       assert.equal(await link.getAttribute('data-native-menu'), 'true', selector);
       assert.equal(await menu.isVisible(), false, selector);
 
-      const [tab] = await Promise.all([
-        page.context().waitForEvent('page'),
-        link.click({ modifiers: ['ControlOrMeta'] }),
-      ]);
+      const newTabClick = selector === issueRow ? { button: 'middle' } : { modifiers: ['ControlOrMeta'] };
+      const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click(newTabClick)]);
       try {
         await tab.waitForURL(expected);
       } finally {

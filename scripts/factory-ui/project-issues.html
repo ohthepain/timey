@@ -147,6 +147,7 @@
         let projectIssueMode = Object.hasOwn(issueModes, savedIssueMode) ? savedIssueMode : 'open';
         let archivedProjectIssues = [];
         let deletionReview;
+        let deletionRevision = 0;
         const projectIssueArchive = { saving: false, feedback: '' };
         const projectIssueBulk = {
           idsKey: '',
@@ -382,35 +383,39 @@
           const dismiss = $('delete-issues-dismiss');
           $('delete-issues-confirm').hidden = true;
           dismiss.disabled = true;
-          status.textContent = 'Checking storage and preparing the selected deletions…';
+          status.textContent = 'Accepting deletion request…';
           dialog.oncancel = (event) => {
             if (dismiss.disabled) event.preventDefault();
           };
           try {
-            const result = await request(
-              'project-issue-deletion',
-              { action: 'delete', selected, partial: true },
-              (progress) => {
-                const remaining = progress.processed - progress.deleted;
-                status.textContent = `Deleted ${progress.deleted} of ${progress.total}. ${remaining ? `${remaining} kept so far. ` : ''}Checking ${titles.get(progress.currentId)}.`;
-              }
-            );
-            const deleted = result.results.filter(({ status }) => status === 'deleted');
-            const remaining = [...blocked, ...result.results.filter(({ status }) => status !== 'deleted')];
-            status.textContent = `Deleted ${deleted.length} ${deleted.length === 1 ? 'issue' : 'issues'}.`;
-            details.innerHTML = remaining.length
-              ? `<ul>${remaining.map(({ id, reason }) => `<li>${esc(titles.get(id))}. ${esc(reason || 'Deletion is awaiting review.')}</li>`).join('')}</ul>`
-              : '';
-            for (const { id } of deleted) selectedProjectIssueIds.delete(id);
-            await refresh();
+            const { accepted, blocked: rejected } = await request('project-issue-deletion', {
+              action: 'delete',
+              selected,
+              partial: true,
+              background: true,
+            });
+            if (!accepted.length) {
+              status.textContent = 'None of the selected issues can be deleted.';
+              details.innerHTML = `<ul>${[...blocked, ...rejected].map(({ id, reason }) => `<li>${esc(titles.get(id))}. ${esc(reason)}</li>`).join('')}</ul>`;
+              return;
+            }
+            const pending = new Set(accepted);
+            for (const id of pending) selectedProjectIssueIds.delete(id);
+            deletionRevision++;
+            data.issues = data.issues.filter(({ id }) => !pending.has(id));
+            archivedProjectIssues = archivedProjectIssues.filter(({ id }) => !pending.has(id));
+            dialog.close();
             render();
+            void refresh();
           } catch (error) {
-            status.textContent = 'Deletion results unavailable.';
+            status.textContent = 'Deletion request unavailable.';
             details.textContent = error.message;
           } finally {
             dismiss.disabled = false;
-            dismiss.textContent = 'Dismiss';
-            dismiss.focus();
+            if (dialog.open) {
+              dismiss.textContent = 'Dismiss';
+              dismiss.focus();
+            }
           }
         }
         function applyProjectIssueArchive(results) {
@@ -847,12 +852,14 @@
         async function refresh(remote = false) {
           if (refreshing) return;
           refreshing = true;
+          const revision = deletionRevision;
           try {
             const updated = await request('queue?includeClosed=true' + (remote ? '&refresh=true' : ''));
             const archive =
               projectIssueMode === 'archive'
                 ? (await request('issue-storage?location=archive')).issues
                 : archivedProjectIssues;
+            if (revision !== deletionRevision) return;
             $('error').textContent = updated.sharedQueueWarning || '';
             if (
               JSON.stringify(data) !== JSON.stringify(updated) ||

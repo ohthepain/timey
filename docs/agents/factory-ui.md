@@ -13,6 +13,9 @@ its health and revision checks. Speech uses `say` on macOS and `espeak` on other
 hosts. If local changes block the restart, preserve them before choosing
 **Retry restart**.
 
+Use the [hosted Auto-restart scenario](verification.md#verify-auto-restart-on-a-deployed-factory-host)
+to verify protected merges and both announcements on a deployed candidate.
+
 **Restart server** pauses new Flow blocks immediately and restarts after active
 work finishes. Both restart paths preserve pending Run requests and continue
 playing routes from their saved Flow progress after verification.

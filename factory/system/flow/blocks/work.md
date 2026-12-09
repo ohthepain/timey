@@ -16,6 +16,11 @@ Complete only this block using the selected skill.
 
 Install dependencies. Perform the requested work.
 
+Use the latest original wording, the reporter’s own expectation and check, and the reviewed goal, proof, and constraints together.
+Check unconfirmed starting-state observations in the checkout. Diagnose implementation
+causes in Work when the expected behavior is clear. Respect open questions that require
+a product decision and continue independent work within the confirmed scope.
+
 Use the supplied comparison base to identify issue changes. Before running any
 test suite, run the supplied formatting and audit command in the issue checkout.
 It formats changed files first and checks Fallow for the issue changes. Fix new
@@ -91,15 +96,21 @@ that failure. A missing-proof message alone does not explain the blocker.
 
 # Details
 
-| Key            | Source                 | Label           | Type      | Options                           | Default |
-| -------------- | ---------------------- | --------------- | --------- | --------------------------------- | ------- |
-| title          | issue.title            | Issue title     | text      |                                   |         |
-| report         | issue.content          | Issue report    | long text |                                   |         |
-| type           | Request.type           | Issue type      | choice    | ["bug","feature","investigation"] |         |
-| goal           | Request.goal           | Goal            | long text |                                   |         |
-| requestedProof | Request.requestedProof | Requested proof | long text |                                   |         |
-| knownFacts     | Request.knownFacts     | Known facts     | long text |                                   |         |
-| constraints    | Request.constraints    | Constraints     | long text |                                   |         |
+| Key                 | Source                      | Label                        | Type      | Options                           | Default |
+| ------------------- | --------------------------- | ---------------------------- | --------- | --------------------------------- | ------- |
+| title               | issue.title                 | Issue title                  | text      |                                   |         |
+| report              | issue.content               | Issue report                 | long text |                                   |         |
+| wording             | Request.wording             | Original wording             | long text |                                   |         |
+| expectedBehavior    | Request.expectedBehavior    | Reporter’s expected behavior | long text |                                   |         |
+| observableCheck     | Request.observableCheck     | Reporter’s observable check  | long text |                                   |         |
+| type                | Request.type                | Issue type                   | choice    | ["bug","feature","investigation"] |         |
+| goal                | Request.goal                | Goal                         | long text |                                   |         |
+| requestedProof      | Request.requestedProof      | Requested proof              | long text |                                   |         |
+| knownFacts          | Request.knownFacts          | Known facts                  | long text |                                   |         |
+| unconfirmedClaims   | Request.unconfirmedClaims   | Unconfirmed observations     | long text |                                   |         |
+| diagnosticQuestions | Request.diagnosticQuestions | Diagnostic questions         | long text |                                   |         |
+| openQuestions       | Request.openQuestions       | Open questions               | long text |                                   |         |
+| constraints         | Request.constraints         | Constraints                  | long text |                                   |         |
 
 # Artifacts
 
