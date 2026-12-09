@@ -1,3 +1,13 @@
+export const bossCompatibilityChecks = [
+  [
+    'boss-metadata-publication',
+    '--test',
+    '--test-name-pattern=^Update Branch block(s publish admission and completion in two Git metadata commits| publication failure leaves no local execution or shared claim)$',
+    'scripts/project-stores-flow.check.mjs',
+  ],
+  ['boss-merge-browser', 'scripts/flow-browser.mjs', '--ci-part=2', '--live-verification', '--merge-target-update'],
+];
+
 export const ciSuites = {
   early: { name: 'Early checks', checks: ['fallow', 'typecheck'] },
   'non-browser-1': {

@@ -55,6 +55,12 @@ that macOS updates when Chrome launches. Factory verifies the completed summary
 and the hashes of its logs and artifacts in the batch checkout. Older or
 incomplete evidence triggers a fresh run.
 
+On Retry, Factory also reuses completed Boss compatibility checks when the
+candidate commit and tree, destination, and verification inputs match. Factory
+checks the original summary, logs, and browser artifacts in the batch checkout
+and links the original summary to the new attempt. A changed input or missing,
+incomplete, or modified evidence triggers a fresh compatibility run.
+
 The delivery receipt records the commit that actually ran the full suite.
 Factory checks formatting, Fallow, focused proof, and compatibility for the
 refreshed candidate under the existing Merge rules. These checks cover
