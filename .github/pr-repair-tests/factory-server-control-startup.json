@@ -1,11 +1,11 @@
 {
   "version": 2,
-  "name": "real restart changes the listener PID and preserves existing chat and progress records",
-  "expectedTests": ["real restart changes the listener PID and preserves existing chat and progress records"],
+  "name": "real restart preserves Factory Pause, chat, and progress on the replacement listener",
+  "expectedTests": ["real restart preserves Factory Pause, chat, and progress on the replacement listener"],
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^real restart changes the listener PID and preserves existing chat and progress records$",
+    "--test-name-pattern=^real restart preserves Factory Pause, chat, and progress on the replacement listener$",
     "scripts/factory-server-control.check.mjs"
   ],
   "source": {

@@ -11,6 +11,7 @@ import { stringify } from 'yaml';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { activeGroupRequest, childRequestSection } from './factory-ui/flow-group-scope.mjs';
 import { git } from './factory-ui/common.mjs';
+import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 
 async function createFixtures(project, root) {
   const configuration = ['triage-labels.md', 'preferences.json', 'issue-numbers.json'].map((file) => {
@@ -123,17 +124,14 @@ async function observeArchiveBatch({ page, frame, project, output, titles, archi
   return { progress, layout, summary, failures, screenshot, stayedOpenAfterRefresh: true, dismissed: true };
 }
 
-async function confirmProjectIssueDeletion(dialog, summary) {
-  await dialog.getByRole('button', { name: 'Delete permanently', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).waitFor({ timeout: 60_000 });
-  assert.equal(
-    await dialog.getByRole('status').textContent(),
-    summary,
-    await dialog.locator('#delete-issues-details').textContent()
-  );
+async function confirmProjectIssueDeletion(page, dialog, target, summary) {
+  await confirmPermanentDelete(page, dialog);
+  const action = await permanentDeleteAction(page, target, 'completed');
+  await action.card.getByText(summary, { exact: true }).waitFor();
+  await action.close();
 }
 
-async function assertProjectIssueDeletion({ frame, project, open, proposals, archive, deleted }) {
+async function assertProjectIssueDeletion({ page, frame, project, open, proposals, archive, archiveTitle, deleted }) {
   const select = (id) => frame.locator(`[data-select-issue="${id}"]`);
   const button = frame.getByRole('button', { name: 'Delete selected', exact: true });
   const dialog = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
@@ -191,21 +189,19 @@ async function assertProjectIssueDeletion({ frame, project, open, proposals, arc
   assert.ok(proposals.every((id) => existsSync(join(project, '.issues', id + '.md'))));
 
   await button.click();
-  await confirmProjectIssueDeletion(dialog, 'Deleted 2 issues.');
+  await confirmProjectIssueDeletion(page, dialog, proposals[0], 'Deleted 2 issues.');
   assert.ok(proposals.every((id) => !existsSync(join(project, '.issues', id + '.md'))));
   for (const id of proposals) deleted.add(id);
   assert.equal(existsSync(join(project, '.issues', open + '.md')), true);
-  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).click();
   await search.clear();
   await frame.getByRole('combobox', { name: 'Filter by badge' }).selectOption('');
 
   await frame.getByRole('button', { name: 'Archived', exact: true }).click();
   for (const id of archive) await select(id).check();
   await button.click();
-  await confirmProjectIssueDeletion(dialog, 'Deleted 2 issues.');
+  await confirmProjectIssueDeletion(page, dialog, archiveTitle, 'Deleted 2 issues.');
   assert.ok(archive.every((id) => !existsSync(join(project, '.issues', 'archive', id + '.md'))));
   for (const id of archive) deleted.add(id);
-  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).click();
   await frame.getByRole('button', { name: 'Open', exact: true }).click();
 }
 
@@ -264,8 +260,7 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
     const dialog = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
     await dialog.getByText(/Removed from Master for open deletion/).waitFor();
     refresh.resolve();
-    await confirmProjectIssueDeletion(dialog, 'Deleted 1 issue.');
-    await dialog.getByRole('button', { name: 'Dismiss' }).click();
+    await confirmProjectIssueDeletion(page, dialog, child, 'Deleted 1 issue.');
     await select.waitFor({ state: 'detached' });
     const view = await service.flows.view(master, { selectedOnly: true });
     assert.deepEqual(
@@ -279,7 +274,7 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
     assert.equal(requestBlock(savedFlow).data.fields, null);
     assert.doesNotMatch(activeGroupRequest(savedMaster, savedFlow).wording, /Delete this part/);
 
-    await assertProgressedGroupDeleted({ frame, dialog, project, service, flow: savedFlow, sibling });
+    await assertProgressedGroupDeleted({ page, frame, dialog, project, service, flow: savedFlow, sibling });
   } finally {
     refresh.resolve();
     await page.unroute(queueUrl, delayQueueRefresh);
@@ -288,7 +283,7 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
   }
 }
 
-async function assertProgressedGroupDeleted({ frame, dialog, project, service, flow, sibling }) {
+async function assertProgressedGroupDeleted({ page, frame, dialog, project, service, flow, sibling }) {
   const master = flow.issueId;
   const branch = 'codex/issue-' + master;
   const checkout = join(project, '.issues/issue-work', master);
@@ -297,7 +292,7 @@ async function assertProgressedGroupDeleted({ frame, dialog, project, service, f
     flow.workspace = { checkout, branch, base: git(project, 'rev-parse', 'HEAD') };
     await service.flows.store.save(flow, flow.revision);
     writeFileSync(join(checkout, 'uncommitted.txt'), 'Disposable uncommitted changes.');
-    await assertSelectedGroupDeleted({ frame, dialog, project, ids: [sibling, master] });
+    await assertSelectedGroupDeleted({ page, frame, dialog, project, ids: [sibling, master] });
     assert.equal(existsSync(checkout), false);
     assert.equal(git(project, 'branch', '--list', branch), '');
   } finally {
@@ -305,11 +300,10 @@ async function assertProgressedGroupDeleted({ frame, dialog, project, service, f
   }
 }
 
-async function assertSelectedGroupDeleted({ frame, dialog, project, ids }) {
+async function assertSelectedGroupDeleted({ page, frame, dialog, project, ids }) {
   for (const id of ids) await frame.locator(`[data-select-issue="${id}"]`).check();
   await frame.getByRole('button', { name: 'Delete selected' }).click();
-  await confirmProjectIssueDeletion(dialog, 'Deleted 2 issues.');
-  await dialog.getByRole('button', { name: 'Dismiss' }).click();
+  await confirmProjectIssueDeletion(page, dialog, ids[0], 'Deleted 2 issues.');
   for (const id of ids) assert.equal(existsSync(join(project, '.issues', id + '.md')), false);
 }
 
@@ -382,7 +376,16 @@ export async function projectIssuesBrowserChecks({ page, project, root, output, 
       JSON.stringify({ success, partialFailure }, null, 2) + '\n'
     );
     await frame.locator('[data-project-issue-mode="open"]').click();
-    await assertProjectIssueDeletion({ frame, project, open, proposals, archive: closed.slice(0, 2), deleted });
+    await assertProjectIssueDeletion({
+      page,
+      frame,
+      project,
+      open,
+      proposals,
+      archive: closed.slice(0, 2),
+      archiveTitle: titles[closed[0]],
+      deleted,
+    });
     await assertOpenChildDeletion({ page, frame, project, service });
     await frame.locator(`[data-select-issue="${open}"]`).check();
     await frame.getByText('Edit shared fields across the selection.', { exact: true }).waitFor();

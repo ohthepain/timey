@@ -207,7 +207,7 @@ export function createProjectDiscussTools(service, options = {}) {
     }),
     issue_create: {
       description:
-        'Create an idle issue from a user-requested description. Describe the outcome, proof and constraints, including any specific decision or operation the person reserved. Starting Work authorizes in-scope implementation; leave generic design or implementation sign-off out of the description. Set needsApproval only when the person asks to make approval a prerequisite for starting this issue. Use the named folder when specified. Storage defaults to the destination folder’s inherited profile. Pass a profile ID only for a requested override. Creation does not start work. Reuse the same UUID requestId when retrying.',
+        'Create an idle issue from a user-requested description. Preserve all requested behaviors, observable checks, diagnostic questions and constraints, including decisions or operations the person reserved. Pass the type when the person explicitly supplies it. With an omitted type, use the requested outcome and let Request refine the route. An implementation question can stay with a well-defined Bug or Feature. Offer Investigation if an unanswered question changes the scope or proof. Starting Work authorizes in-scope implementation. Set needsApproval only when explicitly requested. Use the named folder when specified. Storage defaults to the destination folder’s inherited profile. Pass a profile ID only for a requested override. Creation does not start work. Reuse the same UUID requestId when retrying.',
       schema: z
         .object({
           description: text.min(1),
