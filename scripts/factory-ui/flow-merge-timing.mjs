@@ -5,7 +5,8 @@ import { githubCheckRuns } from './flow-ci-evidence.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
 
 const now = () => new Date().toISOString();
-const runnerRevision = startupRevision();
+export const mergeRunnerRevision = startupRevision();
+const runnerRevision = mergeRunnerRevision;
 
 function startupRevision() {
   try {
@@ -28,13 +29,13 @@ function timed(interval) {
     startedAt,
     finishedAt,
     elapsedMs,
-    ...(elapsedMs === null && {
-      unknown:
-        Number.isFinite(Date.parse(startedAt)) && Number.isFinite(Date.parse(finishedAt))
-          ? 'timestamps out of order'
-          : 'missing start or finish timestamp',
-    }),
+    unknown: elapsedMs === null ? missingTimingReason(startedAt, finishedAt) : interval.unknown,
   };
+}
+
+function missingTimingReason(startedAt, finishedAt) {
+  const known = [startedAt, finishedAt].every((at) => Number.isFinite(Date.parse(at)));
+  return known ? 'timestamps out of order' : 'missing start or finish timestamp';
 }
 
 export function recordedBossSlotWait(intervals) {
@@ -44,16 +45,36 @@ export function recordedBossSlotWait(intervals) {
 }
 
 export function bossDeliveryTiming(issueId, batchIssueId, contribution, delivery) {
-  const { pr, revision, attemptId, receiptSha256, slotWait = {}, mergedAt } = contribution;
+  const { pr, revision, head, tree, attemptId, receiptSha256, slotWait = {}, mergedAt } = contribution;
   const { mergedAt: deliveredAt } = delivery ?? {};
   return {
     issueId,
     batchIssueId,
-    contribution: { pr, revision, attemptId, receiptSha256 },
+    contribution: { pr, revision, head, tree, attemptId, receiptSha256 },
     delivery: delivery ? { pr: delivery.pr, revision: delivery.revision, branch: delivery.branch } : null,
     slotWait: timed(slotWait),
     batchToTarget: timed({ startedAt: mergedAt, finishedAt: deliveredAt }),
     slotToTarget: timed({ startedAt: slotWait.startedAt, finishedAt: deliveredAt }),
+  };
+}
+
+function deliveryInterval({ issueId, batchIssueId, contribution, delivery, batchToTarget }) {
+  const { attemptId, head, tree, pr, receiptSha256, revision } = contribution;
+  return {
+    ...batchToTarget,
+    id: 'batch-to-target:' + batchIssueId + ':' + (attemptId ?? issueId),
+    phase: 'batch-to-target',
+    scope: 'delivery',
+    attemptId,
+    issueId,
+    batchIssueId,
+    revision: head,
+    tree,
+    pr,
+    receiptSha256,
+    integrationRevision: revision,
+    deliveryRevision: delivery?.revision,
+    deliveryPR: delivery?.pr,
   };
 }
 
@@ -62,6 +83,7 @@ function unknownGaps(startedAt, finishedAt, intervals) {
   const end = Date.parse(finishedAt);
   const gaps = [];
   const window = intervals
+    .filter(({ scope }) => scope !== 'delivery')
     .map((interval) => [
       Math.max(cursor, Date.parse(interval.startedAt)),
       Math.min(end, Date.parse(interval.finishedAt)),
@@ -83,49 +105,85 @@ function unknownGaps(startedAt, finishedAt, intervals) {
   );
 }
 
-export function summarizeMergeTiming({ attemptId, startedAt, finishedAt, intervals, ...metadata }) {
-  const phases = intervals.map((interval, index) =>
-    timed({ attemptId, id: `${attemptId}:interval:${index + 1}`, ...interval })
-  );
+function mergeObservations(attemptId, intervals, deliveries = []) {
+  const retained = new Map(deliveries.map(deliveryInterval).map((interval) => [interval.id, interval]));
+  for (const [index, interval] of intervals.filter(({ phase }) => phase !== 'unattributed').entries()) {
+    const id = interval.id ?? `${attemptId}:interval:${index + 1}`;
+    retained.set(id, { attemptId, ...interval, id });
+  }
+  return [...retained.values()].map(timed);
+}
+
+function timingCoverage(attemptId, startedAt, finishedAt, phases) {
   const elapsedMs = elapsed(startedAt, finishedAt);
-  const gaps = elapsedMs === null ? [] : unknownGaps(startedAt, finishedAt, phases);
-  const unclassifiedMs = elapsedMs === null ? null : gaps.reduce((total, gap) => total + gap.elapsedMs, 0);
+  if (elapsedMs === null) return { elapsedMs, coveredMs: null, unclassifiedMs: null, gaps: [] };
+  const gaps = unknownGaps(startedAt, finishedAt, phases).map((gap) => ({ attemptId, ...gap }));
+  const unclassifiedMs = gaps.reduce((total, gap) => total + gap.elapsedMs, 0);
+  return { elapsedMs, coveredMs: elapsedMs - unclassifiedMs, unclassifiedMs, gaps };
+}
+
+function startOrder(a, b) {
+  return String(a.startedAt ?? '').localeCompare(b.startedAt ?? '');
+}
+
+export function summarizeMergeTiming({ attemptId, startedAt, finishedAt, intervals, ...metadata }) {
+  const phases = mergeObservations(attemptId, intervals, metadata.bossDelivery);
+  const { gaps, ...coverage } = timingCoverage(attemptId, startedAt, finishedAt, phases);
   return {
     ...metadata,
     attemptId,
     startedAt,
     finishedAt,
-    elapsedMs,
-    coveredMs: elapsedMs === null ? null : elapsedMs - unclassifiedMs,
-    unclassifiedMs,
-    intervals: [...phases, ...gaps.map((gap) => ({ attemptId, ...gap }))].sort((a, b) =>
-      String(a.startedAt ?? '').localeCompare(b.startedAt ?? '')
-    ),
+    ...coverage,
+    intervals: [...phases, ...gaps].sort(startOrder),
   };
 }
 
-export function withMergeOutcome(report, tail, confirmedOutcome) {
+export function withMergeOutcome(report, tail = [], confirmedOutcome) {
   const { confirmedAt, observation } = confirmedOutcome ?? {};
   const intervals = tail.map((event) => closeConfirmation(event, observation));
   const observations = intervals.flatMap(({ startedAt, finishedAt }) => [startedAt, finishedAt]);
   const observedUntil = [report.observedUntil, confirmedAt, ...observations].filter(Boolean).sort().at(-1);
+  const finishedAt = [report.finishedAt, report.endedAt, observedUntil].filter(Boolean).sort().at(-1);
   return summarizeMergeTiming({
     ...report,
     observedUntil,
-    finishedAt: observedUntil ?? report.finishedAt,
+    finishedAt,
     confirmedOutcome,
+    terminalStatus: confirmedOutcome?.status ?? report.terminalStatus,
     lastObservedPhase: tailPhase(intervals, report.lastObservedPhase),
-    intervals: [...report.intervals.filter(({ phase }) => phase !== 'unattributed'), ...intervals],
+    intervals: [...report.intervals, ...intervals],
   });
 }
 
+export async function confirmedMergeOutcome(stores, issueId, { id, mergeTimingTail }) {
+  if (![stores, mergeTimingTail].every(Boolean)) return;
+  const key = 'operations/' + encodeURIComponent('finish-' + id);
+  const receipt = (await stores.coordination.get(key).catch(() => undefined))?.value;
+  if (confirmsMergeOutcome(receipt, issueId, id)) return retainedOutcome(receipt);
+}
+
+function confirmsMergeOutcome({ status, kind, input: { owner = {} } = {} } = {}, issueId, attemptId) {
+  return [
+    status === 'confirmed',
+    kind === 'finish-attempt',
+    owner.issueId === issueId,
+    owner.attemptId === attemptId,
+  ].every(Boolean);
+}
+
+function retainedOutcome({ input, confirmedAt, mergeConfirmationObservation: observation }) {
+  return { status: input.result.status ?? 'completed', confirmedAt, observation };
+}
+
 function tailPhase(intervals, previous) {
-  return intervals.findLast(({ phase }) => phase !== 'store-error')?.phase ?? previous;
+  return intervals.findLast(({ phase, scope }) => phase !== 'store-error' && scope !== 'delivery')?.phase ?? previous;
 }
 
 function closeConfirmation(event, observation) {
   if (event.id !== observation?.eventId) return event;
-  return { ...event, finishedAt: observation.observedAt, status: 'completed' };
+  const { unknown, ...details } = event;
+  return { ...details, finishedAt: observation.observedAt, status: 'completed' };
 }
 
 function observedJob(repository, check) {
@@ -264,8 +322,8 @@ function observedStart(previous, observed) {
 }
 
 function discoverRun(mark, identity) {
-  const { id } = mark('first-ci-discovery', identity);
-  return { ...identity, discoveryId: id };
+  const { id, runnerRevision } = mark('first-ci-discovery', identity);
+  return { ...identity, runnerRevision, discoveryId: id };
 }
 
 function protectedPush({ commandOutput, stderr, message }) {
@@ -309,18 +367,22 @@ function failureDetails(phase, error = {}) {
 }
 
 export function readPreviousMergeTiming(folder, attemptId) {
-  if (typeof attemptId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(attemptId)) return;
+  if (!validTimingAttempt(attemptId)) return;
   const path = join(dirname(folder), attemptId, 'merge-timing-live.json');
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    const report = JSON.parse(readFileSync(path, 'utf8'));
+    if (report.attemptId === attemptId) return report;
   } catch {
     // The earlier attempt may have run on another runner.
   }
 }
 
-function retryOrigin(folder, attemptId) {
+function validTimingAttempt(attemptId) {
+  return typeof attemptId === 'string' && /^[A-Za-z0-9_-]+$/.test(attemptId);
+}
+
+function retryOrigin(attemptId, report) {
   if (!attemptId) return;
-  const report = readPreviousMergeTiming(folder, attemptId);
   if (!report) return { attemptId };
   return {
     attemptId,
@@ -330,13 +392,58 @@ function retryOrigin(folder, attemptId) {
   };
 }
 
+function waitKey(phase, { revision, pr }) {
+  return JSON.stringify([phase, revision, pr]);
+}
+
+function priorWait(folder, attemptId, key, initialReport) {
+  const visited = new Set();
+  const firstWait = matchingWait(initialReport, key);
+  if (firstWait) return firstWait;
+  return earlierWait(folder, initialReport?.resumedFromAttemptId ?? attemptId, key, visited);
+}
+
+function earlierWait(folder, attemptId, key, visited) {
+  while (visitAttempt(visited, attemptId)) {
+    const report = readPreviousMergeTiming(folder, attemptId) ?? {};
+    const previous = matchingWait(report, key);
+    if (previous) return previous;
+    attemptId = report.resumedFromAttemptId;
+  }
+}
+
+function visitAttempt(visited, attemptId) {
+  if (!attemptId || visited.has(attemptId)) return false;
+  visited.add(attemptId);
+  return true;
+}
+
+function matchingWait({ intervals = [] } = {}, key) {
+  return intervals.findLast((interval) => waitKey(interval.phase, interval) === key);
+}
+
+function startWaitIdentity(prior) {
+  if (!prior) return { startedAt: now() };
+  return {
+    startedAt: prior.startedAt,
+    runnerRevision: prior.runnerRevision,
+    resumedFrom: prior.resumedFrom ?? { attemptId: prior.attemptId, handoffEventId: prior.id },
+  };
+}
+
+function canStartWait(prior, observed) {
+  return prior ? !prior.finishedAt : observed;
+}
+
 export function mergeTiming(folder, attempt, repository, previous) {
   const startedAt = attempt.startedAt ?? now();
   const livePath = join(folder, 'merge-timing-live.json');
   const intervals = [];
   const runs = new Map();
   const outages = new Map();
-  const resumedFrom = retryOrigin(folder, previous?.id);
+  const waits = new Map();
+  const previousId = previous?.id;
+  let previousReport = readPreviousMergeTiming(folder, previousId);
   let exportedIntervals = 0;
   let observedUntil = null;
   let exportedAt = null;
@@ -351,8 +458,8 @@ export function mergeTiming(folder, attempt, repository, previous) {
     return summarizeMergeTiming({
       attemptId: attempt.id,
       runnerRevision,
-      resumedFromAttemptId: previous?.id,
-      resumedFrom,
+      resumedFromAttemptId: previousId,
+      resumedFrom: retryOrigin(previousId, previousReport),
       previousStatus: previous?.status,
       startedAt,
       observedUntil,
@@ -371,23 +478,51 @@ export function mergeTiming(folder, attempt, repository, previous) {
     writeJson(livePath, summary());
   }
   function record(phase, interval) {
-    const event = { attemptId: attempt.id, id: `${attempt.id}:event:${intervals.length + 1}`, phase, ...interval };
+    const event = {
+      attemptId: attempt.id,
+      id: `${attempt.id}:event:${intervals.length + 1}`,
+      phase,
+      runnerRevision,
+      ...interval,
+    };
     intervals.push(event);
     if (phase !== 'store-error' && phase !== 'attempt-end') lastObservedPhase = phase;
     checkpoint();
     return event;
   }
-  function begin(phase, identity) {
-    const event = record(phase, { ...candidate, ...identity, startedAt: now() });
+  function candidateContext(identity = {}) {
+    if (identity.revision && identity.revision !== candidate?.revision) return identity;
+    return { ...candidate, ...identity };
+  }
+  function close(event) {
     const finish = (details) => {
-      Object.assign(event, details, { finishedAt: now() });
+      if (event.finishedAt) return;
+      Object.assign(event, details, { finishedAt: now(), finishedByRunnerRevision: runnerRevision });
       checkpoint(event.finishedAt);
     };
     return Object.assign(finish, { id: event.id });
   }
+  function begin(phase, identity) {
+    return close(record(phase, { startedAt: now(), ...candidateContext(identity) }));
+  }
+  function wait(phase, identity, { observed = true } = {}) {
+    const key = waitKey(phase, identity);
+    const event = waits.get(key) ?? startWait(phase, identity, key, observed);
+    if (event) return close(event);
+  }
+  function startWait(phase, identity, key, observed) {
+    const prior = priorWait(folder, previousId, key, previousReport);
+    if (!canStartWait(prior, observed)) return;
+    const event = record(phase, {
+      ...candidateContext(identity),
+      ...startWaitIdentity(prior),
+    });
+    waits.set(key, event);
+    return event;
+  }
   function mark(phase, identity) {
     const observedAt = now();
-    return record(phase, { ...(identity ?? candidate), startedAt: observedAt, finishedAt: observedAt });
+    return record(phase, { ...candidateContext(identity), startedAt: observedAt, finishedAt: observedAt });
   }
   function recoverStore(phase) {
     const sourceEventId = outages.get(phase);
@@ -411,6 +546,9 @@ export function mergeTiming(folder, attempt, repository, previous) {
   }
   return {
     record,
+    restorePrevious(report) {
+      if (!previousReport && report?.attemptId === previousId) previousReport = report;
+    },
     async bossSlotRequest(operation, first) {
       const startedAt = now();
       try {
@@ -434,6 +572,7 @@ export function mergeTiming(folder, attempt, repository, previous) {
         record('run-slot-dispatch', { runRequestId, startedAt: dispatchedAt, finishedAt: dispatchedAt });
     },
     begin,
+    wait,
     mark,
     candidate(identity) {
       candidate = identity;

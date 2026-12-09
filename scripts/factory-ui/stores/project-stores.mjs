@@ -1164,7 +1164,11 @@ export function createProjectStores({
         return value;
       },
       async finishAttempt(owner, { result, operationId, mergeTimingTail }) {
-        const op = await this.coordination.operation(operationId, 'finish-attempt', { owner, result });
+        const op = await this.coordination.operation(operationId, 'finish-attempt', {
+          owner,
+          result,
+          mergeTimingTail,
+        });
         if (op.value.status === 'confirmed') return (await this.readIssue(owner.issueId)).flow;
         await this.flushProgress(owner);
         const record = await this.coordination.get(flowKey(owner.issueId));

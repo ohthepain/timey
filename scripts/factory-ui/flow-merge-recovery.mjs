@@ -42,7 +42,11 @@ function matchesAttemptFinish({ id, kind, status, input }, owner) {
 
 export async function confirmAttemptFinish(stores, store, owner, receipt) {
   const { id: operationId, input } = receipt;
-  const flow = await stores.finishAttempt(input.owner, { operationId, result: input.result });
+  const flow = await stores.finishAttempt(input.owner, {
+    operationId,
+    result: input.result,
+    mergeTimingTail: input.mergeTimingTail,
+  });
   if (store) retireRecoveredPending(store, owner, { operationId });
   await stores.refresh({ issueIds: [owner.issueId] });
   return flow;
@@ -111,9 +115,13 @@ export async function confirmedBossBatchMerge(flows, flow, receipt) {
     ...receipt,
     target: batchDelivery.target,
     batchDelivery,
-    bossContributions: flow.bossContributions,
+    bossContributions: recoveryContributions(flow, batch),
     mergeOrigin: 'observed-merged',
   };
+}
+
+function recoveryContributions(flow, { included = {} }) {
+  return flow.bossContributions ?? Object.entries(included).map(([id, entry]) => ({ id, ...entry }));
 }
 
 async function bossBatchObservationContext(flows, flow) {
@@ -169,13 +177,18 @@ async function finishMergeConfirmation(flows, owner, outcome) {
   const stores = flows.service.projectStores;
   const operationId = 'finish-' + owner.attemptId;
   const receipt = await readAttemptFinish(stores, owner);
-  const { status, input = { owner, result: outcome } } = receipt ?? {};
-  if (status !== 'confirmed')
-    for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
-  const flow = await flows.commitAttemptOutcome(input.owner, input.result, operationId);
+  await acknowledgeRecoveryStop(stores, owner, receipt);
+  const flow = receipt
+    ? await confirmAttemptFinish(stores, null, owner, receipt)
+    : await flows.commitAttemptOutcome(owner, outcome, operationId);
   retireRecoveredPending(flows.store, owner, { reason: 'Confirmed the existing GitHub merge.', operationId });
   await stores.refresh({ issueIds: [owner.issueId] });
   return flow;
+}
+
+async function acknowledgeRecoveryStop(stores, owner, receipt) {
+  if (receipt?.status === 'confirmed') return;
+  for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
 }
 
 export async function recoverDisconnectedMerge(flows, observed, ownership, environment) {

@@ -966,34 +966,38 @@ as it observes phases, starting before Boss admission. It retains the runner
 startup revision, the observed candidate, and the stage and code of a store
 failure even if Coordination is unavailable. Retry starts a new timing record
 and references the previous attempt. It leaves the original phase boundaries
-intact, including operations with no observed finish. When a restart confirms
+intact, including operations with no observed finish. When Retry observes the
+exact published candidate, it can close a pending publication wait using the
+saved start and the new acknowledgement. The interval identifies the runner
+revision that observed each boundary. When a restart confirms
 that the linked PR already merged, recovery attaches the receipt and timing to
 the interrupted attempt before saving its result. It reuses matching local
 evidence and leaves unobserved timing intervals unknown.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
-and any observed Run queue wait. A Run wait before attempt entry is outside the
-attempt's elapsed time. The first runner observation of a completed CI workflow
+and any observed Run queue wait. It records contribution queue entry and Boss
+admission separately from the wait to regain Run capacity. A Run wait before
+attempt entry is outside the attempt's elapsed time. The first runner observation of a completed CI workflow
 records the provider's latest observed job completion when available. It is
 separate from readiness polling, readiness waits, and resumed merge
 confirmation. Delivery receipt construction and persistence have their own
 intervals.
 
 The timing artifact distinguishes the last observation, export, and Flow
-attempt end. Retro extends the original artifact with the evidence upload and
-shared outcome confirmation retained with the attempt. The shared operation
+attempt end. Artifacts and Retro show the timeline through attempt end with the
+evidence upload and shared outcome confirmation retained with the attempt. The shared operation
 receipt gives the confirmed outcome and timestamp. A separate runner observation
 closes the confirmation interval when the runner receives the response. Open
-or missing boundaries remain unknown. The observed and unknown totals cover
-the window through the last retained outcome observation.
+or missing boundaries remain unknown, including any gap before attempt end.
 Boss delivery timing links the contribution PR and merge revision to the final
 batch issue, PR, and target merge revision. The slot interval runs from the
 start of the contribution's Boss slot wait to the recorded grant. The
 batch-to-target interval uses the two PR merge timestamps. Each duration is
 unknown if either boundary is missing. The contribution's saved trace has an
 open delivery interval. The final batch's trace and delivery receipt report
-the intervals for each included issue. These intervals are separate from
-Merge attempt elapsed time.
+the intervals for each included issue. The timeline displays these delivery
+intervals with their contribution and receipt identity. Attempt elapsed time
+covers the current attempt's observations.
 The Boss delivery queue shows the current owner or blocking operation, elapsed
 time since queue entry, and the last recorded change in the wait. The elapsed
 time advances while the queue is open. An older queue entry may have no recorded

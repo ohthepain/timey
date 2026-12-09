@@ -3133,6 +3133,8 @@ test('Boss Merge records a failed local browser shard, its repair handoff and CI
   assert.equal(repair.repairedRevision, repairs[0]);
   const ci = interval('first-ci-discovery');
   assert.deepEqual([ci.revision, ci.runId, ci.runAttempt], [repairs[0], '50', 2]);
+  assert.equal(ci.repairAttemptId, repair.repairAttemptId);
+  assert.equal(ci.runnerRevision, report.runnerRevision);
   assert.equal(interval('ci-queue').elapsedMs, null);
   assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
 });
@@ -3323,6 +3325,14 @@ for (const destination of ['dev', target]) {
     release.resolve();
     const [a, b] = await Promise.all([firstMerge, secondMerge]);
     const landedFirst = a.result.revision;
+    const { intervals } = JSON.parse(readFileSync(b.evidence.find(({ key }) => key === 'mergeTiming').path));
+    const queued = intervals.filter(({ phase }) => phase === 'contribution-queue');
+    const admission = intervals.find(({ phase }) => phase === 'boss-slot-wait');
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].attemptId, 'second');
+    assert.equal(queued[0].revision, second.head);
+    assert.ok(queued[0].elapsedMs > 0);
+    assert.ok(Date.parse(queued[0].finishedAt) <= Date.parse(admission.finishedAt));
 
     assert.deepEqual(events[0], { operation: 'fetch', branch: effectiveBranch, target: landedFirst, holder: 'second' });
     const comparison = (revision) =>
