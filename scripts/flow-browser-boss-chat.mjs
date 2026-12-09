@@ -47,12 +47,26 @@ async function prepareChatOwners(service, folder, runId) {
 
 async function prepareChats(service) {
   const owners = await prepareChatOwners(service, 'Boss fixture', 'boss-browser-night');
+  const noteIds = [];
   for (let index = 1; index <= 24; index++) {
-    await service.projectDiscuss.prepareNote({ id: 'boss-browser-note-' + index, text: 'Older note ' + index });
+    const { selected } = await service.projectDiscuss.prepareNote({
+      id: 'boss-browser-note-' + index,
+      text: 'Older note ' + index,
+    });
+    noteIds.push(selected.id);
     await setImmediate();
   }
   const note = await service.projectDiscuss.prepareNote({ id: 'boss-browser-note', text: 'Boss browser note.' });
-  return { ...owners, note: note.selected.id };
+  noteIds.push(note.selected.id);
+  return { ...owners, note: note.selected.id, noteIds };
+}
+
+function preparedChatIndex(discuss, noteIds, poll) {
+  const hasFixtureNotes = (entries) => {
+    const ids = new Set(entries.map(({ id }) => id));
+    return noteIds.every((id) => ids.has(id));
+  };
+  return poll(() => discussChatIndex(discuss), hasFixtureNotes, 'Recent chats did not include all prepared notes.');
 }
 
 async function sidebarDisclosure(page, poll, screenshot, recent) {
@@ -417,7 +431,8 @@ export async function bossQueueMessageBrowserChecks({
 export async function bossChatBrowserChecks({ page, service, poll, output, screenshot, calls }) {
   const fixture = await prepareChats(service);
   const before = calls.length;
-  await sidebarDisclosure(page, poll, screenshot, await discussChatIndex(service.projectDiscuss));
+  const recent = await preparedChatIndex(service.projectDiscuss, fixture.noteIds, poll);
+  await sidebarDisclosure(page, poll, screenshot, recent);
   await browserLinkActions(page);
   await sidebarChat(page, 'The Boss').click();
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
