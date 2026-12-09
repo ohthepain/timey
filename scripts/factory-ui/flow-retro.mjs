@@ -17,7 +17,12 @@ import { readQueue } from './data.mjs';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat } from './common.mjs';
 import { exportRetroThread, groupVerificationTurns, repairTurns } from './flow-retro-thread.mjs';
-import { deliveryReplayCandidate, receiptBrowserReplay, receiptRepairBrowserProof } from './flow-repair-evidence.mjs';
+import {
+  deliveryReplayCandidate,
+  receiptBrowserReplay,
+  receiptRepairBrowserProof,
+  verifiedBrowserReplay,
+} from './flow-repair-evidence.mjs';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { groupClosureProof } from './flow-group-closure.mjs';
@@ -714,7 +719,6 @@ function exportDeliveryReplays(root, directory, attempt, prefix, operations) {
       browser,
       browserReplays = optionalReference(browser),
       candidate,
-      fullSuite,
       delivered,
       comparisonTarget,
       jobs,
@@ -725,7 +729,7 @@ function exportDeliveryReplays(root, directory, attempt, prefix, operations) {
       attemptId: attempt.id,
       operations,
       ...exportBrowserReplay(root, directory, replay, `${prefix}-browser-${index + 1}`),
-      finalCandidate: finalReplay(final, replay, source, fullSuite),
+      finalCandidate: finalReplay(root, final, replay),
       delivered: { candidate, revision: delivered, comparisonTarget, jobs },
     }));
   } catch (error) {
@@ -737,16 +741,10 @@ function optionalReference(file) {
   return file ? [file] : [];
 }
 
-function finalReplay(final, replay, { commit, tree }, { tested = {} } = {}) {
-  const expected = replayVerificationCommit(tested, commit, tree);
-  return [Boolean(final), replay.exit === 0, replay.candidate.head === expected, replay.candidate.tree === tree].every(
-    Boolean
-  );
-}
-
-function replayVerificationCommit(tested, commit, tree) {
-  if (tested.commit === commit && tested.tree === tree) return tested.verificationCommit ?? commit;
-  return commit;
+function finalReplay(root, final, replay) {
+  if (!final) return false;
+  const { head, commit = head, tree } = final.candidate;
+  return Boolean(verifiedBrowserReplay(root, replay, commit, tree));
 }
 
 function legacyProofHead(path) {

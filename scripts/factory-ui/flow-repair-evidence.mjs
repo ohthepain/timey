@@ -677,11 +677,11 @@ export function exactDeliveryReceipt(root, flow, expected) {
 export function receiptBrowserReplay(root, receipt, { head, tree }) {
   const data = readEvidence(root, receipt) ?? {};
   const { browser, browserReplays = [] } = data;
-  const expected = browserVerificationCommit(data, head, tree);
-  if (!expected) return;
-  return [browser, ...browserReplays]
-    .filter(Boolean)
-    .findLast((replay) => verifiedReplay(root, replay, expected, tree));
+  const verification = browserVerificationCommit(data, head, tree);
+  if (!verification) return;
+  const replays = [browser, ...browserReplays].filter(Boolean);
+  const matching = (commit) => replays.findLast((replay) => verifiedBrowserReplay(root, replay, commit, tree));
+  return matching(head) ?? matching(verification);
 }
 
 function browserVerificationCommit(data, head, tree) {
@@ -717,7 +717,7 @@ function browserCandidateGap(browser, expected, delivered) {
   };
 }
 
-function verifiedReplay(root, browser, head, tree) {
+export function verifiedBrowserReplay(root, browser, head, tree) {
   if (!replayMatches(browser, head, tree)) return;
   const result = readEvidence(root, browser.results);
   if (observedReplayMatches(result, head, tree) && retainedProofFile(root, browser.log)) return browser;
