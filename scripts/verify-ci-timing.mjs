@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ciSuites } from './verify-ci-suites.mjs';
+import { ciSuites, requiredCiSuites } from './verify-ci-suites.mjs';
 
 const artifact = 'verify-job-timings';
 const directory = '.issues/verify-timing';
@@ -103,7 +103,7 @@ try {
   console.warn('::warning::Could not load prior successful Verify runs on main');
   note = 'The `main` baseline could not be loaded. — means no measurement.';
 }
-const rows = Object.entries(ciSuites).map(([id, { name }]) => timingRow(id, name, suites, current, history));
+const rows = requiredCiSuites.map((id) => timingRow(id, ciSuites[id].name, suites, current, history));
 appendFileSync(
   process.env.GITHUB_STEP_SUMMARY,
   [

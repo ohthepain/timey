@@ -179,6 +179,7 @@ const browserTimingsSchema = z.object({
         offsetMs: milliseconds,
         elapsedMs: milliseconds.nullable(),
         passed: z.boolean().nullable(),
+        failureKind: z.enum(['timeout', 'error']).optional(),
       })
     )
     .max(250),
@@ -237,7 +238,7 @@ function timingReads(repository, session, signal, api) {
         api(`runs/${runId}/attempts/${attempt}/jobs?per_page=100`),
         findArtifact(runId, `verify-browser-timings-${suite}-${attempt}`),
       ]);
-      const job = jobs.find(({ name }) => ciSuiteId(name) === suite);
+      const job = jobs.find(({ name }) => name === suite || ciSuiteId(name) === suite);
       requireThat(job, 'This run attempt has no job for the requested Flow browser suite.');
       return {
         runId,

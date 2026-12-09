@@ -125,7 +125,7 @@ runs:
           printf 'duration-ms=%s\n' "$elapsed" >> "$GITHUB_OUTPUT"
         fi
     - name: Retain Flow browser timings
-      if: always() && startsWith(inputs.suite, 'flow-browser-')
+      if: always() && startsWith(inputs.suite, 'flow-browser-') && inputs.suite != 'flow-browser-smoke'
       continue-on-error: true
       uses: actions/upload-artifact@v4
       with:
@@ -154,7 +154,9 @@ runs:
               if (!artifact.path.endsWith('/results.json') || !existsSync(artifact.path)) continue;
               const result = JSON.parse(readFileSync(artifact.path));
               for (const scenario of result.results || []) {
-                if (!scenario.passed) console.log('FAILED SCENARIO: ' + scenario.name + '\n' + scenario.error);
+                if (scenario.passed) continue;
+                console.log('FAILED SCENARIO: ' + scenario.name + '\n' + scenario.error);
+                console.log('Failure kind: ' + (scenario.failureKind ?? 'unclassified'));
               }
             }
           }
