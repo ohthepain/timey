@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { digest } from './factory-ui/common.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
@@ -544,6 +544,7 @@ test('Retro retains both browser replays on the batch verification commit', asyn
     );
   });
   const result = sections('closeDelivery');
+  assert.deepEqual(result.browser.candidate, { head: '2f39f303', tree: 'verified-tree' });
   const { revisions, items } = result.proofRevisions;
   assert.equal(revisions.batchCandidate.commit, '29be4dfa');
   assert.equal(revisions.verificationCandidate.commit, '2f39f303');
@@ -554,6 +555,81 @@ test('Retro retains both browser replays on the batch verification commit', asyn
     assert.equal(replay.relationship, 'same-tree');
     assert.equal(replay.status, 'passed');
     assert.ok(existsSync(replay.evidence[0].exported.path));
+  }
+});
+
+test('Retro and Close retain browser proof on the batch candidate when the full suite ran on the repair', async (t) => {
+  for (const gap of [null, 'different tree', 'missing log', 'altered results']) {
+    await t.test(gap ?? 'verified batch replay', async (t) => {
+      const close = { id: 'close-attempt', evidence: [] };
+      const merge = { id: 'merge-attempt', status: 'completed' };
+      let candidate;
+      const sections = await deliveryRetro(
+        t,
+        [
+          { kind: 'merge', attempts: [merge] },
+          { kind: 'close', attempts: [close] },
+        ],
+        ({ root }) => {
+          const directory = join(root, '.issues/factory-ui/flow-evidence', close.id);
+          const tree = 'shared-tree';
+          candidate = { commit: 'batch-commit', tree };
+          const delivered = { commit: 'delivery-commit', tree };
+          const fullSuite = { tested: { ...candidate, verificationCommit: 'repair-commit' }, merge: delivered };
+          const replayTree = gap === 'different tree' ? 'earlier-tree' : tree;
+          const results = retroFile(join(directory, 'results.json'), {
+            passed: true,
+            candidate: { revision: candidate.commit, tree: replayTree, clean: true },
+          });
+          const log = retroFile(join(directory, 'browser.log'), 'Focused batch replay passed.');
+          if (gap === 'missing log') rmSync(log.path);
+          if (gap === 'altered results') writeFileSync(results.path, '{}');
+          const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
+            candidate,
+            delivered,
+            fullSuite,
+            browserReplays: [{ candidate: { head: candidate.commit, tree: replayTree }, exit: 0, log, results }],
+          });
+          merge.result = { head: candidate.commit, revision: delivered.commit, deliveryReceipt };
+          close.evidence.push(
+            retroFile(join(directory, 'merged-delivery.json'), {
+              testedIssueCandidate: candidate,
+              delivered,
+              batchDelivery: fullSuite,
+              deliveryReceipt,
+            })
+          );
+        }
+      );
+      const [retro] = sections('deliveryReceipts');
+      const closeDelivery = sections('closeDelivery');
+      const [groupReplay] = sections('groupVerifications').filter(({ results }) => results);
+      assert.equal(groupReplay.finalCandidate, !gap);
+      for (const [replay, proof] of [
+        [retro.finalBrowser, retro.proofRevisions],
+        [closeDelivery.browser, closeDelivery.proofRevisions],
+      ]) {
+        if (gap) {
+          assert.match(replay.unavailable, /No retained matching browser replay/);
+          assert.match(proof.deliveryReplayGap, /No retained passing browser replay/);
+        } else {
+          assert.deepEqual(replay.candidate, { head: candidate.commit, tree: candidate.tree });
+          assert.equal(readFileSync(replay.log.path, 'utf8'), 'Focused batch replay passed.');
+          const { candidate: observed } = JSON.parse(readFileSync(replay.results.path));
+          assert.deepEqual(observed, { revision: candidate.commit, tree: candidate.tree, clean: true });
+          const [row] = proof.items.filter(({ kind }) => kind === 'browser');
+          assert.deepEqual(row.source, candidate);
+          assert.equal(row.status, 'passed');
+          assert.equal(proof.deliveryReplayGap, undefined);
+        }
+      }
+      t.diagnostic(
+        JSON.stringify({
+          retro: retro.finalBrowser.candidate ?? retro.finalBrowser.unavailable,
+          close: closeDelivery.browser.candidate ?? closeDelivery.browser.unavailable,
+        })
+      );
+    });
   }
 });
 
