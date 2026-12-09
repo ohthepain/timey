@@ -3,6 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from './factory-ui/common.mjs';
 import { importBrowserIssue, removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 import { createIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { storedIssuePath } from './factory-ui/issue-report-storage.mjs';
 
@@ -41,11 +42,6 @@ async function readBlockedReasons(page, dialog, cancel, blocked) {
   }
   assert.equal(new Set(reasons.map(({ title }) => title)).size, blocked.length);
   return reasons;
-}
-
-async function assertDeletionSummary(dialog, summary) {
-  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).waitFor({ timeout: 60_000 });
-  assert.equal(await dialog.locator('#folder-delete-status').innerText(), summary);
 }
 
 export async function folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command }) {
@@ -89,7 +85,6 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     const dialog = page.getByRole('dialog', { name: 'Permanently delete selected issues' });
     const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
     const confirm = dialog.getByRole('button', { name: 'Delete permanently', exact: true });
-    const dismiss = dialog.getByRole('button', { name: 'Dismiss', exact: true });
     const eligibleRows = dialog.locator('#folder-delete-eligible').getByRole('listitem');
     const eligibleTitles = async () =>
       (await eligibleRows.allTextContents()).map((label) => label.replace(/^#\d+\s+/, ''));
@@ -104,9 +99,10 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     await confirm.waitFor();
     const firstReview = await eligibleTitles();
     assert.deepEqual(firstReview, [first.title]);
-    await confirm.click();
-    await assertDeletionSummary(dialog, 'Deleted 1 issue.');
-    await dismiss.click();
+    await confirmPermanentDelete(page, dialog);
+    const firstAction = await permanentDeleteAction(page, first.title, 'completed');
+    await firstAction.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    await firstAction.close();
     await checkbox(first).waitFor({ state: 'detached' });
     assert.deepEqual(
       storedTitles(),
@@ -151,22 +147,19 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
 
     service.lifecycleTasks.delete(busy.id);
     service.lifecycleTasks.set(changed.id, operation);
-    await confirm.click();
-    await assertDeletionSummary(dialog, 'Deleted 3 issues.');
-    const kept = dialog.getByRole('listitem').filter({ hasText: changed.title });
-    await kept.locator('summary').press('Enter');
-    await kept.getByText(busy.reason, { exact: true }).waitFor();
-    const unmanaged = dialog.getByRole('listitem').filter({ hasText: withWorkspace.title });
-    await unmanaged.locator('summary').press('Enter');
-    await unmanaged.getByText(withWorkspace.reason, { exact: true }).waitFor();
+    await confirmPermanentDelete(page, dialog);
+    const mixedAction = await permanentDeleteAction(page, confirmed.title, 'failed');
+    const result = await mixedAction.card.innerText();
+    for (const text of ['Deleted 3 issues.', changed.id, busy.reason, withWorkspace.title, withWorkspace.reason])
+      assert.ok(result.includes(text), result);
     assert.ok(existsSync(checkout));
-    const result = await dialog.innerText();
     await page.screenshot({ path: join(output, 'folder-delete-selection-result.png') });
-    await dismiss.click();
+    await mixedAction.close();
     await checkbox(confirmed).waitFor({ state: 'detached' });
     await checkbox(regular).waitFor({ state: 'detached' });
     await checkbox(child).waitFor({ state: 'detached' });
-    for (const issue of [withWorkspace, busy, changed]) assert.ok(await checkbox(issue).isChecked());
+    for (const issue of [withWorkspace, busy, changed]) await checkbox(issue).waitFor();
+    assert.ok(await checkbox(busy).isChecked());
     assert.equal(await checkbox(untouched).isChecked(), false);
     const afterConfirm = storedTitles();
     assert.deepEqual(
@@ -177,8 +170,10 @@ export async function folderDeletionBrowserChecks({ page, project, service, outp
     await page.getByRole('button', { name: 'Delete issue', exact: true }).click();
     const single = page.getByRole('dialog', { name: 'Permanently delete issue', exact: true });
     await single.getByText(untouched.title, { exact: false }).waitFor();
-    await single.getByRole('button', { name: 'Delete permanently', exact: true }).click();
-    await assertDeletionSummary(single, 'Deleted 1 issue.');
+    await confirmPermanentDelete(page, single);
+    const singleAction = await permanentDeleteAction(page, untouched.title, 'completed');
+    await singleAction.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+    await singleAction.close();
     assert.equal(exists(untouched), false);
     writeFileSync(
       join(output, 'folder-delete-selection.json'),

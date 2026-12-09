@@ -41,6 +41,7 @@ import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
 import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
+import { permanentDeleteBrowserChecks } from './flow-browser-permanent-delete.mjs';
 import { gitHubIssuesBrowserChecks, gitHubRefreshFailure } from './flow-browser-github-issues.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
@@ -1102,9 +1103,14 @@ try {
   await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
   );
-  await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
-    folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command })
-  );
+  await check(flowBrowserScenarioNames['--folder-delete-selection'], () => {
+    ensureFixtureLifecycle();
+    return folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command });
+  });
+  await check(flowBrowserScenarioNames['--permanent-delete'], () => {
+    ensureFixtureLifecycle();
+    return permanentDeleteBrowserChecks({ page, project, service, poll, screenshot, output, candidate, command });
+  });
   await check(flowBrowserScenarioNames['--github-issues'], () => {
     ensureFixtureLifecycle();
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
