@@ -9,6 +9,7 @@ import { git } from './factory-ui/common.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { registeredProjectStores } from './factory-ui/stores/report-access.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
+import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 
 const batch = { id: '20261203-included-boss-batch', title: 'Boss batch membership fixture', number: 9099 };
 const contributions = Array.from({ length: 101 }, (_, index) => ({
@@ -295,9 +296,10 @@ async function checkKilledBatchDeletion(page, service, boss) {
   assert.ok(await stores.readIssue(batch.id));
 
   await page.locator('#delete-issue').click();
-  await dialog.locator('#folder-delete-confirm').click();
-  await dialog.getByText('Deleted 1 issue.', { exact: true }).waitFor();
-  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await confirmPermanentDelete(page, dialog);
+  const action = await permanentDeleteAction(page, batch.title, 'completed');
+  await action.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+  await action.close();
   assert.equal((await stores.coordination.get('catalog/' + batch.id)).value.state, 'deleted');
   assert.equal(existsSync(join(root, '.issues', batch.id + '.md')), false);
   const after = await stores.readIssue(regularIssue.id);

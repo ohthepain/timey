@@ -2382,29 +2382,44 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   async function applyIssueDeletion(selection, selected, blocked, labels) {
+    const dialog = $('folder-delete-issues');
     const status = $('folder-delete-status');
     const dismiss = $('folder-delete-dismiss');
     $('folder-delete-confirm').hidden = true;
     $('folder-delete-eligible').hidden = true;
     dismiss.disabled = true;
-    status.textContent = 'Checking storage and deleting selected issues…';
+    status.textContent = 'Accepting deletion request…';
     try {
-      const { results } = await post('project-issue-deletion', { action: 'delete', partial: true, selected });
-      const deleted = results.filter(({ status }) => status === 'deleted');
-      for (const { id } of deleted) selection?.issueIds.delete(id);
-      status.textContent = `Deleted ${deleted.length} ${deleted.length === 1 ? 'issue' : 'issues'}.`;
-      const kept = results
-        .filter(({ status }) => status !== 'deleted')
-        .map(({ id, reason }) => ({ id, reason: reason || 'Deletion is awaiting review.' }));
-      renderFolderDeletionBlocked([...blocked, ...kept], labels);
-      if (!selection && deleted.some(({ id }) => id === state.issueId)) selectIssue(null);
-      await load(true);
+      const { accepted, blocked: rejected } = await post('project-issue-deletion', {
+        action: 'delete',
+        partial: true,
+        background: true,
+        selected,
+      });
+      if (!accepted.length) {
+        status.textContent = 'None of the selected issues can be deleted.';
+        renderFolderDeletionBlocked([...blocked, ...rejected], labels);
+        return;
+      }
+      const pending = new Set(accepted);
+      for (const id of pending) selection?.issueIds.delete(id);
+      state.sidebarRevision++;
+      state.index.issues = state.index.issues.filter(({ id }) => !pending.has(id));
+      dialog.close();
+      if (pending.has(state.issueId)) selectIssue(null);
+      else {
+        render();
+        void load(true);
+      }
+      toast('Deletion started. See Actions for progress.');
     } catch (error) {
       status.textContent = error.message;
     } finally {
       dismiss.disabled = false;
-      dismiss.textContent = 'Dismiss';
-      dismiss.focus();
+      if (dialog.open) {
+        dismiss.textContent = 'Dismiss';
+        dismiss.focus();
+      }
     }
   }
 
@@ -3043,7 +3058,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<span class="status-icon active-spinner" style="--spinner-color:${color}" aria-label="Running ${escape(words(block.kind))}" title="Running ${escape(words(block.kind))}"></span>`;
   }
 
-  async function updateProjectActions() {
+  async function updateProjectActions(actionsChanged = false) {
     const name = $('project-name');
     const button = $('project-actions');
     const project = state.index.project;
@@ -3054,7 +3069,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     name.title = typeof project === 'string' ? project : project?.path || '';
     try {
       const status = await requestServerControl('server-status');
-      serverControlUI.show(status, requestServerControl);
+      serverControlUI.show(status, requestServerControl, actionsChanged);
     } catch {
       button.textContent = 'Actions unavailable';
       button.disabled = true;
@@ -7146,7 +7161,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       queueUpdate();
       if (state.issueId) void refreshSidebar(true);
     });
-    changes.addEventListener('actions', () => void updateProjectActions());
+    changes.addEventListener('actions', () => void updateProjectActions(true));
     changes.addEventListener('sources', () => window.dispatchEvent(new Event('factory-sources-changed')));
   }
 

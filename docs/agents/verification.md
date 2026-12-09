@@ -83,6 +83,14 @@ partially completed folder move, and verifies both issues attach to the same
 master. It saves the observed selections and destinations in
 `sidebar-multi-drag.json`.
 
+`node scripts/flow-browser.mjs --permanent-delete` uses disposable issues and
+an S3 transport fixture. It holds the issue tombstone and the S3 response
+independently. The scenario checks that acceptance closes the confirmation
+and hides the issue before the tombstone commits. While Actions shows each
+delayed phase, it saves a local note and opens an unrelated issue. It verifies
+completion, a visible S3 failure on a second deletion, and retry of the failed
+object. It retains `permanent-delete.json` and screenshots.
+
 `node scripts/flow-browser.mjs --folder-delete-selection` checks action
 availability as selection changes, cancellation, keyboard access to blocked
 reasons for active work and workspace cleanup, and the exact confirmation list.
@@ -1902,8 +1910,8 @@ in the real Issues iframe, verifies that the editor and resize handle are absent
 archives only the checked reports, and opens an issue in the normal Flow view.
 It also checks that open selections retain the bulk editor. All archive fixtures
 are isolated; the user's production closed reports are never moved by this test.
-The deletion assertions wait for the dialog to finish processing before checking
-the reported counts and saved files. The `project-issues-deletion-completion`
+The deletion assertions wait for acceptance to dismiss the dialog and use
+Actions to check the reported counts before reading the saved files. The `project-issues-deletion-completion`
 repair check runs Issue Reopen and Project App before replaying this scenario.
 
 The project Issues browser check switches through the visible Open and Closed

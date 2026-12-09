@@ -2612,8 +2612,8 @@ class IssueFlows {
       )
     );
   }
-  async action(input, { storesReady = false } = {}) {
-    return this.withBlockingError(input, () => this.preparedAction(input, storesReady));
+  async action(input, { storesReady = false, deletionOptions } = {}) {
+    return this.withBlockingError(input, () => this.preparedAction(input, storesReady, deletionOptions));
   }
   async requireAvailableClaim(input) {
     const claim = await this.service.projectStores.coordination.get('claims/' + input.issueId);
@@ -2632,7 +2632,7 @@ class IssueFlows {
       holder + ' Stop or explicitly recover the owning attempt before editing or starting this issue.'
     );
   }
-  async preparedAction(input, storesReady) {
+  async preparedAction(input, storesReady, deletionOptions) {
     if (['inspect-github-claim', 'clear-github-claim'].includes(input.action)) return this.githubClaimAction(input);
 
     if (!storesReady && this.actionNeedsFreshStore(input)) await prepareFlowActionStores(this.service, input);
@@ -2664,7 +2664,7 @@ class IssueFlows {
         this.runCapacity.queue()
       )
         return await this.dispatchRunAction(input);
-      return await this.dispatch(input);
+      return await this.dispatch(input, deletionOptions);
     } catch (error) {
       if (
         this.autoplay.get(input.issueId) === waiting &&
@@ -2951,7 +2951,7 @@ class IssueFlows {
     };
     return this.runCapacity.submit(ticket, () => this.resumeRunRequest(ticket));
   }
-  async dispatch(input) {
+  async dispatch(input, deletionOptions) {
     this.service.ownServer();
     if (input.action === 'capture') return this.capture(input);
     if (['investigation-followups-preview', 'investigation-followups-create'].includes(input.action))
@@ -2968,7 +2968,7 @@ class IssueFlows {
     this.overnight.requireManualAction(issue.id, input.action);
     if (['approve-issue', 'delete-pending-issue'].includes(input.action)) {
       requireThat(input.revision === flow.revision, 'This issue changed. Refresh before deciding.');
-      return await this.decidePendingIssue(issue, flow, input);
+      return await this.decidePendingIssue(issue, flow, input, deletionOptions);
     }
     this.requireAvailableAction(issue, flow, input.action);
     if (input.action === 'pause' || input.action === 'cancel-confirmation') return this.pausePlayback(issue.id, input);
@@ -5463,7 +5463,7 @@ class IssueFlows {
     writeJson(receiptPath, { ...receipt, complete: true });
     return this.view(receipt.id);
   }
-  async decidePendingIssue(issue, flow, input) {
+  async decidePendingIssue(issue, flow, input, deletionOptions) {
     requireThat(issue.state === 'needs-approval' && !issue.closed, 'This issue is no longer awaiting approval.');
     requireThat(!issueHasActiveWork(this.service, issue.id), 'Wait for this issue’s active operation to finish.');
     if (input.action === 'approve-issue') {
@@ -5484,9 +5484,9 @@ class IssueFlows {
       if (publication.status !== 'published') return { publication };
       return this.view();
     }
-    await deletePendingIssueReport(this.service.root, issue, flow.revision);
+    const deletion = await deletePendingIssueReport(this.service.root, issue, flow.revision, deletionOptions);
     this.removePendingFlow(issue.id);
-    return this.view();
+    return deletion?.queuedUploads ? { queuedUploads: deletion.queuedUploads } : this.view();
   }
   removePendingFlow(id) {
     const path = this.store.path(id);

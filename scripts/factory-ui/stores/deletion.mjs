@@ -11,6 +11,7 @@ import {
   inputDigest,
   sealCoordination,
   storeFailure,
+  withExclusiveDeletionGate,
 } from './coordination.mjs';
 import { planRetirement, redactDeletedMove } from './deletion-retention.mjs';
 import { deletedFilePlanner, removeDeletedFiles } from './deletion-files.mjs';
@@ -589,9 +590,10 @@ async function removeArtifactCopies(project, operationId, removals, token) {
 
 async function eraseArtifacts(project, operation, stores, seal) {
   const { cleanup } = operation.value;
+  const queuedUploads = operation.value.input.scoped ? new Set() : undefined;
   if (cleanup.indexed) {
-    const queued = await queueIndexedIssueAssets(project, cleanup.candidates);
-    return { removed: 0, queued, retained: cleanup.candidates.length - queued };
+    const queued = await queueIndexedIssueAssets(project, cleanup.candidates, queuedUploads);
+    return { removed: 0, queued, retained: cleanup.candidates.length - queued, ...queuedUploadResult(queuedUploads) };
   }
   const { issueId } = operation.value.input;
   const files = deletedFilePlanner(project.root, issueId);
@@ -614,17 +616,32 @@ async function eraseArtifacts(project, operation, stores, seal) {
   const queued = project.assetUploadRegistry
     ? await queueReleasedIssueAssets(
         project.assetUploadRegistry(),
-        { operationId: operation.value.id, scopes: cleanup.scopes, retained: retained.hashes },
+        { operationId: operation.value.id, scopes: cleanup.scopes, retained: retained.hashes, queuedUploads },
         removals
       )
     : 0;
   const removed = removals.filter(({ stores }) => stores.every((store) => store.kind !== 's3')).length;
   const local = removeDeletedFiles(project.root, files.finish(), { issueId });
-  return { removed, queued, retained: cleanup.candidates.length - removed - queued, local };
+  return {
+    removed,
+    queued,
+    retained: cleanup.candidates.length - removed - queued,
+    local,
+    ...queuedUploadResult(queuedUploads),
+  };
+}
+
+function queuedUploadResult(uploads) {
+  return uploads?.size ? { queuedUploads: [...uploads] } : {};
 }
 
 function proposalTarget({ purpose, issueId }) {
   return purpose === 'proposal' ? issueId : undefined;
+}
+
+function deletionScope(input) {
+  if (!input.scoped) return { issueId: proposalTarget(input) };
+  return { issueIds: [...new Set([input.issueId, input.masterId].filter(Boolean))] };
 }
 
 function deletionStores(project, scopes) {
@@ -679,7 +696,9 @@ async function finishDelete(project, operation, seal) {
   if (await needsPreparation(project, operation)) operation = await prepare(project, operation, seal);
   const stores = deletionStores(project, operation.value.cleanup.scopes);
   await eraseRecords(project, { ...operation, seal }, stores);
-  const counts = await eraseArtifacts(project, operation, stores, seal);
+  const counts = await exclusivelyIfLocalEvidence(project, operation, seal, () =>
+    eraseArtifacts(project, operation, stores, seal)
+  );
   const result = { status: 'confirmed', deleted: true, issueId: operation.value.input.issueId, ...counts };
   const current = await project.coordination.get(operation.key);
   const { cleanup, ...value } = current.value;
@@ -691,6 +710,21 @@ async function finishDelete(project, operation, seal) {
     seal
   );
   return result;
+}
+
+async function exclusivelyIfLocalEvidence(project, operation, seal, run) {
+  const { cleanup, input } = operation.value;
+  if (!seal.issueIds || cleanup.indexed) return run();
+  const root = await realpath(project.root);
+  const flow = join(root, '.issues/flows', input.issueId, 'flow.json');
+  if (!(cleanup.localFiles ?? []).some(({ path }) => path !== flow)) {
+    const removals = await planArtifactRemovals(project, cleanup.candidates, { hashes: new Set() }, seal);
+    if (!removals.some(({ stores }) => stores.some(({ kind }) => kind !== 's3'))) return run();
+  }
+  const { coordination } = project;
+  const gate = await coordination.get('project/migration');
+  requireDeletionSeal(gate, seal);
+  return withExclusiveDeletionGate(coordination, gate, run);
 }
 
 async function retainDeleteFailure(coordination, current, error, seal) {
@@ -754,7 +788,7 @@ async function sealedDeletion(project, operation) {
       id: token,
       role: issueId ? 'delete-proposal' : 'delete-evidence',
       operationId: id,
-      issueId,
+      ...deletionScope(input),
       expected: [{ key: operation.key, revision: operation.revision }],
     });
     return { seal };
@@ -812,14 +846,16 @@ export async function resumeDelete(project, { operationId }) {
   return finishDelete(project, operation, seal).catch((error) => deleteFailure(project, operation, error, seal));
 }
 
-async function requireIdleForDeletion(coordination, issueId) {
-  const { claims, pending } = await deletionBlockers(coordination, { issueId });
+async function requireIdleForDeletion(coordination, input) {
+  const { claims, pending } = await deletionBlockers(coordination, deletionScope(input));
   assertStoreState(
     !claims,
     'STORE_BUSY',
-    issueId
+    proposalTarget(input)
       ? 'Finish or explicitly reconcile the proposal’s claim before deleting it.'
-      : 'Finish or explicitly reconcile project work before permanently deleting evidence.'
+      : input.scoped
+        ? 'Finish or explicitly reconcile the affected issue’s claim before deleting it.'
+        : 'Finish or explicitly reconcile project work before permanently deleting evidence.'
   );
   if (pending)
     throw storeFailure(
@@ -828,8 +864,8 @@ async function requireIdleForDeletion(coordination, issueId) {
     );
 }
 
-export async function checkOpenDeletionBeforeRewind(project, { id, revision, reportBasis, masterId }) {
-  await requireIdleForDeletion(project.coordination);
+export async function checkOpenDeletionBeforeRewind(project, { id, revision, reportBasis, masterId }, { scoped } = {}) {
+  await requireIdleForDeletion(project.coordination, { issueId: id, masterId, scoped });
   const issue = await project.readIssue(id);
   requireOpenDeletion(issue, revision, true);
   assertStoreState(
@@ -844,7 +880,7 @@ export async function checkOpenDeletionBeforeRewind(project, { id, revision, rep
 
 export async function deleteIssue(
   project,
-  { issueId, expectedRevision, expectedFlowRevision, operationId, purpose = 'pending', owner, masterId }
+  { issueId, expectedRevision, expectedFlowRevision, operationId, purpose = 'pending', owner, masterId, scoped }
 ) {
   assertStoreState(!owner, 'STORE_BUSY', 'Finish the running attempt before permanently deleting its evidence.');
   assertStoreState(
@@ -852,16 +888,17 @@ export async function deleteIssue(
     'STORE_INVALID_OPERATION',
     'Choose a valid deletion purpose.'
   );
+  const existing = await project.coordination.get('operations/' + encodeURIComponent(operationId));
   const input = {
     issueId,
     expectedRevision,
     purpose,
+    ...((existing ? existing.value.input?.scoped : scoped) && { scoped: true }),
     ...(masterId && { masterId }),
     ...(expectedFlowRevision !== undefined && { expectedFlowRevision }),
   };
-  const existing = await project.coordination.get('operations/' + encodeURIComponent(operationId));
   if (!existing) {
-    await requireIdleForDeletion(project.coordination, proposalTarget(input));
+    await requireIdleForDeletion(project.coordination, input);
     const issue = await readDeletionTarget(project, input);
     requireDeletionTarget(issue, input);
     await indexedRetentionForDeletion(project, issue);

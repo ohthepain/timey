@@ -1,8 +1,9 @@
 import { mergeStoreContext } from '../merge-store-failures.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ownsDeletedRecord } from './deletion-retention.mjs';
+import { ownsDeletedRecord, retainedIssueIds } from './deletion-retention.mjs';
 import { metadataTransaction } from './metadata-operation.mjs';
+import { groupChildScopes, groupReportMetadata } from '../issue-group-metadata.mjs';
 
 export const cloneRecord = (value) => JSON.parse(JSON.stringify(value));
 
@@ -49,7 +50,58 @@ function ownerExpectation(claim, expected) {
   );
 }
 
-const isProposalSeal = (gate) => gate?.value.role === 'delete-proposal';
+const isProposalSeal = (gate) => gate?.value.role === 'delete-proposal' && !gate.value.issueIds;
+
+function keyScopedIssues(key) {
+  const [namespace, subject, holder] = key.split('/');
+  if (namespace === 'claims') return [subject];
+  if (namespace === 'issue-incoming') return [subject, holder];
+  return [];
+}
+
+function reportChildIds(report) {
+  if (typeof report !== 'string' || !report.includes('issue_group:')) return [];
+  return groupChildScopes(groupReportMetadata(report))
+    .filter(({ detachedAt }) => !detachedAt)
+    .map(({ id }) => id);
+}
+
+function touchesDeletingIssue(record, ids) {
+  const { key, value } = record;
+  const { input = {}, membership } = value ?? {};
+  const related = [
+    ...keyScopedIssues(key),
+    ...retainedIssueIds(record),
+    ...reportChildIds(input.report),
+    input.owner?.issueId,
+    input.masterId,
+    membership?.issueId,
+  ];
+  return related.some((id) => ids.includes(id));
+}
+
+function projectOperation(value) {
+  return ['move-project-store', 'activate-storage-profiles'].includes(value?.kind);
+}
+
+function projectWideWrite({ key, value }) {
+  return [
+    key.startsWith('project/') && key !== 'project/numbers',
+    key.startsWith('artifact-locations/') && Boolean(value),
+    projectOperation(value),
+  ].some(Boolean);
+}
+
+function allowsDuringDeletion({ issueIds, exclusive }, expected, writes) {
+  if (!issueIds || exclusive) return false;
+  return (
+    !writes.some(projectWideWrite) && ![...expected, ...writes].some((record) => touchesDeletingIssue(record, issueIds))
+  );
+}
+
+function blocksWrite(gate, token, expected, writes) {
+  return gate.token !== token && !allowsDuringDeletion(gate, expected, writes);
+}
 
 async function retryGate(coordination, error) {
   if (!['STORE_PROPOSAL_DELETING', 'STORE_CONFLICT'].includes(error.code)) throw error;
@@ -82,6 +134,10 @@ async function runWhenWritable(coordination, run) {
 function sealedStoreError(gate) {
   if (isProposalSeal(gate))
     return storeFailure('STORE_PROPOSAL_DELETING', 'Project storage is sealed while deleting a proposal.');
+  if (gate.value.issueIds && !gate.value.exclusive)
+    return storeFailure('STORE_MIGRATING', 'Permanent Delete is still working on the affected issues.', {
+      migration: gate.value,
+    });
   return storeFailure('STORE_MIGRATING', 'Project storage is sealed for a checked migration.', {
     migration: gate.value,
   });
@@ -217,7 +273,7 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
       async commit(operationId, expected, writes, sealToken) {
         const commit = async () => {
           const gate = await this.get('project/migration');
-          this.requireGate(gate, sealToken);
+          this.requireGate(gate, sealToken, expected, writes);
           const conditions = new Map(expected.map((entry) => [entry.key, entry]));
           if (!conditions.has('project/migration'))
             conditions.set('project/migration', { key: 'project/migration', revision: gate?.revision ?? null });
@@ -228,10 +284,8 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
       withWritableGate(run) {
         return metadataTransaction.getStore() === this.records ? run() : runWhenWritable(this, run);
       },
-      requireGate(gate, token) {
-        if (!gate?.value) return;
-        if (gate.value.token === token) return;
-        throw sealedStoreError(gate);
+      requireGate(gate, token, expected = [], writes = []) {
+        if (gate && blocksWrite(gate.value, token, expected, writes)) throw sealedStoreError(gate);
       },
       async operation(id, kind, input, { claimAdmission = false } = {}) {
         assertStoreState(
@@ -368,14 +422,24 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
   );
 }
 
-export async function deletionBlockers(coordination, { issueId, operationId } = {}) {
-  const includes = issueId ? (record) => ownsDeletedRecord(record, issueId) : () => true;
+function deletionOperationFilter({ issueId, issueIds }) {
+  if (issueIds) return (record) => projectOperation(record.value) || touchesDeletingIssue(record, issueIds);
+  if (issueId) return (record) => ownsDeletedRecord(record, issueId);
+  return () => true;
+}
+
+function hasDeletionClaims(coordination, { issueId, issueIds }) {
+  if (issueIds) return coordination.getMany(issueIds.map((id) => 'claims/' + id)).then((rows) => rows.some(Boolean));
+  if (issueId) return coordination.get('claims/' + issueId).then(Boolean);
+  return coordination.list('claims/').then((rows) => rows.length > 0);
+}
+
+export async function deletionBlockers(coordination, scope = {}) {
+  const includes = deletionOperationFilter(scope);
   const [claims, pending] = await Promise.all([
-    issueId
-      ? coordination.get('claims/' + issueId).then(Boolean)
-      : coordination.list('claims/').then((rows) => rows.length > 0),
+    hasDeletionClaims(coordination, scope),
     coordination.listPendingOperations((record) =>
-      record.value.status === 'pending' && record.value.id !== operationId && includes(record)
+      record.value.status === 'pending' && record.value.id !== scope.operationId && includes(record)
         ? record.value
         : undefined
     ),
@@ -383,33 +447,39 @@ export async function deletionBlockers(coordination, { issueId, operationId } = 
   return { claims, pending: pending[0] };
 }
 
-async function requireSealAvailable(coordination, scope) {
-  const { claims, pending } = await deletionBlockers(coordination, scope);
-  assertStoreState(
-    !claims,
-    'STORE_BUSY',
-    scope.issueId
-      ? 'Finish or explicitly reconcile the proposal’s claim before deleting it.'
-      : 'Finish or explicitly reconcile all issue claims before moving project storage.'
-  );
-  assertStoreState(
-    !pending,
-    'STORE_PENDING',
-    scope.issueId
-      ? 'Reconcile the proposal’s pending operation before deleting it.'
-      : 'Reconcile pending operations before moving project storage.'
-  );
+function sealBlockerMessages({ issueId, issueIds }) {
+  if (issueId)
+    return {
+      claim: 'Finish or explicitly reconcile the proposal’s claim before deleting it.',
+      pending: 'Reconcile the proposal’s pending operation before deleting it.',
+    };
+  if (issueIds)
+    return {
+      claim: 'Finish or explicitly reconcile the affected issue’s claim before deleting it.',
+      pending: 'Reconcile the affected issue’s pending operation before deleting it.',
+    };
+  return {
+    claim: 'Finish or explicitly reconcile all issue claims before moving project storage.',
+    pending: 'Reconcile pending operations before moving project storage.',
+  };
 }
 
-async function checkSealRace(coordination, scope, installed) {
+async function requireSealAvailable(coordination, scope) {
+  const { claims, pending } = await deletionBlockers(coordination, scope);
+  const messages = sealBlockerMessages(scope);
+  assertStoreState(!claims, 'STORE_BUSY', messages.claim);
+  assertStoreState(!pending, 'STORE_PENDING', messages.pending);
+}
+
+async function checkSealRace(coordination, scope, installed, previous = null) {
   const { claims, pending } = await deletionBlockers(coordination, scope);
   if (!claims && !pending) return;
   const key = 'project/migration';
   const gate = await coordination.get(key);
   await coordination.commit(
-    scope.operationId + '/unseal-race/' + installed.token,
+    scope.operationId + '/unseal-race/' + gate.revision,
     [{ key, revision: gate.revision }],
-    [{ key, value: null }],
+    [{ key, value: previous }],
     installed.token
   );
   throw storeFailure(
@@ -418,8 +488,11 @@ async function checkSealRace(coordination, scope, installed) {
   );
 }
 
-export async function sealCoordination(coordination, { id, role, storeId, operationId, issueId, expected = [] }) {
-  const scope = { issueId, operationId };
+export async function sealCoordination(
+  coordination,
+  { id, role, storeId, operationId, issueId, issueIds, expected = [] }
+) {
+  const scope = { issueId, issueIds, operationId };
   await requireSealAvailable(coordination, scope);
   const key = 'project/migration';
   const existing = await coordination.get(key);
@@ -427,7 +500,16 @@ export async function sealCoordination(coordination, { id, role, storeId, operat
     assertStoreState(existing.value.id === id, 'STORE_MIGRATING', 'Another project storage migration is pending.');
     return existing.value;
   }
-  const value = { id, role, storeId, operationId, token: randomUUID(), state: 'sealed', sealedAt: coordination.now() };
+  const value = {
+    id,
+    role,
+    storeId,
+    operationId,
+    token: randomUUID(),
+    state: 'sealed',
+    sealedAt: coordination.now(),
+    ...(issueIds && { issueIds }),
+  };
   await coordination.commit(
     operationId + '/seal/' + value.token,
     [...expected, { key, revision: null }],
@@ -436,4 +518,31 @@ export async function sealCoordination(coordination, { id, role, storeId, operat
   );
   await checkSealRace(coordination, scope, value);
   return value;
+}
+
+export async function withExclusiveDeletionGate(coordination, gate, run) {
+  const { exclusive: _exclusive, ...scoped } = gate.value;
+  const { operationId, token } = scoped;
+  if (!gate.value.exclusive) {
+    await requireSealAvailable(coordination, { operationId });
+    const value = { ...scoped, exclusive: true };
+    const saved = await coordination.commit(
+      operationId + '/seal-local-evidence/' + gate.revision,
+      [{ key: gate.key, revision: gate.revision }],
+      [{ key: gate.key, value }],
+      token
+    );
+    gate = saved.records[0];
+    await checkSealRace(coordination, { operationId }, value, scoped);
+  }
+  try {
+    return await run();
+  } finally {
+    await coordination.commit(
+      operationId + '/unseal-local-evidence/' + gate.revision,
+      [{ key: gate.key, revision: gate.revision }],
+      [{ key: gate.key, value: scoped }],
+      token
+    );
+  }
 }
