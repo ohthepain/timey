@@ -55,10 +55,15 @@ other connections while a write waits for the lock.
 
 When the database is unavailable, Factory explains whether it timed out waiting
 for a free connection, timed out opening one, or lost an open connection. It
-shows a general database error when it cannot identify the cause. Under
-**Diagnostics → Shared stores**, the failure record includes the category,
-elapsed time, and total, idle, and waiting pool counts at the time Factory
-observed the failure.
+shows a general database error when it cannot identify the cause. A pool wait
+timeout names the waiting operation in the top error banner when shared storage
+is unavailable. Postgres settings also show the operation when a connection
+check times out.
+
+Under **Diagnostics → Shared stores**, pool wait timeouts and successful waits
+of at least 250 ms include the operation and time spent acquiring the
+connection. Diagnostics also show the failure category and the pool counts
+at the time of the observation.
 
 If another process locks the local SQLite diagnostics, Factory continues serving
 database requests and may skip diagnostic entries until the lock clears.

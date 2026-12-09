@@ -30,7 +30,9 @@ void test('Flow focused commands keep selections and modifiers on the intended s
   }
 });
 
-const dragScenarios = ['Issue folders retain every issue and accept drags between folders'];
+const folderDrag = 'Issue folders retain every issue and accept drags between folders';
+const multiDrag = 'Sidebar selection moves issue groups and preserves the open issue';
+const dragScenarios = [folderDrag, multiDrag];
 const ordinaryScenarios = ['Project Discuss retains independent conversations, settings and explicit controls'];
 
 test('routine and full regression exclude drag-and-drop browser scenarios', () => {
@@ -42,9 +44,15 @@ test('routine and full regression exclude drag-and-drop browser scenarios', () =
   }
 });
 
-test('the explicit drag-and-drop command selects only drag scenarios', () => {
+test('explicit drag commands select only the requested scenarios', () => {
   assert.deepEqual(
     [...ordinaryScenarios, ...dragScenarios].filter((name) => flowBrowserScenarioSelected(name, ['--drag-and-drop'])),
-    dragScenarios
+    [folderDrag]
+  );
+  const args = ['--sidebar-multi-drag', '--inbox-group-drag'];
+  const inboxDrag = 'Inbox drag and drop attaches, transfers and detaches sub-issues';
+  assert.deepEqual(
+    [...ordinaryScenarios, ...dragScenarios, inboxDrag].filter((name) => flowBrowserScenarioSelected(name, args)),
+    [multiDrag, inboxDrag]
   );
 });

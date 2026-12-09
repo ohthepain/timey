@@ -85,6 +85,7 @@ function createGitHubIssueMove({ $, post, escape, moved, notify }) {
         basis,
         confirmed: Boolean(current.input.sourceFolder),
       });
+      current.movedIds = outcomes.filter(({ error }) => !error).map(({ id }) => id);
       await moved(current.input.sourceFolder);
       showOutcomes(current, outcomes);
     } catch (error) {
@@ -103,13 +104,17 @@ function createGitHubIssueMove({ $, post, escape, moved, notify }) {
   confirm.addEventListener('click', () => void apply());
 
   return (input) => {
-    if (dialog.open) return;
-    const current = (review = { input });
+    if (dialog.open) return Promise.resolve([]);
+    const current = (review = { input, movedIds: [] });
+    const completion = new Promise((resolve) => {
+      dialog.addEventListener('close', () => resolve(current.movedIds), { once: true });
+    });
     include.checked = false;
     cancel.textContent = 'Cancel';
     links.hidden = results.hidden = true;
     dialog.showModal();
     void preview(current);
+    return completion;
   };
 }
 
