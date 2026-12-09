@@ -1946,11 +1946,8 @@ class IssueFlows {
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
+    const proofReason = closureProofReason(input, groupProof, outstanding, proofConfirmation);
     if (proofConfirmation) return { closureReview: proofConfirmation };
-    requireThat(
-      !outstanding.length || (!input.automatic && input.closeWithUnresolvedProof === true),
-      'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
-    );
     const branches = (input.cleanup?.selectedResources || []).filter((item) =>
       ['local-branch', 'remote-branch'].includes(item.kind)
     );
@@ -1963,7 +1960,7 @@ class IssueFlows {
         groupProof: {
           ...groupProof,
           ...(outstanding.length && {
-            proofDecision: { resolution, reason: input.reason?.trim() || null },
+            proofDecision: { resolution, reason: proofReason },
           }),
         },
       }),
@@ -5785,6 +5782,20 @@ class IssueFlows {
     this.executor.close();
   }
 }
+function closureProofReason(input, groupProof, outstanding, confirmation) {
+  if (!outstanding.length) return null;
+  requireThat(
+    confirmation || (!input.automatic && input.closeWithUnresolvedProof === true),
+    'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
+  );
+  const reason = typeof input.reason === 'string' ? input.reason.trim() || null : null;
+  requireThat(
+    groupProof.kind !== 'boss-batch' || reason,
+    'Enter a reason for closing the Boss batch with outstanding child proof.'
+  );
+  return reason;
+}
+
 function addGitHubContext(attempt, context, resumed = false) {
   const report = attempt.details.find(({ key }) => key === 'report');
   if (report && typeof report.value === 'string') {

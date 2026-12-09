@@ -98,6 +98,10 @@ async function fillComment(page, target) {
 async function perform(page, step) {
   const scope = step.frame ? page.frameLocator('#project-issues iframe') : page;
   const target = scope.locator(step.target).first();
+  if (step.id === 'boss-close-proof-details') {
+    await target.fill('The original issue still tracks the outstanding proof.');
+    return target.press('Enter');
+  }
   if (step.event === 'value') return fillComment(page, target);
   if (step.id.endsWith('-reason')) {
     return target.selectOption(step.id.startsWith('first-close') ? 'duplicate' : 'cannot-reproduce');

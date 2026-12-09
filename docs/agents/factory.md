@@ -246,9 +246,9 @@ shows the retained full-suite and required CI results alongside the contribution
 checks. Opening Close restores retained evidence from the batch and its
 contributions. Proof links identify the issue that owns the file and verify its
 saved digest when opened. Missing or changed evidence leaves its check outstanding.
-Outstanding contribution checks still pause automatic Close. An explicit
-Close can use the existing outstanding-proof
-confirmation, and the closure record keeps the checklist and the decision.
+Outstanding contribution checks pause automatic Close. To close the batch
+anyway, select **Close with outstanding child proof** and enter a reason.
+The closure record keeps the reason alongside each child's proof verdicts.
 
 ## Verify a live check from Investigate
 
