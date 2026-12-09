@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -63,8 +63,15 @@ function databaseFixture(context) {
   const end = pg.Pool.prototype.end;
   const reservations = new WeakMap();
   context.mock.method(pg.Pool.prototype, 'query', async function (...args) {
-    if (mode !== 'pool-timeout' || this.options.database !== 'failure_fixture') return query.apply(this, args);
-    reservations.set(this, await Promise.all(Array.from({ length: this.options.max }, () => this.connect())));
+    if (!['pool-timeout', 'pool-wait'].includes(mode) || this.options.database !== 'failure_fixture')
+      return query.apply(this, args);
+    if (!reservations.has(this)) {
+      const clients = await Promise.all(Array.from({ length: this.options.max }, () => this.connect()));
+      reservations.set(this, clients);
+      if (mode === 'pool-wait') {
+        void delay(400).then(() => clients.pop()?.release());
+      }
+    }
     return query.apply(this, args);
   });
   context.mock.method(pg.Pool.prototype, 'end', function (...args) {
@@ -72,6 +79,24 @@ function databaseFixture(context) {
     return end.apply(this, args);
   });
   return { server, setMode: (value) => (mode = value) };
+}
+
+function useSharedPostgres(root) {
+  const path = join(root, '.issues/stores.json');
+  const { projectId, stores } = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(
+    path,
+    JSON.stringify({
+      version: 2,
+      projectId,
+      mode: 'remote',
+      profileDefault: 'fixture',
+      coordination: 'fixture',
+      artifacts: 'fixture',
+      profiles: [{ id: 'fixture', label: 'Failure fixture', issueStore: 'fixture', artifactStore: 'fixture' }],
+      stores,
+    })
+  );
 }
 
 function projectFixture(directory, port) {
@@ -96,8 +121,11 @@ function projectFixture(directory, port) {
   return root;
 }
 
+const serverTest = 'Test Postgres server connection';
+const poolTimeoutMessage = (operation) =>
+  `Factory timed out waiting for a free database connection while running "${operation}".`;
 const scenarios = [
-  ['pool-timeout', 'Factory timed out waiting for a free database connection.'],
+  ['pool-timeout', poolTimeoutMessage(serverTest)],
   ['connection-timeout', 'Factory timed out opening a database connection.'],
   ['connection-lost', 'Factory lost its connection to the database.'],
   ['unknown', 'Factory could not reach the database.'],
@@ -143,13 +171,17 @@ test(
       await status.getByText(explanation, { exact: true }).waitFor();
       assert.equal(JSON.parse(body).error, explanation);
       const activity = await (await page.request.get('/api/diagnostic-activity')).text();
-      const entry = JSON.parse(activity).rows.find(({ operation }) => operation === 'Factory database');
+      const entry = JSON.parse(activity).rows.find((row) => row.reason === reason);
       assert.equal(entry.reason, reason);
       assert.equal(entry.status, 'Failed');
       assert.ok(Number.isFinite(entry.durationMs) && entry.durationMs > 0);
       for (const count of [entry.totalCount, entry.idleCount, entry.waitingCount])
         assert.ok(Number.isInteger(count) && count >= 0);
-      if (reason === 'pool-timeout') assert.ok(entry.totalCount > 0 && entry.idleCount === 0);
+      if (reason === 'pool-timeout') {
+        assert.equal(entry.operation, serverTest);
+        assert.ok(entry.totalCount > 0 && entry.idleCount === 0);
+        assert.ok(Number.isFinite(entry.waitMs) && entry.waitMs >= 4900);
+      }
       for (const secret of secrets) {
         assert.ok(!body.includes(secret));
         assert.ok(!activity.includes(secret));
@@ -158,10 +190,15 @@ test(
       observations.push({ explanation: await status.innerText(), diagnostic: entry });
     }
 
-    db.setMode('ready');
+    db.setMode('pool-wait');
     await check.click();
     const recovered = 'Server connection verified; database failure_fixture already exists.';
     await status.getByText(recovered, { exact: true }).waitFor();
+    const activity = await (await page.request.get('/api/diagnostic-activity')).json();
+    const slow = activity.rows.find(({ reason }) => reason === 'pool-wait');
+    assert.equal(slow?.operation, serverTest);
+    assert.equal(slow.status, 'Completed');
+    assert.ok(Number.isFinite(slow.waitMs) && slow.waitMs >= 350 && slow.waitMs < 5000);
     await settings.getByRole('button', { name: 'Close', exact: true }).click();
     await page.locator('#diagnostics-trigger').click();
     await page.locator('#diagnostics-view').selectOption('stores');
@@ -172,9 +209,16 @@ test(
       await detail.waitFor();
       displayed.push(await detail.locator('..').innerText());
     }
+    const slowRow = page.locator('.diagnostics-row').filter({ hasText: 'pool-wait' });
+    await slowRow.getByText(serverTest, { exact: true }).waitFor();
+    const slowDisplayed = await slowRow.innerText();
+    const shownWait = slow.waitMs >= 1000 ? `${(slow.waitMs / 1000).toFixed(2)} s` : `${Math.round(slow.waitMs)} ms`;
+    assert.ok(slowDisplayed.includes(`Pool wait ${shownWait}`));
+    await page.screenshot({ path: join(output, 'pool-wait-diagnostics.png') });
     const monitor = await (await page.request.get('/api/postgres-calls')).text();
     for (const secret of secrets) assert.ok(!monitor.includes(secret));
 
+    db.setMode('ready');
     const pool = createFactoryPool({ urlEnv: 'FACTORY_FAILURE_TEST_URL' }, { root });
     try {
       const client = await pool.connect();
@@ -189,10 +233,39 @@ test(
     } finally {
       await pool.end();
     }
+    useSharedPostgres(root);
+    db.setMode('pool-timeout');
+    const refresh = await page.request.get('/api/flow?refresh=true');
+    const operation = 'Initialize Postgres record store';
+    const result = await refresh.json();
+    assert.equal(result.storeStatus?.postgresExplanation ?? result.error, poolTimeoutMessage(operation));
+    await page.goto('/?projectTab=issues');
+    const banner = page.locator('#error-banner');
+    await banner.getByText(poolTimeoutMessage(operation), { exact: false }).waitFor();
+    const bannerText = await banner.innerText();
+    await page.screenshot({ path: join(output, 'pool-timeout-banner.png') });
+    const afterRefresh = await (await page.request.get('/api/diagnostic-activity')).json();
+    const timeout = afterRefresh.rows.find((entry) => entry.reason === 'pool-timeout' && entry.operation === operation);
+    assert.equal(timeout?.status, 'Failed');
+    assert.ok(Number.isFinite(timeout.waitMs) && timeout.waitMs >= 4900);
+
     const proof = join(output, 'postgres-failures.json');
     writeFileSync(
       proof,
-      JSON.stringify({ observations, recovered, displayed, checkedOutError: 'STORE_UNAVAILABLE' }, null, 2) + '\n'
+      JSON.stringify(
+        {
+          banner: bannerText,
+          timeout,
+          recovered,
+          slow,
+          slowDisplayed,
+          observations,
+          displayed,
+          checkedOutError: 'STORE_UNAVAILABLE',
+        },
+        null,
+        2
+      ) + '\n'
     );
     context.diagnostic(proof);
   }
@@ -249,7 +322,7 @@ void test('Merge PostgreSQL failures survive churn and a replacement runner', { 
   const stores = { urlEnv: 'FACTORY_FAILURE_TEST_URL' };
   const runFailure = async (operation, operationId, reason, role, action) => {
     db.setMode(reason);
-    const pool = createFactoryPool(stores, { root });
+    const pool = createFactoryPool(stores, { root, operation: 'Save result evidence' });
     try {
       await assert.rejects(
         observeMergeStore(root, attempt, operation, () => mergeStoreContext({ role }, () => action(pool)), {
@@ -291,6 +364,8 @@ void test('Merge PostgreSQL failures survive churn and a replacement runner', { 
   assert.deepEqual(opening.coordination, { status: 'matched', operationId: checkpoint });
   assert.equal(exhausted.category, 'pool-timeout');
   assert.equal(exhausted.role, 'artifact');
+  assert.equal(exhausted.databaseOperation, 'Save result evidence');
+  assert.ok(Number.isFinite(exhausted.waitMs) && exhausted.waitMs >= 4900);
   assert.ok(exhausted.totalCount > 0 && exhausted.idleCount === 0);
   assert.equal(exhausted.coordination.status, 'unmatched');
   assert.deepEqual(

@@ -1,5 +1,19 @@
 import assert from 'node:assert/strict';
 
+async function dragSidebarIssue(page, issue, destination) {
+  await destination.scrollIntoViewIfNeeded();
+  await issue.hover({ position: { x: 14, y: 14 } });
+  const source = await issue.boundingBox();
+  const target = await destination.boundingBox();
+  assert.ok(source);
+  assert.ok(target);
+  await page.mouse.down();
+  await page.mouse.move(source.x + 30, source.y + 14, { steps: 4 });
+  await page.mouse.move(target.x + 15, target.y + 14, { steps: 8 });
+  await page.mouse.move(target.x + 16, target.y + 14);
+  await page.mouse.up();
+}
+
 export async function flowIssueFoldersBrowserChecks(page, issueId, folder) {
   const sidebar = page.locator('#issue-list');
   const member = () => sidebar.locator(`#open-issues [data-issue="${issueId}"]`);
@@ -10,7 +24,7 @@ export async function flowIssueFoldersBrowserChecks(page, issueId, folder) {
         has: page.locator(`[data-folder="${name}"]`),
       })
       .last();
-  const target = 'Drag destination';
+  const target = 'Sidebar folder drag destination';
   const drops = [];
   const track = (request) => {
     if (!request.url().endsWith('/api/flow-action') || request.method() !== 'POST') return;
@@ -66,7 +80,7 @@ export async function flowIssueFoldersBrowserChecks(page, issueId, folder) {
     const selected = new URL(page.url()).searchParams.get('issue');
     const wording = page.locator('#request-form [name="wording"]');
     await wording.fill('Unsaved wording stays here during a folder move.');
-    await member().dragTo(destination);
+    await dragSidebarIssue(page, member(), destination);
     await group(target).locator(`[data-issue="${issueId}"]`).waitFor();
     assert.equal(new URL(page.url()).searchParams.get('issue'), selected);
     assert.equal(await wording.inputValue(), 'Unsaved wording stays here during a folder move.');
@@ -75,7 +89,7 @@ export async function flowIssueFoldersBrowserChecks(page, issueId, folder) {
 
     await page.goto(new URL('/?issue=' + issueId, page.url()).href);
     await member().waitFor();
-    await member().dragTo(group(folder).locator('[data-issue-folder-drop]'));
+    await dragSidebarIssue(page, member(), group(folder).locator('[data-issue-folder-drop]'));
     await group(folder).locator(`[data-issue="${issueId}"]`).waitFor({ timeout: 15000 });
     await group(folder).locator(`a[data-folder="${folder}"]`).click();
     assert.equal(new URL(page.url()).searchParams.get('folder'), folder);

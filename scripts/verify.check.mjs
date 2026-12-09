@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { availableParallelism, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { gitFixture } from './git-fixture.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
@@ -1078,33 +1078,28 @@ test('stack verification saves its first failure and keeps the original source a
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   Object.assign(manifest.scripts, { 'test:factory': 'node factory-fixture.mjs', build: 'node index.js' });
   writeFileSync(manifestPath, JSON.stringify(manifest));
-  writeFileSync(
-    join(root, 'factory-fixture.mjs'),
-    "import { writeFileSync } from 'node:fs'; writeFileSync('factory-started', process.env.TIMEY_FACTORY_TEST_CONCURRENCY || '');"
-  );
   const release = join(root, '.issues/release');
   const installed = join(dependencies, 'version.txt');
   writeFileSync(installed, 'original');
   writeFileSync(
-    join(root, 'scripts/flow-browser.mjs'),
+    join(root, 'factory-fixture.mjs'),
     `import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-if (process.argv[2] === '--ci-part=1a-inbox') {
-  const view = { instructions: 'If a local-server check fails with listen EPERM or listen EACCES, request native execution permission.', code: 'PREFLIGHT_LISTENER' };
-  assert.fail('Work did not finish and pause the route.\\n' + JSON.stringify(view));
-}
-if (process.argv[2] === '--ci-part=1b') {
-  const deadline = Date.now() + 15000;
-  while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);
-  assert.ok(existsSync(${JSON.stringify(release)}), 'Repair did not start while this check waited.');
-  assert.match(readFileSync('index.js', 'utf8'), /baseline/);
-  assert.equal(readFileSync('node_modules/version.txt', 'utf8'), 'original');
-  if (${availableParallelism() >= 4}) {
-    while (!existsSync('factory-started') && Date.now() < deadline) await delay(25);
-    assert.equal(readFileSync('factory-started', 'utf8'), '${Math.floor(availableParallelism() / 2)}');
-  }
-}`
+const deadline = Date.now() + 15000;
+while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);
+assert.ok(existsSync(${JSON.stringify(release)}), 'Repair did not start while this check waited.');
+assert.match(readFileSync('index.js', 'utf8'), /baseline/);
+assert.equal(readFileSync('node_modules/version.txt', 'utf8'), 'original');
+`
+  );
+  writeFileSync(
+    join(root, 'scripts/flow-browser.mjs'),
+    `import assert from 'node:assert/strict';
+assert.deepEqual(process.argv.slice(2), ${JSON.stringify(flowBrowserSmokeArgs.slice(1))});
+const view = { instructions: 'If a local-server check fails with listen EPERM or listen EACCES, request native execution permission.', code: 'PREFLIGHT_LISTENER' };
+assert.fail('Work did not finish and pause the route.\\n' + JSON.stringify(view));
+`
   );
   git('add', '.');
   git('commit', '-qm', 'stack fixture');
@@ -1112,7 +1107,6 @@ if (process.argv[2] === '--ci-part=1b') {
   const tree = git('rev-parse', 'HEAD^{tree}');
   const notice = Promise.withResolvers();
   const controller = new AbortController();
-  t.after(() => controller.abort());
   const execution = runStackVerification(
     { signal: controller.signal, onProgress() {} },
     { checkout: realpathSync(root), base: head },
@@ -1122,29 +1116,36 @@ if (process.argv[2] === '--ci-part=1b') {
     undefined,
     notice.resolve
   );
-  const failure = await Promise.race([notice.promise, execution]);
-  const first = JSON.parse(readFileSync(failure.verificationFailure.summaries[0], 'utf8'));
-  assert.deepEqual([first.revision, first.snapshot_tree, first.base], [head, tree, head]);
-  assert.deepEqual(
-    first.checks.map(({ name }) => name),
-    ['flow-browser-1']
-  );
-  assert.match(readFileSync(first.checks[0].log, 'utf8'), /Work did not finish and pause the route/);
-  writeFileSync(join(root, 'index.js'), 'console.log("repaired");\n');
-  git('add', 'index.js');
-  git('commit', '-qm', 'repair');
-  writeFileSync(installed, 'replaced');
-  writeFileSync(release, '');
+  const stopped = execution.catch((error) => error);
+  try {
+    const failure = await Promise.race([notice.promise, stopped]);
+    assert.match(failure.message, /A local check failed while the full suite was running/);
+    const first = JSON.parse(readFileSync(failure.verificationFailure.summaries[0], 'utf8'));
+    assert.deepEqual([first.revision, first.snapshot_tree, first.base], [head, tree, head]);
+    assert.deepEqual(
+      first.checks.map(({ name }) => name),
+      ['browser']
+    );
+    assert.match(readFileSync(first.checks[0].log, 'utf8'), /Work did not finish and pause the route/);
+    writeFileSync(join(root, 'index.js'), 'console.log("repaired");\n');
+    git('add', 'index.js');
+    git('commit', '-qm', 'repair');
+    writeFileSync(installed, 'replaced');
+    writeFileSync(release, '');
 
-  await assert.rejects(execution, (error) => {
-    const report = JSON.parse(readFileSync(error.verificationFailure.summaries[0], 'utf8'));
-    assert.deepEqual([report.revision, report.snapshot_tree, report.base], [head, tree, head]);
-    const laterBrowser = report.checks.find(({ name }) => name === 'flow-browser-1b');
-    assert.equal(laterBrowser.passed, true, readFileSync(laterBrowser.log, 'utf8'));
-    assert.equal(report.checks.find(({ name }) => name === 'build').passed, true);
-    assert.equal(report.passed, false);
-    return true;
-  });
+    await assert.rejects(execution, (error) => {
+      const report = JSON.parse(readFileSync(error.verificationFailure.summaries[0], 'utf8'));
+      assert.deepEqual([report.revision, report.snapshot_tree, report.base], [head, tree, head]);
+      const factory = report.checks.find(({ name }) => name === 'factory');
+      assert.equal(factory.passed, true, readFileSync(factory.log, 'utf8'));
+      assert.equal(report.checks.find(({ name }) => name === 'build').passed, true);
+      assert.equal(report.passed, false);
+      return true;
+    });
+  } finally {
+    controller.abort();
+    await stopped;
+  }
 });
 
 test('failed checks print assertion details for every failed test in the CI console', (t) => {

@@ -1817,6 +1817,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const master = progressMaster(issue);
       const locked = master && !master.subIssueOrder;
       const selected = issue.id === state.issueId;
+      const dragSelection = sidebarDrag.isSelected(issue.id) ? ' data-drag-selected' : '';
       const row = sidebarIssueLink({
         href: `?issue=${encodeURIComponent(issue.id)}`,
         title: issue.title,
@@ -1827,6 +1828,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         className: selected ? ' selected' : '',
         attributes:
           sidebarIssueDragAttributes(issue) +
+          ` data-issue-folder="${escape(issue.folder || '')}"${dragSelection}` +
           (subIssue ? ' data-sub-issue' : '') +
           (selected ? ' aria-current="page"' : ''),
       });
@@ -1953,9 +1955,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small></div>${list}</section>`;
   }
 
-  function canMoveSidebarIssue(id, target) {
+  function isSidebarIssueDraggable(issue) {
+    return issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock;
+  }
+
+  function canMoveSidebarIssue(id, target, issues = state.index.issues) {
     if (githubIssues.isGitHubRow(id)) return !target?.issueBossBatchDrop && githubIssues.canDrop(target);
-    const issue = state.index.issues.find((row) => row.id === id);
+    const issue = issues.find((row) => row.id === id);
     if (state.pending || !issue) return false;
     if (target?.issueBossBatchDrop) return Boolean(issue.bossBatchAssignable && target.issueBossBatchDrop !== id);
     if (!target && issue.bossBatchAssignable) return true;
@@ -1965,15 +1971,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const folder = target.issueFolderDrop;
     if (folder && githubRepository(folder)) return !issue.folderLocked;
     if (issue.status === 'closed') return false;
-    if (target.issueNightDrop !== undefined) return projectHome.canAddNightIssue(id);
-    if (target.issueMasterDrop) return canAttachSidebarIssue(issue, target.issueMasterDrop);
+    if (target.issueNightDrop !== undefined) return projectHome.canAddNightIssue(issue.id);
+    if (target.issueMasterDrop) return canAttachSidebarIssue(issue, target.issueMasterDrop, issues);
     return (
       Boolean(folder) && (issue.masterId || issue.folder !== folder) && (!issue.folderLocked || issue.folder === folder)
     );
   }
 
-  function canAttachSidebarIssue(issue, masterId) {
-    const master = state.index.issues.find((row) => row.id === masterId);
+  function canAttachSidebarIssue(issue, masterId, issues = state.index.issues) {
+    const master = issues.find((row) => row.id === masterId);
     return (
       master?.isMaster &&
       master.id !== issue.id &&
@@ -1983,6 +1989,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       !issue.isMaster &&
       master.folder === issue.folder
     );
+  }
+
+  function canMoveSidebarIssueGroup(ids, target, issues = state.index.issues) {
+    if (!target.issueFolderDrop && !target.issueMasterDrop) return false;
+    return ids.every((id) => {
+      const issue = issues.find((row) => row.id === id);
+      return issue && isSidebarIssueDraggable(issue) && canMoveSidebarIssue(id, target, issues);
+    });
   }
 
   async function moveSidebarIssue(issueId, target) {
@@ -1995,12 +2009,20 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       return githubIssues.reviewMove({ folder, issueIds });
     }
     if (target.issueNightDrop !== undefined) return projectHome.addNightIssue(issueId);
-    const issue = state.index.issues.find((row) => row.id === issueId);
-    const master = state.index.issues.find((row) => row.id === target.issueMasterDrop);
-    const source = state.index.issues.find((row) => row.id === issue.masterId);
-    let result;
+    const result = await applySidebarIssueMove(issueId, target, state.index.issues);
+    if (!result) return;
+    const master = result.issues.find((row) => row.id === target.issueMasterDrop);
+    await refreshSidebarIssueMove(folder);
+    toast(master ? `Attached issue to ${master.title}.` : `Moved issue to ${folder}.`);
+  }
+
+  function applySidebarIssueMove(issueId, target, issues) {
+    const folder = target.issueFolderDrop;
+    const issue = issues.find((row) => row.id === issueId);
+    const master = issues.find((row) => row.id === target.issueMasterDrop);
+    const source = issues.find((row) => row.id === issue.masterId);
     if (source) {
-      result = await action(
+      return action(
         'move-grouped-issue',
         {
           issueId: source.id,
@@ -2012,8 +2034,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         },
         { global: true }
       );
-    } else if (master) {
-      result = await action(
+    }
+    if (master) {
+      return action(
         'folder-attach',
         {
           issueId: master.id,
@@ -2022,13 +2045,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         },
         { global: true }
       );
-    } else {
-      result = await action('folder', { issueId, revision: issue.flowRevision, folder }, { global: true });
     }
-    if (!result) return;
-    if (folder) sidebarCollapsedFolders().delete(folder);
-    await load(true);
-    toast(master ? `Attached issue to ${master.title}.` : `Moved issue to ${folder}.`);
+    return action('folder', { issueId, revision: issue.flowRevision, folder }, { global: true });
   }
 
   async function changeBossBatchMembership(action, batchIssueId, issueId) {
@@ -2052,10 +2070,40 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
-  window.createIssueFolderDrag({
+  function refreshSidebarIssueMove(folder) {
+    if (folder) sidebarCollapsedFolders().delete(folder);
+    return load(true);
+  }
+
+  async function moveSidebarIssueGroup(ids, target) {
+    const folder = target.issueFolderDrop;
+    if (folder && githubRepository(folder)) return githubIssues.reviewMove({ folder, issueIds: ids });
+    const moved = [];
+    let issues = state.index.issues;
+    for (const id of ids) {
+      if (!canMoveSidebarIssueGroup([id], target, issues)) break;
+      const result = await applySidebarIssueMove(id, target, issues);
+      if (!result) break;
+      moved.push(id);
+      issues = result.issues;
+    }
+    if (moved.length) await refreshSidebarIssueMove(folder);
+    if (moved.length === ids.length) {
+      const master = issues.find((row) => row.id === target.issueMasterDrop);
+      const count = ids.length === 1 ? 'issue' : `${ids.length} issues`;
+      toast(master ? `Attached ${count} to ${master.title}.` : `Moved ${count} to ${folder}.`);
+    }
+    return moved;
+  }
+
+  const sidebarDrag = window.createIssueFolderDrag({
     list: $('app'),
+    sidebar: $('issue-list'),
+    review: $('github-issue-move-review'),
     canMove: canMoveSidebarIssue,
+    canMoveGroup: canMoveSidebarIssueGroup,
     move: moveSidebarIssue,
+    moveGroup: moveSidebarIssueGroup,
     dragging: (id) => {
       state.draggedIssueId = id;
     },
