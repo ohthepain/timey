@@ -19,7 +19,7 @@ import {
   prRepairPaths,
   prRepairRecordPath,
 } from './verify-ci-suites.mjs';
-import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
 import {
   browserFixtureArgs,
   ciResultEnvironment,
@@ -84,7 +84,9 @@ const isBrowserCheck = (name) =>
 const sourceEnv = { ...process.env };
 const localResults = sourceEnv.TIMEY_FACTORY_LOCAL_RESULTS;
 const coverageOutput = ciSuite && sourceEnv.TIMEY_CI_COVERAGE_OUTPUT;
-const firstFailure = stackBrowserParts.length && sourceEnv.TIMEY_FACTORY_FIRST_FAILURE;
+const firstFailure = sourceEnv.TIMEY_FACTORY_FIRST_FAILURE;
+const retainInvocation = firstFailure || stackBrowserParts.length > 0 || bossBrowserPreflight;
+const deliveryCases = { browser: flowBrowserSmokeCases };
 let savedFirstFailure = false;
 const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
@@ -120,7 +122,7 @@ const report = {
   phases: [],
   checks: [],
   ...(ciSuite ? { ciSuite } : {}),
-  ...(stackBrowserParts.length && { invocation: [process.execPath, ...process.argv.slice(1)] }),
+  ...(retainInvocation && { invocation: [process.execPath, ...process.argv.slice(1)] }),
 };
 let failure = false;
 const cancellation = new AbortController();
@@ -214,7 +216,7 @@ function assessSelectedCheck(name, result, selected, output) {
 
 function missingSelectedCases(name, selected, output) {
   if (!selected?.length) return [];
-  const passed = preflightBrowser(name)
+  const passed = isBrowserCheck(name)
     ? flowResults(join(browserOutputFor(browserOutput, name), 'flow'))
         .filter(({ status }) => status === 'passed')
         .map(({ name }) => name)
@@ -361,7 +363,7 @@ function verificationCommands() {
       ]
     : [];
   const commands = {
-    browser: ['pnpm', 'run', 'test:browser'],
+    browser: [process.execPath, ...flowBrowserSmokeArgs],
     'flow-browser': flowVerificationCommand(),
     'timey-browser': [process.execPath, '--test', 'scripts/timey-factory-return.check.mjs'],
     factory: factoryVerificationCommand(),
@@ -417,7 +419,8 @@ async function runDeliveryChecks() {
   } else {
     await browsers;
   }
-  for (const [name, command, ...args] of commands) await run(name, command, args);
+  for (const [name, command, ...args] of commands)
+    await run(name, command, args, { expectedCases: deliveryCases[name] });
 }
 
 async function runBatchDeliveryChecks() {

@@ -138,6 +138,11 @@ export const flowBrowserScenarioNames = {
   '--delayed-delete': proposalsCheck,
 };
 
+const smokeSelectors = ['--workspace-open', '--capture-folder-issue'];
+
+export const flowBrowserSmokeArgs = ['scripts/flow-browser.mjs', ...smokeSelectors];
+export const flowBrowserSmokeCases = smokeSelectors.map((flag) => flowBrowserScenarioNames[flag]);
+
 export const flowBrowserCiParts = new Set([
   '--ci-part=1',
   '--ci-part=1a',

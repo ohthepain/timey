@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
-import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -54,7 +54,7 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { recoverOwnership } from './factory-ui/stores/recovery.mjs';
 import { createFixerRuntime } from './factory-ui/fixer-runtime.mjs';
-import { bossBrowserChecks, bossStartupCheck, ciSuites, prRepairPaths } from './verify-ci-suites.mjs';
+import { bossBrowserChecks, bossStartupCheck, prRepairPaths } from './verify-ci-suites.mjs';
 import { formatArgs } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 
@@ -1383,7 +1383,6 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
   const checks = fixtureSuiteCommands(checkout, base, changed).map(([name, ...command]) => {
     const log = join(directory, name + '.log');
     writeFileSync(log, 'Disposable verification completed\n');
-    const flowPart = ciSuites[name]?.flowPart;
     const preflight = bossBrowserChecks.some(([check]) => check === name);
     return {
       name,
@@ -1392,7 +1391,9 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
       ...completion,
       ...(command[0] === 'skipped' ? { skipped: true } : { exit: 0 }),
       ...(preflight && { expectedCases: ['fixture scenario'], runnerCommand: command }),
-      ...((flowPart || preflight) && { artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)] }),
+      ...((name === 'browser' || preflight) && {
+        artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)],
+      }),
     };
   });
   const report = {
@@ -1404,7 +1405,6 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
     invocation: [
       process.execPath,
       fileURLToPath(new URL('./verify.mjs', import.meta.url)),
-      '--stack-browser-parts',
       '--base',
       base,
       '--boss-browser-preflight',
@@ -1427,7 +1427,10 @@ function fixtureBrowserArtifact(directory, name, command, head, tree) {
     candidate: { revision: head, tree },
     command: ['node', ...command.slice(1)],
     passed: true,
-    results: [{ name: 'fixture scenario', passed: true }],
+    results: (name === 'browser' ? flowBrowserSmokeCases : ['fixture scenario']).map((name) => ({
+      name,
+      passed: true,
+    })),
   });
   writeFileSync(path, contents);
   return { path, sha256: digest(contents) };
@@ -1457,9 +1460,7 @@ function fixtureSuiteCommands(checkout, base, changed) {
       : []),
     [bossStartupCheck, process.execPath, '--test', 'scripts/factory-header.check.mjs'],
     ...bossBrowserChecks.map(([name]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--project-issues']),
-    ...Object.entries(ciSuites)
-      .filter(([, { flowPart }]) => flowPart)
-      .map(([name, { flowPart }]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--ci-part=' + flowPart]),
+    ['browser', process.execPath, ...flowBrowserSmokeArgs],
     ['factory', 'pnpm', 'run', 'test:factory'],
     ['typecheck', bin('tsc'), '--noEmit'],
     ['tests', bin('vp'), 'test', 'run'],
@@ -1796,10 +1797,10 @@ const protectedRetryCases = [
     reuses: true,
   },
   {
-    title: 'reruns when a browser shard loses its results artifact',
+    title: 'reruns when the browser smoke check loses its results artifact',
     beforeRetry(_t, { report }) {
       const { checks } = JSON.parse(readFileSync(report.path, 'utf8'));
-      rmSync(checks.find(({ name }) => ciSuites[name]?.flowPart).artifacts[0].path);
+      rmSync(checks.find(({ name }) => name === 'browser').artifacts[0].path);
     },
   },
   {

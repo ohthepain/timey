@@ -722,11 +722,19 @@ async function check(name, run) {
     timing.elapsedMs = Math.round(performance.now() - started);
     timing.passed = true;
     results.push({ name, passed: true, startedAt, elapsedMs: timing.elapsedMs });
-    console.log('PASS ' + name);
+    console.log('PASS browser scenario: ' + name);
   } catch (error) {
     timing.elapsedMs = Math.round(performance.now() - started);
     timing.passed = false;
-    results.push({ name, passed: false, startedAt, elapsedMs: timing.elapsedMs, error: error.stack });
+    timing.failureKind = error.name === 'TimeoutError' ? 'timeout' : 'error';
+    results.push({
+      name,
+      passed: false,
+      startedAt,
+      elapsedMs: timing.elapsedMs,
+      failureKind: timing.failureKind,
+      error: error.stack,
+    });
     console.error('FAIL ' + name);
     throw error;
   } finally {
@@ -2102,6 +2110,7 @@ try {
   const description =
     'Understand why the save button loses text\nDone: The text survives a reload.\nProof: Retained saved text.\nKnown facts: The problem occurs after refresh.\nConstraints: Reproduce before changing code.';
   await check(captureFolderIssueCheck, async () => {
+    ensureFixtureLifecycle();
     const executionCount = logs.execution.length;
     await page.goto('/');
     await page.locator('#new-folder').click();

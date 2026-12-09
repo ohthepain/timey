@@ -231,23 +231,30 @@ The Verify workflow runs factory checks in **Non-browser tests 1** through
 restart, repair and delivery checks lead the third shard so failures in that area
 appear early in a smaller, isolated run.
 
-The Verify workflow runs five Flow browser shards. **Flow browser 5**
-(`--ci-part=1a-workspace`) ends with archiving closed issues.
-**Flow browser 1** (`--ci-part=1a-inbox`) starts with the
-server heap check and keeps Inbox and investigation scenarios in order. Separate
-jobs give each part its own deadline with CI coverage enabled. Use
-`--ci-part=1a` to replay both parts in their original order.
-**Flow browser 2** (`--ci-part=1b`) keeps Project Discuss, Night Run, and
-the dependent discussion scenarios in their original order. **Flow browser 3**
-(`--ci-part=2a`) keeps the scenarios that share an issue and worktree together.
-**Flow browser 4** (`--ci-part=2b`)
-starts at the Issue Results scenario, which creates its own issue.
-`--ci-part=1` and `--ci-part=2` replay their respective pairs in order.
-The browser runner logs each scenario before it starts so a shard deadline
-identifies where progress stopped. The aggregate `test` check requires all jobs
-and combines evidence for the same candidate.
+Verify requires the Factory browser smoke check and the Timey browser check.
+The Factory smoke opens the workspace, checks that opening starts no work, and
+captures an issue from a folder. The required `test` job verifies that both smoke
+scenarios passed on the exact candidate.
 
-Each hosted Flow browser job uploads `verify-browser-timings-<suite>-<attempt>`
+The scheduled and manually dispatched **Factory browser regression** workflow runs
+all five Flow shards independently. The suite IDs map to these runner parts.
+
+| Suite                      | Runner part              |
+| -------------------------- | ------------------------ |
+| `flow-browser-1-workspace` | `--ci-part=1a-workspace` |
+| `flow-browser-1`           | `--ci-part=1a-inbox`     |
+| `flow-browser-1b`          | `--ci-part=1b`           |
+| `flow-browser-2`           | `--ci-part=2a`           |
+| `flow-browser-2b`          | `--ci-part=2b`           |
+
+Run `node scripts/verify.mjs --stack-browser-parts --base <revision>` to
+require the five ordered shards locally. A shard stops at its first failing
+scenario. Count only observed failures. The result and timing files label
+Playwright timeout errors as `timeout` and other exceptions as `error`.
+A timeout points to the wait that expired. Use the trace and server log to check
+whether the action completed late or never reached the expected state.
+
+Each hosted regression shard uploads `verify-browser-timings-<suite>-<attempt>`
 with the tested revision and tree, dependency and browser install durations, the
 shard's elapsed time, and scenario offsets, durations, and outcomes. The runner saves at scenario start and end
 outside Verify's disposable checkout. A partial record keeps earlier timings and
@@ -865,15 +872,11 @@ base and snapshot mode; a failed or unavailable check remains a failure/blocker.
 The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
-Stacked Work runs the same five Flow browser shards as GitHub Actions. Each
-shard gets its own browser project, deadline, log, and evidence directory.
-Local Stacked Work uses up to two browser processes and overlaps the Factory
-Node suite with them on machines with at least four logical CPUs. Its Node
-suite uses half the available logical CPUs while the browser checks run.
-After both finish, Verify runs type checking, the app tests, and the build.
-Every shard must pass. Browser fixtures allow Git to use local file remotes and
-exercise GitHub behavior through their fixture providers. The included-issues
-scenario seeds its 101 contributions in bounded store transactions.
+Stacked Work runs the same Factory browser smoke scenarios as Verify.
+Final Boss batch verification also runs its targeted browser preflights.
+The browser fixtures use local Git remotes and simulate GitHub behavior.
+The included-issues scenario in the broad suite seeds its 101 contributions
+in bounded store transactions.
 The Boss batch delivery and recovery cases run in
 separate Node processes in the aggregate suite. The original
 `scripts/boss-batch.check.mjs` entry point still runs both groups and accepts
@@ -992,7 +995,7 @@ target each block recovery and preserve the edits.
 
 GitHub runs Early checks first. The Factory Node tests run in three jobs.
 Vitest and the build share a separate job. These jobs run alongside the five
-Flow browser shards and the Timey browser job. The required `test` job passes
+Factory browser smoke and the Timey browser job. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
@@ -1352,8 +1355,8 @@ which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
 
 The **JavaScript and TypeScript coverage** table in the Verify run summary
-combines the app Vitest tests, the Factory test shards, all five Flow browser
-shards, and the Timey browser check. Download the `verify-coverage` artifact and
+combines the app Vitest tests, the Factory test shards, Factory browser smoke,
+and the Timey browser check. Download the `verify-coverage` artifact and
 open `index.html` for the file-level report. The artifact also includes LCOV and
 JSON totals. The report counts tracked JavaScript and TypeScript sources in
 `src/`, `domain/`, and `scripts/`, including files the tests never load. It
@@ -1713,16 +1716,19 @@ uncertain creation still requires discovery of the original chat.
 
 ## Browser behavior on the combined candidate
 
-Full verification runs `test:browser` near the start, before the factory/type/unit/build
-checks. It serves the exported candidate’s actual UI assets with disposable data,
+Verification runs the Factory browser smoke before the Factory, type, app test,
+and build checks. The smoke serves the exported candidate's UI assets with disposable data,
 using the pinned Playwright CLI and Chromium, then closes its owned browser session
 and listener. Install its browser with `pnpm exec playwright-cli install-browser chromium`
 (`--with-deps` in Linux CI). Missing tooling or failed interactions fail verification.
 No production issue writes, provider calls, publication or acceptance occur.
 
-Add repeatable interactions to `scripts/flow-browser.mjs` or its focused
-scenario modules. Register each scenario in `scripts/browser-scenario-policy.mjs`
-so Work and delivery can run it by name.
+Keep state transitions, permissions, and persistence assertions in Node checks
+against the owning API or store. Use browser scenarios for behavior that requires
+rendering, navigation, or browser input. Wait for the observable state, response,
+or event that proves the action completed. Register focused browser scenarios in
+`scripts/browser-scenario-policy.mjs` so Work and delivery can replay them by name.
+Use `pnpm run test:browser` to run the broad suite locally.
 
 Raw logs, replay sources and screenshots live beside each verification summary,
 with content hashes. Required browser proof is part of the exact-tree verification

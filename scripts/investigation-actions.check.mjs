@@ -209,7 +209,7 @@ void test('Investigate reads exact-attempt job phases and retained partial Flow 
     elapsedMs: 92,
     completed: false,
     scenarios: [
-      { name: 'first scenario', offsetMs: 30, elapsedMs: 55, passed: true },
+      { name: 'first scenario', offsetMs: 30, elapsedMs: 55, passed: false, failureKind: 'timeout' },
       { name: 'active scenario', offsetMs: 91, elapsedMs: null, passed: null },
     ],
   };
@@ -222,7 +222,7 @@ void test('Investigate reads exact-attempt job phases and retained partial Flow 
       completed_at: '2026-12-05T20:01:30Z',
     },
   ];
-  const job = { id: 237, name: 'Flow browser 4', conclusion: 'failure', labels: ['ubuntu-latest'], steps };
+  const job = { id: 237, name: 'flow-browser-2b', conclusion: 'failure', labels: ['ubuntu-latest'], steps };
   let retained = [artifact];
   const reads = [];
   t.mock.method(globalThis, 'fetch', async (input, options) => {

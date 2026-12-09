@@ -78,7 +78,10 @@ void test('Times only Verify commands and combines Early checks with the repair 
 
 void test('Publishes each Flow browser attempt’s timing file even after verification fails', () => {
   const retained = action.runs.steps.find(({ name }) => name === 'Retain Flow browser timings');
-  assert.equal(retained.if, "always() && startsWith(inputs.suite, 'flow-browser-')");
+  assert.equal(
+    retained.if,
+    "always() && startsWith(inputs.suite, 'flow-browser-') && inputs.suite != 'flow-browser-smoke'"
+  );
   assert.equal(retained.with.name, 'verify-browser-timings-${{ inputs.suite }}-${{ github.run_attempt }}');
   assert.equal(retained.with.path, '.issues/verify-timing/flow-browser.json');
   assert.equal(retained.with['include-hidden-files'], true);
