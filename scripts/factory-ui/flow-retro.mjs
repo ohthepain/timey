@@ -27,7 +27,7 @@ import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { groupClosureProof } from './flow-group-closure.mjs';
 import { retainedGroupAttempt } from './flow-group-proof.mjs';
-import { withMergeOutcome } from './flow-merge-timing.mjs';
+import { confirmedMergeOutcome, withMergeOutcome } from './flow-merge-timing.mjs';
 import {
   closeDeliveryReference,
   readRetroEvidence,
@@ -126,23 +126,6 @@ function linkedMergeAttempt(entry) {
 
 function uniqueAttempts(attempts) {
   return [...new Map(attempts.map((entry) => [entry.id, entry])).values()];
-}
-
-async function confirmedMergeOutcome(stores, issueId, { id, mergeTimingTail }) {
-  if (![stores, mergeTimingTail?.length].every(Boolean)) return;
-  const key = 'operations/' + encodeURIComponent('finish-' + id);
-  const receipt = await stores.coordination.get(key).catch(() => undefined);
-  return mergeConfirmationOutcome(receipt?.value, issueId, id);
-}
-
-function mergeConfirmationOutcome(receipt, issueId, attemptId) {
-  if (receipt?.status !== 'confirmed') return;
-  const {
-    owner,
-    result: { status = 'completed' },
-  } = receipt.input;
-  if ([owner.issueId === issueId, owner.attemptId === attemptId].every(Boolean))
-    return { status, confirmedAt: receipt.confirmedAt, observation: receipt.mergeConfirmationObservation };
 }
 
 function isMergeEvidenceAttempt({ kind, evidence = [] }) {
@@ -246,17 +229,20 @@ function exportMergeTimings(root, directory, attempts) {
   }));
 }
 
-function exportMergeTiming(root, directory, { id, evidence = [], mergeTimingTail, confirmedOutcome }, name) {
+function exportMergeTiming(root, directory, attempt, name) {
+  const { evidence = [] } = attempt;
   const file = evidence.find(({ key }) => key === 'mergeTiming');
   if (!file) return { unavailable: 'This Merge attempt has no retained timing evidence.' };
-  return exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, confirmedOutcome });
+  return exportMergeOutcome(root, directory, file, name, attempt);
 }
 
-function exportMergeOutcome(root, directory, file, name, { id, mergeTimingTail, confirmedOutcome }) {
+function exportMergeOutcome(root, directory, file, name, { id, endedAt, mergeTimingTail, confirmedOutcome }) {
   try {
     const report = JSON.parse(readRetroEvidence(root, file));
     requireThat(report.attemptId === id, 'The retained timing does not match the saved Merge attempt.');
-    const timing = mergeTimingTail?.length ? withMergeOutcome(report, mergeTimingTail, confirmedOutcome) : report;
+    const timing = [endedAt, mergeTimingTail].some(Boolean)
+      ? withMergeOutcome({ ...report, endedAt: endedAt ?? report.endedAt }, mergeTimingTail, confirmedOutcome)
+      : report;
     const compact = compactBossPolls(timing);
     return {
       ...writeDiscussionEvidence(directory, name, JSON.stringify(compact, null, 2)),

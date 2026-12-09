@@ -320,6 +320,7 @@ function actionItems(service, runEntries) {
   const assetCleanup = service.assetCleanupResult;
   if (assetCleanup && !current.some(({ id }) => id === assetCleanup.id))
     recent.unshift({ ...assetCleanup, active: false, issues: [] });
+  recent.unshift(...(service.issueDeletionResults || []).map((item) => ({ ...item, active: false, issues: [] })));
   return [...cleanup, ...current, ...recent.slice(0, 40)];
 }
 

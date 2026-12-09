@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { digest, requireThat, writeJson } from './common.mjs';
 import { githubCheckRuns } from './flow-ci-evidence.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { commitIdentity, mergedIdentity } from './flow-merge-identity.mjs';
-import { summarizeMergeTiming } from './flow-merge-timing.mjs';
+import { bossDeliveryTiming, mergeRunnerRevision, summarizeMergeTiming } from './flow-merge-timing.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
 import { retainFlowEvidence } from './stores/flow-evidence.mjs';
 
@@ -33,32 +34,45 @@ function fileEvidence(key, label, path) {
 }
 
 function timingIntervals({ intervals = [] } = {}) {
-  return intervals.filter(({ phase }) => phase !== 'unattributed');
+  return intervals.filter(({ phase, scope }) => phase !== 'unattributed' && scope !== 'delivery');
 }
 
-function writeTimingCheckpoint(path, attempt, resumedAt, live = {}) {
-  const { startedAt = attempt.startedAt ?? null, observedUntil = resumedAt, finishedAt = resumedAt } = live;
-  writeJson(
-    path,
-    summarizeMergeTiming({
-      ...live,
-      attemptId: attempt.id,
-      startedAt,
-      observedUntil,
-      finishedAt,
-      intervals: timingIntervals(live),
-    })
-  );
-}
-
-function recoverTiming(folder, attempt, resumedAt) {
+function recoverTiming(folder, attempt) {
   const path = join(folder, 'merge-timing.json');
-  const live = timingCheckpoint(join(folder, 'merge-timing-live.json'), attempt.id);
+  const livePath = join(folder, 'merge-timing-live.json');
   const saved = timingCheckpoint(path, attempt.id);
-  if (!saved) writeTimingCheckpoint(path, attempt, resumedAt, live);
-  const exported = new Set(timingIntervals(saved).map(({ id }) => id));
-  const tail = saved ? timingIntervals(live).filter(({ id }) => !exported.has(id)) : [];
-  return { file: fileEvidence('mergeTiming', 'Merge timing', path), tail };
+  let exported = saved;
+  let live = timingCheckpoint(livePath, attempt.id) ??
+    saved ?? {
+      attemptId: attempt.id,
+      startedAt: attempt.startedAt ?? null,
+    };
+  return {
+    checkpoint({ intervals, observedUntil, ...metadata }) {
+      live = summarizeMergeTiming({
+        ...live,
+        ...metadata,
+        observedUntil,
+        finishedAt: observedUntil,
+        intervals: [...timingIntervals(live), ...intervals],
+      });
+      writeJson(livePath, live);
+    },
+    retain() {
+      // The saved file may already be referenced by an operation or manifest.
+      if (!saved) {
+        writeJson(path, live);
+        exported = live;
+      }
+      return fileEvidence('mergeTiming', 'Merge timing', path);
+    },
+    tail() {
+      const byId = new Map(exported?.intervals.map((interval) => [interval.id, interval]));
+      return live.intervals.filter(
+        (interval) => interval.phase !== 'unattributed' && !isDeepStrictEqual(byId.get(interval.id), interval)
+      );
+    },
+  };
 }
 
 async function commitDetails(provider, workspace, commit) {
@@ -107,7 +121,7 @@ async function recoverReceipt(flows, flow, workspace, folder, result, attempt) {
   const path = join(folder, 'delivery-receipt.json');
   const saved = readCheckpoint(path);
   if (matchesReceipt(saved, candidate, delivered, comparisonTarget))
-    return { comparisonTarget, path, checks: saved.checks };
+    return { candidate, comparisonTarget, path, checks: saved.checks };
   const pr = await lookupFlowPR(provider, workspace.branch, result.pr, { metadataOnly: true });
   requireRecoveredPR(pr, result);
   const { checks } = await provider.ready(pr, workspace.branch, head);
@@ -120,7 +134,7 @@ async function recoverReceipt(flows, flow, workspace, folder, result, attempt) {
     ...(flow.bossBatch && { bossContributions: result.bossContributions ?? flow.bossContributions }),
   };
   writeJson(path, recoveredReceiptProof(flows.service.root, flow, result, receipt, attempt));
-  return { comparisonTarget, path, checks };
+  return { candidate, comparisonTarget, path, checks };
 }
 
 function recoveredReceiptProof(root, flow, result, receipt, attempt) {
@@ -133,31 +147,74 @@ function recoveredReceiptProof(root, flow, result, receipt, attempt) {
 function recoverResult(flows, flow, folder, result, attempt) {
   const workspace = flowWorkspace(flows.service, flow);
   if (result.deliveryReceipt || !workspace?.branch) return result;
-  return recoverReceipt(flows, flow, workspace, folder, result, attempt).then(({ comparisonTarget, path, checks }) => ({
-    ...result,
-    target: comparisonTarget,
-    checks,
-    deliveryReceipt: fileEvidence('deliveryReceipt', 'Candidate delivery receipt', path),
-  }));
+  return recoverReceipt(flows, flow, workspace, folder, result, attempt).then(
+    ({ candidate, comparisonTarget, path, checks }) => ({
+      ...result,
+      tree: candidate.tree,
+      target: comparisonTarget,
+      checks,
+      deliveryReceipt: fileEvidence('deliveryReceipt', 'Candidate delivery receipt', path),
+    })
+  );
 }
 
-function recoveryInterval(owner, phase, startedAt, finishedAt) {
-  return { attemptId: owner.attemptId, id: owner.attemptId + ':recovery:' + phase, phase, startedAt, finishedAt };
+function recoveryInterval(owner, phase, identity, startedAt, finishedAt) {
+  return {
+    ...identity,
+    attemptId: owner.attemptId,
+    id: owner.attemptId + ':recovery:' + phase + ':' + startedAt,
+    phase,
+    startedAt,
+    finishedAt,
+    runnerRevision: mergeRunnerRevision,
+  };
+}
+
+function recoveredDeliveryTiming(issueId, { batchDelivery, bossContributions }) {
+  if (batchDelivery && bossContributions?.length)
+    return bossContributions.map((contribution) =>
+      bossDeliveryTiming(contribution.id, issueId, contribution, batchDelivery)
+    );
+}
+
+function recoveredEvidence(outcome, result, file) {
+  return [
+    ...(outcome.evidence ?? []).filter(({ key }) => !['mergeTiming', 'deliveryReceipt'].includes(key)),
+    file,
+    ...[result.deliveryReceipt].filter(Boolean),
+  ];
+}
+
+function receiptObservation(result) {
+  return { tree: result.tree, receiptSha256: result.deliveryReceipt?.sha256 };
 }
 
 export async function retainRecoveredMergeEvidence(flows, stores, flow, owner, outcome) {
   const { root } = flows.service;
   const resumedAt = now();
   const folder = recoveryFolder(root, owner.attemptId);
-  const { file, tail } = recoverTiming(folder, outcome, resumedAt);
-  const attempt = { ...outcome, evidence: [...(outcome.evidence ?? []), file] };
+  const timing = recoverTiming(folder, outcome);
+  const identity = { revision: outcome.result.head, tree: outcome.result.tree, pr: outcome.result.pr };
+  const interval = (phase, start, finish, details = {}) =>
+    recoveryInterval(owner, phase, { ...identity, ...details }, start, finish);
+  const receiptPhase = 'delivery-receipt-recovery';
+  timing.checkpoint({
+    observedUntil: resumedAt,
+    intervals: [interval('confirmation-resume', resumedAt, resumedAt), interval(receiptPhase, resumedAt, null)],
+  });
+  const attempt = { ...outcome, evidence: [...(outcome.evidence ?? []), timing.retain()] };
   const result = await recoverResult(flows, flow, folder, outcome.result, attempt);
-  const evidence = [
-    ...(outcome.evidence ?? []).filter(({ key }) => !['mergeTiming', 'deliveryReceipt'].includes(key)),
-    file,
-  ];
-  if (result.deliveryReceipt) evidence.push(result.deliveryReceipt);
+  const receiptAt = now();
+  const bossDelivery = recoveredDeliveryTiming(owner.issueId, result);
+  timing.checkpoint({
+    observedUntil: receiptAt,
+    bossDelivery,
+    intervals: [interval(receiptPhase, resumedAt, receiptAt, receiptObservation(result))],
+  });
+  const file = timing.retain();
+  const evidence = recoveredEvidence(outcome, result, file);
   const savingAt = now();
+  timing.checkpoint({ observedUntil: savingAt, intervals: [interval('result-evidence-saving', savingAt, null)] });
   const evidenceGaps = await retainFlowEvidence(stores, owner.issueId, { evidence, result }, owner.attemptId, owner);
   const required = [file.path, join(folder, 'delivery-receipt.json')];
   requireThat(
@@ -165,11 +222,9 @@ export async function retainRecoveredMergeEvidence(flows, stores, flow, owner, o
     'The recovered Merge receipt or timing could not be retained.'
   );
   const savedAt = now();
-  const mergeTimingTail = [
-    ...tail,
-    recoveryInterval(owner, 'confirmation-resume', resumedAt, resumedAt),
-    recoveryInterval(owner, 'result-evidence-saving', savingAt, savedAt),
-    recoveryInterval(owner, 'result-confirmation', savedAt, null),
-  ];
-  return { ...outcome, result, evidence, evidenceGaps, mergeTimingTail };
+  timing.checkpoint({
+    observedUntil: savedAt,
+    intervals: [interval('result-evidence-saving', savingAt, savedAt), interval('result-confirmation', savedAt, null)],
+  });
+  return { ...outcome, result, evidence, evidenceGaps, mergeTimingTail: timing.tail() };
 }

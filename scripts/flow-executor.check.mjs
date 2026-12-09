@@ -3658,10 +3658,17 @@ for (const thrown of [false, true])
 test('external merge reconciliation records GitHub facts without manufacturing verification or acceptance', async (t) => {
   const f = mergeFixture(t, { merged: true });
   await f.run('understand');
-  const result = await f.run('merge');
+  const result = await f.run('merge', { attempts: [{ id: 'stopped-attempt', status: 'stopped' }] });
   assert.equal(result.result.alreadyMerged, true);
   assert.equal(result.result.revision, 'actual-merge');
   assert.match(result.summary, /Acceptance remains separate/);
+  const timing = retainedMergeTiming(result);
+  assert.equal(timing.resumedFromAttemptId, 'stopped-attempt');
+  assert.equal(timing.previousStatus, 'stopped');
+  const [resume] = timing.intervals.filter(({ phase }) => phase === 'confirmation-resume');
+  assert.equal(resume.fromAttemptId, 'stopped-attempt');
+  assert.equal(resume.revision, result.result.head);
+  assert.equal(resume.tree, result.result.tree);
   assert.deepEqual(
     f.observations.map(({ operation }) => operation),
     ['ready']
@@ -5156,7 +5163,9 @@ for (const change of ['none', 'manual Stop', 'unrelated edit', 'PR head', 'targe
     const originalTiming = first.evidence.find(({ key }) => key === 'mergeTiming');
     const originalBytes = readFileSync(originalTiming.path);
     const originalReport = JSON.parse(originalBytes);
-    assert.ok(originalReport.intervals.some(({ phase, elapsedMs }) => phase === 'unattributed' && elapsedMs >= 100));
+    assert.ok(
+      originalReport.intervals.some(({ phase, elapsedMs }) => phase === 'publication-lookup' && elapsedMs >= 100)
+    );
     assert.ok(originalReport.intervals.some(({ phase, finishedAt }) => phase === 'repair' && finishedAt));
     t.mock.timers.tick(5000);
 
@@ -5308,7 +5317,7 @@ test('Merge records completed CI separately from readiness, confirmation resume 
   const firstCommand = interval('first-command-start');
   assert.equal(firstCommand.startedAt, at(13));
   assert.equal(report.intervals.filter(({ phase }) => phase === 'first-command-start').length, 1);
-  assert.equal(interval('unattributed').elapsedMs, 13);
+  assert.equal(interval('publication-lookup').elapsedMs, 13);
   const ci = interval('first-ci-completion-observed');
   assert.equal(ci.revision, result.result.head);
   assert.equal(ci.runId, '90');
@@ -5332,6 +5341,7 @@ test('Merge records completed CI separately from readiness, confirmation resume 
   assert.equal(persistence.elapsedMs, 37);
   assert.equal(persistence.revision, firstCommand.revision);
   assert.equal(persistence.mergedRevision, result.result.revision);
+  assert.equal(persistence.receiptSha256, result.result.deliveryReceipt.sha256);
   assert.equal(digest(readFileSync(result.result.deliveryReceipt.path)), result.result.deliveryReceipt.sha256);
   assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
   t.diagnostic(JSON.stringify(report));
@@ -5391,6 +5401,20 @@ for (const transport of ['Git SSH', 'Git HTTPS', 'GitHub API']) {
           attempts: [{ id: 'attempt-2', status: result.status, result: result.result }],
         });
         assert.equal(retried.result.revision, 'actual-merge');
+        if (transport === 'Git SSH') {
+          const waiting = (attempt) =>
+            retainedMergeTiming(attempt).intervals.filter(({ phase }) => phase === 'publication-acknowledgment');
+          const [original] = waiting(result);
+          const [resumed] = waiting(retried);
+          assert.equal(waiting(result).length, 1);
+          assert.equal(waiting(retried).length, 1);
+          assert.equal(original.finishedAt, null);
+          assert.ok(resumed.finishedAt);
+          assert.equal(resumed.startedAt, original.startedAt);
+          assert.equal(resumed.revision, original.revision);
+          assert.equal(resumed.tree, original.tree);
+          assert.equal(resumed.resumedFrom.attemptId, original.attemptId);
+        }
       } else {
         assert.equal(result.result.revision, 'actual-merge');
         assert.deepEqual(state.delays, [1000]);

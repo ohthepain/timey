@@ -98,6 +98,22 @@ across restarts. Counts include failed calls and SDK attempts. Byte totals
 cover complete object downloads and accepted uploads. Requests such as HEAD
 and LIST count as calls and contribute zero object bytes.
 
+Failed conditional uploads with HTTP 409 or 412 count as PUT conflicts.
+Diagnostics show other PUT failures separately. Older failures recorded before
+classification remain in the failed-call total and appear as unclassified.
+
+Each GET started to verify an object after a PUT conflict counts as a conflict
+readback. Readback calls and bytes are subsets of the GET totals. A readback
+counts bytes once the full body downloads, including when digest verification
+later rejects the body. An incomplete download counts as a call with zero
+object bytes.
+
+To assess duplicate uploads, take two snapshots of these totals on the same
+Factory runner and store over a representative period of normal activity.
+Compare the timestamped deltas for PUT conflicts, conflict readback calls,
+and conflict readback bytes against the total PUT calls, GET calls, and
+downloaded bytes in that period.
+
 For packed coordination objects, each S3 Artifact store keeps up to 256 recently
 read bodies within 64 MiB in memory. A later GET sends the cached ETag. If S3
 returns HTTP 304, Factory verifies and uses the cached body and records a
@@ -319,6 +335,14 @@ report and history. For a shared archive move, report checks use the report and
 its revision. Factory still reads the Flow to confirm the result and refresh the
 display. An already confirmed move does not require a second publication.
 
+When Factory accepts a confirmed Permanent Delete from an issue or issue list,
+it closes the dialog and hides the accepted issues while the background Action
+runs. A failed removal returns any surviving issue to the list. Actions shows
+the result of issue removal and of any S3 cleanup released by that deletion.
+The store guards the issue and its affected membership while removing records.
+Legacy shared local artifact removal retains its exclusive reference check.
+Unrelated issue navigation and local notes remain available.
+
 Postgres uses a partial index to find pending operations before Factory checks
 deletion admission. The first admission builds the index concurrently on an
 existing database. Other storage operations can continue while it builds.
@@ -333,8 +357,10 @@ migration. Upgrade all runners that share the store before they read newly
 escaped rows.
 
 Permanent Delete releases the selected issue's indexed S3 references. It queues
-objects with no remaining indexed references. The idle cleanup worker verifies
-surviving shared records and receipts before removing those objects. The worker
+objects with no remaining indexed references. The deletion Action waits for
+the collector to check and remove its queued S3 objects after the issue seal
+is released. A failed object deletion remains queued for the idle collector
+to retry. The collector verifies surviving shared records and receipts. It
 also checks publications and Discuss
 attachments in the current checkout. Publications and attachments on another
 runner have their own local copies. If a reference source is unavailable,
@@ -348,8 +374,8 @@ as they are written. It changes the stored asset counts in the same transaction.
 Delete reads that issue's index and checks only its candidate counts. The
 request uses stored reference metadata for packed issue records and receipts
 when available. It still opens payloads with incomplete metadata and operation
-records whose contents determine which issues they belong to. The request
-completes after queueing zero-count candidates. Shared content and
+records whose contents determine which issues they belong to. The issue
+removal receipt confirms after queueing zero-count candidates. Shared content and
 copies outside the indexed stores remain subject to the worker's ownership
 check. Older issues and issues whose stores moved use the retained-history
 path until a project requires the reference index. Run

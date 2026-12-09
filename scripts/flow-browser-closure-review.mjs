@@ -8,10 +8,12 @@ import {
   withEarlierClosureDate,
 } from './flow-browser-closure-review-fixture.mjs';
 import { removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const noEvidence = 'No verified behaviors were recorded for this closure.';
 const comment = 'Please check whether the shortcut also resumes playback.';
+const bossReason = 'The earlier contribution is already tracked in the original issue.';
 const { repeat, earlier, historical, boss } = closureReviewFixtures;
 const fixtureIds = Object.values(closureReviewFixtures).map(({ id }) => id);
 const closurePanel = (page) => page.locator('#project-review');
@@ -73,7 +75,16 @@ async function closeIssue(page, poll, flows, { id, title, closeWithOutstandingPr
   await page.locator('#close-with-reason').click();
   const dialog = page.getByRole('dialog', { name: 'Close this issue' });
   await dialog.getByLabel('Reason', { exact: true }).selectOption('duplicate');
-  if (closeWithOutstandingProof) await checkOutstandingProof(dialog);
+  if (closeWithOutstandingProof) {
+    await checkOutstandingProof(dialog);
+    const reason = dialog.getByLabel('Reason for closing with outstanding proof (required)');
+    const close = dialog.getByRole('button', { name: 'Close issue', exact: true });
+    assert.equal(await close.isDisabled(), true);
+    await reason.fill('   ');
+    assert.equal(await close.isDisabled(), true);
+    await reason.fill(bossReason);
+    assert.equal(await close.isEnabled(), true);
+  }
   if (previousDay) await withEarlierClosureDate(() => submitClose(dialog));
   else await submitClose(dialog);
   assert.equal(flows.selected(id).closed, true);
@@ -137,15 +148,10 @@ async function archiveAndDelete(page, issue) {
   await row.check();
   await frame.getByRole('button', { name: 'Delete selected', exact: true }).click();
   const deletion = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
-  await deletion.getByRole('button', { name: 'Delete permanently', exact: true }).click();
-  const dismiss = deletion.getByRole('button', { name: 'Dismiss', exact: true });
-  await dismiss.waitFor({ timeout: 60_000 });
-  assert.equal(
-    await deletion.getByRole('status').innerText(),
-    'Deleted 1 issue.',
-    await deletion.locator('#delete-issues-details').innerText()
-  );
-  await dismiss.click();
+  await confirmPermanentDelete(page, deletion);
+  const action = await permanentDeleteAction(page, issue.title, 'completed');
+  await action.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+  await action.close();
   await row.waitFor({ state: 'detached' });
 }
 
@@ -188,6 +194,10 @@ async function exerciseReview({ page, service, output, candidate, runner, comman
   await reopenAndConfirmComment(page);
   await closeIssue(page, poll, flows, repeat);
   await closeIssue(page, poll, flows, boss);
+  const { groupProof } = flows.read(flows.selected(boss.id)).closing;
+  assert.deepEqual(groupProof.proofDecision, { resolution: 'duplicate', reason: bossReason });
+  assert.equal(groupProof.children[0].id, earlier.id);
+  assert.equal(groupProof.children[0].requirements[0].status, 'unresolved');
   await openReview(page);
   await entries(page, repeat).nth(1).waitFor();
   assert.equal(await entries(page, historical).count(), 0);
@@ -232,6 +242,7 @@ async function exerciseReview({ page, service, output, candidate, runner, comman
           'Factory in a disposable local project, with saved verification observations and one closure date set to yesterday.',
         historicalExcluded: historical.id,
         bossExcluded: boss.id,
+        bossProofDecision: groupProof.proofDecision,
         reopenedWithComment: comment,
         grouped,
         retainedAfterArchiveAndDeletion: retained,

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { artifactLocationKey, inputDigest, storeFailure } from './coordination.mjs';
 
-const uploadKey = ({ bucket, objectKey }) => 'artifact-uploads/' + inputDigest([bucket, objectKey]);
+export const uploadKey = ({ bucket, objectKey }) => 'artifact-uploads/' + inputDigest([bucket, objectKey]);
 const deletionKey = (key) => key.replace('artifact-uploads/', 'asset-deletions/');
 const reservationBatchSize = 64;
 

@@ -2,8 +2,13 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { flowBrowserScenarioNames } from '../browser-scenario-policy.mjs';
 import { requestData, latestCurrentAttempt, mergeAttempts } from './flow-block-data.mjs';
-import { coversFocusedCommands, runFocusedBrowser } from './flow-browser-evidence.mjs';
-import { flowBrowserCommand, workFocusedCommands } from './flow-focused-evidence.mjs';
+import { browserReplayCoverage, coversFocusedCommands, runFocusedBrowser } from './flow-browser-evidence.mjs';
+import {
+  flowBrowserCommand,
+  focusedTestFiles,
+  focusedTestOutput,
+  workFocusedCommands,
+} from './flow-focused-evidence.mjs';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { digest, git, requireThat } from './common.mjs';
@@ -313,6 +318,7 @@ function browserRecord(root, replay) {
     repairOrigin,
     comparisonTarget,
     recoveredFrom,
+    coverage,
   } = replay;
   const observed = evidenceJson(root, results) ?? {};
   return {
@@ -325,6 +331,7 @@ function browserRecord(root, replay) {
     repairOrigin,
     comparisonTarget,
     recoveredFrom,
+    coverage,
     evidence: [log, results, ...files],
     requiredEvidence: [results, ...recoveredAttachments(recoveredFrom, files)],
   };
@@ -389,7 +396,7 @@ function proofRecords(
     ...bossChecks.map((check) => ({
       ...check,
       valid: true,
-      evidence: [check.log],
+      evidence: [check.log, ...(check.files ?? [])],
       requiredEvidence: recoveredAttachments(check.recoveredFrom),
     })),
   ].map((record) => {
@@ -398,17 +405,24 @@ function proofRecords(
   });
 }
 
-function focusedRecord({ candidate: { head, tree } = {}, log, ...replay }) {
-  return { ...replay, candidate: { commit: head, tree }, valid: true, evidence: [log] };
+function focusedRecord({ candidate: { head, tree } = {}, log, files = [], ...replay }) {
+  return { ...replay, candidate: { commit: head, tree }, valid: true, evidence: [log, ...files] };
 }
 
-function matchingBrowserScenarios(command, { command: observed = [], scenarios = [] }) {
+function matchingBrowserScenarios(command, { command: observed = [], scenarios = [], coverage, exit }) {
+  if (coverage) return coveredBrowserScenarios(command, { observed, scenarios, coverage, exit });
   const names = command
     .slice(2)
     .map((flag) => flowBrowserScenarioNames[flag])
     .filter(Boolean);
   if (!names.length) return sameCommand(observed, command);
   return coversFocusedCommands(observed, [command]) && names.every((name) => scenarios.includes(name));
+}
+
+function coveredBrowserScenarios(command, { observed, scenarios, coverage, exit }) {
+  const mapped = coverage.find((entry) => sameCommand(entry.command, command));
+  if (mapped?.scenarios.length) return mapped.scenarios.every((name) => scenarios.includes(name));
+  return Boolean(exit) && sameCommand(observed, command);
 }
 
 function matchesRequirement({ command, check, source }, record, childId) {
@@ -690,12 +704,24 @@ function requireUnchangedCandidate(checkout, head) {
   );
 }
 
-async function replayBossCheck(ctx, workspace, directory, candidate, command, execute, requireTests) {
+async function replayBossCheck(
+  ctx,
+  workspace,
+  directory,
+  candidate,
+  command,
+  execute,
+  { policy, repair, requireTests }
+) {
   mkdirSync(directory, { recursive: true });
-  const record =
-    command[0] === 'node' && command[1] === 'scripts/flow-browser.mjs'
-      ? { browser: await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute) }
-      : { check: await runBossCommand(ctx, workspace, directory, candidate, command, execute, requireTests) };
+  const origin = repair && { repairAttemptId: repair.repairAttemptId, repairOrigin: repair.repairOrigin };
+  const record = flowBrowserCommand(command)
+    ? { browser: await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute) }
+    : { check: await runBossCommand(ctx, workspace, directory, candidate, command, execute, requireTests) };
+  if (record.browser) {
+    record.browser.coverage = browserReplayCoverage(record.browser, [command], policy);
+    Object.assign(record.browser, origin);
+  } else Object.assign(record.check, origin);
   requireUnchangedCandidate(workspace.checkout, candidate.head);
   return record;
 }
@@ -709,25 +735,34 @@ export async function replayBossContributions(
   candidate,
   contributions,
   execute,
-  timing = untimedBossReplay
+  timing = untimedBossReplay,
+  { repair, target } = {}
 ) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
+  const identity = bossReplayIdentity(candidate, target, repair);
   const records = [];
   for (const command of contributionCommands(contributions)) {
     if (!supportedCommand(command, policy)) continue;
     const directory = join(folder, 'boss-focused-' + candidate.head + '-' + records.length);
     const phase = command[1] === 'scripts/flow-browser.mjs' ? 'focused-replay' : 'focused-command';
     const replay = () =>
-      replayBossCheck(ctx, workspace, directory, candidate, command, execute, timing === untimedBossReplay);
-    const identity = { revision: candidate.head, tree: candidate.tree, command };
-    records.push(await timing.measure(phase, identity, replay, replayTiming));
+      replayBossCheck(ctx, workspace, directory, candidate, command, execute, {
+        policy,
+        repair,
+        requireTests: timing === untimedBossReplay,
+      });
+    records.push(await timing.measure(phase, { ...identity, command }, replay, replayTiming));
   }
   return records;
 }
 
+function bossReplayIdentity({ head, tree }, target, repair) {
+  return { revision: head, tree, target, repairAttemptId: repair?.repairAttemptId };
+}
+
 function replayTiming({ browser, check }) {
   if (browser) return { ...timedCheck(browser, [browser.log, browser.results, ...browser.files]), replay: browser };
-  return timedCheck(check, [check.log]);
+  return { ...timedCheck(check, [check.log, ...check.files]), replay: check };
 }
 
 function timedCheck({ exit }, evidence) {
@@ -751,28 +786,37 @@ async function runBossCommand(ctx, workspace, folder, candidate, argv, execute, 
   const [command, ...args] = argv;
   const testArgs = deliveredTestArgs(requireTests, argv);
   const path = join(folder, 'focused-check.log');
-  const result = await execute({
+  const output = join(folder, 'files');
+  const exit = await execute({
     command,
     args: testArgs ?? args,
     log: path,
     cwd: workspace.checkout,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
+    ...(args[0] === '--test' && { environment: focusedTestOutput(output) }),
   }).then(
-    (output) => (testArgs && ![...observedFocusedPasses(output)].some((name) => !args.includes(name)) ? 1 : 0),
+    (stdout) => (testArgs && ![...observedFocusedPasses(stdout)].some((name) => !args.includes(name)) ? 1 : 0),
     (error) => {
       if (ctx.signal.aborted || permissionFailure(error) || !Number.isInteger(error.exitCode)) throw error;
       return error.exitCode;
     }
   );
-  const log = existsSync(path)
-    ? { path, sha256: digest(readFileSync(path)), label: 'Focused Boss check output' }
-    : undefined;
   return {
     candidate: { commit: candidate.head, tree: candidate.tree },
     command: argv,
     ...(testArgs && { runnerCommand: [command, ...testArgs] }),
-    exit: result,
+    exit,
+    ...focusedBossCheckEvidence(path, output),
+  };
+}
+
+function focusedBossCheckEvidence(path, output) {
+  const log = existsSync(path)
+    ? { path, sha256: digest(readFileSync(path)), label: 'Focused Boss check output' }
+    : undefined;
+  return {
     log,
+    files: focusedTestFiles(output),
   };
 }

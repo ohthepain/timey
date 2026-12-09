@@ -37,6 +37,14 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
     (root) => root.querySelector('#close-with-unresolved-proof')?.checked === true,
     'change'
   );
+  const explainOutstandingProof = action(
+    'boss-close-proof-details',
+    'Enter a reason for closing with outstanding proof.',
+    '#reopen-reason',
+    'The reason is ready to save with the proof verdicts.',
+    (root) => Boolean(root.querySelector('#reopen-reason')?.value.trim()),
+    'value'
+  );
   const closeSteps = (key, reason, label, closeWithOutstandingProof = false) => [
     action(key + '-open', 'Select Close.', '#close-with-reason', 'The Close this issue dialog opens.', (root) =>
       Boolean(root.querySelector('#issue-closure-dialog[open] #closure-reason'))
@@ -49,7 +57,7 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
       (root) => root.querySelector('#closure-reason')?.value === reason,
       'change'
     ),
-    ...(closeWithOutstandingProof ? [acknowledgeOutstandingProof] : []),
+    ...(closeWithOutstandingProof ? [acknowledgeOutstandingProof, explainOutstandingProof] : []),
     action(
       key + '-confirm',
       'Confirm the closure.',
@@ -210,17 +218,8 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
       'delete',
       'Select Delete permanently.',
       '#delete-issues-confirm',
-      'Factory confirms deletion.',
-      (root) => text(root, '#delete-issues-status') === 'Deleted 1 issue.',
-      'click',
-      true
-    ),
-    action(
-      'dismiss-deletion',
-      'Select Dismiss.',
-      '#delete-issues-dismiss',
-      'The deletion dialog closes.',
-      (root) => !find(root, '#delete-issues[open]'),
+      'Factory accepts the request, closes the dialog, and removes the issue from the list.',
+      (root) => !find(root, '#delete-issues[open]') && !find(root, selectRepeat),
       'click',
       true
     ),

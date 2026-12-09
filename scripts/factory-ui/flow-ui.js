@@ -2384,29 +2384,44 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   async function applyIssueDeletion(selection, selected, blocked, labels) {
+    const dialog = $('folder-delete-issues');
     const status = $('folder-delete-status');
     const dismiss = $('folder-delete-dismiss');
     $('folder-delete-confirm').hidden = true;
     $('folder-delete-eligible').hidden = true;
     dismiss.disabled = true;
-    status.textContent = 'Checking storage and deleting selected issues…';
+    status.textContent = 'Accepting deletion request…';
     try {
-      const { results } = await post('project-issue-deletion', { action: 'delete', partial: true, selected });
-      const deleted = results.filter(({ status }) => status === 'deleted');
-      for (const { id } of deleted) selection?.issueIds.delete(id);
-      status.textContent = `Deleted ${deleted.length} ${deleted.length === 1 ? 'issue' : 'issues'}.`;
-      const kept = results
-        .filter(({ status }) => status !== 'deleted')
-        .map(({ id, reason }) => ({ id, reason: reason || 'Deletion is awaiting review.' }));
-      renderFolderDeletionBlocked([...blocked, ...kept], labels);
-      if (!selection && deleted.some(({ id }) => id === state.issueId)) selectIssue(null);
-      await load(true);
+      const { accepted, blocked: rejected } = await post('project-issue-deletion', {
+        action: 'delete',
+        partial: true,
+        background: true,
+        selected,
+      });
+      if (!accepted.length) {
+        status.textContent = 'None of the selected issues can be deleted.';
+        renderFolderDeletionBlocked([...blocked, ...rejected], labels);
+        return;
+      }
+      const pending = new Set(accepted);
+      for (const id of pending) selection?.issueIds.delete(id);
+      state.sidebarRevision++;
+      state.index.issues = state.index.issues.filter(({ id }) => !pending.has(id));
+      dialog.close();
+      if (pending.has(state.issueId)) selectIssue(null);
+      else {
+        render();
+        void load(true);
+      }
+      toast('Deletion started. See Actions for progress.');
     } catch (error) {
       status.textContent = error.message;
     } finally {
       dismiss.disabled = false;
-      dismiss.textContent = 'Dismiss';
-      dismiss.focus();
+      if (dialog.open) {
+        dismiss.textContent = 'Dismiss';
+        dismiss.focus();
+      }
     }
   }
 
@@ -3045,7 +3060,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<span class="status-icon active-spinner" style="--spinner-color:${color}" aria-label="Running ${escape(words(block.kind))}" title="Running ${escape(words(block.kind))}"></span>`;
   }
 
-  async function updateProjectActions() {
+  async function updateProjectActions(actionsChanged = false) {
     const name = $('project-name');
     const button = $('project-actions');
     const project = state.index.project;
@@ -3056,7 +3071,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     name.title = typeof project === 'string' ? project : project?.path || '';
     try {
       const status = await requestServerControl('server-status');
-      serverControlUI.show(status, requestServerControl);
+      serverControlUI.show(status, requestServerControl, actionsChanged);
     } catch {
       button.textContent = 'Actions unavailable';
       button.disabled = true;
@@ -3920,6 +3935,24 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const definition = state.index.catalog.find((entry) => entry.id === (block.definition ?? block.kind));
     const open = state.view.issue.status !== 'closed';
     const disabled = open ? '' : ' disabled';
+    const suggestedType = values.fields?.type || flow.routeType;
+    const selectedType = values.confirmedType || '';
+    const types = { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
+    const type = `<label class="field">Issue type<select name="confirmedType" data-field="confirmedType"${disabled}><option value="">Suggested type (${escape(types[suggestedType])})</option>${Object.entries(
+      types
+    )
+      .map(
+        ([option, label]) => `<option value="${option}"${selectedType === option ? ' selected' : ''}>${label}</option>`
+      )
+      .join('')}</select></label>`;
+    const work = flow.blocks.find(({ kind }) => kind === 'work');
+    let next = '';
+    if (last?.status === 'completed' && values.fields && open) {
+      if (values.fields.openQuestions && work)
+        next = '<p class="muted">Choose Investigation if an open question changes the scope or proof.</p>';
+      else if (work)
+        next = `<button class="small-button" type="button" data-block="${escape(work.id)}">Review Work</button>`;
+    }
     const settings = `<label><input type="checkbox" id="retro-setting"${values.runRetro ? ' checked' : ''}${disabled}> Run a retro</label>${state.view.issue.state === 'needs-approval' ? '' : `<label><input type="checkbox" id="auto-close-setting"${flow.autoClose ? ' checked' : ''}${disabled}> Close as Fixed and remove the worktree after Factory Merge</label>`}`;
     const fixedInputs = (block.details ?? [])
       .filter(({ input, fixed }) => input && fixed)
@@ -3928,7 +3961,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
           `<label class="field">${escape(detail.label)}${readonlyInput(detail.key, detail, detail.value)}</label>`
       )
       .join('');
-    return `<section class="detail-section"><div class="section-label">Inputs</div><form id="request-form">${formField('wording', 'Your words', values.wording, 'The original request.', 4)}${saveRow()}</form>${fixedInputs}${settings}</section>${requestMergeBranch()}${outputsSection(block)}${definition?.prompt ? `<details class="detail-section system-prompt" data-preserve="system-prompt"><summary>System prompt</summary><div class="prompt-preview">${escape(definition.prompt)}</div></details>` : ''}${
+    return `<section class="detail-section"><div class="section-label">Inputs</div><form id="request-form">${formField('wording', 'Your words', values.wording, 'The original request.', 4)}${type}${formField('expectedBehavior', 'Expected behavior (optional)', values.expectedBehavior, 'What should happen?')}${formField('observableCheck', 'Observable check (optional)', values.observableCheck, 'What action and result would demonstrate the change?')}${saveRow()}</form>${fixedInputs}${settings}</section>${requestMergeBranch()}${next}${outputsSection(block)}${definition?.prompt ? `<details class="detail-section system-prompt" data-preserve="system-prompt"><summary>System prompt</summary><div class="prompt-preview">${escape(definition.prompt)}</div></details>` : ''}${
       last
         ? `<section class="detail-section">${attemptCard(last, block.attempts.length - 1)}${
             block.attempts.length > 1
@@ -5271,7 +5304,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const values = new FormData(event.target);
     const wording = String(values.get('wording') || '');
     toast('Clarifying the request…');
-    const result = await action('request', { wording, background: true });
+    const result = await action('request', {
+      wording,
+      type: values.get('confirmedType'),
+      expectedBehavior: values.get('expectedBehavior'),
+      observableCheck: values.get('observableCheck'),
+      background: true,
+    });
     if (!result) return;
     state.drafts.delete(key);
     persistDrafts();
@@ -5642,17 +5681,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       file.raw = result.content ?? result.file?.content ?? '';
       $('file-content').textContent = file.raw || 'This artifact is empty.';
       $('file-restate').disabled = !file.raw.trim();
-      inspectMergeTiming(file, eventId);
+      inspectMergeTiming(file, eventId, result.mergeTiming);
     } catch (error) {
       if (inspectedFile === file) $('file-content').textContent = error.message;
     }
   }
 
-  function inspectMergeTiming(file, eventId) {
+  function inspectMergeTiming(file, eventId, outcomeTiming) {
     const artifacts = state.view?.artifacts ?? [];
     const artifact = artifacts.find(({ id }) => id === file.artifactId);
     if (artifact?.label !== 'Merge timing') return;
-    const report = mergeTimingReport(file.raw, artifact.attemptId);
+    const report =
+      mergeTimingReport(outcomeTiming, artifact.attemptId) ?? mergeTimingReport(file.raw, artifact.attemptId);
     if (!report) return;
     $('file-merge-timing').innerHTML = renderMergeTiming(report, artifacts, escape);
     $('file-merge-timing').hidden = false;
@@ -6913,7 +6953,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       {
         requestId: state.captureId,
         description,
-        type: $('capture-type').value,
+        type: $('capture-type').value || undefined,
         folder: $('capture-folder').value,
         storageProfile: $('capture-issue-store').value,
         needsApproval: $('capture-needs-approval').checked,
@@ -6924,6 +6964,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!result) return;
     state.captureId = null;
     $('capture-description').value = '';
+    $('capture-type').value = '';
     $('capture-retro').checked = false;
     $('capture-needs-approval').checked = false;
     $('capture-dialog').close();
@@ -7148,7 +7189,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       queueUpdate();
       if (state.issueId) void refreshSidebar(true);
     });
-    changes.addEventListener('actions', () => void updateProjectActions());
+    changes.addEventListener('actions', () => void updateProjectActions(true));
     changes.addEventListener('sources', () => window.dispatchEvent(new Event('factory-sources-changed')));
   }
 

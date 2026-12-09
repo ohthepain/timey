@@ -7,6 +7,12 @@ import { join } from 'node:path';
 import { S3Client } from '@aws-sdk/client-s3';
 import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/project-settings.mjs';
 
+function actionCardsWithoutDeletionHistory(dialog) {
+  return dialog.locator('.server-action-card').filter({
+    hasNot: dialog.page().getByText(/^(completed|failed) · project-issue-deletion$/),
+  });
+}
+
 export async function actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output }) {
   initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
   await ensureProjectStores(service);
@@ -83,7 +89,7 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     await dialog.waitFor();
     await screenshot('actions-menu-open');
     await poll(
-      () => dialog.locator('.server-action-card').count(),
+      () => actionCardsWithoutDeletionHistory(dialog).count(),
       (count) => count === 2,
       'Both running actions appear'
     );
@@ -107,7 +113,7 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
       'First Flow execution finished'
     );
     await poll(
-      () => dialog.locator('.server-action-card').count(),
+      () => actionCardsWithoutDeletionHistory(dialog).count(),
       (count) => count === 1,
       'Open menu removes finished work'
     );
@@ -284,7 +290,7 @@ async function checkArtifactCleanup({ page, cleanup, poll, screenshot, output, r
   const deleted = await sweep.deleteObject();
   const during = {
     header: await header.textContent(),
-    rows: await dialog.locator('.server-action-card').allInnerTexts(),
+    rows: await actionCardsWithoutDeletionHistory(dialog).allInnerTexts(),
   };
   assert.equal(during.rows.length, 2);
   await screenshot('actions-menu-artifact-cleanup');

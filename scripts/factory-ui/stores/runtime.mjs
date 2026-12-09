@@ -35,7 +35,7 @@ import {
   registerEvidenceResolver,
 } from './evidence.mjs';
 import { activateStorageProfiles, persistStorageProfiles } from './profile-activation.mjs';
-import { assetCleanupRole, collectS3Uploads, stageReportAssets } from './asset-cleanup.mjs';
+import { assetCleanupRole, collectReleasedUploads, collectS3Uploads, stageReportAssets } from './asset-cleanup.mjs';
 import { assetIdentity } from './asset-references.mjs';
 import { withProtectedReferences, withProtectedUpload } from './asset-claims.mjs';
 import { startBackgroundAction } from '../server-action-inventory.mjs';
@@ -211,6 +211,14 @@ function cleanupCanRun(state, idleOnly) {
   if (!state) return true;
   if (state.phase !== 'idle') return false;
   return !idleOnly || [state.actions, state.operations].every((count) => count === 0);
+}
+
+export async function cleanReleasedIssueUploads(service, keys) {
+  const runtime = runtimes.get(service);
+  return collectReleasedUploads(runtime.project, artifactUploadRegistry(runtime), {
+    keys,
+    session: artifactOwner(runtime).session,
+  });
 }
 
 export async function cleanProjectAssetUploads(service, { only, authorize, idleOnly = false } = {}) {

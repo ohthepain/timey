@@ -15,6 +15,7 @@ import { browserFailure, runFocusedBrowser } from './flow-browser-evidence.mjs';
 import { affectedCIRecords } from './flow-ci-preflight.mjs';
 import { commandLogError } from './flow-command-error.mjs';
 import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
+import { focusedTestFiles, focusedTestOutput } from './flow-focused-evidence.mjs';
 import { repairableBlocker } from './strategy-repair.mjs';
 
 const surfaces = [
@@ -304,6 +305,7 @@ function compatibilityNodeArgs(args, { expectedCases, environment = {} }) {
 async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
   const [command, ...args] = record.command;
   const log = join(folder, 'check.log');
+  const files = join(folder, 'files');
   writeFileSync(log, '', { mode: 0o600 });
   const exit = await execute({
     command,
@@ -313,7 +315,11 @@ async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
     signal: ctx.signal,
     onProgress: ctx.onProgress,
     timeoutMs: record.timeoutMs,
-    environment: { ...compatibilityNodeEnvironment(args, record.expectedCases), ...record.environment },
+    environment: {
+      ...compatibilityNodeEnvironment(args, record.expectedCases),
+      ...record.environment,
+      ...focusedTestOutput(files),
+    },
   }).then(
     () => 0,
     (error) => {
@@ -331,7 +337,7 @@ async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
     passed: !reason,
     log,
     reasons: [reason].filter(Boolean),
-    files: [{ path: log, sha256: digest(output), label: record.name }],
+    files: [{ path: log, sha256: digest(output), label: record.name }, ...focusedTestFiles(files)],
   };
 }
 

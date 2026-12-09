@@ -298,7 +298,7 @@ export async function moveRegisteredReport(root, id, from, to, expectedContent) 
   });
 }
 
-export async function deleteRegisteredReport(root, issue, purpose, expectedFlowRevision, masterId) {
+export async function deleteRegisteredReport(root, issue, purpose, expectedFlowRevision, masterId, { scoped } = {}) {
   const stores = registeredProjectStores(root);
   const current = await stores.readIssueReport(issue.id);
   requireThat(
@@ -325,6 +325,7 @@ export async function deleteRegisteredReport(root, issue, purpose, expectedFlowR
     purpose,
     expectedFlowRevision,
     masterId,
+    scoped,
   });
   requireThat(result.status === 'confirmed', 'The issue deletion is pending authoritative confirmation.');
   await stores.refresh({ issueIds: masterId ? [issue.id, masterId] : [issue.id] });

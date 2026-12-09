@@ -41,6 +41,7 @@ import { projectIssuesBrowserChecks } from './flow-browser-project-issues.mjs';
 import { closureReviewBrowserChecks } from './flow-browser-closure-review.mjs';
 import { bossBatchIssuesBrowserChecks } from './flow-browser-boss-batch-issues.mjs';
 import { folderDeletionBrowserChecks } from './flow-browser-folder-deletion.mjs';
+import { permanentDeleteBrowserChecks } from './flow-browser-permanent-delete.mjs';
 import { gitHubIssuesBrowserChecks, gitHubRefreshFailure } from './flow-browser-github-issues.mjs';
 import { serverHeapBrowserChecks } from './flow-browser-server-heap.mjs';
 import { errorRecoveryBrowserChecks } from './flow-browser-error-recovery.mjs';
@@ -463,7 +464,7 @@ service.flows = createIssueFlows(service, {
       wording
         .split('\n')
         .slice(1)
-        .filter((line) => /^(type|goal|requestedProof|knownFacts|constraints): /.test(line))
+        .filter((line) => /^(type|goal|requestedProof|knownFacts|unconfirmedClaims|constraints): /.test(line))
         .map((line) => {
           const [key, ...value] = line.split(': ');
           return [key, value.join(': ')];
@@ -1103,9 +1104,14 @@ try {
   await check(flowBrowserScenarioNames['--folder-issue-progress'], () =>
     folderIssueProgressBrowserChecks({ page, project, service, output, candidate, screenshot })
   );
-  await check(flowBrowserScenarioNames['--folder-delete-selection'], () =>
-    folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command })
-  );
+  await check(flowBrowserScenarioNames['--folder-delete-selection'], () => {
+    ensureFixtureLifecycle();
+    return folderDeletionBrowserChecks({ page, project, service, output, candidate, runner, command });
+  });
+  await check(flowBrowserScenarioNames['--permanent-delete'], () => {
+    ensureFixtureLifecycle();
+    return permanentDeleteBrowserChecks({ page, project, service, poll, screenshot, output, candidate, command });
+  });
   await check(flowBrowserScenarioNames['--github-issues'], () => {
     ensureFixtureLifecycle();
     expectedScenarioErrors.set(activeScenario, [['/api/github-issues', 503, gitHubRefreshFailure]]);
@@ -1995,7 +2001,15 @@ try {
     try {
       await page.goto('/?issue=' + id);
       const wording = page.locator('#request-form [name="wording"]');
-      await wording.fill('Edited request\ntype: bug\ngoal: Keep controls usable');
+      const requestText =
+        'Edited request\ntype: bug\ngoal: Keep controls usable\nrequestedProof: Check that the controls remain usable after reload.\nunconfirmedClaims: The sidebar count may be stale.';
+      const confirmedType = page.locator('#request-form [name="confirmedType"]');
+      const expectedBehavior = page.locator('#request-form [name="expectedBehavior"]');
+      const observableCheck = page.locator('#request-form [name="observableCheck"]');
+      await wording.fill(requestText);
+      await confirmedType.selectOption('bug');
+      await expectedBehavior.fill('Keep controls usable.');
+      await observableCheck.fill('Check that the controls remain usable after reload.');
       const rejectSave = async (route) => {
         if (route.request().postDataJSON().action !== 'request') return route.continue();
         return route.fulfill({
@@ -2007,7 +2021,8 @@ try {
       const removeRejectSave = await fixtureRoute(page, '**/api/flow-action', rejectSave);
       await page.locator('#request-form button[type="submit"]').click();
       await page.locator('#error-message').filter({ hasText: 'Request admission rejected.' }).waitFor();
-      assert.equal(await wording.inputValue(), 'Edited request\ntype: bug\ngoal: Keep controls usable');
+      assert.equal(await wording.inputValue(), requestText);
+      assert.equal(await confirmedType.inputValue(), 'bug');
       assert.equal(await wording.isEnabled(), true);
       await removeRejectSave();
       const saved = await clickAction(page.locator('#request-form button[type="submit"]'));
@@ -2029,8 +2044,15 @@ try {
       );
       await page.reload();
       await poll(() => page.locator('#rename-issue').isEnabled(), Boolean, 'Rename stayed disabled after Request.');
-      assert.equal(await wording.inputValue(), 'Edited request\ntype: bug\ngoal: Keep controls usable');
+      assert.equal(await wording.inputValue(), requestText);
+      assert.equal(await confirmedType.inputValue(), 'bug');
+      assert.equal(await expectedBehavior.inputValue(), 'Keep controls usable.');
+      assert.equal(await observableCheck.inputValue(), 'Check that the controls remain usable after reload.');
+      const inspector = page.locator('#inspector-body');
+      assert.match(await inspector.getByLabel('Unconfirmed observations').inputValue(), /sidebar count may be stale/);
       await screenshot('request-save-completed');
+      await page.getByRole('button', { name: 'Review Work' }).click();
+      await page.locator('#inspector-body').getByLabel('Requested proof').waitFor();
     } finally {
       requestClarification.resolve();
       requestClarification = null;
@@ -2125,6 +2147,7 @@ try {
     await page.locator('#issue-list [data-create-folder-issue="Browser folder"]').waitFor();
     await page.locator('#issue-list [data-create-folder-issue="Browser folder"]').click();
     assert.equal(await page.locator('#capture-folder').inputValue(), 'Browser folder');
+    assert.equal(await page.locator('#capture-type').inputValue(), '');
     await page.locator('#capture-description').fill(description);
     await page.locator('#capture-type').selectOption('feature');
     const data = await clickAction(page.locator('#capture-submit'));

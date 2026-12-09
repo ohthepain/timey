@@ -236,12 +236,16 @@ export function clearPendingBatchAssignment(batch, issue) {
   if (batch.manualAssignments) batch.manualAssignments = batch.manualAssignments.filter((id) => id !== issue);
 }
 
-function contributionRecord(attemptId, { pr, revision, head, rejoin, mergedAt, slotWait, deliveryReceipt, batch }) {
+function contributionRecord(
+  attemptId,
+  { pr, revision, head, tree, rejoin, mergedAt, slotWait, deliveryReceipt, batch }
+) {
   const { proof, projected } = batch ?? {};
   return {
     pr,
     revision,
     head,
+    ...(tree && { tree }),
     attemptId,
     mergedAt,
     slotWait,

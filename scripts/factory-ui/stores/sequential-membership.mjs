@@ -1,5 +1,4 @@
-import { parse } from 'yaml';
-import { groupChildScopes } from '../issue-group.mjs';
+import { groupChildScopes, groupReportMetadata } from '../issue-group-metadata.mjs';
 import {
   exactMembershipOrder,
   membershipKey,
@@ -13,11 +12,6 @@ const marker = 'project/sequential-memberships';
 const emptyPlan = () => ({ expected: [], writes: [] });
 const groupFields = ({ id, storeId, artifactStoreId }) => ({ masterId: id, storeId, artifactStoreId });
 const condition = ({ key, revision }) => ({ key, revision });
-
-export function groupReportMetadata(report = '') {
-  const [, header = '{}'] = report.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/) ?? [];
-  return parse(header);
-}
 
 export function sequentialReport(report) {
   return report.includes('issue_group:') && groupReportMetadata(report).issue_group?.sequential === true;
