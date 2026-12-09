@@ -1,11 +1,11 @@
 {
   "version": 2,
-  "name": "Flow header pause and restart wait for initial server status",
-  "expectedTests": ["Flow header pause and restart wait for initial server status"],
+  "name": "Flow header Play/Pause and Restart wait for initial server status",
+  "expectedTests": ["Flow header Play/Pause and Restart wait for initial server status"],
   "command": [
     "node",
     "--test",
-    "--test-name-pattern=^Flow header pause and restart wait for initial server status$",
+    "--test-name-pattern=^Flow header Play/Pause and Restart wait for initial server status$",
     "scripts/factory-server-control.check.mjs"
   ],
   "source": {
