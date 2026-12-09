@@ -416,7 +416,12 @@ export async function bossQueueMessageBrowserChecks({
 export async function bossChatBrowserChecks({ page, service, poll, output, screenshot, calls }) {
   const fixture = await prepareChats(service);
   const before = calls.length;
-  await sidebarDisclosure(page, poll, screenshot, await discussChatIndex(service.projectDiscuss));
+  const recent = await poll(
+    () => discussChatIndex(service.projectDiscuss),
+    (entries) => entries.some(({ id }) => id === fixture.note),
+    'Recent chats did not include the newest fixture note'
+  );
+  await sidebarDisclosure(page, poll, screenshot, recent);
   await browserLinkActions(page);
   await sidebarChat(page, 'The Boss').click();
   await page.locator('#boss-status').getByText('Sleeping', { exact: true }).waitFor();
