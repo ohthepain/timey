@@ -1,4 +1,5 @@
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
+import { batchIssueTitle } from './boss-batches.mjs';
 
 const prefix = 'boss/messages/';
 const lastRecipientKey = 'boss/chat-recipient';
@@ -308,21 +309,28 @@ export function recordDeliveryMessage(store, input) {
   return recordBossMessage(store, deliveryOutcomeWrite(store, input));
 }
 
-export function batchMergeWrite(boss, batch, pr, phase) {
+export async function batchIssueNumber(store, issue) {
+  return (await store.get('catalog/' + issue))?.value.number;
+}
+
+export function batchMergeWrite(boss, batch, pr, phase, issueNumber) {
   const issues = Object.keys(batch.included).map((id) => '[' + id + '](/?issue=' + encodeURIComponent(id) + ')');
+  const title = batchIssueTitle(batch.id) + (Number.isSafeInteger(issueNumber) ? ' Issue #' + issueNumber : '');
+  const batchLink = '[' + title + '](/?issue=' + encodeURIComponent(batch.issue) + ')';
   return deliveryMessage({
     id: inputDigest(['batch-merge', batch.id]) + (phase === 'started' ? '-1' : '-2'),
     scope: { kind: 'boss' },
-    summary: 'Boss batch merge ' + phase + '.\n\nIncluded issues: ' + issues.join(', '),
+    summary: batchLink + ' merge ' + phase + '.\n\nIncluded issues: ' + issues.join(', '),
     operation: 'https://github.com/' + boss.scope.repository + '/pull/' + pr,
     linkLabel: 'PR #' + pr,
     createdAt: boss.store.now(),
   });
 }
 
-export function recordBatchMergeStart(boss, batch, pr) {
+export async function recordBatchMergeStart(boss, batch, pr) {
   if (batch.delivery) return;
-  return recordBossMessage(boss.store, batchMergeWrite(boss, batch, pr, 'started'));
+  const issueNumber = await batchIssueNumber(boss.store, batch.issue);
+  return recordBossMessage(boss.store, batchMergeWrite(boss, batch, pr, 'started', issueNumber));
 }
 
 export function recordRecoveryMessage(store, input) {

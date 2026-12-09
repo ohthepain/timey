@@ -104,6 +104,7 @@ function idleServerControl(overrides = {}) {
     approvals: 0,
     locks: [],
     phase: 'idle',
+    mode: 'running',
     supported: true,
     pauseSupported: true,
     pid: 1,
@@ -119,7 +120,7 @@ function trackingRequest(value, nextPhase) {
       finish = resolve;
     });
     const phase = typeof nextPhase === 'function' ? nextPhase(path) : nextPhase;
-    return { ...value, phase };
+    return { ...value, phase, mode: phase === 'paused' ? 'paused' : value.mode };
   };
   return { calls, finish: () => finish(), request };
 }
@@ -242,14 +243,15 @@ async function session(url) {
   const cookie = page.headers.get('set-cookie').split(';')[0];
   return { cookie, origin: url, 'content-type': 'application/json', 'x-factory-action': 'manual' };
 }
-async function replacement(url, oldPid) {
+async function replacement(url, oldPid, expectedPhase = 'idle') {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
     try {
       const headers = await session(url);
       const response = await fetch(url + '/api/server-status', { headers });
       const value = await response.json();
-      if (response.ok && Number.isInteger(value.pid) && value.pid !== oldPid && value.phase === 'idle') return value;
+      if (response.ok && Number.isInteger(value.pid) && value.pid !== oldPid && value.phase === expectedPhase)
+        return value;
     } catch {
       /* Wait for the listener to change. */
     }
@@ -257,7 +259,7 @@ async function replacement(url, oldPid) {
   }
   throw Error('Replacement server did not become ready.');
 }
-test('real restart changes the listener PID and preserves existing chat and progress records', async (t) => {
+test('real restart preserves Factory Pause, chat, and progress on the replacement listener', async (t) => {
   const root = project(t),
     history = join(root, '.issues/factory-ui/runs.json');
   const saved = JSON.stringify({
@@ -331,17 +333,24 @@ test('real restart changes the listener PID and preserves existing chat and prog
     body: '{}',
   });
   assert.equal(denied.status, 400);
+  const paused = await fetch(url + '/api/server-pause', { method: 'POST', headers, body: '{}' });
+  assert.equal(paused.status, 200);
+  assert.equal((await paused.json()).mode, 'paused');
   const response = await fetch(url + '/api/server-restart', { method: 'POST', headers, body: '{}' });
   assert.equal(response.status, 200);
-  const ready = await replacement(url, child.pid);
+  const ready = await replacement(url, child.pid, 'paused');
   newPid = ready.pid;
-  assert.equal(ready.phase, 'idle');
+  assert.equal(ready.mode, 'paused');
   assert.equal(ready.actions, 0);
+  const playHeaders = await session(url);
+  const played = await fetch(url + '/api/server-play', { method: 'POST', headers: playHeaders, body: '{}' });
+  assert.equal(played.status, 200);
+  assert.equal((await played.json()).mode, 'running');
   assert.equal(readFileSync(history, 'utf8'), saved);
   assert.equal(readFileSync(progress, 'utf8'), ledger);
   assert.equal(readFileSync(classicReceipt, 'utf8'), oldReceipt);
 });
-test('No new actions pauses dispatch without restarting and can be turned off', async (t) => {
+test('Factory Pause lets existing work finish and Play restores admission', async (t) => {
   const service = new FactoryUI(project(t));
   let restarts = 0;
   const control = serverControl(service, () => {
@@ -359,7 +368,7 @@ test('No new actions pauses dispatch without restarting and can be turned off', 
     assert.equal(restarts, 0);
     assert.equal(control.status().phase, 'paused');
     assert.equal(control.status().actions, 0);
-    control.cancel();
+    control.play();
     control.allow('/api/start');
     assert.equal(control.status().phase, 'idle');
   } finally {
@@ -368,7 +377,7 @@ test('No new actions pauses dispatch without restarting and can be turned off', 
   }
 });
 
-test('No new actions permits every chat while keeping work dispatch paused', (t) => {
+test('Factory Pause permits every chat while keeping work dispatch paused', (t) => {
   const service = new FactoryUI(project(t));
   const control = serverControl(service);
   t.after(() => {
@@ -405,7 +414,7 @@ test('No new actions permits every chat while keeping work dispatch paused', (t)
   service.store.connected.clear();
 });
 
-test('Discuss sends and drains queued prompts over HTTP with No new actions enabled', async (t) => {
+test('Discuss sends and drains queued prompts over HTTP while Factory is paused', async (t) => {
   const service = new FactoryUI(project(t));
   const calls = [];
   const held = Promise.withResolvers();
@@ -460,19 +469,19 @@ test('Discuss sends and drains queued prompts over HTTP with No new actions enab
   service.store.connected.clear();
 });
 
-test('Flow header pause and restart wait for initial server status', (t) => {
+test('Flow header Play/Pause and Restart wait for initial server status', (t) => {
   const dom = loadServerControlDom(readFileSync(resolve('scripts/factory-ui/flow.html'), 'utf8'));
   t.after(() => dom.window.close());
-  const toggle = dom.window.document.querySelector('#flow-actions-switch [data-server-toggle]');
+  const toggle = dom.window.document.querySelector('#flow-actions-switch[data-server-toggle]');
   const restart = dom.window.document.getElementById('flow-server-restart');
   toggle.click();
-  assert.equal(toggle.checked, false, 'A click before status must not silently change the pause switch.');
   assert.equal(toggle.disabled, true);
   assert.equal(restart.disabled, true);
 
   const idle = idleServerControl();
   dom.window.controls.show(idle, async () => idle);
   assert.equal(toggle.disabled, false);
+  assert.equal(toggle.getAttribute('aria-label'), 'Pause Factory');
   assert.equal(restart.disabled, false);
 });
 
@@ -483,19 +492,23 @@ test('header toggle shows immediate feedback while the request is pending', asyn
   dom.window.controls.show(value, request);
   assert.match(dom.window.document.querySelector('[data-server-count]').textContent, /1 action running/);
   const toggle = dom.window.document.querySelector('[data-server-toggle]');
+  assert.equal(toggle.textContent.trim(), 'Running');
   toggle.click();
-  assert.equal(toggle.checked, true);
+  assert.match(toggle.textContent, /Pausing/);
   assert.equal(toggle.disabled, true);
   assert.deepEqual(calls, ['server-pause']);
   finish();
   await delay(0);
   assert.equal(toggle.disabled, false);
+  assert.equal(toggle.getAttribute('aria-label'), 'Play Factory');
+  assert.equal(toggle.textContent.trim(), 'Paused');
   toggle.click();
-  assert.equal(toggle.checked, false);
+  assert.match(toggle.textContent, /Starting/);
   assert.equal(toggle.disabled, true);
   finish();
   await delay(0);
-  assert.deepEqual(calls, ['server-pause', 'server-cancel-restart']);
+  assert.deepEqual(calls, ['server-pause', 'server-play']);
+  assert.equal(toggle.textContent.trim(), 'Running');
   dom.window.close();
 });
 
@@ -1082,15 +1095,20 @@ async function localControlSession(t, service) {
 }
 
 async function assertLocalControls(http) {
-  for (const [path, phase] of [
-    ['server-pause', 'paused'],
-    ['server-cancel-restart', 'idle'],
-    ['server-restart', 'draining'],
-    ['server-cancel-restart', 'idle'],
+  for (const [path, phase, mode] of [
+    ['server-pause', 'paused', 'paused'],
+    ['server-restart', 'draining', 'paused'],
+    ['server-cancel-restart', 'paused', 'paused'],
+    ['server-play', 'idle', 'running'],
+    ['deployment-drain', 'paused', 'running'],
+    ['server-play', 'idle', 'running'],
+    ['server-restart', 'draining', 'running'],
+    ['server-cancel-restart', 'idle', 'running'],
   ]) {
     const result = await http.post(path);
     assert.equal(result.status, 200, JSON.stringify(result.value));
     assert.equal(result.value.phase, phase);
+    assert.equal(result.value.mode, mode);
   }
   assert.equal(http.restarted(), 0, 'Existing local work must keep the real restart callback idle.');
 }

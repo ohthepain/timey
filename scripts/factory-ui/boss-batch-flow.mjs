@@ -8,7 +8,7 @@ import { stringify } from 'yaml';
 import { recordDeliveryMessage } from './boss-chat.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
-import { batchFinalBranch } from './boss-batches.mjs';
+import { batchFinalBranch, batchIssueTitle } from './boss-batches.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { assertFlowRemote } from './flow-delivery.mjs';
@@ -36,7 +36,7 @@ export async function publishBatchIssue(controller, config, batch) {
 async function batchIssueInput(controller, config, batch) {
   const { root } = controller.service;
   const folder = createIssueFolderSettings(root, batchFolder);
-  const title = 'Boss batch · ' + batch.id.slice(0, 8);
+  const title = batchIssueTitle(batch.id);
   const metadata = {
     id: batch.issue,
     title,

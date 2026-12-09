@@ -141,7 +141,7 @@ async function checkHeapLayout({ page, output, poll, limitBytes, limitLabel }) {
             'The Factory header did not finish loading.'
           );
           await poll(
-            () => layoutPage.locator('#flow-actions-switch [data-server-toggle]').isEnabled(),
+            () => layoutPage.locator('[data-server-toggle]').isEnabled(),
             Boolean,
             'The Factory action controls did not finish loading.'
           );

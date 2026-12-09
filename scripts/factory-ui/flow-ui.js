@@ -1422,7 +1422,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (flow?.discarding) return 'Finish rewind before starting or resuming this issue.';
     if (storeUnavailable() || storeStatus?.unavailable) return 'Shared storage is unavailable.';
     if (issue?.github?.state === 'closed') return 'Reopen this issue on GitHub to start or resume it';
-    if (state.newActionsPaused) return 'Turn off No new actions to start or resume this issue';
+    if (state.newActionsPaused) return 'Play Factory to start or resume this issue';
   }
 
   function updatePlaybackAvailability(busy) {

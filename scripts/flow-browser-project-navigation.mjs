@@ -162,13 +162,25 @@ async function checkProjectControls(page, header, poll) {
 async function checkServerControls(page, header) {
   const response = await page.request.get('/api/server-status');
   assert.equal(response.status(), 200);
-  const idle = { ...(await response.json()), phase: 'idle', actions: 0, supported: true, pauseSupported: true };
+  const idle = {
+    ...(await response.json()),
+    phase: 'idle',
+    mode: 'running',
+    restartPhase: null,
+    actions: 0,
+    supported: true,
+    pauseSupported: true,
+  };
   let state = idle;
   const endpoints = new Map([
     ['server-status', () => state],
-    ['server-pause', () => ({ ...idle, phase: 'paused' })],
+    ['server-pause', () => ({ ...idle, phase: 'paused', mode: 'paused' })],
+    ['server-play', () => idle],
     ['server-cancel-restart', () => idle],
-    ['server-restart', () => ({ ...idle, phase: 'draining', actions: 1 })],
+    [
+      'server-restart',
+      () => ({ ...idle, phase: 'draining', restartPhase: 'draining', pauseSupported: false, actions: 1 }),
+    ],
   ]);
   const removeRoutes = [];
   for (const [endpoint, next] of endpoints) {
@@ -181,22 +193,24 @@ async function checkServerControls(page, header) {
   }
   try {
     await page.reload();
-    const pause = header.locator('[data-server-toggle]');
-    const restart = header.locator('#flow-server-restart');
-    await restart.waitFor();
-    await pause.check();
+    const pause = header.getByRole('button', { name: 'Pause Factory', exact: true });
+    const play = header.getByRole('button', { name: 'Play Factory', exact: true });
+    await pause.filter({ hasText: 'Running' }).click();
     await header.getByText('No actions running. New work is paused.', { exact: true }).waitFor();
-    await pause.uncheck();
+    await page.reload();
+    await play.filter({ hasText: 'Paused' }).click();
     await header.getByText('No actions running. New work is paused.', { exact: true }).waitFor({ state: 'hidden' });
-    await restart.click();
+    await header.getByRole('button', { name: 'Restart server', exact: true }).click();
     await header.getByText('New work is paused. Finishing current actions.', { exact: true }).waitFor();
-    assert.equal(await restart.isDisabled(), true);
+    assert.equal(await play.isDisabled(), true);
+    await header.getByRole('button', { name: 'Cancel restart', exact: true }).click();
+    await pause.filter({ hasText: 'Running' }).waitFor();
   } finally {
     await Promise.all(removeRoutes.map((remove) => remove()));
   }
   return [
-    { trigger: 'No new actions', result: 'Paused and resumed action admission through fixture responses' },
-    { trigger: 'Restart server', result: 'Started draining through a fixture response' },
+    { trigger: 'Play/Pause Factory', result: 'Paused action admission, restored the paused view, and played Factory' },
+    { trigger: 'Restart server', result: 'Started and cancelled restart draining' },
   ];
 }
 

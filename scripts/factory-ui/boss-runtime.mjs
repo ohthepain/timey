@@ -205,19 +205,21 @@ function canTickFixer(service, manualFixer) {
 export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   const controller = new AbortController();
   if (service.reviewMode === 'preview') return () => {};
-  const pending = new Set();
+  const pending = new Map();
   service.bossBusy = () => pending.size > 0;
   const dispatch = (key, work) => {
     if (pending.has(key)) return;
-    pending.add(key);
-    void Promise.resolve()
-      .then(work)
-      .catch(reportBossError)
-      .finally(() => pending.delete(key));
+    pending.set(
+      key,
+      Promise.resolve()
+        .then(work)
+        .catch(reportBossError)
+        .finally(() => pending.delete(key))
+    );
   };
   const { signal } = controller;
   const runQueue = () => {
-    if (!runQueueStarted(service.root)) return;
+    if (signal.aborted || !runQueueStarted(service.root)) return;
     dispatch('run-queue', async () => {
       if (service.serverControl.status().phase !== 'idle') return;
       const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
@@ -226,6 +228,11 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
       service.ownServer();
       await pumpRunCapacity(openFlows().runCapacity, current);
     });
+  };
+  service.wakeBossRunQueue = () => {
+    const active = pending.get('run-queue');
+    if (active) void active.then(runQueue);
+    else runQueue();
   };
   const runner = randomUUID();
   const run = () => {

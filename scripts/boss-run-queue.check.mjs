@@ -17,6 +17,7 @@ import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/run
 import { createCoordination } from './factory-ui/stores/coordination.mjs';
 import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
+import { serverControl } from './factory-ui/server-control.mjs';
 
 async function fixture(t, run) {
   const { root, git } = gitFixture(t, 'boss-run-');
@@ -343,7 +344,80 @@ test('Start queues, saved CI checkpoints give up capacity, queued Stop survives 
   assert.deepEqual((await queue.read()).entries, []);
 });
 
-test('Pause withdraws a queued Start, and Night Run waits for shared capacity', async (t) => {
+test(
+  'Factory Pause keeps waiting Runs through restart, then Play fills the open slots',
+  { timeout: 20_000 },
+  async (t) => {
+    const started = [];
+    const finishFirst = Promise.withResolvers();
+    const finishRemaining = Promise.withResolvers();
+    const { service, stores, queue, open, seed } = await fixture(t, async ({ issue }) => {
+      started.push(issue.id);
+      await (issue.id === 'first' ? finishFirst : finishRemaining).promise;
+      return { summary: 'Finished ' + issue.id };
+    });
+    const first = await seed('first');
+    const second = await seed('second');
+    const third = await seed('third');
+    await stores.refresh();
+    service.codex = { requests: new Map() };
+    service.discussions = { sessions: new Map() };
+
+    let flows = open();
+    let control = (service.serverControl = serverControl(service));
+    let stopRuntime = startBossRuntime(service, () => flows, true);
+    try {
+      await start(flows, first);
+      await until(
+        () => started,
+        (values) => values.includes('first')
+      );
+      const firstTask = flows.active.get('first').task;
+      await start(flows, second);
+      await start(flows, third);
+      const waiting = [await waitForState(queue, 'second', 'queued'), await waitForState(queue, 'third', 'queued')];
+
+      assert.equal(control.pause().mode, 'paused');
+      finishFirst.resolve();
+      await firstTask;
+      assert.equal((await stores.readIssue('first')).flow.blocks.at(-1).attempts.at(-1).status, 'completed');
+      assert.deepEqual((await queue.read()).entries, waiting);
+
+      stopRuntime();
+      control.close();
+      flows.close();
+      flows = open();
+      control = service.serverControl = serverControl(service);
+      stopRuntime = startBossRuntime(service, () => flows, true);
+      assert.equal(control.status().mode, 'paused');
+      await queue.configure(2);
+      await pumpRunCapacity(flows.runCapacity);
+      assert.deepEqual((await queue.read()).entries, waiting);
+      assert.deepEqual(started, ['first']);
+
+      assert.equal(control.play().mode, 'running');
+      await waitForState(queue, 'second', 'granted');
+      await waitForState(queue, 'third', 'granted');
+      await until(
+        () => started.length,
+        (count) => count === 3
+      );
+      assert.deepEqual(started.toSorted(), ['first', 'second', 'third']);
+      const tasks = ['second', 'third'].map((id) => flows.active.get(id).task);
+      finishRemaining.resolve();
+      await Promise.all(tasks);
+      assert.deepEqual((await queue.read()).entries, []);
+    } finally {
+      finishFirst.resolve();
+      finishRemaining.resolve();
+      stopRuntime();
+      control.close();
+      await Promise.allSettled([...flows.active.values()].map(({ task }) => task));
+    }
+  }
+);
+
+test('Issue Pause withdraws a queued Start, and Night Run waits for shared capacity', async (t) => {
   const started = [];
   const { queue, stores, open, seed } = await fixture(t, async ({ issue }) => {
     started.push(issue.id);

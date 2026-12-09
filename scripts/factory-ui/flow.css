@@ -194,8 +194,8 @@ html[data-project-issue-request-embed='true'] .request-embed-error {
   gap: 8px;
   min-width: 0;
 }
-.project-actions-row .actions-switch {
-  font-size: 10px;
+.project-actions-row [data-server-toggle] {
+  white-space: nowrap;
 }
 .project-actions-message {
   display: block;

@@ -636,15 +636,35 @@ async function batchMergeMessages(page, service, screenshot) {
       },
     } = await boss.store.get(boss.key);
     assert.equal(batch.sealedAt, undefined);
+    const title = 'Boss batch · ' + batch.id.slice(0, 8);
+    await importBrowserIssue(
+      service.root,
+      batch.issue,
+      `---\nid: ${batch.issue}\ntitle: ${title}\nstate: backlog\n---\n\nDisposable batch issue.\n`
+    );
+    const { number } = await service.projectStores.readIssue(batch.issue);
+    assert.ok(Number.isSafeInteger(number));
+    const batchName = title + ' Issue #' + number;
     const attempt = 'boss-browser-batch-final';
     assert.equal(await boss.admission(batch.issue, attempt, undefined, batch.id), true);
     assert.ok((await boss.batch(batch.issue)).sealedAt);
     await recordBatchMergeStart(boss, batch, pr);
     await page.goto('/?projectTab=boss');
     const messages = page.locator('#boss-messages article.assistant');
-    const notice = (phase) => messages.filter({ hasText: `Boss batch merge ${phase}.` });
+    const notice = (phase) => messages.filter({ hasText: `${batchName} merge ${phase}.` });
     const read = (phase) =>
-      checkBatchMergeNotice({ page, notice: notice(phase), phase, issueIds, pr, href, prContent, screenshot });
+      checkBatchMergeNotice({
+        page,
+        notice: notice(phase),
+        phase,
+        issueIds,
+        batchName,
+        batchIssue: batch.issue,
+        pr,
+        href,
+        prContent,
+        screenshot,
+      });
     const start = await read('started');
     assert.equal(await notice('finished').count(), 0);
     await deliverBatch(boss, batch.issue, { pr, revision: 'fixture-merge-revision', mergedAt: boss.store.now() });
@@ -656,12 +676,25 @@ async function batchMergeMessages(page, service, screenshot) {
   }
 }
 
-async function checkBatchMergeNotice({ page, notice, phase, issueIds, pr, href, prContent, screenshot }) {
+async function checkBatchMergeNotice({
+  page,
+  notice,
+  phase,
+  issueIds,
+  batchName,
+  batchIssue,
+  pr,
+  href,
+  prContent,
+  screenshot,
+}) {
   await notice.waitFor();
+  const batchLink = notice.getByRole('link', { name: batchName, exact: true });
+  assert.equal(await batchLink.getAttribute('href'), '/?issue=' + encodeURIComponent(batchIssue));
   const issues = await notice
     .locator('a[href*="?issue="]')
     .evaluateAll((links) => links.map((link) => new URL(link.href).searchParams.get('issue')));
-  assert.deepEqual(issues, issueIds);
+  assert.deepEqual(issues, [batchIssue, ...issueIds]);
   const link = notice.getByRole('link', { name: `PR #${pr}`, exact: true });
   assert.equal(await link.getAttribute('href'), href);
   await notice.scrollIntoViewIfNeeded();

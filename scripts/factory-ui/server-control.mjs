@@ -1,7 +1,7 @@
 import { blockDefinitionId } from './flow-block-data.mjs';
-import { existsSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { requireThat } from './common.mjs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { readJson, requireThat, writeJson } from './common.mjs';
 import { readQueue } from './data.mjs';
 import { openSiblingIssueIds } from './linked-issues.mjs';
 import { cleanupActionRecords } from './issue-cleanup.mjs';
@@ -17,6 +17,8 @@ import {
 } from './server-action-inventory.mjs';
 
 const finishing = new Set([
+  '/api/server-play',
+  '/api/server-pause',
   '/api/server-cancel-restart',
   '/api/issue-chat-send',
   '/api/issue-chat-control',
@@ -57,8 +59,18 @@ function allowedWhilePaused(phase, path, input) {
   if (finishing.has(path)) return true;
   return phase === 'paused' && isChatRequest(path, input);
 }
+
+function savedMode(path) {
+  if (!existsSync(path)) return 'running';
+  const { mode } = readJson(path);
+  requireThat(['running', 'paused'].includes(mode), 'Invalid saved Factory mode.');
+  return mode;
+}
+
 export function serverControl(service, restart) {
-  let phase = 'idle',
+  const modePath = join(service.root, '.issues', 'factory-ui', 'server-mode.json');
+  let mode = savedMode(modePath);
+  let localPhase = 'idle',
     error = null;
   let tickFailure;
   const timer = setInterval(() => {
@@ -90,63 +102,88 @@ export function serverControl(service, restart) {
     };
   }
   function currentPhase() {
-    const request = restartState();
-    if (!request) return phase;
-    if (request.phase === 'blocked') return 'paused';
-    return request.phase;
+    const activeRestart = restartPhase();
+    if (activeRestart === 'blocked') return 'paused';
+    return activeRestart ?? (mode === 'paused' ? 'paused' : localPhase);
   }
   const restartState = () => service.autoRestart?.active?.();
+  const restartPhase = () =>
+    restartState()?.phase ?? (['draining', 'restarting'].includes(localPhase) ? localPhase : null);
   const restartError = () => restartState()?.reason ?? error;
   function status() {
     return {
       ...activity(),
       autoRestart: service.autoRestart?.status() ?? null,
       phase: currentPhase(),
+      mode,
+      restartPhase: restartPhase(),
       error: restartError(),
       supported: Boolean(restart) && service.reviewMode !== 'preview',
-      pauseSupported: service.reviewMode !== 'preview',
+      pauseSupported: service.reviewMode !== 'preview' && !restartPhase(),
       pid: process.pid,
     };
   }
-  function pause() {
-    requireThat(service.reviewMode !== 'preview', 'Pause new actions on the live server, not a preview.');
-    if (currentPhase() !== 'idle') return status();
+  function changeMode(next) {
+    requireThat(service.reviewMode !== 'preview', 'Control Factory from the live server.');
+    if (restartPhase()) return status();
     service.ownServer();
-    phase = 'paused';
-    error = null;
+    if (mode !== next) saveMode(next);
+    localPhase = 'idle';
+    service.flowChanges?.notify('actions');
+    return status();
+  }
+  function play() {
+    const state = changeMode('running');
+    if (state.phase === 'idle') service.wakeBossRunQueue?.();
+    return state;
+  }
+  function saveMode(next) {
+    mkdirSync(dirname(modePath), { recursive: true });
+    writeJson(modePath, { mode: next });
+    mode = next;
+  }
+  function pauseForDeployment() {
+    requireThat(service.reviewMode !== 'preview', 'Drain Factory from the live server.');
+    requireThat(!restartPhase(), 'Another server restart is already in progress.');
+    service.ownServer();
+    localPhase = 'paused';
     return status();
   }
   function request() {
     requireThat([restart, service.reviewMode !== 'preview'].every(Boolean), 'Restart the live server, not a preview.');
+    service.ownServer();
     if (service.autoRestart?.requestUser) {
-      service.ownServer();
       service.autoRestart.requestUser();
-      phase = 'idle';
+      localPhase = 'idle';
       return status();
     }
-    pause();
-    if (phase === 'paused') phase = 'draining';
+    if (!restartPhase()) localPhase = 'draining';
     return status();
   }
   function allowNewBlock() {
     const restarting = pollRestart();
-    if (currentPhase() === 'idle') return;
-    throw Object.assign(Error('New work is paused. Turn off No new actions to start more work.'), {
+    const current = currentPhase();
+    if (current === 'idle') return;
+    throw Object.assign(Error('New work is paused. Press Play in the Factory header to start more work.'), {
       code: 'FACTORY_ADMISSION_PAUSED',
-      manualPause: phase === 'paused' && !restarting && !service.deploymentDraining,
+      manualPause: current === 'paused' && !restarting && !service.deploymentDraining,
     });
   }
   function allow(path, input = {}) {
     pollRestart();
     const current = currentPhase();
     if (current === 'idle') return;
-    if (!allowedWhilePaused(current, path, input)) allowNewBlock();
+    if (!allowsPausedRequest(current, path, input)) allowNewBlock();
     requireThat(!input.continue, 'Save these results without continuing while new actions are paused.');
+  }
+  function allowsPausedRequest(current, path, input) {
+    if (path === '/api/server-restart') return localPhase === 'idle' && !restartState();
+    return allowedWhilePaused(current, path, input);
   }
   function cancel() {
     requireThat(currentPhase() !== 'restarting', 'Restart has already started.');
     const playbacks = service.autoRestart?.cancel?.();
-    phase = 'idle';
+    localPhase = 'idle';
     error = null;
     if (playbacks?.length)
       void service.flows?.resumeRestartPlaybacks(playbacks).catch((failure) => {
@@ -155,12 +192,12 @@ export function serverControl(service, restart) {
     return status();
   }
   function pollRestart() {
-    if (phase === 'idle') service.autoRestart?.poll?.();
+    if (localPhase === 'idle' && mode === 'running') service.autoRestart?.poll?.();
     return restartState();
   }
   async function tick() {
-    if (phase === 'draining') return drain();
-    if (phase === 'idle') await drainRestart();
+    if (localPhase === 'draining') return drain();
+    if (localPhase === 'idle') await drainRestart();
   }
   async function drainRestart() {
     if (pollRestart()?.phase !== 'draining') return;
@@ -173,11 +210,11 @@ export function serverControl(service, restart) {
   async function drain() {
     const current = activity();
     if (!ready(current)) return;
-    phase = 'restarting';
+    localPhase = 'restarting';
     try {
       await restart();
     } catch (failure) {
-      phase = 'draining';
+      localPhase = 'draining';
       error = failure.message;
       // An explicit retry/cancel is required after a failed handoff.
       clearInterval(timer);
@@ -189,7 +226,9 @@ export function serverControl(service, restart) {
     allowNewBlock,
     actions: () => actionItems(service),
     request,
-    pause,
+    pause: () => changeMode('paused'),
+    play,
+    pauseForDeployment,
     cancel,
     allow,
     close: () => clearInterval(timer),

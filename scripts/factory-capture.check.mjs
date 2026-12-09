@@ -368,7 +368,7 @@ test('real HTTP guards, pause/drain, capture and replay leave work untouched', a
   assert.equal((await post({}, input('x'.repeat(65536)))).status, 400);
   service.serverControl.pause();
   assert.equal((await post()).status, 400);
-  service.serverControl.cancel();
+  service.serverControl.play();
   service.deploymentDraining = true;
   assert.equal((await post()).status, 400);
   service.deploymentDraining = false;

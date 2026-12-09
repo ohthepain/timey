@@ -140,8 +140,9 @@ when the slot is granted. The check saves the layout and queue observations in
 `node scripts/flow-browser.mjs --boss-conversation --ai-text` follows coordination
 links from Project Discussion, Issue Discuss, and Night Run to their exact Boss
 replies. It checks the fixed title and compact replies, scrolls in both directions
-while the transcript refreshes, and opens the PR link in both notices for a
-two-issue batch. The PR page is a browser fixture. The run also hovers over a Discuss
+while the transcript refreshes, and verifies that both merge notices link the
+batch name and issue number to the batch issue. It opens the PR link in both
+notices for a two-issue batch. The PR page is a browser fixture. The run also hovers over a Discuss
 reply and checks the order and behavior of its message actions. It saves
 `boss-conversation-proof.json`, `ai-text-controls.json`, and screenshots.
 The Boss conversation check opens an issue chat while Flow owns the issue,
@@ -526,11 +527,14 @@ availability on a retained Discuss thread. The `project-discuss-folder-tools`
 PR repair check runs these cases before the broad suite. `scripts/project-discuss-tools.check.mjs`
 lists folders with a binary Git diff larger than the normal command buffer.
 
-`node --test scripts/factory-server-control.check.mjs` checks that No new actions
-allows chat requests across issue, project, report, temporary, and coordinator
-conversations while work dispatch stays paused. Its HTTP Discuss regression
-sends and drains queued prompts through an injected provider with the switch on
-and another action running. It starts no live model work.
+`node --test scripts/factory-server-control.check.mjs` checks that Factory Pause
+survives replacement of the server process and allows chat requests across
+issue, project, report, temporary, and coordinator conversations. Its HTTP Discuss
+regression drains queued prompts through an injected provider while Factory is
+paused and another action is running. It starts no live model work.
+`node --test scripts/boss-run-queue.check.mjs` lets an active block finish while
+Factory is paused, reopens Factory, and verifies that Play fills two Run slots
+from the retained requests.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
 before sending through Project Discuss. Its repair check runs the preceding Discuss
 and Night Run scenarios in the same browser session.
@@ -539,10 +543,10 @@ request until the initial read displays an older conversation. It verifies
 that the new conversation uses its own model and can complete the first
 issue action.
 The Flow browser suite checks that the runner holding the active Work claim can
-resume playback and that No new actions still prevents dispatching the next block.
-It also checks that the open page disables Resume once Work finishes while No new
-actions is on. The focused Flow service test waits for Work to start before
-toggling No new actions, then verifies that the pause notifies watchers
+resume playback and that Factory Pause still prevents dispatching the next block.
+It also checks that the open page disables Resume once Work finishes while Factory
+is paused. The focused Flow service test waits for Work to start before pausing
+Factory, then verifies that the pause notifies watchers
 after Work completes.
 
 `node scripts/flow-browser.mjs --investigation-reports` checks retained report

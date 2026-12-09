@@ -3,6 +3,7 @@ import { atMorningCutoff } from './boss-handoff.mjs';
 
 export const batchBranchPrefix = 'boss/batch/';
 export const batchFinalBranch = (id) => 'boss/final/' + id;
+export const batchIssueTitle = (id) => 'Boss batch · ' + id.slice(0, 8);
 export const bossBatchTarget = 'number_2';
 export const usesBossBatches = (target) => target.managed && target.branch === bossBatchTarget;
 

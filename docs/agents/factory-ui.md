@@ -1037,15 +1037,13 @@ heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
 The server controls reserve a stable space for the reading as its value changes.
 
-The header counts running actions and open temporary chats. **No new actions** is
-an on/off switch. Turning it on blocks new work. All chats remain available, including opening
-conversations, sending and queuing prompts, retrying responses, and steering.
-Existing work can finish, permission replies and saving/ending a temporary chat
-remain available. A requested server restart still drains work before restarting
-and blocks new chat responses during that handoff. Turning the switch off restores
-normal dispatch.
-The switch does not restart the server or start a build. Unknown locks still
-need their existing reconciliation workflow.
+The header counts running actions and open temporary chats. The Factory control
+shows **Running** or **Paused**. **Pause Factory** lets active blocks finish and
+keeps waiting Boss Run requests in place. Chats, permission replies, and saving
+or ending a temporary chat remain available. **Play Factory** fills available Run
+slots with eligible requests and restores Start and Resume. Factory saves the
+mode for this runner and restores it when the server restarts. A requested server
+restart still drains current work and blocks new chat responses during the handoff.
 
 If Factory briefly stops responding, Flow keeps the current view visible while
 it reconnects. A response from the same server refreshes the issue in place.

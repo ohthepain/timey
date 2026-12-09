@@ -87,6 +87,11 @@ function activeWork(state) {
   );
 }
 
+async function pauseBeforeRestart(session, state) {
+  if (state?.phase !== 'idle') return;
+  await session.request(state.mode ? '/api/deployment-drain' : '/api/server-pause');
+}
+
 async function prepareWhenDrained(session, previous, timeoutMs) {
   const current = await readRuntime(previous.url, () => {}, false, { cookie: session.cookie, timeoutMs });
   requireThat(
@@ -162,7 +167,7 @@ export async function restartFactory(options = {}) {
     writeJson(join(lock, 'owner.json'), { pid: process.pid, receipt: path });
     writeJson(path, receipt);
     progress('Pausing new actions; waiting for current work and approvals to finish…');
-    if (previous.server?.phase === 'idle') await session.request('/api/server-pause');
+    await pauseBeforeRestart(session, previous.server);
     await until(
       () => prepareWhenDrained(session, previous, requestTimeout),
       'the server to drain (work stays saved and paused; no process was stopped)',

@@ -196,6 +196,6 @@ export async function inboxStatusBrowserChecks({ page, service, screenshot, outp
     await restoreTarget(batchBoss, targets[1]);
     for (const { id } of fixtures.slice(0, -1))
       if (service.flows.issues(id).length) await removeBrowserIssue(service.root, id);
-    service.serverControl.cancel();
+    service.serverControl.play();
   }
 }

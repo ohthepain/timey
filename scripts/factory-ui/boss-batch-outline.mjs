@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { queueBatchMembership } from './boss-batches.mjs';
+import { batchIssueTitle, queueBatchMembership } from './boss-batches.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { storeUnavailable } from './stores/availability.mjs';
 
@@ -79,7 +79,7 @@ export async function visibleQueueBatches({ target, visibleIssues, issues, store
     Array.from(visible, ([id, batch]) => [
       id,
       {
-        name: titles.get(batch.issue) ?? 'Boss batch · ' + batch.id.slice(0, 8),
+        name: titles.get(batch.issue) ?? batchIssueTitle(batch.id),
         color: batch.outlineColor && 'rgb(' + batch.outlineColor.join(', ') + ')',
       },
     ])

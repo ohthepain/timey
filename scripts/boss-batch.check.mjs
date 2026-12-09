@@ -618,8 +618,8 @@ function finalPullRequest(f, world, batch, number = 20) {
 async function batchMergeNotices(boss) {
   const records = await bossMessages(boss.store);
   return records
+    .filter(({ type }) => type === 'batch-merge')
     .flatMap((record) => bossExchange(record))
-    .filter(({ text }) => text.startsWith('Boss batch merge '))
     .map(({ text }) => text);
 }
 
@@ -731,11 +731,18 @@ test('published Merge requests integrate in order, then final Merge retests the 
     )
   );
   const finalPR = finalPullRequest(f, world, batch);
+  const catalogKey = 'catalog/' + batch.issue;
+  await f.boss.store.commit(
+    'fixture-batch-issue',
+    [{ key: catalogKey, revision: null }],
+    [{ key: catalogKey, value: { id: batch.issue, number: 123, state: 'active' } }]
+  );
+  const batchLink = `[Boss batch · ${batch.id.slice(0, 8)} Issue #123](/?issue=${batch.issue})`;
   const mergeLinks =
     '\n\nIncluded issues: [first](/?issue=first), [second](/?issue=second)' +
     '\n\n[PR #20](https://github.com/fixture/disposable/pull/20)';
-  const startNotice = 'Boss batch merge started.' + mergeLinks;
-  const endNotice = 'Boss batch merge finished.' + mergeLinks;
+  const startNotice = batchLink + ' merge started.' + mergeLinks;
+  const endNotice = batchLink + ' merge finished.' + mergeLinks;
   const restarted = { ...f, boss: await f.reopen() };
   assert.equal((await restarted.boss.batch(batch.issue)).branch, batch.branch);
   assert.deepEqual(await batchMergeNotices(restarted.boss), []);
@@ -3688,7 +3695,7 @@ test('Boss advances a stopped batch only after its target is eligible', async (t
       service.serverControl.pause();
       await tick();
       assert.equal(readMerge(next).attempts.length, 0);
-      service.serverControl.cancel();
+      service.serverControl.play();
       await boss.update((state) => {
         state.hold = { reason: 'Shared target hold.' };
       });

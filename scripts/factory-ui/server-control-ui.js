@@ -10,17 +10,22 @@ const serverControlUI = (() => {
     skip: '<path d="m3 3 7 5-7 5zM13 3v10"/>',
     cancel: '<path d="m4 4 8 8m0-8-8 8"/>',
     pause: '<path d="M6 4v8m4-8v8"/>',
+    play: '<path d="m5 3 8 5-8 5z"/>',
     steer: '<path d="m14 2-4 12-3-5-5-3 12-4ZM7 9l7-7"/>',
+  };
+  const playbackControls = {
+    running: { action: 'pause', label: 'Pause Factory', status: 'Running', pending: 'Pausing…' },
+    paused: { action: 'play', label: 'Play Factory', status: 'Paused', pending: 'Starting…' },
   };
   let waitingForServer = false;
   let state = null,
     busy = false,
-    requestedPause = null;
+    requestedPlayback = null;
   function panel() {
     let element = document.getElementById('server-controls');
     if (!element && document.getElementById('flow-server-restart')) {
       actionsDialog();
-      return document.getElementById('server-controls') || document.body;
+      return document.querySelector('header');
     }
     if (element && !element.querySelector('[data-server-restart]')) {
       element.remove();
@@ -30,7 +35,7 @@ const serverControlUI = (() => {
     element = document.createElement('span');
     element.id = 'server-controls';
     element.innerHTML =
-      '<button type="button" data-server-count aria-haspopup="dialog" aria-expanded="false"></button> <button type="button" data-server-restart>Restart server</button> <label class="actions-switch"><input type="checkbox" role="switch" data-server-toggle> <span>No new actions</span></label> <small data-server-message role="status"></small>';
+      '<button type="button" data-server-count aria-haspopup="dialog" aria-expanded="false"></button> <button type="button" data-server-restart>Restart server</button> <button type="button" data-server-toggle disabled>Factory</button> <small data-server-message role="status"></small>';
     document.querySelector('header').append(element);
     actionsDialog();
     return element;
@@ -89,7 +94,6 @@ const serverControlUI = (() => {
       count.textContent = counts(state);
       count.onclick = () => openActions(count, request);
     }
-    const toggle = element.querySelector('[data-server-toggle]');
     const compact = document.getElementById('project-actions');
     if (compact) {
       const countValue = value.actions + value.chats;
@@ -97,40 +101,37 @@ const serverControlUI = (() => {
       compact.disabled = false;
       compact.onclick = () => openActions(compact, request);
     }
-    if (toggle) {
-      toggle.checked = requestedPause ?? state.phase !== 'idle';
-      toggle.disabled = toggleUnavailable();
-      toggle.onchange = () => {
-        requestedPause = toggle.checked;
-        void change(toggle.checked ? 'server-pause' : 'server-cancel-restart', request);
-      };
-    }
-    const restart = element.querySelector('[data-server-restart]');
-    if (restart) {
-      restart.hidden = !state.supported;
-      restart.disabled = restartUnavailable();
-      restart.onclick = () => void change('server-restart', request);
-    }
-    const flowToggle = document.querySelector('#flow-actions-switch [data-server-toggle]');
-    if (flowToggle) {
-      flowToggle.checked = requestedPause ?? state.phase !== 'idle';
-      flowToggle.disabled = toggleUnavailable();
-      flowToggle.onchange = () => {
-        requestedPause = flowToggle.checked;
-        void change(flowToggle.checked ? 'server-pause' : 'server-cancel-restart', request);
-      };
-    }
-    const flowRestart = document.getElementById('flow-server-restart');
-    if (flowRestart) {
-      flowRestart.hidden = !state.supported;
-      flowRestart.disabled = restartUnavailable();
-      flowRestart.onclick = () => void change('server-restart', request);
-    }
-    const flowMessage = document.querySelector('.project-actions-message');
-    if (flowMessage) flowMessage.textContent = message(state);
+    configurePlayback(element.querySelector('[data-server-toggle]'), request);
+    configureRestart(element.querySelector('[data-server-restart]'), request);
+    element.querySelector('[data-server-message]').textContent = message(state);
     document.dispatchEvent(
-      new CustomEvent('factory-actions-paused', { detail: requestedPause ?? state.phase !== 'idle' })
+      new CustomEvent('factory-actions-paused', {
+        detail: requestedPlayback?.action === 'pause' || state.phase !== 'idle',
+      })
     );
+  }
+  function configurePlayback(button, request) {
+    const playback = playbackControls[state.phase === 'idle' ? 'running' : 'paused'];
+    const { action, label } = playback;
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.disabled = busy || !state.pauseSupported;
+    button.innerHTML = playbackMarkup(playback);
+    button.onclick = () => {
+      requestedPlayback = playback;
+      void change('server-' + action, request);
+    };
+  }
+  function playbackMarkup({ action, status }) {
+    const text = requestedPlayback?.pending ?? status;
+    return `<svg width="12" height="12" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${actionIcons[action]}</svg> ${text}`;
+  }
+  function configureRestart(button, request) {
+    const cancel = ['draining', 'blocked'].includes(state.restartPhase);
+    button.hidden = !state.supported;
+    button.disabled = busy || !state.supported || state.phase === 'restarting';
+    button.textContent = cancel ? 'Cancel restart' : 'Restart server';
+    button.onclick = () => void change(cancel ? 'server-cancel-restart' : 'server-restart', request);
   }
   function showAutoRestart(restart, request) {
     const banner = document.getElementById('auto-restart-banner');
@@ -384,22 +385,15 @@ const serverControlUI = (() => {
   function setActionFeedback(feedback, message) {
     if (feedback) feedback.textContent = message;
   }
-  function toggleUnavailable() {
-    return busy || state.phase === 'restarting' || !state.pauseSupported;
-  }
-  function restartUnavailable() {
-    return busy || !state.supported || ['draining', 'restarting'].includes(state.phase);
-  }
   function pausedMessage(value) {
     return value.actions ? 'Finishing current actions. New work is paused.' : 'No actions running. New work is paused.';
   }
   function message(value) {
-    if (value.phase === 'idle') return value.error || '';
-    if (value.phase === 'paused') return pausedMessage(value);
-    return drainMessage(value);
+    if (value.error) return value.error;
+    if (value.phase === 'idle') return '';
+    return value.phase === 'paused' ? pausedMessage(value) : drainMessage(value);
   }
   function drainMessage(value) {
-    if (value.error) return value.error + ' Turn off No new actions before trying again.';
     if (value.chats) return 'Save or end the open temporary chats before restart.';
     if (value.approvals) return 'Answer the pending permissions so current work can finish.';
     return waitMessage(value);
@@ -415,13 +409,12 @@ const serverControlUI = (() => {
     let problem = null;
     show(state, request);
     try {
-      const result = await request(path, {});
-      show(result, request);
+      state = await request(path, {});
     } catch (error) {
       problem = error.message;
     } finally {
       busy = false;
-      requestedPause = null;
+      requestedPlayback = null;
       show(state, request);
       if (problem) showFailure(problem);
     }

@@ -23,7 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStoreState, inputDigest } from './stores/coordination.mjs';
-import { batchMergeWrite, bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
+import { batchIssueNumber, batchMergeWrite, bossReplyWrites, slotRequestId, slotRequestMessage } from './boss-chat.mjs';
 
 const emptyTarget = (scope) => ({ ...scope, managed: false, active: [], queue: [], holder: null, writes: {} });
 const requireHolder = (target, attempt) =>
@@ -345,6 +345,7 @@ function deferContribution(batch, id, { culprit, failure }) {
 }
 
 export async function deliverBatch(boss, issue, delivery) {
+  const issueNumber = await batchIssueNumber(boss.store, issue);
   await boss.update(
     (target) => {
       const batch = target.batches?.find((entry) => entry.issue === issue);
@@ -360,8 +361,8 @@ export async function deliverBatch(boss, issue, delivery) {
       return batch;
     },
     (_, batch) => [
-      batchMergeWrite(boss, batch, delivery.pr, 'started'),
-      batchMergeWrite(boss, batch, delivery.pr, 'finished'),
+      batchMergeWrite(boss, batch, delivery.pr, 'started', issueNumber),
+      batchMergeWrite(boss, batch, delivery.pr, 'finished', issueNumber),
     ]
   );
 }

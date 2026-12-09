@@ -207,7 +207,7 @@ export async function inboxDiscussBrowserChecks({ page, service, screenshot, out
   try {
     const [pause] = await Promise.all([
       page.waitForResponse((response) => new URL(response.url()).pathname === '/api/server-pause'),
-      page.locator('[data-server-toggle]').check(),
+      page.getByRole('button', { name: 'Pause Factory', exact: true }).click(),
     ]);
     assert.ok(pause.ok(), 'Factory must accept the pause before the prompt is sent.');
     assert.equal((await pause.json()).phase, 'paused');
@@ -260,7 +260,7 @@ export async function inboxDiscussBrowserChecks({ page, service, screenshot, out
     for (const gate of streaming.values()) gate.resolve();
     service.store.update(run, { status: 'completed' });
     service.store.connected.delete(run.id);
-    service.serverControl.cancel();
+    service.serverControl.play();
   }
 }
 

@@ -569,6 +569,7 @@ const independentActions = new Set([
   '/api/ai-providers',
   '/api/ai-provider-action',
   '/api/server-pause',
+  '/api/server-play',
   '/api/server-restart',
   '/api/server-auto-restart-retry',
   '/api/server-cancel-restart',
@@ -789,6 +790,7 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/issue-cleanup-retry': () => startIssueCleanupRetry(service, value.issueId, value.resourceId || null),
     '/api/issue-worktree-delete': () => deleteIssueWorktree(service, value),
     '/api/server-pause': () => service.serverControl.pause(),
+    '/api/server-play': () => service.serverControl.play(),
     '/api/server-restart': () => service.serverControl.request(),
     '/api/server-auto-restart-retry': () => {
       requireThat(service.autoRestart, 'This Factory server does not support Auto-restart.');
@@ -1709,6 +1711,7 @@ function requireLiveMutation(service, path) {
 }
 
 function deploymentAction(service, path) {
+  if (path === '/api/deployment-drain') return service.serverControl.pauseForDeployment();
   if (path === '/api/deployment-prepare') return prepareDeployment(service);
   if (path === '/api/deployment-cancel') {
     service.deploymentDraining = false;

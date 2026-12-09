@@ -3446,12 +3446,11 @@ try {
     await page.locator('#issue-playback[data-playback-mode="resume"]').click();
     await poll(view, (data) => data.autoplay.mode === 'playing', 'Resume did not continue during Work.');
     await discard.waitFor({ state: 'hidden' });
-    const noNewActions = page.locator('#flow-actions-switch [data-server-toggle]');
-    await noNewActions.check();
+    await page.getByRole('button', { name: 'Pause Factory', exact: true }).click();
     await poll(
       async () => (await page.request.get('/api/server-status')).json(),
-      (data) => data.phase === 'paused',
-      'No new actions did not pause the server.'
+      (data) => data.mode === 'paused',
+      'Factory did not pause.'
     );
     assert.equal(await page.locator('#issue-playback[data-playback-mode="pause"]').isEnabled(), true);
     playbackWork.resolve();
@@ -3465,7 +3464,7 @@ try {
     assert.equal(paused.flow.blocks.find(({ id }) => id === sync.id).attempts.length, 0);
     assert.equal(paused.autoplay.mode, 'paused');
     await page.waitForFunction(() => document.getElementById('issue-playback').disabled);
-    await noNewActions.uncheck();
+    await page.getByRole('button', { name: 'Play Factory', exact: true }).click();
     assert.equal((await view()).autoplay.mode, 'paused');
     assert.equal((await view()).flow.blocks.find(({ id }) => id === sync.id).attempts.length, 0);
     await clickAction(page.locator('#issue-playback[data-playback-mode="resume"]'));
@@ -3882,10 +3881,9 @@ try {
       await page.goto('/?issue=' + id);
       await assertRequest();
       assert.equal(calls, 0);
-      const noNewActions = page.locator('#flow-actions-switch [data-server-toggle]');
-      await noNewActions.check();
+      await page.getByRole('button', { name: 'Pause Factory', exact: true }).click();
       await page.waitForFunction(() => document.getElementById('issue-input-continue').disabled);
-      await noNewActions.uncheck();
+      await page.getByRole('button', { name: 'Play Factory', exact: true }).click();
       await page.waitForFunction(() => !document.getElementById('issue-input-continue').disabled);
       assert.equal(calls, 0);
       await page.locator('#issue-input-continue').click();
@@ -4006,12 +4004,14 @@ try {
       copyFileSync(join(root, helperDir, file), join(project, helperDir, file));
     }
     writeFileSync(join(project, '.issues/preferences.json'), '{"commit":true}');
-    const screens = [{ path: '/?issue=' + issueId, error: '#error-message', toggle: '#flow-actions-switch input' }];
+    const screens = [{ path: '/?issue=' + issueId, error: '#error-message' }];
     for (const screen of screens) {
       await page.goto(screen.path);
-      const toggle = page.locator(screen.toggle);
+      const control = page.locator('[data-server-toggle]');
+      const pause = page.getByRole('button', { name: 'Pause Factory', exact: true });
+      const play = page.getByRole('button', { name: 'Play Factory', exact: true });
       const waiting = page.getByText('Waiting for server…', { exact: true });
-      await toggle.waitFor();
+      await control.waitFor();
       const url = page.url();
 
       await context.clearCookies();
@@ -4024,8 +4024,8 @@ try {
       assert.equal(page.url(), url);
       await page.reload();
       await page.locator('#server-actions-dialog').waitFor({ state: 'attached' });
-      if (await toggle.isChecked()) await toggle.uncheck();
-      await page.locator(screen.toggle + ':not(:checked):not(:disabled)').waitFor();
+      if (await play.isVisible()) await play.click();
+      await pause.filter({ hasText: 'Running' }).waitFor();
 
       const release = Promise.withResolvers();
       const pauseReceived = Promise.withResolvers();
@@ -4045,21 +4045,21 @@ try {
       await page.evaluate(() => {
         window.recoveryDocument = true;
       });
-      await toggle.click();
+      await pause.click();
       await pauseRequest;
       await waiting.waitFor();
       assert.equal(page.url(), url);
       assert.equal(clicks, 1);
 
       await removeHealth(release.resolve);
-      await page.locator(screen.toggle + ':checked').waitFor();
+      await play.filter({ hasText: 'Paused' }).waitFor();
       await waiting.waitFor({ state: 'hidden' });
       assert.equal(page.url(), url);
       assert.equal(await page.evaluate(() => window.recoveryDocument), true);
       assert.equal(clicks, 1);
       await removePause();
-      await toggle.uncheck();
-      await page.locator(screen.toggle + ':not(:checked):not(:disabled)').waitFor();
+      await play.click();
+      await pause.filter({ hasText: 'Running' }).waitFor();
     }
   });
   await check('Starting branch confirmation moves saved work through the real UI', async () => {

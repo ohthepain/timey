@@ -42,7 +42,7 @@ keeps its original contribution and rebuilds the final Git tree from the
 remaining members. A retained contribution can be added to another open batch.
 A stopped batch keeps its attempt, checkout, and evidence for Retry. Boss can
 deliver another ready batch against the current target while the stopped batch
-waits. A shared blocker, a target hold, or **No new actions** prevents automatic
+waits. A shared blocker, a target hold, or **Pause Factory** prevents automatic
 advancement. If the stopped Merge recorded a GitHub write, Boss checks the exact
 PR and target ref before releasing the write. It keeps the target held when
 those observations cannot settle the outcome.
@@ -212,8 +212,10 @@ again before continuing with its saved Flow, evidence, and execution claim.
 The protected Merge approval and verification rules still apply.
 
 Queued work stays with the runner that accepted it. This preserves that
-runner's checkout and provider context. On restart, that runner reads its
-saved queue and rechecks the issue before starting. A local marker written
+runner's checkout and provider context. **Pause Factory** leaves queued requests
+in place while active blocks finish. **Play Factory** checks waiting requests and
+fills available slots. On restart, the runner restores its Factory mode and checks
+the saved queue if Running. A local marker written
 before the first Run request enables polling across restarts. A runner that
 has never submitted Run work skips the background Run queue poll. An interrupted attempt
 keeps its existing recovery requirements. A different runner's live claim

@@ -395,9 +395,10 @@ Resume can retry an eligible failed or stopped block once. A disconnected
 attempt requires the block's explicit Recover action. Finishing the route
 returns the issue to Paused with a Flow complete message.
 
-No new actions disables Start and Resume. A running block can finish, and the
-route pauses if the switch is still on when it would start another block. Turn off No new
-actions and press Resume to continue that route.
+Pause Factory disables Start and Resume. A running block can finish, and the
+route pauses if Factory is still paused when it would start another block.
+Select Play Factory and press Resume to continue that route. Waiting Boss Run
+requests keep their place and are dispatched when Factory plays and slots open.
 
 Using Start or Resume lets the route publish a checked candidate and create or
 update its pull request. Factory checks the candidate and GitHub destination before writing.
