@@ -29,8 +29,18 @@ export function requireIssueId(id) {
   requireThat(typeof id === 'string' && /^[\w-]{1,100}$/.test(id), 'Choose a valid saved issue.');
 }
 export function inferType(wording) {
-  if (/\b(investigate|understand|explain|why does|research)\b/i.test(wording)) return 'investigation';
-  return /\b(bug|broken|crash|fails?|error|regression|doesn't work)\b/i.test(wording) ? 'bug' : 'feature';
+  const asksForDiagnosis = /\b(?:investigate|understand|explain|why (?:do|does|is|are)|research)\b/i.test(wording);
+  const asksForChange =
+    /(?:^|[.!?\n])\s*(?:[-*#]+\s+)?(?:please\s+)?(?:add|change|ensure|fix|keep|remove|repair|support|update)\b/i.test(
+      wording
+    );
+  if (asksForDiagnosis && !asksForChange) return 'investigation';
+
+  const reportsDefect =
+    /\b(?:bug|broken|crash|fails?|error|regression|doesn't work|not counted|stops? (?:above|before|short of))\b/i.test(
+      wording
+    );
+  return reportsDefect || /^(?:please\s+)?(?:fix|repair)\b/i.test(wording.trim()) ? 'bug' : 'feature';
 }
 const bundledCatalog = new BlockCatalog();
 

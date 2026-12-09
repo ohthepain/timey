@@ -3918,6 +3918,24 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const definition = state.index.catalog.find((entry) => entry.id === (block.definition ?? block.kind));
     const open = state.view.issue.status !== 'closed';
     const disabled = open ? '' : ' disabled';
+    const suggestedType = values.fields?.type || flow.routeType;
+    const selectedType = values.confirmedType || '';
+    const types = { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
+    const type = `<label class="field">Issue type<select name="confirmedType" data-field="confirmedType"${disabled}><option value="">Suggested type (${escape(types[suggestedType])})</option>${Object.entries(
+      types
+    )
+      .map(
+        ([option, label]) => `<option value="${option}"${selectedType === option ? ' selected' : ''}>${label}</option>`
+      )
+      .join('')}</select></label>`;
+    const work = flow.blocks.find(({ kind }) => kind === 'work');
+    let next = '';
+    if (last?.status === 'completed' && values.fields && open) {
+      if (values.fields.openQuestions && work)
+        next = '<p class="muted">Choose Investigation if an open question changes the scope or proof.</p>';
+      else if (work)
+        next = `<button class="small-button" type="button" data-block="${escape(work.id)}">Review Work</button>`;
+    }
     const settings = `<label><input type="checkbox" id="retro-setting"${values.runRetro ? ' checked' : ''}${disabled}> Run a retro</label>${state.view.issue.state === 'needs-approval' ? '' : `<label><input type="checkbox" id="auto-close-setting"${flow.autoClose ? ' checked' : ''}${disabled}> Close as Fixed and remove the worktree after Factory Merge</label>`}`;
     const fixedInputs = (block.details ?? [])
       .filter(({ input, fixed }) => input && fixed)
@@ -3926,7 +3944,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
           `<label class="field">${escape(detail.label)}${readonlyInput(detail.key, detail, detail.value)}</label>`
       )
       .join('');
-    return `<section class="detail-section"><div class="section-label">Inputs</div><form id="request-form">${formField('wording', 'Your words', values.wording, 'The original request.', 4)}${saveRow()}</form>${fixedInputs}${settings}</section>${requestMergeBranch()}${outputsSection(block)}${definition?.prompt ? `<details class="detail-section system-prompt" data-preserve="system-prompt"><summary>System prompt</summary><div class="prompt-preview">${escape(definition.prompt)}</div></details>` : ''}${
+    return `<section class="detail-section"><div class="section-label">Inputs</div><form id="request-form">${formField('wording', 'Your words', values.wording, 'The original request.', 4)}${type}${formField('expectedBehavior', 'Expected behavior (optional)', values.expectedBehavior, 'What should happen?')}${formField('observableCheck', 'Observable check (optional)', values.observableCheck, 'What action and result would demonstrate the change?')}${saveRow()}</form>${fixedInputs}${settings}</section>${requestMergeBranch()}${next}${outputsSection(block)}${definition?.prompt ? `<details class="detail-section system-prompt" data-preserve="system-prompt"><summary>System prompt</summary><div class="prompt-preview">${escape(definition.prompt)}</div></details>` : ''}${
       last
         ? `<section class="detail-section">${attemptCard(last, block.attempts.length - 1)}${
             block.attempts.length > 1
@@ -5269,7 +5287,13 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const values = new FormData(event.target);
     const wording = String(values.get('wording') || '');
     toast('Clarifying the request…');
-    const result = await action('request', { wording, background: true });
+    const result = await action('request', {
+      wording,
+      type: values.get('confirmedType'),
+      expectedBehavior: values.get('expectedBehavior'),
+      observableCheck: values.get('observableCheck'),
+      background: true,
+    });
     if (!result) return;
     state.drafts.delete(key);
     persistDrafts();
@@ -6911,7 +6935,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       {
         requestId: state.captureId,
         description,
-        type: $('capture-type').value,
+        type: $('capture-type').value || undefined,
         folder: $('capture-folder').value,
         storageProfile: $('capture-issue-store').value,
         needsApproval: $('capture-needs-approval').checked,
@@ -6922,6 +6946,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!result) return;
     state.captureId = null;
     $('capture-description').value = '';
+    $('capture-type').value = '';
     $('capture-retro').checked = false;
     $('capture-needs-approval').checked = false;
     $('capture-dialog').close();
