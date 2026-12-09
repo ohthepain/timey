@@ -820,6 +820,17 @@ These checks inject proposal responses and create no issues in the live queue.
 For an installed Chrome when the Playwright Chromium cache is unavailable, run
 `TIMEY_BROWSER_CHANNEL=chrome pnpm run test:browser`.
 
+Run `node --test scripts/fixer-browser.check.mjs` with PostgreSQL tools
+(`initdb`, `pg_ctl`) and `zip` on PATH and Chrome installed. The check creates a disposable
+PostgreSQL cluster and routes Factory's database connections through a local
+link it can cut after a durable commit. Boss restarts the Factory process while
+that link remains down. Chromium checks both Fixer chats across the restart,
+Boss's replies and delivery queue, and the Work, Merge, approval, Pause, and Stop
+controls. The test prints the location of `proof.zip` under `.issues/evidence/`.
+The archive contains the Playwright trace and PostgreSQL operation records
+with the checkout commit and tree. Run it on a clean committed checkout for
+delivery evidence.
+
 `node scripts/flow-browser.mjs --connection-recovery` checks expired sessions and
 recovery after a lost action response in Flow with a disposable issue.
 It waits for initialized controls and the pause request before dropping health
