@@ -143,9 +143,11 @@ The task uses the mutable environment image tag. The commit SHA tag is the rollb
 
 ```sh
 terraform -chdir=terraform fmt -check -recursive
-terraform -chdir=terraform init -backend=false -input=false
-terraform -chdir=terraform validate
+TF_DATA_DIR="${TMPDIR:-/tmp}/timey-terraform-validate" terraform -chdir=terraform init -backend=false -input=false
+TF_DATA_DIR="${TMPDIR:-/tmp}/timey-terraform-validate" terraform -chdir=terraform validate
 scripts/test-database-provisioning.sh
 ```
+
+Keep that init in its own data directory. Running it in `terraform/.terraform` clears the S3 backend, and the next plan then stops until `terraform init -reconfigure -backend-config=backend.hcl`.
 
 Those checks do not prove that a listener priority is free, that the certificate and DNS exist, or that the current shared state matches this configuration.
