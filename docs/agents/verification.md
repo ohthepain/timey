@@ -372,8 +372,10 @@ test-merge requests follow publication of the reconciled candidate.
 and archival of saved issues.
 
 `node scripts/flow-browser.mjs --manual-close` checks the Resolved view's
-filtered Select all, cancellation, and both closure actions. It checks the
-saved Fixed decisions and Retro choices and confirms an unselected issue stays open.
+filtered Select all, cancellation, and both closure actions. Submitting Close
+dismisses the dialog while the save is in progress, and another Close waits
+for that request. It checks the saved Fixed decisions and Retro choices and
+confirms an unselected issue stays open.
 
 `node scripts/flow-browser.mjs --artifact-cleanup-actions` holds a Flow block and
 artifact cleanup open in a disposable project. It checks the header and Action
