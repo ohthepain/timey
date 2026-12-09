@@ -6,6 +6,7 @@ import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-repl
 import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { batchBranchPrefix, bossBatchTarget, sealedBatchMembership } from './boss-batches.mjs';
+import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
@@ -1211,6 +1212,8 @@ class IssueFlows {
     return visibleIssues.map((issue) => {
       const flow = issue.id === id ? observedFlow : readFlow(issue);
       const row = this.indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim: claims.get(issue.id) });
+      const batch = queues.headerBatches.get(issue.id);
+      if (batch) row.queueBatch = batch;
       if (issue.id !== id) this.projectExecution(row, issue, flow, queues);
       return row;
     });
@@ -1245,6 +1248,16 @@ class IssueFlows {
     return { claims, ownership: claims.get(id), issues, issue };
   }
 
+  visibleHeaderBatches(queues, visibleIssues, issues) {
+    return visibleQueueBatches({
+      target: queues.mergeTargets.get(bossBatchTarget),
+      visibleIssues,
+      issues,
+      store: this.service.projectStores?.coordination,
+      readOnly: this.service.reviewMode === 'preview',
+    });
+  }
+
   async view(id, { requestOnly = false, selectedOnly = false, refresh = false } = {}) {
     const storage = await this.storageView(id, { refresh });
     const { claims, ownership, issues, issue } = this.issueViewContext(id);
@@ -1264,6 +1277,7 @@ class IssueFlows {
         observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly }),
         this.executionQueues(),
       ]);
+    queues.headerBatches = await this.visibleHeaderBatches(queues, visibleIssues, issues);
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const index = this.indexRows(visibleIssues, {
       id,

@@ -1,6 +1,7 @@
 import { projectHomeActivityBrowserCheck } from './flow-browser-home-activity-fixture.mjs';
 import { retainProofAttachments } from './factory-ui/close-delivery-record.mjs';
 import { firstUnexpectedResponse } from './browser-response-origin.mjs';
+import { queueHeaderBrowserChecks } from './flow-browser-queue-header.mjs';
 import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mjs';
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
@@ -1019,6 +1020,9 @@ try {
         sourceEnvironment: { ...runner, platform: process.platform, arch: process.arch },
       });
     })
+  );
+  await check(flowBrowserScenarioNames['--queue-header'], () =>
+    queueHeaderBrowserChecks({ page, service, project, screenshot, output, candidate })
   );
   await check(flowBrowserScenarioNames['--report-library'], () =>
     reportLibraryBrowserChecks({ page, project, output, candidate, screenshot })

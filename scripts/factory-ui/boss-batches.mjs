@@ -188,6 +188,20 @@ export function assignedBatch(target, entry) {
   if (entry?.batch) return target.batches.find(({ id }) => id === entry.batch);
 }
 
+export function queueBatchMembership({ batches = [], queue }) {
+  const byIssue = indexBatchIssues(batches.toSorted((a, b) => Number(Boolean(b.closed)) - Number(Boolean(a.closed))));
+  const byId = new Map(batches.map((batch) => [batch.id, batch]));
+  for (const entry of queue) {
+    const batch = byId.get(entry.batchFinal ?? entry.batch);
+    if (currentQueueAssignment(batch, byIssue.get(entry.issue))) byIssue.set(entry.issue, batch);
+  }
+  return byIssue;
+}
+
+function currentQueueAssignment(assignment, membership) {
+  return assignment && (!assignment.closed || !membership || membership.closed);
+}
+
 export function withBatchQueues(targets, runEntries) {
   const runBatches = new Map();
   const views = targets.map((target) => withDeliveryQueues(target, runBatches));

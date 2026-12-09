@@ -360,6 +360,8 @@ async function useSidebarWorkflow(
   const hover = await hoverShortcuts({ page, poll, screenshot }, issueRow, source);
   const folderUrl = page.url();
 
+  await play.scrollIntoViewIfNeeded();
+  await issueRow.locator('.issue-row').hover();
   await play.click();
   await page
     .locator('#error-message')
