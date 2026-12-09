@@ -98,6 +98,22 @@ across restarts. Counts include failed calls and SDK attempts. Byte totals
 cover complete object downloads and accepted uploads. Requests such as HEAD
 and LIST count as calls and contribute zero object bytes.
 
+Failed conditional uploads with HTTP 409 or 412 count as PUT conflicts.
+Diagnostics show other PUT failures separately. Older failures recorded before
+classification remain in the failed-call total and appear as unclassified.
+
+Each GET started to verify an object after a PUT conflict counts as a conflict
+readback. Readback calls and bytes are subsets of the GET totals. A readback
+counts bytes once the full body downloads, including when digest verification
+later rejects the body. An incomplete download counts as a call with zero
+object bytes.
+
+To assess duplicate uploads, take two snapshots of these totals on the same
+Factory runner and store over a representative period of normal activity.
+Compare the timestamped deltas for PUT conflicts, conflict readback calls,
+and conflict readback bytes against the total PUT calls, GET calls, and
+downloaded bytes in that period.
+
 For packed coordination objects, each S3 Artifact store keeps up to 256 recently
 read bodies within 64 MiB in memory. A later GET sends the cached ETag. If S3
 returns HTTP 304, Factory verifies and uses the cached body and records a
