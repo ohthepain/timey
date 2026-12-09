@@ -2270,39 +2270,70 @@ recorded closure decision and earlier proof remain visible.
 ### Hosted Boss restart recovery proof
 
 Run this scenario on a separate Factory installation and disposable project with
-its own issue stores and port. Use a GitHub `factory-proof/` target that requires
-up-to-date checks and already contains the installed Factory revision. Configure
-the project's delivery target and GitHub App for that branch before creating any
-issues. Run the preflight from a checkout containing the proof script.
+its own issue stores and port. Use a fresh GitHub `factory-proof/` target that
+contains the delivered candidate and requires up-to-date checks without a bypass
+for the Factory GitHub App. Configure the project's delivery target and GitHub
+App for that branch before creating any issues. Run the preflight from a checkout
+containing the proof script.
 
 ```sh
 node scripts/boss-restart-hosted-proof.mjs "$project" "$repository" "$target" preflight
 ```
 
-Prepare three bug issues that reproduce a controlled Factory defect: one in
-Work, one in Merge, and one that can reach a failed replacement. Reproduce
-against a fixture installation on the disposable branch. Keep each repair small,
-include the focused regression command, and leave the project's production
-installation and target untouched. The local fixture in
-`scripts/boss-restart.check.mjs` shows how to trigger each entry point. Its fake
-PR and readiness values are suitable for rehearsing the sequence locally, while
-the hosted scenario requires three real repair merges.
+Create three disposable bug issues and reserve their IDs before starting any
+blocks. The two Merge issues need ordinary merge-ready fixture changes. In the
+disposable installation, add the following fixture immediately after
+`controller.signal.throwIfAborted()` in `executeBlock` in
+`scripts/factory-ui/flow-service.mjs`. Substitute the three reserved issue IDs.
+
+```js
+const restartProof = {
+  WORK_ISSUE_ID: 'work',
+  MERGE_ISSUE_ID: 'merge',
+  FAILED_REPLACEMENT_ISSUE_ID: 'merge',
+};
+if (Object.hasOwn(restartProof, issue.id) && restartProof[issue.id] === block.kind) {
+  const factoryBug =
+    `Hosted restart fixture blocks ${issue.id} in ${block.kind}. ` +
+    'Remove only this issue’s restartProof entry in scripts/factory-ui/flow-service.mjs. ' +
+    'Run node --test scripts/boss-restart.check.mjs and retain its output.';
+  throw Object.assign(Error(factoryBug), { factoryBug });
+}
+```
+
+Commit the fixture on the disposable target using its protected PR process and
+start the isolated installation from the resulting clean revision. Each linked
+Boss repair should remove only the entry named in its blocker diagnostic. This
+lets the first two repairs leave the later cases reproducible. Use real GitHub
+PRs and the normal Factory delivery and restart paths for the three repairs.
 
 1. Start the Work issue. Wait for Boss Chat to link the repair issue and for
    GitHub to confirm its protected repair merge. Interrupt the isolated runner
    after it saves `merged` and before it prepares the restart.
-   For a controlled reproduction, set a breakpoint immediately after the
-   `merged` write in `advanceDelivery` and stop the paused process.
-   Record the interruption time and old PID in the run notes. Save the pending
-   operation below, then restart the runner against the same project and
-   checkout. Let Boss finish the saved recovery and continue the original Work.
+   For a controlled reproduction, break on the call to `prepareRestart` in
+   `advanceRecovery` in `scripts/factory-ui/boss-restart.mjs`. At that point the
+   `merged` checkpoint is durable and Factory has yet to prepare the restart.
+   Terminate the paused runner.
+   Record the operation ID, interruption time, and stopped PID in the run notes.
+   Save the pending operation with the `snapshot` command below before restarting
+   the runner against the same project and checkout. Record the new runner PID
+   and confirm it differs from the stopped PID. Let Boss finish the saved recovery
+   and continue the original Work.
 2. Start the Merge issue. Let Boss publish, merge, drain and restart the
    isolated listener. Wait for the new process to continue the saved Merge.
-3. Run the failed-replacement case last. After the repair checkout is prepared,
-   interrupt only the isolated replacement before it becomes ready. Retain the
-   supervisor receipt and logs. Start the prior isolated installation again
-   against the same project so Boss can record the failed receipt. Verify that
-   it leaves the original attempt blocked. Keep the evidence until verification finishes.
+3. Run the failed-replacement case last. Set the same `prepareRestart`
+   breakpoint. While the runner is paused there, create an empty
+   `.issues/factory-integration.lock` directory in the isolated project to hold
+   the drain, as in `scripts/factory-restart.check.mjs`, then resume the runner.
+   Once `supervisor.json`
+   names the isolated supervisor PID, send it `SIGUSR1` to enable the Node
+   inspector. Set a breakpoint in `waitForReplacement` in
+   `scripts/factory-restart.mjs` after the child PID is written to the restart
+   receipt and before readiness polling. Release the fixture lock you created.
+   When the breakpoint hits, terminate only the child named in the receipt and
+   let the supervisor finish. Retain the supervisor receipt and logs. Start the
+   prior isolated installation again against the same project so Boss can record
+   the failed receipt. Verify that it leaves the original attempt blocked.
 
 Use the SHA-256 operation ID from the saved `boss-factory-recovery` coordination
 record for each issue. Its input identifies the source issue, Work or Merge
@@ -2318,10 +2349,12 @@ node "$script" "$project" "$repository" "$target" verify \
 
 Keep the proof JSON and interruption notes with the issue. The export includes
 Boss Chat, the linked issues, GitHub's PR and required-check records, restart
-logs and receipts, and the original and resumed attempts. Verification checks
-that each recovery used a separate protected PR, the Work retry retained its
-original issue and PR, Work and Merge each resumed once on the verified
-replacement, and the failure left the original attempt blocked.
+logs and receipts, and the original and resumed attempts. The exporter checks
+for one linked repair issue and one PR on its branch, including closed PRs. It
+checks that the Work retry retained its original issue and PR, that Work and
+Merge each resumed their saved block once, and that the failed replacement
+receipt belongs to the blocked recovery's restart job. Keep the PID notes with
+the export to show the interruption between the two Work captures.
 
 Boss batch reports follow each contribution's final receipt back to the recorded
 repair attempt and turn. Close saves the contribution receipt and the enclosing
