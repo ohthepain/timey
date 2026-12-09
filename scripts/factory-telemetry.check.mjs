@@ -461,7 +461,7 @@ async function verifyConflictCount(page, output, store) {
 test('Factory Metrics shows local merge conflicts alongside CI failures', async (t) => {
   const parent = join(import.meta.dirname, '../.issues/evidence');
   mkdirSync(parent, { recursive: true });
-  const output = mkdtempSync(join(parent, 'factory-telemetry-'));
+  const output = process.env.TIMEY_FOCUSED_TEST_OUTPUT ?? mkdtempSync(join(parent, 'factory-telemetry-'));
   const store = createFactoryTelemetryStore(postgres(t, output), 'example/project');
   await store.init();
   await recordWork(store);

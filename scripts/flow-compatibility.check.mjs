@@ -240,6 +240,32 @@ test('a successful Early checks snapshot needs no named Node test in its output'
   assert.equal(report.checks[0].passed, true);
 });
 
+test('a later batch contribution replays the retained browser attribution cases on the combined tree', async (t) => {
+  const fixture = gitFixture(t, 'timey-attribution-preflight-');
+  const path = directory + '/ordered-work-replay-target-conflict.json';
+  const original = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+  const { command, expectedTests } = JSON.parse(original);
+  const registry = 'scripts/browser-scenario-policy.mjs';
+  commit(fixture, registry, readFileSync(new URL('../' + registry, import.meta.url), 'utf8'));
+  let base = commit(fixture, path, original);
+  for (const changed of [
+    'scripts/flow-browser.mjs',
+    'scripts/flow-browser-attribution.check.mjs',
+    'scripts/browser-response-origin.mjs',
+    'scripts/flow-browser-project-discuss.mjs',
+    'README.md',
+  ]) {
+    const head = commit(fixture, changed, 'Later contribution\n');
+    const checks = compatibilityChecks(fixture.root, head, { head, target: base });
+    const attribution = checks.filter((check) => check.command.includes('scripts/flow-browser-attribution.check.mjs'));
+    assert.deepEqual(
+      attribution.map((check) => [check.command, check.expectedCases]),
+      changed === 'README.md' ? [] : [[command, expectedTests]]
+    );
+    base = head;
+  }
+});
+
 test('Merge replays a recorded formatting and Fallow checkpoint', async (t) => {
   const fixture = gitFixture(t, 'timey-audit-replay-');
   const target = commit(fixture, 'README.md', 'base\n');

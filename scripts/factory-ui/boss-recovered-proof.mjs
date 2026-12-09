@@ -123,13 +123,15 @@ function acknowledgedHead({ phase, status }) {
   return phase === 'pr-head-acknowledged' || (phase === 'publication' && status === 'completed');
 }
 
-function recoveredCommand({ revision, tree, target, command, evidence = [] }, recoveredFrom) {
+function recoveredCommand({ revision, tree, target, command, evidence = [], repairAttemptId, replay }, recoveredFrom) {
   return {
+    ...replay,
     candidate: { commit: revision, tree },
     comparisonTarget: target,
     command,
     exit: 0,
-    log: evidence[0],
+    ...(repairAttemptId && { repairAttemptId }),
+    log: replay?.log ?? evidence[0],
     recoveredFrom,
   };
 }

@@ -37,7 +37,12 @@ import {
   verificationTiming,
 } from './flow-verification.mjs';
 import { groupProofRows } from './flow-group-proof.mjs';
-import { browserFailure, runCandidateBrowser, runFocusedBrowser } from './flow-browser-evidence.mjs';
+import {
+  browserFailure,
+  candidateBrowserCommands,
+  runCandidateBrowser,
+  runFocusedBrowser,
+} from './flow-browser-evidence.mjs';
 import { failedTestReplays } from './flow-failed-test-replay.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import {
@@ -988,51 +993,62 @@ async function prepareFocusedEvidence(service, ctx, workspace, head, options, st
   mkdirSync(directory, { recursive: true });
   try {
     await prepareCommandEvidence(ctx, workspace, directory, candidate, options, state, origin, service.root);
-    await prepareOrderedWorkReplays(ctx, workspace, candidate, options, state);
+    await prepareOrderedWorkReplays(ctx, workspace, candidate, options, state, origin);
     await prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state);
   } finally {
-    const browser = state.browser.get(head);
-    if (browser) bindReplayOrigin(browser, origin);
-    if (repair) retainRepairReplays(state, repair, browser);
+    const browsers = state.browser.get(head) ?? [];
+    for (const browser of browsers) bindReplayOrigin(browser, origin);
+    if (repair) retainRepairReplays(state, repair, browsers);
   }
 }
 
-function retainRepairReplays(state, repair, browser) {
-  const commands = state.focused.get(repair.candidate.commit) ?? [];
-  state.repairHistory.recordReplays(repair.round, browser ? [...commands, browser] : commands);
+function retainRepairReplays(state, repair, browsers) {
+  const { commit } = repair.candidate;
+  const commands = state.focused.get(commit) ?? [];
+  const ordered = state.orderedBrowserReplays.filter(({ candidate }) => candidate.head === commit);
+  const browserReplays = new Map([...ordered, ...browsers].map((replay) => [JSON.stringify(replay.command), replay]));
+  state.repairHistory.recordReplays(repair.round, [...commands, ...browserReplays.values()]);
 }
 
 async function prepareBrowserEvidence(service, ctx, workspace, directory, candidate, options, state) {
   const { head } = candidate;
   if (state.browser.has(head)) return;
-  await state.timing.measure(
-    'focused-replay',
-    timingOf({ ...candidate, target: state.comparisonTarget }),
-    async () => {
-      const result = await runCandidateBrowser(
-        ctx,
-        workspace,
-        directory,
-        candidate,
-        options.execute,
-        service.root,
-        state.orderedBrowserReplays
-      );
-      state.browser.set(head, result);
-      if (!result) return;
-      result.comparisonTarget = state.comparisonTarget;
-      state.evidence.push(...[result.log, result.results, ...result.files].filter(Boolean));
-      if (result.exit) throw failedBrowserCandidate(head, result);
-      return result;
-    },
-    focusedBrowserTiming
-  );
+  const exact = Boolean(state.batch);
+  const commands = candidateBrowserCommands(ctx, workspace, head, exact);
+  const results = [];
+  state.browser.set(head, results);
+  for (const [index, command] of commands.entries()) {
+    const folder = index ? join(directory, 'browser-' + (index + 1)) : directory;
+    mkdirSync(folder, { recursive: true });
+    const run = () =>
+      runCandidateBrowser(ctx, workspace, folder, candidate, options.execute, {
+        command,
+        exact,
+        root: service.root,
+        ordered: state.orderedBrowserReplays,
+      });
+    const identity = { ...timingOf({ ...candidate, target: state.comparisonTarget }), command };
+    const result = await state.timing.measure('focused-replay', identity, run, focusedBrowserTiming);
+    results.push(result);
+    retainBrowserEvidence(state, result, exact);
+  }
+}
+
+function retainBrowserEvidence(state, result, exact) {
+  result.comparisonTarget = state.comparisonTarget;
+  state.evidence.push(...[result.log, result.results, ...result.files].filter(Boolean));
+  if (!exact && result.exit) throw failedBrowserCandidate(result.candidate.head, result);
 }
 
 function focusedBrowserTiming(result) {
-  if (!result) return { status: 'skipped' };
-  const { log, results, files = [], command } = result;
-  return { status: 'passed', command, log, evidence: [log, results, ...files].filter(Boolean), replay: result };
+  const { log, results, files = [], command, exit } = result;
+  return {
+    status: exit === 0 ? 'passed' : 'failed',
+    command,
+    log,
+    evidence: [log, results, ...files].filter(Boolean),
+    replay: result,
+  };
 }
 
 async function prepareBossEvidence(ctx, workspace, execute, state) {
@@ -1046,22 +1062,25 @@ async function prepareBossEvidence(ctx, workspace, execute, state) {
     candidate,
     state.bossContributions,
     execute,
-    state.timing
+    state.timing,
+    { repair: repairReplayOrigin(workspace, state, head), target: state.comparisonTarget }
   );
   state.bossReplays.set(head, records);
   state.evidence.push(...records.flatMap(bossReplayEvidence));
 }
 
 function bossReplayEvidence({ browser, check }) {
-  if (check) return [check.log].filter(Boolean);
+  if (check) return [check.log, ...check.files].filter(Boolean);
   return [browser.log, browser.results, ...browser.files].filter(Boolean);
 }
 
 function receiptReplays(state, commit) {
   const records = state.bossReplays.get(commit) ?? [];
+  const [browser] = state.browser.get(commit) ?? [];
   const bossBrowser = records.map(({ browser }) => browser).filter(Boolean);
   return {
-    browserReplays: [...state.browser.values(), ...bossBrowser].filter(Boolean),
+    browser,
+    browserReplays: [...state.browser.values()].flat().concat(bossBrowser),
     focusedReplays: [...state.focused.values()].flat(),
     bossContributions: state.bossContributions,
     bossChecks: state.bossContributions && records.map(({ check }) => check).filter(Boolean),
@@ -1106,7 +1125,7 @@ async function prepareCommandEvidence(ctx, workspace, directory, candidate, { ex
   })) {
     bindReplayOrigin(replay, repair);
     replays.push(replay);
-    state.evidence.push(replay.log, replay.record);
+    state.evidence.push(...[replay.log, replay.record, ...replay.files].filter(Boolean));
     requireFailedReplayPass(ctx, candidate, failed, replay);
   }
 }
@@ -1148,7 +1167,7 @@ function requireFailedReplayPass(ctx, candidate, failed, replay) {
     const error = repairableBlocker(
       'ci-failure',
       `Focused repair check failed on ${candidate.head.slice(0, 12)}: ${replay.command.join(' ')}`,
-      [replay.log, replay.record]
+      [replay.log, replay.record].filter(Boolean)
     );
     error.retainedChecks = failed.map((required) =>
       required === check ? { ...required, exit: replay.exit, log: replay.log } : required
@@ -1168,7 +1187,7 @@ function focusedReplayCommands(ctx, workspace, candidate, repair) {
   );
 }
 
-async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, state) {
+async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, state, repair) {
   const prior = state.orderedBrowserReplays;
   const open = unresolvedWorkReplays(upstreamBlocks(ctx.block, ctx.flow.blocks), candidate.head, prior);
   for (const { command } of open) {
@@ -1179,6 +1198,7 @@ async function prepareOrderedWorkReplays(ctx, workspace, candidate, options, sta
       { ...timingOf({ ...candidate, target: state.comparisonTarget }), command },
       async () => {
         const check = await runFocusedBrowser(ctx, workspace, directory, candidate, command, options.execute);
+        bindReplayOrigin(check, repair);
         check.comparisonTarget = state.comparisonTarget;
         prior.push(check);
         state.evidence.push(...[check.log, check.results, ...check.files].filter(Boolean));
@@ -1224,8 +1244,8 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
   const repairBrowserProof =
     state.repairHistory.browserProof(candidate) ?? priorRepairBrowserProof(service.root, ctx.block.attempts, candidate);
   const { checks = [], target: comparisonTarget } = result;
-  const browser = state.browser.get(candidate.commit);
   const replayCommit = result.head;
+  const replays = receiptReplays(state, replayCommit);
   return {
     candidate,
     delivered,
@@ -1235,13 +1255,12 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     workProof: deliveryWorkProof(work, candidate, delivered?.tree, state.orderedBrowserReplays),
     orderedBrowserReplays: state.orderedBrowserReplays,
     repairBrowserProof,
-    ...receiptReplays(state, replayCommit),
+    ...replays,
     bossDelivery: state.bossDeliveryTiming,
     fullSuite: retainedBatchSuite(result.batchDelivery),
     rejoin: result.rejoin,
     compatibility: state.compatibility.get(replayCommit + ':' + comparisonTarget),
-    browser,
-    browserProofReason: browser && 'Focused scenarios rerun on this candidate commit and tree.',
+    browserProofReason: replays.browser && 'Focused scenarios rerun on this candidate commit and tree.',
   };
 }
 

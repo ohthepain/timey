@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeFocusedTests } from '../verify-merge-checks.mjs';
 import { browserFixtureArgs, replayEnvironment } from '../verify-test-results.mjs';
@@ -47,9 +47,9 @@ export async function* replayFocusedCommands(
     const [record] = records;
     const { command } = record;
     const log = join(folder, `focused-${index + 1}.log`);
-    writeFileSync(log, '', { mode: 0o600 });
+    const outputFolder = join(folder, `focused-${index + 1}-files`);
     const selectedCases = selectedNames(records);
-    const runner = replayRunner(checkout, command, record);
+    const runner = replayRunner(checkout, command, record, outputFolder);
     const identity = {
       revision: candidate.head,
       tree: candidate.tree,
@@ -64,8 +64,8 @@ export async function* replayFocusedCommands(
       (exitCode) => focusedTimingResult(exitCode, log)
     );
     requireReplayCandidate(checkout, candidate);
-    const output = readFileSync(log, 'utf8');
-    const observed = observedFocusedPasses(output);
+    const output = focusedOutput(log);
+    const observed = observedFocusedPasses(output ?? '');
     const result = {
       command,
       replayKey: focusedReplayKey(record),
@@ -76,7 +76,8 @@ export async function* replayFocusedCommands(
       repairAttemptId,
       environment: { ...focusedEnvironment, kind: 'local' },
       exit,
-      log: { path: log, sha256: digest(output), label: 'Focused Merge check output' },
+      log: focusedLog(log, output),
+      files: focusedTestFiles(outputFolder),
     };
     const path = join(folder, `focused-${index + 1}.json`);
     const serialized = JSON.stringify(result, null, 2) + '\n';
@@ -98,14 +99,38 @@ function requireReplayCandidate(checkout, candidate) {
 }
 
 function focusedTimingResult(exitCode, path) {
+  if (!existsSync(path)) return { status: 'unavailable', exitCode };
   const log = { path, label: 'Focused Merge check output' };
   return { status: exitCode === 0 ? 'passed' : 'failed', exitCode, log, evidence: [log] };
 }
 
-function replayRunner(cwd, command, record) {
+function focusedOutput(path) {
+  if (existsSync(path)) return readFileSync(path, 'utf8');
+}
+
+function focusedLog(path, output) {
+  if (output !== undefined) return { path, sha256: digest(output), label: 'Focused Merge check output' };
+}
+
+export function focusedTestOutput(path) {
+  mkdirSync(path, { recursive: true });
+  return { TIMEY_FOCUSED_TEST_OUTPUT: path, NODE_TEST_CONTEXT: undefined };
+}
+
+export function focusedTestFiles(folder) {
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(?:png|json)$/.test(entry.name))
+    .map(({ name }) => {
+      const path = join(folder, name);
+      return { path, sha256: digest(readFileSync(path)), label: name };
+    });
+}
+
+function replayRunner(cwd, command, record, outputFolder) {
   const environment = replayEnvironment(record.environment);
   const nodeTests = command[1] === '--test';
-  if (nodeTests) environment.NODE_TEST_CONTEXT = undefined;
+  if (nodeTests) Object.assign(environment, focusedTestOutput(outputFolder));
   return {
     command: [command[0], ...browserFixtureArgs(command.slice(1), environment)],
     originalCommand: record.originalCommand,
@@ -146,7 +171,7 @@ async function focusedExit(ctx, checkout, runner, log, execute, expectedCases) {
 }
 
 function checkFocusedResult(log, expectedCases) {
-  const observed = observedFocusedPasses(readFileSync(log, 'utf8'));
+  const observed = observedFocusedPasses(focusedOutput(log) ?? '');
   const missing = expectedCases.filter((name) => !observed.has(name));
   if (!missing.length) return 0;
   writeFileSync(log, `Focused replay did not report a pass for: ${missing.join(', ')}\n`, { flag: 'a' });

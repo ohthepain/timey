@@ -35,6 +35,11 @@ const relatedCases = [
   ['flow-inbox-discuss-pause', 'flow-browser-1', /(?:discuss|flow-browser-inbox|flow-save-state)/],
   ['flow-interface-state', 'flow-browser-1b', /(?:interface-state|sidebar-labels|sidebar-.*[.]js|local-notes)/],
   [
+    'ordered-work-replay-target-conflict',
+    null,
+    /^scripts\/(?:flow-browser(?:-(?:attribution\.check|project-discuss|fixture|routes|scenario-fixture))?|flow-executor\.check|browser-(?:response-origin|scenario-policy))\.mjs$/,
+  ],
+  [
     'flow-action-list-toggle',
     'flow-browser-1b',
     /(?:action-list|actions-menu|activity-ui|factory-header|project-header|project-settings)/,
