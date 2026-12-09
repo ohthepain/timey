@@ -2210,6 +2210,9 @@ same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
 The Close revision view distinguishes local replay coverage from hosted CI and
 shows when no retained browser replay covers the delivered tree.
+When the batch candidate shares a tree with the full-suite verification commit,
+Retro and Close prefer a replay on the batch candidate. They verify the results
+and log digests and retain the commit and tree recorded by the replay.
 
 Boss plans focused verification from the sealed contributions and their
 matching receipts. When Merge observes an already-merged PR, it can recover
