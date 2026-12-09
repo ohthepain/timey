@@ -1102,10 +1102,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     state.sidebarReadAt = Date.now();
     const revision = state.sidebarRevision;
     try {
-      const { issues, folders, githubIssueFolders, projectGitHubRepository } = await waitForFlowResponse(
-        (signal) => json('/api/flow', { signal }),
-        15_000
-      );
+      const { issues, folders, githubIssueFolders, projectGitHubRepository, queuedIssueIds, runCapacity } =
+        await waitForFlowResponse((signal) => json('/api/flow', { signal }), 15_000);
       if (
         state.sidebarRefreshQueued ||
         !state.issueId ||
@@ -1117,6 +1115,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.index.folders = folders;
       state.index.githubIssueFolders = githubIssueFolders;
       state.index.projectGitHubRepository = projectGitHubRepository;
+      state.index.queuedIssueIds = queuedIssueIds;
+      state.index.runCapacity = runCapacity;
       render();
     } catch {
       return;
@@ -1593,8 +1593,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderQueueHeader() {
-    const open = state.index.issues.filter(({ status }) => status !== 'closed');
-    const issues = [...new Map(open.map((issue) => [issue.id, issue])).values()].sort(
+    serverControlUI.updateRunCapacity(state.index.runCapacity);
+    const queued = new Set(state.index.queuedIssueIds);
+    const rows = state.index.issues.filter(({ id, status }) => queued.has(id) && status !== 'closed');
+    const issues = [...new Map(rows.map((issue) => [issue.id, issue])).values()].sort(
       (a, b) => (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id)
     );
     $('factory-queue-row').hidden = !issues.length;

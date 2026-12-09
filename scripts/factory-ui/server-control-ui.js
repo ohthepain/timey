@@ -14,7 +14,6 @@ const serverControlUI = (() => {
     steer: '<path d="m14 2-4 12-3-5-5-3 12-4ZM7 9l7-7"/>',
   };
   const playbackControls = {
-    ready: { action: 'play', label: 'Play Factory', status: 'Play Factory', pending: 'Starting…' },
     running: { action: 'pause', label: 'Pause Factory', status: 'Running', pending: 'Pausing…' },
     paused: { action: 'play', label: 'Play Factory', status: 'Paused', pending: 'Starting…' },
   };
@@ -97,8 +96,7 @@ const serverControlUI = (() => {
     }
     const compact = document.getElementById('project-actions');
     if (compact) {
-      const countValue = value.actions + value.chats;
-      compact.textContent = countValue === 1 ? '1 action running' : countValue + ' actions running';
+      compact.textContent = openActionsLabel(value.actions + value.chats);
       compact.disabled = false;
       compact.onclick = () => openActions(compact, request);
     }
@@ -111,12 +109,17 @@ const serverControlUI = (() => {
       })
     );
   }
-  function playbackControl({ mode, queueEnabled }) {
-    if (mode === 'paused') return playbackControls.paused;
-    return queueEnabled === false ? playbackControls.ready : playbackControls.running;
+  function updateRunCapacity(capacity) {
+    const reading = document.getElementById('project-run-capacity');
+    reading.hidden = !capacity;
+    reading.textContent = capacity ? runCapacityLabel(capacity) : '';
+  }
+  function runCapacityLabel({ limit, granted }) {
+    if (limit === null) return `${granted} Run ${granted === 1 ? 'slot' : 'slots'} in use · No limit`;
+    return `${granted} of ${limit} Run ${limit === 1 ? 'slot' : 'slots'} in use`;
   }
   function configurePlayback(button, request) {
-    const playback = playbackControl(state);
+    const playback = playbackControls[state.mode === 'paused' ? 'paused' : 'running'];
     const { action, label } = playback;
     button.setAttribute('aria-label', label);
     button.title = label;
@@ -237,12 +240,19 @@ const serverControlUI = (() => {
     if (item.blockId && issue) {
       heading.prepend(flowSummary(item, issue));
       heading.append(actionLinks(item, []));
+      appendFlowWait(card, item);
     } else {
       heading.prepend(textNode('h3', actionTitle(item)));
       appendActionDetails(card, item);
     }
     card.append(actionControls(item, request, drafts));
     return card;
+  }
+  function appendFlowWait(card, item) {
+    if (item.status !== 'waiting') return;
+    const wait = textNode('p', item.details || 'Waiting');
+    wait.className = 'muted';
+    card.append(wait);
   }
   function appendActionClock(heading, { startedAt, endedAt, active }) {
     const start = actionTimestamp(startedAt);
@@ -428,9 +438,11 @@ const serverControlUI = (() => {
     panel().querySelector('[data-server-message]').textContent = problem;
   }
   function counts(value) {
-    const action = value.actions === 1 ? 'action' : 'actions';
     const chat = value.chats === 1 ? 'chat' : 'chats';
-    return `${value.actions} ${action} running · ${value.chats} open ${chat}`;
+    return `${openActionsLabel(value.actions)} · ${value.chats} open ${chat}`;
+  }
+  function openActionsLabel(count) {
+    return `${count} open ${count === 1 ? 'action' : 'actions'}`;
   }
   function formatHeapSize(bytes) {
     const mib = bytes / 1024 ** 2;
@@ -484,5 +496,5 @@ const serverControlUI = (() => {
     }
     void probe();
   }
-  return { show, watchConnection, isWaitingForServer: () => waitingForServer };
+  return { show, updateRunCapacity, watchConnection, isWaitingForServer: () => waitingForServer };
 })();

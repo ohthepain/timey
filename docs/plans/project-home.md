@@ -84,6 +84,12 @@ without a recorded end counts through its last saved activity. The chart divides
 each day’s active minutes by its Fixed closures and leaves a gap when the count
 is zero.
 
+Each plotted dot shows its value. Hover anywhere in a day's column across the
+two plots, or focus the day with the keyboard, to see the titles and issue
+numbers for its Fixed closures. Select an issue number to open its report.
+Confirmed closure records can retain the title and number after permanent
+deletion. Those numbers appear as text.
+
 ## Investigation lifecycle and repeated runs
 
 The user approved this revision on 2026-11-18. It supersedes the original

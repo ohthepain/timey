@@ -27,6 +27,14 @@ request and the Boss's reply appear in chat. Factory saves the request and its
 queue entry together. New batch contributions enter in request order. Existing
 PRs keep their publication priority. The active attempt keeps the slot
 while it updates its candidate, waits for focused checks, or repairs a blocker.
+Only the slot holder may update or merge a live GitHub PR. While that PR waits
+for hosted checks, the next eligible contribution in the same batch can prepare
+locally against the confirmed batch branch and the holder's pinned PR candidate.
+Preparation uses an isolated checkout and performs no GitHub writes. Once the
+holder lands, the next issue reuses that work only when its source and the
+confirmed batch tree still match; otherwise Merge prepares against the current
+batch tip after admission. A paused or removed preparation waiter releases its
+claim so the following queued issue can prepare.
 When a Merge pauses, its queue entry keeps its original position. Another attempt
 can use the slot while it waits. A retry returns to its saved position and waits
 for any current holder. GitHub branch protection and the Merge approval policy
@@ -189,6 +197,10 @@ number to limit simultaneous issue runs across the project's Coordination
 store. Leave the field blank for no limit. Lowering the limit lets running
 blocks finish and holds new grants until capacity is available.
 
+The Factory header shows how many slots are granted out of that limit. The
+separate Action list can include attempts waiting at a saved checkpoint and
+results still being confirmed in shared storage.
+
 **The Boss** shows the Run queue, grants, and wait reasons above the Merge
 queue. Boss Chat keeps each issue's request and the reply when Boss grants
 the slot. Each Run grant greets the issue first, and issue sender names link
@@ -213,11 +225,10 @@ The protected Merge approval and verification rules still apply.
 
 Queued work stays with the runner that accepted it. This preserves that
 runner's checkout and provider context. **Pause Factory** leaves queued requests
-in place while active blocks finish. **Play Factory** checks waiting requests
-first and starts eligible header issues in implementation order when slots remain.
+in place while active blocks finish. **Play Factory** dispatches waiting requests
+as slots become available. **Start** or **Resume** requests a slot from an issue.
 A restart holds new actions until the current work finishes. The runner restores
 its saved Factory mode and checks the queue on startup if Running. A local marker
-enables polling for saved Run requests. Once Play is enabled, Factory can also
-check published header issues without that marker. An interrupted attempt keeps
-its existing recovery requirements. A different runner's live claim continues to
-protect its issue. No capacity split or production limit is configured by default.
+enables polling for saved Run requests. An interrupted attempt keeps its existing
+recovery requirements. A different runner's live claim continues to protect its
+issue. No capacity split or production limit is configured by default.

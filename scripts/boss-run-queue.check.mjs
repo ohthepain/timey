@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gitFixture } from './git-fixture.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { BossDelivery, waitForBoss } from './factory-ui/boss-delivery.mjs';
 import { mergeTiming } from './factory-ui/flow-merge-timing.mjs';
 import { bossExchange, bossMessages, resumeBossRequests } from './factory-ui/boss-chat.mjs';
 import { startBossRuntime } from './factory-ui/boss-runtime.mjs';
@@ -94,6 +95,55 @@ test('two runners race for one slot and share one request per issue', async (t) 
   const saved = await queue.read();
   assert.equal(saved.entries.filter(({ state }) => state === 'granted').length, 1);
   await assert.rejects(other.request({ issueId: 'first' }), { code: 'BOSS_RUN_REQUESTED' });
+});
+
+test('a queued Merge leaves its Run checkpoint before preparing for the holder', { timeout: 10_000 }, async (t) => {
+  const { queue } = await fixture(t);
+  const boss = new BossDelivery(queue.store, 'fixture/project', 'number_2');
+  await boss.enable();
+  const batch = await boss.reserveWorkBatch('holder', 'work-holder');
+  const request = { issueId: 'next', attempt: 'next-merge', batchBranch: batch.branch, blockId: 'merge' };
+  assert.equal(await boss.admission('holder', 'holder-merge'), true);
+  const waiting = Promise.withResolvers();
+  const prepared = Promise.withResolvers();
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, t.signal]);
+  let atCheckpoint = false;
+  const checkpoint = async (_reason, wait) => {
+    atCheckpoint = true;
+    waiting.resolve();
+    try {
+      await wait();
+    } finally {
+      atCheckpoint = false;
+    }
+  };
+  const basis = { batchBranch: batch.branch, candidateRef: 'issue/holder', candidateHead: 'a'.repeat(40) };
+  const admission = waitForBoss(
+    boss,
+    request,
+    signal,
+    () => {},
+    checkpoint,
+    undefined,
+    (selected) => {
+      assert.equal(atCheckpoint, false, 'Preparation can run only after the Run slot is reacquired.');
+      assert.deepEqual(selected, basis);
+      prepared.resolve();
+    }
+  );
+  try {
+    await Promise.race([admission, waiting.promise]);
+    await boss.setPreparationBasis('holder-merge', basis);
+    await Promise.race([admission, prepared.promise]);
+    assert.equal((await boss.store.get(boss.key)).value.holder, 'holder-merge');
+    await boss.finish('holder-merge');
+    await admission;
+    assert.equal((await boss.store.get(boss.key)).value.holder, request.attempt);
+  } finally {
+    abort.abort();
+    await Promise.allSettled([admission]);
+  }
 });
 
 test('Merge attributes a dispatch wait only with an observed queue boundary', async (t) => {
@@ -302,6 +352,7 @@ test('Start queues, saved CI checkpoints give up capacity, queued Stop survives 
     (values) => values.includes('second')
   );
   const secondTask = flows.active.get('second').task;
+  assert.deepEqual((await flows.view()).runCapacity, { limit: 1, granted: 1 });
   ready.resolve();
   await waitForState(queue, 'first', 'queued');
   await start(flows, stopped);
@@ -417,93 +468,95 @@ test(
   }
 );
 
-test('Factory Play starts eligible header issues with an empty Boss Run queue', { timeout: 20_000 }, async (t) => {
+test('Factory Play waits for an explicit Start when the Boss Run queue is empty', async (t) => {
   const started = [];
-  const release = Promise.withResolvers();
-  const { service, stores, queue, open, seed } = await fixture(t, async ({ issue }) => {
+  const { service, stores, queue, open, seed } = await fixture(t, ({ issue }) => {
     started.push(issue.id);
-    await release.promise;
     return { summary: 'Finished ' + issue.id };
   });
-  const pending = '20261209-a-needs-approval';
-  const ready = ['20261209-b-ready', '20261209-c-ready', '20261209-d-ready'];
-  await seed(pending, 'needs-approval');
-  for (const id of ready) await seed(id);
+  const backlog = '20261209-a-backlog';
+  const selected = '20261209-b-start';
+  await seed(backlog);
+  const input = await seed(selected);
   await stores.refresh();
   service.codex = { requests: new Map() };
   service.discussions = { sessions: new Map() };
-  let flows = open();
-  let control = (service.serverControl = serverControl(service));
-  let stopRuntime = startBossRuntime(service, () => flows, true);
+  const flows = open();
+  const control = (service.serverControl = serverControl(service));
+  const stopRuntime = startBossRuntime(service, () => flows, true);
   try {
-    assert.equal(control.status().queueEnabled, false);
+    control.pause();
+    await until(
+      () => service.bossBusy(),
+      (busy) => !busy
+    );
+    assert.equal(control.play().mode, 'running');
+    await until(
+      () => service.bossBusy(),
+      (busy) => !busy
+    );
     assert.deepEqual((await queue.read()).entries, []);
+    assert.deepEqual(await bossMessages(queue.store), []);
     assert.deepEqual(started, []);
-    assert.equal(control.play().queueEnabled, true);
-    await waitForState(queue, ready[0], 'granted');
+
+    await start(flows, input);
     await until(
       () => started,
       (values) => values.length > 0
     );
-    assert.deepEqual(started, [ready[0]]);
-    assert.equal(await queue.find(pending), undefined);
-
-    control.pause();
-    const task = flows.active.get(ready[0]).task;
-    release.resolve();
-    await task;
-    assert.deepEqual(started, [ready[0]]);
-
-    control.play();
-    await until(
-      () => started,
-      (values) => values.length === 3
+    await flows.active.get(selected)?.task;
+    assert.deepEqual(started, [selected]);
+    assert.equal(await queue.find(backlog), undefined);
+    assert.deepEqual(
+      (await bossMessages(queue.store)).map(({ scope }) => scope.issueId),
+      [selected]
     );
-    assert.deepEqual(started, ready);
-    await flows.active.get(ready[2])?.task;
-
-    stopRuntime();
-    control.close();
-    flows.close();
-    const afterRestart = '20261209-e-after-restart';
-    await seed(afterRestart);
-    await stores.refresh();
-    flows = open();
-    control = service.serverControl = serverControl(service);
-    assert.equal(control.status().queueEnabled, true);
-    stopRuntime = startBossRuntime(service, () => flows, true);
-    await until(
-      () => started,
-      (values) => values.includes(afterRestart)
-    );
-    assert.deepEqual(started, [...ready, afterRestart]);
-    await flows.active.get(afterRestart)?.task;
   } finally {
-    release.resolve();
     stopRuntime();
     control.close();
     await Promise.allSettled([...flows.active.values()].map(({ task }) => task));
   }
 });
 
-test('a saved legacy Play starts the queue and records its Boss grant on startup', async (t) => {
-  const { service, stores, queue, open, seed } = await fixture(t, () => ({ summary: 'Finished queued work.' }));
+test('Running startup grants a saved Start and clears old implicit requests', async (t) => {
+  const started = [];
+  const { service, stores, queue, open, seed } = await fixture(t, ({ issue }) => {
+    started.push(issue.id);
+    return { summary: 'Finished queued work.' };
+  });
   const issueId = '20261209-startup-play';
-  await seed(issueId);
+  const implicit = '20261209-old-implicit';
+  const backlog = '20261209-untouched';
+  const input = await seed(issueId);
+  await seed(implicit);
+  await seed(backlog);
   await stores.refresh();
+  const previous = open();
+  const holder = await queue.grant(await queue.request({ issueId: 'holder' }), previous.runCapacity.session);
+  await queue.request({ kind: 'factory', issueId: implicit });
+  const replaced = await queue.request({ kind: 'factory', issueId });
+  await start(previous, input);
+  const requested = await waitForState(queue, issueId, 'queued');
+  assert.notEqual(requested.id, replaced.id);
+  await queue.transition(holder);
+  previous.close();
+
   service.codex = { requests: new Map() };
   service.discussions = { sessions: new Map() };
   const settings = join(service.root, '.issues', 'factory-ui');
   mkdirSync(settings, { recursive: true });
-  writeFileSync(join(settings, 'server-mode.json'), JSON.stringify({ mode: 'running' }));
+  writeFileSync(join(settings, 'server-mode.json'), JSON.stringify({ mode: 'running', queueEnabled: true }));
 
   const flows = open();
   const control = (service.serverControl = serverControl(service));
   const stopRuntime = startBossRuntime(service, () => flows, true);
   try {
     const grant = await until(
-      async () => (await bossMessages(queue.store)).find(({ scope }) => scope.issueId === issueId),
-      (message) => message?.outcome?.status === 'granted'
+      async () =>
+        (await bossMessages(queue.store)).find(
+          ({ scope, outcome }) => scope.issueId === issueId && outcome?.status === 'granted'
+        ),
+      Boolean
     );
     assert.equal(grant.type, 'run-slot-request');
     await until(
@@ -511,6 +564,14 @@ test('a saved legacy Play starts the queue and records its Boss grant on startup
       (status) => status === 'completed'
     );
     await flows.active.get(issueId)?.task;
+    assert.deepEqual(started, [issueId]);
+    assert.deepEqual((await queue.read()).entries, []);
+    const messages = await bossMessages(queue.store);
+    assert.equal(
+      messages.some(({ scope }) => scope.issueId === backlog),
+      false
+    );
+    assert.equal(messages.find(({ scope }) => scope.issueId === implicit).outcome?.status, undefined);
   } finally {
     stopRuntime();
     control.close();

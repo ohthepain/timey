@@ -472,8 +472,6 @@ service.flows = createIssueFlows(service, {
     return { artifacts: { values: fields }, summary: fields.goal };
   },
 });
-// These scenarios share one project. They start their own fixtures explicitly.
-service.flows.factoryRunCandidates = () => [];
 // Have the override directories in place when the recursive source watcher subscribes.
 const workOverride = join(project, 'user/flow/overrides/blocks/work.md');
 const workExtension = join(project, 'user/flow/extensions/blocks/work.md');

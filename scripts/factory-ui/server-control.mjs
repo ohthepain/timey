@@ -62,15 +62,15 @@ function allowedWhilePaused(phase, path, input) {
 }
 
 function savedMode(path) {
-  if (!existsSync(path)) return { mode: 'running', queueEnabled: false };
-  const { mode, queueEnabled = mode === 'running' } = readJson(path);
+  if (!existsSync(path)) return 'running';
+  const { mode } = readJson(path);
   requireThat(['running', 'paused'].includes(mode), 'Invalid saved Factory mode.');
-  return { mode, queueEnabled: queueEnabled === true };
+  return mode;
 }
 
 export function serverControl(service, restart) {
   const modePath = join(service.root, '.issues', 'factory-ui', 'server-mode.json');
-  let { mode, queueEnabled } = savedMode(modePath);
+  let mode = savedMode(modePath);
   let localPhase = 'idle',
     error = null;
   let tickFailure;
@@ -120,7 +120,6 @@ export function serverControl(service, restart) {
       autoRestart: service.autoRestart?.status() ?? null,
       phase: currentPhase(),
       mode,
-      queueEnabled,
       restartPhase: restartPhase(),
       error: restartError(),
       supported: Boolean(restart) && service.reviewMode !== 'preview',
@@ -133,24 +132,23 @@ export function serverControl(service, restart) {
       Boolean
     );
   }
-  function changeMode(next, enableQueue = queueEnabled) {
+  function changeMode(next) {
     requireThat(service.reviewMode !== 'preview', 'Control Factory from the live server.');
     if (!canChangeMode()) return status();
     service.ownServer();
-    if (mode !== next || queueEnabled !== enableQueue) saveMode(next, enableQueue);
+    if (mode !== next) saveMode(next);
     service.flowChanges?.notify('actions');
     return status();
   }
   function play() {
-    const state = changeMode('running', true);
+    const state = changeMode('running');
     if (state.phase === 'idle') service.wakeBossRunQueue?.();
     return state;
   }
-  function saveMode(next, enableQueue) {
+  function saveMode(next) {
     mkdirSync(dirname(modePath), { recursive: true });
-    writeJson(modePath, { mode: next, queueEnabled: enableQueue });
+    writeJson(modePath, { mode: next });
     mode = next;
-    queueEnabled = enableQueue;
   }
   function pauseForDeployment() {
     requireThat(service.reviewMode !== 'preview', 'Drain Factory from the live server.');
@@ -245,7 +243,7 @@ export function serverControl(service, restart) {
     status,
     phase: currentPhase,
     allowNewBlock,
-    actions: () => actionItems(service),
+    actions: (runEntries = []) => actionItems(service, runEntries),
     request,
     pause: () => changeMode('paused'),
     play,
@@ -280,7 +278,7 @@ function actionInventory(service) {
   return { runs, flow, cleanup, background, chats };
 }
 
-function actionItems(service) {
+function actionItems(service, runEntries) {
   const inventory = actionInventory(service);
   const queue = readQueue(service.root);
   const runs = service.store.runs
@@ -288,7 +286,7 @@ function actionItems(service) {
     .sort((left, right) => Date.parse(right.updated || right.created) - Date.parse(left.updated || left.created))
     .map((run) => actionEntry(run, service, queue));
   const current = [
-    ...flowActionItems(service, queue, inventory.flow),
+    ...flowActionItems(service, queue, inventory.flow, runEntries),
     ...runs.filter((item) => item.active),
     ...unrecordedRuns(inventory.runs, runs, service.root),
     ...[...inventory.background, ...inventory.chats].map(({ issueId, ...item }) => ({
@@ -344,12 +342,17 @@ function flowOperations({ active = [], branchRepairs = { active: new Map() }, fl
   ];
 }
 
-function flowActionItems(service, queue, operations) {
+function flowActionItems(service, queue, operations, runEntries) {
+  const waitReasons = new Map(
+    runEntries
+      .filter(({ state, owner }) => owner && state !== 'granted')
+      .map(({ owner, reason }) => [owner.attemptId, reason])
+  );
   return operations.map(([issueId, active]) => {
     const issue = service.flows.selected(issueId);
     const flow = service.flows.read(issue);
     const block = flow.blocks.find((item) => item.id === active.blockId);
-    const operation = flowActionDescription(service.flows, block, active);
+    const operation = flowActionDescription(service.flows, block, active, waitReasons.get(active.attemptId));
     return {
       id: `flow:${issueId}:${active.attemptId || active.blockId}`,
       ...operation,
@@ -369,7 +372,7 @@ function flowActionItems(service, queue, operations) {
   });
 }
 
-function flowActionDescription(flows, block, active) {
+function flowActionDescription(flows, block, active, waitReason) {
   const operation = flowOperation(flows, block, active);
   const progress = flowActionProgress(block, active);
   if ([['retro', 'cleanup'].includes(block?.kind), progress.status === 'completed', progress.endedAt].every(Boolean)) {
@@ -380,7 +383,12 @@ function flowActionDescription(flows, block, active) {
       startedAt: progress.endedAt,
     };
   }
-  return { ...operation, ...progress };
+  return { ...operation, ...progress, ...flowActionWait(waitReason, progress) };
+}
+
+function flowActionWait(reason, { status }) {
+  if (!reason || status !== 'running') return;
+  return { status: 'waiting', summary: reason, details: reason };
 }
 
 function flowOperation(flows, block, active) {

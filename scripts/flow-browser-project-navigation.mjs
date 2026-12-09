@@ -165,24 +165,22 @@ async function checkServerControls(page, header, project) {
   const manualIssue = '20261209-queue-manual-start';
   await writeBrowserIssue(project, {
     id: manualIssue,
-    title: 'Manual Start before queue Play',
+    title: 'Manual Start while Factory is running',
     body: '## Original request\n\nAn approved issue for manual Start.',
   });
   const idle = {
     ...(await response.json()),
     phase: 'idle',
     mode: 'running',
-    queueEnabled: true,
     restartPhase: null,
     actions: 0,
     supported: true,
     pauseSupported: true,
   };
-  let state = { ...idle, queueEnabled: false };
+  let state = idle;
   const playbackMode = (mode) => ({
     ...state,
     mode,
-    queueEnabled: true,
     phase: state.restartPhase ?? (mode === 'paused' ? 'paused' : 'idle'),
   });
   const endpoints = new Map([
@@ -206,7 +204,6 @@ async function checkServerControls(page, header, project) {
     const pause = header.getByRole('button', { name: 'Pause Factory', exact: true });
     const play = header.getByRole('button', { name: 'Play Factory', exact: true });
     await page.locator('#issue-playback[data-playback-mode="start"]:enabled').waitFor({ timeout: 5000 });
-    await play.filter({ hasText: 'Play Factory' }).click({ timeout: 5000 });
     await pause.filter({ hasText: 'Running' }).click();
     await header.getByText('No actions running. New work is paused.', { exact: true }).waitFor();
     await page.reload();
@@ -231,10 +228,10 @@ async function checkServerControls(page, header, project) {
     await removeBrowserIssue(project, manualIssue);
   }
   return [
-    { trigger: 'Start issue', result: 'Manual Start remained available before enabling queue dispatch' },
+    { trigger: 'Start issue', result: 'Manual Start was available while Factory was running' },
     {
       trigger: 'Play/Pause Factory',
-      result: 'Enabled queue dispatch, paused it, restored Pause on reload, and played',
+      result: 'Paused queue dispatch, restored Pause on reload, and played',
     },
     { trigger: 'Restart server', result: 'Restart held issue starts while Play and Pause remained independent' },
   ];

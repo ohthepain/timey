@@ -366,7 +366,7 @@ function runMerge(f, world, pr, id, runs, setup) {
   return mergeFlowPR(service, ctx, pr, folder, {
     provider: world.provider,
     execute: world.execute,
-    mergeDelay() {},
+    mergeDelay: setup?.mergeDelay ?? (() => {}),
     repair: setup?.repair,
     async verifyWork(_ctx, workspace) {
       await setup?.verifyLocal?.(workspace);
@@ -3201,6 +3201,157 @@ async function waitForQueue(f, issue) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.fail('Merge did not request its delivery slot.');
+}
+
+test('a paused preparation waiter releases the next issue to prepare', async (t) => {
+  const f = await fixture(t);
+  const first = await contributionWithoutPR(f, 'first');
+  const second = await contributionWithoutPR(f, 'second');
+  const third = await contributionWithoutPR(f, 'third');
+  const requests = [first, second, third].map((work, index) => ({
+    issueId: work.issue,
+    attempt: work.issue,
+    batchBranch: work.contribution.branch,
+    publishedAt: published[index],
+  }));
+  await f.boss.requestSlot(requests[0]);
+  await f.boss.requestSlot(requests[1]);
+  await f.boss.requestSlot(requests[2]);
+  const basis = { batchBranch: first.contribution.branch, candidateRef: 'issue/first', candidateHead: 'candidate' };
+  await f.boss.setPreparationBasis('first', basis);
+  assert.equal(await f.boss.claimPreparation(requests[1], basis), true);
+
+  await f.boss.finish('second', { paused: true });
+
+  assert.equal(await f.boss.claimPreparation(requests[2], basis), true);
+});
+
+async function contributionWithoutPR(f, issue) {
+  const batch = await f.boss.reserveWorkBatch(issue, 'work-' + issue);
+  const checkout = join(f.root, '.issues', issue);
+  const branch = 'issue/' + issue;
+  const base = git(f.root, 'rev-parse', f.destination);
+  git(f.root, 'worktree', 'add', '-b', branch, checkout, base);
+  const head = addChange(checkout, issue + '.txt');
+  return { issue, checkout, branch, head, base, contribution: { batchId: batch.id, branch: batch.branch, base } };
+}
+
+function holdContributionChecks(world, holder) {
+  const ready = world.provider.ready;
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let pending = true;
+  world.provider.ready = function (pr, branch, head, options) {
+    if (pending && branch === holder.branch && options?.waitForChecks)
+      throw Object.assign(Error('Waiting for the contribution checks.'), {
+        code: 'STRATEGY_PENDING',
+        ciProgress: { head, completedSuites: [], earlyChecksRunning: true },
+      });
+    return ready.call(this, pr, branch, head, options);
+  };
+  return {
+    waiting: waiting.promise,
+    delay() {
+      waiting.resolve();
+      return release.promise;
+    },
+    release() {
+      pending = false;
+      release.resolve();
+    },
+  };
+}
+
+function assertUnpublishedContribution(world, work) {
+  assert.equal(world.refs.has(work.branch), false, 'Preparation must not push the queued branch.');
+  assert.equal(
+    [...world.prs.values()].some(({ head }) => head.ref === work.branch),
+    false
+  );
+  assert.equal(git(work.checkout, 'rev-parse', 'HEAD'), work.head, 'The main issue checkout is unchanged.');
+}
+
+async function observeQueuedPreparation(f, world, { first, second, third }, checks) {
+  const observed = { prepared: Promise.withResolvers(), preparation: [], promotions: [] };
+  const tasks = [];
+  tasks.push(runMerge(f, world, first, 'first', [], { contribution: first.contribution, mergeDelay: checks.delay }));
+  try {
+    await Promise.race([checks.waiting, tasks[0]]);
+    assert.equal((await current(f)).holder, 'first');
+    tasks.push(mergeWithPreparationObservation(f, world, second, observed));
+    await waitForQueue(f, second.issue);
+    tasks.push(mergeWithPreparationObservation(f, world, third, observed));
+    await waitForQueue(f, third.issue);
+    assert.equal(
+      await Promise.race([observed.prepared.promise.then(() => true), delay(5000, false, { ref: false })]),
+      true,
+      'The next contribution did not prepare before the current GitHub checks finished.'
+    );
+    await delay(1100);
+    assert.deepEqual(observed.preparation, ['second']);
+    assert.equal((await current(f)).holder, 'first');
+    assertUnpublishedContribution(world, second);
+    assertUnpublishedContribution(world, third);
+  } finally {
+    checks.release();
+    await Promise.allSettled(tasks);
+  }
+  return { ...observed, results: (await Promise.all(tasks)).map(({ result }) => result) };
+}
+
+function mergeWithPreparationObservation(f, world, work, { preparation, prepared, promotions }) {
+  return runMerge(f, world, work, work.issue, [], {
+    contribution: work.contribution,
+    onProgress(message) {
+      if (message.includes('Reused the prepared Boss contribution')) promotions.push(work.issue);
+    },
+    verifyLocal({ checkout }) {
+      if (checkout === work.checkout) return;
+      assert.equal(readFileSync(join(checkout, 'first.txt'), 'utf8'), 'first.txt\n');
+      assert.equal(readFileSync(join(checkout, work.issue + '.txt'), 'utf8'), work.issue + '.txt\n');
+      preparation.push(work.issue);
+      prepared.resolve();
+    },
+  });
+}
+
+function advanceBatchAfterMerge(f, world, first) {
+  const landedTarget = Promise.withResolvers();
+  world.afterMerge(({ head, base, merge_commit_sha }) => {
+    if (head.ref !== first.branch) return;
+    const checkout = join(f.root, '.issues', 'advanced-batch-target');
+    git(f.root, 'worktree', 'add', '--detach', checkout, merge_commit_sha);
+    const advanced = addChange(checkout, 'advanced-target.txt');
+    world.refs.set(base.ref, advanced);
+    landedTarget.resolve(advanced);
+  });
+  return landedTarget;
+}
+
+for (const advanced of [false, true]) {
+  const outcome = advanced ? 'and rechecks a changed batch tip' : 'while the holder waits for GitHub checks';
+  test('only the next Boss contribution prepares ' + outcome, async (t) => {
+    const f = await fixture(t);
+    const world = repositoryWorld(f.root);
+    const first = await contributionWithoutPR(f, 'first');
+    const second = await contributionWithoutPR(f, 'second');
+    const third = await contributionWithoutPR(f, 'third');
+    assert.equal(second.contribution.batchId, first.contribution.batchId);
+    assert.equal(third.contribution.batchId, first.contribution.batchId);
+    const newTarget = advanced && advanceBatchAfterMerge(f, world, first);
+    const checks = holdContributionChecks(world, first);
+    const observed = await observeQueuedPreparation(f, world, { first, second, third }, checks);
+    assert.deepEqual(observed.promotions, advanced ? [] : ['second']);
+    assert.deepEqual(
+      observed.results.map(({ pr }) => pr),
+      [...world.prs.keys()]
+    );
+    assert.ok([...world.prs.values()].every(({ merged_at }) => merged_at));
+    if (newTarget) {
+      assert.equal(observed.results[1].target, await newTarget.promise);
+      assert.equal(git(second.checkout, 'show', 'HEAD:advanced-target.txt'), 'advanced-target.txt');
+    }
+  });
 }
 
 const conflictFiles = [' shared a.txt', 'shared b.txt'];

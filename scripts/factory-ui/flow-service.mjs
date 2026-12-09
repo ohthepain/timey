@@ -10,6 +10,7 @@ import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membe
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
+import { implicitRunRequest } from './boss-run-queue.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { prepareBatchWorkspace, prepareMissingBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
@@ -60,12 +61,14 @@ import {
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
 import { fileGeneration } from './file-read-cache.mjs';
 import {
+  individualBossContribution,
   mergedDelivery,
   mergedIssueMessage,
   allowsMergedAction,
   mergedIssueState,
   observedMergeReceipt,
 } from './merged-issue.mjs';
+import { startBackgroundAction } from './server-action-inventory.mjs';
 import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { mergeTiming } from './flow-merge-timing.mjs';
@@ -117,9 +120,7 @@ import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
-import { closedIssueState, issueDependencies, readQueue } from './data.mjs';
-import { readImplementationOrder } from './implementation-order.mjs';
-import { priorityView, readPriorities } from './priorities.mjs';
+import { closedIssueState, readQueue } from './data.mjs';
 import { issueNickname } from './issue-nickname.mjs';
 import { decisionBasis } from './recorded-result.mjs';
 import { issueClosurePreview } from './issue-decision.mjs';
@@ -381,7 +382,6 @@ const cachedFlowActions = new Set([
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
 const admittedRunAction = Symbol('admittedRunAction');
-const factoryQueuePlayback = Symbol('factoryQueuePlayback');
 const runActions = new Set(['start', 'continue', 'run-request', 'confirm-publish']);
 const offlineFixerControl = Symbol('offlineFixerControl');
 
@@ -479,14 +479,6 @@ function adoptIdleInvestigation(owner, issue, flow, catalog) {
 function mergeApprovalRequired(block, catalog) {
   if (!latestCurrentAttempt(block)?.result?.mergeConfirmation) return false;
   return catalog.find(({ id }) => id === blockDefinitionId(block))?.mergeWorkflow?.policy !== 'automatic';
-}
-
-function factoryRunWaitsForOperator(block, catalog) {
-  return [
-    autoplayEndBlocks.has(block.kind),
-    confirmationBlocks.has(block.kind),
-    mergeApprovalRequired(block, catalog),
-  ].some(Boolean);
 }
 
 const completedBlock = (block, flow) =>
@@ -1091,7 +1083,8 @@ class IssueFlows {
   }
   async executionQueues() {
     const queue = this.runCapacity.queue();
-    if (!queue || this.service.storeStatus?.unavailable) return { runRequests: new Map(), mergeTargets: new Map() };
+    if (!queue || this.service.storeStatus?.unavailable)
+      return { runCapacity: null, runRequests: new Map(), mergeTargets: new Map() };
     const repository = bossDeliveryConfig(this.service.root)?.repository.toLowerCase();
     const [run, targets] = await Promise.all([
       queue.read().catch(() => undefined),
@@ -1104,7 +1097,10 @@ class IssueFlows {
           }),
     ]);
     return {
-      runRequests: new Map(run?.entries.map((entry) => [entry.issueId, entry])),
+      runCapacity: runCapacityUsage(run),
+      runRequests: new Map(
+        run?.entries.filter((entry) => !implicitRunRequest(entry)).map((entry) => [entry.issueId, entry])
+      ),
       mergeTargets: new Map((targets || []).map((target) => [target.branch, target])),
     };
   }
@@ -1274,77 +1270,12 @@ class IssueFlows {
     };
   }
 
-  issueViewContext(id, snapshot = this.service.projectStores && readSnapshot(this.service.root)) {
+  issueViewContext(id) {
+    const snapshot = this.service.projectStores && readSnapshot(this.service.root);
     const claims = new Map((snapshot?.claims ?? []).map((claim) => [claim.issueId, claim]));
     const issues = this.issues(undefined, snapshot);
     const issue = id ? (issues.find((entry) => entry.id === id) ?? this.selected(id, snapshot)) : null;
     return { claims, ownership: claims.get(id), issues, issue };
-  }
-
-  *factoryRunCandidates(entries, snapshot = readSnapshot(this.service.root)) {
-    const { claims, issues } = this.issueViewContext(undefined, snapshot);
-    const excluded = new Set([...claims.keys(), ...entries.map(({ issueId }) => issueId)]);
-    const published = snapshotIssueIndex(snapshot);
-    const open = issues.filter(({ closed, id }) => !closed && published.has(id));
-    const openIds = open.map(({ id }) => id);
-    const issuesById = new Map(open.map((issue) => [issue.id, issue]));
-    const catalog = this.catalog.read().entries;
-    for (const id of this.factoryRunOrder(open)) {
-      const issue = issuesById.get(id);
-      if (excluded.has(id) || !this.factoryRunIssueEligible(issue, issues, openIds)) continue;
-      const flow = this.read(issue, catalog);
-      if (!this.factoryRunFlowEligible(issue, flow, catalog)) continue;
-      yield {
-        kind: 'factory',
-        issueId: id,
-        issueNumber: issue.issueNumber,
-        title: issue.title,
-        revision: flow.revision,
-        runId: randomUUID(),
-      };
-    }
-  }
-
-  factoryRunOrder(issues) {
-    const root = this.service.root;
-    const labels = join(root, '.issues', 'triage-labels.md');
-    const priorities = readPriorities(existsSync(labels) ? readFileSync(labels, 'utf8') : '');
-    return readImplementationOrder(
-      root,
-      issues.map((issue) => ({ ...issue, priorityInfo: priorityView(issue, priorities) }))
-    );
-  }
-
-  factoryRunIssueEligible(issue, issues, openIds) {
-    const { id } = issue;
-    return [
-      !issue.closed,
-      issue.state !== 'needs-approval',
-      !issue.closure,
-      !this.autoplay.has(id),
-      !this.flowBuilds.has(id),
-      !this.overnight.owns(id),
-      !this.groups.masterId(id, issues),
-      !issueHasActiveWork(this.service, id),
-      issueDependencies(issue.content, openIds).length === 0,
-    ].every(Boolean);
-  }
-
-  factoryRunFlowEligible(issue, flow, catalog) {
-    if (
-      [
-        flow.bossBatch,
-        flow.closing,
-        flow.discarding,
-        mergedDelivery(flow),
-        lastBlockingError(flow),
-        executionStarted(this.service, flow),
-      ].some(Boolean)
-    )
-      return false;
-    if (requestBlock(flow)?.attempts.some(({ status }) => status !== 'completed')) return false;
-    const next = flow.blocks.find((block) => !routeBlockComplete(issue, flow, block));
-    return Boolean(next && !factoryRunWaitsForOperator(next, catalog));
   }
 
   visibleHeaderBatches(queues, visibleIssues, issues) {
@@ -1376,7 +1307,12 @@ class IssueFlows {
         observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly }),
         this.executionQueues(),
       ]);
-    queues.headerBatches = await this.visibleHeaderBatches(queues, visibleIssues, issues);
+    const queued = bossQueuedIssues(queues);
+    queues.headerBatches = await this.visibleHeaderBatches(
+      queues,
+      visibleIssues.filter(({ id }) => queued.has(id)),
+      issues
+    );
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const index = this.indexRows(visibleIssues, {
       id,
@@ -1410,6 +1346,8 @@ class IssueFlows {
       catalog,
       catalogErrors,
       issues: index,
+      queuedIssueIds: [...queued],
+      runCapacity: queues.runCapacity,
     };
     if (!requestOnly) {
       try {
@@ -1847,7 +1785,7 @@ class IssueFlows {
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
   }
-  async manualClosureArtifact(id, revision) {
+  async manualClosureArtifact(id, revision, { replayBossProof } = {}) {
     await this.requireResolved(id);
     const issue = this.selected(id);
     const children = groupChildren(issue);
@@ -1863,9 +1801,34 @@ class IssueFlows {
       );
     assertCurrent();
     const proofFlow = await this.hydrateClosureProof(issue, flow);
-    const artifact = await manualFlowClosureArtifact(this.service, issue, proofFlow, this.deliveryOptions);
+    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, replayBossProof);
     assertCurrent();
     return artifact;
+  }
+  async reviewManualClosureArtifact(issue, flow, replayBossProof) {
+    const review = () => manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions, replayBossProof);
+    if (!replayBossProof || !individualBossContribution(flow)) return review();
+    const service = this.service;
+    const task = {
+      ...startBackgroundAction('boss-close-proof', issue.id, 'Check delivered Boss proof', issue.title),
+      issueId: issue.id,
+      outputHref: `/?issue=${encodeURIComponent(issue.id)}`,
+    };
+    service.issueStorageTasks ||= new Set();
+    requireThat(
+      ![...service.issueStorageTasks].some(({ id }) => id === task.id),
+      'Delivered proof is already being checked.'
+    );
+    service.serverControl?.allowNewBlock?.();
+    service.ownServer();
+    service.issueStorageTasks.add(task);
+    service.flowChanges?.notify('actions');
+    try {
+      return await review();
+    } finally {
+      service.issueStorageTasks.delete(task);
+      service.flowChanges?.notify('actions');
+    }
   }
   cleanupContext(id) {
     const issue = this.selected(id);
@@ -2927,7 +2890,6 @@ class IssueFlows {
     this.requireAvailableAction(issue, flow, action);
     if (ticket.kind === 'night') return this.overnight.resumeRunRequest(ticket);
     this.overnight.requireManualAction(issue.id, action);
-    if (ticket.kind === 'factory') return this.playFactoryRun(ticket, issue, flow);
     if (ticket.kind === 'action')
       return this.action({ ...ticket.input, [admittedRunAction]: true }, { storesReady: true });
     const playback = this.autoplay.get(issue.id);
@@ -2940,16 +2902,6 @@ class IssueFlows {
     }
     this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? ticket.runId });
     return this.advanceAutoplay(issue.id, ticket.retry, true);
-  }
-  async playFactoryRun(ticket, issue, flow) {
-    const issues = this.issues();
-    const openIds = issues.filter(({ closed }) => !closed).map(({ id }) => id);
-    if (!this.factoryRunIssueEligible(issue, issues, openIds)) return;
-    if (!this.factoryRunFlowEligible(issue, flow, this.catalog.read().entries)) return;
-    return this.action(
-      { action: 'play', issueId: issue.id, revision: flow.revision, [factoryQueuePlayback]: ticket.runId },
-      { storesReady: true }
-    );
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
@@ -3007,31 +2959,18 @@ class IssueFlows {
       requireThat(input.revision === flow.revision, 'The saved route changed before Fixer could resume it.');
       requireThat(!this.service.fixer?.isHeld(assignment.id), 'The operator paused or stopped this run.');
     }
-    const factoryRunId = input[factoryQueuePlayback];
     const playback = this.autoplay.get(issue.id);
-    if (factoryRunId && playback) return;
     if (!['playing', 'waiting'].includes(playback?.mode)) {
-      const runId = factoryRunId ?? assignment?.runId ?? playback?.runId ?? randomUUID();
+      const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
       const current = this.autoplay.get(issue.id);
-      if (factoryRunId && current) return;
       if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
-      if (!assignment && !factoryRunId) this.service.fixer?.control(issue.id, 'play');
-      const started = { mode: 'playing', runId: claim?.runId ?? runId };
-      this.autoplay.set(issue.id, started);
-      if (factoryRunId) return this.advanceFactoryAutoplay(issue.id, started);
+      if (!assignment) this.service.fixer?.control(issue.id, 'play');
+      this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId });
       if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id, true);
       else void this.advanceAutoplay(issue.id, true);
     }
     return this.view(issue.id);
-  }
-  async advanceFactoryAutoplay(issueId, playback) {
-    try {
-      await this.advanceAutoplay(issueId, false, true);
-    } catch (error) {
-      if (this.autoplay.get(issueId) === playback) this.autoplay.delete(issueId);
-      throw error;
-    }
   }
   async dispatchRunAction(input) {
     this.service.ownServer();
@@ -5850,6 +5789,16 @@ function visibleBossContribution(batch, issues) {
 
 function killableBossBatch(batch) {
   if (batch && !batch.delivery && !batch.closed) return { id: batch.id };
+}
+
+function bossQueuedIssues({ runRequests, mergeTargets }) {
+  const merges = [...mergeTargets.values()].flatMap(({ queue }) => queue.map(({ issue }) => issue));
+  return new Set([...runRequests.keys(), ...merges]);
+}
+
+function runCapacityUsage(run) {
+  if (!run) return null;
+  return { limit: run.limit, granted: run.entries.filter(({ state }) => state === 'granted').length };
 }
 
 function issueExecutionStatus({ issue, row, flow, delivered, contribution, run, merge }) {

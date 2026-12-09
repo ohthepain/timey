@@ -205,7 +205,7 @@ async function fixedAcceptanceArtifact(service, value) {
     const workflow = flows(service);
     const issue = workflow.selected(value.issueId);
     if (!(await workflow.issueResolved(issue))) await recoverMergedStrategyDelivery(service, issue);
-    return workflow.manualClosureArtifact(value.issueId, value.flowRevision);
+    return workflow.manualClosureArtifact(value.issueId, value.flowRevision, { replayBossProof: true });
   }
   const issue = readQueue(service.root, { issueId: value.issueId }).issues.find(({ id }) => id === value.issueId);
   requireThat(issue, 'Choose a saved issue.');
@@ -1190,7 +1190,7 @@ async function read(service, request, response, owner) {
       const quota = await readCodexQuota({ force: url.searchParams.has('refresh') });
       return providerIsActive(service.root, 'codex') ? quota : { status: 'disabled' };
     },
-    '/api/server-actions': () => service.serverControl.actions(),
+    '/api/server-actions': () => serverActions(service),
     '/api/document': () => service.readPlan(url.searchParams.get('path')),
     '/api/shown-file': async () => {
       const path = url.searchParams.get('path');
@@ -1538,6 +1538,17 @@ async function runCapacitySettings(service) {
   const store = service.projectStores?.coordination;
   const run = store && (await bossRunQueue(store).read());
   return { runCapacity: { limit: run?.limit ?? null } };
+}
+
+async function serverActions(service) {
+  if (service.storeStatus?.unavailable) return service.serverControl.actions();
+  const store = service.projectStores?.coordination;
+  const run =
+    store &&
+    (await bossRunQueue(store)
+      .read()
+      .catch(() => undefined));
+  return service.serverControl.actions(run?.entries);
 }
 
 async function bossView(service) {

@@ -417,12 +417,10 @@ test('automatic restart drains and restores an explicitly paused Factory', async
   await post(f, '/api/server-play', {});
   const paused = await post(f, '/api/server-pause', {});
   assert.equal(paused.mode, 'paused');
-  assert.equal(paused.queueEnabled, true);
   await f.send({ merge: request(f, 'batch') });
   pull(f);
 
   const runtime = await replacement(f, f.revision, 'paused');
   assert.equal(runtime.server.mode, 'paused');
-  assert.equal(runtime.server.queueEnabled, true);
   assert.equal(f.requests()[0].phase, 'completed');
 });

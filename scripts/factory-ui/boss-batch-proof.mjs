@@ -13,6 +13,7 @@ import { mergedDelivery } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
+import { observedFocusedPasses } from './flow-failed-test-replay.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
 
 function evidenceJson(root, file) {
@@ -689,27 +690,37 @@ function requireUnchangedCandidate(checkout, head) {
   );
 }
 
-async function replayBossCheck(ctx, workspace, directory, candidate, command, execute) {
+async function replayBossCheck(ctx, workspace, directory, candidate, command, execute, requireTests) {
   mkdirSync(directory, { recursive: true });
   const record =
     command[0] === 'node' && command[1] === 'scripts/flow-browser.mjs'
       ? { browser: await runFocusedBrowser(ctx, workspace, directory, candidate, command, execute) }
-      : { check: await runBossCommand(ctx, workspace, directory, candidate, command, execute) };
+      : { check: await runBossCommand(ctx, workspace, directory, candidate, command, execute, requireTests) };
   requireUnchangedCandidate(workspace.checkout, candidate.head);
   return record;
 }
 
-export async function replayBossContributions(ctx, workspace, folder, candidate, contributions, execute, timing) {
+const untimedBossReplay = { measure: (_phase, _identity, replay) => replay() };
+
+export async function replayBossContributions(
+  ctx,
+  workspace,
+  folder,
+  candidate,
+  contributions,
+  execute,
+  timing = untimedBossReplay
+) {
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
   const records = [];
   for (const command of contributionCommands(contributions)) {
     if (!supportedCommand(command, policy)) continue;
     const directory = join(folder, 'boss-focused-' + candidate.head + '-' + records.length);
     const phase = command[1] === 'scripts/flow-browser.mjs' ? 'focused-replay' : 'focused-command';
-    const replay = () => replayBossCheck(ctx, workspace, directory, candidate, command, execute);
-    records.push(
-      await timing.measure(phase, { revision: candidate.head, tree: candidate.tree, command }, replay, replayTiming)
-    );
+    const replay = () =>
+      replayBossCheck(ctx, workspace, directory, candidate, command, execute, timing === untimedBossReplay);
+    const identity = { revision: candidate.head, tree: candidate.tree, command };
+    records.push(await timing.measure(phase, identity, replay, replayTiming));
   }
   return records;
 }
@@ -731,18 +742,24 @@ function supportedCommand(command, policy) {
   }
 }
 
-async function runBossCommand(ctx, workspace, folder, candidate, argv, execute) {
+function deliveredTestArgs(requireTests, [tool, subcommand, ...args]) {
+  if (!requireTests || tool !== 'node' || subcommand !== '--test') return;
+  return [subcommand, '--test-reporter=spec', ...args.filter((arg) => !arg.startsWith('--test-reporter'))];
+}
+
+async function runBossCommand(ctx, workspace, folder, candidate, argv, execute, requireTests) {
   const [command, ...args] = argv;
+  const testArgs = deliveredTestArgs(requireTests, argv);
   const path = join(folder, 'focused-check.log');
-  const exit = await execute({
+  const result = await execute({
     command,
-    args,
+    args: testArgs ?? args,
     log: path,
     cwd: workspace.checkout,
     signal: ctx.signal,
     onProgress: ctx.onProgress,
   }).then(
-    () => 0,
+    (output) => (testArgs && ![...observedFocusedPasses(output)].some((name) => !args.includes(name)) ? 1 : 0),
     (error) => {
       if (ctx.signal.aborted || permissionFailure(error) || !Number.isInteger(error.exitCode)) throw error;
       return error.exitCode;
@@ -751,5 +768,11 @@ async function runBossCommand(ctx, workspace, folder, candidate, argv, execute) 
   const log = existsSync(path)
     ? { path, sha256: digest(readFileSync(path)), label: 'Focused Boss check output' }
     : undefined;
-  return { candidate: { commit: candidate.head, tree: candidate.tree }, command: argv, exit, log };
+  return {
+    candidate: { commit: candidate.head, tree: candidate.tree },
+    command: argv,
+    ...(testArgs && { runnerCommand: [command, ...testArgs] }),
+    exit: result,
+    log,
+  };
 }

@@ -1,7 +1,7 @@
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
-import { bossClosureProof } from './boss-batch-proof.mjs';
+import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
 import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs';
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
@@ -44,6 +44,7 @@ import {
 } from './flow-repair-evidence.mjs';
 import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
 import { hydrateProjectEvidence } from './stores/runtime.mjs';
+import { ensureWorkDependencies } from './flow-verification.mjs';
 import { bossContributionDelivery, closeBossHistory } from './flow-retro-delivery.mjs';
 import { fetchIssueTarget } from './flow-update-branch.mjs';
 import {
@@ -719,7 +720,7 @@ export async function flowClosureArtifact(service, ctx, workspace, folder, optio
   requireThat(pr, 'No PR exists for this issue branch. Publish and merge its PR before closing.');
   if (merged?.batch) {
     const { delivered, boss } = await batchClosureDelivery(service, ctx, provider, workspace, merged);
-    return recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss);
+    return recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, options.replayBossProof);
   }
   const delivered = await provider.inspectExternalDelivery(pr.number, { requiredChecksOnly: true });
   assertMatchingDelivery(ctx.flow, workspace, pr.number, delivered, merged);
@@ -832,9 +833,16 @@ export async function batchCloseEvidence(service, id, delivery, fallback) {
   if (!head || !tree) return { receipt: {} };
   await hydrateProjectEvidence(service, id);
   const file = exactDeliveryReceipt(root, record.flow, { head, tree, pr: delivery.pr, revision: delivery.revision });
+  const receipt = proofJson((ref) => readProofAttachment(root, ref), file).data ?? {};
+  const recovery = bossCloseRecovery(record.flow, mergedDelivery(record.flow));
+  const recovered = recovery ? recoverBossProof(root, receipt, recovery.attempts, recovery) : receipt;
   return {
     file: file && { ...file, issueId: id },
-    receipt: proofJson((ref) => readProofAttachment(root, ref), file).data ?? {},
+    receipt: {
+      ...recovered,
+      browserReplays: batchReceiptBrowsers(recovered).map((replay) => ownedCloseReplay(replay, id)),
+      bossChecks: (recovered.bossChecks ?? []).map((replay) => ownedCloseReplay(replay, id)),
+    },
     issueId: id,
     repairs: closureRepairRevisions(root, record.flow).map((repair) => ({
       ...repair,
@@ -902,7 +910,7 @@ function closureDeliveryReceipt(ctx, candidate, delivered, boss) {
   });
 }
 
-async function recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss) {
+async function recordClosureDelivery(ctx, workspace, folder, provider, delivered, boss, replayBossProof) {
   const candidate = {
     head: delivered.head,
     tree: git(workspace.checkout, 'rev-parse', delivered.head + '^{tree}'),
@@ -942,13 +950,22 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   const workProof = closureWorkProof(ctx, candidate, identity?.tree);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
   const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
-  const featureProof = receiptFeatureProof(ctx.evidenceRoot, deliveryReceipt, candidate, {
-    delivered: identity,
-    workProof,
-    repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
-    boss,
-    includeChildRequirements: !singleRunMaster(ctx.issue),
-  });
+  const featureProof = await closureFeatureProof(
+    ctx,
+    workspace,
+    folder,
+    deliveryReceipt,
+    candidate,
+    {
+      delivered: identity,
+      workProof,
+      repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
+      boss,
+      includeChildRequirements: !singleRunMaster(ctx.issue),
+    },
+    replayBossProof,
+    provider.config.repository
+  );
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
   const record = {
@@ -962,7 +979,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     contributionMerge: delivered.batchDelivery && localDeliveryIdentity(workspace.checkout, delivered.mergeCommit),
     trees: { candidate: candidateTree, delivered: deliveredTree },
     autoCloseOptIn: ctx.flow.autoClose === true,
-    verificationRerun: false,
+    verificationRerun: Boolean(featureProof?.verificationRerun),
     issueCI: closureIssueCI(ctx.evidenceRoot, delivered, testedIssueCandidate, deliveryReceipt),
     workProof,
     deliveryReceipt,
@@ -995,6 +1012,109 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     ),
     evidence: [...closureEvidence(ctx.evidenceRoot, record), ...[boss?.file].filter(Boolean), deliveryRecord],
   };
+}
+
+async function closureFeatureProof(ctx, workspace, folder, receipt, candidate, details, execute, repository) {
+  const summarize = () => receiptFeatureProof(ctx.evidenceRoot, receipt, candidate, details);
+  const proof = summarize();
+  const commands = (proof?.current?.checks ?? []).filter(({ status }) => status !== 'passed');
+  if (![execute, details.boss, details.delivered?.tree, commands.length].every(Boolean)) return proof;
+  const records = await replayDeliveredBossChecks(
+    ctx,
+    workspace,
+    folder,
+    details.delivered,
+    commands,
+    execute,
+    repository
+  );
+  const saved = details.boss.receipt;
+  details.boss.receipt = {
+    ...saved,
+    browserReplays: [...batchReceiptBrowsers(saved), ...closeReplays(records, 'browser', ctx.issue.id)],
+    bossChecks: [...(saved.bossChecks ?? []), ...closeReplays(records, 'check', ctx.issue.id)],
+  };
+  return { ...summarize(), verificationRerun: records.length > 0 };
+}
+
+function closeReplays(records, kind, issueId) {
+  return records
+    .map((record) => record[kind])
+    .filter(Boolean)
+    .map((replay) => ownedCloseReplay(replay, issueId));
+}
+
+function batchReceiptBrowsers({ browser, browserReplays }) {
+  return browserReplays ?? [browser].filter(Boolean);
+}
+
+function ownedCloseReplay({ log, results, files, recoveredFrom, ...replay }, issueId) {
+  return {
+    ...replay,
+    ...(log && { log: { issueId, ...log } }),
+    ...(results && { results: { issueId, ...results } }),
+    ...(files && { files: files.map((file) => ({ issueId, ...file })) }),
+    ...(recoveredFrom && { recoveredFrom: ownedRecoveryOrigin(recoveredFrom, issueId) }),
+  };
+}
+
+function ownedRecoveryOrigin({ timing, headConfirmation, ...origin }, issueId) {
+  return {
+    ...origin,
+    ...(timing && { timing: { issueId, ...timing } }),
+    ...(headConfirmation && { headConfirmation: { issueId, ...headConfirmation } }),
+  };
+}
+
+async function requireDeliveredBossTree(ctx, workspace, folder, { head, tree }, execute, repository) {
+  const { checkout } = workspace;
+  requireThat(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head), 'The recorded delivered Boss commit is invalid.');
+  if (!publicationCommitAvailable(workspace, head)) {
+    const { remote } = deliveryTarget(ctx.flow);
+    assertFlowRemote(workspace, remote, repository, 'fetch');
+    await deliveryConnection(ctx).read('Fetch delivered Boss commit', () =>
+      executeDeliveryGit(execute, {
+        command: 'git',
+        args: ['fetch', '--no-tags', remote, head],
+        cwd: checkout,
+        log: join(folder, 'delivered-proof-fetch.log'),
+        signal: ctx.signal,
+        onProgress: ctx.onProgress,
+      })
+    );
+  }
+  requireThat(
+    git(checkout, 'rev-parse', '--verify', `${head}^{tree}`) === tree,
+    'The delivered Boss tree is not available in the checkout. Restore the recorded delivery before checking proof.'
+  );
+}
+
+async function replayDeliveredBossChecks(
+  ctx,
+  workspace,
+  folder,
+  { commit: head, tree },
+  requirements,
+  execute,
+  repository
+) {
+  await requireDeliveredBossTree(ctx, workspace, folder, { head, tree }, execute, repository);
+  const { checkout } = workspace;
+  const detached = join(folder, 'delivered-proof-checkout');
+  git(checkout, 'worktree', 'add', '--detach', detached, head);
+  try {
+    await ensureWorkDependencies(ctx, detached, folder, execute);
+    return await replayBossContributions(
+      ctx,
+      { checkout: detached },
+      folder,
+      { head, tree },
+      [{ requirements }],
+      execute
+    );
+  } finally {
+    git(checkout, 'worktree', 'remove', '--force', detached);
+  }
 }
 
 function closureEvidence(root, { workProof, deliveryReceipt, bossProof, browser, featureProof, repairBrowserProof }) {
@@ -1066,7 +1186,15 @@ function focusedClosureProof(featureProof) {
   return (featureProof?.current?.checks ?? [])
     .filter(({ status }) => status === 'passed')
     .flatMap(({ replay = {}, workAttempt }) =>
-      [workAttempt?.file, replay.log, replay.file, replay.results, ...(replay.files ?? [])].filter(Boolean)
+      [
+        workAttempt?.file,
+        replay.log,
+        replay.file,
+        replay.results,
+        replay.recoveredFrom?.timing,
+        replay.recoveredFrom?.headConfirmation,
+        ...(replay.files ?? []),
+      ].filter(Boolean)
     );
 }
 

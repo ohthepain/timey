@@ -9,12 +9,16 @@ import { initializeProjectLifecycle, readProjectSettings } from './factory-ui/pr
 
 export async function actionsMenuBrowserChecks({ page, project, service, poll, screenshot, output }) {
   initializeProjectLifecycle(service, { digest: readProjectSettings(project).lifecycle.digest });
+  await ensureProjectStores(service);
+  const capacity = service.flows.runCapacity.queue();
+  const { limit: originalLimit } = await capacity.read();
   const previous = service.flows.executor;
   const pending = new Map();
   const ids = ['20261120-actions-first', '20261120-actions-second'];
   const titles = ['Boss batch · 51e2aef2', 'Group: Inbox'];
   const labels = ['Merge', 'Work'];
   const actionList = '**/api/server-actions';
+  const waitingReason = 'Waiting for the Boss Merge slot.';
   const enablePause = async (route) => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -24,16 +28,17 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     await route.fulfill({ response, json: items });
   };
   service.flows.executor = {
-    async run({ issue }) {
+    async run({ issue, waitAtCheckpoint }) {
       const deferred = Promise.withResolvers();
       pending.set(issue.id, deferred);
-      await deferred.promise;
+      if (issue.id === ids[0]) await waitAtCheckpoint(waitingReason, () => deferred.promise);
+      else await deferred.promise;
       return { summary: 'Held action finished.' };
     },
     close() {},
   };
   try {
-    await ensureProjectStores(service);
+    await capacity.configure(3);
     for (const [index, id] of ids.entries()) {
       await importBrowserIssue(
         project,
@@ -57,9 +62,16 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
       'Both Flow executions started'
     );
     assert.equal(service.serverControl.status().actions, 2);
+    await poll(
+      async () => (await capacity.find(ids[0]))?.state,
+      (state) => state === 'waiting',
+      'Merge releases its Run slot while waiting'
+    );
     await page.route(actionList, enablePause);
     await page.goto('/');
-    const actions = page.getByRole('button', { name: '2 actions running', exact: true });
+    const granted = page.getByText('1 of 3 Run slots in use', { exact: true });
+    await granted.waitFor({ timeout: 5000 });
+    const actions = page.getByRole('button', { name: '2 open actions', exact: true });
     await actions.waitFor();
     await page.context().clearCookies({ name: /^timey_factory_/ });
     const expired = page.waitForResponse(
@@ -78,6 +90,13 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     const feedback = dialog.locator('[data-actions-empty]');
     const feedbackBefore = await feedback.boundingBox();
     const example = await checkRunningRow(dialog, service.flows, ids[0], 'Merge');
+    const waiting = dialog.getByText(waitingReason, { exact: true });
+    await waiting.waitFor();
+    const capacityEvidence = {
+      granted: await granted.innerText(),
+      actions: await actions.innerText(),
+      waiting: await waiting.innerText(),
+    };
     const other = await checkRunningRow(dialog, service.flows, ids[1]);
     const layout = await checkActionLayout(dialog, example, poll);
     await screenshot('actions-menu-two-running');
@@ -97,13 +116,14 @@ export async function actionsMenuBrowserChecks({ page, project, service, poll, s
     const navigation = await followActionLinks(page, dialog, other);
     writeFileSync(
       join(output, 'actions-menu-proof.json'),
-      JSON.stringify({ example, other, layout, navigation }, null, 2)
+      JSON.stringify({ example, other, layout, navigation, capacity: capacityEvidence }, null, 2)
     );
   } finally {
     await page.unroute(actionList, enablePause);
     const tasks = ids.map((id) => service.flows.active.get(id)?.task).filter(Boolean);
     for (const deferred of pending.values()) deferred.resolve();
     await Promise.allSettled(tasks);
+    await capacity.configure(originalLimit);
     service.flows.executor = previous;
   }
 }
@@ -138,7 +158,7 @@ export async function artifactCleanupActionsBrowserChecks({ page, project, servi
     const cleanup = await prepareArtifactCleanup(project, service);
     try {
       await page.goto('/');
-      await page.getByRole('button', { name: '1 action running', exact: true }).click();
+      await page.getByRole('button', { name: '1 open action', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
       const runningRow = await checkRunningRow(dialog, service.flows, id);
       await checkArtifactCleanup({ page, cleanup, poll, screenshot, output, runningRow });
@@ -248,12 +268,12 @@ async function prepareArtifactCleanup(project, service) {
 async function checkArtifactCleanup({ page, cleanup, poll, screenshot, output, runningRow }) {
   const header = page.locator('#project-actions');
   const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
-  assert.equal(await header.textContent(), '1 action running');
+  assert.equal(await header.textContent(), '1 open action');
   const sweep = cleanup.start();
   await sweep.scanning;
   await poll(
     () => header.textContent(),
-    (text) => text === '2 actions running',
+    (text) => text === '2 open actions',
     'Header counts artifact cleanup',
     5000
   );
@@ -271,7 +291,7 @@ async function checkArtifactCleanup({ page, cleanup, poll, screenshot, output, r
   await sweep.finish();
   await poll(
     () => header.textContent(),
-    (text) => text === '1 action running',
+    (text) => text === '1 open action',
     'Header drops completed artifact cleanup',
     5000
   );
@@ -347,7 +367,7 @@ async function followActionLinks(page, dialog, row) {
   await page.waitForURL(new URL(row.issueHref, page.url()).href);
   await page.locator('#issue-heading').getByRole('heading', { name: 'Group: Inbox', exact: true }).waitFor();
   const issue = page.url();
-  await page.getByRole('button', { name: '1 action running', exact: true }).click();
+  await page.getByRole('button', { name: '1 open action', exact: true }).click();
   await dialog.getByRole('link', { name: 'Action output', exact: true }).click();
   await page.waitForURL(new URL(row.href, page.url()).href);
   return { issue, actionOutput: page.url() };

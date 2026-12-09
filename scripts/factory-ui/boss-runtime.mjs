@@ -21,10 +21,8 @@ import { StrategyProvider } from './strategy-provider.mjs';
 import { processBossRestarts } from './boss-restart.mjs';
 import { observeBossRestart, prepareBossRestart, scheduleBossRestart } from './boss-restart-process.mjs';
 import { advanceBossRepair } from './boss-repair-issue.mjs';
-import { readSnapshot } from './stores/snapshots.mjs';
 
 const exec = promisify(execFile);
-const factoryRunAdmissionsPerTick = 8;
 
 async function remoteTip(service, remote, { branch }, signal) {
   const ref = 'refs/heads/' + branch;
@@ -204,65 +202,10 @@ function canTickFixer(service, manualFixer) {
   return !manualFixer && !['updating', 'restarting'].includes(service.autoRestart?.status()?.phase);
 }
 
-function availableRunSlots({ limit, entries }) {
-  return limit === null ? Infinity : limit - entries.filter(({ state }) => state === 'granted').length;
-}
-
-async function submitFactoryRun(flows, ticket) {
-  try {
-    await flows.runCapacity.submit(ticket, () => resumeFactoryRun(flows, ticket), { detached: true });
-  } catch (error) {
-    if (error.code !== 'BOSS_RUN_REQUESTED') throw error;
-  }
-}
-
-async function resumeFactoryRun(flows, ticket) {
-  await flows.service.projectStores.refresh({ issueIds: [ticket.issueId] });
-  return flows.resumeRunRequest(ticket);
-}
-
-async function canFillRunSlot(service, queue, signal, admissions) {
-  const state = await queue.read();
-  return [
-    !signal.aborted,
-    service.serverControl.phase() === 'idle',
-    admissions < factoryRunAdmissionsPerTick,
-    availableRunSlots(state) > 0,
-  ].every(Boolean);
-}
-
-async function fillFactoryRunQueue(service, flows, queue, signal) {
-  const state = await queue.read();
-  if (availableRunSlots(state) < 1) return;
-  let admissions = 0;
-  for (const ticket of flows.factoryRunCandidates(state.entries)) {
-    if (!(await canFillRunSlot(service, queue, signal, admissions))) return;
-    service.ownServer();
-    await submitFactoryRun(flows, ticket);
-    admissions++;
-  }
-}
-
-function publishedRunCandidate(service, openFlows) {
-  const snapshot = readSnapshot(service.root);
-  if (!snapshot?.issues.length) return false;
-  const [candidate] = openFlows().factoryRunCandidates([], snapshot);
-  return Boolean(candidate);
-}
-
-function shouldReadRunQueue(service, openFlows, { phase, queueEnabled }) {
-  if (phase !== 'idle') return false;
-  if (runQueueStarted(service.root)) return true;
-  return queueEnabled && publishedRunCandidate(service, openFlows);
-}
-
-async function dispatchRunQueue(service, openFlows, signal) {
-  const state = service.serverControl.status();
-  if (!shouldReadRunQueue(service, openFlows, state)) return;
+async function dispatchRunQueue(service, openFlows) {
+  if (!runQueueStarted(service.root) || service.serverControl.status().phase !== 'idle') return;
   const { coordination } = service.projectStores ?? (await ensureProjectStores(service, { display: true }));
-  const queue = bossRunQueue(coordination);
-  await pumpSavedRunQueue(service, openFlows, queue);
-  if (state.queueEnabled) await fillFactoryRunQueue(service, openFlows(), queue, signal);
+  await pumpSavedRunQueue(service, openFlows, bossRunQueue(coordination));
 }
 
 async function pumpSavedRunQueue(service, openFlows, queue) {
@@ -289,7 +232,7 @@ export function startBossRuntime(service, openFlows, manualFixer = false, url) {
   };
   const { signal } = controller;
   const runQueue = () => {
-    if (!signal.aborted) dispatch('run-queue', () => dispatchRunQueue(service, openFlows, signal));
+    if (!signal.aborted) dispatch('run-queue', () => dispatchRunQueue(service, openFlows));
   };
   service.wakeBossRunQueue = () => {
     const active = pending.get('run-queue');
