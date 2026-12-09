@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -13,41 +11,11 @@ import { createFactoryServer } from './factory-ui/http.mjs';
 import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryPool } from './factory-ui/stores/postgres-connection.mjs';
 import { resetPostgresCalls } from '../src/server/postgres-call-history.mjs';
+import { listen, postgresFixture } from './factory-postgres-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const playwrightRequire = createRequire(require.resolve('@playwright/cli/package.json'));
 const { chromium } = playwrightRequire('playwright');
-
-async function listen(server) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return server.address().port;
-}
-
-async function postgresFixture(cleanup, output) {
-  const reservation = createServer();
-  const port = await listen(reservation);
-  reservation.close();
-  await once(reservation, 'close');
-  const data = join(output, 'pgdata');
-  execFileSync('initdb', ['-D', data, '-A', 'trust', '-U', 'fixture'], { stdio: 'pipe' });
-  const log = join(output, 'postgres.log');
-  const options = `-h 127.0.0.1 -p ${port} -c unix_socket_directories=''`;
-  execFileSync('pg_ctl', ['-D', data, '-l', log, '-o', options, '-w', 'start']);
-  cleanup.unshift(() => {
-    execFileSync('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
-    rmSync(data, { recursive: true });
-  });
-  const connectionString = (database) => `postgresql://fixture@127.0.0.1:${port}/${database}`;
-  const admin = new pg.Client({ connectionString: connectionString('postgres') });
-  await admin.connect();
-  try {
-    await admin.query('CREATE DATABASE usage_fixture');
-  } finally {
-    await admin.end();
-  }
-  return connectionString('usage_fixture');
-}
 
 test('a locked PostgreSQL monitor does not stall Factory connection checkout', async (context) => {
   const output = mkdtempSync(join(tmpdir(), 'timey-postgres-monitor-lock-'));

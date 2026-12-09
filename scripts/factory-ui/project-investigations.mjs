@@ -9,7 +9,12 @@ import { branchStartingPoint, flowBranches } from './flow-branches.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { requestBlock, latestCurrentAttempt } from './flow-block-data.mjs';
 import { makeBlock } from './flow-store.mjs';
-import { defaultIssueFolder, requireIssueFolder, resolveFolderSettings } from './issue-folder-settings.mjs';
+import {
+  createFolderSettingsSnapshot,
+  defaultIssueFolder,
+  requireIssueFolder,
+  resolveFolderSettings,
+} from './issue-folder-settings.mjs';
 import { FlowFollowups } from './flow-followups.mjs';
 import { proposeProjectFollowups } from './project-home-proposals.mjs';
 import { projectIssueRecords } from './project-home-stats.mjs';
@@ -107,11 +112,16 @@ export class ProjectInvestigations {
   get activeSessions() {
     return [...this.active.keys()].filter((id) => !this.flows?.active.has(this.sessions.get(id)?.issueId));
   }
-  view() {
+  view(folderSnapshot) {
     if (!this.flows) return [...this.sessions.values()].toReversed().map((session) => structuredClone(session));
+    const { folders, resolve } = folderSnapshot ?? createFolderSettingsSnapshot(this.service.root);
+    const { entries } = this.flows.catalog.read();
     return this.flows
       .issues()
-      .filter((issue) => issue.location === 'open' && isInvestigation(issue, this.flows.read(issue)))
+      .filter(
+        (issue) =>
+          issue.location === 'open' && isInvestigation(issue, this.flows.read(issue, entries, folders, resolve))
+      )
       .map((issue) => {
         const saved = [...this.sessions.values()].findLast((session) => session.issueId === issue.id);
         return {

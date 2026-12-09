@@ -1,5 +1,12 @@
 # Verification
 
+`node scripts/flow-browser.mjs --boss-batch-included-issues` exercises the
+**Kill batch** control in a disposable Factory project. It checks that cancelling
+preserves the batch and that confirming releases a stale Merge claim, retains
+the included issues and their contribution records, and shows the contributions
+waiting for the next queue drain. It repeats the request, checks that the next
+delivery cycle creates the successor, and opens its checkout at the saved tip.
+
 `node --test scripts/factory-postgres-usage.check.mjs` runs the PostgreSQL
 header monitor against a disposable PostgreSQL server. It checks read and write
 increments, automatic Issue Storage refresh queries, and the details shown in
@@ -11,6 +18,16 @@ exhausts a disposable PostgreSQL pool and checks the waiting operation in the
 top error banner, Postgres settings, and Shared stores diagnostics. It releases a
 connection before a second wait expires and verifies the recorded acquisition
 time. It retains screenshots and the observed diagnostic records.
+
+`node --test scripts/factory-postgres-lifecycle.check.mjs scripts/factory-postgres-boss-messages.check.mjs`
+uses disposable PostgreSQL databases to check query counts during attempt
+admission, progress, and completion, and verify that Boss still finds pending
+requests and recipient history among previously answered messages.
+
+`node --test scripts/factory-postgres-flow-annotations.check.mjs` checks that
+the Flow sidebar reads annotations, references, and memberships for 246
+visible issues in two PostgreSQL queries and returns the same data as the
+per-issue reads.
 
 `node scripts/flow-browser.mjs --workspace-header` opens all project tabs, a
 published report, an issue folder, and an issue detail in a disposable Factory
@@ -222,25 +239,35 @@ windows for ChatGPT versus API key sessions. It starts no model turn.
 
 ## Commands and evidence
 
-The Verify workflow runs factory checks in three Node test shards. Boss batch,
+The Verify workflow runs factory checks in **Non-browser tests 1** through
+**Non-browser tests 3**. **Non-browser tests 4** runs the app tests and build. Boss batch,
 restart, repair and delivery checks lead the third shard so failures in that area
 appear early in a smaller, isolated run.
 
-The Verify workflow runs five Flow browser shards. Part `--ci-part=1a-workspace`
-ends with archiving closed issues. Part `--ci-part=1a-inbox` starts with the
-server heap check and keeps Inbox and investigation scenarios in order. Separate
-jobs give each part its own deadline with CI coverage enabled. Use
-`--ci-part=1a` to replay both parts in their original order.
-Part `--ci-part=1b` keeps Project Discuss, Night Run, and
-the dependent discussion scenarios in their original order. Part `--ci-part=2a`
-keeps the scenarios that share an issue and worktree together. Part `--ci-part=2b`
-starts at the Issue Results scenario, which creates its own issue.
-`--ci-part=1` and `--ci-part=2` replay their respective pairs in order.
-The browser runner logs each scenario before it starts so a shard deadline
-identifies where progress stopped. The aggregate `test` check requires all jobs
-and combines evidence for the same candidate.
+Verify requires the Factory browser smoke check and the Timey browser check.
+The Factory smoke opens the workspace, checks that opening starts no work, and
+captures an issue from a folder. The required `test` job verifies that both smoke
+scenarios passed on the exact candidate.
 
-Each hosted Flow browser job uploads `verify-browser-timings-<suite>-<attempt>`
+The scheduled and manually dispatched **Factory browser regression** workflow runs
+all five Flow shards independently. The suite IDs map to these runner parts.
+
+| Suite                      | Runner part              |
+| -------------------------- | ------------------------ |
+| `flow-browser-1-workspace` | `--ci-part=1a-workspace` |
+| `flow-browser-1`           | `--ci-part=1a-inbox`     |
+| `flow-browser-1b`          | `--ci-part=1b`           |
+| `flow-browser-2`           | `--ci-part=2a`           |
+| `flow-browser-2b`          | `--ci-part=2b`           |
+
+Run `node scripts/verify.mjs --stack-browser-parts --base <revision>` to
+require the five ordered shards locally. A shard stops at its first failing
+scenario. Count only observed failures. The result and timing files label
+Playwright timeout errors as `timeout` and other exceptions as `error`.
+A timeout points to the wait that expired. Use the trace and server log to check
+whether the action completed late or never reached the expected state.
+
+Each hosted regression shard uploads `verify-browser-timings-<suite>-<attempt>`
 with the tested revision and tree, dependency and browser install durations, the
 shard's elapsed time, and scenario offsets, durations, and outcomes. The runner saves at scenario start and end
 outside Verify's disposable checkout. A partial record keeps earlier timings and
@@ -463,7 +490,8 @@ checks also reject grouping after its preview's settings change.
 
 `node scripts/flow-browser.mjs --github-issues` creates both folder types through
 the sidebar, reads their `folder.md` files, and checks collapse persistence,
-status views, and the logo beside open and closed GitHub issues. It expands an
+status indicators before GitHub issue titles, and the GitHub logo after the
+title. It compares approval and pause indicators on both issue types. It expands an
 indented GitHub folder, opens the full Factory issue page with Flow, Chat,
 Start, and Open on GitHub, and returns to the folder. It uses fixture GitHub
 responses for refresh, edits, and moves. The scenario also changes the GitHub
@@ -784,8 +812,8 @@ For an installed Chrome when the Playwright Chromium cache is unavailable, run
 recovery after a lost action response in Flow with a disposable issue.
 It waits for initialized controls and the pause request before dropping health
 responses, then checks the selected issue, saved pause state and single dispatch
-after recovery. The action uses a click because its deliberately lost response
-can reset the checkbox before reconnection restores the saved state.
+after recovery in the same page. The action uses a click because its deliberately
+lost response can reset the checkbox before reconnection restores the saved state.
 
 For default [draft PR handoff](issue-delivery.md#default-draft-pr-handoff), attempt
 relevant checks once per changed candidate and retain failures or unavailable
@@ -857,9 +885,15 @@ base and snapshot mode; a failed or unavailable check remains a failure/blocker.
 The aggregate verifier invokes `pnpm run test:factory` inside that export so its
 factory coverage follows the package entry point. A factory failure fails the
 aggregate result while the other required checks still run and report separately.
-Stacked Work runs the Flow browser scenarios in the same four shards as GitHub
-Actions. Each shard gets its own browser project, deadline, log and evidence
-directory. A failure in any shard fails the assembled verification.
+Stacked Work runs the same Factory browser smoke scenarios as Verify.
+Final Boss batch verification also runs its targeted browser preflights.
+The browser fixtures use local Git remotes and simulate GitHub behavior.
+The included-issues scenario in the broad suite seeds its 101 contributions
+in bounded store transactions.
+The Boss batch delivery and recovery cases run in
+separate Node processes in the aggregate suite. The original
+`scripts/boss-batch.check.mjs` entry point still runs both groups and accepts
+the saved focused test patterns.
 For final Boss batch verification, the first completed actionable failure saves
 its log and a report with the tested commit, tree, and target. Factory can start
 one repair from that report while the original suite continues against its
@@ -972,9 +1006,9 @@ check uses real Git edits and fixture provider responses. It checks successful
 resumption and confirms that unrelated edits, a moved PR head and a changed
 target each block recovery and preserve the edits.
 
-GitHub runs Early checks first. The Factory Node tests run in two jobs.
-Vitest and the build share a separate job. These jobs run alongside the four
-Flow browser shards and the Timey browser job. The required `test` job passes
+GitHub runs Early checks first. The Factory Node tests run in three jobs.
+Vitest and the build share a separate job. These jobs run alongside the five
+Factory browser smoke and the Timey browser job. The required `test` job passes
 after all suite jobs pass and their evidence matches the same Actions revision,
 base, and tree.
 An unsuccessful suite leaves its diagnostics in its own artifact. The `test` job
@@ -1334,8 +1368,8 @@ which the mean and sample count exclude. Runs before timing was added and runs
 whose timing artifacts have expired can have missing measurements.
 
 The **JavaScript and TypeScript coverage** table in the Verify run summary
-combines the app Vitest tests, the Factory test shards, all five Flow browser
-shards, and the Timey browser check. Download the `verify-coverage` artifact and
+combines the app Vitest tests, the Factory test shards, Factory browser smoke,
+and the Timey browser check. Download the `verify-coverage` artifact and
 open `index.html` for the file-level report. The artifact also includes LCOV and
 JSON totals. The report counts tracked JavaScript and TypeScript sources in
 `src/`, `domain/`, and `scripts/`, including files the tests never load. It
@@ -1695,16 +1729,19 @@ uncertain creation still requires discovery of the original chat.
 
 ## Browser behavior on the combined candidate
 
-Full verification runs `test:browser` near the start, before the factory/type/unit/build
-checks. It serves the exported candidate’s actual UI assets with disposable data,
+Verification runs the Factory browser smoke before the Factory, type, app test,
+and build checks. The smoke serves the exported candidate's UI assets with disposable data,
 using the pinned Playwright CLI and Chromium, then closes its owned browser session
 and listener. Install its browser with `pnpm exec playwright-cli install-browser chromium`
 (`--with-deps` in Linux CI). Missing tooling or failed interactions fail verification.
 No production issue writes, provider calls, publication or acceptance occur.
 
-Add repeatable interactions to `scripts/flow-browser.mjs` or its focused
-scenario modules. Register each scenario in `scripts/browser-scenario-policy.mjs`
-so Work and delivery can run it by name.
+Keep state transitions, permissions, and persistence assertions in Node checks
+against the owning API or store. Use browser scenarios for behavior that requires
+rendering, navigation, or browser input. Wait for the observable state, response,
+or event that proves the action completed. Register focused browser scenarios in
+`scripts/browser-scenario-policy.mjs` so Work and delivery can replay them by name.
+Use `pnpm run test:browser` to run the broad suite locally.
 
 Raw logs, replay sources and screenshots live beside each verification summary,
 with content hashes. Required browser proof is part of the exact-tree verification

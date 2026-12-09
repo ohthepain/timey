@@ -4,7 +4,7 @@ import { githubTestProvider, importGitHubTestResults } from './factory-ci-source
 import { createFactoryTelemetryStore } from './factory-telemetry-store.mjs';
 import { summarizeFactoryTests } from './factory-test-summary.mjs';
 import { readProjectEnv } from './project-env.mjs';
-import { projectIssueRecords } from './project-home-stats.mjs';
+import { projectReportingRecords } from './project-home-stats.mjs';
 import { readStoreConfig, requireStore } from './stores/config.mjs';
 import { createFactoryPool } from './stores/postgres-connection.mjs';
 
@@ -175,7 +175,7 @@ class FactoryTelemetry {
         heap: process.memoryUsage().heapUsed,
         actions: factoryWorkActions(service.serverControl.actions()),
       }),
-      database.issueEvents(projectIssueRecords(service.root).flatMap(issueEvents), since),
+      database.issueEvents(projectReportingRecords(service.root).flatMap(issueEvents), since),
     ]);
     this.sampleError = null;
   }

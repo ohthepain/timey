@@ -82,7 +82,10 @@ function savedAttempts(store, cache, id) {
 
 export function projectWorkHistory(root, flows) {
   const store = flows?.store ?? new FlowStore(root);
-  const cache = new FileReadCache((content) => workAttempts(JSON.parse(content)));
+  const cache = new FileReadCache((content) => workAttempts(JSON.parse(content)), 8 * 1024 * 1024, {
+    measure: (attempts) => Buffer.byteLength(JSON.stringify(attempts)),
+    maximumEntries: 4096,
+  });
   return (reports, now) => {
     const active = activeAttempts(root, flows ?? {});
     return union(

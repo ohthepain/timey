@@ -170,8 +170,13 @@ fetches only the chunks for that log. Execution paths that
 verify multiple pieces of evidence can still hydrate them in bulk.
 Work retains its source issue snapshot as a single evidence file. The
 snapshot's historical file references remain with their original issues.
+Evidence collection retains every verified file path and reuses uploads for
+identical contents of the same media type within a single save.
 When an evidence file matches the path, digest, and size already recorded for
-the same S3 store, Factory keeps its existing reference.
+the same S3 store, Factory keeps its existing reference. When a recovery finds
+the same contents at another path, it verifies the stored S3 object before
+reusing it. Factory reserves and releases the references in bounded batches
+when it publishes an evidence manifest.
 
 Rebuilding an idle flow saves its changed structure and confirmed operation in
 one Coordination transaction. The transaction checks the catalog, original flow,
@@ -291,12 +296,20 @@ still cancels the owning runner. Remote Stop remains a request until its owner
 acknowledges it, and neither a lost connection nor elapsed time releases a claim.
 
 Active attempts retain progress on the owning runner as it arrives. The runner
-checks shared ownership and remote Stop requests every five seconds. Other
+checks shared ownership and remote Stop requests every five seconds. A Stop
+request flags the claim in the same commit that saves the command. An attempt
+admitted by the current process uses that flag to skip reading the command
+history when Stop has not been requested. Recovered attempts read the commands
+directly so they also see older requests. Other
 runners receive periodic progress and Flow updates about every three minutes
 when the issue or Coordination artifact store uses S3, or about every 30 seconds
 for other stores. When an attempt enters a checkpoint wait or finishes, the
 runner flushes pending progress before yielding capacity or confirming the
-result.
+result. Repeated flushes with no new journal events reuse the confirmed
+progress after checking that the attempt still owns the claim.
+
+The Postgres record store batches the changed records, operation receipt and
+reference index updates within its checked transaction.
 
 ## Finish an interrupted deletion
 

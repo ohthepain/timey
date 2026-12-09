@@ -130,13 +130,17 @@ import { retroReportBrowserChecks } from './flow-browser-retro-report.mjs';
 import { noChangesBrowserChecks } from './flow-browser-no-changes.mjs';
 import {
   importBrowserIssue,
+  importBrowserIssues,
   installBrowserHumanInput,
   removeBrowserIssue,
+  removeBrowserIssues,
   writeBrowserIssue,
 } from './flow-browser-fixture.mjs';
 import { issueStoresBrowserChecks } from './flow-browser-stores.mjs';
 
 const timingStarted = performance.now();
+// Browser scenarios use local Git remotes or simulated providers.
+process.env.GIT_ALLOW_PROTOCOL = 'file';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const coverage = browserCoverage(root, process.env.TIMEY_CI_COVERAGE_DIR || process.env.NODE_V8_COVERAGE);
 const ciPart = process.argv.find((argument) => argument.startsWith('--ci-part='));
@@ -719,11 +723,19 @@ async function check(name, run) {
     timing.elapsedMs = Math.round(performance.now() - started);
     timing.passed = true;
     results.push({ name, passed: true, startedAt, elapsedMs: timing.elapsedMs });
-    console.log('PASS ' + name);
+    console.log('PASS browser scenario: ' + name);
   } catch (error) {
     timing.elapsedMs = Math.round(performance.now() - started);
     timing.passed = false;
-    results.push({ name, passed: false, startedAt, elapsedMs: timing.elapsedMs, error: error.stack });
+    timing.failureKind = error.name === 'TimeoutError' ? 'timeout' : 'error';
+    results.push({
+      name,
+      passed: false,
+      startedAt,
+      elapsedMs: timing.elapsedMs,
+      failureKind: timing.failureKind,
+      error: error.stack,
+    });
     console.error('FAIL ' + name);
     throw error;
   } finally {
@@ -907,14 +919,16 @@ function assertGraphBounds(bounds) {
 
 async function seedSidebarOverflow() {
   const ids = Array.from({ length: 24 }, (_, index) => '20261120-sidebar-overflow-' + index);
-  for (const [index, id] of ids.entries()) {
-    const folder = index < 12 ? 'Overflow A' : 'Overflow B';
-    await importBrowserIssue(
-      project,
-      id,
-      `---\nid: ${id}\ntitle: Overflowing issue ${index}\nstate: backlog\nfolder: ${folder}\n---\n\nSidebar scrolling fixture.\n`
-    );
-  }
+  await importBrowserIssues(
+    project,
+    ids.map((id, index) => {
+      const folder = index < 12 ? 'Overflow A' : 'Overflow B';
+      return {
+        id,
+        report: `---\nid: ${id}\ntitle: Overflowing issue ${index}\nstate: backlog\nfolder: ${folder}\n---\n\nSidebar scrolling fixture.\n`,
+      };
+    })
+  );
   const store = new LocalNotes(project);
   const noteIds = Array.from({ length: 12 }, () => randomUUID());
   for (const [index, id] of noteIds.entries())
@@ -923,7 +937,7 @@ async function seedSidebarOverflow() {
 }
 
 async function removeSidebarOverflow({ ids, store, noteIds }) {
-  for (const id of ids) await removeBrowserIssue(project, id);
+  await removeBrowserIssues(project, ids);
   for (const id of noteIds) store.action({ action: 'delete', id, basis: store.view().basis });
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.reload();
@@ -2101,6 +2115,7 @@ try {
   const description =
     'Understand why the save button loses text\nDone: The text survives a reload.\nProof: Retained saved text.\nKnown facts: The problem occurs after refresh.\nConstraints: Reproduce before changing code.';
   await check(captureFolderIssueCheck, async () => {
+    ensureFixtureLifecycle();
     const executionCount = logs.execution.length;
     await page.goto('/');
     await page.locator('#new-folder').click();
@@ -3507,8 +3522,32 @@ try {
     await close.click();
     await dialog.locator('#closure-reason').selectOption('duplicate');
     await dialog.locator('#reopen-reason').fill('Already covered by issue #44');
-    await dialog.locator('#confirm-issue-closure').click();
-    await dialog.waitFor({ state: 'hidden' });
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const dispatched = Promise.withResolvers();
+    let intercepted = false;
+    const slowClose = async (route) => {
+      intercepted = true;
+      entered.resolve();
+      await release.promise;
+      try {
+        await route.continue();
+      } finally {
+        dispatched.resolve();
+      }
+    };
+    await page.route('**/api/issue-decision', slowClose);
+    try {
+      await dialog.locator('#confirm-issue-closure').click();
+      await entered.promise;
+      await dialog.waitFor({ state: 'hidden', timeout: 2500 });
+      await page.locator('#project-tab-reports').click({ trial: true, timeout: 2500 });
+      assert.equal(service.flows.selected(closureIssueId).location, 'open');
+    } finally {
+      release.resolve();
+      if (intercepted) await dispatched.promise;
+      await page.unroute('**/api/issue-decision', slowClose);
+    }
     await close.waitFor({ state: 'hidden' });
     await poll(() => !service.flows.closureBusy(closureIssueId), Boolean, 'Close did not finish Cleanup.');
     const saved = service.flows.selected(closureIssueId);
@@ -3959,7 +3998,7 @@ try {
     await page.reload();
     await badge.filter({ hasText: /^Disconnected after 00:09$/ }).waitFor();
   });
-  await check('Flow reloads the selected issue after a lost connection without replaying the click', async () => {
+  await check('Flow reconnects in place after a lost connection without replaying the click', async () => {
     issueId = await connectionRecoveryIssue();
     const helperDir = '.agents/skills/issues/scripts';
     mkdirSync(join(project, helperDir), { recursive: true });
@@ -4003,18 +4042,20 @@ try {
         pauseReceived.resolve();
       });
       const pauseRequest = page.waitForRequest('**/api/server-pause');
+      await page.evaluate(() => {
+        window.recoveryDocument = true;
+      });
       await toggle.click();
       await pauseRequest;
       await waiting.waitFor();
       assert.equal(page.url(), url);
       assert.equal(clicks, 1);
 
-      const reloaded = page.waitForEvent('load');
       await removeHealth(release.resolve);
-      await reloaded;
-      assert.equal(page.url(), url);
       await page.locator(screen.toggle + ':checked').waitFor();
-      assert.equal(await waiting.isVisible(), false);
+      await waiting.waitFor({ state: 'hidden' });
+      assert.equal(page.url(), url);
+      assert.equal(await page.evaluate(() => window.recoveryDocument), true);
       assert.equal(clicks, 1);
       await removePause();
       await toggle.uncheck();

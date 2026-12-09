@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ciSuiteNames, ciSuites } from '../verify-ci-suites.mjs';
+import { ciSuiteId, ciSuiteNames } from '../verify-ci-suites.mjs';
 import { digest, requireThat } from './common.mjs';
 
 export function githubCheckRuns(repository, checks) {
@@ -141,7 +141,7 @@ async function shardEvidence(provider, run, check, folder) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const path = join(folder, 'failed-job.log');
   writeFileSync(path, log, { mode: 0o600 });
-  const suite = Object.entries(ciSuites).find(([, { name }]) => name === check.name)?.[0];
+  const suite = ciSuiteId(check.name);
   const summaries = suite
     ? await downloadSummaries(provider, check.runId, folder, `verification-suite-${suite}-${run.run_attempt}`)
     : [];

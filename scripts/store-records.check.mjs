@@ -1246,9 +1246,14 @@ for (const kind of providers) {
       body: Buffer.from('Evidence shared by another issue.'),
       mediaType: 'text/plain',
     });
+    const outputBytes = kind === 'postgres' ? 1_080_000 : 80_000;
+    const historyBytes = kind === 'postgres' ? 400_000 : 8_000;
     const writes = [
-      { key: 'flow/deleted', value: { output: 'x'.repeat(80_000), evidence: publicRef } },
-      ...Array.from({ length: 3 }, (_, index) => ({ key: 'history/deleted/' + index, value: 'y'.repeat(8_000) })),
+      { key: 'flow/deleted', value: { output: 'x'.repeat(outputBytes), evidence: publicRef } },
+      ...Array.from({ length: 3 }, (_, index) => ({
+        key: 'history/deleted/' + index,
+        value: 'y'.repeat(historyBytes),
+      })),
     ];
     const create = {
       operationId: 'retained-private-values',
@@ -1270,7 +1275,7 @@ for (const kind of providers) {
       'Both the packed record and packed receipt result must be retained, alongside public evidence.'
     );
     assert.ok(retained.records.find(({ key }) => key === 'flow/deleted').refs.length >= 2);
-    assert.equal(source.records.find(({ key }) => key === 'flow/deleted').value.output.length, 80_000);
+    assert.equal(source.records.find(({ key }) => key === 'flow/deleted').value.output.length, outputBytes);
     assert.equal(store.id, f.config.id);
     await store.removeRecords({
       operationId: 'remove-deleted-records',

@@ -2,14 +2,18 @@ import { mergeStoreContext } from './merge-store-failures.mjs';
 import {
   assignBatch,
   assignedBatch,
+  armBatchCarryovers,
   batchForIssue,
+  carryDrainedBatches,
   deferredContribution,
+  killBatchMembership,
   noteBatchCutoff,
   readyForFinalMerge,
   recordBatchLanding,
   reserveBatchWork,
   sealBatch,
   usesBossBatches,
+  waitingForBatchCarryover,
 } from './boss-batches.mjs';
 import { atMorningCutoff, tooLateForDelivery } from './boss-handoff.mjs';
 import { randomUUID } from 'node:crypto';
@@ -139,6 +143,7 @@ function changeTarget(read, scope, change, store) {
   const target = read?.value ?? emptyTarget(scope);
   const basis = inputDigest(target);
   const result = change(target);
+  noteCarryoverWork(target);
   refreshBossWaits(target, store.now());
   return { target, result, changed: inputDigest(target) !== basis, revision: readRevision(read) };
 }
@@ -341,6 +346,7 @@ export async function deliverBatch(boss, issue, delivery) {
     (target) => {
       const batch = target.batches?.find((entry) => entry.issue === issue);
       assertStoreState(batch?.sealedAt, 'BOSS_BATCH_OPEN', 'This Boss batch is not sealed.');
+      assertStoreState(!batch.killed, 'BOSS_BATCH_KILLED', 'This Boss batch was killed.');
       if (batch.delivery) {
         assertStoreState(
           inputDigest(batch.delivery) === inputDigest(delivery),
@@ -363,8 +369,8 @@ export function bossContributionForIssue(target, issue) {
 
 function contributionStatus(target, issue) {
   const integrated = batchForIssue(target, issue);
-  const deferred = deferredContribution(target, issue);
-  if (deferred) return deferredStatus(deferred);
+  const holding = contributionHoldingStatus(target, issue, integrated);
+  if (holding) return holding;
   const entry = target.queue.find((item) => item.issue === issue);
   const batch = integrated ?? assignedBatch(target, entry);
   if (!batch) return;
@@ -376,6 +382,17 @@ function contributionStatus(target, issue) {
     delivery: contributionDelivery(batch.delivery, target.branch),
     issueReady: Boolean(batch.issueReady),
   };
+}
+
+function contributionHoldingStatus(target, issue, integrated) {
+  if (integrated) return;
+  if (waitingForBatchCarryover(target, issue))
+    return {
+      status: 'Waiting for next batch',
+      reason: 'Boss will carry this contribution into a new batch when the delivery queue next drains.',
+    };
+  const deferred = deferredContribution(target, issue);
+  if (deferred) return deferredStatus(deferred);
 }
 
 function contributionDelivery(delivery, branch) {
@@ -406,8 +423,8 @@ function namedFinalBatch(target, issue) {
   return savedBatches(target).find((batch) => batch.issue === issue && availableForFinalMerge(batch));
 }
 
-function availableForFinalMerge({ closed, delivery, included }) {
-  return !closed && (delivery || Object.keys(included).length > 0);
+function availableForFinalMerge({ closed, killed, delivery, included }) {
+  return !closed && !killed && (delivery || Object.keys(included).length > 0);
 }
 
 export function automaticBossBatches(target) {
@@ -416,6 +433,19 @@ export function automaticBossBatches(target) {
 
 export function canScheduleFinalBatch(target) {
   return [target, !target?.hold, target?.active.length === 0, !Object.keys(target?.writes ?? {}).length].every(Boolean);
+}
+
+function pendingDeliveryWork(target) {
+  return [
+    target.active.length,
+    target.queue.some((entry) => eligibleWaiting(target, entry)),
+    automaticBossBatches(target).length,
+  ].some(Boolean);
+}
+
+function noteCarryoverWork(target) {
+  const waiting = savedBatches(target).filter(({ carryoverDrain }) => carryoverDrain === 'waiting');
+  if (waiting.length && pendingDeliveryWork(target)) armBatchCarryovers(waiting);
 }
 
 function savedBatches(target) {
@@ -507,10 +537,56 @@ export class BossDelivery {
     return bossContributionForIssue(target, issue);
   }
 
+  async contributionBatch(issue, receipt) {
+    const target = (await this.store.get(this.key))?.value;
+    return savedBatches(target).find((batch) => retainsContribution(batch, issue, receipt));
+  }
+
   async batch(issue, { final = false } = {}) {
     const target = (await this.store.get(this.key))?.value;
     if (final) return namedFinalBatch(target, issue);
     return target?.batches?.find((batch) => batch.issue === issue);
+  }
+
+  async killBatch({ issueId, batchId, attemptId, operationId, expected, writes }) {
+    const { target, revision, batch } = await this.readBatchToKill(issueId, batchId);
+    if (batch.killed) return batch.killed;
+    const final = target.queue.find(({ issue }) => issue === issueId);
+    requireKillableBatch(target, batch, final, attemptId);
+    const result = killBatchMembership(target, batch, this.store.now());
+    result.attemptId = attemptId;
+    if (final) releaseAttempt(target, final.attempt, false);
+    noteCarryoverWork(target);
+    refreshBossWaits(target, this.store.now());
+    return this.commitKilledBatch(issueId, operationId, { target, revision, result, expected, writes });
+  }
+
+  async readBatchToKill(issueId, batchId) {
+    const read = await this.store.get(this.key);
+    const target = read?.value;
+    const batch = savedBatches(target).find(({ issue, id }) => issue === issueId && id === batchId);
+    assertStoreState(batch, 'BOSS_BATCH_UNAVAILABLE', 'The saved Boss batch changed. Refresh before killing it.');
+    return { target, revision: read.revision, batch };
+  }
+
+  async commitKilledBatch(issueId, operationId, { target, revision, result, expected, writes }) {
+    try {
+      await this.store.commit(
+        operationId,
+        [{ key: this.key, revision }, ...expected],
+        [{ key: this.key, value: target }, ...writes(result)]
+      );
+    } catch (error) {
+      if (error.code !== 'STORE_CONFLICT') throw error;
+      return this.confirmRacingKill(issueId, error);
+    }
+    return result;
+  }
+
+  async confirmRacingKill(issueId, error) {
+    const existing = (await this.batch(issueId))?.killed;
+    if (!existing) throw error;
+    return existing;
   }
 
   noteBatchIssue(issue, closed = false) {
@@ -533,7 +609,10 @@ export class BossDelivery {
 
   checkpoint() {
     return this.update((target) => {
-      if (usesBossBatches(target)) noteBatchCutoff(target, this.store.now());
+      if (!usesBossBatches(target)) return;
+      const now = this.store.now();
+      noteBatchCutoff(target, now);
+      if (canScheduleFinalBatch(target) && !pendingDeliveryWork(target)) carryDrainedBatches(target, now);
     });
   }
 
@@ -592,12 +671,50 @@ export class BossDelivery {
   }
 }
 
+function retainsContribution({ killed, included }, issue, { pr, revision }) {
+  const contribution = included[issue] ?? {};
+  return [!killed, pr, revision, contribution.pr === pr, contribution.revision === revision].every(Boolean);
+}
+
+function requireKillableBatch(target, batch, final, attemptId) {
+  assertStoreState(!(batch.delivery || batch.closed), 'BOSS_BATCH_DELIVERED', 'This Boss batch has finished delivery.');
+  assertStoreState(
+    matchesFinalQueue(final, attemptId, batch.id),
+    'BOSS_BATCH_CHANGED',
+    'A different Merge owns the Boss batch. Refresh its saved attempt before killing it.'
+  );
+  requireIdleBatchContributions(target, batch.id, attemptId);
+  assertStoreState(
+    !Object.keys(batch.included).length || Boolean(batch.tip),
+    'BOSS_BATCH_SOURCE_MISSING',
+    'The saved batch has no integration commit for its contributions.'
+  );
+}
+
+function matchesFinalQueue(final, attemptId, batchId) {
+  return !final || (final.attempt === attemptId && [true, batchId].includes(final.batchFinal));
+}
+
+function requireIdleBatchContributions(target, batchId, finalAttemptId) {
+  const contributions = target.queue.filter(({ batch }) => batch === batchId);
+  assertStoreState(
+    [!target.writes[finalAttemptId], contributions.every((entry) => idleContribution(target, entry))].every(Boolean),
+    'BOSS_BATCH_BUSY',
+    'Stop active contributions and reconcile the batch’s outstanding GitHub write before killing it.'
+  );
+}
+
+function idleContribution(target, { state, attempt }) {
+  return state !== 'active' && !target.writes[attempt];
+}
+
 function stoppedCandidate(target, issue) {
   if (canScheduleFinalBatch(target)) return automaticBossBatches(target).find((batch) => batch.issue === issue);
 }
 
 function admit(target, request, now, id) {
   const { attempt } = request;
+  requireBatchAdmission(target, request);
   assertStoreState(!target.removedWaiting?.includes(attempt), 'BOSS_QUEUE_REMOVED', 'Removed from the Boss queue.');
   if (target.active.includes(attempt)) return true;
   if (!target.managed) {
@@ -605,6 +722,12 @@ function admit(target, request, now, id) {
     return true;
   }
   return admitManaged(target, request, now, id);
+}
+
+function requireBatchAdmission(target, { batchFinal, issueId }) {
+  if (!batchFinal) return;
+  const batch = savedBatches(target).find(({ issue }) => issue === issueId);
+  assertStoreState(!batch?.killed, 'BOSS_BATCH_KILLED', 'This Boss batch was killed.');
 }
 
 function acceptedRequestMessage(target, request, id, now, admitted) {

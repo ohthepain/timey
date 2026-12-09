@@ -288,14 +288,13 @@ function flowActionItems(service, queue, operations) {
     const issue = service.flows.selected(issueId);
     const flow = service.flows.read(issue);
     const block = flow.blocks.find((item) => item.id === active.blockId);
-    const operation = flowOperation(service.flows, block, active);
+    const operation = flowActionDescription(service.flows, block, active);
     return {
       id: `flow:${issueId}:${active.attemptId || active.blockId}`,
       ...operation,
       kind: 'flow',
       blockId: block?.id,
       active: true,
-      ...flowActionProgress(block, active),
       telemetryPaused: flowTelemetryPaused(service.flows, issueId, block, active.attemptId),
       issues: [issueLink(queue, issueId)],
       outputHref: `/?issue=${encodeURIComponent(issueId)}${block ? `&block=${encodeURIComponent(block.id)}` : ''}`,
@@ -307,6 +306,20 @@ function flowActionItems(service, queue, operations) {
       canSteer: false,
     };
   });
+}
+
+function flowActionDescription(flows, block, active) {
+  const operation = flowOperation(flows, block, active);
+  const progress = flowActionProgress(block, active);
+  if ([['retro', 'cleanup'].includes(block?.kind), progress.status === 'completed', progress.endedAt].every(Boolean)) {
+    return {
+      title: 'Saving ' + block.label + ' result',
+      purpose: 'Retain the evidence and confirm the result in shared storage.',
+      status: 'saving',
+      startedAt: progress.endedAt,
+    };
+  }
+  return { ...operation, ...progress };
 }
 
 function flowOperation(flows, block, active) {

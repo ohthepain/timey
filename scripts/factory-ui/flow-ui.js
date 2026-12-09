@@ -1279,6 +1279,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function setBusy(busy) {
     $('inspect-github-claim').disabled = busy;
+    $('kill-boss-batch').disabled = busy || Boolean(state.view?.issue?.localOwner);
     branchRepairUI.update(state.view);
     $('folder-workspace').inert = busy;
     const frozenIssue = Boolean(state.view?.issue?.readOnly);
@@ -1371,6 +1372,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       state.view?.flow?.routeType === 'investigation' ||
       closed ||
       pending ||
+      Boolean(issue.batchTermination?.at) ||
       issue.batchDeliveryPending ||
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
@@ -1430,7 +1432,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const showArchive = mode === 'archive';
     const pending = playbackNeedsApproval(issue);
     const startBlocker = starting && playbackStartBlocker(state.view);
-    button.hidden = mode === 'hidden';
+    button.hidden = mode === 'hidden' || Boolean(issue?.batchTermination?.at);
     const issueState = playbackIssueState();
     const indicator = $('closed-issue-indicator');
     const indicatorLabel = issueState ? 'Issue ' + issueState : '';
@@ -1757,6 +1759,32 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       </div></div>`;
   }
 
+  function sidebarIssueLink({
+    href,
+    title,
+    label = title,
+    status,
+    github,
+    extra = '',
+    className = '',
+    attributes = '',
+  }) {
+    const { icon, descriptionId } = status;
+    const nameId = `${descriptionId}-name`;
+    const description = descriptionId
+      ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
+      : `title="${escape(title)}"`;
+    const text = escape(label);
+    const name = github
+      ? text.replace(
+          /\S+$/,
+          (word) =>
+            `<span style="display:inline-block;max-width:100%">${word}&nbsp;${window.issueGroupUI.sourceIcon('github')}</span>`
+        )
+      : text;
+    return `<a href="${escape(href)}" class="issue-row${className}" ${description}${attributes}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${name}</span> ${extra}</span></a>`;
+  }
+
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
@@ -1773,13 +1801,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const row = (issue, collectionId, subIssue, shortcuts) => {
       const master = progressMaster(issue);
       const locked = master && !master.subIssueOrder;
-      const { icon, descriptionId } = issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`);
-      const nameId = `${descriptionId}-name`;
-      const description = descriptionId
-        ? `aria-labelledby="${escape(nameId)}" aria-describedby="${escape(descriptionId)}"`
-        : `title="${escape(issue.title)}"`;
+      const selected = issue.id === state.issueId;
       const dragSelection = sidebarDrag.isSelected(issue.id) ? ' data-drag-selected' : '';
-      const row = `<a href="?issue=${encodeURIComponent(issue.id)}" class="issue-row${issue.id === state.issueId ? ' selected' : ''}" data-issue="${escape(issue.id)}" data-issue-folder="${escape(issue.folder || '')}"${dragSelection}${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${isSidebarIssueDraggable(issue)}" ${description}${issue.id === state.issueId ? ' aria-current="page"' : ''}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${issue.issueNumber ? `#${escape(issue.issueNumber)} - ` : ''}${escape(issue.title)}</span> ${issueBadges(issue, true)}${issueInputLabel(issue)}</span></a>`;
+      const row = sidebarIssueLink({
+        href: `?issue=${encodeURIComponent(issue.id)}`,
+        title: issue.title,
+        label: issue.issueNumber ? `#${issue.issueNumber} - ${issue.title}` : issue.title,
+        status: issueStatusIndicator(issue, master, `${collectionId}-status-${issue.id}`),
+        github: issue.github,
+        extra: issueBadges(issue, true) + issueInputLabel(issue),
+        className: selected ? ' selected' : '',
+        attributes: ` data-issue="${escape(issue.id)}" data-issue-folder="${escape(issue.folder || '')}"${dragSelection}${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${isSidebarIssueDraggable(issue)}"${selected ? ' aria-current="page"' : ''}`,
+      });
       const content = locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
         : row;
@@ -1794,6 +1827,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         )
         .join('');
     const githubFolders = folders.filter((folder) => githubRepository(folder));
+    const githubWorkflows = new Map(
+      (state.index.issues || []).flatMap((issue) => (issue.github ? [[issue.github.url.toLowerCase(), issue]] : []))
+    );
     const groups = folders
       .filter((folder) => !githubRepository(folder))
       .map((folder) => {
@@ -1837,7 +1873,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     view.render(
       $('issue-list'),
       statusCollections.join('') +
-        `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
+        `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering, githubWorkflows)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
         collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
         collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
           placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
@@ -1846,7 +1882,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
   }
 
-  function githubSidebarFolder(folder, filtering) {
+  function githubSidebarFolder(folder, filtering, githubWorkflows) {
     const query = state.search.toLowerCase();
     const matchingFolder = folder.toLowerCase().includes(query);
     const issues = (githubSnapshots[folder]?.issues ?? []).filter(
@@ -1862,9 +1898,29 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const expanded = state.expandedGitHubFolders.has(folder) && !state.collapsedIssueSources.has('github');
     const content = expanded
       ? issues
-          .map((issue) =>
-            sidebarIssueShortcuts(githubIssues.sidebarIssue(folder, issue), { folder, githubIssue: issue.number })
-          )
+          .map((issue) => {
+            const destination = { folder, githubIssue: issue.number };
+            const href = '?' + new URLSearchParams(destination);
+            const issueUrl = window.issueGroupUI.githubIssueUrl(repository, issue.number);
+            const workflow = githubWorkflows.get(issueUrl.toLowerCase());
+            const master = workflow && progressMaster(workflow);
+            const status = workflow
+              ? issueStatusIndicator(workflow, master, `${id}-status-${issue.number}`)
+              : { icon: statusIcon(issue.state === 'closed' ? 'closed' : 'open') };
+            const row = sidebarIssueLink({
+              href,
+              title: issue.title,
+              label: `#${issue.number} ${issue.title}`,
+              status,
+              github: true,
+              extra: workflow ? window.issueGroupUI.issueBadges(workflow, true) + issueInputLabel(workflow) : '',
+            });
+            const content =
+              master && !master.subIssueOrder
+                ? `<div class="sidebar-folder-row">${progressLock(workflow, master)}${row}</div>`
+                : row;
+            return sidebarIssueShortcuts(content, destination);
+          })
           .join('')
       : '';
     const list = sidebarIssueList({
@@ -4264,6 +4320,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const continuing = recovering || retrying;
     runButton.hidden =
       !block ||
+      Boolean(state.view.issue.batchTermination?.at) ||
       block.readOnly ||
       Boolean(state.view.issue.readOnly && !running) ||
       Boolean(state.view.grouping?.master) ||
@@ -4835,10 +4892,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderBossBatch(issue) {
     const batch = issue?.bossBatch;
+    const termination = issue?.batchTermination;
+    $('kill-boss-batch').hidden = !termination || Boolean(termination.at);
+    $('boss-batch-termination').hidden = !termination?.at;
+    $('boss-batch-carryover-wait').hidden =
+      !termination?.carriedIssueIds?.length || Boolean(termination.successorIssueId);
+    const successor = $('boss-batch-successor');
+    successor.hidden = !termination?.successorIssueId;
+    if (termination?.successorIssueId) successor.href = '/?issue=' + encodeURIComponent(termination.successorIssueId);
     $('rework-boss-contribution').hidden = !issue?.canReworkBossContribution || issue.status === 'closed';
     const link = $('issue-boss-batch');
-    link.hidden = !batch?.status;
-    if (!batch?.status) return;
+    link.hidden = !batch?.status || !batch.issue;
+    if (link.hidden) return;
     link.textContent = batch.status + ' · Boss batch' + (batch.number ? ' #' + batch.number : '');
     if (batch.issueReady || batch.number) link.href = '/?issue=' + encodeURIComponent(batch.issue);
     else link.removeAttribute('href');
@@ -4855,6 +4920,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderIncludedIssues(issues) {
     $('included-issues').hidden = issues === undefined;
+    $('included-issues-title').textContent = state.view?.issue?.batchTermination?.at
+      ? 'Previously included issues'
+      : 'Included issues';
     updateFolderMarkup($('included-issues-list'), (issues ?? []).map(includedIssueRow).join(''));
     const status = $('included-issues-status');
     status.hidden = Boolean(issues?.length);
@@ -4862,7 +4930,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderMergedIssueNotice(issue) {
-    const awaitingClose = issue?.readOnly && issue.status !== 'closed';
+    const awaitingClose = issue?.readOnly && issue.status !== 'closed' && !issue.batchTermination?.at;
     const deferral = issue?.bossBatch?.status === 'Deferred' ? issue.bossBatch.reason : null;
     $('merged-issue-notice').hidden = !awaitingClose && !deferral;
     $('merged-issue-notice').textContent =
@@ -6381,6 +6449,35 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     });
   }
   $('close-with-reason').addEventListener('click', () => openClosure());
+  $('kill-boss-batch').addEventListener('click', async () => {
+    const issue = state.view?.issue;
+    const batch = issue?.batchTermination;
+    if (!batch || batch.at || issue.localOwner || state.pending) return;
+    if (
+      !confirm(
+        'Kill this Boss batch? Confirm the original runner has stopped. Boss will keep the included issues and their progress for the next time the delivery queue drains.'
+      )
+    )
+      return;
+    state.pending = true;
+    setBusy(true);
+    try {
+      await post('boss-batch-kill', {
+        action: 'kill',
+        issueId: issue.id,
+        batchId: batch.id,
+        operationId: crypto.randomUUID(),
+        confirmed: true,
+      });
+      toast('Boss batch killed. Included issues were preserved.');
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      state.pending = false;
+      setBusy(false);
+      await load(true);
+    }
+  });
   function runClosureRecovery(name) {
     if (name === 'skip-retro' && !confirm('Continue to Cleanup without a completed retro?')) return;
     void action(name);
@@ -6436,6 +6533,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         return;
       }
       pendingCloseConfirmation = null;
+      closureModal.close();
       const result = await post('issue-decision', decision, AbortSignal.timeout(30000));
       if (state.view?.issue.id === decision.issueId) {
         const issue = state.view.issue;
@@ -6444,7 +6542,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         state.view.autoplay = { mode: 'paused', reason: 'Issue closed' };
         render();
       }
-      closureModal.close();
       toast(
         result.publication?.status === 'review'
           ? 'Saved locally. The queue PR is awaiting merge.'
@@ -6470,7 +6567,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function followCloseConfirmation(decision) {
     pendingCloseConfirmation = decision.issueId;
     if (confirmObservedClose(state.view)) return;
-    if (closureModal.open) closureStatus.textContent = 'Checking whether Factory saved the closure…';
+    toast('Checking whether Factory saved the closure…');
     void load(true, true);
   }
 
@@ -6479,7 +6576,6 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (view.issue.status !== 'closed' || view.storeStatus?.unavailable) return false;
     pendingCloseConfirmation = null;
     closureStatus.textContent = '';
-    closureModal.close();
     toast('Issue closed.');
     return true;
   }
@@ -6974,11 +7070,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (!document.hidden) queueUpdate();
   }, 60_000);
   function watchWorkspace() {
-    serverControlUI.watchConnection(() => {
-      $('connection-status').className = 'connection offline';
-      $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
-      renderErrors();
-    });
+    serverControlUI.watchConnection(
+      () => {
+        $('connection-status').className = 'connection offline';
+        $('connection-status').innerHTML = '<span class="connection-dot"></span> Offline';
+        renderErrors();
+      },
+      () => {
+        renderErrors();
+        void updateProjectActions();
+        queueUpdate();
+      }
+    );
     if (window === window.top) composerDock.restore();
     syncChanges();
   }

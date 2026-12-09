@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requireThat, writeJson } from './common.mjs';
@@ -31,6 +32,7 @@ import {
 } from './chat-progress.mjs';
 
 const idPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const chatIndexes = new WeakMap();
 const projectDiscussionId = 'project-discussion';
 const addressedToBoss = /^@(?:the[ -])?boss(?:\b|$)/i;
 const assistantSenders = new Map([
@@ -137,17 +139,57 @@ function chatKind(session) {
 
 function recentChat(session) {
   const kind = chatKind(session);
-  if (!['issue', 'note', 'fixer'].includes(kind)) return [];
+  if (session.closedAt || !['issue', 'note', 'fixer'].includes(kind)) return null;
   const { id, title, updatedAt, ownership = {} } = session;
-  return [
-    {
-      id,
-      updatedAt,
-      kind,
-      owner: ownership.issueId,
-      title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
-    },
-  ];
+  return {
+    id,
+    updatedAt,
+    kind,
+    owner: ownership.issueId,
+    title: session.noteContext ? noteDiscussionTitle(session.noteContext.text) : title,
+  };
+}
+
+function ignoreMissingConversation(error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+
+async function chatSummary(path, previous = {}) {
+  const file = await stat(path, { bigint: true }).catch(ignoreMissingConversation);
+  if (!file) return;
+  const generation = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(':');
+  if (previous.generation === generation) return previous;
+  const body = await readFile(path, 'utf8').catch(ignoreMissingConversation);
+  if (body === undefined) return;
+  const session = JSON.parse(body);
+  return { generation, createdAt: session.createdAt, chat: recentChat(session) };
+}
+
+function chatSummaryOrder(a, b) {
+  return (
+    b.chat.updatedAt.localeCompare(a.chat.updatedAt) ||
+    a.createdAt.localeCompare(b.createdAt) ||
+    a.chat.id.localeCompare(b.chat.id)
+  );
+}
+
+function conversationDirectory(entry) {
+  return entry.isDirectory() && idPattern.test(entry.name);
+}
+
+async function collectChatIndex(discuss, index) {
+  const entries = (await readdir(discuss.directory, { withFileTypes: true }).catch(ignoreMissingConversation)) ?? [];
+  const summaries = new Map();
+  for (const entry of entries.filter(conversationDirectory)) {
+    const path = discuss.file(entry.name);
+    const summary = await chatSummary(path, index.summaries.get(path));
+    if (summary) summaries.set(path, summary);
+  }
+  index.summaries = summaries;
+  return [...summaries.values()]
+    .filter(({ chat }) => chat)
+    .sort(chatSummaryOrder)
+    .map(({ chat }) => chat);
 }
 
 function discussionOwnerMatches(session, ownership) {
@@ -267,10 +309,12 @@ function migrateNightThread(session) {
 }
 
 export function discussChatIndex(discuss) {
-  return discuss
-    .records()
-    .flatMap(recentChat)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const index = chatIndexes.get(discuss) ?? { summaries: new Map() };
+  chatIndexes.set(discuss, index);
+  index.pending ??= collectChatIndex(discuss, index).finally(() => {
+    index.pending = undefined;
+  });
+  return index.pending;
 }
 
 export function recordFixerMessage(discuss, assignment, message) {
@@ -338,7 +382,8 @@ export class ProjectDiscuss {
   records() {
     if (!existsSync(this.directory)) return [];
     return readdirSync(this.directory, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && idPattern.test(entry.name) && existsSync(this.file(entry.name)))
+      .filter(conversationDirectory)
+      .filter((entry) => existsSync(this.file(entry.name)))
       .map((entry) => this.read(entry.name))
       .filter((session) => !session.closedAt)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));

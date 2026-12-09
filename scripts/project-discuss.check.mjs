@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ProjectDiscuss, projectDiscussionSkills } from './factory-ui/project-discuss.mjs';
+import { ProjectDiscuss, discussChatIndex, projectDiscussionSkills } from './factory-ui/project-discuss.mjs';
 import { LocalNotes } from './factory-ui/local-notes.mjs';
 import { listAvailableSkills } from './factory-ui/skills.mjs';
 
@@ -53,6 +53,55 @@ function fixture(t, turn) {
   });
   return { root, service, options, discuss, calls, provider, stopped: () => stopped };
 }
+
+test('sidebar polling decodes only changed transcripts and reflects external changes', async (t) => {
+  const { discuss, service, options } = fixture(t);
+  const external = new ProjectDiscuss(service, options);
+  const first = {
+    id: 'a',
+    title: 'First',
+    createdAt: '2026-01-01',
+    ownership: { kind: 'issue', issueId: 'one' },
+    messages: [],
+  };
+  const second = {
+    id: 'b',
+    title: 'Second',
+    createdAt: '2026-01-02',
+    ownership: { kind: 'issue', issueId: 'two' },
+    messages: [],
+  };
+  discuss.save(first);
+  discuss.save(second);
+
+  let transcriptDecodes = 0;
+  const parse = JSON.parse;
+  t.mock.method(JSON, 'parse', (body, ...args) => {
+    const value = parse(body, ...args);
+    if (value?.ownership?.kind === 'issue') transcriptDecodes++;
+    return value;
+  });
+  const indexes = await Promise.all([discussChatIndex(discuss), discussChatIndex(discuss)]);
+  assert.deepEqual(indexes[0], indexes[1]);
+  assert.equal(transcriptDecodes, 2);
+
+  assert.deepEqual(await discussChatIndex(discuss), indexes[0]);
+  assert.equal(transcriptDecodes, 2);
+
+  external.save({ ...second, title: 'Changed elsewhere' });
+  const updated = await discussChatIndex(discuss);
+  assert.equal(updated.find(({ id }) => id === second.id).title, 'Changed elsewhere');
+  assert.equal(transcriptDecodes, 3);
+
+  external.save({ ...second, closedAt: '2026-01-03' });
+  assert.deepEqual(
+    (await discussChatIndex(discuss)).map(({ id }) => id),
+    [first.id]
+  );
+  rmSync(external.file(first.id));
+  assert.deepEqual(await discussChatIndex(discuss), []);
+  assert.equal(transcriptDecodes, 4);
+});
 
 test('project conversations are idle on read, create is idempotent, and histories are independent', async (t) => {
   const f = fixture(t);

@@ -42,6 +42,17 @@ advancement. If the stopped Merge recorded a GitHub write, Boss checks the exact
 PR and target ref before releasing the write. It keeps the target held when
 those observations cannot settle the outcome.
 
+Use **Kill batch** on an undelivered Boss batch to end its delivery attempt.
+Stop a running attempt before killing the batch. Factory retains the original
+issue, branch, included issue links, and attempt evidence. The included issues
+show **Waiting for next batch** until the delivery queue next drains. If the
+queue is already idle, Boss waits for a new delivery cycle. On drain, Boss
+carries the saved contributions into a successor batch and runs the normal
+delivery checks against the current target. The original issue links to its
+successor once Boss creates it.
+Reconcile any outstanding GitHub write and close any open final PR before
+killing the batch.
+
 Before sending the batch merge request, Factory reads the target branch's
 classic protection and active rules from GitHub. If those settings require
 review approval or Factory cannot confirm them, Merge waits for human action
@@ -172,7 +183,8 @@ blocks finish and holds new grants until capacity is available.
 
 **The Boss** shows the Run queue, grants, and wait reasons above the Merge
 queue. Boss Chat keeps each issue's request and the reply when Boss grants
-the slot. The Work reply includes the assigned batch branch when available.
+the slot. Each Run grant greets the issue first, and issue sender names link
+to the issue. The Work reply includes the assigned batch branch when available.
 Releasing the slot leaves the conversation in history. Start, Resume, and
 Night Run use the Run queue after their existing
 eligibility checks. Pause or use **Stop queued Run** to withdraw a waiting
@@ -184,11 +196,12 @@ a batch assignment appears in the project-wide queue until Boss assigns it.
 
 A managed batch contribution receives its batch assignment before first Work
 creates its checkout. Its later Merge request controls when it may update the
-integration branch. A Flow returns its Run slot when its worker finishes a block or saves a
-checkpoint before waiting for GitHub checks or a Merge slot. When the wait
-ends, the worker requests capacity again before continuing. Its saved Flow,
-evidence, and execution claim are retained. The protected Merge approval and
-verification rules still apply.
+integration branch. A Flow returns its Run slot when its worker finishes or
+stops on a blocker. Factory retains the issue claim while confirming the
+result in shared storage. A saved wait for GitHub checks or a Merge slot
+also returns Run capacity. When the wait ends, the worker requests capacity
+again before continuing with its saved Flow, evidence, and execution claim.
+The protected Merge approval and verification rules still apply.
 
 Queued work stays with the runner that accepted it. This preserves that
 runner's checkout and provider context. On restart, that runner reads its

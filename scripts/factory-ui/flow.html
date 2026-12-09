@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-factory-instance="">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -1080,6 +1080,7 @@
               >
                 Release claim
               </button>
+              <button class="small-button danger-button" id="kill-boss-batch" type="button" hidden>Kill batch…</button>
               <button class="small-button" id="retry-closure" type="button" hidden>Continue closure</button>
               <button class="small-button" id="skip-retro" type="button" hidden>Continue to Cleanup</button>
               <span class="muted" id="playback-status" aria-live="polite"></span>
@@ -1092,6 +1093,11 @@
             <ul id="included-issues-list" class="folder-issues issue-sub-issues"></ul>
             <p id="included-issues-status" class="muted" hidden></p>
           </section>
+          <p id="boss-batch-termination" role="status" hidden>
+            This batch was killed.
+            <span id="boss-batch-carryover-wait" hidden>Its contributions are waiting for the next queue drain.</span>
+            <a id="boss-batch-successor" hidden>Open the successor batch</a>
+          </p>
           <form id="issue-attach-form" class="folder-controls" hidden>
             <label for="issue-attach-choice">Sub-issue to attach</label>
             <select id="issue-attach-choice" required aria-describedby="issue-attach-reason"></select>

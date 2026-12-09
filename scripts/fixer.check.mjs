@@ -221,6 +221,57 @@ function saveProof(name, evidence) {
   writeFileSync(join(evidenceDirectory, name), JSON.stringify({ revision, ...evidence }, null, 2) + '\n');
 }
 
+test('a saved Retro lets Factory restart during a storage outage and resumes at Cleanup', async (t) => {
+  const issue = firstIssue;
+  const fixture = fixtureProject(t, [issue]);
+  const calls = [];
+  const run = ({ block }) => {
+    calls.push(block.kind);
+    return { summary: 'Saved ' + block.kind + '.', result: { recommendations: [] } };
+  };
+  let restarts = 0;
+  const before = await startFactory(fixture, run, { restart: () => restarts++ });
+  const save = before.service.flows.saveAttemptEvidence.bind(before.service.flows);
+  t.mock.method(before.service.flows, 'saveAttemptEvidence', (target, owner, outcome, block) => {
+    if (block.kind === 'retro')
+      throw Object.assign(Error('Fixture artifact upload failed.'), { code: 'STORE_UNAVAILABLE' });
+    return save(target, owner, outcome, block);
+  });
+  const { flow } = await issueFlow(before, issue);
+  const preview = await before.request('issue-closure?issue=' + issue.id);
+  await before.request('issue-decision', {
+    ...preview,
+    kind: 'close',
+    flowRevision: flow.revision,
+    resolution: 'duplicate',
+    reason: 'Existing issue covers this.',
+    runClosureRetro: true,
+  });
+  const claim = await waitFor(async () => {
+    const active = await before.request('server-actions');
+    const retro = active.find(({ blockId, status }) => blockId === 'closure-retro' && status === 'completed');
+    const pending = before.service.flows.store.pendingFlow(issue.id);
+    if (retro || pending?.flow.blocks.find(({ kind }) => kind === 'retro')?.attempts.at(-1)?.status === 'completed')
+      return (await before.stores.coordination.get('claims/' + issue.id))?.value;
+  }, 'a durable Retro outcome');
+  await waitFor(() => !before.service.flows.active.has(issue.id), 'the saved Retro to hand off to recovery');
+  before.service.flows.resumeClosure(issue.id);
+  await before.service.flows.closureTasks.get(issue.id);
+  assert.deepEqual(calls, ['retro']);
+  assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);
+  await before.request('server-restart', {});
+  await waitFor(() => restarts === 1, 'restart to drain without confirming the Retro');
+  assert.equal((await before.stores.coordination.get('claims/' + issue.id)).value.attemptId, claim.attemptId);
+  assert.deepEqual(calls, ['retro']);
+  await before.close();
+
+  const after = await startFactory(fixture, run, {});
+  await after.service.fixer.tick();
+  await waitFor(async () => (await issueFlow(after, issue)).flow.closing.complete, 'Cleanup after Retro recovery');
+  assert.equal((await savedAttempt(after.stores, issue, claim.attemptId)).summary, 'Saved retro.');
+  assert.deepEqual(calls, ['retro', 'cleanup']);
+});
+
 test(
   'Boss restores both Fixers after one restart and leaves delivery waiting for the issue',
   { timeout: 25_000 },

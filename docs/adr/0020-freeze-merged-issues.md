@@ -15,7 +15,9 @@ PR, editable actions refresh its GitHub state first; an unavailable status block
 the action. Local issues without a PR or issue branch need no remote lookup.
 
 Viewing history and artifacts, opening the checkout, and stopping existing work
-remain available. Reading a merged flow never refreshes its saved block
+remain available. Opening a merged issue from a GitHub folder shows its saved
+Factory report and **Open on GitHub** link without rewriting the report.
+Reading a merged flow never refreshes its saved block
 definitions, invalidates successful attempts, or suggests new branch updates.
 Template changes discovered on other issues also preserve the merged history.
 

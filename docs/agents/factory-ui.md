@@ -17,6 +17,14 @@ hosts. If local changes block the restart, preserve them before choosing
 work finishes. Both restart paths preserve pending Run requests and continue
 playing routes from their saved Flow progress after verification.
 
+After a Retro or Cleanup finishes locally, the Actions list shows the result
+save while Factory retains evidence and confirms the result in shared storage.
+If shared storage is unavailable during that save,
+Factory saves the result for its Fixer and releases the active action so
+restart can drain. The Fixer keeps the original issue claim until it confirms
+the result and resumes closure without repeating the finished block. Its chat
+shows the storage error and provides the Pause and Stop controls.
+
 The **Issues** category edits tracked execution defaults in root `folder.md`.
 **Issue Lifecycle** displays the human-input rules from the project adapter and
 the contents of `.issues/triage-labels.md`.
@@ -529,8 +537,9 @@ store assignments on the issue reports. The sidebar lists **GitHub Issues** abov
 **Factory Issues**. Each section remembers its collapsed state. Its **+** creates
 a folder and writes a description in `folder.md`. For GitHub folders, confirm the
 repository in the creation dialog. Factory shows that repository beside the
-folder name and puts the GitHub logo beside each GitHub issue. Expand a GitHub
-folder to see its saved issues. Select an issue to open the full Factory issue
+folder name. Expand a GitHub folder to see its saved issues. Each row
+starts with a status indicator, like a Factory issue, and shows the GitHub
+logo after the title. Select an issue to open the full Factory issue
 page with Flow, Chat, Issue settings, Start, Rebuild flow, and the same approval
 checks. Opening the page keeps the issue on GitHub and starts no work. **Open
 on GitHub** opens the authoritative issue. Factory retains its own flow, approval
@@ -828,7 +837,9 @@ folder name, and click **Create folder**. You can also ask in chat, for example,
 Both methods create a top-level issue folder that inherits the project's folder
 settings. You can select the new folder as an issue destination immediately.
 When an older Codex chat resumes, Discuss keeps its transcript and starts a
-provider thread that has the folder tool.
+provider thread that has the folder tool. If the original thread is unloaded,
+Discuss loads it without sending a message and confirms it is idle before the
+handoff.
 
 In Project Discuss, name an open, approved issue and a configured reason to close
 it. You can include details to save with the reason. If required child proof is
@@ -1035,6 +1046,11 @@ normal dispatch.
 The switch does not restart the server or start a build. Unknown locks still
 need their existing reconciliation workflow.
 
+If Factory briefly stops responding, Flow keeps the current view visible while
+it reconnects. A response from the same server refreshes the issue in place.
+Flow reloads the page when it detects a replacement server so the new server can
+issue a fresh page session.
+
 The running-action count includes saved actions still marked preparing, running,
 or checking. This includes interrupted preparations that block a server update.
 The count opens the **Action list** once Factory has loaded the server status.
@@ -1111,6 +1127,8 @@ details, and the page shows them after closure. Reopening preserves the decision
 in history.
 Changed reports or reason lists invalidate an open decision. In Flow, manual
 Close records the decision, runs Retro if selected, then starts Cleanup.
+Submitting Close dismisses the confirmation dialog while Factory saves the
+decision, so you can navigate and queue other issues during that save.
 Close archives logs and browser attachments referenced by retained Work proof
 before Cleanup removes the issue checkout. It can resolve nested relative Work
 paths under the checkout's `.issues/evidence/` folder. The archive keeps the Work

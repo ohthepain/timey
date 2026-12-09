@@ -49,6 +49,21 @@ test('Work retains the source issue history without copying the evidence it desc
   assert.deepEqual(manifest.gaps, []);
 });
 
+test('a Retro retains each evidence path while storing identical file contents once', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'timey-retro-evidence-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, '.issues/evidence');
+  await mkdir(directory, { recursive: true });
+  const paths = ['original.log', 'close-copy.log', 'retro-copy.log'].map((name) => join(directory, name));
+  await Promise.all(paths.map((path) => writeFile(path, 'Same reporter output.')));
+  const artifacts = await openArtifactStore({ id: 'proofs', kind: 'files' }, { root, projectId: 'retro-proof' });
+  const put = t.mock.method(artifacts, 'put');
+  const manifest = await collectEvidence({ root, artifacts, flow: { evidence: paths.map((path) => ({ path })) } });
+  assert.deepEqual(manifest.files.map(({ path }) => path).sort(), paths.sort());
+  assert.equal(new Set(manifest.files.map(({ ref }) => ref.sha256)).size, 1);
+  assert.equal(put.mock.callCount(), 1);
+});
+
 test('Close stores archived attachments without following expired fixture paths again', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'timey-close-evidence-'));
   t.after(() => rm(root, { recursive: true, force: true }));

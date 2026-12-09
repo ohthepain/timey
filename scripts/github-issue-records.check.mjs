@@ -127,6 +127,18 @@ test('backs a GitHub workflow with the configured store without replacing its so
   assert.equal(reportMetadata(saved.report).folder_id, folder.id);
   assert.equal(await bridge.openWorkflow({ ...issue, title: 'Updated on GitHub' }, folder), id);
   assert.equal(reportMetadata((await stores.readIssue(id)).report).title, 'Updated on GitHub');
+
+  await stores.saveFlow({
+    issueId: id,
+    flow: { issueId: id, blocks: [], merged: { pr: 42, revision: 'confirmed', mergedAt: created } },
+    expectedRevision: 0,
+    operationId: 'fixture-confirm-merge',
+  });
+  const merged = await stores.readIssue(id);
+  assert.equal(await bridge.openWorkflow({ ...issue, body: 'Edited after merge.' }, folder), id);
+  const reopened = await stores.readIssue(id);
+  assert.equal(reopened.report, merged.report);
+  assert.deepEqual(reopened.flow, merged.flow);
   assert.equal(bridge.list().records.length, 1);
 });
 

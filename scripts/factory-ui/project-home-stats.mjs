@@ -5,25 +5,51 @@ import { listStoredIssues } from './issue-report-storage.mjs';
 import { projectReportingDays, projectReportingZone } from './project-reporting-days.mjs';
 
 const reportCaches = new Map();
+const reportingCaches = new Map();
 
-function reportContent(content, path) {
+function reportMetadata(content, path) {
   const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
   if (!header) throw Error('The issue report ' + basename(path) + ' needs valid metadata.');
-  return { ...parse(header), content };
+  return parse(header);
 }
 
-export function projectIssueRecords(root) {
-  let cache = reportCaches.get(root);
+function cachedReports(root, caches, createCache) {
+  let cache = caches.get(root);
   if (!cache) {
-    cache = new FileReadCache(reportContent, 8 * 1024 * 1024);
-    reportCaches.set(root, cache);
-    while (reportCaches.size > 4) reportCaches.delete(reportCaches.keys().next().value);
+    cache = createCache();
+    caches.set(root, cache);
+    while (caches.size > 4) caches.delete(caches.keys().next().value);
   }
   const paths = ['open', 'closed', 'archive'].flatMap((location) =>
     listStoredIssues(root, location).map((path) => ({ path, location }))
   );
   cache.retain(paths.map(({ path }) => path));
   return paths.map(({ path, location }) => ({ ...cache.read(path), id: basename(path, '.md'), location }));
+}
+
+export function projectIssueRecords(root) {
+  return cachedReports(
+    root,
+    reportCaches,
+    () => new FileReadCache((content, path) => ({ ...reportMetadata(content, path), content }), 8 * 1024 * 1024)
+  );
+}
+
+function reportingFields(content, path) {
+  const { created, closure, closure_history } = reportMetadata(content, path) ?? {};
+  return { created, closure, closure_history };
+}
+
+export function projectReportingRecords(root) {
+  return cachedReports(
+    root,
+    reportingCaches,
+    () =>
+      new FileReadCache(reportingFields, 8 * 1024 * 1024, {
+        measure: (record) => Buffer.byteLength(JSON.stringify(record)),
+        maximumEntries: 4096,
+      })
+  );
 }
 
 function timestamp(value) {
@@ -78,7 +104,7 @@ export function projectHomeStats(root, now = new Date(), historySince = null, op
   const windowEnd = new Date(now).toISOString();
   const end = timestamp(windowEnd);
   const start = end - 7 * 24 * 60 * 60 * 1000;
-  const reports = projectIssueRecords(root);
+  const reports = projectReportingRecords(root);
   const within = (value) => {
     const time = timestamp(value);
     return time !== null && time >= start && time <= end;

@@ -19,7 +19,7 @@ import {
   prRepairPaths,
   prRepairRecordPath,
 } from './verify-ci-suites.mjs';
-import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
 import {
   browserFixtureArgs,
   ciResultEnvironment,
@@ -45,7 +45,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assessAudit } from './audit-result.mjs';
@@ -72,6 +72,8 @@ if (ciIndex >= 0 && (!Object.hasOwn(ciSuites, ciSuite) || staged || auditOnly ||
 const suite = ciSuites[ciSuite];
 const stackBrowserParts = args.includes('--stack-browser-parts') ? flowSuiteParts : [];
 const stackBrowserNames = new Set(stackBrowserParts.map(([name]) => name));
+const cpuCount = availableParallelism();
+const factoryWorkerLimit = !ciSuite && stackBrowserParts.length && cpuCount >= 4 ? Math.floor(cpuCount / 2) : 0;
 const preflightBrowser = (name) => name.startsWith('boss-preflight-browser-');
 const isBrowserCheck = (name) =>
   stackBrowserNames.has(name) ||
@@ -82,11 +84,14 @@ const isBrowserCheck = (name) =>
 const sourceEnv = { ...process.env };
 const localResults = sourceEnv.TIMEY_FACTORY_LOCAL_RESULTS;
 const coverageOutput = ciSuite && sourceEnv.TIMEY_CI_COVERAGE_OUTPUT;
-const firstFailure = stackBrowserParts.length && sourceEnv.TIMEY_FACTORY_FIRST_FAILURE;
+const firstFailure = sourceEnv.TIMEY_FACTORY_FIRST_FAILURE;
+const retainInvocation = firstFailure || stackBrowserParts.length > 0 || bossBrowserPreflight;
+const deliveryCases = { browser: flowBrowserSmokeCases };
 let savedFirstFailure = false;
 const collectTestResults = Boolean(ciSuite || localResults);
 const isolatedEnv = { ...sourceEnv };
 delete isolatedEnv.TIMEY_FACTORY_TEST_SHARD;
+delete isolatedEnv.TIMEY_FACTORY_TEST_CONCURRENCY;
 delete isolatedEnv.TIMEY_FACTORY_FIRST_FAILURE;
 delete isolatedEnv.TIMEY_CI_COVERAGE_OUTPUT;
 const localVariables = execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).trim().split('\n');
@@ -117,7 +122,7 @@ const report = {
   phases: [],
   checks: [],
   ...(ciSuite ? { ciSuite } : {}),
-  ...(stackBrowserParts.length && { invocation: [process.execPath, ...process.argv.slice(1)] }),
+  ...(retainInvocation && { invocation: [process.execPath, ...process.argv.slice(1)] }),
 };
 let failure = false;
 const cancellation = new AbortController();
@@ -211,7 +216,7 @@ function assessSelectedCheck(name, result, selected, output) {
 
 function missingSelectedCases(name, selected, output) {
   if (!selected?.length) return [];
-  const passed = preflightBrowser(name)
+  const passed = isBrowserCheck(name)
     ? flowResults(join(browserOutputFor(browserOutput, name), 'flow'))
         .filter(({ status }) => status === 'passed')
         .map(({ name }) => name)
@@ -358,7 +363,7 @@ function verificationCommands() {
       ]
     : [];
   const commands = {
-    browser: ['pnpm', 'run', 'test:browser'],
+    browser: [process.execPath, ...flowBrowserSmokeArgs],
     'flow-browser': flowVerificationCommand(),
     'timey-browser': [process.execPath, '--test', 'scripts/timey-factory-return.check.mjs'],
     factory: factoryVerificationCommand(),
@@ -403,9 +408,19 @@ async function runWorkMergeChecks() {
 }
 
 async function runDeliveryChecks() {
-  if (collectTestResults) mkdirSync(testResultOutput, { recursive: true });
-  await runStackBrowserParts();
-  for (const [name, command, ...args] of verificationCommands()) await run(name, command, args);
+  mkdirSync(testResultOutput, { recursive: true });
+  const commands = verificationCommands();
+  const browsers = runStackBrowserParts();
+  const factory = factoryWorkerLimit ? commands.shift() : undefined;
+  if (factory) {
+    const [name, command, ...args] = factory;
+    const environment = { TIMEY_FACTORY_TEST_CONCURRENCY: String(factoryWorkerLimit) };
+    await finishChecks([browsers, run(name, command, args, { environment })]);
+  } else {
+    await browsers;
+  }
+  for (const [name, command, ...args] of commands)
+    await run(name, command, args, { expectedCases: deliveryCases[name] });
 }
 
 async function runBatchDeliveryChecks() {
@@ -458,14 +473,29 @@ function runBossCompatibilityChecks() {
   ]);
 }
 
-function runStackBrowserParts() {
-  return runParallelChecks(
-    stackBrowserParts.map(([name, part]) => [name, 'scripts/flow-browser.mjs', '--ci-part=' + part])
-  );
+async function runStackBrowserParts() {
+  const pending = stackBrowserParts.values();
+  const rejected = [];
+  const lanes = cpuCount >= 6 ? 2 : 1;
+  async function runLane() {
+    for (const [name, part] of pending) {
+      try {
+        await run(name, process.execPath, ['scripts/flow-browser.mjs', '--ci-part=' + part]);
+      } catch (error) {
+        rejected.push(error);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(lanes, stackBrowserParts.length) }, runLane));
+  if (rejected.length) throw rejected[0];
 }
 
-async function runParallelChecks(checks) {
-  const outcomes = await Promise.allSettled(checks.map(([name, ...args]) => run(name, process.execPath, args)));
+function runParallelChecks(checks) {
+  return finishChecks(checks.map(([name, ...args]) => run(name, process.execPath, args)));
+}
+
+async function finishChecks(checks) {
+  const outcomes = await Promise.allSettled(checks);
   const interrupted = outcomes.find(({ status }) => status === 'rejected');
   if (interrupted) throw interrupted.reason;
 }

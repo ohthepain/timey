@@ -17,6 +17,7 @@ import {
   reportMetadata,
   storedIssuePath,
 } from './issue-report-storage.mjs';
+import { mergedDelivery } from './merged-issue.mjs';
 import { sharedIssueQueueEnabled } from './shared-issue-config.mjs';
 import { commitStoredReport } from './stores/report-access.mjs';
 import { inputDigest } from './stores/coordination.mjs';
@@ -392,7 +393,8 @@ class FactoryIssueRecords {
     const original = workflowMetadata(current, record, id, issue.node_id);
     if (current && (await this.workflowBusy(id))) return id;
     const projection = this.workflowProjection({ issue, folder, current, original, id });
-    await this.storeWorkflowProjection({ ...projection, id, issue, current, folder: folder.name, record });
+    if (projection.changed)
+      await this.storeWorkflowProjection({ ...projection, id, issue, current, folder: folder.name, record });
     return id;
   }
 
@@ -410,10 +412,15 @@ class FactoryIssueRecords {
   }
 
   async storeWorkflowProjection(input) {
-    const { id, current, location, content, record, changed } = input;
+    const { id, current, location, content, record } = input;
     if (!current) return this.saveNew({ ...input, flow: restoredFlow(record, id) });
     if (current.location === 'github') return this.saveDormant(input);
-    if (changed) return this.saveWorkflowProjection(current, content, location);
+    if (!this.workflowMerged(current)) return this.saveWorkflowProjection(current, content, location);
+  }
+
+  workflowMerged(current) {
+    const flow = this.stores ? current.flow : savedFlow(this.flows.store.path(current.id));
+    return flow && mergedDelivery(flow);
   }
 
   async saveWorkflowProjection(current, content, location) {

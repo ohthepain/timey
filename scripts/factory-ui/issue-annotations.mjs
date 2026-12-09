@@ -5,7 +5,14 @@ import { requireThat } from './common.mjs';
 import { storedIssuePath } from './issue-report-storage.mjs';
 import { readStoreConfig, requireStore } from './stores/config.mjs';
 import { createCoordination, inputDigest } from './stores/coordination.mjs';
-import { annotationPrefix, incomingKey, incomingReferences, retainingTypes } from './issue-annotation-references.mjs';
+import {
+  annotationPrefix,
+  incomingKey,
+  incomingPrefix,
+  incomingReferences,
+  retainingTypes,
+  withCatalogMembership,
+} from './issue-annotation-references.mjs';
 import { openRecordStore } from './stores/providers.mjs';
 import { ensureProjectStores } from './stores/runtime.mjs';
 
@@ -81,7 +88,23 @@ const instances = new WeakMap();
 const ordered = (records) => records.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 async function selectedRecords(reader, id) {
   const records = await reader.list(annotationPrefix(id), ({ value }) => value);
+  return expandMemberships(records);
+}
+
+function expandMemberships(records) {
   return records.flatMap((record) => record.memberships ?? [record]);
+}
+
+async function annotationBatch(reader, ids) {
+  const [namespaces, catalogs] = await Promise.all([
+    reader.listNamespaces(ids.flatMap((id) => [annotationPrefix(id), incomingPrefix(id)])),
+    reader.getMany(ids.map((id) => 'catalog/' + id)),
+  ]);
+  return ids.map((id, index) => {
+    const records = namespaces.get(annotationPrefix(id)).map(({ value }) => value);
+    const incoming = namespaces.get(incomingPrefix(id)).map(({ value }) => value);
+    return { records: expandMemberships(records), incoming: withCatalogMembership(incoming, catalogs[index]) };
+  });
 }
 
 function sameAdd(saved, value) {
@@ -177,6 +200,7 @@ class IssueAnnotations {
       const coordination = await this.coordination();
       const store = coordination.records;
       const read = async (reader) => {
+        if (reader.listNamespaces) return annotationBatch(reader, ids);
         const entries = [];
         for (let i = 0; i < ids.length; i += 16) {
           entries.push(

@@ -12,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { gitFixture } from './git-fixture.mjs';
 import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
@@ -22,7 +22,8 @@ import { validateSummary } from './factory-ui/checks.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { runStackVerification } from './factory-ui/flow-verification.mjs';
 import { digest } from './factory-ui/common.mjs';
-import { ciSuites } from './verify-ci-suites.mjs';
+import { flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
+import { ciSuites, flowSuiteParts, requiredCiSuites } from './verify-ci-suites.mjs';
 import { assembleCIEvidence } from './verify-ci-evidence.mjs';
 import { viteResults } from './verify-test-results.mjs';
 import { parse } from 'yaml';
@@ -217,14 +218,23 @@ void test('CI gates the parallel suites on early checks and keeps test as their 
   const action = parse(readFileSync('.github/actions/verify-suite/action.yml', 'utf8'));
   const repair = action.runs.steps.find(({ run }) => run?.includes('node scripts/pr-repair-tests.mjs --base'));
   assert.equal(repair?.if, "inputs.suite == 'early'");
-  assert.deepEqual(jobs.test.needs, Object.keys(ciSuites));
+  assert.deepEqual(jobs.test.needs, requiredCiSuites);
+  const regression = parse(readFileSync('.github/workflows/flow-browser-regression.yml', 'utf8'));
+  const strategy = regression.jobs.browser.strategy;
+  assert.equal(strategy['fail-fast'], false);
+  assert.deepEqual(
+    strategy.matrix.suite,
+    flowSuiteParts.map(([suite]) => suite)
+  );
+  for (const [suite] of flowSuiteParts) assert.equal(jobs[suite], undefined);
   assert.equal(jobs.test.if, 'always()');
   assert.match(concurrency.group, /github\.event\.pull_request\.head\.sha/);
   const steps = jobs.test.steps.map(({ name }) => name);
   const gate = steps.indexOf('Require all suites to pass');
   assert.ok(gate >= 0 && gate < steps.indexOf('Download suite evidence'));
   assert.equal(jobs.test.steps.find(({ name }) => name === 'Preserve verification evidence').if, undefined);
-  for (const [suite, { name }] of Object.entries(ciSuites)) {
+  for (const suite of requiredCiSuites) {
+    const { name } = ciSuites[suite];
     assert.equal(jobs[suite].name, name);
     assert.equal(jobs[suite].needs, suite === 'early' ? undefined : 'early');
     assert.equal(jobs[suite].steps.at(-1).with.suite, suite);
@@ -258,20 +268,31 @@ void test('CI passes repair coverage only to the early audit when coverage exist
     assert.deepEqual(run(suite), ['', '', ...command(suite)]);
 });
 
-function writeCISuite(folder, suite, candidate) {
+function writeCISuite(folder, suite, candidate, smokeCases = flowBrowserSmokeCases) {
   const runner = '/github/workspace/.issues/evidence';
   const checks = ciSuites[suite].checks.map((name) => {
     const log = suite + '-' + name + '.log';
     const outputs = {
-      'flow-browser': 'PASS Flow fixture',
+      browser: 'PASS browser scenario: smoke fixture',
       'timey-browser': 'PASS Timey fixture',
     };
     writeFileSync(join(folder, log), outputs[name] ?? (name === 'factory' ? 'ℹ tests 1' : 'passed'));
     const check = { name, passed: true, exit: 0, log: runner + '/' + log };
     if (outputs[name]) {
       const timey = name === 'timey-browser';
-      const file = timey ? 'timey-factory-return.json' : suite + '-results.json';
-      const proof = timey ? JSON.stringify({ revision: candidate.revision, tree: candidate.tree }) : 'browser proof';
+      const file = timey ? 'timey-factory-return.json' : 'smoke/flow/results.json';
+      const { revision, tree } = candidate;
+      const proof = JSON.stringify(
+        timey
+          ? { revision, tree }
+          : {
+              candidate: { revision, tree },
+              command: ['node', ...flowBrowserSmokeArgs],
+              passed: true,
+              results: smokeCases.map((name) => ({ name, passed: true })),
+            }
+      );
+      mkdirSync(dirname(join(folder, file)), { recursive: true });
       writeFileSync(join(folder, file), proof);
       check.artifacts = [{ path: runner + '/' + file, sha256: digest(proof) }];
     }
@@ -296,7 +317,7 @@ function writeCISuite(folder, suite, candidate) {
 void test('CI assembles passing evidence across rerun jobs only for one exact snapshot', (t) => {
   const { root } = gitFixture(t, 'ci-suites-');
   const candidate = { revision: 'same Actions checkout', tree: 'same exact tree', base: 'same base' };
-  const suites = Object.keys(ciSuites);
+  const suites = [...requiredCiSuites];
   const last = suites.pop();
   for (const suite of suites) writeCISuite(root, suite, candidate);
   assert.throws(() => assembleCIEvidence(root, candidate), /one report for CI suite timey-browser/);
@@ -306,23 +327,18 @@ void test('CI assembles passing evidence across rerun jobs only for one exact sn
   writeFileSync(join(root, 'timey-factory-return.json'), 'altered browser proof');
   assert.throws(() => assembleCIEvidence(root, candidate), /artifact changed/);
   writeCISuite(root, last, candidate);
+  writeCISuite(root, 'flow-browser-smoke', candidate, flowBrowserSmokeCases.slice(1));
+  assert.throws(() => assembleCIEvidence(root, candidate), /every passing scenario/);
+  writeCISuite(root, 'flow-browser-smoke', candidate);
   const summary = JSON.parse(readFileSync(assembleCIEvidence(root, candidate), 'utf8'));
   assert.equal(summary.checkpoint, 'verification');
   assert.equal(summary.passed, true);
   const browser = summary.checks.find(({ name }) => name === 'browser');
-  assert.equal(readFileSync(browser.log, 'utf8'), Array(5).fill('PASS Flow fixture').join('\n'));
-  assert.equal(browser.artifacts.length, 10);
-  assert.deepEqual(browser.command, [
-    'CI',
-    'flow-browser-1-workspace',
-    'flow-browser-1',
-    'flow-browser-1b',
-    'flow-browser-2',
-    'flow-browser-2b',
-  ]);
+  assert.equal(readFileSync(browser.log, 'utf8'), 'PASS browser scenario: smoke fixture');
+  assert.equal(browser.artifacts.length, 1);
   assert.ok(browser.artifacts.every(({ path, sha256 }) => sha256 === digest(readFileSync(path))));
   const factory = summary.checks.find(({ name }) => name === 'factory');
-  assert.equal(readFileSync(factory.log, 'utf8'), 'ℹ tests 1\nℹ tests 1');
+  assert.equal(readFileSync(factory.log, 'utf8'), 'ℹ tests 1\nℹ tests 1\nℹ tests 1');
 });
 
 test('a hung verification command reports its deadline as a timeout', async (t) => {
@@ -562,8 +578,19 @@ function aggregateFixture(t, environment = {}) {
   const manifestPath = join(root, 'package.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   manifest.scripts['test:factory'] = 'node --test scripts/factory-interface.check.mjs';
-  manifest.scripts['test:browser'] = 'node index.js';
   manifest.scripts.build = 'node index.js';
+  writeFileSync(
+    join(root, 'scripts/flow-browser.mjs'),
+    `import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
+const output = process.env.TIMEY_FLOW_BROWSER_OUTPUT;
+mkdirSync(output, { recursive: true });
+writeFileSync(join(output, 'results.json'), JSON.stringify({
+  results: flowBrowserSmokeCases.map((name) => ({ name, passed: true })),
+}));
+`
+  );
   writeFileSync(manifestPath, JSON.stringify(manifest));
   writeFileSync(join(root, 'tsconfig.json'), '{"compilerOptions":{"skipLibCheck":true},"files":["index.ts"]}\n');
   writeFileSync(join(root, 'index.ts'), 'console.log("types");\n');
@@ -952,11 +979,9 @@ test('listener refusal stops preflight with an actionable environment error', as
 
 test('browser interaction failures block aggregate verification while remaining checks still run', (t) => {
   const { root, run } = aggregateFixture(t);
-  const path = join(root, 'package.json');
-  const manifest = JSON.parse(readFileSync(path, 'utf8'));
-  manifest.scripts['test:browser'] = 'node -e "throw Error(\'browser interaction regression\')"';
-  writeFileSync(path, JSON.stringify(manifest));
-  formatFixtureFile(root, 'package.json');
+  const path = 'scripts/flow-browser.mjs';
+  writeFileSync(join(root, path), "throw Error('browser interaction regression');\n");
+  formatFixtureFile(root, path);
   const { result, summary } = run();
   assert.equal(result.status, 1);
   assert.equal(summary.checks.find((check) => check.name === 'browser').passed, false);
@@ -1051,27 +1076,30 @@ test('stack verification saves its first failure and keeps the original source a
     writeFileSync(join(dependencies, '.bin', name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const manifestPath = join(root, 'package.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  Object.assign(manifest.scripts, { 'test:factory': 'node index.js', build: 'node index.js' });
+  Object.assign(manifest.scripts, { 'test:factory': 'node factory-fixture.mjs', build: 'node index.js' });
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const release = join(root, '.issues/release');
   const installed = join(dependencies, 'version.txt');
   writeFileSync(installed, 'original');
   writeFileSync(
-    join(root, 'scripts/flow-browser.mjs'),
+    join(root, 'factory-fixture.mjs'),
     `import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-if (process.argv[2] === '--ci-part=1a-inbox') {
-  const view = { instructions: 'If a local-server check fails with listen EPERM or listen EACCES, request native execution permission.', code: 'PREFLIGHT_LISTENER' };
-  assert.fail('Work did not finish and pause the route.\\n' + JSON.stringify(view));
-}
-if (process.argv[2] === '--ci-part=1b') {
-  const deadline = Date.now() + 5000;
-  while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);
-  assert.ok(existsSync(${JSON.stringify(release)}), 'Repair did not start while this check waited.');
-  assert.match(readFileSync('index.js', 'utf8'), /baseline/);
-  assert.equal(readFileSync('node_modules/version.txt', 'utf8'), 'original');
-}`
+const deadline = Date.now() + 15000;
+while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) await delay(25);
+assert.ok(existsSync(${JSON.stringify(release)}), 'Repair did not start while this check waited.');
+assert.match(readFileSync('index.js', 'utf8'), /baseline/);
+assert.equal(readFileSync('node_modules/version.txt', 'utf8'), 'original');
+`
+  );
+  writeFileSync(
+    join(root, 'scripts/flow-browser.mjs'),
+    `import assert from 'node:assert/strict';
+assert.deepEqual(process.argv.slice(2), ${JSON.stringify(flowBrowserSmokeArgs.slice(1))});
+const view = { instructions: 'If a local-server check fails with listen EPERM or listen EACCES, request native execution permission.', code: 'PREFLIGHT_LISTENER' };
+assert.fail('Work did not finish and pause the route.\\n' + JSON.stringify(view));
+`
   );
   git('add', '.');
   git('commit', '-qm', 'stack fixture');
@@ -1079,7 +1107,6 @@ if (process.argv[2] === '--ci-part=1b') {
   const tree = git('rev-parse', 'HEAD^{tree}');
   const notice = Promise.withResolvers();
   const controller = new AbortController();
-  t.after(() => controller.abort());
   const execution = runStackVerification(
     { signal: controller.signal, onProgress() {} },
     { checkout: realpathSync(root), base: head },
@@ -1089,28 +1116,36 @@ if (process.argv[2] === '--ci-part=1b') {
     undefined,
     notice.resolve
   );
-  const failure = await Promise.race([notice.promise, execution]);
-  const first = JSON.parse(readFileSync(failure.verificationFailure.summaries[0], 'utf8'));
-  assert.deepEqual([first.revision, first.snapshot_tree, first.base], [head, tree, head]);
-  assert.deepEqual(
-    first.checks.map(({ name }) => name),
-    ['flow-browser-1']
-  );
-  assert.match(readFileSync(first.checks[0].log, 'utf8'), /Work did not finish and pause the route/);
-  writeFileSync(join(root, 'index.js'), 'console.log("repaired");\n');
-  git('add', 'index.js');
-  git('commit', '-qm', 'repair');
-  writeFileSync(installed, 'replaced');
-  writeFileSync(release, '');
+  const stopped = execution.catch((error) => error);
+  try {
+    const failure = await Promise.race([notice.promise, stopped]);
+    assert.match(failure.message, /A local check failed while the full suite was running/);
+    const first = JSON.parse(readFileSync(failure.verificationFailure.summaries[0], 'utf8'));
+    assert.deepEqual([first.revision, first.snapshot_tree, first.base], [head, tree, head]);
+    assert.deepEqual(
+      first.checks.map(({ name }) => name),
+      ['browser']
+    );
+    assert.match(readFileSync(first.checks[0].log, 'utf8'), /Work did not finish and pause the route/);
+    writeFileSync(join(root, 'index.js'), 'console.log("repaired");\n');
+    git('add', 'index.js');
+    git('commit', '-qm', 'repair');
+    writeFileSync(installed, 'replaced');
+    writeFileSync(release, '');
 
-  await assert.rejects(execution, (error) => {
-    const report = JSON.parse(readFileSync(error.verificationFailure.summaries[0], 'utf8'));
-    assert.deepEqual([report.revision, report.snapshot_tree, report.base], [head, tree, head]);
-    assert.equal(report.checks.find(({ name }) => name === 'flow-browser-1b').passed, true);
-    assert.equal(report.checks.find(({ name }) => name === 'build').passed, true);
-    assert.equal(report.passed, false);
-    return true;
-  });
+    await assert.rejects(execution, (error) => {
+      const report = JSON.parse(readFileSync(error.verificationFailure.summaries[0], 'utf8'));
+      assert.deepEqual([report.revision, report.snapshot_tree, report.base], [head, tree, head]);
+      const factory = report.checks.find(({ name }) => name === 'factory');
+      assert.equal(factory.passed, true, readFileSync(factory.log, 'utf8'));
+      assert.equal(report.checks.find(({ name }) => name === 'build').passed, true);
+      assert.equal(report.passed, false);
+      return true;
+    });
+  } finally {
+    controller.abort();
+    await stopped;
+  }
 });
 
 test('failed checks print assertion details for every failed test in the CI console', (t) => {

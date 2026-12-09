@@ -139,11 +139,6 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
   const githubMark =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="GitHub issue" focusable="false"><use href="#github-mark"></use></svg>';
 
-  function sidebarIssue(folder, issue) {
-    const issueState = issue.state === 'closed' ? 'Closed' : 'Open';
-    return `<a class="issue-row" href="${escape(workflowHref(folder, issue.number))}">${githubMark}<span class="issue-name">${escape(label(issue))}</span><small class="muted">${issueState}</small></a>`;
-  }
-
   function showError(message) {
     error.textContent = message;
     error.hidden = !message;
@@ -454,7 +449,6 @@ window.createGitHubIssuesUI = ({ $, post, escape, localFolders, reload, notify, 
 
   return {
     setFolder,
-    sidebarIssue,
     updateSnapshots(folders) {
       if (active && folders[active.folder]) replaceIssues(active, folders[active.folder]);
     },

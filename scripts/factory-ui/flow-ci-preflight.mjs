@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ciSuites } from '../verify-ci-suites.mjs';
+import { ciSuiteId, ciSuites } from '../verify-ci-suites.mjs';
 import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { git } from './common.mjs';
 
@@ -84,8 +84,7 @@ function installedRecords(checkout, head, selected, checks) {
 }
 
 export function affectedCIRecords(checkout, { head, target }, paths, jobs) {
-  const jobNames = new Set(jobs.map(({ name }) => name));
-  const failedSuites = new Set(Object.keys(ciSuites).filter((suite) => jobNames.has(ciSuites[suite].name)));
+  const failedSuites = new Set(jobs.map(({ name }) => ciSuiteId(name)).filter(Boolean));
   const selected = new Set(relatedCaseNames(paths, failedSuites).map((name) => records + name + '.json'));
   const checks = candidateRecords(checkout, head, paths, selected, jobs);
   const snapshot = paths.some((path) => verifier.test(path)) || failedSuites.has('early');

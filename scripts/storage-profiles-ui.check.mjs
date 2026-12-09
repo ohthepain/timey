@@ -413,6 +413,8 @@ test('storage move preview reads current catalog reports without loading retaine
     throw Error('Historical report artifacts are unavailable.');
   };
   const projectStores = createProjectStores({ ...options, records, issueStores: { files: issues }, artifacts });
+  const saved = await issueStoresView({ root: f.root, projectStores }, { issueId: 'child' });
+  assert.equal(saved.moveGroup, undefined);
   const view = await issueStoresView(
     { root: f.root, projectStores },
     {

@@ -53,6 +53,14 @@ function previouslyStarted(service, flow) {
   return !mergedDelivery(flow) && executionStarted(service, flow);
 }
 
+function ownsClosure({ closing }, attempt) {
+  return Boolean(closing && attempt && attempt.closureId === closing.id);
+}
+
+function closureConfirmation(flow, block, attempt) {
+  return ['retro', 'cleanup'].includes(block?.kind) && ownsClosure(flow, attempt) && completedExecution(attempt);
+}
+
 function eligibleIssue(service, issue, flow, attempt) {
   if (!issue) return false;
   return [!issue.closed, issue.state !== 'needs-approval', attempt || previouslyStarted(service, flow)].every(Boolean);
@@ -91,6 +99,11 @@ function blockAnchor({ id: blockId, kind: blockKind } = {}, { id: attemptId } = 
 }
 
 export function reportFlowBlocker(flows, issue, flow, block, attempt, error, code = operationalFlowFailure(error)) {
+  if (issue?.closed) return reportClosureConfirmation(flows.service, issue, flow, block, attempt, error, code);
+  return reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code);
+}
+
+function reportOpenFlowBlocker(flows, issue, flow, block, attempt, error, code) {
   const { service } = flows;
   if (![service.fixer, code, eligibleIssue(service, issue, flow, attempt)].every(Boolean)) return;
   const details = code === actionsUnavailable ? actionsBlockerDetails(issue, block, attempt) : {};
@@ -107,6 +120,21 @@ export function reportFlowBlocker(flows, issue, flow, block, attempt, error, cod
     ...details,
   });
   return true;
+}
+
+function reportClosureConfirmation(service, issue, flow, block, attempt, error, code) {
+  if (!['STORE_UNAVAILABLE', 'FLOW_STALLED'].includes(code) || !closureConfirmation(flow, block, attempt)) return;
+  return Boolean(
+    service.fixer?.report({
+      runId: attempt.id,
+      issueId: issue.id,
+      issueTitle: issue.title,
+      issueNumber: issue.issueNumber,
+      ...blockAnchor(block, attempt),
+      code,
+      message: redactValue(error.message),
+    })
+  );
 }
 
 function validActionsRecovery({ requests, deadline, retryAt } = {}) {
@@ -153,7 +181,7 @@ function requestedStop(commands, token) {
 
 function reportDetachedAttempt(flows, claim, flow, commands) {
   if (flows.active.has(claim.issueId)) return;
-  const { block, attempt } = flowAttempt(flow, claim.attemptId);
+  const { block, attempt } = detachedAttempt(flows.store, claim, flow);
   if (![attempt, !attempt?.inputRequestedAt, !requestedStop(commands, claim.token)].every(Boolean)) return;
   reportFlowBlocker(
     flows,
@@ -164,6 +192,10 @@ function reportDetachedAttempt(flows, claim, flow, commands) {
     Error('The saved attempt is still claimed by this Factory installation after its local execution ended.'),
     'FLOW_STALLED'
   );
+}
+
+function detachedAttempt(store, claim, flow) {
+  return flowAttempt(localClaimedFlow(store, claim) ?? flow, claim.attemptId);
 }
 
 function state(status, reason, basis = {}) {
@@ -246,9 +278,22 @@ async function observeRecovery(flows, assignment) {
 }
 
 function routeRecoveryState(flows, blocker, observed) {
-  const { issue, flow, basis } = observed;
-  if (blocker.githubActionsRecovery) return githubActionsRouteState(flows, issue, flow, blocker, basis);
-  return flows.fixerRouteState(issue, flow, blocker, basis, state);
+  if (blocker.githubActionsRecovery)
+    return githubActionsRouteState(flows, observed.issue, observed.flow, blocker, observed.basis);
+  return (
+    confirmedClosureState(blocker, observed) ??
+    flows.fixerRouteState(observed.issue, observed.flow, blocker, observed.basis, state)
+  );
+}
+
+function confirmedClosureState(blocker, observed) {
+  const { flow, basis, receipt } = observed;
+  const { block, attempt } = flowAttempt(flow, blocker.attemptId);
+  if ([receipt?.status === 'confirmed', closureConfirmation(flow, block, attempt)].every(Boolean)) {
+    if ([flow.closing.complete, attempt.status !== 'completed'].some(Boolean))
+      return state('finished', 'The saved closure block was confirmed.', basis);
+    return state('retryable', 'The confirmed closure block can continue.', { ...basis, operation: receipt.id });
+  }
 }
 
 function githubActionsRouteState(flows, issue, flow, blocker, basis) {
@@ -341,15 +386,29 @@ function canResume(flows, assignment, previous, current) {
   return current.status === 'retryable' && current.fingerprint === previous.fingerprint && !held(flows, assignment);
 }
 
-async function resumeApprovedRoute(flows, assignment, { flow, issue, receipt, stores }) {
+async function refreshRecoveredFlow(flows, { issue, receipt, stores }) {
   if (receipt?.status === 'confirmed')
     retireRecoveredPending(flows.store, receipt.input.owner, { operationId: receipt.id });
   await stores?.refresh({ issueIds: [issue.id] });
-  if (held(flows, assignment)) return { status: 'paused', reason: operatorPaused().state.reason };
-  return flows.fixerPlay(assignment, flow);
 }
 
-async function confirmDetachedAttempt(flows, assignment, { issue, claim, stores, block, receipt, result, localFlow }) {
+async function resumeApprovedRoute(flows, assignment, observed) {
+  await refreshRecoveredFlow(flows, observed);
+  if (held(flows, assignment)) return { status: 'paused', reason: operatorPaused().state.reason };
+  const { issue, flow, receipt } = observed;
+  return issue.closed ? resumeConfirmedClosure(flows, issue, receipt) : flows.fixerPlay(assignment, flow);
+}
+
+function resumeConfirmedClosure(flows, issue, receipt) {
+  flows.resumeClosure(issue.id);
+  return { status: 'confirmed', operationId: receipt.id, attemptId: receipt.input.owner.attemptId };
+}
+
+async function confirmDetachedAttempt(
+  flows,
+  assignment,
+  { issue, claim, stores, block, receipt, result, localFlow, flow }
+) {
   const operationId = finishId(claim.attemptId);
   flows.service.ownServer();
   flows.service.serverControl.allow('/api/flow-action', { action: 'play', issueId: issue.id });
@@ -361,7 +420,12 @@ async function confirmDetachedAttempt(flows, assignment, { issue, claim, stores,
   } else {
     await flows.fixerConfirm(issue, block, claim, result, assignment);
   }
+  resumeConfirmedClosureAttempt(flows, issue, localFlow ?? flow, block, result);
   return { status: 'confirmed', operationId, attemptId: claim.attemptId };
+}
+
+function resumeConfirmedClosureAttempt(flows, issue, flow, block, attempt) {
+  if (attempt.status === 'completed' && closureConfirmation(flow, block, attempt)) flows.resumeClosure(issue.id);
 }
 
 export async function resumeFlowRecovery(flows, assignment, previous) {

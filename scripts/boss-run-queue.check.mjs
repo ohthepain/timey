@@ -155,7 +155,8 @@ test('Boss Chat retains Run requests, grants and the assigned batch after the qu
   const slot = await queue.grant(ticket, 'session');
   const granted = (await chat()).find(({ scope }) => scope.issueId === ticket.issueId);
   assert.equal(bossExchange(granted)[0].identity.name, 'Issue #42');
-  assert.match(bossExchange(granted)[1].text, /granted you a Run slot/);
+  assert.equal(bossExchange(granted)[0].issueId, ticket.issueId);
+  assert.equal(bossExchange(granted)[1].text, 'Hello issue #42.\n\nI granted you a Run slot.');
   const branch = 'boss/batch/example';
   await queue.noteWorkBatch(slot, branch);
   await queue.noteWorkBatch(slot, branch);
@@ -208,6 +209,52 @@ test('Boss reconciliation keeps queued internal work from the current session an
   await queue.reconcile('replacement-session', () => false);
   assert.equal(await queue.has(pending), false);
 });
+
+for (const status of ['completed', 'blocked']) {
+  test(`a ${status} worker frees its Run slot while its shared result is still being confirmed`, (t) =>
+    checkRunCapacityWhileConfirming(t, status));
+}
+
+async function checkRunCapacityWhileConfirming(t, status) {
+  const confirming = Promise.withResolvers();
+  const finishConfirmation = Promise.withResolvers();
+  const observed = [];
+  const { stores, queue, open, seed } = await fixture(t, ({ issue }) => {
+    observed.push(issue.id);
+    return { status: issue.id === 'first' ? status : 'completed', summary: 'Finished ' + issue.id };
+  });
+  const first = await seed('first');
+  const second = await seed('second');
+  await stores.refresh();
+  const flows = open();
+  const confirm = flows.confirmAttemptState.bind(flows);
+  t.mock.method(flows, 'confirmAttemptState', async (issue, owner, outcome, ...args) => {
+    if (issue.id === first.issueId) {
+      confirming.resolve(outcome.status);
+      await finishConfirmation.promise;
+    }
+    return confirm(issue, owner, outcome, ...args);
+  });
+
+  await start(flows, first);
+  const outcome = await confirming.promise;
+  const firstTask = flows.active.get(first.issueId).task;
+  try {
+    assert.equal(outcome, status);
+    assert.ok(await stores.coordination.get('claims/' + first.issueId));
+    assert.equal(await queue.find(first.issueId), undefined, 'Finished work should free Run capacity.');
+    await start(flows, second);
+    await until(
+      () => observed,
+      (issues) => issues.includes(second.issueId)
+    );
+    await flows.active.get(second.issueId)?.task;
+    assert.ok(await stores.coordination.get('claims/' + first.issueId));
+  } finally {
+    finishConfirmation.resolve();
+    await firstTask;
+  }
+}
 
 test('Start queues, saved CI checkpoints give up capacity, queued Stop survives restart, and evidence resumes', async (t) => {
   const entered = Promise.withResolvers();

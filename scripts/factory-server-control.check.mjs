@@ -6,6 +6,7 @@ import { mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync, realpathSy
 import { checkFactoryInstallation, copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import { gitFixture } from './git-fixture.mjs';
 import { FactoryUI } from './factory-test-service.mjs';
 import { serverControl } from './factory-ui/server-control.mjs';
@@ -25,6 +26,77 @@ function loadServerControlDom(html = '<header></header>') {
   );
   return dom;
 }
+function watchHealth(pageInstance, responses) {
+  const events = [];
+  const scheduled = [];
+  const source = readFileSync(resolve('scripts/factory-ui/server-control-ui.js'), 'utf8');
+  const controls = runInNewContext(source + '\nserverControlUI;', {
+    AbortSignal,
+    document: {
+      documentElement: { dataset: { factoryInstance: pageInstance } },
+      querySelector: () => null,
+    },
+    fetch: async (path) => {
+      assert.equal(path, '/api/health');
+      assert.ok(responses.length, 'Unexpected health probe.');
+      const instance = responses.shift();
+      if (!instance) throw new DOMException('The operation timed out.', 'TimeoutError');
+      return new Response(null, { status: 204, headers: { 'X-Factory-Instance': instance } });
+    },
+    location: { reload: () => events.push('reload') },
+    setTimeout: (callback) => scheduled.push(callback),
+  });
+  controls.watchConnection(
+    () => events.push('offline'),
+    () => events.push('recovered')
+  );
+  return {
+    events,
+    controls,
+    async nextProbe() {
+      assert.equal(scheduled.length, 1, 'Only one probe should be scheduled.');
+      scheduled.shift()();
+      await delay(0);
+    },
+  };
+}
+
+test('a timed-out health probe recovers the open workspace on the same server', async () => {
+  const watch = watchHealth('original', [null, null, 'original', 'replacement']);
+  await delay(0);
+  assert.deepEqual(watch.events, ['offline']);
+  assert.equal(watch.controls.isWaitingForServer(), true);
+  await watch.nextProbe();
+  assert.deepEqual(watch.events, ['offline']);
+  await watch.nextProbe();
+  assert.deepEqual(watch.events, ['offline', 'recovered']);
+  assert.equal(watch.controls.isWaitingForServer(), false);
+  await watch.nextProbe();
+  assert.deepEqual(watch.events, ['offline', 'recovered', 'reload']);
+});
+
+test('a replaced server reloads the old page even when the first probe succeeds', async () => {
+  const watch = watchHealth('original', ['replacement']);
+  await delay(0);
+  assert.deepEqual(watch.events, ['reload']);
+});
+
+test('the Flow document and health response identify the same server instance', async (t) => {
+  const service = new FactoryUI(project(t));
+  const server = createFactoryServer(service);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    service.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const [page, health] = await Promise.all([fetch(url), fetch(url + '/api/health')]);
+  assert.equal(page.status, 200);
+  assert.equal(health.status, 204);
+  const instance = health.headers.get('x-factory-instance');
+  assert.match(instance, /^[0-9a-f]{32}$/);
+  assert.ok((await page.text()).includes(`data-factory-instance="${instance}"`));
+});
 function idleServerControl(overrides = {}) {
   return {
     actions: 0,
@@ -1089,6 +1161,19 @@ test('Flow actions describe their block purpose and operations outside blocks', 
   const service = new FactoryUI(root);
   const control = serverControl(service);
   const originalFlows = service.flows;
+  const retro = {
+    id: 'closure-retro',
+    kind: 'retro',
+    label: 'Retro',
+    attempts: [
+      {
+        id: 'retro-attempt',
+        status: 'completed',
+        endedAt: '2026-12-01T10:00:00Z',
+        summary: 'Retrospective saved locally.',
+      },
+    ],
+  };
   service.flows = {
     active: new Map([[issueId, { blockId: 'publish', attemptId: 'attempt-one' }]]),
     selected: () => ({ id: issueId, title: 'Explain manual closure' }),
@@ -1100,6 +1185,7 @@ test('Flow actions describe their block purpose and operations outside blocks', 
           label: 'Publish PR',
           attempts: [{ id: 'attempt-one', status: 'running', step: 'Checking the destination branch' }],
         },
+        retro,
       ],
     }),
     catalog: {
@@ -1115,6 +1201,19 @@ test('Flow actions describe their block purpose and operations outside blocks', 
     assert.equal(action.purpose, 'Publish the checked issue changes as a pull request.');
     assert.equal(action.details, 'Checking the destination branch');
     assert.equal(action.issues[0].title, 'Explain manual closure');
+    service.flows.active.set(issueId, { blockId: retro.id, attemptId: 'retro-attempt' });
+    const saving = control.actions()[0];
+    assert.equal(saving.title, 'Saving Retro result');
+    assert.equal(saving.status, 'saving');
+    assert.equal(saving.active, true);
+    assert.equal(saving.startedAt, retro.attempts[0].endedAt);
+    assert.equal(saving.endedAt, undefined);
+    assert.equal(saving.outputHref, `/?issue=${issueId}&block=closure-retro`);
+    service.flows.active.delete(issueId);
+    assert.equal(
+      control.actions().some(({ blockId }) => blockId === retro.id),
+      false
+    );
     service.flows.active.set(issueId, { blockId: 'abort-merge' });
     const outside = control.actions()[0];
     assert.equal(outside.title, 'Abort merge');

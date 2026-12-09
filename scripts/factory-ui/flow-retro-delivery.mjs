@@ -171,7 +171,8 @@ function contributionHistory(root, flow, issueId, batch, expected) {
   const { head, tree = localDeliveryIdentity(root, head)?.tree } = expected;
   const { pr, revision } = expected;
   const contribution = { issueId, batchIssueId, pr, head, revision, tree };
-  const entry = deliveryHistory(root, flow, { ...expected, tree, batchIssueId }, contribution);
+  const receiptBatchIssueId = batch.carriedFrom?.issue ?? batchIssueId;
+  const entry = deliveryHistory(root, flow, { ...expected, tree, batchIssueId: receiptBatchIssueId }, contribution);
   return {
     ...entry,
     contribution: { ...contribution, repaired: hasRepairs(entry.history, batch, issueId) },
@@ -238,7 +239,7 @@ function recordedBatchResult(flow) {
 function sealedBatch(issue, flow) {
   const final = recordedBatchResult(flow);
   const included = Object.fromEntries((flow.bossContributions ?? []).map(({ id, ...entry }) => [id, entry]));
-  return { issue, included, delivery: final?.batchDelivery };
+  return { issue, included, delivery: final?.batchDelivery, carriedFrom: flow.bossBatchCarriedFrom };
 }
 
 async function savedBossBatch(service, issueId, flow) {
@@ -247,10 +248,16 @@ async function savedBossBatch(service, issueId, flow) {
 }
 
 async function coordinatedBatch({ root, projectStores }, issueId, flow) {
+  return retroBossDelivery({ root, projectStores }, flow)
+    ?.batch(issueId)
+    .catch(() => undefined);
+}
+
+function retroBossDelivery({ root, projectStores }, flow) {
   const config = bossDeliveryConfig(root);
-  if (![config, projectStores?.coordination].every(Boolean)) return;
-  const boss = new BossDelivery(projectStores.coordination, config.repository, deliveryTarget(flow).branch);
-  return boss.batch(issueId).catch(() => undefined);
+  const coordination = projectStores?.coordination;
+  if ([config, coordination].every(Boolean))
+    return new BossDelivery(coordination, config.repository, deliveryTarget(flow).branch);
 }
 
 export async function bossContributionDelivery(service, flow, issueId, merged, batch, candidateTree) {
@@ -306,16 +313,26 @@ function matchingCloseRecord(root, ref, merged) {
 }
 
 async function issueContribution(service, flow, issueId, merged, closeRef) {
-  const { issue } = merged.batch;
+  const batch = await retroContributionBatch(service, flow, issueId, merged);
   const close = matchingCloseRecord(service.root, closeRef, merged) ?? {};
-  const enclosing = await enclosingDelivery(service, issue, close.batchDelivery);
-  const batch = { issue, delivery: enclosing.delivery };
-  const entry = contributionHistory(service.root, flow, issueId, batch, {
-    ...merged,
-    tree: close.candidateTree ?? merged.tree,
-    mergedAt: close.mergedAt ?? merged.mergedAt,
-  });
-  return withEnclosingHistory(entry, issue, enclosing);
+  const enclosing = await enclosingDelivery(service, batch.issue, close.batchDelivery);
+  const entry = contributionHistory(
+    service.root,
+    flow,
+    issueId,
+    { ...batch, delivery: enclosing.delivery },
+    {
+      ...merged,
+      tree: close.candidateTree ?? merged.tree,
+      mergedAt: close.mergedAt ?? merged.mergedAt,
+    }
+  );
+  return withEnclosingHistory(entry, batch.issue, enclosing);
+}
+
+async function retroContributionBatch(service, flow, issueId, merged) {
+  const boss = retroBossDelivery(service, flow);
+  return (await boss?.contributionBatch(issueId, merged).catch(() => undefined)) ?? merged.batch;
 }
 
 function withEnclosingHistory(entry, issueId, enclosing) {

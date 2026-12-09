@@ -1,7 +1,7 @@
 import { parse } from 'yaml';
 
 export const annotationPrefix = (issueId) => 'issue-annotations/' + issueId + '/';
-const incomingPrefix = (issueId) => 'issue-incoming/' + issueId + '/';
+export const incomingPrefix = (issueId) => 'issue-incoming/' + issueId + '/';
 
 export const retainingTypes = ['reference', 'dependency', 'review-hold'];
 export const membershipType = 'contains-sub-issue';
@@ -15,6 +15,10 @@ export async function incomingReferences(reader, issueId) {
     reader.list(incomingPrefix(issueId), ({ value }) => value),
     reader.get('catalog/' + issueId),
   ]);
+  return withCatalogMembership(references, catalog);
+}
+
+export function withCatalogMembership(references, catalog) {
   const membership = catalog?.value.membership;
   return membership ? [...references, membership] : references;
 }

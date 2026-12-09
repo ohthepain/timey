@@ -1,11 +1,11 @@
 import { createFactoryPool, withPostgresOperation } from '../postgres-connection.mjs';
 import { checkExpected, verifyReceipt, retireReceipt, storeError } from './records.mjs';
 import {
+  publishRecordOperation,
   rebuildReferenceIndex,
   referenceSchema,
   referencesForIssue,
   storedAssetCounts,
-  updateReferences,
 } from './postgres-references.mjs';
 
 const pendingOperations = `key >= 'operations/' AND key < 'operations0' AND starts_with(key,'operations/')
@@ -137,6 +137,19 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       )
     ).rows.map(record);
   }
+  async function listNamespaces(target, prefixes) {
+    if (!prefixes.length) return [];
+    const { rows } = await target.query(
+      `SELECT namespaces.prefix, r.key, r.revision, r.value
+       FROM unnest($3::text[]) AS namespaces(prefix)
+       JOIN factory.store_records AS r
+         ON r.project_id=$1 AND r.store_id=$2
+         AND r.key ~>=~ namespaces.prefix AND r.key ~<~ (left(namespaces.prefix, -1) || '0')
+       ORDER BY r.key USING ~<~`,
+      [...scope, prefixes]
+    );
+    return rows.map((row) => ({ prefix: row.prefix, record: record(row) }));
+  }
   async function operation(target, id) {
     return deserializePayload(
       (
@@ -201,20 +214,46 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     ).rows.map(deserializeReceiptEntry);
     return { records, receipts };
   }
-  function writeOperation(label, request, change) {
+  async function checkOperation(client, request) {
+    const { rows } = await client.query(
+      `SELECT (SELECT receipt FROM factory.store_operations
+                WHERE project_id=$1 AND store_id=$2 AND operation_id=$3) AS receipt,
+              (SELECT coalesce(jsonb_object_agg(key,revision),'{}'::jsonb) FROM factory.store_records
+                WHERE project_id=$1 AND store_id=$2 AND key=ANY($4::text[])) AS revisions`,
+      [...scope, request.operationId, request.expected?.map(({ key }) => key) ?? []]
+    );
+    const prior = deserializePayload(rows[0]?.receipt);
+    if (prior) return verifyReceipt(prior, request.inputDigest);
+    const revisions = new Map(Object.entries(rows[0]?.revisions ?? {}).map(([key, revision]) => [key, { revision }]));
+    checkExpected(request.expected ?? [], revisions);
+    return null;
+  }
+  function writeOperation(label, request, retire) {
     if (closing) return Promise.reject(storeError('STORE_UNAVAILABLE', 'The Postgres record store is closed.'));
     const write = writeTail.then(() =>
       transaction(label, 'BEGIN', async (client) => {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(scope)]);
-        const prior = await operation(client, request.operationId);
-        if (prior) return verifyReceipt(prior, request.inputDigest);
-        await change(client);
-        await client.query(
-          'INSERT INTO factory.store_operations(project_id,store_id,operation_id,receipt) VALUES($1,$2,$3,$4::jsonb)',
-          [...scope, request.operationId, serializePayload(request.receipt)]
-        );
+        const prior = await checkOperation(client, request);
+        if (prior) return prior;
+        const writes = request.writes ?? [];
+        const references = writes.map(({ key }, index) => ({
+          kind: 'record',
+          sourceId: key,
+          projection: request.projection?.[index],
+        }));
+        if (retire) references.push(...(await retire(client)));
         if (request.receiptProjection)
-          await updateReferences(client, scope, 'receipt', request.operationId, request.receiptProjection);
+          references.push({ kind: 'receipt', sourceId: request.operationId, projection: request.receiptProjection });
+        await publishRecordOperation(client, scope, {
+          operationId: request.operationId,
+          receipt: serializePayload(request.receipt),
+          records: writes.map(({ key, record }) => ({
+            key,
+            revision: record?.revision ?? null,
+            value: record ? serializePayload(record.value) : null,
+          })),
+          references,
+        });
         return request.receipt;
       })
     );
@@ -279,8 +318,8 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
             'UPDATE factory.store_operations SET receipt=$4::jsonb WHERE project_id=$1 AND store_id=$2 AND operation_id=$3',
             [...scope, item.id, serializePayload(retired)]
           );
-          await updateReferences(client, scope, 'receipt', item.id, null);
         }
+        return request.receipts.map(({ id }) => ({ kind: 'receipt', sourceId: id }));
       });
     },
     readSnapshot(read) {
@@ -288,6 +327,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
         read({
           get: (key) => get(client, key),
           getMany: (keys) => getMany(client, keys),
+          listNamespaces: (prefixes) => listNamespaces(client, prefixes),
           list: (prefix) => list(client, prefix),
           visit: (prefix, visit) => visitPrefix(client, prefix, visit),
         })
@@ -296,6 +336,21 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
     get: (key) => withPostgresOperation('Read Factory store record', () => get(pool, key)),
     getMany: (keys) => withPostgresOperation('Read Factory store records', () => getMany(pool, keys)),
     list: (prefix) => withPostgresOperation('List Factory store records', () => list(pool, prefix)),
+    async listBossMessages({ pendingStatus, recipient } = {}) {
+      const filter = pendingStatus
+        ? `value#>>'{value,type}'='status-request'
+           AND COALESCE(value#>'{value,outcome}', 'null'::jsonb) IN ('null', 'false', '0', '""')`
+        : recipient && "value#>ARRAY['value','scope',$3] = to_jsonb($4::text)";
+      const { rows } = await query(
+        'List Boss messages',
+        `SELECT key, revision, value FROM factory.store_records
+         WHERE project_id=$1 AND store_id=$2 AND key ~>=~ 'boss/messages/' AND key ~<~ 'boss/messages0'
+         ${filter ? `AND (value->>'encoding' IS DISTINCT FROM 'json' OR (${filter}))` : ''}
+         ORDER BY key USING ~<~`,
+        recipient ? [...scope, recipient.key, recipient.id] : scope
+      );
+      return rows.map(record);
+    },
     preparePendingOperations,
     async listPendingOperations() {
       await preparePendingOperations();
@@ -328,27 +383,7 @@ export async function openPostgresRecords(config, { root, projectId, readOnly })
       );
     },
     commit(request) {
-      return writeOperation('Commit Factory store records', request, async (client) => {
-        const rows = await client.query(
-          'SELECT key, revision, value FROM factory.store_records WHERE project_id=$1 AND store_id=$2 AND key=ANY($3::text[])',
-          [...scope, request.expected.map((item) => item.key)]
-        );
-        checkExpected(request.expected, new Map(rows.rows.map((row) => [row.key, record(row)])));
-        for (const [index, { key, record: next }] of request.writes.entries()) {
-          if (next)
-            await client.query(
-              `INSERT INTO factory.store_records(project_id,store_id,key,revision,value) VALUES($1,$2,$3,$4,$5::jsonb)
-             ON CONFLICT(project_id,store_id,key) DO UPDATE SET revision=EXCLUDED.revision,value=EXCLUDED.value`,
-              [...scope, key, next.revision, serializePayload(next.value)]
-            );
-          else
-            await client.query('DELETE FROM factory.store_records WHERE project_id=$1 AND store_id=$2 AND key=$3', [
-              ...scope,
-              key,
-            ]);
-          await updateReferences(client, scope, 'record', key, request.projection[index]);
-        }
-      });
+      return writeOperation('Commit Factory store records', request);
     },
     close() {
       closing ??= writeTail.then(() => pool.end());

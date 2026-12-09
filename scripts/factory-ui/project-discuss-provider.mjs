@@ -368,10 +368,18 @@ class ProjectDiscussProvider {
       'Recover the original agent session before handing off its work to another agent.'
     );
     if (sessionProvider(session.threadId) === 'codex') {
-      await this.connection.ready();
-      const { thread } = await this.connection.call('thread/read', { threadId: session.threadId, includeTurns: false });
+      const { thread } = await this.readHandoffThread(session.threadId);
       requireThat(thread.status?.type === 'idle', 'Stop or reconcile the original conversation before handing off.');
     }
+  }
+  async readHandoffThread(threadId) {
+    const { connection } = this;
+    await connection.ready();
+    const read = () => connection.call('thread/read', { threadId, includeTurns: false });
+    const response = await read();
+    if (response.thread.status?.type !== 'notLoaded') return response;
+    await this.resumeThread(threadId, () => connection.call('thread/resume', { threadId, excludeTurns: true }));
+    return read();
   }
   async handoff(session, target) {
     if (!this.needsHandoff(session, target)) return;

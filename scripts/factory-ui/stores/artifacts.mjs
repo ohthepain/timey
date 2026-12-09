@@ -66,9 +66,11 @@ async function bodyBytes(body) {
 
 function storageFailure(error, action) {
   if (String(error.code || '').startsWith('ARTIFACT_')) return error;
-  return Object.assign(Error(`Artifact ${action} failed. Check the configured store and permissions.`), {
+  const providerCode = [error.code, error.name].find((code) => /^[\w-]{1,60}$/.test(code ?? ''));
+  const reason = providerCode ? ' (' + providerCode + ')' : '';
+  return Object.assign(Error(`Artifact ${action} failed${reason}. Check the configured store and permissions.`), {
     code: 'STORE_UNAVAILABLE',
-    providerCode: error.code || error.name,
+    providerCode,
   });
 }
 
@@ -80,17 +82,21 @@ class ArtifactStore {
     this.config = config;
     this.root = options.root;
   }
-  async put({ body, mediaType = 'application/octet-stream', purpose, verify = false }) {
+  async put({ body, mediaType = 'application/octet-stream', purpose, verify = false, reuse = false }) {
     const bytes = await bodyBytes(body);
     requireArtifact(typeof mediaType === 'string' && mediaType.length < 256, 'Choose a valid artifact media type.');
     const ref = reference(this, digest(bytes), bytes.length, mediaType, purpose);
     try {
+      if (reuse && (await this.hasVerifiedObject(ref))) return ref;
       if (verify) await this.writeVerified(ref, bytes);
       else await this.write(ref, bytes);
     } catch (error) {
       throw storageFailure(error, 'upload');
     }
     return ref;
+  }
+  hasVerifiedObject() {
+    return false;
   }
   async writeVerified(ref, bytes) {
     await this.write(ref, bytes);
@@ -295,6 +301,20 @@ class S3Artifacts extends ArtifactStore {
     );
     if (head) requireArtifact(Number(head.ContentLength) === upload.bytes, 'The S3 artifact size changed.');
     return head;
+  }
+  async hasVerifiedObject(ref) {
+    const head = await this.send(
+      new HeadObjectCommand({
+        Bucket: this.bucket,
+        Key: this.objectKey(ref),
+        ChecksumMode: 'ENABLED',
+      })
+    ).catch(skipMissingS3);
+    if (!head) return false;
+    requireArtifact(Number(head.ContentLength) === ref.bytes, 'The S3 artifact size changed.', 'ARTIFACT_CORRUPT');
+    const expected = Buffer.from(ref.sha256, 'hex').toString('base64');
+    if (head.ChecksumSHA256 !== expected) verified(ref, await this.read(ref));
+    return true;
   }
   bucketVersioning() {
     this.versioning ??= this.send(new GetBucketVersioningCommand({ Bucket: this.bucket })).catch((error) => {

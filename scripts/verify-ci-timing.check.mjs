@@ -78,7 +78,10 @@ void test('Times only Verify commands and combines Early checks with the repair 
 
 void test('Publishes each Flow browser attempt’s timing file even after verification fails', () => {
   const retained = action.runs.steps.find(({ name }) => name === 'Retain Flow browser timings');
-  assert.equal(retained.if, "always() && startsWith(inputs.suite, 'flow-browser-')");
+  assert.equal(
+    retained.if,
+    "always() && startsWith(inputs.suite, 'flow-browser-') && inputs.suite != 'flow-browser-smoke'"
+  );
   assert.equal(retained.with.name, 'verify-browser-timings-${{ inputs.suite }}-${{ github.run_attempt }}');
   assert.equal(retained.with.path, '.issues/verify-timing/flow-browser.json');
   assert.equal(retained.with['include-hidden-files'], true);
@@ -132,7 +135,7 @@ void test('Publishes timings for completed jobs when a peer fails and compares a
     early.match(/#\d+/g),
     Array.from({ length: 20 }, (_, index) => '#' + (index + 5))
   );
-  assert.match(row('Non-browser tests (2/3)'), /^\| Non-browser tests \(2\/3\) \| failure \| — \| — \| 0 \|/);
+  assert.match(row('Non-browser tests 2'), /^\| Non-browser tests 2 \| failure \| — \| — \| 0 \|/);
   assert.match(row('Timey browser'), /^\| Timey browser \| success \| 8\.00 s \| 0\.00 s \| 1 \|/);
   for (const { name } of Object.values(jobs)) assert.ok(row(name), 'missing summary row for ' + name);
   assert.equal(markdown.match(/^\| /gm).length, Object.keys(jobs).length + 2);

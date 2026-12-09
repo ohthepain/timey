@@ -15,16 +15,15 @@ import {
   bossBrowserChecks,
   bossStartupCheck,
   bossStartupRecord,
-  flowSuiteParts,
   localDeliveryChecks,
   prRepairPaths,
   prRepairRecordPath,
 } from '../verify-ci-suites.mjs';
+import { flowBrowserSmokeArgs, flowBrowserSmokeCases } from '../browser-scenario-policy.mjs';
 import { cleanEnvironment, digest, git, writeJson } from './common.mjs';
 import { stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
 
 const schema = 1;
-const browserParts = new Map(flowSuiteParts);
 const browserPreflights = bossBrowserChecks.map(([name]) => name);
 const preflightRecords = [bossStartupRecord, ...bossBrowserChecks.map(([, record]) => record)];
 
@@ -144,13 +143,7 @@ function completeSuite(report, head, { tree, target, command, fallow, affectedRe
     JSON.stringify(report.invocation) === JSON.stringify(command),
   ];
   if (!identity.every(Boolean)) return false;
-  const checks = [
-    'fallow',
-    bossStartupCheck,
-    ...browserPreflights,
-    ...flowSuiteParts.map(([name]) => name),
-    ...localDeliveryChecks,
-  ];
+  const checks = ['fallow', bossStartupCheck, ...browserPreflights, 'browser', ...localDeliveryChecks];
   if (report.changed_files.length) {
     checks.push('format-changed');
     if (affectedReplay) checks.push('affected-compatibility');
@@ -189,8 +182,7 @@ function suiteFiles(workspace, path, head, inputs) {
 }
 
 function browserCheckExpectation({ name, expectedCases, command }) {
-  const part = browserParts.get(name);
-  if (part) return { command: ['node', 'scripts/flow-browser.mjs', '--ci-part=' + part], cases: [] };
+  if (name === 'browser') return { command: ['node', ...flowBrowserSmokeArgs], cases: flowBrowserSmokeCases };
   if (browserPreflights.includes(name)) return preflightExpectation(command, expectedCases);
 }
 

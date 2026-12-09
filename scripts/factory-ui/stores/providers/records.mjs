@@ -466,6 +466,16 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
     assertStore(Array.isArray(keys) && keys.every(validKey), 'Bounded record keys are required.');
     return Promise.all((await source.getMany(keys)).map(decode));
   }
+  async function decodeNamespaces(pinned, prefixes) {
+    assertStore(
+      Array.isArray(prefixes) && prefixes.every((prefix) => validKey(prefix) && prefix.endsWith('/')),
+      'Bounded record namespace prefixes are required.'
+    );
+    const selected = new Map([...new Set(prefixes)].map((prefix) => [prefix, []]));
+    for (const { prefix, record } of await pinned.listNamespaces([...selected.keys()]))
+      selected.get(prefix).push(await decode(record));
+    return selected;
+  }
   async function listDecoded(pinned, prefix, select) {
     if (!select) return Promise.all((await pinned.list(prefix)).map(decode));
     const selected = [];
@@ -528,6 +538,7 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
                 read({
                   get: async (key) => decode(await pinned.get(key)),
                   ...(pinned.getMany && { getMany: (keys) => decodeBatch(pinned, keys) }),
+                  ...(pinned.listNamespaces && { listNamespaces: (prefixes) => decodeNamespaces(pinned, prefixes) }),
                   list: (prefix, select) => listDecoded(pinned, prefix || '', select),
                 })
               );
@@ -600,6 +611,15 @@ export function recordStore(backend, artifacts, { allowInlineLarge = false, stor
         observeActivity('stores', 'List records', { store: storeId }, () => listDecoded(reader(), prefix, select))
       );
     },
+    ...(backend.listBossMessages && {
+      async listBossMessages(options) {
+        return observeActivity('stores', 'Read Boss messages', { store: storeId }, async () => {
+          const records = [];
+          for (const raw of await backend.listBossMessages(options)) records.push(await decode(raw));
+          return records;
+        });
+      },
+    }),
     async listPendingOperations(select) {
       if (!backend.listPendingOperations) return this.list('operations/', select);
       return readCurrent(() =>

@@ -204,12 +204,51 @@ test('complete event journals survive display-sized output and Stop waits for th
     .create('runner-b')
     .requestStop({ issueId: f.id, attemptId: owner.attemptId, ownerToken: owner.token, operationId: 'stop-a' });
   assert.equal(requested.status, 'requested');
-  assert.ok(await f.records.get('claims/' + f.id));
+  assert.deepEqual(await f.project.commands(owner), [requested]);
+  const claim = await f.records.get('claims/' + f.id);
+  const { stopRequested: _stopRequested, ...legacyClaim } = claim.value;
+  await f.records.commit({
+    operationId: 'legacy-stop-claim',
+    expected: [{ key: claim.key, revision: claim.revision }],
+    writes: [{ key: claim.key, value: legacyClaim }],
+  });
+  assert.deepEqual(await f.create('runner-a').commands(owner), [requested]);
   await f.project.acknowledgeStop(owner, requested.id);
   assert.ok(await f.records.get('claims/' + f.id));
   await f.project.finishAttempt(owner, { operationId: 'finish-a', result: { status: 'stopped', output: content } });
   assert.equal(await f.records.get('claims/' + f.id), null);
   assert.equal((await f.project.readIssue(f.id)).flow.blocks[1].attempts[0].output, content);
+});
+
+test('a progress flush records only the events captured before its upload', async (t) => {
+  const f = await fixture(t);
+  const { owner } = await f.project.beginAttempt({
+    issueId: f.id,
+    blockId: 'work',
+    attempt: { id: 'attempt-a', output: '' },
+    expectedRevision: 1,
+    operationId: 'start-a',
+  });
+  const upload = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const store = await f.project.issueArtifacts(f.id);
+  f.project.issueArtifacts = async () => ({
+    async put(input) {
+      upload.resolve();
+      await release.promise;
+      return store.put(input);
+    },
+  });
+  f.project.recordProgress(owner, { kind: 'output', text: 'First' });
+  const first = f.project.flushProgress(owner);
+  await upload.promise;
+  f.project.recordProgress(owner, { kind: 'output', text: 'Second' });
+  release.resolve();
+  assert.equal((await first).sequence, 1);
+  const progress = await f.project.flushProgress(owner);
+  assert.equal(progress.sequence, 2);
+  assert.equal(progress.chunks.length, 2);
+  assert.deepEqual(await f.project.flushProgress(owner), progress);
 });
 
 test('an uncertain issue write retains its claim and resumes using the same operation', async (t) => {

@@ -191,6 +191,20 @@ function movedGroupFlow(current, flow) {
   return [{ key: flowKey(flow.issueId), value: updatedFlow(record, flow, now()) }];
 }
 
+function flowWithAttempt(record, preparedFlow, blockId, attempt) {
+  const flow = cloneRecord(preparedFlow || record.value);
+  const block = flow.blocks.find((entry) => entry.id === blockId);
+  assertStoreState(Boolean(block), 'STORE_BLOCK_MISSING', 'Choose a saved flow block.');
+  assertStoreState(
+    !flow.blocks.some((entry) => entry.attempts.some((saved) => saved.id === attempt.id)),
+    'STORE_ATTEMPT_EXISTS',
+    'This attempt identity already exists.'
+  );
+  block.attempts.push({ ...cloneRecord(attempt), status: 'running' });
+  flow.revision = record.value.revision + 1;
+  return flow;
+}
+
 function confirmedFlowSave(coordination, operation, record, inputHash) {
   coordination.matchOperation(operation, inputHash);
   return operation.value.status === 'confirmed' ? { flow: record?.value ?? null } : null;
@@ -993,12 +1007,15 @@ export function createProjectStores({
         purpose = 'edit',
         runSlot,
       }) {
-        const state = await this.readIssue(issueId);
-        const selected = (preparedFlow || state.flow)?.blocks.find((entry) => entry.id === blockId);
+        await this.readIssueReport(issueId);
+        const claimKey = 'claims/' + issueId;
+        const [existingFlow, existingClaim] = await this.coordination.getMany([flowKey(issueId), claimKey]);
+        const currentFlow = existingFlow?.value;
+        const selected = (preparedFlow || currentFlow)?.blocks.find((entry) => entry.id === blockId);
         const closing =
           ['close', 'retro', 'cleanup'].includes(selected?.kind) &&
-          permitsClosure(state.flow, preparedFlow || state.flow, purpose);
-        assertStoreState(!merged(state.flow) || closing, 'STORE_MERGED', 'This merged issue is read-only.');
+          permitsClosure(currentFlow, preparedFlow || currentFlow, purpose);
+        assertStoreState(!merged(currentFlow) || closing, 'STORE_MERGED', 'This merged issue is read-only.');
         const op = await this.coordination.operation(operationId, 'begin-attempt', {
           issueId,
           blockId,
@@ -1021,7 +1038,6 @@ export function createProjectStores({
           );
           return { owner: op.value.owner, flow: (await this.readIssue(issueId)).flow, replayed: true };
         }
-        const existingFlow = await this.coordination.get(flowKey(issueId));
         assertStoreState(
           Boolean(existingFlow || preparedFlow),
           'STORE_FLOW_MISSING',
@@ -1029,20 +1045,10 @@ export function createProjectStores({
         );
         const record = existingFlow || { key: flowKey(issueId), revision: null, value: { revision: 0 } };
         assertFlowVersion(record, expectedRevision);
-        const claimKey = 'claims/' + issueId;
-        assertStoreState(!(await this.coordination.get(claimKey)), 'STORE_CLAIMED', 'Another attempt owns this issue.');
-        const flow = cloneRecord(preparedFlow || record.value);
-        const block = flow.blocks.find((entry) => entry.id === blockId);
-        assertStoreState(Boolean(block), 'STORE_BLOCK_MISSING', 'Choose a saved flow block.');
-        assertStoreState(
-          !flow.blocks.some((entry) => entry.attempts.some((saved) => saved.id === attempt.id)),
-          'STORE_ATTEMPT_EXISTS',
-          'This attempt identity already exists.'
-        );
-        block.attempts.push({ ...cloneRecord(attempt), status: 'running' });
-        flow.revision = record.value.revision + 1;
+        assertStoreState(!existingClaim, 'STORE_CLAIMED', 'Another attempt owns this issue.');
+        const flow = flowWithAttempt(record, preparedFlow, blockId, attempt);
         await this.commitAdmission({ operationId, record, claimKey, op, flow, owner, runSlot });
-        this.openJournal(owner);
+        this.openJournal(owner).admittedHere = true;
         return { owner, flow };
       },
       async commitAdmission(admission) {
@@ -1124,12 +1130,18 @@ export function createProjectStores({
       async flushJournal(owner) {
         const claim = await this.coordination.owned(owner);
         const journal = this.openJournal(owner);
+        if (journal.published?.sequence === journal.sequence) return journal.published;
         if (!existsSync(journal.path)) return null;
-        const body = readFileSync(journal.path);
+        const published = await this.publishJournal(claim, journal, readFileSync(journal.path));
+        journal.published = published;
+        return published;
+      },
+      async publishJournal(claim, { owner, sequence }, body) {
         const key = `progress/${owner.issueId}/${owner.attemptId}`;
         const saved = await this.coordination.get(key);
-        const offset = saved?.value.bytes || 0;
-        if (body.length <= offset) return saved?.value ?? null;
+        const { value: previous, revision } = saved ?? { value: null, revision: null };
+        const { bytes: offset = 0, chunks = [] } = previous ?? {};
+        if (body.length <= offset) return previous;
         const chunk = body.subarray(offset);
         const artifact = await (
           await this.issueArtifacts(owner.issueId)
@@ -1137,14 +1149,14 @@ export function createProjectStores({
         const value = {
           owner,
           bytes: body.length,
-          sequence: journal.sequence,
-          chunks: [...(saved?.value.chunks || []), { from: offset, to: body.length, artifact }],
+          sequence,
+          chunks: [...chunks, { from: offset, to: body.length, artifact }],
           updatedAt: now(),
         };
         await this.coordination.commit(
           `progress:${owner.token}:${offset}:${body.length}`,
           [
-            { key, revision: saved?.revision ?? null },
+            { key, revision },
             { key: claim.key, revision: claim.revision },
           ],
           [{ key, value }]
@@ -1215,7 +1227,8 @@ export function createProjectStores({
         return value;
       },
       async commands(owner) {
-        await this.coordination.owned(owner);
+        const claim = await this.coordination.owned(owner);
+        if (!claim.value.stopRequested && this.journals.get(owner.token)?.admittedHere) return [];
         return (await this.coordination.list('commands/' + owner.issueId + '/'))
           .map((record) => record.value)
           .filter(

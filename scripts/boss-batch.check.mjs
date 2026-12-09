@@ -1,5 +1,5 @@
 import { resolvedDelivery } from './factory-ui/issue-resolution.mjs';
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
-import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -54,13 +54,15 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { recoverOwnership } from './factory-ui/stores/recovery.mjs';
 import { createFixerRuntime } from './factory-ui/fixer-runtime.mjs';
-import { bossBrowserChecks, bossStartupCheck, ciSuites, prRepairPaths } from './verify-ci-suites.mjs';
+import { bossBrowserChecks, bossStartupCheck, prRepairPaths } from './verify-ci-suites.mjs';
 import { formatArgs } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 
 const repository = 'fixture/disposable';
 const target = 'number_2';
 const published = ['2026-11-30T00:01:00Z', '2026-11-30T00:02:00Z', '2026-11-30T00:03:00Z'];
+const cases = [];
+const test = (...args) => cases.push(args);
 const testCommand = ['node', '--test', 'scripts/boss-batch.check.mjs'];
 
 async function fixture(t, { withLockfile = false, destination = target } = {}) {
@@ -690,11 +692,10 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.match(pending.batchToTarget.unknown, /missing start or finish/);
   const granted = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-granted');
   const waiting = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-wait');
-  const states = pendingTiming.intervals.filter(({ phase }) => phase === 'boss-slot-state');
-  assert.equal(states.length, 1);
-  assert.equal(states[0].ownerIssue, first.issue);
-  assert.equal(states[0].operation, 'another Merge');
-  assert.ok(states[0].queuedAt && states[0].changedAt);
+  const firstWait = pendingTiming.intervals.find(({ phase }) => phase === 'boss-slot-state');
+  assert.equal(firstWait?.ownerIssue, first.issue);
+  assert.equal(firstWait.operation, 'another Merge');
+  assert.ok(firstWait.queuedAt && firstWait.changedAt);
   assert.equal(pending.slotWait.startedAt, waiting.startedAt);
   assert.equal(pending.slotWait.finishedAt, granted.startedAt);
   assert.ok(pending.slotWait.finishedAt <= batchEntry);
@@ -1382,7 +1383,6 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
   const checks = fixtureSuiteCommands(checkout, base, changed).map(([name, ...command]) => {
     const log = join(directory, name + '.log');
     writeFileSync(log, 'Disposable verification completed\n');
-    const flowPart = ciSuites[name]?.flowPart;
     const preflight = bossBrowserChecks.some(([check]) => check === name);
     return {
       name,
@@ -1391,7 +1391,9 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
       ...completion,
       ...(command[0] === 'skipped' ? { skipped: true } : { exit: 0 }),
       ...(preflight && { expectedCases: ['fixture scenario'], runnerCommand: command }),
-      ...((flowPart || preflight) && { artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)] }),
+      ...((name === 'browser' || preflight) && {
+        artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)],
+      }),
     };
   });
   const report = {
@@ -1403,7 +1405,6 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
     invocation: [
       process.execPath,
       fileURLToPath(new URL('./verify.mjs', import.meta.url)),
-      '--stack-browser-parts',
       '--base',
       base,
       '--boss-browser-preflight',
@@ -1426,7 +1427,10 @@ function fixtureBrowserArtifact(directory, name, command, head, tree) {
     candidate: { revision: head, tree },
     command: ['node', ...command.slice(1)],
     passed: true,
-    results: [{ name: 'fixture scenario', passed: true }],
+    results: (name === 'browser' ? flowBrowserSmokeCases : ['fixture scenario']).map((name) => ({
+      name,
+      passed: true,
+    })),
   });
   writeFileSync(path, contents);
   return { path, sha256: digest(contents) };
@@ -1456,9 +1460,7 @@ function fixtureSuiteCommands(checkout, base, changed) {
       : []),
     [bossStartupCheck, process.execPath, '--test', 'scripts/factory-header.check.mjs'],
     ...bossBrowserChecks.map(([name]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--project-issues']),
-    ...Object.entries(ciSuites)
-      .filter(([, { flowPart }]) => flowPart)
-      .map(([name, { flowPart }]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--ci-part=' + flowPart]),
+    ['browser', process.execPath, ...flowBrowserSmokeArgs],
     ['factory', 'pnpm', 'run', 'test:factory'],
     ['typecheck', bin('tsc'), '--noEmit'],
     ['tests', bin('vp'), 'test', 'run'],
@@ -1795,10 +1797,10 @@ const protectedRetryCases = [
     reuses: true,
   },
   {
-    title: 'reruns when a browser shard loses its results artifact',
+    title: 'reruns when the browser smoke check loses its results artifact',
     beforeRetry(_t, { report }) {
       const { checks } = JSON.parse(readFileSync(report.path, 'utf8'));
-      rmSync(checks.find(({ name }) => ciSuites[name]?.flowPart).artifacts[0].path);
+      rmSync(checks.find(({ name }) => name === 'browser').artifacts[0].path);
     },
   },
   {
@@ -2446,6 +2448,8 @@ test('Protected Boss Merge recovers the same checked PR after a 22P05 delivery w
     })
   );
 });
+
+const deliveryCases = cases.length;
 
 test('Final Boss publication resolves conflicts and passes the full suite before pushing a repair or opening its PR', async (t) => {
   const f = await fixture(t);
@@ -5275,3 +5279,13 @@ test('preparing a deferred Boss contribution preserves its original delivery and
     })
   );
 });
+
+export function registerBossBatchChecks(part) {
+  const casesByPart = {
+    delivery: cases.slice(0, deliveryCases),
+    recovery: cases.slice(deliveryCases),
+  };
+  for (const args of part ? casesByPart[part] : cases) nodeTest(...args);
+}
+
+if (import.meta.main) registerBossBatchChecks();

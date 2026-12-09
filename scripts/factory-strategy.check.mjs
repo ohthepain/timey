@@ -1592,7 +1592,7 @@ test('Merge sees a failed Verify shard while the required aggregate check is sti
   f.view.mergeStateStatus = 'BLOCKED';
   const shard = {
     __typename: 'CheckRun',
-    name: 'Non-browser tests (1/3)',
+    name: 'Non-browser tests 1',
     status: 'COMPLETED',
     conclusion: 'FAILURE',
     detailsUrl: 'https://github.com/fixture/timey/actions/runs/77/job/88',

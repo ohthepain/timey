@@ -206,6 +206,11 @@ export function createCoordination(records, { runnerId = randomUUID(), now = () 
       list(prefix, select) {
         return this.records.list(prefix, select);
       },
+      ...(records.listBossMessages && {
+        listBossMessages(options) {
+          return this.records.listBossMessages(options);
+        },
+      }),
       listPendingOperations(select) {
         return this.records.listPendingOperations?.(select) ?? this.list('operations/', select);
       },

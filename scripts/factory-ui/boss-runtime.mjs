@@ -53,7 +53,7 @@ async function verifyMorningCommit(service, remote, scope, commit, id, signal) {
   await invoke('git', ['checkout', '--detach', commit], checkout);
   await invoke('pnpm', ['install', '--frozen-lockfile'], checkout);
   try {
-    await invoke(process.execPath, ['scripts/verify.mjs', '--stack-browser-parts', '--base', commit], checkout);
+    await invoke(process.execPath, ['scripts/verify.mjs', '--base', commit], checkout);
     requireThat(git(checkout, 'rev-parse', 'HEAD') === commit, 'The suite checkout changed revisions.');
     return { passed: true, log };
   } catch (error) {
@@ -135,13 +135,14 @@ function awaitingCutoffDelivery(batch) {
   return [
     batch.closing === 'cutoff' || batch.reason === 'cutoff',
     !batch.closed,
+    !batch.killed,
     !batch.delivery,
     Object.keys(batch.included).length,
   ].every(Boolean);
 }
 
 function hasPendingWork(batch) {
-  return [batch.sealedAt, !batch.closed, Object.keys(batch.included).length].every(Boolean);
+  return [batch.sealedAt, !batch.closed, !batch.killed, Object.keys(batch.included).length].every(Boolean);
 }
 
 async function continueBatches(controller, config, boss, target) {
@@ -158,7 +159,10 @@ async function continueBatches(controller, config, boss, target) {
     controller,
     config,
     boss,
-    batches.filter(({ issueReady, delivery, included }) => !issueReady && !delivery && Object.keys(included).length)
+    batches.filter(
+      ({ issueReady, delivery, killed, included }) =>
+        !issueReady && !delivery && !killed && Object.keys(included).length
+    )
   );
   await startNextBatch(controller, config, boss, target);
 }

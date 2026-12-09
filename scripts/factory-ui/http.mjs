@@ -3,6 +3,7 @@ import { mergeStoreFailures } from './merge-store-failures.mjs';
 import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { individualBossContribution } from './merged-issue.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
+import { killBossBatch } from './boss-batch-kill.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
@@ -239,7 +240,10 @@ function authorize(request, token, port) {
   }
 }
 function handlesOwnIssueState(path, action) {
-  if (['/api/flow-action', '/api/issue-storage-move', '/api/issue-store-recovery'].includes(path)) return true;
+  if (
+    ['/api/flow-action', '/api/issue-storage-move', '/api/issue-store-recovery', '/api/boss-batch-kill'].includes(path)
+  )
+    return true;
   return path === '/api/issue-discuss-action' && ['create', 'draft', 'settings'].includes(action);
 }
 
@@ -266,6 +270,7 @@ function ownsLegacyControl(service, { issueId, runId }) {
 }
 
 const pauseSafeActions = {
+  '/api/boss-batch-kill': ['kill'],
   '/api/project-app': ['stop', 'save'],
   '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/markdown-discuss-action': ['create', 'stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
@@ -299,6 +304,7 @@ const cachedIssueActions = new Set([
 
 const mergedReadRoutes = new Set([
   ...cachedIssueActions,
+  '/api/boss-batch-kill',
   '/api/issue-store-action',
   '/api/issue-store-recovery',
   '/api/flow-action',
@@ -642,6 +648,10 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/local-notes-action': () => localNoteAction(service, value, () => projectDiscuss(service)),
     '/api/project-discuss-action': () => projectDiscuss(service).action(value),
     '/api/boss-action': () => bossAction(service, value),
+    '/api/boss-batch-kill': () => {
+      flows(service);
+      return killBossBatch(service, value);
+    },
     '/api/night-discuss-action': () => nightDiscussAction(service, value),
     '/api/report-discuss-action': () => reportChatAction(service, value),
     '/api/issue-discuss-action': () => issueDiscussAction(service, value, origin),
@@ -813,8 +823,8 @@ export function createFactoryServer(service, options = {}) {
     );
     try {
       requireThat(request.headers.host === `127.0.0.1:${server.address().port}`, 'Use the local factory address.');
+      response.setHeader('X-Factory-Instance', server.instanceId);
       if (request.method === 'GET' && request.url === '/api/health') {
-        response.setHeader('X-Factory-Instance', server.instanceId);
         response.statusCode = 204;
         return response.end();
       }
@@ -947,7 +957,10 @@ function page(service, request, response, token, port, accountOrigin) {
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
   const name = pages[url.pathname] ?? 'flow.html';
-  const html = pageHtml(service, name, url.searchParams);
+  const html = pageHtml(service, name, url.searchParams).replace(
+    'data-factory-instance=""',
+    `data-factory-instance="${response.getHeader('X-Factory-Instance')}"`
+  );
   if (!accountOrigin) return response.end(html);
   const query = new URLSearchParams({ factoryOrigin: `http://127.0.0.1:${port}` });
   const frame = `<iframe title="Timey account" src="${accountOrigin}/auth/factory-account?${query}" height="40" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe><script src="/project-account-ui.js" defer></script>`;

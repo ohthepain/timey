@@ -4976,13 +4976,14 @@ test('Merge collects a completed shard log before its Verify run finishes', asyn
   const f = fixture(t);
   const job = {
     id: 89,
-    name: 'Non-browser tests (1/2)',
+    name: 'Non-browser tests (1/3)',
     head_sha: 'expected',
     run_id: 77,
     run_attempt: 2,
     status: 'completed',
     conclusion: 'failure',
   };
+  let downloadedArtifact;
   const provider = {
     config: { repository: 'test/fixture' },
     async gh(args) {
@@ -4994,7 +4995,7 @@ test('Merge collects a completed shard log before its Verify run finishes', asyn
         case 'repos/test/fixture/actions/jobs/89/logs':
           return 'AssertionError: the Work attempt had not started.';
         case 'download':
-          assert.equal(args[args.indexOf('--name') + 1], 'verification-suite-non-browser-1-2');
+          downloadedArtifact = args[args.indexOf('--name') + 1];
           throw Error('The shard artifact is unavailable.');
         default:
           assert.fail(`Unexpected GitHub operation: ${args.join(' ')}`);
@@ -5006,6 +5007,7 @@ test('Merge collects a completed shard log before its Verify run finishes', asyn
     githubChecks: [{ name: job.name, url: 'https://github.com/test/fixture/actions/runs/77/job/89' }],
   };
   await retainGitHubFailure(provider, error, 'expected', f.root);
+  assert.equal(downloadedArtifact, 'verification-suite-non-browser-1-2');
   assert.match(readFileSync(error.evidence[0].path, 'utf8'), /Work attempt had not started/);
   assert.equal(error.githubRuns[0].checks[0].jobId, '89');
   job.run_attempt = 1;
