@@ -333,6 +333,9 @@ test('real restart preserves Factory Pause, chat, and progress on the replacemen
     body: '{}',
   });
   assert.equal(denied.status, 400);
+  const enabled = await fetch(url + '/api/server-play', { method: 'POST', headers, body: '{}' });
+  assert.equal(enabled.status, 200);
+  assert.equal((await enabled.json()).queueEnabled, true);
   const paused = await fetch(url + '/api/server-pause', { method: 'POST', headers, body: '{}' });
   assert.equal(paused.status, 200);
   assert.equal((await paused.json()).mode, 'paused');
@@ -341,6 +344,7 @@ test('real restart preserves Factory Pause, chat, and progress on the replacemen
   const ready = await replacement(url, child.pid, 'paused');
   newPid = ready.pid;
   assert.equal(ready.mode, 'paused');
+  assert.equal(ready.queueEnabled, true);
   assert.equal(ready.actions, 0);
   const playHeaders = await session(url);
   const played = await fetch(url + '/api/server-play', { method: 'POST', headers: playHeaders, body: '{}' });
@@ -1140,7 +1144,7 @@ test('local pause and restart controls stay available during a required store ou
   const issueId = '20261122-store-outage';
   writeFileSync(
     join(root, '.issues', issueId + '.md'),
-    `---\nid: ${issueId}\ntitle: Retained issue\nstate: backlog\n---\n\nOriginal report.\n`
+    `---\nid: ${issueId}\ntitle: Retained issue\nstate: needs-approval\n---\n\nOriginal report.\n`
   );
   const service = new FactoryUI(root);
   const stores = await ensureProjectStores(service, { fresh: true });

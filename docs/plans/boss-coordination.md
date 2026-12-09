@@ -213,11 +213,10 @@ The protected Merge approval and verification rules still apply.
 
 Queued work stays with the runner that accepted it. This preserves that
 runner's checkout and provider context. **Pause Factory** leaves queued requests
-in place while active blocks finish. **Play Factory** checks waiting requests and
-fills available slots. On restart, the runner restores its Factory mode and checks
-the saved queue if Running. A local marker written
-before the first Run request enables polling across restarts. A runner that
-has never submitted Run work skips the background Run queue poll. An interrupted attempt
-keeps its existing recovery requirements. A different runner's live claim
-continues to protect its issue. No capacity split or production limit is
-configured by default.
+in place while active blocks finish. **Play Factory** checks waiting requests
+first and starts eligible header issues in implementation order when slots remain.
+On restart, the runner restores its Factory mode. A local marker enables polling
+for saved Run requests. Once Play is enabled, Factory can also check published
+header issues without that marker. An interrupted attempt keeps its existing
+recovery requirements. A different runner's live claim continues to protect its
+issue. No capacity split or production limit is configured by default.

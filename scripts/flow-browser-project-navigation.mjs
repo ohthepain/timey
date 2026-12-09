@@ -159,19 +159,26 @@ async function checkProjectControls(page, header, poll) {
   return controls;
 }
 
-async function checkServerControls(page, header) {
+async function checkServerControls(page, header, project) {
   const response = await page.request.get('/api/server-status');
   assert.equal(response.status(), 200);
+  const manualIssue = '20261209-queue-manual-start';
+  await writeBrowserIssue(project, {
+    id: manualIssue,
+    title: 'Manual Start before queue Play',
+    body: '## Original request\n\nAn approved issue for manual Start.',
+  });
   const idle = {
     ...(await response.json()),
     phase: 'idle',
     mode: 'running',
+    queueEnabled: true,
     restartPhase: null,
     actions: 0,
     supported: true,
     pauseSupported: true,
   };
-  let state = idle;
+  let state = { ...idle, queueEnabled: false };
   const endpoints = new Map([
     ['server-status', () => state],
     ['server-pause', () => ({ ...idle, phase: 'paused', mode: 'paused' })],
@@ -192,9 +199,11 @@ async function checkServerControls(page, header) {
     );
   }
   try {
-    await page.reload();
+    await page.goto('/?issue=' + manualIssue);
     const pause = header.getByRole('button', { name: 'Pause Factory', exact: true });
     const play = header.getByRole('button', { name: 'Play Factory', exact: true });
+    await page.locator('#issue-playback[data-playback-mode="start"]:enabled').waitFor({ timeout: 5000 });
+    await play.filter({ hasText: 'Play Factory' }).click({ timeout: 5000 });
     await pause.filter({ hasText: 'Running' }).click();
     await header.getByText('No actions running. New work is paused.', { exact: true }).waitFor();
     await page.reload();
@@ -207,9 +216,15 @@ async function checkServerControls(page, header) {
     await pause.filter({ hasText: 'Running' }).waitFor();
   } finally {
     await Promise.all(removeRoutes.map((remove) => remove()));
+    await page.goto('/');
+    await removeBrowserIssue(project, manualIssue);
   }
   return [
-    { trigger: 'Play/Pause Factory', result: 'Paused action admission, restored the paused view, and played Factory' },
+    { trigger: 'Start issue', result: 'Manual Start remained available before enabling queue dispatch' },
+    {
+      trigger: 'Play/Pause Factory',
+      result: 'Enabled queue dispatch, paused it, restored Pause on reload, and played',
+    },
     { trigger: 'Restart server', result: 'Started and cancelled restart draining' },
   ];
 }
@@ -653,7 +668,7 @@ export async function projectNavigationBrowserChecks({
     await checkAutomateAndHome(page, tablist, header);
     const controls = await checkProjectControls(page, header, poll);
     controls.push({ trigger: 'Project home', result: 'Returned to Home and cleared the selected-tab URL' });
-    controls.push(...(await checkServerControls(page, header)));
+    controls.push(...(await checkServerControls(page, header, project)));
     writeFileSync(
       join(output, 'project-header-proof.json'),
       JSON.stringify({ candidate, positions, observations, controls }, null, 2)

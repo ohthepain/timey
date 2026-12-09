@@ -1037,13 +1037,16 @@ heap limit. Both values come from the same server sample. The reading refreshes
 automatically and shows **Heap unavailable** when Factory cannot obtain a reading.
 The server controls reserve a stable space for the reading as its value changes.
 
-The header counts running actions and open temporary chats. The Factory control
-shows **Running** or **Paused**. **Pause Factory** lets active blocks finish and
-keeps waiting Boss Run requests in place. Chats, permission replies, and saving
-or ending a temporary chat remain available. **Play Factory** fills available Run
-slots with eligible requests and restores Start and Resume. Factory saves the
-mode for this runner and restores it when the server restarts. A requested server
-restart still drains current work and blocks new chat responses during the handoff.
+The header counts running actions and open temporary chats. Select **Play Factory**
+to start dispatching the queue. Factory fills available Run slots with waiting
+Boss requests first, then starts eligible issues from the header queue. Issues
+that still need approval and issues that need an explicit resume stay in the queue.
+**Pause Factory** lets active blocks finish and keeps waiting Boss Run requests in
+place. Chats, permission replies, and saving or ending a temporary chat remain
+available. Factory saves Play and Pause for this runner and restores that choice
+on restart. Existing installations wait for an explicit Play before starting
+issues from the header queue. A requested server restart still drains current
+work and blocks new chat responses during the handoff.
 
 If Factory briefly stops responding, Flow keeps the current view visible while
 it reconnects. A response from the same server refreshes the issue in place.

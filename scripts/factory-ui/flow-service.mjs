@@ -117,7 +117,9 @@ import { recoverAgentSession } from './agent-recovery.mjs';
 import { createDiscussionRuntime } from './discussion-codex.mjs';
 import { redactValue } from './activity.mjs';
 import { digest, git, requireThat, writeJson } from './common.mjs';
-import { closedIssueState, readQueue } from './data.mjs';
+import { closedIssueState, issueDependencies, readQueue } from './data.mjs';
+import { readImplementationOrder } from './implementation-order.mjs';
+import { priorityView, readPriorities } from './priorities.mjs';
 import { issueNickname } from './issue-nickname.mjs';
 import { decisionBasis } from './recorded-result.mjs';
 import { issueClosurePreview } from './issue-decision.mjs';
@@ -296,6 +298,7 @@ function contributionIssues(contributions) {
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
 const confirmationBlocks = new Set(['close', 'delete-worktree']);
+const autoplayEndBlocks = new Set(['close', 'retro', 'cleanup']);
 
 const branchActions = new Set([
   'abort-merge',
@@ -378,6 +381,7 @@ const cachedFlowActions = new Set([
 const worktreeActions = new Set(['delete-worktree', 'discard-work']);
 const recoveryPlayback = Symbol('recoveryPlayback');
 const admittedRunAction = Symbol('admittedRunAction');
+const factoryQueuePlayback = Symbol('factoryQueuePlayback');
 const runActions = new Set(['start', 'continue', 'run-request', 'confirm-publish']);
 const offlineFixerControl = Symbol('offlineFixerControl');
 
@@ -475,6 +479,14 @@ function adoptIdleInvestigation(owner, issue, flow, catalog) {
 function mergeApprovalRequired(block, catalog) {
   if (!latestCurrentAttempt(block)?.result?.mergeConfirmation) return false;
   return catalog.find(({ id }) => id === blockDefinitionId(block))?.mergeWorkflow?.policy !== 'automatic';
+}
+
+function factoryRunWaitsForOperator(block, catalog) {
+  return [
+    autoplayEndBlocks.has(block.kind),
+    confirmationBlocks.has(block.kind),
+    mergeApprovalRequired(block, catalog),
+  ].some(Boolean);
 }
 
 const completedBlock = (block, flow) =>
@@ -1262,12 +1274,77 @@ class IssueFlows {
     };
   }
 
-  issueViewContext(id) {
-    const snapshot = this.service.projectStores && readSnapshot(this.service.root);
+  issueViewContext(id, snapshot = this.service.projectStores && readSnapshot(this.service.root)) {
     const claims = new Map((snapshot?.claims ?? []).map((claim) => [claim.issueId, claim]));
     const issues = this.issues(undefined, snapshot);
     const issue = id ? (issues.find((entry) => entry.id === id) ?? this.selected(id, snapshot)) : null;
     return { claims, ownership: claims.get(id), issues, issue };
+  }
+
+  *factoryRunCandidates(entries, snapshot = readSnapshot(this.service.root)) {
+    const { claims, issues } = this.issueViewContext(undefined, snapshot);
+    const excluded = new Set([...claims.keys(), ...entries.map(({ issueId }) => issueId)]);
+    const published = snapshotIssueIndex(snapshot);
+    const open = issues.filter(({ closed, id }) => !closed && published.has(id));
+    const openIds = open.map(({ id }) => id);
+    const issuesById = new Map(open.map((issue) => [issue.id, issue]));
+    const catalog = this.catalog.read().entries;
+    for (const id of this.factoryRunOrder(open)) {
+      const issue = issuesById.get(id);
+      if (excluded.has(id) || !this.factoryRunIssueEligible(issue, issues, openIds)) continue;
+      const flow = this.read(issue, catalog);
+      if (!this.factoryRunFlowEligible(issue, flow, catalog)) continue;
+      yield {
+        kind: 'factory',
+        issueId: id,
+        issueNumber: issue.issueNumber,
+        title: issue.title,
+        revision: flow.revision,
+        runId: randomUUID(),
+      };
+    }
+  }
+
+  factoryRunOrder(issues) {
+    const root = this.service.root;
+    const labels = join(root, '.issues', 'triage-labels.md');
+    const priorities = readPriorities(existsSync(labels) ? readFileSync(labels, 'utf8') : '');
+    return readImplementationOrder(
+      root,
+      issues.map((issue) => ({ ...issue, priorityInfo: priorityView(issue, priorities) }))
+    );
+  }
+
+  factoryRunIssueEligible(issue, issues, openIds) {
+    const { id } = issue;
+    return [
+      !issue.closed,
+      issue.state !== 'needs-approval',
+      !issue.closure,
+      !this.autoplay.has(id),
+      !this.flowBuilds.has(id),
+      !this.overnight.owns(id),
+      !this.groups.masterId(id, issues),
+      !issueHasActiveWork(this.service, id),
+      issueDependencies(issue.content, openIds).length === 0,
+    ].every(Boolean);
+  }
+
+  factoryRunFlowEligible(issue, flow, catalog) {
+    if (
+      [
+        flow.bossBatch,
+        flow.closing,
+        flow.discarding,
+        mergedDelivery(flow),
+        lastBlockingError(flow),
+        executionStarted(this.service, flow),
+      ].some(Boolean)
+    )
+      return false;
+    if (requestBlock(flow)?.attempts.some(({ status }) => status !== 'completed')) return false;
+    const next = flow.blocks.find((block) => !routeBlockComplete(issue, flow, block));
+    return Boolean(next && !factoryRunWaitsForOperator(next, catalog));
   }
 
   visibleHeaderBatches(queues, visibleIssues, issues) {
@@ -2392,8 +2469,7 @@ class IssueFlows {
       blockedBlock = next;
       if (this.autoplay.get(issueId)?.mode !== 'playing') return;
       if (!next) return await this.finishGitHubRoute(issue, 'Flow complete');
-      if (['close', 'retro', 'cleanup'].includes(next.kind))
-        return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
+      if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
       const status = latestCurrentAttempt(next)?.status;
       const needsRetry = ['failed', 'blocked', 'stopped'].includes(status);
       if (needsRetry && !retry)
@@ -2851,6 +2927,7 @@ class IssueFlows {
     this.requireAvailableAction(issue, flow, action);
     if (ticket.kind === 'night') return this.overnight.resumeRunRequest(ticket);
     this.overnight.requireManualAction(issue.id, action);
+    if (ticket.kind === 'factory') return this.playFactoryRun(ticket, issue, flow);
     if (ticket.kind === 'action')
       return this.action({ ...ticket.input, [admittedRunAction]: true }, { storesReady: true });
     const playback = this.autoplay.get(issue.id);
@@ -2863,6 +2940,16 @@ class IssueFlows {
     }
     this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? ticket.runId });
     return this.advanceAutoplay(issue.id, ticket.retry, true);
+  }
+  async playFactoryRun(ticket, issue, flow) {
+    const issues = this.issues();
+    const openIds = issues.filter(({ closed }) => !closed).map(({ id }) => id);
+    if (!this.factoryRunIssueEligible(issue, issues, openIds)) return;
+    if (!this.factoryRunFlowEligible(issue, flow, this.catalog.read().entries)) return;
+    return this.action(
+      { action: 'play', issueId: issue.id, revision: flow.revision, [factoryQueuePlayback]: ticket.runId },
+      { storesReady: true }
+    );
   }
   async pausePlayback(issueId, { action, blockId, [offlineFixerControl]: offline }) {
     const waiting = this.autoplay.get(issueId);
@@ -2920,17 +3007,31 @@ class IssueFlows {
       requireThat(input.revision === flow.revision, 'The saved route changed before Fixer could resume it.');
       requireThat(!this.service.fixer?.isHeld(assignment.id), 'The operator paused or stopped this run.');
     }
+    const factoryRunId = input[factoryQueuePlayback];
     const playback = this.autoplay.get(issue.id);
+    if (factoryRunId && playback) return;
     if (!['playing', 'waiting'].includes(playback?.mode)) {
-      const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
+      const runId = factoryRunId ?? assignment?.runId ?? playback?.runId ?? randomUUID();
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
-      if (['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode)) return this.view(issue.id);
-      if (!assignment) this.service.fixer?.control(issue.id, 'play');
-      this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId });
+      const current = this.autoplay.get(issue.id);
+      if (factoryRunId && current) return;
+      if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
+      if (!assignment && !factoryRunId) this.service.fixer?.control(issue.id, 'play');
+      const started = { mode: 'playing', runId: claim?.runId ?? runId };
+      this.autoplay.set(issue.id, started);
+      if (factoryRunId) return this.advanceFactoryAutoplay(issue.id, started);
       if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id, true);
       else void this.advanceAutoplay(issue.id, true);
     }
     return this.view(issue.id);
+  }
+  async advanceFactoryAutoplay(issueId, playback) {
+    try {
+      await this.advanceAutoplay(issueId, false, true);
+    } catch (error) {
+      if (this.autoplay.get(issueId) === playback) this.autoplay.delete(issueId);
+      throw error;
+    }
   }
   async dispatchRunAction(input) {
     this.service.ownServer();

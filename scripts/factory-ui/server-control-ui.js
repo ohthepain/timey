@@ -14,6 +14,7 @@ const serverControlUI = (() => {
     steer: '<path d="m14 2-4 12-3-5-5-3 12-4ZM7 9l7-7"/>',
   };
   const playbackControls = {
+    ready: { action: 'play', label: 'Play Factory', status: 'Play Factory', pending: 'Starting…' },
     running: { action: 'pause', label: 'Pause Factory', status: 'Running', pending: 'Pausing…' },
     paused: { action: 'play', label: 'Play Factory', status: 'Paused', pending: 'Starting…' },
   };
@@ -110,8 +111,12 @@ const serverControlUI = (() => {
       })
     );
   }
+  function playbackControl({ phase, queueEnabled }) {
+    if (phase !== 'idle') return playbackControls.paused;
+    return queueEnabled === false ? playbackControls.ready : playbackControls.running;
+  }
   function configurePlayback(button, request) {
-    const playback = playbackControls[state.phase === 'idle' ? 'running' : 'paused'];
+    const playback = playbackControl(state);
     const { action, label } = playback;
     button.setAttribute('aria-label', label);
     button.title = label;

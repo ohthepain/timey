@@ -417,6 +417,75 @@ test(
   }
 );
 
+test('Factory Play starts eligible header issues with an empty Boss Run queue', { timeout: 20_000 }, async (t) => {
+  const started = [];
+  const release = Promise.withResolvers();
+  const { service, stores, queue, open, seed } = await fixture(t, async ({ issue }) => {
+    started.push(issue.id);
+    await release.promise;
+    return { summary: 'Finished ' + issue.id };
+  });
+  const pending = '20261209-a-needs-approval';
+  const ready = ['20261209-b-ready', '20261209-c-ready', '20261209-d-ready'];
+  await seed(pending, 'needs-approval');
+  for (const id of ready) await seed(id);
+  await stores.refresh();
+  service.codex = { requests: new Map() };
+  service.discussions = { sessions: new Map() };
+  let flows = open();
+  let control = (service.serverControl = serverControl(service));
+  let stopRuntime = startBossRuntime(service, () => flows, true);
+  try {
+    assert.equal(control.status().queueEnabled, false);
+    assert.deepEqual((await queue.read()).entries, []);
+    assert.deepEqual(started, []);
+    assert.equal(control.play().queueEnabled, true);
+    await waitForState(queue, ready[0], 'granted');
+    await until(
+      () => started,
+      (values) => values.length > 0
+    );
+    assert.deepEqual(started, [ready[0]]);
+    assert.equal(await queue.find(pending), undefined);
+
+    control.pause();
+    const task = flows.active.get(ready[0]).task;
+    release.resolve();
+    await task;
+    assert.deepEqual(started, [ready[0]]);
+
+    control.play();
+    await until(
+      () => started,
+      (values) => values.length === 3
+    );
+    assert.deepEqual(started, ready);
+    await flows.active.get(ready[2])?.task;
+
+    stopRuntime();
+    control.close();
+    flows.close();
+    const afterRestart = '20261209-e-after-restart';
+    await seed(afterRestart);
+    await stores.refresh();
+    flows = open();
+    control = service.serverControl = serverControl(service);
+    assert.equal(control.status().queueEnabled, true);
+    stopRuntime = startBossRuntime(service, () => flows, true);
+    await until(
+      () => started,
+      (values) => values.includes(afterRestart)
+    );
+    assert.deepEqual(started, [...ready, afterRestart]);
+    await flows.active.get(afterRestart)?.task;
+  } finally {
+    release.resolve();
+    stopRuntime();
+    control.close();
+    await Promise.allSettled([...flows.active.values()].map(({ task }) => task));
+  }
+});
+
 test('Issue Pause withdraws a queued Start, and Night Run waits for shared capacity', async (t) => {
   const started = [];
   const { queue, stores, open, seed } = await fixture(t, async ({ issue }) => {

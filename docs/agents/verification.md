@@ -534,7 +534,9 @@ regression drains queued prompts through an injected provider while Factory is
 paused and another action is running. It starts no live model work.
 `node --test scripts/boss-run-queue.check.mjs` lets an active block finish while
 Factory is paused, reopens Factory, and verifies that Play fills two Run slots
-from the retained requests.
+from the retained requests. It also starts with an empty Boss Run queue and
+verifies that Play starts eligible header issues, skips issues requiring approval,
+and refills a slot when an issue finishes.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
 before sending through Project Discuss. Its repair check runs the preceding Discuss
 and Night Run scenarios in the same browser session.

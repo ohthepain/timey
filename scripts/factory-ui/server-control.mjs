@@ -61,15 +61,15 @@ function allowedWhilePaused(phase, path, input) {
 }
 
 function savedMode(path) {
-  if (!existsSync(path)) return 'running';
-  const { mode } = readJson(path);
+  if (!existsSync(path)) return { mode: 'running', queueEnabled: false };
+  const { mode, queueEnabled = false } = readJson(path);
   requireThat(['running', 'paused'].includes(mode), 'Invalid saved Factory mode.');
-  return mode;
+  return { mode, queueEnabled: queueEnabled === true };
 }
 
 export function serverControl(service, restart) {
   const modePath = join(service.root, '.issues', 'factory-ui', 'server-mode.json');
-  let mode = savedMode(modePath);
+  let { mode, queueEnabled } = savedMode(modePath);
   let localPhase = 'idle',
     error = null;
   let tickFailure;
@@ -116,6 +116,7 @@ export function serverControl(service, restart) {
       autoRestart: service.autoRestart?.status() ?? null,
       phase: currentPhase(),
       mode,
+      queueEnabled,
       restartPhase: restartPhase(),
       error: restartError(),
       supported: Boolean(restart) && service.reviewMode !== 'preview',
@@ -123,24 +124,25 @@ export function serverControl(service, restart) {
       pid: process.pid,
     };
   }
-  function changeMode(next) {
+  function changeMode(next, enableQueue = queueEnabled) {
     requireThat(service.reviewMode !== 'preview', 'Control Factory from the live server.');
     if (restartPhase()) return status();
     service.ownServer();
-    if (mode !== next) saveMode(next);
+    if (mode !== next || queueEnabled !== enableQueue) saveMode(next, enableQueue);
     localPhase = 'idle';
     service.flowChanges?.notify('actions');
     return status();
   }
   function play() {
-    const state = changeMode('running');
+    const state = changeMode('running', true);
     if (state.phase === 'idle') service.wakeBossRunQueue?.();
     return state;
   }
-  function saveMode(next) {
+  function saveMode(next, enableQueue) {
     mkdirSync(dirname(modePath), { recursive: true });
-    writeJson(modePath, { mode: next });
+    writeJson(modePath, { mode: next, queueEnabled: enableQueue });
     mode = next;
+    queueEnabled = enableQueue;
   }
   function pauseForDeployment() {
     requireThat(service.reviewMode !== 'preview', 'Drain Factory from the live server.');
