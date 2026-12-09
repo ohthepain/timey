@@ -1,7 +1,7 @@
 import { retainedContentReferences } from '../project-asset-retained-content.mjs';
 import { randomUUID } from 'node:crypto';
 import { artifactLocationKey, inputDigest } from './coordination.mjs';
-import { claimUploadDeletion, settleUploadDeletion } from './asset-claims.mjs';
+import { claimUploadDeletion, settleUploadDeletion, uploadKey } from './asset-claims.mjs';
 import {
   assetIdentity,
   collectAssetReferences,
@@ -135,7 +135,13 @@ function retiredOwners(scopes) {
     kind === 'record' || kind === 'record-payload' ? records.has(id) : kind.startsWith('receipt') && receipts.has(id);
 }
 
-async function queueReleasedAsset(registry, { operationId, retired, retained }, { ref, stores }) {
+async function queueUpload(registry, store, ref, queuedUploads) {
+  const upload = await store.describeUpload(ref);
+  await registry.registerArtifactUpload(upload, { released: true });
+  queuedUploads?.add(uploadKey(upload));
+}
+
+async function queueReleasedAsset(registry, { operationId, retired, retained, queuedUploads }, { ref, stores }) {
   const remote = stores.filter(({ kind }) => kind === 's3');
   if (!remote.length) return false;
   const references = await registry.list('asset-references/' + assetIdentity(ref) + '/');
@@ -149,13 +155,12 @@ async function queueReleasedAsset(registry, { operationId, retired, retained }, 
     });
   }
   if (retained.has(ref.sha256) || released.length !== references.length) return false;
-  for (const store of remote)
-    await registry.registerArtifactUpload(await store.describeUpload(ref), { released: true });
+  for (const store of remote) await queueUpload(registry, store, ref, queuedUploads);
   return true;
 }
 
-export async function queueReleasedIssueAssets(registry, { operationId, scopes, retained }, removals) {
-  const selection = { operationId, retired: retiredOwners(scopes), retained };
+export async function queueReleasedIssueAssets(registry, { operationId, scopes, retained, queuedUploads }, removals) {
+  const selection = { operationId, retired: retiredOwners(scopes), retained, queuedUploads };
   let queued = 0;
   for (let offset = 0; offset < removals.length; offset += sweepBatch) {
     const grouped = Map.groupBy(removals.slice(offset, offset + sweepBatch), ({ ref }) => assetIdentity(ref));
@@ -173,7 +178,7 @@ export async function queueReleasedIssueAssets(registry, { operationId, scopes, 
   return queued;
 }
 
-export async function queueIndexedIssueAssets(project, candidates) {
+export async function queueIndexedIssueAssets(project, candidates, queuedUploads) {
   const registry = project.assetUploadRegistry();
   const counts = await project.records.assetCounts(
     candidates.map(([sha256, bytes]) => assetIdentity({ sha256, bytes }))
@@ -184,10 +189,7 @@ export async function queueIndexedIssueAssets(project, candidates) {
     const results = await Promise.allSettled(
       ready.slice(offset, offset + sweepBatch).map(async ([sha256, bytes, , locations, purpose]) => {
         const stores = locations.map((id) => project.artifactStores.get(id)).filter((store) => store?.kind === 's3');
-        for (const store of stores)
-          await registry.registerArtifactUpload(await store.describeUpload({ sha256, bytes, purpose }), {
-            released: true,
-          });
+        for (const store of stores) await queueUpload(registry, store, { sha256, bytes, purpose }, queuedUploads);
         return stores.length > 0;
       })
     );
@@ -293,7 +295,25 @@ async function sweep(project, registry, stores, { now, session, onProgress, only
   return removeClaimedUploads(project, registry, ready, onProgress);
 }
 
-const activeSweeps = new WeakSet();
+async function sweepReleased(project, registry, stores, { keys, session }) {
+  if (!(await cleanupGateOpen(project))) throw Error('S3 cleanup is waiting for a project storage operation.');
+  const indexed = Boolean((await project.coordination.get(retentionIndexPolicyKey))?.value.required);
+  let removed = 0;
+  for (let offset = 0; offset < keys.length; offset += sweepLimit) {
+    const records = await Promise.all(keys.slice(offset, offset + sweepLimit).map((key) => registry.get(key)));
+    const candidates = records.filter((entry) => entry?.value.released);
+    if (!candidates.length) continue;
+    const claimed = await claimAvailableUploads(registry, stores, candidates, { runnerId: project.runnerId, session });
+    const retained = await recheckClaims(project, registry, claimed, indexed);
+    if (!retained) throw Error('S3 cleanup is waiting for a project storage operation.');
+    removed += await removeClaimedUploads(project, registry, await readyUploads(registry, claimed, retained));
+    if (claimed.length < candidates.length)
+      throw Error('Some S3 objects are still in use or claimed by another runner. Cleanup will retry.');
+  }
+  return removed;
+}
+
+const activeSweeps = new WeakMap();
 
 export async function collectS3Uploads(
   project,
@@ -302,9 +322,21 @@ export async function collectS3Uploads(
 ) {
   const stores = s3Stores(project);
   if (!stores.length || activeSweeps.has(registry)) return 0;
-  activeSweeps.add(registry);
+  const pending = sweep(project, registry, stores, { now, session, onProgress, only, authorize });
+  activeSweeps.set(registry, pending);
   try {
-    return await sweep(project, registry, stores, { now, session, onProgress, only, authorize });
+    return await pending;
+  } finally {
+    activeSweeps.delete(registry);
+  }
+}
+
+export async function collectReleasedUploads(project, registry, { keys, session }) {
+  while (activeSweeps.has(registry)) await activeSweeps.get(registry).catch(() => {});
+  const pending = sweepReleased(project, registry, s3Stores(project), { keys, session });
+  activeSweeps.set(registry, pending);
+  try {
+    return await pending;
   } finally {
     activeSweeps.delete(registry);
   }

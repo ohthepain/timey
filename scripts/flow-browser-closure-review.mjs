@@ -8,6 +8,7 @@ import {
   withEarlierClosureDate,
 } from './flow-browser-closure-review-fixture.mjs';
 import { removeBrowserIssue } from './flow-browser-fixture.mjs';
+import { confirmPermanentDelete, permanentDeleteAction } from './flow-browser-permanent-delete.mjs';
 import { withBrowserScenarioFixture } from './flow-browser-scenario-fixture.mjs';
 
 const noEvidence = 'No verified behaviors were recorded for this closure.';
@@ -137,15 +138,10 @@ async function archiveAndDelete(page, issue) {
   await row.check();
   await frame.getByRole('button', { name: 'Delete selected', exact: true }).click();
   const deletion = frame.getByRole('dialog', { name: 'Permanently delete selected issues' });
-  await deletion.getByRole('button', { name: 'Delete permanently', exact: true }).click();
-  const dismiss = deletion.getByRole('button', { name: 'Dismiss', exact: true });
-  await dismiss.waitFor({ timeout: 60_000 });
-  assert.equal(
-    await deletion.getByRole('status').innerText(),
-    'Deleted 1 issue.',
-    await deletion.locator('#delete-issues-details').innerText()
-  );
-  await dismiss.click();
+  await confirmPermanentDelete(page, deletion);
+  const action = await permanentDeleteAction(page, issue.title, 'completed');
+  await action.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+  await action.close();
   await row.waitFor({ state: 'detached' });
 }
 

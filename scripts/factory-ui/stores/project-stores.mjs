@@ -1,5 +1,5 @@
 import { bossRunQueue } from '../boss-run-queue.mjs';
-import { groupChildScopes } from '../issue-group.mjs';
+import { groupChildScopes, groupReportMetadata } from '../issue-group-metadata.mjs';
 import { mergedDelivery } from '../merged-issue.mjs';
 import { retainedBranchNumberFloor } from '../issue-numbers.mjs';
 import { randomUUID } from 'node:crypto';
@@ -20,7 +20,6 @@ import { captureFlowGenerations, installSnapshot, readSnapshot, snapshotIssueInd
 import { moveIssue, moveProjectStore } from './migrations.mjs';
 import { deleteIssue, pauseProposalDelete, resumeDelete } from './deletion.mjs';
 import {
-  groupReportMetadata,
   planSequentialActivation,
   planSequentialEdit,
   planSequentialPublication,
@@ -684,7 +683,6 @@ export function createProjectStores({
           );
           return { records, membership, gate: await view.coordination.get('project/migration') };
         });
-        this.coordination.requireGate(state.gate);
         const locations = new Set(state.records.map((record) => storagePair(record)));
         assertStoreState(
           locations.size === 1,
@@ -698,21 +696,21 @@ export function createProjectStores({
           'STORE_UNSUPPORTED',
           'This Issue Store and Coordination Store cannot move a sub-issue in one transaction.'
         );
+        const expected = [
+          ...new Map(
+            [
+              { key: 'project/migration', revision: state.gate?.revision ?? null },
+              ...state.records.flatMap(({ expected }) => expected),
+              ...state.membership.expected,
+            ].map((condition) => [condition.key, condition])
+          ).values(),
+        ];
+        const writes = [...state.records.flatMap(({ writes }) => writes), ...state.membership.writes];
+        this.coordination.requireGate(state.gate, undefined, expected, writes);
         await provider.commitGroup({
           reports: state.records.map(({ report }) => report),
           operationId,
-          coordination: {
-            expected: [
-              ...new Map(
-                [
-                  { key: 'project/migration', revision: state.gate?.revision ?? null },
-                  ...state.records.flatMap(({ expected }) => expected),
-                  ...state.membership.expected,
-                ].map((condition) => [condition.key, condition])
-              ).values(),
-            ],
-            writes: [...state.records.flatMap(({ writes }) => writes), ...state.membership.writes],
-          },
+          coordination: { expected, writes },
         });
         await this.refresh({ issueIds: edits.map(({ issueId }) => issueId) });
       },
@@ -762,7 +760,6 @@ export function createProjectStores({
         );
         assertStoreState(!claim, 'STORE_CLAIMED', 'Another runner or attempt owns this issue.');
         assertStoreState(!merged(current.flow), 'STORE_MERGED', 'This merged issue is read-only.');
-        this.coordination.requireGate(gate);
         const expected = new Map([
           [catalog.key, { key: catalog.key, revision: catalog.revision }],
           [flowKey(issueId), { key: flowKey(issueId), revision: current.flowRevision }],
@@ -787,6 +784,8 @@ export function createProjectStores({
           claimAdmission: true,
           publicationStarted: true,
         };
+        const writes = [{ key, value }, ...membership.writes];
+        this.coordination.requireGate(gate, undefined, [...expected.values()], writes);
         let issue;
         try {
           issue = await provider.commit({
@@ -795,7 +794,7 @@ export function createProjectStores({
             location: input.location,
             expectedRevision: request.expectedRevision,
             operationId: operationId + '/atomic',
-            coordination: { expected: [...expected.values()], writes: [{ key, value }, ...membership.writes] },
+            coordination: { expected: [...expected.values()], writes },
           });
         } catch (error) {
           let saved;
@@ -933,13 +932,13 @@ export function createProjectStores({
         if (operation) return confirmedFlowSave(this.coordination, operation, record, inputHash);
         const unchanged = validateFlowSave(record, flow, expectedRevision, purpose);
         requireFlowSaveClaim(issueId, claim, owner);
-        this.coordination.requireGate(gate);
         const saved = flowSaveTransaction(
           { ...state, unchanged, key, claimKey, operationId },
           input,
           inputHash,
           this.runnerId
         );
+        this.coordination.requireGate(gate, undefined, saved.transaction.expected, saved.transaction.writes);
         try {
           await this.records.commit(saved.transaction);
         } catch (error) {

@@ -210,17 +210,8 @@ export function closureReviewSteps({ historical, repeat, earlier, boss }, eviden
       'delete',
       'Select Delete permanently.',
       '#delete-issues-confirm',
-      'Factory confirms deletion.',
-      (root) => text(root, '#delete-issues-status') === 'Deleted 1 issue.',
-      'click',
-      true
-    ),
-    action(
-      'dismiss-deletion',
-      'Select Dismiss.',
-      '#delete-issues-dismiss',
-      'The deletion dialog closes.',
-      (root) => !find(root, '#delete-issues[open]'),
+      'Factory accepts the request, closes the dialog, and removes the issue from the list.',
+      (root) => !find(root, '#delete-issues[open]') && !find(root, selectRepeat),
       'click',
       true
     ),

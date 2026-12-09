@@ -2,7 +2,8 @@ import { invalidateBlocks, requestBlock } from '../flow-block-data.mjs';
 import { detachedGroupMetadata, groupChildren, groupMaster, restoreGroupWording } from '../issue-group.mjs';
 import { changedMetadata } from '../issue-report-storage.mjs';
 import { assertStoreState } from './coordination.mjs';
-import { groupReportMetadata, planSequentialReports } from './sequential-membership.mjs';
+import { groupReportMetadata } from '../issue-group-metadata.mjs';
+import { planSequentialReports } from './sequential-membership.mjs';
 
 function groupReport({ id, report, memberships }) {
   return { ...groupReportMetadata(report), id, content: report, memberships };
