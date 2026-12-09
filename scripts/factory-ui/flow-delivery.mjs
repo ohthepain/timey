@@ -6,6 +6,7 @@ import { bossCloseRecovery, recoverBossProof } from './boss-recovered-proof.mjs'
 import { closureBrowserBehaviors } from './closure-review.mjs';
 import { closeDeliveryTree } from './close-delivery-trees.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
+import { contributionOrigin } from './boss-batches.mjs';
 import { requireStackedProof, stackedMaster } from './stacked-master.mjs';
 import { activeGroupRequest } from './flow-group-scope.mjs';
 import { groupChildren, singleRunMaster } from './issue-group.mjs';
@@ -764,7 +765,7 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
     'The final Boss batch PR no longer matches its delivery receipt.'
   );
   const pr = await lookupFlowPR(provider, workspace.branch, merged.pr);
-  const contributionBranch = batch.carriedFrom?.branch ?? batch.branch;
+  const { branch: contributionBranch } = contributionOrigin(batch, contribution);
   requireThat(
     pr?.merged_at &&
       pr.merge_commit_sha === contribution.revision &&

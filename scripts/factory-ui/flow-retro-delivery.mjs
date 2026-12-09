@@ -3,6 +3,7 @@ import { bossDeliveryTiming, recordedBossSlotWait } from './flow-merge-timing.mj
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
+import { contributionOrigin } from './boss-batches.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { deliveryTarget, mergeAttempts } from './flow-block-data.mjs';
 import { digest, git, requireThat } from './common.mjs';
@@ -171,7 +172,7 @@ function contributionHistory(root, flow, issueId, batch, expected) {
   const { head, tree = localDeliveryIdentity(root, head)?.tree } = expected;
   const { pr, revision } = expected;
   const contribution = { issueId, batchIssueId, pr, head, revision, tree };
-  const receiptBatchIssueId = batch.carriedFrom?.issue ?? batchIssueId;
+  const { issue: receiptBatchIssueId } = contributionOrigin(batch, expected);
   const entry = deliveryHistory(root, flow, { ...expected, tree, batchIssueId: receiptBatchIssueId }, contribution);
   return {
     ...entry,

@@ -1,7 +1,10 @@
 window.createIssueFolderDrag = ({ list, canMove, move, dragging }) => {
   let issueId = null;
   let target = null;
+  let batchOnly = false;
   const payload = 'application/x-timey-issue';
+  const batchDrop = '[data-issue-boss-batch-drop]';
+  const allDrops = `${batchDrop}, [data-issue-folder-drop], [data-issue-master-drop], [data-issue-night-drop]`;
 
   function clearTarget() {
     target?.classList.remove('issue-folder-drop-active');
@@ -12,22 +15,25 @@ window.createIssueFolderDrag = ({ list, canMove, move, dragging }) => {
     clearTarget();
     if (!issueId) return;
     issueId = null;
+    batchOnly = false;
     dragging(null);
   }
 
   function destination(event) {
-    const row = event.target.closest('[data-issue-folder-drop], [data-issue-master-drop], [data-issue-night-drop]');
+    const row = event.target.closest(batchOnly ? batchDrop : allDrops);
     return row && list.contains(row) ? row : null;
   }
 
   list.addEventListener('dragstart', (event) => {
-    const row = event.target.closest('[data-issue][draggable="true"]');
+    const row = event.target.closest('[draggable="true"]:is([data-issue], [data-boss-batch-drag-issue])');
     if (!row) return;
-    if (!canMove(row.dataset.issue)) {
+    const id = row.dataset.bossBatchDragIssue ?? row.dataset.issue;
+    if (!canMove(id)) {
       event.preventDefault();
       return;
     }
-    issueId = row.dataset.issue;
+    issueId = id;
+    batchOnly = Boolean(row.dataset.bossBatchDragIssue);
     event.dataTransfer.clearData();
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData(payload, issueId);

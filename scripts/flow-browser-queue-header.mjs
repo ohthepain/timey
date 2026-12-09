@@ -27,6 +27,9 @@ const fixture = [
     nickname,
     state: 'backlog',
     request_type: 'feature',
+    ...(number === 143 && {
+      github_issue: { workflow: true, id: 'I_queue_header', number, repository: 'fixture/timey', state: 'open' },
+    }),
   });
   return { id, number, nickname, report: '---\n' + metadata + '---\n\nQueue header fixture.\n' };
 });
@@ -73,11 +76,17 @@ function queueRows(strip) {
     links.map((link) => {
       const style = getComputedStyle(link);
       const background = getComputedStyle(link.closest('#factory-queue-strip').parentElement).backgroundColor;
+      const title = link.querySelector('[data-queue-title]');
+      const nickname = title.querySelector('[data-queue-nickname]');
+      const status = link.querySelector('[data-queue-status]');
+      const logo = title.querySelector('svg[aria-label="GitHub issue"]');
       return {
         id: new URL(link.href).searchParams.get('issue'),
         number: link.querySelector('[data-queue-number]').innerText,
-        nickname: link.querySelector('[data-queue-nickname]').innerText,
-        status: link.querySelector('[data-queue-status]').innerText,
+        nickname: nickname.innerText,
+        status: status.innerText,
+        statusOnLeft: status.getBoundingClientRect().right <= title.getBoundingClientRect().left,
+        githubLogoAfterTitle: logo ? logo.getBoundingClientRect().left >= nickname.getBoundingClientRect().right : null,
         color: style.borderTopColor,
         width: style.borderTopWidth,
         style: style.borderTopStyle,
@@ -130,6 +139,7 @@ async function observeScroll(page, strip, screenshot) {
       };
     });
   const start = await geometry();
+  assert.equal(start.scrollLeft, 0);
   assert.ok(start.sameRow);
   assert.ok(start.scrollWidth > start.clientWidth && start.lastRight > start.right);
   await strip.hover();
@@ -154,9 +164,11 @@ async function observeBatchName(page, strip, screenshot) {
   await screenshot('queue-header-hover');
   await page.mouse.move(0, 0);
   await tooltip.waitFor({ state: 'hidden' });
-  // Shift+Tab reaches the first tile from the second without using the pointer.
-  await strip.getByRole('link').nth(1).focus();
-  await page.keyboard.press('Shift+Tab');
+  await strip
+    .getByRole('link')
+    .nth(fixture.length - 2)
+    .focus();
+  await page.keyboard.press('Tab');
   await tooltip.waitFor();
   assert.equal(await tile.evaluate((link) => document.activeElement === link), true);
   const focus = await tooltip.innerText();
@@ -201,13 +213,18 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     assert.deepEqual(
       darkRows.map(({ id, number, nickname, status }) => ({ id, number, nickname, status })),
       fixture
-        .toSorted((a, b) => a.number - b.number)
+        .toSorted((a, b) => b.number - a.number)
         .map(({ id, number, nickname }) => ({
           id,
           number: '#' + number,
           nickname,
           status: number === 101 ? 'Waiting for Run slot' : 'New',
         }))
+    );
+    assert.ok(darkRows.every(({ statusOnLeft }) => statusOnLeft));
+    assert.deepEqual(
+      darkRows.map(({ githubLogoAfterTitle }) => githubLogoAfterTitle),
+      darkRows.map(({ id }) => (id === issueId(143) ? true : null))
     );
     const dark = verifyOutlines(darkRows);
     await screenshot('queue-header-dark');
@@ -216,12 +233,13 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
 
     await page.emulateMedia({ colorScheme: 'light' });
     const light = verifyOutlines(await queueRows(strip));
-    assert.notEqual(light.background, dark.background);
-    assert.deepEqual([light.delivery, light.workspace], [dark.delivery, dark.workspace]);
+    assert.deepEqual(light, dark);
     await screenshot('queue-header-light');
 
+    assert.ok(await strip.evaluate((element) => element.scrollLeft > 0));
     await page.reload();
     await strip.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    assert.equal(await strip.evaluate((element) => element.scrollLeft), 0);
     const refreshed = verifyOutlines(await queueRows(strip));
     assert.deepEqual(refreshed, light);
     const stored = (await coordination.get(boss.key)).value.batches.map(({ id, outlineColor }) => ({

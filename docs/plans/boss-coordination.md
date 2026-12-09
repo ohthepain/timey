@@ -35,6 +35,11 @@ continue to apply to the current PR head and target.
 Boss keeps a batch open until its final Merge takes the delivery slot. A cutoff
 can redirect new assignments to a successor before that happens. When Boss
 grants the final Merge slot, it freezes the batch's membership and proof.
+An operator can assign an issue to a batch before that slot is granted. Boss
+uses the assignment for Work and Merge. The assignment holds final Merge until
+the issue integrates or the operator removes it. Removing an integrated issue
+keeps its original contribution and rebuilds the final Git tree from the
+remaining members. A retained contribution can be added to another open batch.
 A stopped batch keeps its attempt, checkout, and evidence for Retry. Boss can
 deliver another ready batch against the current target while the stopped batch
 waits. A shared blocker, a target hold, or **No new actions** prevents automatic
@@ -50,6 +55,9 @@ queue is already idle, Boss waits for a new delivery cycle. On drain, Boss
 carries the saved contributions into a successor batch and runs the normal
 delivery checks against the current target. The original issue links to its
 successor once Boss creates it.
+Removing a member from pending carryover keeps its historical link in the
+killed batch and excludes it from the successor. If all members are removed,
+Boss skips the successor.
 Reconcile any outstanding GitHub write and close any open final PR before
 killing the batch.
 

@@ -53,7 +53,7 @@ async function verifyMorningCommit(service, remote, scope, commit, id, signal) {
   await invoke('git', ['checkout', '--detach', commit], checkout);
   await invoke('pnpm', ['install', '--frozen-lockfile'], checkout);
   try {
-    await invoke(process.execPath, ['scripts/verify.mjs', '--stack-browser-parts', '--base', commit], checkout);
+    await invoke(process.execPath, ['scripts/verify.mjs', '--base', commit], checkout);
     requireThat(git(checkout, 'rev-parse', 'HEAD') === commit, 'The suite checkout changed revisions.');
     return { passed: true, log };
   } catch (error) {

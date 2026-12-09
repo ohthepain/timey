@@ -1,4 +1,4 @@
-import { mergedDelivery } from '../merged-issue.mjs';
+import { isKilledBossBatch, mergedDelivery } from '../merged-issue.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
@@ -198,12 +198,18 @@ function requireDeletionTarget(current, { expectedRevision, expectedFlowRevision
   );
   if (purpose === 'proposal') requireUnopenedProposal(current, expectedFlowRevision);
   if (purpose === 'open') requireOpenDeletion(current, expectedFlowRevision);
+  if (purpose === 'killed-boss-batch') requireKilledBatchDeletion(current, expectedFlowRevision);
   if (purpose !== 'archive') requireUnmergedDeletion(current.flow);
 }
 
-function requireOpenDeletion(current, expectedFlowRevision, rewinding = false) {
+function requireKilledBatchDeletion(current, expectedFlowRevision) {
+  assertStoreState(isKilledBossBatch(current.flow), 'STORE_CONFLICT', 'Choose an issue for a killed Boss batch.');
+  requireOpenDeletion(current, expectedFlowRevision, true);
+}
+
+function requireOpenDeletion(current, expectedFlowRevision, allowWorkspace = false) {
   assertStoreState(
-    current.location === 'open' && (rewinding || !current.flow?.workspace),
+    current.location === 'open' && (allowWorkspace || !current.flow?.workspace),
     'STORE_CONFLICT',
     'Choose an open issue without a workspace.'
   );
@@ -842,7 +848,7 @@ export async function deleteIssue(
 ) {
   assertStoreState(!owner, 'STORE_BUSY', 'Finish the running attempt before permanently deleting its evidence.');
   assertStoreState(
-    ['archive', 'open', 'pending', 'proposal'].includes(purpose),
+    ['archive', 'killed-boss-batch', 'open', 'pending', 'proposal'].includes(purpose),
     'STORE_INVALID_OPERATION',
     'Choose a valid deletion purpose.'
   );

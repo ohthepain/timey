@@ -1,6 +1,6 @@
 import { batchBranchPrefix } from './boss-batches.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
-import { mergedDelivery } from './merged-issue.mjs';
+import { matchesBossBatch, mergedDelivery } from './merged-issue.mjs';
 
 export const resolutionRequired =
   'Close as Fixed requires Resolved. Confirm delivery to the issue’s target branch first.';
@@ -57,8 +57,6 @@ function confirmedDestination(destination = {}, merge) {
   if (merge.mergeOrigin === 'factory-confirmed' && destination.pr === merge.pr) return destination.branch;
 }
 
-function deliveredContribution(batch, { status, issue, delivery } = {}) {
-  if (status !== 'Delivered') return;
-  if (batch && batch.issue !== issue) return;
-  return delivery;
+function deliveredContribution(batch, contribution = {}) {
+  if (contribution.status === 'Delivered' && matchesBossBatch(batch, contribution)) return contribution.delivery;
 }

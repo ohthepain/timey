@@ -4,6 +4,7 @@ import { resolutionRequired, resolvedStrategyDelivery } from './issue-resolution
 import { individualBossContribution } from './merged-issue.mjs';
 import { bossRunQueue } from './boss-run-queue.mjs';
 import { killBossBatch } from './boss-batch-kill.mjs';
+import { changeBossBatchMembership } from './boss-batch-membership.mjs';
 import { withBatchQueues } from './boss-batches.mjs';
 import { closureReviewDays, closureReviewEntry, markClosureReviewed } from './closure-review.mjs';
 import { approveBossPolicy, assignBossBranch, scheduleBossAssetCleanup } from './boss-policy.mjs';
@@ -241,7 +242,13 @@ function authorize(request, token, port) {
 }
 function handlesOwnIssueState(path, action) {
   if (
-    ['/api/flow-action', '/api/issue-storage-move', '/api/issue-store-recovery', '/api/boss-batch-kill'].includes(path)
+    [
+      '/api/flow-action',
+      '/api/issue-storage-move',
+      '/api/issue-store-recovery',
+      '/api/boss-batch-kill',
+      '/api/boss-batch-membership',
+    ].includes(path)
   )
     return true;
   return path === '/api/issue-discuss-action' && ['create', 'draft', 'settings'].includes(action);
@@ -271,6 +278,7 @@ function ownsLegacyControl(service, { issueId, runId }) {
 
 const pauseSafeActions = {
   '/api/boss-batch-kill': ['kill'],
+  '/api/boss-batch-membership': ['remove'],
   '/api/project-app': ['stop', 'save'],
   '/api/local-notes-action': ['create', 'edit', 'complete', 'delete', 'move', 'discuss', 'link'],
   '/api/markdown-discuss-action': ['create', 'stop', 'draft', 'settings', 'edit-queued', 'remove-queued'],
@@ -305,6 +313,7 @@ const cachedIssueActions = new Set([
 const mergedReadRoutes = new Set([
   ...cachedIssueActions,
   '/api/boss-batch-kill',
+  '/api/boss-batch-membership',
   '/api/issue-store-action',
   '/api/issue-store-recovery',
   '/api/flow-action',
@@ -546,6 +555,7 @@ function mutationIssueIds(service, path, value) {
     intent.issueId,
     intent.input?.issueId,
     value.subIssueId,
+    ...(path === '/api/boss-batch-membership' ? [value.batchIssueId] : []),
     investigationId,
     ...numberedIssueIds(service, value),
     ...arrayValue(value.issueIds),
@@ -651,6 +661,10 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     '/api/boss-batch-kill': () => {
       flows(service);
       return killBossBatch(service, value);
+    },
+    '/api/boss-batch-membership': () => {
+      flows(service);
+      return changeBossBatchMembership(service, value);
     },
     '/api/night-discuss-action': () => nightDiscussAction(service, value),
     '/api/report-discuss-action': () => reportChatAction(service, value),

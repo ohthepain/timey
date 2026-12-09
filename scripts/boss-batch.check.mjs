@@ -19,13 +19,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
-import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
+import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
 import { captureFixture } from './factory-capture-fixture.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 import { retainFlowEvidence } from './factory-ui/stores/flow-evidence.mjs';
 import { resolveIssueStorage } from './factory-ui/stores/settings.mjs';
 import { batchProvider } from './factory-ui/boss-batch-github.mjs';
+import { projectBatchHead } from './factory-ui/boss-batch-isolation.mjs';
 import { batchFinalBranch, sealedBatchMembership, withBatchQueues } from './factory-ui/boss-batches.mjs';
 import { bossExchange, bossMessages } from './factory-ui/boss-chat.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
@@ -54,7 +55,7 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { recoverOwnership } from './factory-ui/stores/recovery.mjs';
 import { createFixerRuntime } from './factory-ui/fixer-runtime.mjs';
-import { bossBrowserChecks, bossStartupCheck, ciSuites, prRepairPaths } from './verify-ci-suites.mjs';
+import { bossBrowserChecks, bossStartupCheck, prRepairPaths } from './verify-ci-suites.mjs';
 import { formatArgs } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 
@@ -1383,7 +1384,6 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
   const checks = fixtureSuiteCommands(checkout, base, changed).map(([name, ...command]) => {
     const log = join(directory, name + '.log');
     writeFileSync(log, 'Disposable verification completed\n');
-    const flowPart = ciSuites[name]?.flowPart;
     const preflight = bossBrowserChecks.some(([check]) => check === name);
     return {
       name,
@@ -1392,7 +1392,9 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
       ...completion,
       ...(command[0] === 'skipped' ? { skipped: true } : { exit: 0 }),
       ...(preflight && { expectedCases: ['fixture scenario'], runnerCommand: command }),
-      ...((flowPart || preflight) && { artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)] }),
+      ...((name === 'browser' || preflight) && {
+        artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)],
+      }),
     };
   });
   const report = {
@@ -1404,7 +1406,6 @@ function passingFullSuite({ head, tree, workspace }, amend = () => {}) {
     invocation: [
       process.execPath,
       fileURLToPath(new URL('./verify.mjs', import.meta.url)),
-      '--stack-browser-parts',
       '--base',
       base,
       '--boss-browser-preflight',
@@ -1427,7 +1428,10 @@ function fixtureBrowserArtifact(directory, name, command, head, tree) {
     candidate: { revision: head, tree },
     command: ['node', ...command.slice(1)],
     passed: true,
-    results: [{ name: 'fixture scenario', passed: true }],
+    results: (name === 'browser' ? flowBrowserSmokeCases : ['fixture scenario']).map((name) => ({
+      name,
+      passed: true,
+    })),
   });
   writeFileSync(path, contents);
   return { path, sha256: digest(contents) };
@@ -1457,9 +1461,7 @@ function fixtureSuiteCommands(checkout, base, changed) {
       : []),
     [bossStartupCheck, process.execPath, '--test', 'scripts/factory-header.check.mjs'],
     ...bossBrowserChecks.map(([name]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--project-issues']),
-    ...Object.entries(ciSuites)
-      .filter(([, { flowPart }]) => flowPart)
-      .map(([name, { flowPart }]) => [name, process.execPath, 'scripts/flow-browser.mjs', '--ci-part=' + flowPart]),
+    ['browser', process.execPath, ...flowBrowserSmokeArgs],
     ['factory', 'pnpm', 'run', 'test:factory'],
     ['typecheck', bin('tsc'), '--noEmit'],
     ['tests', bin('vp'), 'test', 'run'],
@@ -1796,10 +1798,10 @@ const protectedRetryCases = [
     reuses: true,
   },
   {
-    title: 'reruns when a browser shard loses its results artifact',
+    title: 'reruns when the browser smoke check loses its results artifact',
     beforeRetry(_t, { report }) {
       const { checks } = JSON.parse(readFileSync(report.path, 'utf8'));
-      rmSync(checks.find(({ name }) => ciSuites[name]?.flowPart).artifacts[0].path);
+      rmSync(checks.find(({ name }) => name === 'browser').artifacts[0].path);
     },
   },
   {
@@ -5277,6 +5279,67 @@ test('preparing a deferred Boss contribution preserves its original delivery and
       replacement: next.issue,
     })
   );
+});
+
+test('Boss projects the exact edited membership while preserving the original Git contributions', async (t) => {
+  const f = await fixture(t);
+  const { root } = f;
+  const base = git(root, 'rev-parse', 'HEAD');
+  git(root, 'switch', '-c', 'boss/batch/local');
+  const removed = addChange(root, 'removed.txt');
+  const retained = addChange(root, 'retained.txt');
+  git(root, 'switch', '-c', 'boss/batch/original', base);
+  const imported = addChange(root, 'imported.txt');
+  const batch = generateBatch('local', {
+    tip: retained,
+    sealedAt: undefined,
+    membershipEdited: true,
+    included: {
+      retained: { pr: 2, head: retained, revision: retained },
+      imported: {
+        pr: 3,
+        head: imported,
+        revision: imported,
+        importedFrom: 'boss/batch/original',
+        importedIssue: 'origin',
+      },
+    },
+  });
+  const { head, conflict } = projectBatchHead(root, batch, base);
+
+  assert.equal(conflict, undefined);
+  assert.deepEqual(git(root, 'diff', '--name-only', base, head).split('\n'), ['imported.txt', 'retained.txt']);
+  assert.equal(git(root, 'show', removed + ':removed.txt'), 'removed.txt');
+  assert.equal(git(root, 'rev-parse', 'boss/batch/local'), retained);
+  assert.equal(git(root, 'rev-parse', 'boss/batch/original'), imported);
+  const world = repositoryWorld(root);
+  world.refs.set(batch.branch, retained);
+  world.refs.set('boss/batch/original', imported);
+  await f.boss.update((record) => {
+    record.batches = [batch];
+  });
+  const checkout = join(root, '.issues', batch.issue);
+  git(root, 'worktree', 'add', checkout, batch.branch);
+  const result = await runMerge(
+    f,
+    world,
+    { issue: batch.issue, checkout, base, branch: batch.branch },
+    'deliver-edits',
+    [],
+    { batch }
+  );
+  assert.equal(git(root, 'diff', '--name-only', base, result.result.revision), 'imported.txt\nretained.txt');
+  const flow = {
+    target: { branch: target },
+    blocks: [],
+    merged: { pr: 1, revision: imported, batch: { issue: 'origin' } },
+  };
+  const moved = await f.boss.contribution('imported');
+  assert.equal(moved.issue, batch.issue);
+  assert.equal(moved.sourceIssue, 'origin');
+  assert.equal(mergedIssueState(flow, { ...moved, status: 'Integrated' }).batchDeliveryPending, true);
+  assert.equal(mergedIssueState(flow, moved).batchDeliveryPending, false);
+  assert.equal(resolvedDelivery(flow, moved).revision, result.result.revision);
 });
 
 export function registerBossBatchChecks(part) {

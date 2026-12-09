@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
-import { prepareBatchWorkspace } from './factory-ui/boss-batch-flow.mjs';
-import { bossBatchTarget } from './factory-ui/boss-batches.mjs';
+import { prepareBatchWorkspace, publishBatchIssue } from './factory-ui/boss-batch-flow.mjs';
+import { bossBatchTarget, killBatchMembership } from './factory-ui/boss-batches.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { git } from './factory-ui/common.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -18,6 +18,8 @@ const contributions = Array.from({ length: 101 }, (_, index) => ({
   pr: [123, 124, 124][index],
 }));
 const regularIssue = contributions.at(-1);
+const detachable = contributions.at(-2);
+const unassigned = { id: '20261203-boss-batch-unassigned', title: 'Unassigned contribution', number: 9201 };
 const savedMergeSettings = { label: 'Saved batch Merge name', lane: 1 };
 
 async function fixtureNumbers(coordination, catalog) {
@@ -31,7 +33,7 @@ async function seedBatch(service, project) {
   await ensureProjectStores(service);
   const stores = registeredProjectStores(project);
   const { storeId, artifactStoreId } = resolveIssueStorage(project);
-  const included = [batch, ...contributions];
+  const included = [batch, ...contributions, unassigned];
   assert.equal(stores.records.id, storeId, 'The fixture needs one local store for reports and Coordination.');
   const reports = included.map(({ id, title }) => ({
     issueId: id,
@@ -75,6 +77,11 @@ async function seedBatch(service, project) {
     base: git(project, 'rev-parse', 'HEAD'),
   };
   await service.flows.store.save(regularFlow, regularFlow.revision);
+  for (const { id } of [detachable, unassigned]) {
+    const assignedFlow = service.flows.read(service.flows.selected(id));
+    assignedFlow.destination = { branch: bossBatchTarget };
+    await service.flows.store.save(assignedFlow, assignedFlow.revision);
+  }
 }
 
 async function observeContributionPRs(page, screenshot) {
@@ -130,6 +137,70 @@ async function checkBatchMergeSettings(page, service) {
   assert.deepEqual({ label: saved.label, lane: saved.lane, prompt: saved.prompt }, { ...savedMergeSettings, prompt });
 }
 
+const membershipResponse = (page) =>
+  page.waitForResponse((response) => response.url().endsWith('/api/boss-batch-membership'));
+
+function removeFromBatch(page, { number, title }) {
+  return page.getByRole('button', { name: `Remove #${number} ${title} from batch`, exact: true });
+}
+
+async function confirmBatchRemoval(page, button, expectedPrompt) {
+  let prompt;
+  page.once('dialog', (confirmation) => {
+    prompt = confirmation.message();
+    return confirmation.accept();
+  });
+  const [response] = await Promise.all([membershipResponse(page), button.click()]);
+  assert.ok(response.ok(), await response.text());
+  await button.waitFor({ state: 'detached' });
+  if (expectedPrompt) assert.match(prompt, expectedPrompt);
+}
+
+async function checkBatchMembershipControls(page, service, boss) {
+  const before = await service.projectStores.readIssue(unassigned.id);
+  const source = page.locator(`#issue-list [data-issue="${unassigned.id}"][draggable="true"]`);
+  const destination = page.locator(`#issue-list [data-issue-boss-batch-drop="${batch.id}"]`);
+  await Promise.all([source.waitFor(), destination.waitFor()]);
+  const [added] = await Promise.all([membershipResponse(page), source.dragTo(destination)]);
+  assert.ok(added.ok(), await added.text());
+  await page
+    .locator('#assigned-batch-issues-list')
+    .getByRole('link', { name: /Unassigned contribution/ })
+    .waitFor();
+  const membership = await boss.batch(batch.id);
+  assert.ok(membership.manualAssignments.includes(unassigned.id));
+  assert.equal(membership.included[unassigned.id], undefined);
+
+  const remove = removeFromBatch(page, unassigned);
+  const prompt = page.waitForEvent('dialog');
+  const click = remove.click();
+  const dialog = await prompt;
+  assert.match(dialog.message(), /issue and its progress will be kept/i);
+  await dialog.dismiss();
+  await click;
+  assert.ok((await boss.batch(batch.id)).manualAssignments.includes(unassigned.id));
+
+  await confirmBatchRemoval(page, remove);
+  assert.ok(!(await boss.batch(batch.id)).manualAssignments?.includes(unassigned.id));
+  const after = await service.projectStores.readIssue(unassigned.id);
+  assert.deepEqual({ report: after.report, flow: after.flow }, { report: before.report, flow: before.flow });
+}
+
+async function checkIntegratedRemoval(page, boss) {
+  const saved = (await boss.batch(batch.id)).included[detachable.id];
+  const remove = removeFromBatch(page, detachable);
+  await confirmBatchRemoval(page, remove);
+  assert.equal((await boss.contribution(detachable.id)).status, 'Removed from batch');
+
+  const source = page.locator(`#issue-list [data-issue="${detachable.id}"][draggable="true"]`);
+  const destination = page.locator(`#included-issues[data-issue-boss-batch-drop="${batch.id}"] #included-issues-title`);
+  const [added] = await Promise.all([membershipResponse(page), source.dragTo(destination)]);
+  assert.ok(added.ok(), await added.text());
+  await remove.waitFor();
+  assert.deepEqual((await boss.batch(batch.id)).included[detachable.id], saved);
+  assert.equal((await boss.contribution(detachable.id)).status, 'Integrated');
+}
+
 async function checkKillBatch(page, service, boss, screenshot) {
   const stores = service.projectStores;
   const attempt = 'interrupted-final-merge';
@@ -159,6 +230,8 @@ async function checkKillBatch(page, service, boss, screenshot) {
   const { successorIssueId } = await response.json();
   assert.equal(successorIssueId, null, 'Kill must not immediately create a successor batch.');
   await page.getByText('Its contributions are waiting for the next queue drain.').waitFor();
+  const queueStatus = page.locator(`#factory-queue-strip [data-queue-issue="${batch.id}"] [data-queue-status]`);
+  assert.equal(await queueStatus.innerText(), 'Killed');
   assert.equal(await page.getByRole('link', { name: 'Open the successor batch', exact: true }).count(), 0);
   assert.equal(await kill.isVisible(), false);
   assert.equal(await page.getByRole('button', { name: '■ Stop', exact: true }).isVisible(), false);
@@ -171,6 +244,19 @@ async function checkKillBatch(page, service, boss, screenshot) {
   await checkRepeatedKill(page, response, successorIssueId);
   await boss.checkpoint();
   assert.equal((await boss.batch(batch.id)).killed.successorIssueId, null);
+  const excluded = detachable;
+  await confirmBatchRemoval(page, removeFromBatch(page, excluded));
+  await page
+    .locator('#included-issues-list')
+    .getByRole('link', { name: `#${regularIssue.number} ${regularIssue.title}`, exact: true })
+    .waitFor();
+  await page
+    .locator('#previously-included-issues-list')
+    .getByRole('link', { name: `#${excluded.number} ${excluded.title}`, exact: true })
+    .waitFor();
+  assert.deepEqual((await boss.batch(batch.id)).included[excluded.id], previous.included[excluded.id]);
+  assert.ok(await stores.readIssue(excluded.id));
+  assert.equal((await boss.contribution(excluded.id)).status, 'Removed from batch');
   await screenshot('boss-batch-killed');
   await page.goto('/?issue=' + regularIssue.id);
   await page
@@ -178,9 +264,73 @@ async function checkKillBatch(page, service, boss, screenshot) {
     .waitFor();
   assert.equal(await page.getByRole('link', { name: /^Integrated · Boss batch/ }).count(), 0);
   const carried = await checkNextDrain(boss);
-  assert.deepEqual(carried.included, previous.included);
+  const expected = { ...previous.included };
+  delete expected[excluded.id];
+  assert.deepEqual(carried.included, expected);
   assert.equal((await boss.contribution(regularIssue.id)).issue, carried.issue);
   await checkSuccessorWorkspace(service.root, carried, previous.tip);
+  await checkHistoricalCarryoverRemoval(page, service, boss, carried);
+  await checkKilledBatchDeletion(page, service, boss);
+}
+
+async function checkKilledBatchDeletion(page, service, boss) {
+  const { root, flows, projectStores: stores } = service;
+  const { branch, tip, included } = await boss.batch(batch.id);
+  const checkout = join(root, '.issues/issue-work', batch.id);
+  git(root, 'worktree', 'add', '-b', branch, checkout, tip);
+  const draft = join(checkout, 'uncommitted-batch-repair.txt');
+  writeFileSync(draft, 'Keep this unfinished repair.\n');
+  const issue = flows.selected(batch.id);
+  const flow = flows.read(issue);
+  flow.workspace = { branch, base: tip, checkout };
+  await flows.store.save(flow, flow.revision);
+  const before = await stores.readIssue(regularIssue.id);
+
+  await page.reload();
+  await page.locator('#delete-issue').click();
+  const dialog = page.getByRole('dialog', { name: 'Permanently delete issue' });
+  await dialog.getByText(/keeps its member issues, branches, and checkouts/).waitFor();
+  assert.equal(await dialog.getByText(/Rewind before deletion/).count(), 0);
+  await dialog.locator('#folder-delete-dismiss').click();
+  assert.ok(await stores.readIssue(batch.id));
+
+  await page.locator('#delete-issue').click();
+  await dialog.locator('#folder-delete-confirm').click();
+  await dialog.getByText('Deleted 1 issue.', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  assert.equal((await stores.coordination.get('catalog/' + batch.id)).value.state, 'deleted');
+  assert.equal(existsSync(join(root, '.issues', batch.id + '.md')), false);
+  const after = await stores.readIssue(regularIssue.id);
+  assert.deepEqual({ report: after.report, flow: after.flow }, { report: before.report, flow: before.flow });
+  assert.deepEqual((await boss.batch(batch.id)).included, included);
+  assert.equal(git(root, 'rev-parse', branch), tip);
+  assert.equal(readFileSync(draft, 'utf8'), 'Keep this unfinished repair.\n');
+}
+
+async function checkHistoricalCarryoverRemoval(page, service, boss, carried) {
+  await boss.update((target) => {
+    const successor = target.batches.find(({ id }) => id === carried.id);
+    killBatchMembership(target, successor, boss.store.now());
+  });
+  await publishBatchIssue(
+    service.flows,
+    { target: bossBatchTarget, remote: 'origin' },
+    await boss.batch(carried.issue)
+  );
+  const { number } = await service.projectStores.readIssue(carried.issue);
+  await page.goto('/?issue=' + batch.id);
+  await page.getByRole('heading', { name: 'Previously included issues', exact: true }).waitFor();
+  const successorStatus = page.locator(
+    `#factory-queue-strip [data-queue-issue="${carried.issue}"] [data-queue-status]`
+  );
+  assert.equal(await successorStatus.innerText(), 'Killed');
+  assert.equal(await page.getByRole('heading', { name: 'Included issues', exact: true }).isVisible(), false);
+  const remove = removeFromBatch(page, regularIssue);
+  await confirmBatchRemoval(page, remove, new RegExp('pending carryover in #' + number + '\\b'));
+  assert.ok((await boss.batch(batch.id)).included[regularIssue.id]);
+  assert.ok((await boss.batch(carried.issue)).included[regularIssue.id]);
+  assert.ok(!(await boss.batch(carried.issue)).killed.carriedIssueIds.includes(regularIssue.id));
+  assert.equal((await boss.contribution(regularIssue.id)).status, 'Removed from batch');
 }
 
 async function checkNextDrain(boss) {
@@ -304,6 +454,8 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   const includedStatus = memberLink.locator('[data-execution-status="implemented"]');
   await Promise.all([sidebarStatus.waitFor(), includedStatus.waitFor({ timeout: 5000 })]);
   assert.equal(await memberLink.getAttribute('aria-describedby'), `included-issue-status-${regularIssue.id}`);
+  await checkBatchMembershipControls(page, service, boss);
+  await checkIntegratedRemoval(page, boss);
   await checkKillBatch(page, service, boss, screenshot);
   writeFileSync(
     join(output, 'boss-batch-included-issues.json'),

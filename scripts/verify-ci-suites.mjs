@@ -53,12 +53,14 @@ export const ciSuites = {
     checks: ['flow-browser'],
     flowPart: '2b',
   },
+  'flow-browser-smoke': { name: 'Factory browser smoke', checks: ['browser'] },
   'timey-browser': { name: 'Timey browser', checks: ['timey-browser'] },
 };
 
 export const flowSuiteParts = Object.entries(ciSuites).flatMap(([name, { flowPart }]) =>
   flowPart ? [[name, flowPart]] : []
 );
+export const requiredCiSuites = Object.keys(ciSuites).filter((id) => !ciSuites[id].flowPart);
 export const localDeliveryChecks = ['factory', 'typecheck', 'tests', 'build'];
 
 export const prRepairPaths = ['.github/pr-repair-tests', '.github/pr-repair-tests.json'];

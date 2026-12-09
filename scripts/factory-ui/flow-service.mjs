@@ -6,6 +6,7 @@ import { orderedReplayMessage, unresolvedWorkReplays } from './flow-ordered-repl
 import { FlowRunCapacity } from './flow-run-capacity.mjs';
 import { bossContributionSnapshot } from './boss-batch-proof.mjs';
 import { batchBranchPrefix, bossBatchTarget, sealedBatchMembership } from './boss-batches.mjs';
+import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membership.mjs';
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
@@ -1101,24 +1102,31 @@ class IssueFlows {
     if (flow.bossContribution || savedBatch || deliveryTarget(flow).branch === bossBatchTarget)
       return bossContributionForIssue(mergeTargets.get(bossBatchTarget), flow.issueId) ?? savedBatch;
   }
-  async bossBatchView(flow, { mergeTargets }, issues) {
+  async bossBatchView(flow, queues, issues, claims) {
+    const target = queues.mergeTargets.get(bossBatchTarget);
     const batch =
-      flow.bossBatch &&
-      mergeTargets
-        .get(bossBatchTarget)
-        ?.batches?.find((entry) => entry.issue === flow.issueId && entry.id === flow.bossBatch);
+      flow.bossBatch && target?.batches?.find((entry) => entry.issue === flow.issueId && entry.id === flow.bossBatch);
+    const membership = this.visibleBatchMembership(target, batch, flow, issues, {
+      claims,
+      runRequests: queues.runRequests,
+    });
     const killed = batch?.killed ?? flow.bossBatchKilled;
     const batchTermination = killed ? { id: flow.bossBatch, ...killed } : killableBossBatch(batch);
     if (batch?.sealedMembers) {
       const bossContributions = openBatchContributions({ included: sealedBatchMembership(batch) }, issues);
-      return { membershipFlow: { ...flow, bossContributions }, batchTermination };
+      return { membershipFlow: { ...flow, bossContributions }, batchTermination, membership };
     }
-    if (!batch || batch.sealedAt) return { membershipFlow: await this.withBossContributions(flow), batchTermination };
+    if (!batch || batch.sealedAt)
+      return { membershipFlow: await this.withBossContributions(flow), batchTermination, membership };
     return {
       membershipFlow: { ...flow, bossContributions: openBatchContributions(batch, issues) },
       openBatchState: { readOnly: true, batchDeliveryPending: true, readOnlyReason: openBatchMessage },
       batchTermination,
+      membership,
     };
+  }
+  visibleBatchMembership(target, batch, flow, issues, queues) {
+    if (this.service.reviewMode !== 'preview') return bossBatchMembershipView(target, batch, flow, issues, queues);
   }
   projectExecution(row, issue, flow, queues, contribution = this.viewBossContribution(flow, queues)) {
     if (issue.closed || issue.state === 'needs-approval') return;
@@ -1209,14 +1217,28 @@ class IssueFlows {
   }
 
   indexRows(visibleIssues, { id, observedFlow, readFlow, issues, resolveFolder, badgeIndex, queues, claims }) {
+    const target = queues.mergeTargets.get(bossBatchTarget);
+    const killedBatches = new Set(target?.batches?.filter(({ killed }) => killed).map(({ issue }) => issue));
     return visibleIssues.map((issue) => {
       const flow = issue.id === id ? observedFlow : readFlow(issue);
       const row = this.indexIssue(issue, flow, { issues, resolveFolder, badgeIndex, claim: claims.get(issue.id) });
       const batch = queues.headerBatches.get(issue.id);
       if (batch) row.queueBatch = batch;
+      row.bossBatchKilled = Boolean(flow.bossBatchKilled) || killedBatches.has(issue.id);
+      this.batchMembershipRow(issue, flow, row, target, { claims, runRequests: queues.runRequests });
       if (issue.id !== id) this.projectExecution(row, issue, flow, queues);
       return row;
     });
+  }
+
+  batchMembershipRow(issue, flow, row, target, queues) {
+    if (this.service.reviewMode === 'preview' || !target) return;
+    if (flow.bossBatch) {
+      const batch = target.batches?.find(({ id }) => id === flow.bossBatch);
+      row.bossBatchDrop = Boolean(bossBatchMembershipView(target, batch, flow, [], queues)?.canAdd);
+    } else if (!queues.claims.has(issue.id) && !queues.runRequests.has(issue.id) && !this.active.has(issue.id)) {
+      row.bossBatchAssignable = bossBatchAssignable(target, issue, flow, row.masterId);
+    }
   }
 
   async branchView(requestOnly) {
@@ -1325,7 +1347,12 @@ class IssueFlows {
     const savedFlow = delivery.flow;
     const bossBatch = this.viewBossContribution(savedFlow, queues);
     const resolved = await this.issueResolved(issue, readFlow(issue), { bossBatch });
-    const { membershipFlow, openBatchState, batchTermination } = await this.bossBatchView(savedFlow, queues, issues);
+    const { membershipFlow, openBatchState, batchTermination, membership } = await this.bossBatchView(
+      savedFlow,
+      queues,
+      issues,
+      claims
+    );
     const flow = this.visibleFlow(savedFlow);
     const issueSettings = this.issueSettings(issue, savedFlow, resolveFolder);
     assignBlockSkills(flow, catalog, issueSettings);
@@ -1390,6 +1417,7 @@ class IssueFlows {
         ...openBatchState,
         ...(batchTermination?.at && { readOnly: true, readOnlyReason: 'This Boss batch was killed.' }),
         batchTermination,
+        batchMembership: membership,
         bossBatch: visibleBossContribution(bossBatch, issues),
         includedIssues: includedBossIssues(membershipFlow),
         closure: issue.closure,

@@ -160,7 +160,7 @@ async function eligibleBatch(service, flow, config) {
 
 function requireBatchCheckout(checkout, branch, included) {
   requireThat(git(checkout, 'branch', '--show-current') === branch, 'The saved batch checkout changed branches.');
-  for (const { revision } of Object.values(included))
+  for (const { revision } of Object.values(included).filter(({ importedFrom }) => !importedFrom))
     requireThat(git(checkout, 'merge-base', 'HEAD', revision) === revision, 'The batch lost an integrated issue.');
 }
 

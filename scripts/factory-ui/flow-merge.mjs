@@ -2270,8 +2270,15 @@ async function retainMergeTiming(timing, execute) {
 }
 
 function needsIndependentBatchSource(batch = {}) {
-  const { base, included = {}, delivery } = batch;
-  return [!delivery, [base, Object.values(included).some(({ projected }) => projected)].some(Boolean)].every(Boolean);
+  const { base, included = {}, delivery, membershipEdited } = batch;
+  return (
+    !delivery &&
+    Boolean(
+      base ||
+      membershipEdited ||
+      Object.values(included).some(({ projected, importedFrom }) => projected || importedFrom)
+    )
+  );
 }
 
 function independentBatchWorkspace(batch, branch) {
@@ -2331,7 +2338,8 @@ async function createIndependentBatchCheckout(ctx, workspace, { checkout, branch
     git(workspace.checkout, 'worktree', 'add', checkout, branch);
     return;
   }
-  const target = await fetchIssueTarget(workspace.checkout, deliveryTarget(ctx.flow), (command, args) =>
+  const destination = deliveryTarget(ctx.flow);
+  const invoke = (command, args) =>
     mergeCommand(options.execute, {
       command,
       args,
@@ -2339,13 +2347,27 @@ async function createIndependentBatchCheckout(ctx, workspace, { checkout, branch
       log,
       signal: ctx.signal,
       onProgress: ctx.onProgress,
-    })
-  );
+    });
+  const target = await fetchIssueTarget(workspace.checkout, destination, invoke);
+  await fetchImportedContributions(workspace, destination, batch, invoke);
   const { head, conflict } = projectBatchHead(workspace.checkout, batch, target);
   if (conflict) ctx.onProgress(conflict + '\n', true);
   ctx.signal.throwIfAborted();
   mkdirSync(join(checkout, '..'), { recursive: true });
   git(workspace.checkout, 'worktree', 'add', '-b', branch, checkout, head);
+}
+
+async function fetchImportedContributions(workspace, destination, batch, invoke) {
+  const imported = Object.values(batch.included).filter(({ importedFrom }) => importedFrom);
+  for (const branch of new Set(imported.map(({ importedFrom }) => importedFrom))) {
+    const tip = await fetchIssueTarget(workspace.checkout, { remote: destination.remote, branch }, invoke);
+    requireThat(
+      imported
+        .filter(({ importedFrom }) => importedFrom === branch)
+        .every(({ revision }) => includesCommit(workspace, tip, revision)),
+      'A saved Boss contribution is missing from its original integration branch.'
+    );
+  }
 }
 
 async function executeMergeFlow(service, ctx, workspace, folder, options, source, delivery) {
@@ -2614,7 +2636,7 @@ async function requireBatchPrerequisites(boss, ctx, issues, batch) {
 async function requireDeliveredPrerequisite(boss, id) {
   const status = await boss.contribution(id);
   requireThat(
-    !['Integrated', 'Deferred'].includes(status?.status),
+    !['Integrated', 'Deferred', 'Removed from batch', 'Waiting for next batch'].includes(status?.status),
     'Boss batch is blocked by prerequisite ' + id + '. ' + (status?.reason ?? 'It has not reached the target.')
   );
 }

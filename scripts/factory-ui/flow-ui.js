@@ -1280,6 +1280,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function setBusy(busy) {
     $('inspect-github-claim').disabled = busy;
     $('kill-boss-batch').disabled = busy || Boolean(state.view?.issue?.localOwner);
+    document.querySelectorAll('[data-remove-boss-batch-issue]').forEach((button) => {
+      button.disabled = busy;
+    });
     branchRepairUI.update(state.view);
     $('folder-workspace').inert = busy;
     const frozenIssue = Boolean(state.view?.issue?.readOnly);
@@ -1365,7 +1368,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       $(id).disabled = busy;
     }
     $('delete-issue').hidden = issue?.location !== 'open' || closed || pending;
-    $('delete-issue').disabled = busy || Boolean(issue?.readOnly);
+    $('delete-issue').disabled = busy || Boolean(issue?.readOnly && !issue.batchTermination?.at);
     const routeAction = playbackAction();
     $('close-with-reason').hidden =
       !issue ||
@@ -1575,18 +1578,24 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function queueIssueTile(issue) {
     const number = issue.issueNumber == null ? '—' : '#' + issue.issueNumber;
-    const status = executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue));
+    const status = issue.bossBatchKilled
+      ? 'Killed'
+      : executionStatuses[issue.executionStatus]?.label || words(issueRowStatus(issue));
+    const source = issue.github ? '&nbsp;' + window.issueGroupUI.sourceIcon('github') : '';
     const batch = issue.queueBatch;
     const description = batch ? 'factory-queue-batch-' + escape(issue.id) : '';
     const attributes = batch ? ` aria-describedby="${description}"` : '';
     const style = batch?.color ? ` style="--queue-batch-outline: ${escape(batch.color)}"` : '';
-    return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}><span data-queue-title><span data-queue-number>${escape(number)}</span><strong data-queue-nickname>${escape(issue.nickname)}</strong></span><span data-queue-status>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span></a>${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
+    return `<li data-view-key="${escape(issue.id)}"><a data-queue-issue="${escape(issue.id)}" href="/?issue=${encodeURIComponent(issue.id)}"${attributes}${style}>
+      <span data-queue-status>${escape(status.replace(/^./, (letter) => letter.toUpperCase()))}</span>
+      <span data-queue-title><span data-queue-number>${escape(number)}</span><span><strong data-queue-nickname>${escape(issue.nickname)}</strong>${source}</span></span>
+      </a>${batch ? `<span id="${description}" hidden>${escape(batch.name)}</span>` : ''}</li>`;
   }
 
   function renderQueueHeader() {
     const open = state.index.issues.filter(({ status }) => status !== 'closed');
     const issues = [...new Map(open.map((issue) => [issue.id, issue])).values()].sort(
-      (a, b) => (a.issueNumber ?? Infinity) - (b.issueNumber ?? Infinity) || a.id.localeCompare(b.id)
+      (a, b) => (b.issueNumber ?? -Infinity) - (a.issueNumber ?? -Infinity) || a.id.localeCompare(b.id)
     );
     $('factory-queue-row').hidden = !issues.length;
     view.render($('factory-queue-strip'), issues.map(queueIssueTile).join(''));
@@ -1785,6 +1794,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     return `<a href="${escape(href)}" class="issue-row${className}" ${description}${attributes}>${icon}<span class="issue-name"${descriptionId ? ` id="${escape(nameId)}"` : ''}><span class="issue-title-text">${name}</span> ${extra}</span></a>`;
   }
 
+  function sidebarIssueDragAttributes(issue) {
+    const id = escape(issue.id);
+    const draggable = issue.bossBatchAssignable || (issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock);
+    return ` data-issue="${id}"${issue.isMaster ? ` data-issue-master-drop="${id}"` : ''}${issue.bossBatchDrop ? ` data-issue-boss-batch-drop="${id}"` : ''} draggable="${Boolean(draggable)}"`;
+  }
+
   function renderSidebar() {
     if (state.draggedIssueId) return;
     void updateProjectActions();
@@ -1810,7 +1825,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         github: issue.github,
         extra: issueBadges(issue, true) + issueInputLabel(issue),
         className: selected ? ' selected' : '',
-        attributes: ` data-issue="${escape(issue.id)}"${issue.isMaster ? ` data-issue-master-drop="${escape(issue.id)}"` : ''}${subIssue ? ' data-sub-issue' : ''} draggable="${issue.status !== 'closed' && !issue.readOnly && !issue.activeBlock}"${selected ? ' aria-current="page"' : ''}`,
+        attributes:
+          sidebarIssueDragAttributes(issue) +
+          (subIssue ? ' data-sub-issue' : '') +
+          (selected ? ' aria-current="page"' : ''),
       });
       const content = locked
         ? `<div class="sidebar-folder-row" data-sidebar-issue-with-lock="${subIssue ? 'child' : 'standalone'}">${progressLock(issue, master)}${row}</div>`
@@ -1913,6 +1931,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
               status,
               github: true,
               extra: workflow ? window.issueGroupUI.issueBadges(workflow, true) + issueInputLabel(workflow) : '',
+              attributes: workflow?.bossBatchAssignable
+                ? ` data-boss-batch-drag-issue="${escape(workflow.id)}" draggable="true"`
+                : '',
             });
             const content =
               master && !master.subIssueOrder
@@ -1933,34 +1954,40 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function canMoveSidebarIssue(id, target) {
-    if (githubIssues.isGitHubRow(id)) return githubIssues.canDrop(target);
+    if (githubIssues.isGitHubRow(id)) return !target?.issueBossBatchDrop && githubIssues.canDrop(target);
     const issue = state.index.issues.find((row) => row.id === id);
-    if (state.pending || !issue || issue.readOnly) return false;
+    if (state.pending || !issue) return false;
+    if (target?.issueBossBatchDrop) return Boolean(issue.bossBatchAssignable && target.issueBossBatchDrop !== id);
+    if (!target && issue.bossBatchAssignable) return true;
+    if (issue.readOnly) return false;
     if (issue.activeBlock && (!issue.groupingStarted || (target && !target.issueMasterDrop))) return false;
     if (!target) return true;
     const folder = target.issueFolderDrop;
     if (folder && githubRepository(folder)) return !issue.folderLocked;
     if (issue.status === 'closed') return false;
     if (target.issueNightDrop !== undefined) return projectHome.canAddNightIssue(id);
-    if (target.issueMasterDrop) {
-      const master = state.index.issues.find((row) => row.id === target.issueMasterDrop);
-      return (
-        master?.isMaster &&
-        master.id !== id &&
-        master.id !== issue.masterId &&
-        !master.readOnly &&
-        !master.activeBlock &&
-        !issue.isMaster &&
-        master.folder === issue.folder
-      );
-    }
+    if (target.issueMasterDrop) return canAttachSidebarIssue(issue, target.issueMasterDrop);
     return (
       Boolean(folder) && (issue.masterId || issue.folder !== folder) && (!issue.folderLocked || issue.folder === folder)
     );
   }
 
+  function canAttachSidebarIssue(issue, masterId) {
+    const master = state.index.issues.find((row) => row.id === masterId);
+    return (
+      master?.isMaster &&
+      master.id !== issue.id &&
+      master.id !== issue.masterId &&
+      !master.readOnly &&
+      !master.activeBlock &&
+      !issue.isMaster &&
+      master.folder === issue.folder
+    );
+  }
+
   async function moveSidebarIssue(issueId, target) {
     if (!canMoveSidebarIssue(issueId, target)) return;
+    if (target.issueBossBatchDrop) return changeBossBatchMembership('add', target.issueBossBatchDrop, issueId);
     const folder = target.issueFolderDrop;
     if (githubIssues.isGitHubRow(issueId)) return githubIssues.moveRow(issueId, folder);
     if (folder && githubRepository(folder)) {
@@ -2002,6 +2029,27 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (folder) sidebarCollapsedFolders().delete(folder);
     await load(true);
     toast(master ? `Attached issue to ${master.title}.` : `Moved issue to ${folder}.`);
+  }
+
+  async function changeBossBatchMembership(action, batchIssueId, issueId) {
+    if (state.pending) return;
+    state.pending = true;
+    setBusy(true);
+    try {
+      await post('boss-batch-membership', {
+        action,
+        batchIssueId,
+        issueId,
+        ...(action === 'remove' && { confirmed: true }),
+      });
+      toast(action === 'add' ? 'Issue added to Boss batch.' : 'Issue removed from Boss batch. Progress was kept.');
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      state.pending = false;
+      setBusy(false);
+      await load(true);
+    }
   }
 
   window.createIssueFolderDrag({
@@ -2257,6 +2305,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.' +
           (preview.issues.some(({ rewind }) => rewind)
             ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
+            : '') +
+          (preview.issues.some(({ killedBossBatch }) => killedBossBatch)
+            ? ' Deleting a killed Boss batch keeps its member issues, branches, and checkouts.'
             : '')
         : 'None of the selected issues can be deleted.';
       eligible.querySelector('ul').innerHTML = preview.issues
@@ -4862,32 +4913,60 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     else link.removeAttribute('href');
   }
 
-  function includedIssueRow(issue) {
+  function includedIssueRow(issue, removableIds) {
     const row = issueIndexRow(issue);
     const current = row.status ? row : state.archivedIssues?.find(({ id }) => id === issue.id);
-    if (!current) return `<li>${issueLink(issue)}</li>`;
-    const indicator = issueStatusIndicator(current, progressMaster(current), `included-issue-status-${issue.id}`);
-    const icon = indicator.descriptionId ? '' : indicator.icon;
-    return `<li><div>${icon}${issueLink(issue, indicator)}${issueInputLabel(current)}</div></li>`;
+    const indicator =
+      current && issueStatusIndicator(current, progressMaster(current), `included-issue-status-${issue.id}`);
+    const icon = indicator && !indicator.descriptionId ? indicator.icon : '';
+    const label = escape(`Remove ${issueLabel(issue)} from batch`);
+    const remove = removableIds.has(issue.id)
+      ? `<button class="icon-button sub-issue-remove" type="button" data-remove-boss-batch-issue="${escape(issue.id)}" aria-label="${label}" title="${label}"${state.pending ? ' disabled' : ''}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></button>`
+      : '';
+    return `<li><div>${icon}${issueLink(issue, indicator)}${current ? issueInputLabel(current) : ''}</div>${remove}</li>`;
   }
 
   function renderIncludedIssues(issues) {
-    $('included-issues').hidden = issues === undefined;
-    $('included-issues-title').textContent = state.view?.issue?.batchTermination?.at
-      ? 'Previously included issues'
-      : 'Included issues';
-    updateFolderMarkup($('included-issues-list'), (issues ?? []).map(includedIssueRow).join(''));
+    const batch = state.view?.issue;
+    const membership = batch?.batchMembership;
+    const assigned = membership?.assignedIssues ?? [];
+    const removableIds = new Set([
+      ...(membership?.removableIssueIds ?? []),
+      ...Object.keys(membership?.successorCarryoverRemovals ?? {}),
+    ]);
+    const section = $('included-issues');
+    section.hidden = issues === undefined && !membership;
+    if (membership?.canAdd) section.dataset.issueBossBatchDrop = batch.id;
+    else delete section.dataset.issueBossBatchDrop;
+    const pending = new Set(membership?.pendingCarryoverIssueIds);
+    const historical = batch?.batchTermination?.at ? (issues ?? []).filter(({ id }) => !pending.has(id)) : [];
+    const included = batch?.batchTermination?.at ? (issues ?? []).filter(({ id }) => pending.has(id)) : (issues ?? []);
+    const historyOnly = historical.length > 0 && !included.length;
+    section.setAttribute('aria-labelledby', historyOnly ? 'previously-included-issues-title' : 'included-issues-title');
+    $('included-issues-title').hidden = historyOnly;
+    $('included-issues-list').hidden = historyOnly;
+    $('previously-included-issues').hidden = !historical.length;
+    renderBatchIssueRows('included-issues-list', included, removableIds);
+    renderBatchIssueRows('previously-included-issues-list', historical, removableIds);
+    $('assigned-batch-issues').hidden = !assigned.length;
+    renderBatchIssueRows('assigned-batch-issues-list', assigned, removableIds);
     const status = $('included-issues-status');
     status.hidden = Boolean(issues?.length);
     status.textContent = issues === null ? 'Recorded membership is unavailable.' : 'No included issues.';
   }
 
+  function renderBatchIssueRows(listId, issues, removableIds) {
+    updateFolderMarkup($(listId), issues.map((issue) => includedIssueRow(issue, removableIds)).join(''));
+  }
+
   function renderMergedIssueNotice(issue) {
     const awaitingClose = issue?.readOnly && issue.status !== 'closed' && !issue.batchTermination?.at;
-    const deferral = issue?.bossBatch?.status === 'Deferred' ? issue.bossBatch.reason : null;
-    $('merged-issue-notice').hidden = !awaitingClose && !deferral;
+    const batchNotice = ['Deferred', 'Removed from batch'].includes(issue?.bossBatch?.status)
+      ? issue.bossBatch.reason
+      : null;
+    $('merged-issue-notice').hidden = !awaitingClose && !batchNotice;
     $('merged-issue-notice').textContent =
-      deferral ||
+      batchNotice ||
       (awaitingClose
         ? issue.batchDeliveryPending
           ? issue.readOnlyReason
@@ -5803,7 +5882,23 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   $('issue-sub-issues').addEventListener('click', handleIssueGroupingClick);
-  $('included-issues-list').addEventListener('click', followFolderLink);
+  $('included-issues').addEventListener('click', (event) => {
+    if (followFolderLink(event)) return;
+    const button = event.target.closest('[data-remove-boss-batch-issue]');
+    if (!button || state.pending) return;
+    const batch = state.view?.issue;
+    const issueId = button.dataset.removeBossBatchIssue;
+    const membership = batch?.batchMembership;
+    const successor = membership?.successorCarryoverRemovals?.[issueId];
+    if (!successor && !membership?.removableIssueIds.includes(issueId)) return;
+    const issue = [...(batch.includedIssues ?? []), ...(membership.assignedIssues ?? [])].find(
+      ({ id }) => id === issueId
+    );
+    if (!issue) return;
+    const from = successor ? `pending carryover in ${issueLabel(successor)}` : 'this Boss batch';
+    if (!confirm(`Remove ${issueLabel(issue)} from ${from}? The issue and its progress will be kept.`)) return;
+    void changeBossBatchMembership('remove', successor?.id ?? batch.id, issueId);
+  });
   $('issue-grouping').addEventListener('click', handleIssueGroupingClick);
   $('issue-attach-choice').addEventListener('change', renderAttachChoice);
   $('issue-attach-form').addEventListener('submit', (event) => {

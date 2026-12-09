@@ -163,12 +163,13 @@ An hourglass identifies a queued Run or Merge slot. When implemented work queues
 for Merge, the label reads **Implemented · waiting for Merge slot.** Hover over
 an Inbox row or focus it with the keyboard to read its status.
 
-The Factory header's **Queue** row shows each open issue in numeric
-order with its nickname and current status. Scroll sideways to reach more issues,
-or tab through the row to select an issue. Hover over or focus a batched issue
-to reveal its Boss batch name. Issues in the same batch share a saved outline
-color, and unbatched issues have a neutral outline. The row follows your system's
-light or dark appearance.
+The Factory header's **Queue** row uses Factory's dark appearance and opens at
+the left with the newest issue numbers first. Each tile shows the current status
+to the left of the issue title. Killed Boss batches show **Killed**. GitHub issues
+show the GitHub logo after the title. Scroll right to reach more issues, or tab through the row to
+select an issue. Hover over or focus a batched issue to reveal its Boss batch
+name. Issues in the same batch share a saved outline color, and unbatched issues
+have a neutral outline.
 
 The pen beside the issue title opens **Edit nickname**. Open views update as
 saved data changes. In Project Issues, **Refresh queue** checks remote queue
@@ -1334,6 +1335,21 @@ contribution's **Boss batch #number** link opens that page while the batch is
 still accepting contributions and after it is delivered. The batch issue lists
 each integrated member by issue number and title under **Included issues**,
 with the same current status indicator as the sidebar.
+Drag an issue from the sidebar onto an open Boss batch to assign it. Pending
+assignments appear under **Assigned issues**. Use the trash button next to a
+member and confirm to remove it from the batch. Factory keeps the issue,
+its progress, and its contribution evidence. A previously integrated issue
+can be dragged into an open batch to reuse its saved contribution.
+Once final Merge seals a batch, its membership is locked. On a killed batch,
+contributions still waiting to carry over appear under **Included issues**.
+Past members appear under **Previously included issues**. If a successor was
+also killed and still holds a contribution for carryover, the earlier batch's
+trash button names that successor before excluding the contribution. Factory
+keeps the original membership in both batches' history.
+Use **Delete issue** on a killed Boss batch to remove its issue report, even
+when its stopped Merge has unfinished repairs. The confirmation lists the
+report. Factory keeps the member issues, integration branches, and checkouts
+so their changes can still be recovered or carried forward.
 The batch's Merge inspector omits the **Name** and **Parallel lane** controls.
 Select a member to open its issue page. Each contribution
 PR menu shows the associated issue numbers on its button and lists the issue

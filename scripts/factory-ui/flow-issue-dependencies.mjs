@@ -19,10 +19,10 @@ async function reportDelivered(flows, issue) {
   return deliveredBatchReport(await flows.bossContribution(flow), flow.reopen, receipt.batch.issue);
 }
 
-function deliveredBatchReport({ status, issue: batchIssue } = {}, reopen = {}, issue) {
-  if (status === 'Deferred') return false;
+function deliveredBatchReport({ status, issue: batchIssue, sourceIssue } = {}, reopen = {}, issue) {
+  if (['Deferred', 'Removed from batch', 'Waiting for next batch'].includes(status)) return false;
   if (!reopen.deferredBatch) return true;
-  return [status === 'Delivered', batchIssue === issue].every(Boolean);
+  return [status === 'Delivered', (sourceIssue ?? batchIssue) === issue].every(Boolean);
 }
 
 function acceptedAsFixed(issue) {

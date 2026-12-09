@@ -47,6 +47,8 @@ export function individualBossContribution(flow) {
   return !flow.bossBatch && Boolean(flow.bossContribution || mergedDelivery(flow)?.batch);
 }
 
+export const isKilledBossBatch = (flow) => Boolean(flow?.bossBatch && flow.bossBatchKilled?.at);
+
 function savedMergedDelivery(root, issueId) {
   requireThat(typeof issueId === 'string' && /^[\w-]+$/.test(issueId), 'Choose a saved issue.');
   const path = join(root, '.issues/flows', issueId, 'flow.json');
@@ -87,8 +89,12 @@ function readOnlyReason(readOnly, batchDeliveryPending, bossBatch = {}) {
 }
 
 function awaitingBatchDelivery(merged, bossBatch = {}) {
-  if (!merged?.batch) return ['Integrated', 'Waiting for next batch'].includes(bossBatch.status);
-  return bossBatch.issue !== merged.batch.issue || bossBatch.status !== 'Delivered';
+  if (!merged?.batch) return ['Integrated', 'Waiting for next batch', 'Removed from batch'].includes(bossBatch.status);
+  return ![matchesBossBatch(merged.batch, bossBatch), bossBatch.status === 'Delivered'].every(Boolean);
+}
+
+export function matchesBossBatch(receipt, batch = {}) {
+  return !receipt || receipt.issue === (batch.sourceIssue ?? batch.issue);
 }
 
 const mergedReadActions = [

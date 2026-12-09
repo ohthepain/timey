@@ -107,8 +107,8 @@ jobs:
           suite: non-browser-app
           base: ${{ needs.early.outputs.base }}
 
-  flow-browser-1-workspace:
-    name: Flow browser 5
+  flow-browser-smoke:
+    name: Factory browser smoke
     needs: early
     runs-on: ubuntu-latest
     outputs:
@@ -121,75 +121,7 @@ jobs:
       - uses: ./.github/actions/verify-suite
         id: verify
         with:
-          suite: flow-browser-1-workspace
-          base: ${{ needs.early.outputs.base }}
-
-  flow-browser-1:
-    name: Flow browser 1
-    needs: early
-    runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: flow-browser-1
-          base: ${{ needs.early.outputs.base }}
-
-  flow-browser-1b:
-    name: Flow browser 2
-    needs: early
-    runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: flow-browser-1b
-          base: ${{ needs.early.outputs.base }}
-
-  flow-browser-2:
-    name: Flow browser 3
-    needs: early
-    runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: flow-browser-2
-          base: ${{ needs.early.outputs.base }}
-
-  flow-browser-2b:
-    name: Flow browser 4
-    needs: early
-    runs-on: ubuntu-latest
-    outputs:
-      artifact-id: ${{ steps.verify.outputs.artifact-id }}
-      duration-ms: ${{ steps.verify.outputs.duration-ms }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/verify-suite
-        id: verify
-        with:
-          suite: flow-browser-2b
+          suite: flow-browser-smoke
           base: ${{ needs.early.outputs.base }}
 
   timey-browser:
@@ -210,20 +142,7 @@ jobs:
           base: ${{ needs.early.outputs.base }}
 
   test:
-    needs:
-      [
-        early,
-        non-browser-1,
-        non-browser-2,
-        non-browser-3,
-        non-browser-app,
-        flow-browser-1-workspace,
-        flow-browser-1,
-        flow-browser-1b,
-        flow-browser-2,
-        flow-browser-2b,
-        timey-browser,
-      ]
+    needs: [early, non-browser-1, non-browser-2, non-browser-3, non-browser-app, flow-browser-smoke, timey-browser]
     if: always()
     runs-on: ubuntu-latest
     steps:

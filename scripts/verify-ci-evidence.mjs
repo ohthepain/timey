@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join, posix, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ciSuites } from './verify-ci-suites.mjs';
+import { flowBrowserSmokeArgs, flowBrowserSmokeCases } from './browser-scenario-policy.mjs';
+import { ciSuites, requiredCiSuites } from './verify-ci-suites.mjs';
 
 const digest = (body) => createHash('sha256').update(body).digest('hex');
 
@@ -61,40 +62,42 @@ function verifiedSuite(reports, suite, candidate) {
   return report;
 }
 
-function browserOutput(check, scenario) {
-  const output = readFileSync(check.log, 'utf8');
-  requireEvidence(scenario.test(output), check.name + ' must record actual scenario execution.');
-  requireEvidence(check.artifacts?.length, check.name + ' must retain browser artifacts.');
-  return output;
+function browserCheck([check], candidate) {
+  const artifact = check.artifacts?.find(({ path }) => path.endsWith(sep + 'flow' + sep + 'results.json'));
+  requireEvidence(artifact, 'Factory browser smoke must retain its scenario results.');
+  const result = JSON.parse(readFileSync(artifact.path, 'utf8'));
+  const expected = {
+    candidate: [candidate.revision, candidate.tree],
+    command: ['node', ...flowBrowserSmokeArgs],
+    passed: true,
+    scenarios: [...flowBrowserSmokeCases].sort(),
+  };
+  const actual = {
+    candidate: [result.candidate?.revision, result.candidate?.tree],
+    command: result.command,
+    passed: result.passed,
+    scenarios: passingBrowserNames(result.results),
+  };
+  requireEvidence(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    'Factory browser smoke must record every passing scenario on the exact candidate.'
+  );
+  return check;
 }
 
-const browserSuites = Object.keys(ciSuites).filter((id) => ciSuites[id].flowPart);
-
-function browserCheck(folder, flow) {
-  const flowOutput = flow.map((check) => browserOutput(check, /^PASS /m));
-  const log = join(folder, 'ci-browser.log');
-  writeFileSync(log, flowOutput.join('\n'), { flag: 'wx' });
-  return {
-    ...flow[0],
-    name: 'browser',
-    log,
-    command: ['CI', ...browserSuites],
-    artifacts: flow.flatMap((check) => [
-      { path: check.log, sha256: digest(readFileSync(check.log)) },
-      ...check.artifacts,
-    ]),
-  };
+function passingBrowserNames(results = []) {
+  return results.map(({ name, passed }) => (passed === true ? name : null)).sort();
 }
 
 function factoryCheck(folder, shards) {
   const output = shards.map(({ log }) => readFileSync(log, 'utf8'));
   requireEvidence(
     output.every((text) => /(?:ℹ|#) tests [1-9]\d*/.test(text)),
-    'Both Factory shards must run tests.'
+    'Every Factory shard must run tests.'
   );
   const log = join(folder, 'ci-factory.log');
   writeFileSync(log, output.join('\n'), { flag: 'wx' });
-  return { ...shards[0], log, command: ['CI', 'non-browser-1', 'non-browser-2'] };
+  return { ...shards[0], log, command: ['CI', 'non-browser-1', 'non-browser-2', 'non-browser-3'] };
 }
 
 function timeyBrowserCheck([check], candidate) {
@@ -113,24 +116,18 @@ export function assembleCIEvidence(directory, candidate) {
   const reports = readdirSync(folder)
     .filter((name) => name.endsWith('-summary.json'))
     .map((name) => JSON.parse(readFileSync(join(folder, name), 'utf8')));
-  const suites = Object.fromEntries(
-    Object.keys(ciSuites).map((suite) => [suite, verifiedSuite(reports, suite, candidate)])
-  );
+  const suites = Object.fromEntries(requiredCiSuites.map((suite) => [suite, verifiedSuite(reports, suite, candidate)]));
   const evidence = Object.fromEntries(
     Object.entries(suites).map(([suite, report]) => [suite, report.checks.map((check) => relocateCheck(folder, check))])
   );
-  const browser = browserCheck(
-    folder,
-    browserSuites.flatMap((id) => evidence[id])
-  );
-  const factory = factoryCheck(folder, [...evidence['non-browser-1'], ...evidence['non-browser-2']]);
-  const checks = [
-    ...evidence.early,
-    factory,
-    ...evidence['non-browser-app'],
-    browser,
-    timeyBrowserCheck(evidence['timey-browser'], candidate),
-  ];
+  const browser = browserCheck(evidence['flow-browser-smoke'], candidate);
+  const timey = timeyBrowserCheck(evidence['timey-browser'], candidate);
+  const factory = factoryCheck(folder, [
+    ...evidence['non-browser-1'],
+    ...evidence['non-browser-2'],
+    ...evidence['non-browser-3'],
+  ]);
+  const checks = [...evidence.early, factory, ...evidence['non-browser-app'], browser, timey];
   const { ciSuite: _ciSuite, ...summary } = suites.early;
   const path = join(folder, 'ci-verification-summary.json');
   writeFileSync(

@@ -3,7 +3,7 @@ import { digest, requireThat } from './common.mjs';
 import { flowWorkspace } from './flow-observer.mjs';
 import { issueHasActiveWork } from './issue-cleanup.mjs';
 import { deleteArchivedIssueReport } from './issue-report-storage.mjs';
-import { requireUnmergedIssue } from './merged-issue.mjs';
+import { isKilledBossBatch, requireUnmergedIssue } from './merged-issue.mjs';
 import { groupChildren } from './issue-group.mjs';
 import { checkedArchivedReport } from './project-archive-deletion.mjs';
 import { startBackgroundAction } from './server-action-inventory.mjs';
@@ -24,9 +24,7 @@ function reviewIssue(service, workflow, { id, location }) {
   const flow = workflow.read(issue);
   requireThat(!flow.closing, 'Finish the issue’s closure before deleting it.');
   const masterId = workflow.groups.masterId(id);
-  const rewind = Boolean(
-    flow.discarding || flowWorkspace(service, flow) || (stackedMaster(issue) && discardableWork(flow))
-  );
+  const killedBossBatch = isKilledBossBatch(flow);
   return {
     id,
     location,
@@ -35,8 +33,13 @@ function reviewIssue(service, workflow, { id, location }) {
     revision: flow.revision,
     masterId,
     proposal: issue.state === 'needs-approval',
-    rewind,
+    killedBossBatch,
+    rewind: !killedBossBatch && needsRewind(service, issue, flow),
   };
+}
+
+function needsRewind(service, issue, flow) {
+  return Boolean(flow.discarding || flowWorkspace(service, flow) || (stackedMaster(issue) && discardableWork(flow)));
 }
 
 function requireIdle(service, workflow, id) {
@@ -53,7 +56,7 @@ function rowBasis(row) {
 async function reviewSelectionIssue(service, workflow, entry) {
   const row = reviewIssue(service, workflow, entry);
   if (row.location === 'archive') return row;
-  await reviewEditableIssue(service, workflow, row.id);
+  await reviewEditableIssue(service, workflow, row.id, row.killedBossBatch);
   if (row.masterId) await reviewMaster(service, workflow, row.masterId);
   const current = reviewIssue(service, workflow, entry);
   requireThat(
@@ -63,11 +66,11 @@ async function reviewSelectionIssue(service, workflow, entry) {
   return row;
 }
 
-async function reviewEditableIssue(service, workflow, id) {
+async function reviewEditableIssue(service, workflow, id, killedBossBatch = false) {
   requireUnmergedIssue(service.root, id);
   workflow.groups.requireScopeStable(id);
   if (service.projectStores) await workflow.requireAvailableClaim({ issueId: id, action: 'delete-pending-issue' });
-  await workflow.requireEditableIssue(id);
+  if (!killedBossBatch) await workflow.requireEditableIssue(id);
 }
 
 async function reviewMaster(service, workflow, masterId) {
@@ -79,8 +82,8 @@ async function reviewMaster(service, workflow, masterId) {
 }
 
 function reviewedIssue(row) {
-  const { id, title, masterId, rewind } = row;
-  return { id, title, masterId, rewind, basis: rowBasis(row) };
+  const { id, title, masterId, rewind, killedBossBatch } = row;
+  return { id, title, masterId, rewind, killedBossBatch, basis: rowBasis(row) };
 }
 
 async function reviewSelection(service, workflow, selected) {
@@ -112,6 +115,7 @@ async function deleteIssue(service, workflow, row) {
   );
   const issue = workflow.selected(row.id);
   requireThat(digest(issue.content) === row.reportBasis, 'The issue report changed. Review it again before deleting.');
+  if (row.killedBossBatch) return deleteKilledBatchReport(service, issue, row.revision);
   let revision = row.revision;
   if (row.rewind) {
     if (service.projectStores) await checkOpenDeletionBeforeRewind(service.projectStores, row);
@@ -125,6 +129,12 @@ async function deleteIssue(service, workflow, row) {
   const children = groupChildren(issue).map(({ id }) => id);
   if (children.length) await service.projectStores.refresh({ issueIds: children });
   if (row.masterId) workflow.pause(row.masterId, 'A deleted sub-issue was removed from the master.');
+  return 'deleted';
+}
+
+async function deleteKilledBatchReport(service, issue, revision) {
+  requireThat(service.projectStores, 'The project Issue Store is required to delete a killed Boss batch.');
+  await deleteRegisteredReport(service.root, issue, 'killed-boss-batch', revision);
   return 'deleted';
 }
 

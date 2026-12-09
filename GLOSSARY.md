@@ -340,8 +340,9 @@ the final PR, delivery receipt, and Retro in the Boss folder.
 
 **Killed Boss batch**:
 A batch whose delivery the operator ended. It retains its membership and
-attempt history. Its contributions wait for the next delivery queue drain.
-Boss then carries them to a successor batch for verification and delivery.
+attempt history. Contributions selected for carryover wait for the next
+delivery queue drain. Boss then carries them to a successor batch for
+verification and delivery.
 
 **Boss repair**:
 A linked issue and separate protected PR for a demonstrated Factory defect

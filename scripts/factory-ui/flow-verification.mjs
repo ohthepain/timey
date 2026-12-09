@@ -10,7 +10,6 @@ import { commandSummary } from './checks.mjs';
 export const workVerificationScript = fileURLToPath(new URL('../verify.mjs', import.meta.url));
 export const stackVerificationArgs = (base, browserPreflight) => [
   workVerificationScript,
-  '--stack-browser-parts',
   '--base',
   base,
   ...(browserPreflight ? ['--boss-browser-preflight'] : []),

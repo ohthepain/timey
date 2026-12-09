@@ -16,22 +16,51 @@ export function deferredContribution(target, issue) {
   if (batch) return { ...batch.deferrals[issue], batch };
 }
 
+export function removedBossContribution(target = {}, issue) {
+  if (Object.hasOwn(target.removedContributions ?? {}, issue)) return target.removedContributions[issue];
+}
+
+export function contributionOrigin({ issue, branch, carriedFrom }, { importedFrom, importedIssue } = {}) {
+  const origin = carriedFrom ?? { issue, branch };
+  return { issue: importedIssue ?? origin.issue, branch: importedFrom ?? origin.branch };
+}
+
 export function assignBatch(target, entry, now) {
-  const batch = batchForIssue(target, entry.issue) ?? openBatch(target, now);
-  const previous = target.batches.find(({ id }) => id === entry.batch);
-  if (previous && previous !== batch) rememberRollover(previous, entry);
+  assignToBatch(target, destinationBatch(target, entry.issue, now), entry);
+}
+
+export function assignToBatch(target, batch, entry) {
+  for (const previous of target.batches) {
+    if (previous !== batch && priorWorkBatch(previous, entry.issue, entry.batch)) {
+      rememberRollover(previous, entry);
+    }
+  }
   entry.batch = batch.id;
 }
 
-function rememberRollover(previous, entry) {
-  if (!previous.sealedAt && !previous.rolledOver.includes(entry.issue)) previous.rolledOver.push(entry.issue);
-  (entry.previousBranches ??= []).push(previous.branch);
+function destinationBatch(target, issue, now) {
+  return batchForIssue(target, issue) ?? manualBatchForIssue(target, issue) ?? openBatch(target, now, issue);
 }
 
-function openBatch(target, now) {
+function priorWorkBatch(batch, issue, assigned) {
+  return (
+    batch.id === assigned ||
+    Object.hasOwn(batch.workReservations ?? {}, issue) ||
+    batch.removedIssueIds?.includes(issue)
+  );
+}
+
+function rememberRollover(previous, entry) {
+  if (!previous.sealedAt) previous.rolledOver = includeOnce(previous.rolledOver, entry.issue);
+  entry.previousBranches = includeOnce(entry.previousBranches ?? [], previous.branch);
+}
+
+const includeOnce = (values, value) => (values.includes(value) ? values : [...values, value]);
+
+function openBatch(target, now, issue) {
   const batches = (target.batches ??= []);
   const current = batches.at(-1);
-  if (acceptsAssignments(current)) return current;
+  if (acceptsAssignments(current) && !current.removedIssueIds?.includes(issue)) return current;
   const batch = newBatch(now);
   batches.push(batch);
   return batch;
@@ -54,7 +83,7 @@ function newBatch(now) {
 export function reserveBatchWork(target, issueId, generation, now) {
   if (!usesBossBatches(target)) return null;
   noteBatchCutoff(target, now);
-  const batch = openBatch(target, now);
+  const batch = manualBatchForIssue(target, issueId) ?? openBatch(target, now, issueId);
   (batch.workReservations ??= {})[issueId] = generation;
   return { id: batch.id, branch: batch.branch, base: batch.base };
 }
@@ -85,7 +114,22 @@ function unrecordedCutoff(target, now) {
 }
 
 function acceptsAssignments(batch) {
-  return batch && !batch.sealedAt && !batch.closed && !batch.closing;
+  return canEditBatchMembership(batch) && !batch.closing;
+}
+
+export const canEditBatchMembership = (batch) =>
+  Boolean(batch) && [batch.sealedAt, batch.closed, batch.killed, batch.delivery].every((state) => !state);
+
+export function manualBatchForIssue(target, issue) {
+  return target.batches?.find(
+    (batch) => !batch.killed && !batch.closed && !batch.sealedAt && batch.manualAssignments?.includes(issue)
+  );
+}
+
+export function pendingBatchIssueIds(batch) {
+  return [...new Set([...(batch.manualAssignments ?? []), ...Object.keys(batch.workReservations ?? {})])].filter(
+    (id) => !Object.hasOwn(batch.included, id)
+  );
 }
 
 function waitingIssues(target, batch) {
@@ -102,7 +146,13 @@ function awaitsContribution(target, batch, { batchFinal, issue, state, batch: as
 }
 
 function belongsToBatch(target, batch, issue, assigned) {
-  if (assigned) return assigned === batch.id;
+  const selected = assigned ?? manualBatchForIssue(target, issue)?.id;
+  if (selected) return selected === batch.id;
+  return defaultBatchMembership(target, batch, issue);
+}
+
+function defaultBatchMembership(target, batch, issue) {
+  if (batch.removedIssueIds?.includes(issue)) return false;
   return batch === target.batches.at(-1) || Object.hasOwn(batch.workReservations ?? {}, issue);
 }
 
@@ -112,6 +162,7 @@ export function readyForFinalMerge(target, batch) {
     !batch.killed,
     !batch.delivery,
     Object.keys(batch.included).length,
+    !batch.manualAssignments?.length,
     batch.sealedAt || batch.closing || !waitingIssues(target, batch).length,
   ].every(Boolean);
 }
@@ -125,7 +176,7 @@ export function killBatchMembership(target, batch, at) {
 }
 
 export function waitingForBatchCarryover(target, issue) {
-  return target.batches?.some((batch) => batch.carryoverDrain && batch.killed.carriedIssueIds.includes(issue));
+  return target.batches?.find((batch) => batch.carryoverDrain && batch.killed.carriedIssueIds.includes(issue));
 }
 
 export function armBatchCarryovers(batches) {
@@ -141,13 +192,15 @@ export function carryDrainedBatches(target, at) {
 }
 
 function carryBatchContributions(target, batch, at) {
+  const included = Object.fromEntries(batch.killed.carriedIssueIds.map((id) => [id, batch.included[id]]));
   const successor = {
     ...newBatch(at),
     closing: 'carryover',
     base: batch.tip,
     tip: batch.tip,
-    included: { ...batch.included },
-    repairs: batch.repairs.filter((issueId) => Object.hasOwn(batch.included, issueId)),
+    included,
+    membershipEdited: batch.membershipEdited || Object.keys(included).length !== Object.keys(batch.included).length,
+    repairs: batch.repairs.filter((issueId) => Object.hasOwn(included, issueId)),
     carriedFrom: batch.carriedFrom ?? { issue: batch.issue, branch: batch.branch },
   };
   target.batches.splice(target.batches.indexOf(batch) + 1, 0, successor);
@@ -165,7 +218,12 @@ function addContribution(batch, issue, attemptId, result) {
     batch.included[issue] = contributionRecord(attemptId, result);
     batch.tip = result.revision;
   }
+  clearPendingBatchAssignment(batch, issue);
   if (result.repaired && !batch.repairs.includes(issue)) batch.repairs.push(issue);
+}
+
+export function clearPendingBatchAssignment(batch, issue) {
+  if (batch.manualAssignments) batch.manualAssignments = batch.manualAssignments.filter((id) => id !== issue);
 }
 
 function contributionRecord(attemptId, { pr, revision, head, rejoin, mergedAt, slotWait, deliveryReceipt, batch }) {
@@ -227,7 +285,7 @@ function indexBatchIssues(batches) {
 
 function activeBatchIssues(batch) {
   if (batch.killed) return [];
-  return [...Object.keys(batch.included), ...Object.keys(batch.workReservations ?? {})];
+  return [...Object.keys(batch.included), ...pendingBatchIssueIds(batch)];
 }
 
 function addDeliveryEntries(batches, byIssue, entries) {

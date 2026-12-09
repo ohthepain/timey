@@ -591,7 +591,7 @@
       </div>
       <div id="factory-queue-row" class="factory-queue-row" hidden>
         <strong id="factory-queue-label">Queue</strong>
-        <ul id="factory-queue-strip" aria-labelledby="factory-queue-label" tabindex="0" data-view-scroll></ul>
+        <ul id="factory-queue-strip" aria-labelledby="factory-queue-label" tabindex="0" data-view-manual-scroll></ul>
         <div id="factory-queue-tooltip" role="tooltip" aria-hidden="true" hidden></div>
       </div>
       <small class="project-actions-message" data-server-message role="status"></small>
@@ -1092,6 +1092,14 @@
             <h2 id="included-issues-title" class="section-label">Included issues</h2>
             <ul id="included-issues-list" class="folder-issues issue-sub-issues"></ul>
             <p id="included-issues-status" class="muted" hidden></p>
+            <div id="previously-included-issues" hidden>
+              <h2 id="previously-included-issues-title" class="section-label">Previously included issues</h2>
+              <ul id="previously-included-issues-list" class="folder-issues issue-sub-issues"></ul>
+            </div>
+            <section id="assigned-batch-issues" aria-labelledby="assigned-batch-issues-title" hidden>
+              <h3 id="assigned-batch-issues-title" class="section-label">Assigned issues</h3>
+              <ul id="assigned-batch-issues-list" class="folder-issues issue-sub-issues"></ul>
+            </section>
           </section>
           <p id="boss-batch-termination" role="status" hidden>
             This batch was killed.

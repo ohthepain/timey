@@ -256,11 +256,17 @@ function uniquelyPassingRemoval(probes) {
 function orderedContributions(checkout, batch, head) {
   const entries = Object.entries(batch.included);
   if (!entries.length) return [];
-  const revisions = new Map(entries.map((entry) => [entry[1].revision, entry]));
+  const imported = entries.filter(([, entry]) => entry.importedFrom);
+  const revisions = new Map(
+    entries.filter(([, entry]) => !entry.importedFrom).map((entry) => [entry[1].revision, entry])
+  );
   const order = git(checkout, 'rev-list', '--first-parent', '--reverse', batch.tip ?? head).split('\n');
   const ordered = order.filter((revision) => revisions.has(revision)).map((revision) => revisions.get(revision));
-  requireThat(ordered.length === entries.length, 'Could not verify the order of the batch contributions.');
-  return ordered;
+  requireThat(
+    ordered.length + imported.length === entries.length,
+    'Could not verify the order of the batch contributions.'
+  );
+  return [...ordered, ...imported];
 }
 
 export async function isolateBatchFailure(context) {

@@ -28,7 +28,7 @@
   font-family: ui-monospace, monospace;
 }
 .factory-queue-row {
-  --queue-surface: #1a2030;
+  --queue-surface: #272727;
   --queue-ink: #f2f4ff;
   --queue-muted: #afb9d0;
   --queue-neutral: #8792a9;
@@ -63,7 +63,9 @@
   flex: none;
 }
 [data-queue-issue] {
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   width: max-content;
   min-width: 151px;
   max-width: 22rem;
@@ -84,6 +86,12 @@
 [data-queue-title] {
   display: flex;
   gap: 5px;
+  min-width: 0;
+}
+[data-queue-title] svg {
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.15em;
 }
 [data-queue-number],
 [data-queue-status] {
@@ -94,8 +102,8 @@
   white-space: nowrap;
 }
 [data-queue-status] {
-  display: block;
-  margin-top: 3px;
+  flex: none;
+  max-width: 8em;
   font-size: 11px;
 }
 :where(#factory-queue-tooltip) {
@@ -108,16 +116,6 @@
   background: var(--queue-ink);
   overflow-wrap: anywhere;
   pointer-events: none;
-}
-@media (prefers-color-scheme: light) {
-  .factory-queue-row {
-    --queue-surface: #fff;
-    --queue-ink: #192039;
-    --queue-muted: #525d73;
-    --queue-neutral: #778198;
-    --queue-focus: #404eba;
-    color-scheme: light;
-  }
 }
 @media (max-width: 1050px) {
   .factory-header {

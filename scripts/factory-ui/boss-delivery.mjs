@@ -5,11 +5,14 @@ import {
   armBatchCarryovers,
   batchForIssue,
   carryDrainedBatches,
+  contributionOrigin,
   deferredContribution,
   killBatchMembership,
+  manualBatchForIssue,
   noteBatchCutoff,
   readyForFinalMerge,
   recordBatchLanding,
+  removedBossContribution,
   reserveBatchWork,
   sealBatch,
   usesBossBatches,
@@ -372,16 +375,26 @@ function contributionStatus(target, issue) {
   const holding = contributionHoldingStatus(target, issue, integrated);
   if (holding) return holding;
   const entry = target.queue.find((item) => item.issue === issue);
-  const batch = integrated ?? assignedBatch(target, entry);
+  const batch = integrated ?? nonIntegratedBatch(target, issue, entry);
   if (!batch) return;
   return {
     issue: batch.issue,
+    ...sourceIssue(batch, issue),
     branch: batch.branch,
     branches: contributionBranches(batch, entry),
     status: integrationStatus(batch, integrated),
     delivery: contributionDelivery(batch.delivery, target.branch),
     issueReady: Boolean(batch.issueReady),
   };
+}
+
+function nonIntegratedBatch(target, issue, entry) {
+  return assignedBatch(target, entry) ?? manualBatchForIssue(target, issue);
+}
+
+function sourceIssue(batch, issue) {
+  const origin = contributionOrigin(batch, batch.included[issue]);
+  return origin.issue === batch.issue ? {} : { sourceIssue: origin.issue };
 }
 
 function contributionHoldingStatus(target, issue, integrated) {
@@ -391,15 +404,21 @@ function contributionHoldingStatus(target, issue, integrated) {
       status: 'Waiting for next batch',
       reason: 'Boss will carry this contribution into a new batch when the delivery queue next drains.',
     };
-  const deferred = deferredContribution(target, issue);
-  if (deferred) return deferredStatus(deferred);
+  if (removedBossContribution(target, issue))
+    return {
+      status: 'Removed from batch',
+      reason: 'This issue’s contribution was retained. Drag the issue onto an open Boss batch to add it back.',
+    };
+  return deferredStatus(deferredContribution(target, issue));
 }
 
 function contributionDelivery(delivery, branch) {
   if (delivery) return { branch, ...delivery };
 }
 
-function deferredStatus({ batch, deferralId, reason }) {
+function deferredStatus(deferred) {
+  if (!deferred) return;
+  const { batch, deferralId, reason } = deferred;
   return {
     issue: batch.issue,
     branch: batch.branch,
@@ -539,7 +558,10 @@ export class BossDelivery {
 
   async contributionBatch(issue, receipt) {
     const target = (await this.store.get(this.key))?.value;
-    return savedBatches(target).find((batch) => retainsContribution(batch, issue, receipt));
+    return (
+      savedBatches(target).find((batch) => retainsContribution(batch, issue, receipt)) ??
+      removedContributionBatch(target, issue, receipt)
+    );
   }
 
   async batch(issue, { final = false } = {}) {
@@ -674,6 +696,17 @@ export class BossDelivery {
 function retainsContribution({ killed, included }, issue, { pr, revision }) {
   const contribution = included[issue] ?? {};
   return [!killed, pr, revision, contribution.pr === pr, contribution.revision === revision].every(Boolean);
+}
+
+function removedContributionBatch(target, issue, { pr, revision }) {
+  const removed = removedBossContribution(target, issue);
+  if (removed && retainedContributionMatches(removed.contribution, pr, revision)) {
+    return savedBatches(target).find(({ id }) => id === removed.batchId);
+  }
+}
+
+function retainedContributionMatches(contribution, pr, revision) {
+  return [pr, revision, contribution.pr === pr, contribution.revision === revision].every(Boolean);
 }
 
 function requireKillableBatch(target, batch, final, attemptId) {
