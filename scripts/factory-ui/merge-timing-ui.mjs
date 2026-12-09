@@ -27,7 +27,7 @@ const phaseLabel = (name) => (Object.hasOwn(phaseLabels, name) ? phaseLabels[nam
 
 export function mergeTimingReport(content, attemptId) {
   try {
-    const report = JSON.parse(content);
+    const report = typeof content === 'string' ? JSON.parse(content) : content;
     if (isMergeTimingReport(report, attemptId)) return report;
   } catch {
     return;
@@ -46,6 +46,10 @@ function rowId(eventId, index) {
   return 'merge-timing-' + (eventId ?? index);
 }
 
+function ciAttempt({ runId, runAttempt }) {
+  if (runId != null) return runAttempt ?? 'Unknown';
+}
+
 function intervalContext(interval, escape) {
   const {
     revision,
@@ -55,7 +59,6 @@ function intervalContext(interval, escape) {
     previousTarget,
     pr,
     runId,
-    runAttempt,
     repairAttemptId,
     turnId,
     repairedRevision,
@@ -66,6 +69,9 @@ function intervalContext(interval, escape) {
     integrationRevision,
     deliveryRevision,
     deliveryPR,
+    runnerRevision,
+    finishedByRunnerRevision,
+    receiptSha256,
   } = interval;
   const { phase: failedStage, code: storeCode, postgresExplanation } = interval.storeError ?? {};
   const references = {
@@ -76,7 +82,7 @@ function intervalContext(interval, escape) {
     'Previous target': previousTarget,
     PR: pr,
     'CI run': runId,
-    'CI attempt': runId == null ? null : (runAttempt ?? 'Unknown'),
+    'CI attempt': ciAttempt(interval),
     'Provider job completion': interval.providerCompletedAt,
     Repair: repairAttemptId,
     Turn: turnId,
@@ -86,6 +92,9 @@ function intervalContext(interval, escape) {
     'Batch entry revision': integrationRevision,
     'Target merge revision': deliveryRevision,
     'Target PR': deliveryPR,
+    'Runner revision': runnerRevision,
+    'Finished by runner revision': finishedByRunnerRevision === runnerRevision ? null : finishedByRunnerRevision,
+    'Receipt digest': receiptSha256,
     'Slot owner': [interval.ownerIssue, interval.ownerAttempt].find(Boolean),
     'Blocking operation': interval.operation,
     'Queued since': interval.queuedAt,
@@ -149,6 +158,17 @@ function evidenceLinks(evidence, artifacts, escape) {
     .join('');
 }
 
+function contributionLink({ scope, attemptId }, artifacts, escape) {
+  if (scope !== 'delivery' || !attemptId) return '';
+  return attemptLink(attemptId, 'Contribution attempt ' + attemptId, artifacts, escape);
+}
+
+function receiptLink({ receiptSha256 }, artifacts, escape) {
+  if (!receiptSha256) return '';
+  const receipt = artifacts.find(({ sha256 }) => sha256 === receiptSha256);
+  return receipt ? artifactButton(receipt, 'Open delivery receipt', escape) : '';
+}
+
 function intervalRow(interval, index, sources, artifacts, escape) {
   const { id, phase, startedAt, finishedAt, elapsedMs, status, rejection, unknown, name, check, gate } = interval;
   const source = sources.get(interval.sourceEventId ?? interval.discoveryId);
@@ -159,60 +179,59 @@ function intervalRow(interval, index, sources, artifacts, escape) {
     <td>${escape(timestamp(startedAt))}</td>
     <td>${escape(timestamp(finishedAt))}</td>
     <td>${escape(duration(elapsedMs))}</td>
-    <td>${intervalContext(interval, escape)}${sourceLink}${resumedLink(interval.resumedFrom, artifacts, escape)}${collectedLink(interval, artifacts, escape)}${evidenceLinks(interval.evidence, artifacts, escape)}</td>
+    <td>${intervalContext(interval, escape)}${sourceLink}${resumedLink(interval.resumedFrom, artifacts, escape)}${collectedLink(interval, artifacts, escape)}${contributionLink(interval, artifacts, escape)}${receiptLink(interval, artifacts, escape)}${evidenceLinks(interval.evidence, artifacts, escape)}</td>
   </tr>`;
 }
 
+function attemptTimestamps({ observedUntil, exportedAt, endedAt }, escape) {
+  if (!exportedAt && !endedAt) return '';
+  return `<p>Last observed ${escape(timestamp(observedUntil))} · Exported ${escape(timestamp(exportedAt))} · Attempt ended ${escape(timestamp(endedAt))}</p>`;
+}
+
 export function renderMergeTiming(report, artifacts, escape) {
-  const {
-    attemptId,
-    elapsedMs,
-    coveredMs,
-    unclassifiedMs,
-    intervals,
-    resumedFromAttemptId,
-    runnerRevision,
-    observedUntil,
-    exportedAt,
-    endedAt,
-  } = report;
+  const { attemptId, elapsedMs, coveredMs, unclassifiedMs, resumedFromAttemptId, runnerRevision } = report;
+  const intervals = timelineIntervals(report);
   const sources = new Map(intervals.filter(({ id }) => id != null).map((interval) => [interval.id, interval]));
   return `<p>Merge attempt <code>${escape(attemptId)}</code></p>
     ${resumedFromAttemptId ? attemptLink(resumedFromAttemptId, 'Previous Merge attempt ' + resumedFromAttemptId, artifacts, escape) : ''}
     ${runnerRevision ? `<p>Runner startup revision <code>${escape(runnerRevision)}</code></p>` : ''}
-    ${exportedAt ? `<p>Last observed ${escape(timestamp(observedUntil))} · Exported ${escape(timestamp(exportedAt))} · Attempt ended ${escape(timestamp(endedAt))}</p>` : ''}
+    ${attemptTimestamps(report, escape)}
     <p>Elapsed ${escape(duration(elapsedMs))} · Observed ${escape(duration(coveredMs))} · Unknown ${escape(duration(unclassifiedMs))}</p>
-    ${timingTable('Merge timing', intervals, sources, artifacts, escape)}
-    ${renderBossDelivery(report.bossDelivery, escape)}`;
-}
-
-function timingTable(label, intervals, sources, artifacts, escape) {
-  return `<table aria-label="${label}">
+    <table aria-label="Merge timing">
       <thead><tr><th scope="col">Phase</th><th scope="col">Start (UTC)</th><th scope="col">Finish (UTC)</th><th scope="col">Duration</th><th scope="col">Candidate and evidence</th></tr></thead>
       <tbody>${intervals.map((interval, index) => intervalRow(interval, index, sources, artifacts, escape)).join('')}</tbody>
     </table>`;
 }
 
-function renderBossDelivery(entries, escape) {
-  if (!Array.isArray(entries) || !entries.length) return '';
-  const intervals = entries.flatMap(
-    ({ issueId, batchIssueId, contribution, delivery, slotWait, batchToTarget }, index) => {
-      const identity = { issueId, batchIssueId };
-      return [
-        { ...slotWait, ...identity, id: `boss-${index}-slot`, phase: 'boss-slot-wait' },
-        {
-          ...batchToTarget,
-          ...identity,
-          id: `boss-${index}-delivery`,
-          phase: 'batch-to-target',
-          integrationRevision: contribution?.revision,
-          deliveryRevision: delivery?.revision,
-          deliveryPR: delivery?.pr,
-        },
-      ];
-    }
+function legacyDeliveryRows({ issueId, batchIssueId, contribution, delivery, slotWait, batchToTarget }, index) {
+  const { attemptId, revision: integrationRevision, receiptSha256 } = contribution ?? {};
+  const { revision: deliveryRevision, pr: deliveryPR } = delivery ?? {};
+  const identity = { issueId, batchIssueId, attemptId, scope: 'delivery' };
+  return [
+    { ...slotWait, ...identity, id: `boss-${index}-slot`, phase: 'boss-slot-wait' },
+    {
+      ...batchToTarget,
+      ...identity,
+      id: `boss-${index}-delivery`,
+      phase: 'batch-to-target',
+      integrationRevision,
+      receiptSha256,
+      deliveryRevision,
+      deliveryPR,
+    },
+  ];
+}
+
+function timelineIntervals({ attemptId, intervals, bossDelivery }) {
+  if (!Array.isArray(bossDelivery) || !bossDelivery.length) return intervals;
+  if (intervals.some(({ phase }) => phase === 'batch-to-target')) return intervals;
+  const hasOwnSlot = intervals.some(({ phase }) => phase === 'boss-slot-wait');
+  const deliveryIntervals = bossDelivery
+    .flatMap(legacyDeliveryRows)
+    .filter((row) => !hasOwnSlot || row.phase !== 'boss-slot-wait' || row.attemptId !== attemptId);
+  return [...intervals, ...deliveryIntervals].sort((a, b) =>
+    String(a.startedAt ?? '').localeCompare(b.startedAt ?? '')
   );
-  return `<h3>Boss delivery timing</h3>${timingTable('Boss delivery timing', intervals, new Map(), [], escape)}`;
 }
 
 export function focusMergeTimingEvent(report, eventId, document) {

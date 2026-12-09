@@ -30,6 +30,13 @@ Close lists the focused commands and shows any retained replay from an earlier
 tree. A focused command is satisfied when a
 matching passing result with retained evidence identifies the delivered
 candidate or its recorded verification commit on the delivered tree.
+When a Boss contribution's tree changes, Merge retains its Work command results
+alongside the original Work proof. Each replay records its candidate, exit
+result, available log, and repair attempt when applicable. Browser replays keep
+the Work command's scenario selectors and shard and map that command to the
+observed scenarios in the receipt. Close leaves checks outstanding when their
+evidence is missing, failed, or bound to a different tree. Explicitly requested
+hosted checks appear in the receipt and Close until their evidence is available.
 
 For a sealed Boss batch, Merge fetches the current destination and prepares the
 candidate from the batch's contributions before opening the final pull request.

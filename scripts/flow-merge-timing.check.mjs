@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from './factory-ui/common.mjs';
-import { bossDeliveryTiming, mergeTiming, summarizeMergeTiming } from './factory-ui/flow-merge-timing.mjs';
+import {
+  bossDeliveryTiming,
+  mergeTiming,
+  summarizeMergeTiming,
+  withMergeOutcome,
+} from './factory-ui/flow-merge-timing.mjs';
 import { runStackVerification } from './factory-ui/flow-verification.mjs';
 
 test('Boss reports unknown durations for legacy receipts with missing start events', () => {
@@ -281,6 +286,42 @@ test('A completed CI job stays measurable while its workflow and other jobs have
       [revision, tree, runId, runAttempt, sourceEventId],
       [identity.revision, identity.tree, '50', 2, workflow.discoveryId]
     );
+});
+
+test('Merge joins the saved end of a phase once and reports Unknown through terminal status', () => {
+  const at = (seconds) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+  const open = { id: 'm:receipt', phase: 'result-confirmation', startedAt: at(4), runnerRevision: 'runner-a' };
+  const report = summarizeMergeTiming({
+    attemptId: 'm',
+    startedAt: at(0),
+    finishedAt: at(4),
+    intervals: [
+      { id: 'm:suite', phase: 'local-suite', startedAt: at(0), finishedAt: at(3) },
+      { id: 'm:replay', phase: 'focused-replay', startedAt: at(1), finishedAt: at(2) },
+      { id: 'm:ci', phase: 'ci-execution', startedAt: at(3) },
+      open,
+    ],
+  });
+  const complete = { ...open, finishedAt: at(6), finishedByRunnerRevision: 'runner-b' };
+  const timing = withMergeOutcome({ ...report, endedAt: at(8) }, [complete, complete]);
+  assert.equal(timing.finishedAt, at(8));
+  assert.equal(timing.elapsedMs, 8000);
+  assert.equal(timing.coveredMs, 5000);
+  assert.equal(timing.unclassifiedMs, 3000);
+  assert.deepEqual(
+    timing.intervals
+      .filter(({ id }) => id === open.id)
+      .map(({ elapsedMs, runnerRevision, finishedByRunnerRevision, unknown }) => [
+        elapsedMs,
+        runnerRevision,
+        finishedByRunnerRevision,
+        unknown,
+      ]),
+    [[2000, 'runner-a', 'runner-b', undefined]]
+  );
+  assert.equal(timing.intervals.find(({ phase }) => phase === 'ci-execution').elapsedMs, null);
+  const trailing = timing.intervals.findLast(({ phase }) => phase === 'unattributed');
+  assert.deepEqual([trailing.startedAt, trailing.finishedAt], [at(6), at(8)]);
 });
 
 test('Merge restart preserves the interrupted phase and terminal store error on the original candidate', async (t) => {

@@ -68,9 +68,16 @@ import {
 } from './merged-issue.mjs';
 import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
-import { mergeTiming } from './flow-merge-timing.mjs';
+import { confirmedMergeOutcome, mergeTiming, withMergeOutcome } from './flow-merge-timing.mjs';
+import { mergeTimingReport } from './merge-timing-ui.mjs';
 import { mergeRepairHistory } from './merge-repair-history.mjs';
-import { confirmedBossBatchMerge, finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
+import {
+  confirmAttemptFinish,
+  confirmedBossBatchMerge,
+  finishSavedMerge,
+  readAttemptFinish,
+  recoverDisconnectedMerge,
+} from './flow-merge-recovery.mjs';
 import { abortPendingMerge, pendingBranchDecision } from './flow-update-branch.mjs';
 import { BranchRepairs } from './branch-repair.mjs';
 import { observeDisconnectedFlow } from './flow-reconciliation.mjs';
@@ -1756,8 +1763,24 @@ class IssueFlows {
   }
   async file(id, path, artifactId, options) {
     if (artifactId) {
-      const { path: retainedPath } = await this.openArtifact(this.read(this.selected(id)), artifactId);
-      return readShownFile(this.service.root, retainedPath, options);
+      const flow = this.read(this.selected(id));
+      const artifact = await this.openArtifact(flow, artifactId);
+      const file = readShownFile(this.service.root, artifact.path, { ...options, sha256: artifact.sha256 });
+      if (artifact.label !== 'Merge timing') return file;
+      const report = mergeTimingReport(file.content, artifact.attemptId);
+      if (!report) return file;
+      const block = [...flow.blocks, ...(flow.retiredBlocks ?? [])].find(({ id }) => id === artifact.blockId);
+      const attempt = block?.attempts.find(({ id }) => id === artifact.attemptId);
+      if (!attempt) return file;
+      const outcome = await confirmedMergeOutcome(this.service.projectStores, id, attempt);
+      return {
+        ...file,
+        mergeTiming: withMergeOutcome(
+          { ...report, endedAt: attempt.endedAt ?? report.endedAt },
+          attempt.mergeTimingTail,
+          outcome
+        ),
+      };
     }
     const root = this.fileRoot(id);
     const retained = await openProjectEvidence(this.service, id, path);
@@ -4521,21 +4544,30 @@ class IssueFlows {
     this.active.set(issue.id, owned);
     let githubClaim;
     const previousClaim = this.githubClaims.local(issue);
+    const previous = latestCurrentAttempt(block);
     try {
-      githubClaim = await this.githubClaims.acquire(issue, attempt.id, 'block');
-      if (githubClaim) attempt.githubRunId = githubClaim.runId;
-      await prepareMissingBatchWorkspace(this.service, flow, block.kind);
       if (block.kind === 'merge') {
         owned.timing = mergeTiming(
           join(this.service.root, '.issues/factory-ui/flow-evidence', attempt.id),
           attempt,
           undefined,
-          latestCurrentAttempt(block)
+          previous
         );
         owned.timing.mark('attempt-entry', { targetBranch: deliveryTarget(flow).branch });
         const slot = this.runCapacity.slots.get(issue.id);
         if (slot?.blockId === block.id) owned.timing.runDispatch(slot);
       }
+      const prepare = async () => {
+        githubClaim = await this.githubClaims.acquire(issue, attempt.id, 'block');
+        if (githubClaim) attempt.githubRunId = githubClaim.runId;
+        await prepareMissingBatchWorkspace(this.service, flow, block.kind);
+      };
+      if (owned.timing)
+        await owned.timing.measure('attempt-preparation', undefined, async () => {
+          owned.timing.restorePrevious(await this.retainedMergeTiming(issue.id, previous));
+          await prepare();
+        });
+      else await prepare();
       const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
       if (blocker) attempt.retryingBlocker = blocker;
@@ -4590,6 +4622,18 @@ class IssueFlows {
         });
       this.active.delete(issue.id);
       throw error;
+    }
+  }
+  async retainedMergeTiming(issueId, attempt = {}) {
+    const evidence = attempt.evidence?.findLast(({ key }) => key === 'mergeTiming');
+    if (!evidence?.sha256) return;
+    try {
+      const { path, sha256 } = evidence;
+      const retained = await openProjectEvidence(this.service, issueId, path, sha256);
+      const file = readShownFile(this.service.root, retained ?? path, { sha256 });
+      return mergeTimingReport(file.content, attempt.id);
+    } catch {
+      // The timing recorder can still use the previous runner's local checkpoint.
     }
   }
   attemptMetadata(block, run) {
@@ -5066,15 +5110,8 @@ class IssueFlows {
     const operationId = 'finish-' + owner.attemptId;
     for (;;) {
       try {
-        const receipt = await stores.coordination.get('operations/' + encodeURIComponent(operationId));
-        if (receipt?.value.status === 'confirmed') {
-          requireThat(
-            sameOwner(receipt.value.input.owner, owner),
-            'The confirmed attempt belongs to a different owner.'
-          );
-          await stores.refresh({ issueIds: [issue.id] });
-          return;
-        }
+        const receipt = await readAttemptFinish(stores, owner);
+        if (receipt?.status === 'confirmed') return await confirmAttemptFinish(stores, this.store, owner, receipt);
         requireThat(
           !assignment || !this.service.fixer?.isHeld(assignment.id),
           'The operator paused or stopped this run.'
@@ -5087,6 +5124,7 @@ class IssueFlows {
           'The operator paused or stopped this run.'
         );
         for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
+        if (receipt) return await confirmAttemptFinish(stores, this.store, owner, receipt);
         await this.commitAttemptOutcome(owner, outcome, operationId);
         await stores.refresh({ issueIds: [issue.id] });
         return;

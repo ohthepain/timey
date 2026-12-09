@@ -281,6 +281,8 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
     return {
       id,
       kind,
+      issueId: 'issue-' + number,
+      blockId: kind + '-block',
       repairIssueId: 'repair-' + number,
       hosted: { number, revision },
       status: 'confirmed',
@@ -290,7 +292,7 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
         original: { id: 'blocked-' + number, status: 'blocked' },
         continuations: [{ id: 'continued', status: 'completed', bossRestartId: id }],
       },
-      resumed: { accepted: true, attemptId: 'continued' },
+      resumed: { accepted: true, issueId: 'issue-' + number, blockId: kind + '-block', attemptId: 'continued' },
       job: { revision, previousPid: 10, previousRevision },
       restart: { status: 'ready', previous: { pid: 10, revision: previousRevision }, target: { revision }, pid: 11 },
       observed: { outcome: 'ready', observed: { revision, pid: 11 } },
@@ -304,13 +306,14 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
   }
   const work = recovered('work', 101);
   const merge = recovered('merge', 102);
+  const failedMerge = recovered('merge', 103);
   const failure = {
-    ...recovered('merge', 103),
+    ...failedMerge,
     status: 'failed',
     stage: 'failed',
     attempts: { original: { id: 'blocked-103', status: 'blocked' }, continuations: [] },
     resumed: undefined,
-    restart: { status: 'failed', previousStopped: true },
+    restart: { ...failedMerge.restart, status: 'failed', previousStopped: true },
     messages: { draining: true, failed: true },
   };
   const before = {
@@ -319,6 +322,9 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
     stage: 'merged',
     capturedAt: '2026-12-05T12:00:00Z',
     attempts: { ...work.attempts, continuations: [] },
+    messages: { merged: true },
+    job: undefined,
+    resumed: undefined,
   };
   verifyBatch([work, merge, failure], before);
   const duplicate = {
@@ -326,13 +332,22 @@ test('hosted restart evidence requires independent repairs, a verified replaceme
     attempts: { ...work.attempts, continuations: Array(2).fill(work.attempts.continuations[0]) },
   };
   const stale = { ...merge, observed: { outcome: 'ready', observed: { revision: 'old-revision', pid: 11 } } };
+  const wrongRevision = {
+    ...failure,
+    restart: { ...failedMerge.restart, readiness: { observed: { pid: 11, revision: 'old-revision' } } },
+  };
+  verifyBatch([work, merge, wrongRevision], before);
   for (const [cases, checkpoint, expected] of [
     [[duplicate, merge, failure], before, /exactly one saved continuation/],
     [[work, stale, failure], before, /verified replacement/],
     [[work, merge, { ...failure, resumed: work.resumed }], before, /still blocked/],
     [[work, merge, { ...failure, restart: merge.restart }], before, /failed replacement/],
+    [[work, merge, { ...failure, restart: { ...failure.restart, pid: undefined } }], before, /failed replacement/],
+    [[work, merge, { ...wrongRevision, job: { ...failure.job, previousPid: 20 } }], before, /failed replacement/],
+    [[{ ...work, resumed: { ...work.resumed, blockId: merge.blockId } }, merge, failure], before, /saved continuation/],
     [[work, merge, { ...failure, hosted: merge.hosted }], before, /separate|own Boss fix PR/],
     [[work, merge, failure], { ...before, repairIssueId: 'replacement-issue' }, /same issue, PR/],
+    [[work, merge, failure], { ...before, job: work.job }, /same issue, PR/],
   ])
     assert.throws(() => verifyBatch(cases, checkpoint), expected);
 });
