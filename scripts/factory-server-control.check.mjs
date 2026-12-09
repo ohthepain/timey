@@ -174,6 +174,8 @@ test('restart counts actual work once, blocks new work and waits for chats, perm
   const root = project(t),
     service = new FactoryUI(root);
   let restarts = 0;
+  let wakes = 0;
+  service.wakeBossRunQueue = () => wakes++;
   const control = serverControl(service, () => {
     restarts++;
   });
@@ -183,6 +185,11 @@ test('restart counts actual work once, blocks new work and waits for chats, perm
     assert.equal(control.status().actions, 1);
     control.request();
     control.request();
+    assert.equal(control.pause().mode, 'paused');
+    const playing = control.play();
+    assert.equal(playing.mode, 'running');
+    assert.equal(playing.phase, 'draining');
+    assert.equal(wakes, 0, 'Changing the saved mode must not dispatch work during a restart');
     assert.throws(() => control.allow('/api/start'), /New work is paused/);
     assert.throws(() => control.allow('/api/lifecycle-answer'), /New work is paused/);
     assert.throws(() => control.allow('/api/project-discuss-action', { action: 'send' }), /New work is paused/);
@@ -534,6 +541,9 @@ test('header restart requests server-restart and hides when unsupported', async 
   assert.deepEqual(calls, ['server-restart']);
   finish();
   await delay(0);
+  const playback = dom.window.document.querySelector('[data-server-toggle]');
+  assert.equal(playback.textContent.trim(), 'Running');
+  assert.equal(playback.getAttribute('aria-label'), 'Pause Factory');
   dom.window.controls.show({ ...value, supported: false }, async () => value);
   assert.equal(dom.window.document.querySelector('[data-server-restart]').hidden, true);
   dom.window.close();
@@ -1105,17 +1115,36 @@ async function assertLocalControls(http) {
     ['server-cancel-restart', 'paused', 'paused'],
     ['server-play', 'idle', 'running'],
     ['deployment-drain', 'paused', 'running'],
-    ['server-play', 'idle', 'running'],
+    ['server-pause', 'paused', 'paused'],
+    ['server-play', 'paused', 'running'],
+    ['deployment-cancel', null, null],
     ['server-restart', 'draining', 'running'],
     ['server-cancel-restart', 'idle', 'running'],
   ]) {
     const result = await http.post(path);
     assert.equal(result.status, 200, JSON.stringify(result.value));
+    if (path === 'deployment-cancel') {
+      assert.equal(result.value.cancelled, true);
+      continue;
+    }
     assert.equal(result.value.phase, phase);
     assert.equal(result.value.mode, mode);
   }
   assert.equal(http.restarted(), 0, 'Existing local work must keep the real restart callback idle.');
 }
+
+test('a saved Play choice predating automatic queue dispatch keeps dispatch enabled', (t) => {
+  const root = project(t);
+  const service = new FactoryUI(root);
+  writeFileSync(join(root, '.issues/factory-ui/server-mode.json'), JSON.stringify({ mode: 'running' }));
+  const control = serverControl(service);
+  t.after(() => {
+    control.close();
+    service.close();
+  });
+  assert.equal(control.status().mode, 'running');
+  assert.equal(control.status().queueEnabled, true);
+});
 
 test('local pause and restart controls do not import or bootstrap legacy issue storage', async (t) => {
   const root = project(t);

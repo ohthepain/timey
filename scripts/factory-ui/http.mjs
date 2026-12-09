@@ -1714,7 +1714,7 @@ function deploymentAction(service, path) {
   if (path === '/api/deployment-drain') return service.serverControl.pauseForDeployment();
   if (path === '/api/deployment-prepare') return prepareDeployment(service);
   if (path === '/api/deployment-cancel') {
-    service.deploymentDraining = false;
+    service.serverControl.cancelDeployment();
     return { cancelled: true };
   }
   throw Error('Unknown deployment operation.');

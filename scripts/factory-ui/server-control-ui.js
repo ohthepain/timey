@@ -111,8 +111,8 @@ const serverControlUI = (() => {
       })
     );
   }
-  function playbackControl({ phase, queueEnabled }) {
-    if (phase !== 'idle') return playbackControls.paused;
+  function playbackControl({ mode, queueEnabled }) {
+    if (mode === 'paused') return playbackControls.paused;
     return queueEnabled === false ? playbackControls.ready : playbackControls.running;
   }
   function configurePlayback(button, request) {
@@ -134,7 +134,7 @@ const serverControlUI = (() => {
   function configureRestart(button, request) {
     const cancel = ['draining', 'blocked'].includes(state.restartPhase);
     button.hidden = !state.supported;
-    button.disabled = busy || !state.supported || state.phase === 'restarting';
+    button.disabled = [busy, !state.supported, ['restarting', 'deployment'].includes(state.restartPhase)].some(Boolean);
     button.textContent = cancel ? 'Cancel restart' : 'Restart server';
     button.onclick = () => void change(cancel ? 'server-cancel-restart' : 'server-restart', request);
   }
@@ -396,7 +396,7 @@ const serverControlUI = (() => {
   function message(value) {
     if (value.error) return value.error;
     if (value.phase === 'idle') return '';
-    return value.phase === 'paused' ? pausedMessage(value) : drainMessage(value);
+    return value.restartPhase ? drainMessage(value) : pausedMessage(value);
   }
   function drainMessage(value) {
     if (value.chats) return 'Save or end the open temporary chats before restart.';
@@ -405,7 +405,7 @@ const serverControlUI = (() => {
   }
   function waitMessage(value) {
     return value.actions || value.locks.length
-      ? 'New work is paused. Finishing current actions.'
+      ? 'Restart is waiting for current actions to finish.'
       : 'Restarting the installed UI…';
   }
   async function change(path, request, showFailure = showProblem) {

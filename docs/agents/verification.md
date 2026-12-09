@@ -536,7 +536,9 @@ paused and another action is running. It starts no live model work.
 Factory is paused, reopens Factory, and verifies that Play fills two Run slots
 from the retained requests. It also starts with an empty Boss Run queue and
 verifies that Play starts eligible header issues, skips issues requiring approval,
-and refills a slot when an issue finishes.
+and refills a slot when an issue finishes. The startup regression opens a runner
+with an older saved Running choice and verifies the resulting Boss Run grant and
+completed block without pressing Play again.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
 before sending through Project Discuss. Its repair check runs the preceding Discuss
 and Night Run scenarios in the same browser session.

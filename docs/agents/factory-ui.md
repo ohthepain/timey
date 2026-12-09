@@ -1044,9 +1044,12 @@ that still need approval and issues that need an explicit resume stay in the que
 **Pause Factory** lets active blocks finish and keeps waiting Boss Run requests in
 place. Chats, permission replies, and saving or ending a temporary chat remain
 available. Factory saves Play and Pause for this runner and restores that choice
-on restart. Existing installations wait for an explicit Play before starting
-issues from the header queue. A requested server restart still drains current
-work and blocks new chat responses during the handoff.
+on restart. A runner without a saved choice waits for **Play Factory** before
+starting issues from the header queue.
+
+A server restart holds new actions while current work finishes. The header
+shows the restart status separately from Play or Pause. The replacement server
+checks the queue on startup when the saved choice is Running.
 
 If Factory briefly stops responding, Flow keeps the current view visible while
 it reconnects. A response from the same server refreshes the issue in place.

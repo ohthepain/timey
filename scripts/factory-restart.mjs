@@ -88,8 +88,13 @@ function activeWork(state) {
 }
 
 async function pauseBeforeRestart(session, state) {
-  if (state?.phase !== 'idle') return;
-  await session.request(state.mode ? '/api/deployment-drain' : '/api/server-pause');
+  const { mode, phase } = state || {};
+  if (mode) {
+    await session.request('/api/deployment-drain');
+    return true;
+  }
+  if (phase === 'idle') await session.request('/api/server-pause');
+  return false;
 }
 
 async function prepareWhenDrained(session, previous, timeoutMs) {
@@ -159,7 +164,7 @@ export async function restartFactory(options = {}) {
   mkdirSync(lock);
   const path = options.receipt || join(project, '.issues/evidence', 'restart-' + randomUUID() + '.json');
   const receipt = { operation: 'restart-factory', previous, target, status: 'preparing', log: path + '.log' };
-  let prepared = false,
+  let heldDrain = false,
     stopped = false,
     stopRequested = false,
     child;
@@ -167,13 +172,13 @@ export async function restartFactory(options = {}) {
     writeJson(join(lock, 'owner.json'), { pid: process.pid, receipt: path });
     writeJson(path, receipt);
     progress('Pausing new actions; waiting for current work and approvals to finish…');
-    await pauseBeforeRestart(session, previous.server);
+    heldDrain = await pauseBeforeRestart(session, previous.server);
     await until(
       () => prepareWhenDrained(session, previous, requestTimeout),
-      'the server to drain (work stays saved and paused; no process was stopped)',
+      'the server to drain (no process was stopped)',
       timeout
     );
-    prepared = true;
+    heldDrain = true;
     const owner = JSON.parse(readFileSync(join(project, '.issues/factory-ui-server.lock/owner.json'), 'utf8'));
     requireThat(owner.pid === previous.pid, 'The server ownership changed; no process was stopped.');
     requireUnchangedCandidate(options, target);
@@ -198,7 +203,7 @@ export async function restartFactory(options = {}) {
     receipt.previousStopRequested = stopRequested;
     receipt.previousStopped = stopped;
     if (child && child.exitCode === null) child.kill('SIGTERM');
-    if (prepared && !stopRequested) await session.action('cancel').catch(() => {});
+    if (heldDrain && !stopRequested) await session.action('cancel').catch(() => {});
     throw Error(error.message + ' Restart receipt: ' + path + ' Server log: ' + receipt.log);
   } finally {
     writeJson(path, receipt);

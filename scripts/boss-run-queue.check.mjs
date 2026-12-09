@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gitFixture } from './git-fixture.mjs';
@@ -480,6 +480,38 @@ test('Factory Play starts eligible header issues with an empty Boss Run queue', 
     await flows.active.get(afterRestart)?.task;
   } finally {
     release.resolve();
+    stopRuntime();
+    control.close();
+    await Promise.allSettled([...flows.active.values()].map(({ task }) => task));
+  }
+});
+
+test('a saved legacy Play starts the queue and records its Boss grant on startup', async (t) => {
+  const { service, stores, queue, open, seed } = await fixture(t, () => ({ summary: 'Finished queued work.' }));
+  const issueId = '20261209-startup-play';
+  await seed(issueId);
+  await stores.refresh();
+  service.codex = { requests: new Map() };
+  service.discussions = { sessions: new Map() };
+  const settings = join(service.root, '.issues', 'factory-ui');
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, 'server-mode.json'), JSON.stringify({ mode: 'running' }));
+
+  const flows = open();
+  const control = (service.serverControl = serverControl(service));
+  const stopRuntime = startBossRuntime(service, () => flows, true);
+  try {
+    const grant = await until(
+      async () => (await bossMessages(queue.store)).find(({ scope }) => scope.issueId === issueId),
+      (message) => message?.outcome?.status === 'granted'
+    );
+    assert.equal(grant.type, 'run-slot-request');
+    await until(
+      async () => (await stores.readIssue(issueId)).flow.blocks.at(-1).attempts.at(-1)?.status,
+      (status) => status === 'completed'
+    );
+    await flows.active.get(issueId)?.task;
+  } finally {
     stopRuntime();
     control.close();
     await Promise.allSettled([...flows.active.values()].map(({ task }) => task));
