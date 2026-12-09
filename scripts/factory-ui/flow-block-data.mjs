@@ -151,6 +151,8 @@ const issueFlowSources = new Map([
   ['Investigation.supplementalFindings', reportSupplement],
   ['issue.title', (_flow, issue) => issue.title],
   ['issue.content', (_flow, issue) => issue.content],
+  ['Request.expectedBehavior', (flow) => requestData(flow).expectedBehavior],
+  ['Request.observableCheck', (flow) => requestData(flow).observableCheck],
   ['Starting point.branch', startBranch],
   ['Starting point.startingPoint', startingPoint],
   ['Destination.delivery', deliveryTarget],

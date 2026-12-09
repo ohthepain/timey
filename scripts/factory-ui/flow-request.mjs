@@ -49,11 +49,13 @@ function recordClarificationDiagnostic(diagnostic, startedAt) {
   };
 }
 
-function requestSchema(values, investigative) {
-  const allowedTypes =
+function requestSchema(values, investigative, details) {
+  const confirmedType = details.find(({ key }) => key === 'confirmedType')?.value;
+  const compatibleTypes =
     investigative === undefined
       ? issueTypes
       : issueTypes.filter((type) => (type === 'investigation') === investigative);
+  const allowedTypes = compatibleTypes.includes(confirmedType) ? [confirmedType] : compatibleTypes;
   return {
     type: 'object',
     properties: Object.fromEntries(
@@ -69,7 +71,7 @@ function clarifiedFields(output, schema, values) {
   requireThat(issueTypes.includes(fields.type), 'Request clarification is missing a valid issue type.');
   requireThat(
     schema.properties.type.enum.includes(fields.type),
-    'Request clarification must preserve the master’s work type or honor the Investigate annotation.'
+    'Request clarification must preserve the master’s work type or confirmed issue type and honor the Investigate annotation.'
   );
   return Object.fromEntries(values.flatMap(({ key }) => (typeof fields[key] === 'string' ? [[key, fields[key]]] : [])));
 }
@@ -91,7 +93,7 @@ export async function clarifyRequest(
     values.some(({ key }) => key === 'type'),
     'Request Markdown is missing the type artifact.'
   );
-  const schema = requestSchema(values, investigative);
+  const schema = requestSchema(values, investigative, attempt.details);
   const startedAt = Date.now();
   const diagnostic = { version: 1, stage: 'starting-provider', transport: [], items: {} };
   const recordDiagnostic = recordClarificationDiagnostic(diagnostic, startedAt);

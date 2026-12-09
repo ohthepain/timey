@@ -3011,11 +3011,36 @@ class IssueFlows {
       typeof wording === 'string' && wording.trim() && wording.length <= 24000,
       'Enter Your words in up to 24,000 characters.'
     );
+    const intake = {};
+    if (input.action === 'request') {
+      if (input.type !== undefined) {
+        validateCaptureType(input.type);
+        intake.confirmedType = input.type || null;
+        requireThat(
+          !input.type ||
+            !issue.issue_group ||
+            this.groups.investigative(issue, flow) === (input.type === 'investigation'),
+          'The issue type must match the work type of the master’s sub-issues.'
+        );
+      }
+      for (const [key, label] of [
+        ['expectedBehavior', 'expected behavior'],
+        ['observableCheck', 'observable proof'],
+      ]) {
+        if (input[key] === undefined) continue;
+        requireThat(
+          typeof input[key] === 'string' && input[key].length <= 12000,
+          `Enter ${label} in up to 12,000 characters.`
+        );
+        intake[key] = input[key].trim() || null;
+      }
+    }
     if (input.action === 'request' && wording !== request.data.wording)
       issue = await this.saveGitHubRequestBody(issue, wording);
     if (input.action !== 'run-request')
       return this.refreshRequest(issue, flow, wording, catalog, {
         background: input.background === true,
+        intake,
       });
     requireThat(input.blockId === request.id && !this.active.has(issue.id), 'Choose Request when the issue is idle.');
     if (input[admittedRunAction] || this.githubClaims.source(issue))
@@ -3251,7 +3276,8 @@ class IssueFlows {
       const request = requestBlock(flow);
       const fields = request.data.fields || {};
       const currentType = fields.type ?? flow.routeType;
-      if (currentType !== input.type || fields.type !== input.type) {
+      if (request.data.confirmedType !== input.type || fields.type !== input.type || currentType !== input.type) {
+        request.data.confirmedType = input.type;
         request.data.fields = { ...fields, type: input.type };
         if (currentType !== input.type)
           return this.applyFlowDefinition(issue, flow, catalog, { action: 'rebuild-flow' });
@@ -3802,19 +3828,27 @@ class IssueFlows {
     );
     return investigate ? true : groupType;
   }
-  async prepareRequest(issue, flow, wording, catalog, { keepPlaying = false, background = false, nightOwner } = {}) {
+  async prepareRequest(
+    issue,
+    flow,
+    wording,
+    catalog,
+    { keepPlaying = false, background = false, nightOwner, intake = {} } = {}
+  ) {
     const githubContext = await this.githubSync.context(issue);
     if (githubContext) wording = githubContext.body || githubContext.title;
     const previousRequest = requestBlock(flow);
     const priorFields = previousRequest.data.fields;
     const wordingChanged = previousRequest.data.wording !== wording;
+    const intakeChanged = Object.entries(intake).some(([key, value]) => (previousRequest.data[key] ?? null) !== value);
     await this.checkDefinition(issue, flow, previousRequest.id, catalog);
     const block = requestBlock(flow);
     block.data.wording = wording;
+    Object.assign(block.data, intake);
     if (wordingChanged) block.data.wordingChanged = true;
     const revision = (block.data.editId = randomUUID());
     const previous = this.active.get(issue.id);
-    const affected = wordingChanged ? flow.blocks.map((item) => item.id) : [block.id];
+    const affected = wordingChanged || intakeChanged ? flow.blocks.map((item) => item.id) : [block.id];
     await this.saveEdit(flow, new Set(affected), false, keepPlaying);
     await previous?.task;
     flow = this.read(this.selected(issue.id));
@@ -3998,6 +4032,15 @@ class IssueFlows {
     const definitions = definitionMap(catalog);
     const definition = definitions.get(blockDefinitionId(block));
     const details = blockDetails(flow, issue, block, definitions).map(({ candidates, ...detail }) => detail);
+    if (block.kind === 'request') {
+      for (const [key, label] of [
+        ['confirmedType', 'Confirmed issue type'],
+        ['expectedBehavior', 'Expected behavior from reporter'],
+        ['observableCheck', 'Observable check from reporter'],
+      ]) {
+        if (block.data[key]) details.push({ key, label, value: block.data[key] });
+      }
+    }
     const groupIssueIds = issue.issue_group && (workIssueIds ?? groupScope(issue));
     if (
       groupIssueIds &&
@@ -5338,6 +5381,7 @@ class IssueFlows {
         .replace(/^#+\s*/, '')
         .trim()
         .slice(0, 160) || 'Untitled issue';
+    const type = input.type || inferType(input.description);
     const metadata = {
       id,
       title,
@@ -5346,9 +5390,9 @@ class IssueFlows {
       updated: at,
       grill_later: false,
       autonomy: 'ask',
-      request_type: input.type || inferType(input.description),
+      request_type: type,
       ...captureInvestigationMetadata(input),
-      category: (input.type || inferType(input.description)) === 'bug' ? 'bug' : 'enhancement',
+      category: type === 'bug' ? 'bug' : 'enhancement',
       ...(input.runRetro && { run_retro: true }),
       ...(input.sourceIssue && { source_issue: this.selected(input.sourceIssue).id }),
       ...(input.sourceAttempt && { source_attempt: input.sourceAttempt }),
@@ -5367,6 +5411,7 @@ class IssueFlows {
     const flow = await this.initialFlow(issue, startingPoint);
     flow.captureId = input.requestId;
     requestBlock(flow).data.wording = input.description;
+    if (input.type) requestBlock(flow).data.confirmedType = input.type;
     if (input.runRetro) requestBlock(flow).data.runRetro = true;
     if (input.runRetro) setRetroBlock(flow, this.catalog.read().entries);
     flow.folder = folder;
