@@ -9,7 +9,7 @@ import { chatProgressInstructions } from './chat-progress.mjs';
 import { singleRunMaster } from './issue-group.mjs';
 import { executionPermissionInstructions } from './execution-permissions.mjs';
 import { BlockCatalog } from './block-catalog.mjs';
-import { blockDefinitionId, deliveryTarget, modelManifest, startingPoint } from './flow-block-data.mjs';
+import { blockDefinitionId, deliveryTarget, modelManifest, startingPoint, upstreamBlocks } from './flow-block-data.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -438,6 +438,26 @@ function rememberWorkspace(service, ctx, record, workspace) {
   saveLifecycle(service, record, { chatCheckout: { ...workspace } });
 }
 
+function mergeWorkCheckout(service, ctx) {
+  const open = () => workspaceFor(service, ctx);
+  if (!ctx.mergeTiming) return open();
+  return ctx.mergeTiming.measure('work-handoff', undefined, open, (workspace) => {
+    const identity = mergeCheckoutIdentity(workspace);
+    const work = upstreamBlocks(ctx.block, ctx.flow.blocks)
+      .filter(({ kind }) => kind === 'work')
+      .flatMap(({ attempts }) => attempts)
+      .findLast(
+        ({ status, invalidatedAt, result }) =>
+          status === 'completed' && !invalidatedAt && result?.head === identity.revision
+      );
+    return { ...identity, workAttemptId: work?.id };
+  });
+}
+
+function mergeCheckoutIdentity({ checkout }) {
+  return { revision: git(checkout, 'rev-parse', 'HEAD'), tree: git(checkout, 'rev-parse', 'HEAD^{tree}') };
+}
+
 export async function manualFlowClosureArtifact(service, issue, flow, options) {
   const ctx = {
     issue,
@@ -847,7 +867,7 @@ async function runBranchConflictRepair(service, ctx, owned, options, paths, targ
 }
 
 async function reconcileMergeRepair(service, ctx, workspace, options) {
-  const interrupted = ctx.block.attempts?.some(
+  const interrupted = ctx.block.attempts?.findLast(
     (attempt) =>
       attempt.id !== ctx.attempt.id &&
       !attempt.reconciledAt &&
@@ -857,6 +877,16 @@ async function reconcileMergeRepair(service, ctx, workspace, options) {
   const saved = conversationState(service.root, ctx.issue.id).flowBlocks?.[ctx.block.id];
   if (!saved) return;
   requireThat(saved.threadId, 'Recover the original merge repair conversation before retrying.');
+  const reconcile = () => observeMergeRepair(ctx, workspace, options, saved);
+  if (!ctx.mergeTiming) return reconcile();
+  return ctx.mergeTiming.measure(
+    'repair-resume',
+    { ...mergeCheckoutIdentity(workspace), fromAttemptId: interrupted.id },
+    reconcile
+  );
+}
+
+async function observeMergeRepair(ctx, workspace, options, saved) {
   const connection = options.create({ onEvent() {} });
   try {
     await options.attach(connection, workspace.checkout, saved, () => {}, 'read-only');
@@ -1668,7 +1698,7 @@ async function runCommand(service, ctx, options) {
       ctx.flow.workspace?.checkout || record?.chatCheckout?.checkout,
       'No protected PR candidate or managed issue checkout is recorded. Run an explicit work block first.'
     );
-    const workspace = await workspaceFor(service, ctx);
+    const workspace = await mergeWorkCheckout(service, ctx);
     await reconcileMergeRepair(service, ctx, workspace, options);
     const outcome = await mergeFlowPR(service, ctx, workspace, evidenceDirectory(service, ctx), options);
     const recordResult = () => commandResult(service, ctx, outcome.result, outcome.summary, outcome.evidence);

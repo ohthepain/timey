@@ -158,16 +158,22 @@ export class FlowRunCapacity {
   async checkpoint(slot, signal, reason, wait) {
     if (!slot) return wait();
     const queue = this.queue();
-    const owner = this.flows.active.get(slot.issueId)?.storeOwner;
+    const { storeOwner: owner, timing } = this.flows.active.get(slot.issueId) ?? {};
     await this.flows.service.projectStores.flushProgress(owner);
     await this.flows.store.flush(slot.issueId);
     await this.moveSlot(queue, slot, 'waiting', reason);
     await wait();
     signal.throwIfAborted();
+    await this.resumeCheckpoint(queue, slot, signal, reason, timing);
+  }
+
+  async resumeCheckpoint(queue, slot, signal, reason, timing) {
+    const finish = timing?.begin('run-resume-wait', { reason, runRequestId: slot.id });
     await this.moveSlot(queue, slot, 'queued', 'Ready to continue. Waiting for Run capacity.');
     while (!(await queue.grant(slot, this.session))) {
       await delay(2000, undefined, { signal, ref: false });
     }
+    finish?.({ status: 'granted' });
     this.notify();
   }
   async moveSlot(queue, slot, state, reason) {
