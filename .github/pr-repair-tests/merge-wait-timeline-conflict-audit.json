@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Merge wait timeline conflict repair formatting and Fallow audit",
+  "command": [
+    "node",
+    "scripts/verify.mjs",
+    "--work-checks",
+    "--base",
+    "d1ba2a12d3486a3477af492ff20a8ee72ce21d82",
+    "--checkpoint-only"
+  ],
+  "source": {
+    "attemptId": "da371ec0-6ac1-4c60-859a-e8f3d2ae8ef3",
+    "checkout": "d1ba2a12d3486a3477af492ff20a8ee72ce21d82",
+    "tree": "10289c4ed254204cdf31ca09d6ec1e1fbc9a56c5"
+  }
+}
