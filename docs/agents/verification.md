@@ -264,8 +264,11 @@ The Factory smoke opens the workspace, checks that opening starts no work, and
 captures an issue from a folder. The required `test` job verifies that both smoke
 scenarios passed on the exact candidate.
 
-The scheduled and manually dispatched **Factory browser regression** workflow runs
-all five Flow shards independently. The suite IDs map to these runner parts.
+The **Factory browser regression** workflow runs all five Flow shards
+independently on each push to `dev`, including merges. It tests the combined
+commit on `dev` and reports its own results. The Verify checks still gate staging
+deployment. For a replay, manually dispatch the regression workflow on the
+branch you want to test. The suite IDs map to these runner parts.
 
 | Suite                      | Runner part              |
 | -------------------------- | ------------------------ |
