@@ -2248,6 +2248,114 @@ include the authorization ID, result, observations, and command logs in the
 attachment. A passing attachment updates only the authorized child check. The
 recorded closure decision and earlier proof remain visible.
 
+### Verify Auto-restart on a deployed Factory host
+
+Use a disposable GitHub repository and a disposable Factory host. Boss batches
+use a target named `number_2`, so create that branch in the disposable repository.
+Start it at the verified candidate commit. Configure active rulesets with
+up-to-date required status checks and no bypass for the Factory App. Require
+`test` from the Verify workflow on `number_2`. For targets under
+`boss/batch/`, require `Batch contribution checks` from the Verify batch
+contribution workflow. Allow merge commits and set required approving reviews
+to zero so Boss can merge under the rules. Use a required check you can hold
+and release on the final PR.
+
+Configure the Factory GitHub App and the installed checkout's `origin` for the
+disposable repository. Enable Boss coordination for `number_2` and give the
+project its own stores and listener port. Give the Factory process access to an
+audio output that you can record. Factory uses `say` on macOS and `espeak` on
+other hosts.
+
+[Deploy the verified candidate](factory-ui.md#managed-deployment) on the host.
+Keep the deployment receipt as `deployment.json` in an evidence directory
+outside the deployed checkout. Run the collector on the host against the
+listener's loopback address, with `gh` authenticated to read the disposable
+repository and its active branch rules. Set `repository`, `url`, and `evidence`
+to the repository in `OWNER/REPO` form, the Factory URL, and the evidence
+directory, respectively. Use this shell function from the candidate checkout.
+
+```sh
+script=scripts/boss-auto-restart-hosted-proof.mjs
+snapshot() {
+  name=$1
+  shift
+  node "$script" snapshot "$repository" "$url" "$@" > "$evidence/$name.json"
+}
+snapshot baseline
+```
+
+For these eligibility checks, leave the installed checkout and listener at the
+deployed candidate. Use small, disjoint test contributions. Get PR numbers from
+GitHub. In the browser's Network panel, inspect The Boss response to
+`GET /api/boss-chat`. Find the batch by its issue in `targets[].batches` and
+use its full `id`.
+
+1. Enable **Auto-restart**. Merge a Boss contribution into its batch branch while
+   the final PR is held. When the contribution lands, run
+   `snapshot partial "$contribution_pr" "$batch"`.
+2. Leave the final PR open on `number_2` with its required check pending. Run
+   `snapshot open "$final_pr" "$batch"`.
+3. Temporarily turn off **Allow merge commits** and let the required checks pass.
+   Wait for Merge to show **Blocked** with the diagnostic
+   `Enable merge commits in the GitHub repository settings before using Full Send.`
+   The PR stays unmerged. Run `snapshot failed "$final_pr" "$batch"`.
+4. Restore **Allow merge commits** and turn off **Auto-restart**. Retry Merge
+   and let Boss deliver the batch. When GitHub confirms the merge, run
+   `snapshot disabled "$final_pr" "$batch"`.
+5. Enable **Auto-restart** again. Merge a separate PR into the same protected
+   target through GitHub with no Boss Merge attempt. Run
+   `snapshot external "$external_pr"`.
+
+Each of these cases leaves the restart queue empty and the original listener
+healthy. Keep the protected target's strict required checks in force.
+
+1. Let Boss merge a fresh one-item batch. Run
+   `snapshot one-pending "$one_pr" "$one_batch"` before updating the installed
+   checkout. Match the pending request to the batch and its final PR's merge
+   revision. Fetch `number_2` and use `git merge --ff-only` with that exact
+   revision in the installed checkout. Let Factory restart.
+   When the replacement is healthy at that revision, run
+   `snapshot one-ready "$one_pr" "$one_batch"`.
+2. Let Boss seal and publish a fresh batch with at least two contributions.
+   Hold its required check while you start independent work through Boss. Keep
+   that work active when you release the check and let Boss complete the final
+   merge. Run `snapshot multi-pending "$multi_pr" "$multi_batch"` while the
+   independent work is active and the checkout still awaits the merge.
+3. In the installed checkout, create an untracked
+   `auto-restart-proof-dirty.txt` with recognizable test content. Run
+   `snapshot multi-dirty "$multi_pr" "$multi_batch"` before fetching and
+   fast-forwarding to the exact multi-item merge revision. Leave the file in
+   place. Let the independent work finish and wait for the **Auto-restart is
+   blocked** banner. Run `snapshot multi-blocked "$multi_pr" "$multi_batch"`.
+   Check that the file's contents and the running listener's identity match
+   the observations before the fast-forward.
+4. Move the test file into the evidence directory with its original name.
+   Start recording the host's audio output before you select **Retry restart**.
+   In the browser's Network panel, preserve the log and save the response body for
+   `/api/server-auto-restart-retry` as `retry.json`. Wait for a new listener
+   to become healthy at the exact merge revision. Run
+   `snapshot multi-ready "$multi_pr" "$multi_batch"` once both announcements
+   are visible in The Boss chat.
+5. Save the recorded shutdown and healthy announcements as `shutdown.wav`
+   and `healthy.wav`. Play both files and match the words to the corresponding
+   Boss messages. Retain the capture times and what you heard with the run
+   notes. The collector checks the recordings and their hashes. Listening
+   establishes that the host spoke each announcement.
+
+Run the verifier and retain the evidence directory with the verified candidate's
+issue.
+
+```sh
+node "$script" verify "$evidence" > "$evidence/auto-restart-proof.json"
+```
+
+The export ties the deployment commit and tree to the protected PRs, batch IDs,
+merge revisions, listener health observations, blocked update, and retry. Keep
+the announcement files beside the export so reviewers can play them and check
+their hashes. The local
+`node --test scripts/boss-auto-restart-hosted-proof.check.mjs` check exercises
+the collector's evidence checks without a deployed host or GitHub writes.
+
 ### Hosted Boss restart recovery proof
 
 Run this scenario on a separate Factory installation and disposable project with
