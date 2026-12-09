@@ -9,7 +9,7 @@ const discuss = flowBrowserScenarioNames['--project-discuss'];
 const notes = flowBrowserScenarioNames['--sidebar-labels'];
 const evidence = join(process.cwd(), '.issues/evidence');
 mkdirSync(evidence, { recursive: true });
-const directory = mkdtempSync(join(evidence, 'flow-browser-attribution-'));
+const directory = process.env.TIMEY_FOCUSED_TEST_OUTPUT ?? mkdtempSync(join(evidence, 'flow-browser-attribution-'));
 
 for (const [fault, scenario, diagnostic] of [
   ['discuss-response', discuss, /\/api\/project-discuss-action[\s\S]*400/],
