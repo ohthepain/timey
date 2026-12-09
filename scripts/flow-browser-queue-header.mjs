@@ -38,12 +38,13 @@ function issueId(number) {
   return fixture.find((entry) => entry.number === number).id;
 }
 
-function savedBatch(name, number, members, openedAt) {
+function savedBatch(name, number, members, openedAt, outlineColor) {
   return {
     id: 'queue-header-' + name,
     issue: issueId(number),
     branch: 'boss/batch/queue-header-' + name,
     openedAt,
+    outlineColor,
     base: null,
     included: {},
     rolledOver: [],
@@ -189,10 +190,17 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
   const { value = {} } = (await coordination.get(boss.key)) ?? {};
   const { managed = false, batches: priorBatches = [] } = value;
   const run = bossRunQueue(coordination);
+  const { limit } = await run.read();
+  const session = service.flows.runCapacity.session;
+  const holder = '20261208-queue-header-holder';
+  const themePicker = issueId(101);
   const viewport = page.viewportSize();
   const batches = [
-    { ...savedBatch('delivery', 105, [8, 116], '2026-12-08T10:00:00Z'), sealedAt: '2026-12-08T11:00:00Z' },
-    savedBatch('workspace', 126, [101, 110], '2026-12-08T11:00:00Z'),
+    {
+      ...savedBatch('delivery', 105, [8, 116], '2026-12-08T10:00:00Z', [206, 93, 120]),
+      sealedAt: '2026-12-08T11:00:00Z',
+    },
+    savedBatch('workspace', 126, [101, 110], '2026-12-08T11:00:00Z', [66, 149, 189]),
   ];
   await importBrowserIssues(project, fixture);
   try {
@@ -200,13 +208,24 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
       target.managed = true;
       target.batches = batches;
     });
-    await run.request({ issueId: issueId(101), title: 'Theme picker', createdBy: service.flows.runCapacity.session });
+    await run.configure(1);
+    assert.ok(await run.grant(await run.request({ issueId: holder, createdBy: session }), session));
+    for (const { id, nickname } of fixture.filter(({ id }) => id !== themePicker)) {
+      await run.request({ issueId: id, title: nickname, createdBy: session });
+    }
 
     await page.setViewportSize({ width: 1150, height: 900 });
     await page.emulateMedia({ colorScheme: 'dark' });
-    await page.goto('/');
+    await page.goto('/?issue=' + themePicker);
     const strip = page.locator('#factory-queue-strip');
-    await strip.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    const updatedTile = strip.getByRole('link').filter({ hasText: 'Theme picker' });
+    const sidebarIssue = page.locator(`#open-issues [data-issue="${themePicker}"]`);
+    await sidebarIssue.waitFor();
+    await strip.getByRole('link').filter({ hasText: 'Help panel' }).waitFor();
+    assert.equal(await updatedTile.count(), 0, 'An unstarted issue belongs only in the sidebar.');
+    await page.locator('#issue-playback[data-playback-mode="start"]').click();
+    await updatedTile.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    assert.equal((await run.find(themePicker)).state, 'queued');
     assert.equal(await strip.evaluate((node) => !!node.closest('.factory-header')), true);
 
     const darkRows = await queueRows(strip);
@@ -218,7 +237,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
           id,
           number: '#' + number,
           nickname,
-          status: number === 101 ? 'Waiting for Run slot' : 'New',
+          status: 'Waiting for Run slot',
         }))
     );
     assert.ok(darkRows.every(({ statusOnLeft }) => statusOnLeft));
@@ -250,14 +269,13 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
       stored.map(({ outlineColor }) => outlineColor),
       [rgb(dark.delivery), rgb(dark.workspace)]
     );
-    const updatedTile = strip.getByRole('link').filter({ hasText: 'Theme picker' });
-    assert.equal(await service.flows.runCapacity.cancel(issueId(101)), true);
-    await updatedTile.getByText('New', { exact: true }).waitFor();
-    const statusAfterCancel = await updatedTile.locator('[data-queue-status]').innerText();
+    assert.equal(await service.flows.runCapacity.cancel(themePicker), true);
+    await updatedTile.waitFor({ state: 'detached' });
+    await sidebarIssue.waitFor();
     writeFileSync(
       join(output, 'queue-header-proof.json'),
       JSON.stringify(
-        { candidate, darkRows, dark, light, scroll, tooltip, refreshed, stored, statusAfterCancel },
+        { candidate, darkRows, dark, light, scroll, tooltip, refreshed, stored, removedAfterCancel: true },
         null,
         2
       ) + '\n'
@@ -266,7 +284,9 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
     await page.goto('about:blank', { waitUntil: 'commit' });
     await page.emulateMedia({ colorScheme: null });
     await page.setViewportSize(viewport);
-    await run.cancel(issueId(101));
+    for (const { id } of fixture) await run.cancel(id);
+    await run.cancel(holder);
+    await run.configure(limit);
     await boss.update((target) => {
       target.managed = managed;
       target.batches = priorBatches;

@@ -241,6 +241,7 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
     }
     completeReplacement(request);
     void announce(request, 'healthy', 'The Boss here. Factory is back online and healthy.');
+    return true;
   }
 
   function completeReplacement(request) {
@@ -256,14 +257,16 @@ export function createBossAutoRestart(service, speak = speakOnHost) {
 
   async function ready(healthy, resume) {
     restoring = true;
+    let replaced;
     try {
-      await verifyReplacement(healthy);
+      replaced = await verifyReplacement(healthy);
       for (const request of queue.filter(({ phase, playbacks }) => phase === 'completed' && playbacks?.length)) {
         await resume(request.playbacks);
         update(request, { playbacks: [] });
       }
     } finally {
       restoring = false;
+      if (replaced) service.wakeBossRunQueue?.();
     }
   }
 

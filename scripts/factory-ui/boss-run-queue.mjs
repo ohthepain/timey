@@ -6,6 +6,10 @@ const key = 'boss/run';
 const initial = () => ({ limit: null, entries: [] });
 const matchesClaim = (claim, owner) => (claim ? sameOwner(claim, owner) : !owner);
 
+export function implicitRunRequest({ kind, state, owner }) {
+  return kind === 'factory' && state === 'queued' && !owner;
+}
+
 export function bossRunQueue(store) {
   async function read() {
     return (await store.get(key))?.value ?? initial();
@@ -58,6 +62,7 @@ export function bossRunQueue(store) {
   function request(intent) {
     validIdentity(intent.issueId);
     return update((state) => {
+      state.entries = state.entries.filter((entry) => entry.issueId !== intent.issueId || !implicitRunRequest(entry));
       assertStoreState(
         !state.entries.some(({ issueId }) => issueId === intent.issueId),
         'BOSS_RUN_REQUESTED',
@@ -228,8 +233,9 @@ export function bossRunQueue(store) {
     for (const entry of current.value.entries) {
       if (await retain(entry, session, isActive)) keep.push(entry);
     }
-    if (JSON.stringify(keep) === previous) return true;
-    current.value.entries = keep;
+    const entries = keep.filter((entry) => !implicitRunRequest(entry));
+    if (JSON.stringify(entries) === previous) return true;
+    current.value.entries = entries;
     return save(current);
   }
 

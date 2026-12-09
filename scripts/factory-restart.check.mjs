@@ -260,11 +260,11 @@ test('restart waits for a held integration lock and times out without stopping w
   const f = await fixture(t);
   const lock = join(f.queue.root, '.issues/factory-integration.lock');
   mkdirSync(lock);
-  await assert.rejects(
-    restartFactory({ ...f.options, timeout: 300 }),
-    /work stays saved and paused; no process was stopped/
-  );
-  assert.equal((await readRuntime(f.url)).pid, f.child.pid);
+  await assert.rejects(restartFactory({ ...f.options, timeout: 300 }), /no process was stopped/);
+  const runtime = await readRuntime(f.url);
+  assert.equal(runtime.pid, f.child.pid);
+  assert.equal(runtime.server.phase, 'idle');
+  assert.equal(runtime.server.mode, 'running');
   assert.equal(existsSync(lock), true);
   assert.equal(existsSync(join(f.queue.root, '.issues/factory-deploy.lock')), false);
 });

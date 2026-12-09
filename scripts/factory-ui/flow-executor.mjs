@@ -458,7 +458,7 @@ function mergeCheckoutIdentity({ checkout }) {
   return { revision: git(checkout, 'rev-parse', 'HEAD'), tree: git(checkout, 'rev-parse', 'HEAD^{tree}') };
 }
 
-export async function manualFlowClosureArtifact(service, issue, flow, options) {
+export async function manualFlowClosureArtifact(service, issue, flow, options, replayBossProof = false) {
   const ctx = {
     issue,
     evidenceRoot: service.root,
@@ -467,10 +467,14 @@ export async function manualFlowClosureArtifact(service, issue, flow, options) {
     attempt: { id: randomUUID() },
     input: { confirmed: true },
     signal: new AbortController().signal,
+    onProgress() {},
   };
   if (!flow.workspace?.checkout) return null;
   const workspace = await workspaceFor(service, ctx, false);
-  return flowClosureArtifact(service, ctx, workspace, evidenceDirectory(service, ctx), options);
+  return flowClosureArtifact(service, ctx, workspace, evidenceDirectory(service, ctx), {
+    ...options,
+    replayBossProof: replayBossProof && options?.replayBossProof !== false && (options?.execute ?? executeCommand),
+  });
 }
 
 function startingRevision(root, flow) {

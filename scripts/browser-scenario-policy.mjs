@@ -35,7 +35,7 @@ export const flowBrowserScenarioNames = {
   '--project-issues': 'Closed issue selections archive together and issue links open the normal view',
   '--closure-review': 'Daily closure review retains independent reports through reopen and deletion',
   '--boss-batch-included-issues': 'Boss batch issue pages link to every recorded contribution',
-  '--actions-menu': 'Actions menu lists two running Flow blocks',
+  '--actions-menu': 'The header distinguishes granted Run slots from open actions',
   '--artifact-cleanup-actions': 'The header counts artifact cleanup alongside a running Flow block',
   '--action-list-toggle': 'The Flow action count opens and closes the shared Action list',
   '--merged-issue': 'Merged issues preserve history and expose only closure controls',

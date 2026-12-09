@@ -1,8 +1,8 @@
 name: Factory browser regression
 
 on:
-  schedule:
-    - cron: '22 3 * * *'
+  push:
+    branches: [dev]
   workflow_dispatch:
 
 permissions:

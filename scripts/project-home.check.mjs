@@ -15,6 +15,9 @@ import { moveIssueStorage } from './factory-ui/issue-storage-actions.mjs';
 import { createIssueFolderSettings } from './factory-ui/issue-folder-settings.mjs';
 import { projectReportingZone } from './factory-ui/project-reporting-days.mjs';
 import { finishInputWait, projectWorkHistory } from './factory-ui/project-work-intervals.mjs';
+import { prepareClosureReview, retainClosureReviews } from './factory-ui/closure-review.mjs';
+import { deleteArchivedIssueReport } from './factory-ui/issue-report-storage.mjs';
+import { ensureIssueNumbers } from './factory-ui/issue-numbers.mjs';
 
 function legacyFixture(t, options = {}) {
   const { root, git } = gitFixture(t, 'project-home-');
@@ -655,10 +658,53 @@ test('Home closure activity uses elapsed time across daylight saving and caps ac
     workHistory: projectWorkHistory(root, flows),
   });
   assert.equal(stats.closureTotals.fixed, 3);
+  const issue = { id, title: 'Fixture', number: null, exists: true };
   assert.deepEqual(stats.reporting.days.slice(-4), [
-    { date: '2026-10-22', fixed: 1, averageMinutes: 15 },
-    { date: '2026-10-23', fixed: 0, averageMinutes: null },
-    { date: '2026-10-24', fixed: 1, averageMinutes: 1440 },
-    { date: '2026-10-25', fixed: 1, averageMinutes: 30 },
+    { date: '2026-10-22', fixed: 1, averageMinutes: 15, issues: [issue] },
+    { date: '2026-10-23', fixed: 0, averageMinutes: null, issues: [] },
+    { date: '2026-10-24', fixed: 1, averageMinutes: 1440, issues: [issue] },
+    { date: '2026-10-25', fixed: 1, averageMinutes: 30, issues: [issue] },
   ]);
+});
+
+test('Home daily Fixed closures retain the title and number after permanent deletion', (t) => {
+  const { root } = gitFixture(t, 'home-deleted-fixed-');
+  mkdirSync(join(root, '.issues/archive'), { recursive: true });
+  const id = '20261025-home-retained';
+  const title = 'Retained closure';
+  const issue = { id, title };
+  const number = ensureIssueNumbers(root, [id])[id];
+  const closure = { reason: 'fixed', at: '2026-10-25T10:00:00Z' };
+  prepareClosureReview(root, issue, closure);
+  retainClosureReviews(root, { ...issue, closure });
+
+  const legacyReview = join(root, '.issues/closure-review', closure.review_id + '.json');
+  const { reason, issueNumber, ...previousReview } = JSON.parse(readFileSync(legacyReview));
+  assert.equal(reason, 'fixed');
+  assert.equal(issueNumber, number);
+  writeFileSync(legacyReview, JSON.stringify(previousReview));
+
+  const pending = { reason: 'fixed', at: closure.at };
+  prepareClosureReview(root, { id: '20261025-home-pending', title: 'Never closed' }, pending);
+  const duplicate = { reason: 'duplicate', at: closure.at };
+  const duplicateIssue = { id: '20261025-home-duplicate', title: 'Duplicate closure' };
+  prepareClosureReview(root, duplicateIssue, duplicate);
+  retainClosureReviews(root, { ...duplicateIssue, closure: duplicate });
+  writeFileSync(
+    join(root, '.issues/closure-review', randomUUID() + '.json'),
+    JSON.stringify({ issueId: '20261025-home-unknown', title: 'Unknown historical reason', closedAt: closure.at })
+  );
+
+  const report = `---\nid: ${id}\ntitle: ${title}\nstate: closed\nclosure: ${JSON.stringify(closure)}\n---\n`;
+  writeFileSync(join(root, '.issues/archive', id + '.md'), report);
+  const daily = () => projectHomeStats(root, '2026-10-25T12:00:00Z', null, { timeZone: 'UTC' }).reporting.days.at(-1);
+  assert.deepEqual(daily().issues, [{ id, title, number, exists: true }]);
+
+  deleteArchivedIssueReport(root, id, report);
+  assert.deepEqual(daily(), {
+    date: '2026-10-25',
+    fixed: 1,
+    averageMinutes: 0,
+    issues: [{ id, title, number, exists: false }],
+  });
 });

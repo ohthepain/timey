@@ -18,7 +18,7 @@ import { decideIssue } from './factory-ui/issue-decision.mjs';
 import { readQueue } from './factory-ui/data.mjs';
 import { conversationTimeline } from './factory-ui/conversation-view.mjs';
 import { decisionBasis } from './factory-ui/recorded-result.mjs';
-import { digest } from './factory-ui/common.mjs';
+import { digest, git } from './factory-ui/common.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { installSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { gitFixture } from './git-fixture.mjs';
@@ -1422,7 +1422,7 @@ function bossFinalCI(f, target, tested, delivered, conclusion) {
   return provider;
 }
 
-function bossCloseRevisions(f, target) {
+function bossCloseRevisions(f, target, replay) {
   const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
   const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
   writeFileSync(join(f.source.root, 'batch.js'), 'export const batch = true;\n');
@@ -1433,6 +1433,11 @@ function bossCloseRevisions(f, target) {
     `export const flowBrowserScenarioNames = { '${bossBrowserCommand[2]}': '${bossBrowserScenario}' };\n`
   );
   f.source.git('add', 'batch.js', registry);
+  if (replay) {
+    writeFileSync(join(f.source.root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    writeFileSync(join(f.source.root, '.gitignore'), 'node_modules/\n.issues/\n');
+    f.source.git('add', 'pnpm-lock.yaml', '.gitignore');
+  }
   const deliveredTree = f.source.git('write-tree');
   const batchHead = f.source.git('commit-tree', deliveredTree, '-p', contribution, '-m', 'Verify batch candidate');
   const delivered = f.source.git('commit-tree', deliveredTree, '-p', batchHead, '-m', 'Deliver batch');
@@ -1484,7 +1489,7 @@ function bossFocusedReceipts(f, { candidate, delivered, tested }, proof, browser
   const browser = bossFixtureBrowserProof(keep, tested, browserProof);
   const batch = keep('final-batch-receipt.json', {
     candidate: { commit: tested.commit, tree: tested.tree },
-    focusedReplays: [second, browser],
+    focusedReplays: [second, browser].filter(Boolean),
   });
   return { contribution, batch };
 }
@@ -1523,7 +1528,7 @@ function retainBossBatchReceipt(f, merge, revisions, deliveryReceipt) {
 
 async function bossIndividualClose(
   t,
-  { proof, route = 'manual', conclusion = 'SUCCESS', childProof, noArtifact, browserProof, declaration }
+  { proof, route = 'manual', conclusion = 'SUCCESS', childProof, noArtifact, browserProof, declaration, replay }
 ) {
   const f = fixture(t);
   f.edit((metadata) => {
@@ -1532,10 +1537,12 @@ async function bossIndividualClose(
   });
   const id = f.ctx.issue.id;
   const target = 'number_2';
-  const revisions = bossCloseRevisions(f, target);
+  const revisions = bossCloseRevisions(f, target, replay);
   const { candidate, delivered, tested, checkout } = revisions;
   const provider = bossFinalCI(f, target, tested, delivered.commit, conclusion);
-  const flows = createIssueFlows(f.service, { deliveryOptions: { provider } });
+  const flows = createIssueFlows(f.service, {
+    deliveryOptions: { provider, replayBossProof: Boolean(replay), execute: replay },
+  });
   const { issue: child } = childProof
     ? await flows.action({ action: 'capture', requestId: randomUUID(), description: 'Check the attached behavior.' })
     : {};
@@ -1603,7 +1610,7 @@ async function bossIndividualClose(
     ...(route === 'without revision' ? {} : { flowRevision: saved.revision }),
   };
   assert.equal(await flows.issueResolved(flows.selected(id)), true);
-  return { f, flows, id, input, revisions };
+  return { f, flows, id, input, revisions, batch };
 }
 
 async function assertBossIssueRemainsOpen({ f, flows, id, revisions }) {
@@ -1671,6 +1678,98 @@ test('Boss individual Fixed requires observed browser coverage on a verified sam
   const fixture = await bossIndividualClose(t, { proof: 'passed', browserProof: 'wrong coverage' });
   const { f, input } = fixture;
   await assert.rejects(decideIssueAndCleanup(f.service, input), /--boss-close-fixture/);
+  await assertBossIssueRemainsOpen(fixture);
+});
+
+function bossCloseReplayExecutor(calls, output) {
+  return async ({ command, args, cwd, log, environment }) => {
+    if (command === 'pnpm') {
+      assert.deepEqual(args, ['install', '--frozen-lockfile']);
+      const modules = join(cwd, 'node_modules', '.pnpm');
+      mkdirSync(modules, { recursive: true });
+      cpSync(join(cwd, 'pnpm-lock.yaml'), join(modules, 'lock.yaml'));
+      return '';
+    }
+    const revision = git(cwd, 'rev-parse', 'HEAD');
+    const tree = git(cwd, 'rev-parse', 'HEAD^{tree}');
+    calls.push({ command: [command, ...args], cwd, revision, tree });
+    const destination = environment?.TIMEY_FLOW_BROWSER_OUTPUT;
+    if (destination) {
+      mkdirSync(destination, { recursive: true });
+      writeFileSync(
+        join(destination, 'results.json'),
+        JSON.stringify({
+          candidate: { revision, tree, clean: true },
+          command: [command, ...args],
+          results: [{ name: bossBrowserScenario, passed: true }],
+          files: [],
+        })
+      );
+    }
+    writeFileSync(log, output);
+    return output;
+  };
+}
+
+test('Boss individual Fixed replays only missing checks and retains proof on the delivered tree', async (t) => {
+  const calls = [];
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const execute = bossCloseReplayExecutor(calls, '✔ Observed focused behavior\n');
+  const { f, flows, id, input, revisions, batch } = await bossIndividualClose(t, {
+    proof: 'missing',
+    browserProof: 'wrong coverage',
+    replay: async (operation) => {
+      if (operation.command === 'node') {
+        started.resolve();
+        await finish.promise;
+      }
+      return execute(operation);
+    },
+  });
+  const closing = decideIssueAndCleanup(f.service, input);
+  await Promise.race([started.promise, closing]);
+  try {
+    assert.ok([...f.service.issueStorageTasks].some(({ issueId }) => issueId === id));
+    await assert.rejects(decideIssueAndCleanup(f.service, input), /Delivered proof is already being checked/);
+  } finally {
+    finish.resolve();
+    await closing;
+  }
+  await flows.closureTasks.get(id);
+  const [closed] = readQueue(f.root, { location: 'closed', issueId: id }).issues;
+  assert.equal(closed.closure.reason, 'fixed');
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    [['node', '--test', '--test-reporter=spec', bossWorkCommands[1][2]], bossBrowserCommand]
+  );
+  for (const { cwd, revision, tree } of calls) {
+    assert.deepEqual({ commit: revision, tree }, revisions.delivered);
+    assert.notEqual(cwd, revisions.checkout);
+    assert.equal(existsSync(cwd), false);
+  }
+  assert.equal(digest(readFileSync(batch.path)), batch.sha256);
+  const evidence = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
+  const record = JSON.parse(readFileSync(evidence.path, 'utf8'));
+  assert.equal(record.verificationRerun, true);
+  const [, focused, browser] = record.featureProof.current.checks;
+  assert.equal(focused.status, 'passed');
+  assert.equal(browser.status, 'passed');
+  for (const file of [focused.replay.log, browser.replay.log, browser.replay.results]) {
+    assert.equal(file.issueId, id);
+    assert.ok(closed.accepted_result.evidence.some(({ sha256 }) => sha256 === file.sha256));
+  }
+});
+
+test('Boss individual Fixed keeps the issue open when a replay only loads the test file', async (t) => {
+  const calls = [];
+  const fixture = await bossIndividualClose(t, {
+    proof: 'missing',
+    replay: bossCloseReplayExecutor(calls, `✔ ${bossWorkCommands[1][2]}\n`),
+  });
+  const { f, input } = fixture;
+  await assert.rejects(decideIssueAndCleanup(f.service, input), /flow-delivery\.check\.mjs \(failed\)/);
+  assert.equal(calls.length, 1);
   await assertBossIssueRemainsOpen(fixture);
 });
 

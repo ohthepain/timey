@@ -570,8 +570,9 @@
             aria-expanded="false"
             disabled
           >
-            0 actions running
+            0 open actions
           </button>
+          <small class="muted" id="project-run-capacity" hidden></small>
           <button class="small-button" id="flow-actions-switch" type="button" data-server-toggle disabled>
             Factory
           </button>
@@ -1634,17 +1635,33 @@
                   <h3 id="home-reporting-title">Fixed closures and Factory processing time</h3>
                   <p id="home-reporting-zone" class="muted home-report-zone"></p>
                 </figcaption>
-                <div class="home-report-series home-report-fixed">
-                  <h4 class="home-report-label">Fixed closures (issues)</h4>
-                  <canvas id="home-fixed-chart" class="home-report-chart" aria-hidden="true"></canvas>
-                </div>
-                <div class="home-report-series home-report-average">
-                  <h4 class="home-report-label">Average processing time (minutes per Fixed closure)</h4>
-                  <canvas
-                    id="home-average-chart"
-                    class="home-report-chart home-report-average-chart"
-                    aria-hidden="true"
-                  ></canvas>
+                <div id="home-reporting-plots" class="home-report-plots">
+                  <div class="home-report-series home-report-fixed">
+                    <h4 class="home-report-label">Fixed closures (issues)</h4>
+                    <div class="home-report-plot">
+                      <canvas id="home-fixed-chart" class="home-report-chart" aria-hidden="true"></canvas>
+                      <div class="home-report-values" aria-hidden="true"></div>
+                    </div>
+                  </div>
+                  <div class="home-report-series home-report-average">
+                    <h4 class="home-report-label">Average processing time (minutes per Fixed closure)</h4>
+                    <div class="home-report-plot">
+                      <canvas
+                        id="home-average-chart"
+                        class="home-report-chart home-report-average-chart"
+                        aria-hidden="true"
+                      ></canvas>
+                      <div class="home-report-values" aria-hidden="true"></div>
+                    </div>
+                  </div>
+                  <div id="home-reporting-days" class="home-report-days"></div>
+                  <section
+                    id="home-reporting-day-detail"
+                    class="home-report-detail"
+                    aria-labelledby="home-reporting-selected-date"
+                    tabindex="-1"
+                    hidden
+                  ></section>
                 </div>
                 <details id="home-daily-values">
                   <summary class="home-daily-summary">Daily values</summary>
