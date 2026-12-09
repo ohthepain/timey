@@ -5679,17 +5679,18 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       file.raw = result.content ?? result.file?.content ?? '';
       $('file-content').textContent = file.raw || 'This artifact is empty.';
       $('file-restate').disabled = !file.raw.trim();
-      inspectMergeTiming(file, eventId);
+      inspectMergeTiming(file, eventId, result.mergeTiming);
     } catch (error) {
       if (inspectedFile === file) $('file-content').textContent = error.message;
     }
   }
 
-  function inspectMergeTiming(file, eventId) {
+  function inspectMergeTiming(file, eventId, outcomeTiming) {
     const artifacts = state.view?.artifacts ?? [];
     const artifact = artifacts.find(({ id }) => id === file.artifactId);
     if (artifact?.label !== 'Merge timing') return;
-    const report = mergeTimingReport(file.raw, artifact.attemptId);
+    const report =
+      mergeTimingReport(outcomeTiming, artifact.attemptId) ?? mergeTimingReport(file.raw, artifact.attemptId);
     if (!report) return;
     $('file-merge-timing').innerHTML = renderMergeTiming(report, artifacts, escape);
     $('file-merge-timing').hidden = false;

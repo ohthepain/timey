@@ -18,11 +18,12 @@ function browserWorkAttempts(ctx) {
     .filter((attempt) => attempt?.status === 'completed');
 }
 
-function browserCommands(ctx, workspace, head) {
+export function candidateBrowserCommands(ctx, workspace, head, exact) {
   const commands = browserWorkAttempts(ctx)
     .flatMap(({ result }) => result?.focusedTests ?? [])
     .filter(flowBrowserCommand);
   const available = applicableFocusedCommands(workspace.checkout, head, commands);
+  if (exact) return [...new Map(available.map((command) => [JSON.stringify(command), command])).values()];
   const folderControls = ['--capture-folder-issue', '--folder-workspace-grouping'];
   if (available.some((command) => folderControls.some((flag) => command.includes(flag)))) {
     available.push(
@@ -31,7 +32,8 @@ function browserCommands(ctx, workspace, head) {
       )
     );
   }
-  return [...new Set(available.flatMap(browserSelections))];
+  const selectors = [...new Set(available.flatMap(browserSelections))];
+  return selectors.length ? [['node', 'scripts/flow-browser.mjs', ...selectors]] : [];
 }
 
 function retainedFile(path, label) {
@@ -305,31 +307,27 @@ function sameCommand(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-export async function runCandidateBrowser(ctx, workspace, folder, candidate, execute, root, ordered = []) {
-  const selectors = browserCommands(ctx, workspace, candidate.head);
-  if (!selectors.length) return;
-  const command = ['node', 'scripts/flow-browser.mjs', ...selectors];
+export async function runCandidateBrowser(
+  ctx,
+  workspace,
+  folder,
+  candidate,
+  execute,
+  { command, root, ordered, exact }
+) {
   const matching = ordered.find(
     (check) => check.candidate.head === candidate.head && sameCommand(check.command, command)
   );
   const result = matching ?? (await runFocusedBrowser(ctx, workspace, folder, candidate, command, execute));
   const policy = candidateBrowserTestPolicy(workspace.checkout, candidate.head);
-  return withBrowserCoverage(ctx, root, result, policy);
+  return withBrowserCoverage(ctx, root, result, policy, exact);
 }
 
-function withBrowserCoverage(ctx, root, result, policy) {
+function withBrowserCoverage(ctx, root, result, policy, exact) {
   const { command } = result;
-  const scenarios = new Map((result.scenarios ?? []).map(({ name, passed }) => [name, passed]));
-  const observed = (check) =>
-    replayedCommand(check, command) &&
-    browserSelections(check).every((flag) => scenarios.has(policy.scenarioName(flag)));
-  const coverage = browserWorkAttempts(ctx)
-    .flatMap(({ result }) => result?.focusedTests ?? [])
-    .filter(observed)
-    .map((check) => ({
-      command: check,
-      scenarios: browserSelections(check).map((flag) => policy.scenarioName(flag)),
-    }));
+  const commands = exact ? [command] : browserWorkAttempts(ctx).flatMap(({ result }) => result?.focusedTests ?? []);
+  const coverage = browserReplayCoverage(result, commands, policy);
+  const observed = (check) => coverage.some((row) => sameCommand(check, row.command));
   const children = replayChildCommands(ctx, root, command, observed);
   return {
     ...result,
@@ -337,6 +335,14 @@ function withBrowserCoverage(ctx, root, result, policy) {
     environment: { ...focusedEnvironment, kind: 'browser-fixture', runner: result.runner },
     ...(children.length && { children }),
   };
+}
+
+export function browserReplayCoverage({ command, scenarios = [] }, commands, policy) {
+  const observed = new Set(scenarios.map(({ name }) => name));
+  return commands
+    .filter((check) => replayedCommand(check, command))
+    .map((check) => ({ command: check, scenarios: browserSelections(check).map((flag) => policy.scenarioName(flag)) }))
+    .filter((check) => check.scenarios.every((name) => observed.has(name)));
 }
 
 export function browserFailure(check) {

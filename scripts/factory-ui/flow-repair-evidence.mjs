@@ -216,6 +216,11 @@ function bossWorkRequirements(work = {}, recorded = {}, commands) {
   return {
     ...work,
     focusedScopeRecorded: required.length > 0 || attempts.some(({ focusedTests }) => Array.isArray(focusedTests)),
+    hostedProof: [
+      ...new Map(
+        [...(recorded.hostedProof ?? []), ...(work.hostedProof ?? [])].map((row) => [row.check, row])
+      ).values(),
+    ],
     openBrowserReplays: ordered,
     attempts: [...attempts, { focusedTests: required }],
   };
@@ -320,7 +325,7 @@ function verifiedSourceTree(checkout, commit) {
 
 function bossFocusedCheck(root, command, replays, work, policy) {
   const matching = replays
-    .filter((replay) => bossReplayCovers(command, replay.command))
+    .filter((replay) => bossReplayCovers(command, replay))
     .map((replay) => {
       const { head, commit = head, tree } = replay.candidate;
       return { command, replay, status: bossReplayStatus(root, { commit, tree }, replay, command, policy) };
@@ -339,24 +344,39 @@ function passingFocusedWork(command, work) {
   if (workAttempt) return { command, status: 'passed', workAttempt };
 }
 
-function bossReplayCovers(command, observed = []) {
-  return sameCommand(observed, command) || (command.length === 3 && coversFocusedCommands(observed, [command]));
+function bossReplayCovers(command, replay) {
+  const { command: observed = [] } = replay;
+  if (sameCommand(observed, command)) return true;
+  if (replay.coverage) return Boolean(coveredScenarios(replay, command)?.length);
+  return legacyBossCoverage(command, observed);
+}
+
+function legacyBossCoverage(command, observed) {
+  return command.length === 3 && coversFocusedCommands(observed, [command]);
 }
 
 function bossReplayStatus(root, candidate, replay, command, policy) {
+  if (!retainedProofFile(root, replay.log)) return 'missing';
   if (flowBrowserCommand(command)) return bossBrowserStatus(root, candidate, replay, command, policy);
-  return retainedWholeCommand(root, replay) ? commandExitStatus(replay) : 'missing';
+  return bossCommandStatus(replay);
 }
 
-function retainedWholeCommand(root, { selectedCases = [], log }) {
-  return !selectedCases.length && retainedProofFile(root, log);
+function bossCommandStatus({ selectedCases = [], ...replay }) {
+  return selectedCases.length ? 'missing' : commandExitStatus(replay);
 }
 
 function bossBrowserStatus(root, candidate, replay, command, policy) {
   const result = readEvidence(root, replay.results);
   if (!result?.candidate) return absentBrowserResult(replay, command);
   if (!matchesBrowserReplay(result, candidate, replay.command)) return 'missing';
-  return browserScenarioStatus(result.results, browserScenarioNames(policy, command));
+  return bossBrowserOutcome(result.results, replay, command, policy);
+}
+
+function bossBrowserOutcome(results, replay, command, policy) {
+  const names = coveredScenarios(replay, command) ?? browserScenarioNames(policy, command);
+  const status = browserScenarioStatus(results, names);
+  if (status === 'passed' && sameCommand(replay.command, command)) return commandExitStatus(replay);
+  return status;
 }
 
 function matchesBrowserReplay(result, { commit, tree }, command) {

@@ -427,7 +427,15 @@ async function recoveredBossMerge(t, checkpointed) {
   const head = f.git('commit-tree', tree, '-p', base, '-m', 'Batch candidate');
   const revision = f.git('commit-tree', tree, '-p', base, '-p', head, '-m', 'Batch merged on GitHub');
   const boss = new BossDelivery(f.project.coordination, repository, target);
-  const contribution = { pr: 41, revision: head, title: 'Child contribution' };
+  const integratedAt = '2026-11-22T13:00:02Z';
+  const contribution = {
+    id: 'child',
+    pr: 41,
+    revision: head,
+    attemptId: 'original-contribution',
+    mergedAt: integratedAt,
+    title: 'Child contribution',
+  };
   await boss.update((state) => {
     state.batches = [
       {
@@ -468,7 +476,11 @@ async function recoveredBossMerge(t, checkpointed) {
   let view = await f.flows.view(f.id);
   assert.equal(view.destination.pr.number, 42);
   assert.deepEqual(view.destination.contributionPRs, [
-    { number: 41, url: 'https://github.com/fixture/timey/pull/41', issues: [] },
+    {
+      number: 41,
+      url: 'https://github.com/fixture/timey/pull/41',
+      issues: [{ id: 'child', issueNumber: undefined, title: 'Child contribution' }],
+    },
   ]);
   assert.ok(await f.project.coordination.get('claims/' + f.id));
 
@@ -570,6 +582,11 @@ async function recoveredBossMerge(t, checkpointed) {
     jobs,
   });
   assert.equal(report.attemptId, active.id);
+  const deliveryWaits = report.intervals.filter(({ phase }) => phase === 'batch-to-target');
+  assert.deepEqual(
+    deliveryWaits.map(({ attemptId, startedAt, finishedAt }) => [attemptId, startedAt, finishedAt]),
+    [['original-contribution', integratedAt, mergedAt]]
+  );
   const phase = (name) => report.intervals.find(({ phase }) => phase === name);
   assert.partialDeepStrictEqual(phase('focused-replay'), { ...interval, elapsedMs: 2000 });
   assert.equal(phase('merge-confirmation').elapsedMs, null);
@@ -745,7 +762,12 @@ test('Retro retains Merge evidence upload and durable shared outcome after the l
     confirmedAt: receipt.confirmedAt,
     observation: { eventId: confirmation.id, observedAt },
   });
-  assert.equal(report.endedAt, outcome.endedAt);
+  const savedAttempt = saved.blocks.find(({ id }) => id === block.id).attempts.at(-1);
+  assert.equal(report.endedAt, savedAttempt.endedAt);
+  const artifact = f.flows.artifacts(saved, { manifest }).find(({ label }) => label === 'Merge timing');
+  const opened = await f.flows.file(f.id, undefined, artifact.id);
+  assert.equal(hash(opened.content), retained.sha256);
+  assert.equal(opened.mergeTiming.finishedAt, observedAt);
   assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
   assert.equal(report.elapsedMs, Date.parse(observedAt) - Date.parse(report.startedAt));
   t.diagnostic(JSON.stringify(report));

@@ -166,10 +166,17 @@ async function newMessages(store, writes) {
 
 export async function waitForBoss(boss, request, signal, progress, checkpoint, timing) {
   let previous;
+  let finishQueue;
+  const finishAdmission = timing?.begin('boss-slot-wait');
   const requestSlot = () => boss.requestSlot(request);
   const observeAdmission = async () => {
     signal.throwIfAborted();
-    if (await requestBossSlot()) return true;
+    if (await requestBossSlot()) {
+      finishQueue?.({ status: 'granted' });
+      finishAdmission?.({ status: 'granted' });
+      timing?.mark('boss-slot-granted');
+      return true;
+    }
     noteBossWait(await readBossTarget());
     return false;
   };
@@ -189,10 +196,16 @@ export async function waitForBoss(boss, request, signal, progress, checkpoint, t
   function noteBossWait(target) {
     const entry = target?.queue.find(({ attempt }) => attempt === request.attempt);
     const wait = { ...bossQueueWait(target, entry, boss.store.now()), queuedAt: entry?.queuedAt };
+    finishQueue ??= startQueue(entry);
     const signature = JSON.stringify(wait);
     if (signature === previous) return;
     previous = signature;
     reportBossWait(wait);
+  }
+  function startQueue(entry) {
+    if (!entry || !timing) return;
+    const phase = request.batchFinal ? 'batch-admission-queue' : 'contribution-queue';
+    return timing.begin(phase, { startedAt: entry.queuedAt });
   }
   function reportBossWait(wait) {
     const changedAt = wait.changedAt ?? boss.store.now();
