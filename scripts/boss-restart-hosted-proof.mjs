@@ -32,7 +32,7 @@ function proofTarget(repository, branch) {
   return { repository, branch, path, checks };
 }
 
-function hostedDelivery(target, delivery) {
+function hostedDelivery(target, delivery, repair) {
   const { repository, branch, path, checks } = target;
   const pr = github(['api', `${path}/pulls/${delivery.pr}`]);
   requireThat(
@@ -40,12 +40,24 @@ function hostedDelivery(target, delivery) {
       delivery.repository === repository,
       delivery.branch === branch,
       pr.base.ref === branch,
+      pr.head.ref === repair.flow.workspace?.branch,
       pr.title.startsWith('Boss fix '),
       pr.html_url === delivery.url,
       pr.merged_at,
       pr.merge_commit_sha === delivery.revision,
     ].every(Boolean),
     'GitHub did not confirm the linked Boss fix merge on the disposable target.'
+  );
+  const head = encodeURIComponent(`${pr.head.repo.owner.login}:${pr.head.ref}`);
+  const publications = github([
+    'api',
+    `${path}/pulls?state=all&base=${encodeURIComponent(branch)}&head=${head}&per_page=100`,
+    '--paginate',
+    '--slurp',
+  ]).flat();
+  requireThat(
+    publications.length === 1 && publications[0].number === pr.number,
+    'Expected exactly one PR on the linked repair branch for this target.'
   );
   const result = github([
     'pr',
@@ -105,13 +117,28 @@ async function savedRecovery(store, id) {
   return saved.value;
 }
 
-function linkedRepair(repair, created, id, delivery) {
-  const linked = repair.flow?.bossRepair;
+function linkedRepair(issues, created, input) {
+  const { id, issueId, attemptId, repairIssueId } = input;
+  const matches = issues.filter(({ flow }) => {
+    const link = flow?.bossRepair ?? {};
+    return [link.requestId === id, [link.issueId === issueId, link.attemptId === attemptId].every(Boolean)].some(
+      Boolean
+    );
+  });
+  requireThat(matches.length === 1, 'Expected exactly one repair issue linked to the saved attempt.');
+  const [repair] = matches;
+  const linked = repair.flow.bossRepair;
   requireThat(
-    [created?.value.status === 'confirmed', linked?.requestId === id, delivery].every(Boolean),
-    'Capture after the linked issue and protected repair merge are saved.'
+    [
+      created?.value.status === 'confirmed',
+      repair.id === repairIssueId,
+      linked.requestId === id,
+      linked.issueId === issueId,
+      linked.attemptId === attemptId,
+    ].every(Boolean),
+    'The linked repair issue does not match the saved recovery operation.'
   );
-  return repair.report;
+  return repair;
 }
 
 function restartEvidence(job) {
@@ -125,29 +152,30 @@ function restartEvidence(job) {
   };
 }
 
-async function capture(project, target, id) {
+async function capture(project, target, issues, id) {
   const store = project.coordination;
   const { input, delivery, job, status, stage, receipt, resumed, error } = await savedRecovery(store, id);
   const { issueId, blockId, kind, repairIssueId } = input;
-  const [original, repair, created, messages] = await Promise.all([
+  requireThat(delivery, 'Capture after the protected repair merge is saved.');
+  const [original, created, messages] = await Promise.all([
     project.readIssue(issueId),
-    project.readIssue(repairIssueId),
     store.get('operations/create-' + repairIssueId),
     recoveryMessages(store, id),
   ]);
+  const repair = linkedRepair(issues, created, input);
   return {
     id,
     kind,
     issueId,
     blockId,
     repairIssueId,
-    report: linkedRepair(repair, created, id, delivery),
+    report: repair.report,
     status,
     stage,
     capturedAt: new Date().toISOString(),
     messages,
     attempts: captureAttempts(original, input),
-    hosted: hostedDelivery(target, delivery),
+    hosted: hostedDelivery(target, delivery, repair),
     work: delivery.work,
     ...restartEvidence(job),
     observed: receipt?.readiness,
@@ -160,21 +188,28 @@ function retainedLog(path) {
   return existsSync(path) ? readFileSync(path, 'utf8').trimEnd() : '';
 }
 
-function verifiedReplacement(record) {
-  const { restart, observed, job } = record;
-  requireThat([restart, observed, job].every(Boolean), 'Expected a verified replacement receipt.');
-  const { previous, target } = restart;
-  const { pid, revision } = observed.observed ?? {};
+function sameRestart({ restart = {}, job = {} }) {
+  const { previous = {}, target = {}, pid } = restart ?? {};
   return [
-    restart.status === 'ready',
+    Number.isInteger(job.previousPid),
     previous.pid === job.previousPid,
+    job.previousRevision,
     previous.revision === job.previousRevision,
+    job.revision,
     target.revision === job.revision,
-    observed.outcome === 'ready',
-    pid === restart.pid,
     Number.isInteger(pid),
     pid !== job.previousPid,
-    revision === job.revision,
+  ].every(Boolean);
+}
+
+function verifiedReplacement(record) {
+  if (!sameRestart(record)) return false;
+  const { restart, observed: { outcome, observed = {} } = {}, job } = record;
+  return [
+    restart.status === 'ready',
+    outcome === 'ready',
+    observed.pid === restart.pid,
+    observed.revision === job.revision,
   ].every(Boolean);
 }
 
@@ -195,6 +230,8 @@ function successful(record) {
     [
       continuations[0].id === resumed.attemptId,
       continuations[0].bossRestartId === id,
+      resumed.issueId === record.issueId,
+      resumed.blockId === record.blockId,
       stages.slice(0, -1).every((stage) => messages[stage]),
       verifiedReplacement(record),
     ].every(Boolean),
@@ -202,11 +239,17 @@ function successful(record) {
   );
 }
 
-function failedReplacement({ restart, job = {} }) {
-  const { status, readiness = {}, previousStopped } = restart ?? {};
+function failedReplacement(record) {
+  if (!sameRestart(record)) return false;
+  const { status, readiness = {}, previousStopped } = record.restart;
   if (status === 'failed') return previousStopped === true;
   const { observed = {} } = readiness;
-  return [status === 'ready', observed.revision, observed.revision !== job.revision].every(Boolean);
+  return [
+    status === 'ready',
+    observed.pid === record.restart.pid,
+    observed.revision,
+    observed.revision !== record.job.revision,
+  ].every(Boolean);
 }
 
 function failed(record) {
@@ -232,8 +275,13 @@ function retry(before, after) {
       before.id === after.id,
       before.status === 'pending',
       before.stage === 'merged',
+      !before.job,
+      !before.messages.draining,
+      !before.resumed,
       before.capturedAt < after.capturedAt,
       before.repairIssueId === after.repairIssueId,
+      before.issueId === after.issueId,
+      before.blockId === after.blockId,
       before.hosted.number === after.hosted.number,
       before.hosted.revision === after.hosted.revision,
       before.attempts.original.id === after.attempts.original.id,
@@ -274,9 +322,10 @@ async function main([directory, repository = '', branch = '', mode, work, ...res
   const root = realpathSync(directory);
   const target = proofTarget(repository, branch);
   const evidence = await inspectProjectStores(root, readStoreConfig(root), async (project) => {
-    if (mode === 'snapshot') return capture(project, target, work);
+    const issues = await project.listIssues();
+    if (mode === 'snapshot') return capture(project, target, issues, work);
     const [merge, negative, snapshot] = rest;
-    const records = await Promise.all([work, merge, negative].map((id) => capture(project, target, id)));
+    const records = await Promise.all([work, merge, negative].map((id) => capture(project, target, issues, id)));
     const before = readJson(snapshot);
     verifyBatch(records, before);
     return { repository, branch, before, recoveries: records };
