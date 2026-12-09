@@ -139,7 +139,7 @@ export function investigationLocalEvidence(service, ctx, { readS3 = readProjectS
       ({ reportId, offset = 0 }) => reportExcerpt(readLinkedReport(root, reportId, ids), offset)
     ),
     factory_s3_diagnostics: tool(
-      'Read cumulative S3 calls, attempts, failures and transferred bytes for this Factory project, plus recent operations. This is Factory telemetry, not an AWS API call, and cannot exercise restore or interruption.',
+      'Read cumulative S3 calls, attempts, failures, bytes, conditional PUT conflicts and conflict readbacks for this Factory project, plus recent operations. This is Factory telemetry, not an AWS API call, and cannot exercise restore or interruption.',
       z.object({}).strict(),
       () => readS3(readStoreConfig(root).projectId)
     ),
