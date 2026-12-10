@@ -1735,6 +1735,8 @@ continuation, its limit, and actual blocker handling.
 
 Fallow already skips hidden agent tooling. `.fallowrc.json` explicitly excludes
 `.agents/**` so this intentional scope does not emit `skipped-source-dotdir`.
+It also excludes `.timey-format-staged-*`, the temporary copies the staged
+formatter writes while checking a commit.
 Application code remains checked, including new unused exports; the real CLI
 regression is in `scripts/fallow-css-reset.check.mjs`.
 
