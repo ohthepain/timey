@@ -1,5 +1,8 @@
 import { digest, requireThat } from './common.mjs';
 import { readQueue } from './data.mjs';
+import { listIssueStorage } from './issue-storage-actions.mjs';
+import { deleteProjectIssues } from './project-issue-deletion.mjs';
+import { checkedArchivedReport } from './project-archive-deletion.mjs';
 import { issueClosurePreview } from './issue-decision.mjs';
 
 function exactIssue(issues, reference) {
@@ -7,7 +10,7 @@ function exactIssue(issues, reference) {
   const matches = number
     ? issues.filter(({ issueNumber }) => issueNumber === Number(number))
     : issues.filter(({ id, title }) => id === reference || title.toLowerCase() === reference.toLowerCase());
-  requireThat(matches.length > 0, 'No open issue matches that reference. Ask for the exact issue.');
+  requireThat(matches.length > 0, 'No issue matches that reference. Ask for the exact issue.');
   requireThat(matches.length === 1, 'More than one open issue matches. Ask for the issue number or full ID.');
   return matches[0];
 }
@@ -39,12 +42,6 @@ async function confirmCloseReview({ preview, basis }, confirm, previousBasis) {
 }
 
 async function attemptClose(service, flows, closeIssue, { input, queue, issue, link, confirmedBasis }) {
-  if (issue.state === 'needs-approval')
-    return {
-      ...link,
-      status: 'awaiting-approval',
-      message: `“${issue.title}” is awaiting approval. It can be permanently deleted if you ask to delete it.`,
-    };
   const { state, basis, closureReasons } = issueClosurePreview(service, issue, queue);
   const choice = closureReasons.find(({ id }) => id === input.resolution && id !== 'fixed-by');
   requireThat(choice, 'Choose a closure reason from the project’s current list.');
@@ -59,6 +56,7 @@ async function attemptClose(service, flows, closeIssue, { input, queue, issue, l
     runClosureRetro: false,
   };
   const reviewProof = {
+    absorbed: input.absorbed,
     current: () => {
       const currentQueue = readQueue(service.root);
       const currentIssue = currentQueue.issues.find(({ id }) => id === issue.id);
@@ -90,7 +88,43 @@ async function attemptClose(service, flows, closeIssue, { input, queue, issue, l
   return { ...link, status: 'closed', closure: saved.closure };
 }
 
+function requestedClosure(service, flows, options, { input, queue, issue, link }) {
+  requireThat(
+    !input.absorbed || input.resolution === 'duplicate',
+    'Fully absorbed issues use the Duplicate closure reason.'
+  );
+  if (issue.state === 'needs-approval' && !input.absorbed)
+    return {
+      ...link,
+      status: 'awaiting-approval',
+      message: `“${issue.title}” is awaiting approval. It can be permanently deleted if you ask to delete it.`,
+    };
+  return closeDiscussIssue(service, flows, options, { input, queue, issue, link });
+}
+
+async function deleteArchived(service, flows, { confirmIssueDeletion }, input) {
+  const { issues } = listIssueStorage(service, 'archive');
+  const { id: issueId, issueNumber, title } = exactIssue(issues, input.reference.trim());
+  const current = checkedArchivedReport(service, issueId);
+  requireThat(
+    issueId === input.issueId && digest(current.content) === input.reportBasis,
+    'This archived issue changed. Refresh before deciding.'
+  );
+  const action = { selected: [{ id: issueId, location: 'archive' }] };
+  const { basis } = await deleteProjectIssues(service, flows, { ...action, action: 'preview' });
+  requireThat(
+    digest(checkedArchivedReport(service, issueId).content) === input.reportBasis,
+    'The archived report changed.'
+  );
+  if (!(await confirmIssueDeletion({ issueId, issueNumber, title })))
+    return { issueId, status: 'cancelled', message: `Deletion of “${title}” was cancelled.` };
+  const { results } = await deleteProjectIssues(service, flows, { ...action, action: 'delete', basis });
+  requireThat(results[0].status === 'deleted', results[0].reason || 'Factory did not confirm the deletion.');
+  return { issueId, title, status: 'deleted' };
+}
+
 export async function discussIssueDecision(service, flows, options, input) {
+  if (input.action === 'delete-archived') return deleteArchived(service, flows, options, input);
   const queue = readQueue(service.root);
   const issue = exactIssue(queue.issues, input.reference.trim());
   const { id: issueId, issueNumber, title } = issue;
@@ -102,7 +136,7 @@ export async function discussIssueDecision(service, flows, options, input) {
     'This issue changed. Refresh before deciding.'
   );
   const link = { issueId, url: '/?issue=' + encodeURIComponent(issueId) };
-  if (action === 'close') return closeDiscussIssue(service, flows, options, { input, queue, issue, link });
+  if (action === 'close') return requestedClosure(service, flows, options, { input, queue, issue, link });
   requireThat(issue.state === 'needs-approval', 'Only a proposal awaiting approval can be deleted from Discuss.');
   const accepted = await options.confirmIssueDeletion({ issueId, issueNumber, title });
   if (!accepted) return { ...link, status: 'cancelled', message: `Deletion of “${title}” was cancelled.` };

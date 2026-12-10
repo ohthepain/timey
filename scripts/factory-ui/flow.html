@@ -1624,7 +1624,11 @@
                 <span class="home-operation-icon" aria-hidden="true">⌕</span>
                 <h2>Investigate</h2>
                 <p>Explore your project, ask questions, and turn evidence into actionable issues.</p>
-                <button class="primary-button" data-project-home="investigate">Start an investigation</button>
+                <div class="home-controls">
+                  <button class="primary-button" data-project-home="investigate">Start an investigation</button>
+                  <button type="button" class="small-button" id="home-review-retros">Review retros</button>
+                </div>
+                <div id="home-review-retros-error" class="home-error" role="alert"></div>
               </article>
             </div>
             <section class="home-activity" aria-label="Project activity">
