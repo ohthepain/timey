@@ -167,7 +167,12 @@ function readDefaults(root) {
   const base = document(readMarkdown(join(bundled, 'defaults.md')));
   const data = defaultData.parse(base.fields);
   const project = extension(base, root, data.extension, extensionDirectory + '/defaults.md');
-  return { ...data.defaults, ...(project ? projectDefaults.parse(project.fields).defaults : {}) };
+  // Keep the managed batch default out of defaults.md so older Factory processes can still read the file.
+  return {
+    'boss-batch': 'boss-batch',
+    ...data.defaults,
+    ...(project ? projectDefaults.parse(project.fields).defaults : {}),
+  };
 }
 
 let builtinFlows;
