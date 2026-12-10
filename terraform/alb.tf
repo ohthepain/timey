@@ -2,6 +2,10 @@ resource "aws_security_group" "app" {
   name        = "${local.name_prefix}-app"
   description = "Timey app tasks in the shared VPC"
   vpc_id      = data.terraform_remote_state.shared.outputs.vpc_id
+  # Factory's port is a separate rule. Managing every ingress here deletes that rule.
+  lifecycle {
+    ignore_changes = [ingress]
+  }
   ingress {
     description     = "HTTP from the shared ALB only"
     protocol        = "tcp"

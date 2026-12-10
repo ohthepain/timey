@@ -32,8 +32,8 @@ function gitExecutableGeneration(path, cwd) {
   return null;
 }
 
-function gitLocalVariables(path) {
-  return execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env: { PATH: path } });
+function gitLocalVariables(env) {
+  return execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env });
 }
 
 export function cleanEnvironment() {
@@ -44,7 +44,7 @@ export function cleanEnvironment() {
   const selection = JSON.stringify([path, cwd, executable]);
   let names = executable && gitEnvironmentNames?.selection === selection ? gitEnvironmentNames.names : null;
   if (!names) {
-    names = new Set(gitLocalVariables(path).trim().split('\n'));
+    names = new Set(gitLocalVariables(env).trim().split('\n'));
     gitEnvironmentNames =
       executable && gitExecutableGeneration(path, cwd) === executable ? { selection, names } : undefined;
   }

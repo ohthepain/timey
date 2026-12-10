@@ -156,7 +156,10 @@ test('an injected key binds to one project and worktrees inherit their owner cre
 test('legacy GitHub credentials in .env and .issues are ignored after cutover', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'factory-legacy-credentials-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  writeFileSync(join(root, '.env'), 'FACTORY_GITHUB_APP_ID=123\n');
+  writeFileSync(
+    join(root, '.env'),
+    'TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID=123\nFACTORY_GITHUB_INSTALL_ID=456\nFACTORY_GITHUB_PRIVATE_KEY=fixture-key\n'
+  );
   const issues = join(root, '.issues');
   mkdirSync(issues);
   writeFileSync(join(issues, 'github-app.json'), JSON.stringify({ appId: 123, privateKey: 'fixture-key' }));
