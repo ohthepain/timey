@@ -5,7 +5,8 @@
   const min = 52;
   const max = 520;
   const storageKey = (id) => 'factory.sidebar-list-height:' + id;
-  const properties = new Map();
+  const modeKey = (id) => 'factory.sidebar-list-scroll:' + id;
+  const lists = new Map();
   let drag;
 
   function readHeight(id) {
@@ -30,18 +31,46 @@
     return previous;
   }
 
-  function propertyFor(id) {
-    const existing = properties.get(id);
+  function settingsFor(id) {
+    const existing = lists.get(id);
     if (existing) return existing;
-    const property = '--sidebar-list-height-' + properties.size;
-    properties.set(id, property);
+    const property = '--sidebar-list-height-' + lists.size;
     const saved = preferredHeight(id);
     if (saved) sidebar.style.setProperty(property, Math.max(min, Math.min(max, saved)) + 'px');
-    return property;
+    const settings = { property, limit: 5, scrollWithin: false };
+    try {
+      settings.scrollWithin = localStorage.getItem(modeKey(id)) === 'true';
+    } catch {}
+    lists.set(id, settings);
+    return settings;
   }
 
   function listStyle(id, fallback = 260) {
-    return '--sidebar-list-height:var(' + propertyFor(id) + ',' + fallback + 'px)';
+    return '--sidebar-list-height:var(' + settingsFor(id).property + ',' + fallback + 'px)';
+  }
+
+  function controlledList(button, root = document) {
+    return root.getElementById(button.getAttribute('aria-controls'));
+  }
+
+  function updateList(list) {
+    const { scrollWithin, limit } = settingsFor(list.id);
+    const items = [...list.children].filter((item) => !item.classList.contains('sidebar-empty'));
+    list.toggleAttribute('data-sidebar-list-scroll', scrollWithin);
+    const visibleCount = scrollWithin ? items.length : limit;
+    for (const [index, item] of items.entries()) item.hidden = index >= visibleCount;
+    const more = list.parentElement.querySelector(':scope > [data-sidebar-list-more]');
+    const grip = list.parentElement.querySelector(':scope > [data-sidebar-list-grip]');
+    more.hidden = items.length <= visibleCount;
+    grip.hidden = !scrollWithin || items.length === 0;
+  }
+
+  function prepare(root) {
+    for (const button of root.querySelectorAll('[data-sidebar-list-toggle]')) {
+      const list = controlledList(button, root);
+      button.setAttribute('aria-pressed', String(settingsFor(list.id).scrollWithin));
+      updateList(list);
+    }
   }
 
   function showHeight(grip, list) {
@@ -50,16 +79,34 @@
 
   function resize(grip, list, height) {
     const next = Math.max(min, Math.min(max, Math.round(height)));
-    sidebar.style.setProperty(propertyFor(list.id), next + 'px');
+    sidebar.style.setProperty(settingsFor(list.id).property, next + 'px');
     showHeight(grip, list);
   }
 
   function target(event) {
     const grip = event.target.closest('[data-sidebar-list-grip]');
     if (!grip) return null;
-    const list = document.getElementById(grip.getAttribute('aria-controls'));
+    const list = controlledList(grip);
     return list && { grip, list };
   }
+
+  sidebar.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-sidebar-list-toggle], [data-sidebar-list-more]');
+    if (!button) return;
+    event.preventDefault();
+    const list = controlledList(button);
+    const settings = settingsFor(list.id);
+    if (button.hasAttribute('data-sidebar-list-toggle')) {
+      settings.scrollWithin = !settings.scrollWithin;
+      try {
+        localStorage.setItem(modeKey(list.id), String(settings.scrollWithin));
+      } catch {}
+      button.setAttribute('aria-pressed', String(settings.scrollWithin));
+    } else {
+      settings.limit = Math.min(settings.limit * 2, list.children.length);
+    }
+    updateList(list);
+  });
 
   sidebar.addEventListener('focusin', (event) => {
     const subject = target(event);
@@ -95,11 +142,8 @@
     saveHeight(list.id, list.clientHeight);
   });
 
-  for (const [id, fallback] of [
-    ['sidebar-chat-list', 130],
-    ['local-note-list', 260],
-  ]) {
-    document.getElementById(id)?.setAttribute('style', listStyle(id, fallback));
-  }
-  window.sidebarListResize = { listStyle };
+  document.getElementById('sidebar-chat-list').style.cssText = listStyle('sidebar-chat-list', 130);
+  document.getElementById('local-note-list').style.cssText = listStyle('local-note-list');
+  prepare(document);
+  window.sidebarListResize = { listStyle, prepare, updateList };
 })();

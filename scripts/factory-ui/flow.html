@@ -619,6 +619,15 @@
               <button id="local-note-quick" type="button" class="small-button" title="Quick note (Alt+N)">
                 ＋ Note
               </button>
+              <button
+                type="button"
+                class="icon-button"
+                data-sidebar-list-toggle
+                aria-controls="local-note-list"
+                aria-label="Scroll within Local notes"
+                aria-pressed="false"
+                title="Scroll within Local notes"
+              ></button>
             </header>
             <div id="local-notes-body" class="local-notes-body">
               <form id="local-note-form" hidden>
@@ -712,6 +721,9 @@
                 </div>
               </form>
               <ul id="local-note-list" class="local-note-list" data-sidebar-list></ul>
+              <button type="button" class="small-button" data-sidebar-list-more aria-controls="local-note-list" hidden>
+                Show more…
+              </button>
               <div
                 id="sidebar-note-resize"
                 data-sidebar-list-grip
@@ -733,11 +745,23 @@
             <p id="sidebar-file-status" class="sidebar-empty" aria-live="polite" hidden></p>
           </section>
           <details id="sidebar-chats" open>
-            <summary class="sidebar-folder-row">
+            <summary class="sidebar-folder-row" aria-label="Chats">
               <span class="folder-disclosure" aria-hidden="true"></span>Chats
+              <button
+                type="button"
+                class="icon-button"
+                data-sidebar-list-toggle
+                aria-controls="sidebar-chat-list"
+                aria-label="Scroll within Chats"
+                aria-pressed="false"
+                title="Scroll within Chats"
+              ></button>
             </summary>
             <nav id="sidebar-chat-shortcuts" aria-label="Chat shortcuts"></nav>
             <nav id="sidebar-chat-list" aria-label="Recent chats" data-sidebar-list></nav>
+            <button type="button" class="small-button" data-sidebar-list-more aria-controls="sidebar-chat-list" hidden>
+              Show more…
+            </button>
             <div
               id="sidebar-chat-resize"
               data-sidebar-list-grip

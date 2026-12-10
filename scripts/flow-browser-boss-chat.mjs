@@ -1,3 +1,4 @@
+import { dragGrip } from './browser-controls.mjs';
 import assert from 'node:assert/strict';
 import { discussChatIndex, recordFixerMessage } from './factory-ui/project-discuss.mjs';
 import { randomUUID } from 'node:crypto';
@@ -83,6 +84,11 @@ async function sidebarDisclosure(page, poll, screenshot, recent) {
   const nav = page.getByRole('navigation', { name: 'Recent chats' });
   const links = nav.getByRole('link');
   const grip = page.getByRole('separator', { name: 'Resize chat list' });
+  const scrolling = page.getByRole('button', { name: 'Scroll within Chats', exact: true });
+  assert.equal(await scrolling.getAttribute('aria-pressed'), 'false');
+  assert.equal(await grip.isVisible(), false);
+  await scrolling.click();
+  assert.equal(await scrolling.getAttribute('aria-pressed'), 'true');
   const expectedTitles = recent.map(({ title }) => title);
   const titlesMatch = (titles) =>
     titles.length === expectedTitles.length && titles.every((title, index) => title === expectedTitles[index]);
@@ -113,25 +119,14 @@ async function sidebarDisclosure(page, poll, screenshot, recent) {
   await screenshot('sidebar-chats-expanded');
 }
 
-async function dragChatGrip(page, grip, delta) {
-  await grip.scrollIntoViewIfNeeded();
-  const bounds = await grip.boundingBox();
-  const x = bounds.x + bounds.width / 2;
-  const y = bounds.y + bounds.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x - 45, y + delta, { steps: 5 });
-  await page.mouse.up();
-}
-
 async function checkChatListHeight(page, list, grip, rowHeight) {
   const size = () => list.evaluate((node) => ({ width: node.offsetWidth, height: node.clientHeight }));
   const initial = await size();
-  await dragChatGrip(page, grip, 0);
+  await dragGrip(page, grip, 0, -45);
   assert.deepEqual(await size(), initial, 'A horizontal drag leaves the size unchanged');
-  await dragChatGrip(page, grip, rowHeight * 3);
+  await dragGrip(page, grip, rowHeight * 3, -45);
   assert.deepEqual(await size(), { ...initial, height: initial.height + rowHeight * 3 });
-  await dragChatGrip(page, grip, -rowHeight * 4);
+  await dragGrip(page, grip, -rowHeight * 4, -45);
   assert.deepEqual(await size(), { ...initial, height: initial.height - rowHeight });
   await grip.press('ArrowDown');
   assert.deepEqual(await size(), initial);
@@ -471,6 +466,7 @@ export async function bossChatBrowserChecks({ page, service, poll, output, scree
   await screenshot('boss-chat');
   await checkBossSettings(page);
   await checkQueueRemoval(page, service);
+  await page.getByRole('button', { name: 'Scroll within Chats', exact: true }).click();
   writeFileSync(
     join(output, 'boss-chat-proof.json'),
     JSON.stringify(

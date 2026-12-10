@@ -154,6 +154,14 @@ End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
 
+Use the scroll icon in a list section's title row to scroll that list on its own.
+The icon starts off so the whole sidebar scrolls. A section starts with up to five
+items in this mode. Select **Show more…** to double the number of shown items,
+up to the total available. Turn the icon on to scroll the full list and drag its
+bottom-right handle to resize it. You can also focus the handle and press Up or
+Down. The browser remembers the setting and dragged height for each list.
+Showing more items preserves the saved height.
+
 The sidebar **Inbox** links to Project Issues. Its count shows matching open
 issues. Select the magnifying glass beside the count to show or hide **Badge**
 and **Attention first**. The controls start hidden. The browser remembers their

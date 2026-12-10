@@ -78,10 +78,25 @@ a[data-folder],
 a.sidebar-folder-name {
   text-decoration: none;
 }
-[data-sidebar-list] {
+[data-sidebar-list-scroll] {
   max-height: min(var(--sidebar-list-height, 260px), clamp(130px, 55dvh, 520px));
   overflow-y: auto;
   overscroll-behavior-y: contain;
+}
+[data-sidebar-list-toggle]:hover {
+  background: transparent;
+}
+[data-sidebar-list-toggle][aria-pressed='true'] {
+  color: var(--blue);
+}
+[data-sidebar-list-toggle]::before {
+  content: '↕' / '';
+}
+summary > [data-sidebar-list-toggle] {
+  margin-inline-start: auto;
+}
+[data-sidebar-list-more] {
+  margin: 4px 8px;
 }
 :where(#sidebar-chats) img {
   flex: none;
