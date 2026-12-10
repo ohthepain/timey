@@ -179,7 +179,15 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
     saved.blocks.find((block) => block.kind === 'merge').attempts
   );
   observations.delete(id);
-  await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+  await page.reload();
+  const [reopenResponse] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/issue-decision') && response.request().postDataJSON()?.kind === 'reopen'
+    ),
+    page.getByRole('button', { name: 'Reopen', exact: true }).click(),
+  ]);
+  assert.ok(reopenResponse.ok(), await reopenResponse.text());
   await poll(() => !flows.selected(id).closed, Boolean, 'Merged issue did not reopen.');
   const reopened = flows.read(flows.selected(id));
   assert.ok(reopened.reopen?.id);
