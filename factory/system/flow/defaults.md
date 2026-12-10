@@ -4,4 +4,5 @@ defaults:
   bug: delivery
   feature: delivery
   investigation: investigation
+  boss-batch: boss-batch
 ---

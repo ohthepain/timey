@@ -13,7 +13,12 @@ import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
 import { implicitRunRequest } from './boss-run-queue.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
-import { prepareBatchWorkspace, prepareMissingBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
+import {
+  bossBatchIssueType,
+  prepareBatchWorkspace,
+  prepareMissingBatchWorkspace,
+  publishBatchIssue,
+} from './boss-batch-flow.mjs';
 import { factoryRestartRequest, recordFactoryBlocker } from './flow-factory-blocker.mjs';
 import { requireStackedProof, stackedMaster, stackedMergeBase } from './stacked-master.mjs';
 import { executeStackedWork } from './flow-stacked-work.mjs';
@@ -214,10 +219,12 @@ import {
 } from './flow-block-data.mjs';
 import { clarifyRequest, requestGroupDetails } from './flow-request.mjs';
 import {
+  bundledFlow,
   draftFlowDefinition,
   exportFlowDefinition,
   issueTypes,
   readFlowDefinitions,
+  requestIssueTypes,
   selectFlowDefinition,
   suggestFlowExport,
   validateFlowNodes,
@@ -460,6 +467,37 @@ function conditionalField(key, value) {
 
 const unresolvedAttempt = (attempt) =>
   !attempt.reconciledAt && ['running', 'stopping', 'uncertain'].includes(attempt.status);
+
+function restoreBossBatchBlocks(flow, nodes) {
+  if (!flow.retiredBlocks?.length) return;
+  for (const { id, block } of nodes) {
+    if (flow.blocks.some((entry) => entry.flowKey === id && blockDefinitionId(entry) === block)) continue;
+    const index = flow.retiredBlocks.findIndex(
+      (entry) => entry.id === id && entry.flowKey === id && blockDefinitionId(entry) === block
+    );
+    if (index >= 0) flow.blocks.push(...flow.retiredBlocks.splice(index, 1));
+  }
+}
+
+function currentBossBatchRoute(flow, definition) {
+  if (
+    flow.routeType !== bossBatchIssueType ||
+    flow.definition.checksum !== definition.checksum ||
+    flow.blocks.length !== definition.blocks.length
+  )
+    return false;
+  const keys = new Map(flow.blocks.map(({ id, flowKey }) => [id, flowKey]));
+  return definition.blocks.every((node, index) => {
+    const block = flow.blocks[index];
+    return (
+      block.flowKey === node.id &&
+      blockDefinitionId(block) === node.block &&
+      block.after.length === node.after.length &&
+      node.after.every((key, dependency) => keys.get(block.after[dependency]) === key)
+    );
+  });
+}
+
 const bossRestart = Symbol('boss-restart');
 function assignBlockSkills(flow, catalog, settings) {
   for (const block of flow.blocks) {
@@ -737,7 +775,13 @@ function validateCaptureDescription(description) {
 }
 
 function validateCaptureType(type) {
-  requireThat(!type || ['bug', 'feature', 'investigation'].includes(type), 'Choose a valid request type.');
+  requireThat(!type || requestIssueTypes.includes(type), 'Choose a valid request type.');
+}
+
+function validateRequestIssueType(type, flow) {
+  requireThat(issueTypes.includes(type), 'Choose a valid issue type.');
+  requireThat(type !== bossBatchIssueType || flow.bossBatch, 'Choose Boss Batch only for an existing Boss batch.');
+  requireThat(!flow.bossBatch || type === bossBatchIssueType, 'Choose Boss Batch for this managed batch.');
 }
 
 function validateCaptureSource(input, flows) {
@@ -3093,7 +3137,7 @@ class IssueFlows {
     const intake = {};
     if (input.action === 'request') {
       if (input.type !== undefined) {
-        validateCaptureType(input.type);
+        if (input.type) validateRequestIssueType(input.type, flow);
         intake.confirmedType = input.type || null;
         requireThat(
           !input.type ||
@@ -3113,6 +3157,10 @@ class IssueFlows {
         );
         intake[key] = input[key].trim() || null;
       }
+    }
+    if (flow.bossBatch) {
+      requireThat(input.action !== 'run-request' || input.blockId === request.id, 'Choose the batch Request block.');
+      return this.saveBossBatchRequest(issue, flow, wording, catalog, intake);
     }
     if (input.action === 'request' && wording !== request.data.wording)
       issue = await this.saveGitHubRequestBody(issue, wording);
@@ -3334,7 +3382,7 @@ class IssueFlows {
     const editsType = input.type !== undefined;
     requireThat(editsWording || editsType, 'Choose an original prompt or issue type to edit.');
     if (editsType) {
-      requireThat(issueTypes.includes(input.type), 'Choose a valid issue type.');
+      validateRequestIssueType(input.type, flow);
       requireThat(
         !issue.issue_group || this.groups.investigative(issue, flow) === (input.type === 'investigation'),
         'The issue type must match the work type of the master’s sub-issues.'
@@ -3345,11 +3393,13 @@ class IssueFlows {
         typeof input.wording === 'string' && input.wording.trim() && input.wording.length <= 24000,
         'Enter Your words in up to 24,000 characters.'
       );
-      if (input.wording !== requestBlock(flow).data.wording) {
-        issue = await this.saveGitHubRequestBody(issue, input.wording);
-        await this.refreshRequest(issue, flow, input.wording, catalog);
-        flow = this.read(this.selected(issue.id), catalog);
-      }
+    }
+    if (flow.bossBatch)
+      return this.saveBossBatchRequest(issue, flow, input.wording ?? requestData(flow).wording, catalog);
+    if (editsWording && input.wording !== requestBlock(flow).data.wording) {
+      issue = await this.saveGitHubRequestBody(issue, input.wording);
+      await this.refreshRequest(issue, flow, input.wording, catalog);
+      flow = this.read(this.selected(issue.id), catalog);
     }
     if (editsType) {
       const request = requestBlock(flow);
@@ -3513,12 +3563,12 @@ class IssueFlows {
   flowDefinitionOptions(flow, catalog) {
     const { entries, errors, sources, occupiedIds } = readFlowDefinitions(this.service.root, catalog);
     const current = entries.find((entry) => entry.id === flow.definition.id);
-    const type = requestData(flow).fields?.type ?? flow.routeType;
+    const type = flow.bossBatch ? bossBatchIssueType : (requestData(flow).fields?.type ?? flow.routeType);
     return {
       current: flow.definition.name ?? current?.name ?? flow.definition.id,
       exportSuggestion: suggestFlowExport(flow.definition, current, occupiedIds),
       available: entries
-        .filter((entry) => entry.issueTypes.includes(type))
+        .filter((entry) => (flow.bossBatch ? entry.id === bossBatchIssueType : entry.issueTypes.includes(type)))
         .map(({ id, name, user }) => ({ id, name, user })),
       updated: Boolean(current && current.checksum !== flow.definition.checksum),
       reveal: process.platform === 'darwin' && sources.has(flow.definition.id),
@@ -3577,6 +3627,13 @@ class IssueFlows {
     );
   }
   async applyFlowDefinition(issue, flow, catalog, input) {
+    if (flow.bossBatch) {
+      requireThat(
+        input.action !== 'select-flow' || input.flowId === bossBatchIssueType,
+        'Choose the Boss Batch flow for this managed batch.'
+      );
+      return this.saveBossBatchRequest(issue, flow, requestData(flow).wording, catalog);
+    }
     const type = requestData(flow).fields?.type ?? flow.routeType;
     const definitions = readFlowDefinitions(this.service.root, catalog);
     const id = input.action === 'select-flow' ? input.flowId : type === flow.routeType ? flow.definition.id : undefined;
@@ -3893,8 +3950,50 @@ class IssueFlows {
   }
   async refreshRequest(issue, flow, wording, catalog, options = {}) {
     return this.withBlockingError({ action: 'run-request', issueId: issue.id, blockId: requestBlock(flow).id }, () =>
-      this.prepareRequest(issue, flow, wording, catalog, options)
+      flow.bossBatch
+        ? this.saveBossBatchRequest(issue, flow, wording, catalog, options.intake)
+        : this.prepareRequest(issue, flow, wording, catalog, options)
     );
+  }
+  async saveBossBatchRequest(issue, flow, wording, catalog, intake = {}) {
+    requireThat(!issue.closed && issue.location !== 'archive', 'Choose an open Boss batch.');
+    const definition = bundledFlow(bossBatchIssueType);
+    const data = requestData(flow);
+    const fields = data.fields;
+    const expectedChanged =
+      intake.expectedBehavior !== undefined && intake.expectedBehavior !== (data.expectedBehavior ?? null);
+    const observableChanged =
+      intake.observableCheck !== undefined && intake.observableCheck !== (data.observableCheck ?? null);
+    if (
+      data.wording === wording &&
+      fields?.type === bossBatchIssueType &&
+      data.confirmedType === bossBatchIssueType &&
+      !expectedChanged &&
+      !observableChanged &&
+      currentBossBatchRoute(flow, definition)
+    )
+      return this.view(issue.id);
+    restoreBossBatchBlocks(flow, definition.blocks);
+    this.requireRouteIdle(issue, flow);
+    this.pauseAutoplay(issue.id, 'The Boss Batch request was saved.');
+    rebuildRoute(flow, bossBatchIssueType, definition, definition.blocks, catalog);
+    const request = requestBlock(flow);
+    const savedAt = new Date().toISOString();
+    for (const attempt of request.attempts) attempt.invalidatedAt ??= savedAt;
+    Object.assign(request.data, intake, {
+      wording,
+      fields: {
+        goal: issue.title,
+        ...fields,
+        ...(expectedChanged && { goal: intake.expectedBehavior || issue.title }),
+        ...(observableChanged && { requestedProof: intake.observableCheck || '' }),
+        type: bossBatchIssueType,
+      },
+      confirmedType: bossBatchIssueType,
+    });
+    resolveBlockingErrors(flow, request.id);
+    await this.store.save(flow, flow.revision);
+    return this.view(issue.id);
   }
   async requestInvestigation(issue, flow) {
     const groupType = issue.issue_group && this.groups.investigative(issue, flow);

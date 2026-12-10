@@ -138,6 +138,28 @@ async function checkBatchMergeSettings(page, service) {
   assert.deepEqual({ label: saved.label, lane: saved.lane, prompt: saved.prompt }, { ...savedMergeSettings, prompt });
 }
 
+async function restoreBatchIssueType(page, service) {
+  await page.locator('#graph [data-block="request"]').click();
+  const form = page.locator('#request-form');
+  await form.getByLabel('Issue type').selectOption({ label: 'Boss Batch' });
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (reply) => reply.url().endsWith('/api/flow-action') && reply.request().postDataJSON().action === 'request'
+    ),
+    form.getByRole('button', { name: 'Save changes' }).click(),
+  ]);
+  assert.ok(response.ok(), await response.text());
+  await page.locator('#issue-flow-name').filter({ hasText: 'Boss Batch' }).waitFor();
+  const { flow } = await service.projectStores.readIssue(batch.id);
+  assert.deepEqual(
+    flow.blocks.map(({ kind }) => kind),
+    ['request', 'merge', 'close']
+  );
+  await page.reload();
+  await page.locator('#graph [data-block="request"]').click();
+  assert.equal(await form.getByLabel('Issue type').inputValue(), 'boss-batch');
+}
+
 const membershipResponse = (page) =>
   page.waitForResponse((response) => response.url().endsWith('/api/boss-batch-membership'));
 
@@ -337,7 +359,12 @@ async function checkHistoricalCarryoverRemoval(page, service, boss, carried) {
     { target: bossBatchTarget, remote: 'origin' },
     await boss.batch(carried.issue)
   );
-  const { number } = await service.projectStores.readIssue(carried.issue);
+  const { number, flow } = await service.projectStores.readIssue(carried.issue);
+  assert.equal(flow.routeType, 'boss-batch');
+  assert.deepEqual(
+    flow.blocks.map(({ kind }) => kind),
+    ['request', 'merge', 'close']
+  );
   await page.goto('/?issue=' + batch.id);
   await page.getByRole('heading', { name: 'Previously included issues', exact: true }).waitFor();
   assert.equal(await page.locator(`#factory-queue-strip [data-queue-issue="${carried.issue}"]`).count(), 0);
@@ -421,6 +448,7 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   await screenshot('boss-batch-included-issues');
   const contributionPRs = await observeContributionPRs(page, screenshot);
   await checkBatchMergeSettings(page, service);
+  await restoreBatchIssueType(page, service);
 
   await links.last().click();
   await page.waitForURL((url) => url.searchParams.get('issue') === regularIssue.id);
@@ -436,6 +464,10 @@ export async function bossBatchIssuesBrowserChecks({ page, service, project, out
   assert.equal(opened.title, `#${regularIssue.number} - ${regularIssue.title}`);
   assert.deepEqual(opened.pullRequests, ['PR#126']);
   await screenshot('boss-batch-included-issue-opened');
+  await page.locator('#graph [data-block="request"]').click();
+  const request = page.locator('#request-form');
+  await request.waitFor();
+  assert.equal(await request.locator('option[value="boss-batch"]').count(), 0);
   await page.locator('[data-block="merge"]').click();
   await page.locator('#block-form').getByLabel('Name', { exact: true }).waitFor();
   await page.locator('#block-form').getByLabel('Parallel lane').waitFor();
