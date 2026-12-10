@@ -364,7 +364,9 @@ function observeDelivery(remote, { number, title, contents, assertDelivery }, pr
   assertDelivery(remote, pr, result);
   return {
     number,
+    name: title,
     title,
+    passed: true,
     initialHead: pr.initialHead,
     initialTarget: pr.initialTarget,
     contents,
@@ -475,7 +477,7 @@ export async function mergeTargetUpdateBrowserChecks(harness) {
             fixture:
               'Browser Merge control, Factory executor, and real Git with a disposable bare remote. GitHub responses and the project audit are simulated.',
             scenarios,
-            blocked,
+            blocked: { ...blocked, name: 'Report failed target pushes', passed: true },
           },
           null,
           2

@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "name": "Boss Close, Retro recovery, stacked detachment and released asset queuing",
+  "timeoutMs": 240000,
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(an open Boss batch has a numbered issue|Boss batch Close retains its one child|a saved Retro lets Factory restart during a storage outage|Typed Night Run dependencies (order Stacked Work|wait after stack detachment)|queuing 200 released issue assets reads only their reference keys)",
+    "scripts/boss-batch.check.mjs",
+    "scripts/fixer.check.mjs",
+    "scripts/flow-stacked-master.check.mjs",
+    "scripts/store-deletion.check.mjs"
+  ],
+  "expectedTests": [
+    "an open Boss batch has a numbered issue that shows its integrated contributions",
+    "Boss batch Close retains its one child with missing feature proof",
+    "Boss batch Close retains its one child with matching feature proof",
+    "Boss batch Close retains its one child with reused feature proof",
+    "Boss batch Close retains its one child with refreshed-replay feature proof",
+    "a saved Retro lets Factory restart during a storage outage and resumes at Cleanup",
+    "Typed Night Run dependencies order Stacked Work and check the current destination before acceptance",
+    "Typed Night Run dependencies wait after stack detachment until independent delivery",
+    "queuing 200 released issue assets reads only their reference keys and resumes without duplicate uploads"
+  ],
+  "source": {
+    "attemptId": "e568704e-5b26-440e-bc0d-d838e64d96b1",
+    "checkout": "ae62851ab8e2bdc523e0d8aeaa278553ba63cbd9",
+    "tree": "50d435f46f8b2c4462ee204696ded7cf422cf5f1"
+  }
+}

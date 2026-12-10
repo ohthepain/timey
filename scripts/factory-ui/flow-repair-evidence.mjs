@@ -82,7 +82,12 @@ function attemptRepairRevisions(root, attempt) {
   const file = repairIndexes([attempt]).at(-1);
   const history = readEvidence(root, file);
   if (!history || history.attemptId !== attempt.id) return [];
-  return history.attempts.flatMap((repair) => repairRevision(attempt.id, repair, file));
+  return history.attempts.flatMap((repair) =>
+    repairRevision(attempt.id, repair, file).map((revision) => ({
+      ...revision,
+      browserFixture: repairRoundBrowserFixture(root, attempt.id, repair),
+    }))
+  );
 }
 
 function repairRevision(attemptId, { round, failure, repairedRevision, browserProof, replays, conversation }, file) {
@@ -102,6 +107,46 @@ function repairRevision(attemptId, { round, failure, repairedRevision, browserPr
       repairOrigin: { attemptId, round, threadId, turnId },
     },
   ];
+}
+
+export function repairRoundBrowserFixture(root, attemptId, { round, repairedRevision, result }) {
+  if (!repairedRevision) return;
+  const files = operationResultFiles(readEvidence(root, result));
+  for (const file of files) {
+    const data = readEvidence(root, file);
+    const fixture = cleanRoundFixture(data, repairedRevision);
+    if (fixture) return { ...fixture, file, attemptId, round, repairAttemptId: `${attemptId}-repair-${round}` };
+  }
+}
+
+function operationResultFiles({ evidence = [] } = {}) {
+  return evidence.filter(({ label }) => label === 'Recorded operation result');
+}
+
+function cleanRoundFixture(data, revision) {
+  const { commit: sourceCommit, tree: sourceTree } = revision;
+  const context = roundFixtureContext(data ?? {}, revision);
+  if (context) return { sourceCommit, sourceTree, ...context, repairFixture: true };
+}
+
+function roundFixtureContext({ candidate, results, command, ...fixture }, { commit, tree }) {
+  if (candidate) {
+    const clean = [candidate.clean === true, Array.isArray(results), observedCandidateMatches(candidate, commit, tree)];
+    if (clean.every(Boolean)) return { command };
+  } else if (cleanLegacyFixture(fixture, commit, tree)) {
+    return { environment: { ...fixture.sourceEnvironment, fixture: fixture.fixture } };
+  }
+}
+
+function cleanLegacyFixture(data, commit, tree) {
+  const { scenarios, observations, sourceDiff = '', ...source } = data;
+  return [
+    source.sourceClean === true,
+    source.sourceTree === tree,
+    cleanRepairSource({ ...source, sourceDiff }, commit, tree),
+    typeof source.fixture === 'string',
+    [scenarios, observations].some(Array.isArray),
+  ].every(Boolean);
 }
 
 function repairReplayChecks({ skipFocusedReplay, checks }) {
@@ -419,8 +464,10 @@ function needsFeatureProof({
 }
 
 function featureBrowserGaps(root, receipt, delivered, requirements) {
-  const { commit: head, tree } = deliveryReplayCandidate(receiptVerificationCandidate(receipt), delivered);
-  return requestedBrowserVerdicts(root, receipt, { head, tree }, requirements).filter(
+  const { commit: head, tree } = deliveryReplayCandidate(receipt.candidate, delivered);
+  const verification = receiptVerificationCandidate(receipt);
+  const verificationCommit = tree === verification.tree ? verification.commit : undefined;
+  return requestedBrowserVerdicts(root, receipt, { head, tree, verificationCommit }, requirements).filter(
     ({ status }) => status !== 'satisfied'
   );
 }
@@ -444,13 +491,10 @@ function featureTimeline(root, { candidate, fullSuite, repairBrowserProof }, del
         repair.browserProof
       ),
     })),
-    current: featureCheck(
-      root,
-      delivered,
-      { ...replay, replays },
-      repairBrowserProof,
-      deliveryReplayCandidate(receiptVerificationCandidate({ candidate, fullSuite }), delivered)
-    ),
+    current: featureCheck(root, delivered, { ...replay, replays }, repairBrowserProof, [
+      deliveryReplayCandidate(candidate, delivered),
+      deliveryReplayCandidate(receiptVerificationCandidate({ candidate, fullSuite }), delivered),
+    ]),
   };
 }
 
@@ -491,12 +535,12 @@ function exactFeatureChecks(root, candidate, { workProof, commands, replays }, r
   return commands.map((command) => focusedCheck(root, candidate, exact, repair, command, matchingWork));
 }
 
-function featureCheck(root, candidate, replay, repair, equivalent = candidate) {
+function featureCheck(root, candidate, replay, repair, equivalent = []) {
   const exact = exactFeatureChecks(root, candidate, replay, repair);
-  const checks =
-    equivalent.commit === candidate.commit
-      ? exact
-      : acceptEquivalentChecks(exact, exactFeatureChecks(root, equivalent, replay, repair));
+  const checks = equivalent.reduce(
+    (checks, source) => acceptEquivalentChecks(checks, exactFeatureChecks(root, source, replay, repair)),
+    exact
+  );
   return { candidate, checks, ...passingBrowserCheck(checks), ...featureStatus(checks, replay.workProof.requested) };
 }
 
@@ -696,37 +740,44 @@ export function exactDeliveryReceipt(root, flow, expected) {
 
 export function receiptBrowserReplay(root, receipt, { head, tree }) {
   const data = readEvidence(root, receipt) ?? {};
-  const { browser, browserReplays = [] } = data;
-  const verification = browserVerificationCommit(data, head, tree);
-  if (!verification) return;
-  const replays = [browser, ...browserReplays].filter(Boolean);
-  const matching = (commit) => replays.findLast((replay) => verifiedBrowserReplay(root, replay, commit, tree));
-  return matching(head) ?? matching(verification);
-}
-
-function browserVerificationCommit(data, head, tree) {
   const verification = receiptVerificationCandidate(data);
-  if (receiptMatches(data.candidate, head, tree)) return verification.commit;
-  if ([data.delivered, verification].some((source) => receiptMatches(source, head, tree))) return head;
+  const known = [data.candidate, data.delivered, verification];
+  if (!known.some((source) => receiptMatches(source, head, tree))) return;
+  const commits = receiptMatches(data.candidate, head, tree) ? [head, verification.commit] : [head];
+  const replays = receiptReplays(data);
+  return commits
+    .map((commit) => replays.findLast((replay) => verifiedBrowserReplay(root, replay, commit, tree)))
+    .find(Boolean);
 }
 
-export function receiptDeliveredBrowserReplay(root, receipt, candidate, delivered) {
-  const exact = delivered && receiptBrowserReplay(root, receipt, { head: delivered.commit, tree: delivered.tree });
-  if (exact) return exact;
-  const equivalent = deliveryReplayCandidate(candidate, delivered);
-  return receiptBrowserReplay(root, receipt, { head: equivalent.commit, tree: equivalent.tree });
+export function finalDeliveryReplay(root, receipt, delivered, replay) {
+  const { head, commit = head, tree } = replay.candidate ?? {};
+  const sources = [delivered, receipt.candidate, receiptVerificationCandidate(receipt)];
+  return [
+    tree === delivered?.tree,
+    sources.some((source) => receiptMatches(source, commit, tree)),
+    verifiedBrowserReplay(root, replay, commit, tree),
+  ].every(Boolean);
+}
+
+export function receiptDeliveredBrowserReplay(root, receipt, candidate, delivered = candidate) {
+  const data = readEvidence(root, receipt) ?? {};
+  const replays = receiptReplays(data).filter((replay) => finalDeliveryReplay(root, data, delivered, replay));
+  const matching = ({ commit, tree }) => replays.findLast((replay) => replayCandidateMatches(replay, commit, tree));
+  return matching(delivered) ?? matching(candidate) ?? replays.at(-1);
 }
 
 export function receiptBrowserCandidateGap(root, receipt, candidate, delivered) {
-  const { browser } = readEvidence(root, receipt) ?? {};
-  if (!browser?.candidate) return;
+  const data = readEvidence(root, receipt) ?? {};
+  const browser = receiptReplays(data).find(({ candidate, results }) => [candidate, results].every(Boolean));
+  if (!browser || receiptDeliveredBrowserReplay(root, receipt, candidate, delivered)) return;
   const expected = deliveryReplayCandidate(candidate, delivered);
-  return browserCandidateGap(browser, expected, delivered);
+  return browserCandidateGap(browser, expected, [delivered, receiptVerificationCandidate(data)]);
 }
 
-function browserCandidateGap(browser, expected, delivered) {
+function browserCandidateGap(browser, expected, equivalent) {
   if (!expected.tree) return;
-  const accepted = [expected, delivered].filter(Boolean);
+  const accepted = [expected, ...equivalent].filter((source) => source?.tree === expected.tree);
   if (accepted.some(({ commit, tree }) => replayCandidateMatches(browser, commit, tree))) return;
   return {
     reason: 'different-candidate',
@@ -737,10 +788,14 @@ function browserCandidateGap(browser, expected, delivered) {
   };
 }
 
-export function verifiedBrowserReplay(root, browser, head, tree) {
+function verifiedBrowserReplay(root, browser, head, tree) {
   if (!replayMatches(browser, head, tree)) return;
   const result = readEvidence(root, browser.results);
-  if (observedReplayMatches(result, head, tree) && retainedProofFile(root, browser.log)) return browser;
+  if (observedReplayMatches(result, head, tree) && retainedReplayAttachments(root, browser)) return browser;
+}
+
+function retainedReplayAttachments(root, { log, files = [] }) {
+  return [log, ...files].every((file) => retainedProofFile(root, file));
 }
 
 function receiptMatches(candidate, head, tree) {
@@ -756,7 +811,7 @@ function replayCandidateMatches({ candidate = {} }, head, tree) {
 }
 
 function observedReplayMatches(result = {}, head, tree) {
-  if (result.passed !== true || !result.candidate) return false;
+  if (result?.passed !== true || !result.candidate) return false;
   return observedCandidateMatches(result.candidate, head, tree);
 }
 

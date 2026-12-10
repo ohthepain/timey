@@ -55,6 +55,8 @@ import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
 import { createServer } from 'node:http';
 import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
+import { remoteMcpSettings } from './remote-mcp-auth.mjs';
+import { remoteMcpRoute } from './remote-mcp.mjs';
 import { z } from 'zod';
 import { runtimeInfo } from './runtime.mjs';
 import { queueResponse } from './queue-response.mjs';
@@ -824,6 +826,12 @@ export function createFactoryServer(service, options = {}) {
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
   const token = randomBytes(32).toString('hex');
   const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
+  const mcp = remoteMcpRoute(
+    service,
+    options.remoteMcp ?? remoteMcpSettings(process.env, hosted),
+    remoteIssueControls(service),
+    body
+  );
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -836,6 +844,8 @@ export function createFactoryServer(service, options = {}) {
       `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors ${projectIssueEmbed || projectIssueRequestEmbed ? "'self'" : "'none'"}; base-uri 'none'; form-action 'self'${accountFrameSource(accountFrameOrigin)}`
     );
     try {
+      const remote = mcp(request, response);
+      if (remote) return await remote;
       const gate = admitFactoryRequest({
         method: request.method,
         url: request.url,
@@ -900,6 +910,15 @@ export function createFactoryServer(service, options = {}) {
     void closeProjectStores(service);
   });
   return server;
+}
+
+function remoteIssueControls(service) {
+  return {
+    flows: () => flows(service),
+    close: (value, proof) => closeReviewedIssue(service, value, proof),
+    archive: (value) => mutation(service, '/api/issue-storage-move', value),
+    requireEditable: (path, value) => requireEditableMutation(service, path, value),
+  };
 }
 
 function attachFixer(service, generation, options) {
@@ -1720,12 +1739,14 @@ function projectDiscuss(service) {
     },
     home: () => projectHome(service),
     flows: () => flows(service),
-    closeIssue: async (value, reviewProof) => {
-      await prepareStoreMutation(service, '/api/issue-decision', value);
-      return decideIssueAndCleanup(service, value, reviewProof);
-    },
+    closeIssue: (value, reviewProof) => closeReviewedIssue(service, value, reviewProof),
   });
   return service.projectDiscuss;
+}
+
+async function closeReviewedIssue(service, value, reviewProof) {
+  await prepareStoreMutation(service, '/api/issue-decision', value);
+  return decideIssueAndCleanup(service, value, reviewProof);
 }
 
 function viewSources(service) {

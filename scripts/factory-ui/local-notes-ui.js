@@ -20,7 +20,6 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
   const list = document.getElementById('local-note-list');
-  const resizeGrip = document.getElementById('sidebar-note-resize');
   const editor = document.getElementById('local-note-form');
   const field = document.getElementById('local-note-text');
   const cancel = document.getElementById('local-note-edit-cancel');
@@ -170,7 +169,6 @@
     if (current.basis === value.basis && JSON.stringify(current.issueNumbers) === JSON.stringify(value.issueNumbers))
       return;
     current = value;
-    resizeGrip.hidden = current.notes.length === 0;
     list.innerHTML = current.notes
       .map(
         (note) => `<li class="local-note" data-note-id="${note.id}"${note.done ? ' data-note-done' : ''}>
@@ -184,6 +182,7 @@
       <button type="button" class="icon-button" data-note-action="delete" aria-label="Delete note" title="Delete note"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M6 4V2h4v2M4 4l.75 10h6.5L12 4M6.5 7v4m3-4v4"/></svg></button></div></div></li>`
       )
       .join('');
+    window.sidebarListResize.updateList(list);
   }
   function canRefresh() {
     return !busy && !drag && !document.hidden;
