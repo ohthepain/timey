@@ -391,6 +391,7 @@ function copySourceSeparation(root) {
     'source-issue-separation.mjs',
     'shared-issue-config.mjs',
     'common.mjs',
+    'project-env.mjs',
     'diagnostic-activity.mjs',
   ])
     writeFileSync(join(root, 'scripts/factory-ui', name), readFileSync(join('scripts/factory-ui', name)));
