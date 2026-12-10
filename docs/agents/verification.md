@@ -1126,7 +1126,9 @@ For a failed formatting or Fallow checkpoint, a version 2 record can replay
 The replay keeps the failed checkpoint's base, formatting, installation import
 check when applicable, and strict Fallow audit. Other saved PR repair checks run
 through their own records.
-Merge preflight and CI accept the same checkpoint command.
+Merge preflight and CI accept the same checkpoint command. If the replay fails
+or is interrupted, the Merge blocker and repair request include the replay name,
+the observed phase and outcome, and a link to the retained replay log.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
