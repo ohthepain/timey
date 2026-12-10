@@ -67,6 +67,7 @@ export const flowBrowserScenarioNames = {
   '--project-investigate': 'Investigate fills the workspace and restores the selected investigation after Discuss',
   '--pinned-chat-composer': 'Pinned chat composer retains its conversation across Factory navigation',
   '--discuss-ui-design': 'Project Discuss preserves prototype revisions and captures a requested issue idle',
+  '--review-retros': 'Review retros drafts and applies a reviewed cross-folder shortlist',
   '--project-discuss-disposition': 'Discuss closes issues and confirms proposal deletion',
   '--asset-storage': 'Asset Storage lists project S3 artifacts and retained references in Settings',
   '--project-settings': 'Project Settings addressable pages preserve drafts, sources and explicit saves',

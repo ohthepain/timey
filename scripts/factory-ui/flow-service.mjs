@@ -1954,7 +1954,11 @@ class IssueFlows {
     this.groups.requireIndependent(issue.id);
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
-    requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
+    const absorbed = reviewProof?.absorbed === true && resolution === 'duplicate';
+    requireThat(
+      !issue.closed && (issue.state !== 'needs-approval' || absorbed),
+      'Choose an open issue that is ready for closure.'
+    );
     await this.requireSealedBatch(flow);
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
@@ -2024,7 +2028,7 @@ class IssueFlows {
         input.resolution,
         null,
         artifact && { ...artifact, groupProof: flow.closing.groupProof },
-        { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true }
+        { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true, absorbed }
       );
     } catch (error) {
       await this.rollbackClosure(issue.id, flow.closing.id);

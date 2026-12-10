@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { digest, requireThat } from './common.mjs';
 import { readQueue } from './data.mjs';
-import { listIssueStorage, moveIssueStorage } from './issue-storage-actions.mjs';
+import { listIssueStorage, moveIssueStorage, readIssueStorageReport } from './issue-storage-actions.mjs';
 import { issueTypes } from './flow-definitions.mjs';
 import { requestData } from './flow-block-data.mjs';
 import { LocalNotes, localNoteActionSchema } from './local-notes.mjs';
 import { inheritedIssueCaptureProfile } from './stores/settings.mjs';
 import { annotationToolSchema, annotationTool, annotationTools, issueAnnotations } from './issue-annotations.mjs';
+import { retroReview, retroReviewSchema } from './retro-review.mjs';
 import { discussIssueDecision } from './project-discuss-issue-decision.mjs';
 
 const text = z.string().max(16000);
@@ -185,11 +186,17 @@ export function createProjectDiscussTools(service, options = {}) {
       run: ({ location, issueId }) =>
         location === 'open' ? openIssueList(service, issueId, flows) : storedIssueList(service, location, issueId),
     },
+    retro_review: {
+      description:
+        'Read-only Retro review. Use one focus (issues excludes Investigation issues). Without groups, lists open candidates and wording across all folders. Identify semantic overlaps, then pass disjoint groups of overlapping issue IDs. Ranks by group size and returns at most five, selecting the newest eligible Retro proposal in each. Show the proposed changes and wait for explicit user authorization before using any issue mutation tools.',
+      schema: retroReviewSchema,
+      run: (input) => retroReview(service, flows(), input),
+    },
     ...prototypeTools(options.retainPrototypeFiles),
     ...(options.closeIssue && {
       issue_dispose: {
         description:
-          'Use only for an explicit request to close or permanently delete a named issue. Query issues_list for its current revision, reportBasis and closureReasons. Pass the exact issue reference the person named (full ID, #number or exact title). Ask if the target or configured closure reason is ambiguous. For close, pass the configured reason ID and preserve any details. If required child proof is outstanding, Close waits for the person to review and confirm the exception in Discuss. Closing a proposal offers a separate delete request. Delete waits for the person to confirm the exact proposal in Discuss. Report the actual result, including a recorded reason and link for closure, and do not start a flow or verification.',
+          'Use only for an explicit request to close or permanently delete a named issue. Query issues_list for its current revision, reportBasis and closureReasons. Pass the exact issue reference the person named (full ID, #number or exact title). Ask if the target or configured closure reason is ambiguous. For close, pass the configured reason ID and preserve any details. If required child proof is outstanding, Close waits for the person to review and confirm the exception in Discuss. Closing a proposal offers a separate delete request. To delete a fully absorbed issue after closure (or an Investigation after direct Archive), archive it through Factory and use delete-archived with the fresh reportBasis from issues_list. Every deletion waits for the person to confirm the exact issue in Discuss. Report the actual result, including a recorded reason and link for closure, and do not start a flow or verification.',
         schema: z.discriminatedUnion('action', [
           z
             .object({
@@ -197,9 +204,23 @@ export function createProjectDiscussTools(service, options = {}) {
               action: z.literal('close'),
               resolution: id.optional(),
               details: z.string().max(4000).optional(),
+              absorbed: z
+                .literal(true)
+                .optional()
+                .describe(
+                  'Only for an explicitly authorized Duplicate closure after full scope was folded into another issue.'
+                ),
             })
             .strict(),
           z.object({ ...issueDecisionTarget, action: z.literal('delete') }).strict(),
+          z
+            .object({
+              issueId: id,
+              reference: text.min(1),
+              reportBasis: issueDecisionTarget.reportBasis,
+              action: z.literal('delete-archived'),
+            })
+            .strict(),
         ]),
         path: '/api/flow-action',
         run: (input) => discussIssueDecision(service, flows(), options, input),
@@ -371,7 +392,14 @@ export function createProjectDiscussTools(service, options = {}) {
 
 function storedIssueList(service, location, issueId) {
   const result = listIssueStorage(service, location);
-  return issueId ? { issues: result.issues.filter((issue) => issue.id === issueId) } : result;
+  if (!issueId) return result;
+  const issues = result.issues
+    .filter((issue) => issue.id === issueId)
+    .map((issue) => ({
+      ...issue,
+      reportBasis: digest(readIssueStorageReport(service.root, issueId, location).content),
+    }));
+  return { issues };
 }
 
 function listedIssue(issue) {

@@ -63,19 +63,19 @@ export function decideIssue(
   resolution = 'fixed',
   cleanup = null,
   artifact = null,
-  { deferCleanup = false, automatic = false, flowGroupClosure = false, flowReopen = false } = {}
+  { deferCleanup = false, automatic = false, flowGroupClosure = false, flowReopen = false, absorbed = false } = {}
 ) {
   service.ownServer();
   const location = decisionLocation(service.root, id);
   let queue = location === 'open' ? readQueue(service.root) : readQueue(service.root, { location, issueId: id }),
-    issue = progressIssue(queue, id, state);
+    issue = decisionIssue(queue, id, state, absorbed);
   const groupClosure = validateGroupDecision(service.root, issue, kind, flowGroupClosure, flowReopen);
   requireThat(validDecisionBasis(queue, issue, basis), 'This issue changed. Refresh before making a decision.');
   requireThat(['close', 'reopen'].includes(kind), 'Choose Close issue or Reopen issue.');
-  const role = queue.lifecycle.find((s) => s.state === state).role;
+  const role = lifecycleRole(queue, state);
   requireThat(typeof reason === 'string' && reason.length <= 4000, 'Keep the reason under 4,000 characters.');
   const { choice, dismissed } = closureChoice(queue, role, kind, resolution);
-  requireThat(issue.state !== 'needs-approval', 'Approve this issue before closing it.');
+  checkDecisionApproval(issue, { absorbed, kind, choice });
   checkIdle(service, queue, issue, { kind, dismissed });
   const target = decisionTarget(queue, role, kind, dismissed);
   const action = { issues: [id] };
@@ -122,6 +122,24 @@ export function decideIssue(
         return finishIssueClosure(service, id, decision, cleanup, resolution);
       });
     }
+  );
+}
+
+function lifecycleRole(queue, state) {
+  return queue.lifecycle.find((entry) => entry.state === state)?.role;
+}
+
+function decisionIssue(queue, id, state, absorbed) {
+  if (state !== 'needs-approval' || !absorbed) return progressIssue(queue, id, state);
+  const issue = queue.issues.find((entry) => entry.id === id && entry.state === state);
+  requireThat(issue, 'The proposal changed. Refresh before closing.');
+  return issue;
+}
+
+function checkDecisionApproval(issue, { absorbed, kind, choice }) {
+  requireThat(
+    issue.state !== 'needs-approval' || (absorbed && kind === 'close' && choice.id === 'duplicate'),
+    'Approve this issue before closing it.'
   );
 }
 

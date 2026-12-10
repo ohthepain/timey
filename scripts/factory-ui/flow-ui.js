@@ -657,8 +657,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     composerDock,
     request: json,
     post,
-    navigateHome: (projectTab) =>
-      navigateWorkspace({ projectTab, issue: projectTab === 'investigate' ? selectedInvestigation : null }),
+    navigateHome: (projectTab, conversation) =>
+      navigateWorkspace({
+        projectTab,
+        conversation,
+        issue: projectTab === 'investigate' ? selectedInvestigation : null,
+      }),
     navigateIssue: selectIssue,
     navigateInvestigation: (issue) => navigateWorkspace({ projectTab: 'investigate', issue }),
     nightIndex: () => ({

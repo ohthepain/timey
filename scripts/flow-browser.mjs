@@ -109,6 +109,7 @@ import {
   investigationToolbarBrowserChecks,
   automateActivityBrowserChecks,
 } from './flow-browser-project-home.mjs';
+import { reviewRetrosBrowserChecks } from './flow-browser-review-retros-fixture.mjs';
 import { projectDiscussBrowserChecks } from './flow-browser-project-discuss.mjs';
 import { discussFoldersBrowserChecks } from './flow-browser-project-discuss-folders.mjs';
 import { bossConversationBrowserChecks, bossQueueMessageBrowserChecks } from './flow-browser-boss-chat.mjs';
@@ -1302,6 +1303,9 @@ try {
   );
   await check(flowBrowserScenarioNames['--project-discuss-disposition'], () =>
     discussDispositionBrowserChecks({ page, service, project, root, output, poll, screenshot, candidate, runner })
+  );
+  await check(flowBrowserScenarioNames['--review-retros'], () =>
+    reviewRetrosBrowserChecks({ page, service, project, root, output, poll, screenshot, candidate })
   );
   await check(inboxDiscussCheck, () =>
     inboxDiscussBrowserChecks({ page, service, screenshot, output, candidate, runner })
