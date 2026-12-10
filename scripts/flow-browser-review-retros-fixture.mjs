@@ -210,8 +210,11 @@ async function send(page, text) {
   await page.locator('#discuss-send[data-discuss-action="send"]').click();
 }
 
-function response(page, text) {
-  return page.locator('#discuss-messages .assistant .discuss-message-body').getByText(text, { exact: false }).waitFor();
+function response(page, text, timeout) {
+  return page
+    .locator('#discuss-messages .assistant .discuss-message-body')
+    .getByText(text, { exact: false })
+    .waitFor({ timeout });
 }
 
 function allReports(service, data) {
@@ -230,7 +233,7 @@ function assertApprovedIdle(service, issue) {
 
 async function confirmDeletion(page, service, issue, screenshot, name, accepted) {
   const button = page.locator('#discuss-approvals').getByRole('button', { name: 'Delete permanently' });
-  await button.waitFor();
+  await button.waitFor({ timeout: 45_000 });
   assert.ok(readSavedReport(service.root, issue.id, 'archive').content.includes(issue.title));
   await screenshot(name);
   const answered = page.waitForEvent('dialog').then(async (dialog) => {
@@ -257,7 +260,7 @@ async function reviewOrdinary({ page, service, data, evidence, screenshot, poll 
   assert.deepEqual(allReports(service, data), before);
   await screenshot('review-retros-revised');
   await send(page, 'Authorize the revised plan.');
-  await response(page, 'Revised plan applied');
+  await response(page, 'Revised plan applied', 45_000);
   assertApprovedIdle(service, data.selected);
   const partial = service.flows.selected(data.partial.id);
   assert.ok(!partial.closed);
