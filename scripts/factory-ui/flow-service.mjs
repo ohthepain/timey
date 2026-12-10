@@ -2015,12 +2015,25 @@ class IssueFlows {
           : resolution === 'fixed' && requestBlock(flow).data.runRetro === true,
       branches,
     };
-    delete flow.autoClose;
     closureBlocks(flow, catalog);
     await this.store.save(flow, flow.revision);
-    let result;
+    const result = await this.recordClosureDecision(issue, flow.closing, input, artifact);
+    const closedFlow = this.read(this.selected(issue.id));
+    delete closedFlow.autoClose;
+    setRetroBlock(closedFlow, catalog);
+    resolveBlockingErrors(closedFlow, 'close', ['close']);
+    await this.store.save(closedFlow, closedFlow.revision);
+    this.pause(issue.id, 'Issue closed');
+    this.resumeClosure(issue.id);
+    return result;
+  }
+  async recordClosureDecision(issue, closing, input, artifact) {
+    const previousClaim = this.githubClaims.local(issue);
+    const previousScope = previousClaim?.scope;
+    let claim;
     try {
-      result = await this.service.decideIssue(
+      claim = await this.githubClaims.acquire(issue, closing.id, 'closure');
+      return await this.service.decideIssue(
         issue.id,
         input.state,
         'close',
@@ -2028,20 +2041,19 @@ class IssueFlows {
         input.reason,
         input.resolution,
         null,
-        artifact && { ...artifact, groupProof: flow.closing.groupProof },
+        artifact && { ...artifact, groupProof: closing.groupProof },
         { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true }
       );
     } catch (error) {
-      await this.rollbackClosure(issue.id, flow.closing.id);
+      if (await this.rollbackClosure(issue.id, closing.id)) {
+        if (claim && claim === previousClaim) claim.scope = previousScope;
+        else if (claim)
+          await this.githubClaims.release(issue, claim).catch((failure) => {
+            error.message += '\n' + this.githubClaims.releaseFailure(failure);
+          });
+      }
       throw error;
     }
-    const closedFlow = this.read(this.selected(issue.id));
-    setRetroBlock(closedFlow, catalog);
-    resolveBlockingErrors(closedFlow, 'close', ['close']);
-    await this.store.save(closedFlow, closedFlow.revision);
-    this.pause(issue.id, 'Issue closed');
-    this.resumeClosure(issue.id);
-    return result;
   }
   async rollbackClosure(id, closingId) {
     const issue = this.selected(id);
@@ -2050,6 +2062,7 @@ class IssueFlows {
     if (flow.closing?.id !== closingId) return;
     delete flow.closing;
     await this.store.save(flow, flow.revision, { purpose: 'closure' });
+    return true;
   }
   requireReopen(input) {
     const issue = this.selected(input.issueId);
@@ -2502,7 +2515,7 @@ class IssueFlows {
   }
   async finishGitHubRoute(issue, reason) {
     const held = this.githubClaims.local(issue);
-    if (held) {
+    if (held && held.scope !== 'closure') {
       await this.githubClaims.release(issue, held);
       delete this.autoplay.get(issue.id)?.runId;
     }

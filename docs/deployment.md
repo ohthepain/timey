@@ -100,7 +100,9 @@ aws ssm put-parameter --region eu-central-1 --name /timey/staging/OPENAI_API_KEY
 aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_OIDC_CLIENT_SECRET --value 'OIDC_CLIENT_SECRET' --type SecureString --overwrite
 ```
 
-The GitHub App needs contents, pull requests, and checks on the project repository. Metadata read is included with those permissions. Codex keeps its session under `/var/factory/workspace/codex-home`. The deploy role also needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the Factory rollout table, `ecr:BatchGetImage` and `ecr:PutImage` to move the environment tag, and `ecs:ExecuteCommand` on the service. The session-manager plugin has to be installed where deploy and scale scripts run.
+The GitHub App needs contents, pull requests, and checks on the project repository. Metadata read is included with those permissions. Codex keeps its session under `/var/factory/workspace/codex-home`. The deploy role also needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the Factory rollout table, `ecr:DescribeImages`, `ecr:BatchGetImage`, and `ecr:PutImage` on the image repository, and `ecs:ListTasks`, `ecs:DescribeTasks`, and `ecs:ExecuteCommand` for the environment's cluster and tasks. The session-manager plugin has to be installed where deploy and scale scripts run.
+
+Before draining, the rollout reads the running task's definition to check whether Factory is enabled. AWS requires `Resource: "*"` for `ecs:DescribeTaskDefinition` because the action has no resource-level authorization. Keep it in its own policy statement and restrict `aws:RequestedRegion` to `eu-central-1`. The staging scale scripts use the same permission. See the [ECS service authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
 
 Drain a task without replacing it:
 
