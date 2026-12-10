@@ -1336,10 +1336,16 @@ manifest, set `orderedBrowserReplay.results` to the browser runner's
 results from the same command on a comparison commit. The runner records the
 actual execution order and identifies the request's scenario when a later
 console check detects an unexpected HTTP response. Work retains this evidence
-alongside passing focused checks. An open replay failure appears in Results and
+alongside passing focused checks. A failed ordered replay blocks Work. The failure appears in Results and
 carries through Update Branch and Publish. Merge reruns the same command on
 the candidate and records that run in the delivery receipt. Only a passing
 matching replay on the current revision clears the warning.
+
+For one Flow browser scenario, list the passing command in `focusedTests` and
+declare its `results.json` as a proof file. If you also submit the file through
+`orderedBrowserReplay.results`, Work checks the candidate commit, tree, and
+passing scenario, retains the file as focused proof, and reports the field
+mismatch in the Work summary.
 
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or
