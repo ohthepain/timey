@@ -1053,6 +1053,12 @@ interrupts Coordination during a running suite and opens recovery from a
 replacement runner. It checks receipt priority, an already landed batch,
 claim release after verified interruption, and claim retention when the
 outcome is ambiguous or the operator has paused or stopped Merge.
+The [Fixer regression](../../scripts/fixer.check.mjs) for Boss batch #526
+interrupts an artifact upload before confirming the original finish receipt.
+It covers the original batch route and a saved Investigation route with the
+original Merge in history. Fixer restores the batch route from its creation
+receipt, retains the original Merge result and evidence, and respects its retry,
+approval, Pause, and Stop controls.
 When a confirmed interruption leaves a Merge repair with partial tracked edits, Retry
 checks the retained repair against the issue commit, staged and unstaged edits,
 PR head and target revision. The repair worker continues in the original
