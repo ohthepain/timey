@@ -1,5 +1,5 @@
 import { retainProofAttachments } from './close-delivery-record.mjs';
-import { orderedReplayMessage, orderedWorkReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
+import { orderedReplayMessage, workBrowserReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { blockExecutionSettings } from './block-models.mjs';
 import { agentModel, sessionProvider } from './agent-models.mjs';
 import { modelAvailability } from './provider-runtime.mjs';
@@ -668,14 +668,23 @@ function workFocusedResult(kind, output, checkout, head) {
   return result;
 }
 
-function retainOrderedWorkReplay(ctx, output, workspace, head, folder, retained) {
+function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained, focusedTests) {
   const report = modelManifest(output)?.orderedBrowserReplay;
   if (ctx.block.kind !== 'work' || report === undefined) return {};
   const retain = (path, key, label) => retainModelFile(workspace, folder, { key, label }, path);
   const file = retain(report.results, 'ordered-browser-replay', 'Ordered Work browser replay');
   const comparison =
     report.comparison && retain(report.comparison, 'ordered-browser-comparison', 'Ordered replay comparison');
-  const replay = orderedWorkReplay(workspace, head, file, comparison);
+  const replay = workBrowserReplay(workspace, head, file, { comparison, focusedTests });
+  if (replay.singleScenario) {
+    file.label = 'Focused Work browser proof';
+    file.originalPath = realpathSync(resolve(workspace.checkout, report.results));
+    retained.artifacts.files.proof ??= file;
+    retained.evidence.push(file);
+    return {
+      diagnostic: 'orderedBrowserReplay contained a single scenario. Work retained it as focused browser proof.',
+    };
+  }
   retained.evidence.push(...[file, comparison].filter(Boolean));
   return { orderedBrowserReplay: replay };
 }
@@ -1525,13 +1534,23 @@ async function runModel(service, ctx, owned, options) {
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
     const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
     retainWorkCandidate(ctx.definition, retained, workCheck, head);
+    const focused = workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head);
+    const { orderedBrowserReplay, diagnostic } = retainWorkBrowserReplay(
+      ctx,
+      outputs.at(-1),
+      workspace,
+      head,
+      folder,
+      retained,
+      focused.focusedTests
+    );
     if (ctx.block.kind === 'work')
       retainWorkAttachments(service.root, workspace, folder, retained, { head, ...candidate });
-    const ordered = retainOrderedWorkReplay(ctx, outputs.at(-1), workspace, head, folder, retained);
-    const replay = ordered.orderedBrowserReplay;
+    const replayFailed = orderedBrowserReplay?.exit === 1;
     const actionsRecovery = modelRecoveryFields(inquiry.actions);
     return {
-      summary: [replay?.exit ? orderedReplayMessage(replay) : '', outputs.at(-1)]
+      ...(replayFailed && { status: 'blocked' }),
+      summary: [diagnostic, replayFailed && orderedReplayMessage(orderedBrowserReplay), outputs.at(-1)]
         .filter(Boolean)
         .join('\n')
         .slice(0, 1200),
@@ -1560,8 +1579,8 @@ async function runModel(service, ctx, owned, options) {
         checkout: workspace.checkout,
         commit: head,
         uncommitted: candidate.uncommitted,
-        ...workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head),
-        ...ordered,
+        ...focused,
+        ...(orderedBrowserReplay && { orderedBrowserReplay }),
         ...liveProof.result(),
         ...(owned.readOnlyInquiry && proposedLiveVerification(modelManifest(outputs.at(-1)))),
         ...actionsRecovery.result,

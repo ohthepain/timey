@@ -1750,6 +1750,68 @@ test('focused browser replay retains a hash-named attachment log', async (t) => 
   assert.equal(readFileSync(join(folder, name), 'utf8'), log);
 });
 
+test('Work saves valid single-scenario evidence submitted in orderedBrowserReplay', async (t) => {
+  const f = fixture(t);
+  const name = 'Project Discuss';
+  const command = ['node', 'scripts/flow-browser.mjs', '--project-discuss'];
+  const results = '.issues/single-browser-results.json';
+  await f.run('understand');
+  const { checkout } = f.flow.workspace;
+  const registry = join(checkout, 'scripts', 'browser-scenario-policy.mjs');
+  mkdirSync(dirname(registry));
+  writeFileSync(registry, `const flowBrowserScenarioNames = { '--project-discuss': '${name}' };`);
+  f.git('-C', checkout, 'add', 'scripts');
+  f.git('-C', checkout, 'commit', '-qm', 'Register browser scenario');
+  const candidate = {
+    revision: f.git('-C', checkout, 'rev-parse', 'HEAD'),
+    tree: f.git('-C', checkout, 'rev-parse', 'HEAD^{tree}'),
+    clean: true,
+  };
+  const data = { candidate, command, results: [{ name, passed: true }], passed: true };
+  f.connection.turn = async () =>
+    'Completed browser check.\n```flow-result\n' +
+    JSON.stringify({ focusedTests: [command], orderedBrowserReplay: { results } }) +
+    '\n```';
+  const submit = (changes) => {
+    writeFileSync(join(checkout, results), JSON.stringify({ ...data, ...changes }));
+    return f.run('work');
+  };
+
+  const work = await submit();
+  assert.equal(work.status, undefined);
+  assert.equal(work.failure, undefined);
+  assert.deepEqual(work.result.focusedTests, [command]);
+  assert.equal(work.result.orderedBrowserReplay, undefined);
+  assert.match(work.summary, /orderedBrowserReplay.*single.*focused/i);
+  const proof = work.evidence.find(({ label }) => label === 'Focused Work browser proof');
+  assert.deepEqual(work.artifacts.files.proof, proof);
+  const bytes = readFileSync(proof.path);
+  assert.deepEqual(JSON.parse(bytes), data);
+  assert.equal(proof.sha256, digest(bytes));
+  t.diagnostic(work.summary.split('\n')[0]);
+
+  await t.test('rejects a different commit', async () => {
+    await assert.rejects(
+      submit({
+        candidate: { ...candidate, revision: f.git('rev-parse', 'dev'), tree: f.git('rev-parse', 'dev^{tree}') },
+      }),
+      /committed Work candidate/
+    );
+  });
+  await t.test('rejects a mismatched tree', async () => {
+    await assert.rejects(
+      submit({ candidate: { ...candidate, tree: f.git('rev-parse', 'dev^{tree}') } }),
+      /actual tree/
+    );
+  });
+  await t.test('rejects a failed single scenario', async () => {
+    await assert.rejects(
+      submit({ passed: false, results: [{ name, passed: false }], failure: 'Unexpected HTTP 400' }),
+      /passing run/
+    );
+  });
+});
+
 test('ordered Work replay retains focused passes and carries the emitting scenario through branch refresh and delivery', async (t) => {
   const emitter = 'Pinned chat composer retains its conversation across Factory navigation';
   const observer = 'Local notes capture and handoff preserve flow';
@@ -1821,6 +1883,7 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
   f.connection.turn = async () => workReport(false, baselineResults);
   const work = await f.run('work');
   const replay = work.result.orderedBrowserReplay;
+  assert.equal(work.status, 'blocked');
   assert.deepEqual(work.result.focusedTests, focusedTests);
   assert.deepEqual(replay.candidate, failed);
   assert.equal(replay.comparison, undefined);
@@ -1831,7 +1894,7 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
     id: 'work',
     kind: 'work',
     after: [],
-    attempts: [{ id: 'work-1', status: 'completed', result: work.result }],
+    attempts: [{ id: 'work-1', status: work.status, result: work.result }],
   };
   f.flow.blocks.push(workBlock);
   f.publishHead(failed.head);
@@ -1861,6 +1924,7 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
 
   f.connection.turn = async () => workReport(true, `.issues/replay-${failed.head}.json`);
   const laterWork = await f.run('work');
+  assert.equal(laterWork.status, undefined);
   assert.deepEqual(laterWork.result.orderedBrowserReplay.candidate, advanced);
   assert.equal(laterWork.result.orderedBrowserReplay.exit, 0);
   assert.deepEqual(laterWork.result.orderedBrowserReplay.comparison.candidate, failed);
