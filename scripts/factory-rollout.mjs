@@ -240,6 +240,19 @@ function promote(options, imageId) {
   ]);
 }
 
+const drainCommand = 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317';
+const cancelDrainCommand = 'node /app/scripts/factory-drain.mjs --cancel --origin http://127.0.0.1:4317';
+
+export async function drainRunningTask(run, taskArn) {
+  let output = await run(drainCommand);
+  if (!output.includes('drained ' + taskArn) && output.includes('did not stop admission')) {
+    await run(cancelDrainCommand);
+    output = await run(drainCommand);
+  }
+  if (!output.includes('drained ' + taskArn)) return { ok: false, message: output.trim() || 'Factory drain failed.' };
+  return { ok: true };
+}
+
 function execute(options, identity, command) {
   return aws([
     'ecs',
@@ -256,6 +269,18 @@ function execute(options, identity, command) {
     '--command',
     command,
   ]);
+}
+
+function commandOutput(error) {
+  return [error.stdout, error.stderr].filter(Boolean).join('\n');
+}
+
+function runInTask(options, identity, command) {
+  try {
+    return execute(options, identity, command);
+  } catch (error) {
+    return commandOutput(error) || error.message;
+  }
 }
 
 async function forceDeployment(options) {
@@ -295,14 +320,9 @@ function deployDependencies(options) {
     taskIdentity: async () => runningTask(options),
     environmentDigest: async () => environmentDigest(options),
     pushRevision: async () => {},
-    drain: async (identity) => {
-      const output = execute(options, identity, 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317');
-      if (!output.includes('drained ' + identity.taskArn))
-        return { ok: false, message: output || 'Factory drain failed.' };
-      return { ok: true };
-    },
+    drain: (identity) => drainRunningTask((command) => runInTask(options, identity, command), identity.taskArn),
     cancelDrain: async (identity) => {
-      execute(options, identity, 'node /app/scripts/factory-drain.mjs --cancel --origin http://127.0.0.1:4317');
+      runInTask(options, identity, cancelDrainCommand);
     },
     promote: async () => promote(options, options.revision),
     deploy: () => forceDeployment(options),
@@ -318,14 +338,9 @@ function scaleDependencies(options) {
     desired: options.desired,
     acquireLock: async () => dynamoLock(options, owner),
     taskIdentity: async () => runningTask(options),
-    drain: async (identity) => {
-      const output = execute(options, identity, 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317');
-      if (!output.includes('drained ' + identity.taskArn))
-        return { ok: false, message: output || 'Factory drain failed.' };
-      return { ok: true };
-    },
+    drain: (identity) => drainRunningTask((command) => runInTask(options, identity, command), identity.taskArn),
     cancelDrain: async (identity) => {
-      execute(options, identity, 'node /app/scripts/factory-drain.mjs --cancel --origin http://127.0.0.1:4317');
+      runInTask(options, identity, cancelDrainCommand);
     },
     setDesired: async (count) => {
       const args = [

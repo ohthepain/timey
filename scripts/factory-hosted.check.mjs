@@ -13,7 +13,7 @@ import { admitFactoryRequest, sessionCookie } from './factory-ui/hosted-access.m
 import { gitFixture } from './git-fixture.mjs';
 import { supervise } from './container-supervisor.mjs';
 import { drainFactory } from './factory-drain.mjs';
-import { replaceTask, scaleService } from './factory-rollout.mjs';
+import { drainRunningTask, replaceTask, scaleService } from './factory-rollout.mjs';
 import {
   applyHostedRunLimit,
   bootstrapWorkspace,
@@ -432,6 +432,52 @@ test('migrations must succeed before either process starts', async (t) => {
   missing.stderr.on('data', (chunk) => missingOutput.push(chunk.toString()));
   assert.notEqual(await new Promise((done) => missing.on('exit', done)), 0);
   assert.match(missingOutput.join(''), /not mounted/);
+});
+
+test('a startup admission hold can be drained without starting another restart', (t) => {
+  const { root, git } = gitFixture(t, 'factory-hosted-startup-pause-');
+  mkdirSync(join(root, '.issues'), { recursive: true });
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
+  git('add', '.');
+  git('commit', '-qm', 'fixture');
+  const service = new FactoryUI(root);
+  service.deploymentDraining = true;
+  const control = serverControl(service);
+  t.after(() => {
+    control.close();
+    service.close();
+  });
+  const status = control.pauseForDeployment();
+  assert.equal(status.phase, 'paused');
+  assert.equal(status.restartPhase, 'deployment');
+});
+
+test('a local restart still refuses a deployment drain', (t) => {
+  const { root, git } = gitFixture(t, 'factory-hosted-restart-drain-');
+  mkdirSync(join(root, '.issues'), { recursive: true });
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
+  git('add', '.');
+  git('commit', '-qm', 'fixture');
+  const service = new FactoryUI(root);
+  const control = serverControl(service, async () => {});
+  t.after(() => {
+    control.close();
+    service.close();
+  });
+  control.request();
+  assert.throws(() => control.pauseForDeployment(), /Another server restart is already in progress/);
+});
+
+test('a refused admission pause is cleared and drained once', async () => {
+  const commands = [];
+  const result = await drainRunningTask(async (command) => {
+    commands.push(command);
+    if (commands.length === 1) return 'blocked Factory did not stop admission.\nCannot perform start session: EOF';
+    if (command.includes('--cancel')) return 'resumed\nCannot perform start session: EOF';
+    return 'drained task-1\nCannot perform start session: EOF';
+  }, 'task-1');
+  assert.equal(result.ok, true);
+  assert.equal(commands.filter((command) => command.includes('--cancel')).length, 1);
 });
 
 test('a failed drain does not promote the image or leave admission paused', async () => {

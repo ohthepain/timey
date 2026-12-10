@@ -153,7 +153,8 @@ export function serverControl(service, restart) {
   }
   function pauseForDeployment() {
     requireThat(service.reviewMode !== 'preview', 'Drain Factory from the live server.');
-    requireThat(!restartPhase(), 'Another server restart is already in progress.');
+    const phase = restartPhase();
+    requireThat(!phase || phase === 'deployment', 'Another server restart is already in progress.');
     service.ownServer();
     localPhase = 'deployment';
     service.flowChanges?.notify('actions');
