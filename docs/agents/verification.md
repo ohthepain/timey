@@ -1,5 +1,10 @@
 # Verification
 
+`node --test scripts/factory-remote-mcp.check.mjs` uses an authenticated MCP
+client and a disposable Factory project. It checks the issue lifecycle against
+Factory’s browser API, verifies waiting decisions and blockers, and checks
+that unauthorized clients cannot read or create issues.
+
 `node scripts/flow-browser.mjs --boss-batch-included-issues` exercises the
 batch membership controls in a disposable Factory project. It drags an issue
 onto an open batch, cancels and then confirms removal, and checks that the issue
@@ -1704,6 +1709,13 @@ JSON, successful readiness, bounded retention and exclusion of response secrets.
 These fixtures deploy no live service and do not diagnose a historical timeout
 when its original readiness observations were not retained.
 
+`node --test scripts/factory-source-bundle.check.mjs` creates the Factory source
+bundle from a depth-1 checkout and from a complete checkout with no remote. It
+clones each bundle and checks the deploy commit, the tagged ancestor, and
+`git merge-base --is-ancestor`. The depth-1 checkout is fetched before bundling.
+Leaving that fetch out omits the parent commit, and `git clone` of the bundle
+exits 128.
+
 ## Issue PR delivery
 
 Follow [issue delivery](issue-delivery.md) for contribution assembly, complete-issue
@@ -1774,6 +1786,8 @@ continuation, its limit, and actual blocker handling.
 
 Fallow already skips hidden agent tooling. `.fallowrc.json` explicitly excludes
 `.agents/**` so this intentional scope does not emit `skipped-source-dotdir`.
+It also excludes `.timey-format-staged-*`, the temporary copies the staged
+formatter writes while checking a commit.
 Application code remains checked, including new unused exports; the real CLI
 regression is in `scripts/fallow-css-reset.check.mjs`.
 

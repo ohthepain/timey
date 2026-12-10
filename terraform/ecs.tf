@@ -49,11 +49,17 @@ resource "aws_ecs_task_definition" "app" {
     cpu_architecture        = "ARM64"
   }
   container_definitions = jsonencode([{
-    name         = "app"
-    image        = "${aws_ecr_repository.app.repository_url}:${var.environment}"
-    essential    = true
-    portMappings = [{ containerPort = 3000, hostPort = 3000, protocol = "tcp" }]
-    environment = [
+    name      = "app"
+    image     = "${aws_ecr_repository.app.repository_url}:${var.environment}"
+    essential = true
+    portMappings = concat(
+      [{ name = "web", containerPort = 3000, hostPort = 3000, protocol = "tcp" }],
+      local.factory_port_mappings,
+    )
+    mountPoints     = local.factory_mount_points
+    stopTimeout     = var.factory_enabled ? 120 : null
+    linuxParameters = var.factory_enabled ? { initProcessEnabled = true } : null
+    environment = concat([
       { name = "NODE_ENV", value = "production" },
       { name = "PORT", value = "3000" },
       { name = "HOST", value = "0.0.0.0" },
@@ -63,8 +69,8 @@ resource "aws_ecs_task_definition" "app" {
       { name = "SMTP_PORT", value = tostring(var.smtp_port) },
       { name = "SMTP_FROM", value = var.smtp_from },
       { name = "SMTP_SECURE", value = var.smtp_secure ? "true" : "false" },
-    ]
-    secrets = [
+    ], local.factory_environment, local.factory_mcp_environment)
+    secrets = concat([
       { name = "AUTH_DATABASE_URL", valueFrom = aws_ssm_parameter.auth_database_url.arn },
       { name = "DATABASE_URL", valueFrom = aws_ssm_parameter.domain_database_url.arn },
       { name = "BETTER_AUTH_SECRET", valueFrom = aws_ssm_parameter.better_auth_secret.arn },
@@ -72,7 +78,7 @@ resource "aws_ecs_task_definition" "app" {
       { name = "SMTP_PASSWORD", valueFrom = aws_ssm_parameter.smtp_password.arn },
       { name = "GOOGLE_CLIENT_ID", valueFrom = aws_ssm_parameter.google_client_id.arn },
       { name = "GOOGLE_CLIENT_SECRET", valueFrom = aws_ssm_parameter.google_client_secret.arn },
-    ]
+    ], local.factory_secrets)
     logConfiguration = {
       logDriver = "awslogs"
       options = {
@@ -82,6 +88,20 @@ resource "aws_ecs_task_definition" "app" {
       }
     }
   }])
+  dynamic "volume" {
+    for_each = var.factory_enabled ? [1] : []
+    content {
+      name = "factory-workspace"
+      efs_volume_configuration {
+        file_system_id     = aws_efs_file_system.factory[0].id
+        transit_encryption = "ENABLED"
+        authorization_config {
+          access_point_id = aws_efs_access_point.factory[0].id
+          iam             = "ENABLED"
+        }
+      }
+    }
+  }
 }
 
 resource "aws_ecs_service" "app" {
@@ -91,8 +111,9 @@ resource "aws_ecs_service" "app" {
   desired_count                      = var.ecs_desired_count
   launch_type                        = "FARGATE"
   platform_version                   = "1.4.0"
-  deployment_minimum_healthy_percent = 100
-  deployment_maximum_percent         = 200
+  deployment_minimum_healthy_percent = var.factory_enabled ? 0 : 100
+  deployment_maximum_percent         = var.factory_enabled ? 100 : 200
+  enable_execute_command             = var.factory_enabled
   health_check_grace_period_seconds  = 180
   deployment_circuit_breaker {
     enable   = true
@@ -108,9 +129,18 @@ resource "aws_ecs_service" "app" {
     container_name   = "app"
     container_port   = 3000
   }
+  dynamic "load_balancer" {
+    for_each = var.factory_enabled ? [1] : []
+    content {
+      target_group_arn = aws_lb_target_group.factory[0].arn
+      container_name   = "app"
+      container_port   = 4317
+    }
+  }
   depends_on = [
     terraform_data.configuration,
     aws_lb_listener_rule.app,
+    aws_lb_listener_rule.factory,
     aws_iam_role_policy_attachment.ecs_execution,
     aws_iam_role_policy.ecs_secrets,
   ]

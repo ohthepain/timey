@@ -43,6 +43,9 @@ local environment file. None are `VITE_` variables:
   `${BETTER_AUTH_URL}/api/auth/callback/google` as an authorized redirect URI.
   The sign-in screens read `/api/auth-providers` and show **Continue with Google**
   only when the pair is configured. The response contains no credentials.
+  Password signup does not verify email. When Google has verified that same
+  address, sign-in connects the Google identity to the existing account instead
+  of rejecting it as unverified.
 
 The retained mail investigation did not establish straightforward SES readiness.
 Use the approved local SMTP-capture fallback for local/CI verification. The fixture

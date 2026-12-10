@@ -13,3 +13,19 @@ smtp_host                  = "email-smtp.eu-central-1.amazonaws.com"
 smtp_port                  = 587
 smtp_from                  = "no-reply@themethod.live"
 smtp_secure                = false
+# Leave false until the operator approves hosted Factory.
+factory_enabled            = false
+# factory_origin                     = "https://factory.staging.factoryfresh.org"
+# factory_listener_rule_priority     = 310
+# factory_project_url                = "https://github.com/OWNER/timey.git"
+# factory_project_revision           = "0000000000000000000000000000000000000000"
+# factory_operator_subjects          = ["OIDC_SUBJECT"]
+# factory_oidc_client_id             = "OIDC_CLIENT_ID"
+# Enable MCP after configuring an OAuth authorization server for https://staging.factoryfresh.org/mcp.
+# factory_mcp = {
+#   issuer        = "https://auth.example.com"
+#   jwks_url      = "https://auth.example.com/.well-known/jwks.json"
+#   operators     = { "MCP_SUBJECT" = "OIDC_SUBJECT" }
+#   rule_priority = 290
+#   certificate   = "" # Supply an ACM ARN if the listener lacks a certificate for staging.factoryfresh.org.
+# }

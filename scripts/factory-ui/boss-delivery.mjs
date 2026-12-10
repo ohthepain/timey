@@ -875,6 +875,19 @@ function recoveryStatus(observed) {
   return observed?.revision ? 'merged' : observed;
 }
 
+export async function pauseDisconnectedBossEntry(boss, entry, claim) {
+  const read = await boss.store.get(boss.key);
+  if (!read) return;
+  const target = read.value;
+  const current = target.queue.find(({ attempt, issue, state, batchFinal }) =>
+    [attempt === entry.attempt, issue === entry.issue, state === entry.state, !batchFinal].every(Boolean)
+  );
+  if (![current, !target.writes[entry.attempt]].every(Boolean)) return;
+  releaseAttempt(target, entry.attempt, true);
+  refreshBossWaits(target, boss.store.now());
+  await boss.save(read.revision, target, [{ key: claim.key, revision: claim.revision }]);
+}
+
 export async function reconcileBossEntry(boss, entry, write, message) {
   const read = await boss.store.get(boss.key);
   if (!read) return;

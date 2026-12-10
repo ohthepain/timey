@@ -12,12 +12,12 @@ node_modules
 .local-notes
 user
 docs
-factory
+factory/**
+!factory/system/
+!factory/system/**
 vendor/**
 !vendor/timey-local-issues-1.0.0.tgz
 terraform
-scripts/**
-!scripts/docker-entrypoint.sh
 coverage
 test-results
 playwright-report
