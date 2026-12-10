@@ -55,6 +55,12 @@ shard order. It retains the archive response and permanent deletion assertions.
 `node --test scripts/closure-review-tutorial.check.mjs` exercises the
 interactive walkthrough in a separate disposable project.
 
+`node scripts/flow-browser.mjs --home-closure-activity` checks the Fixed closure
+totals, point labels and processing minutes against a set of saved issues. It
+hovers a day on both plots, opens its details with the keyboard, and compares
+the linked number of an existing issue with the plain number retained after
+deletion. It saves the observed values and a screenshot.
+
 `node scripts/flow-browser.mjs --boss-batch-included-issues` opens a Boss batch
 directly and compares every visible issue link with its saved membership. It
 checks contribution PR buttons and menus with one, multiple, and zero
@@ -128,7 +134,11 @@ from the queue refreshes the chat.
 The `project-discuss-note-fixture-polling` PR repair check runs Project Discuss,
 issue disposition, and paused Inbox Discuss in the order used by Merge
 compatibility. The Boss sidebar fixture yields between note writes so the
-running browser can continue to read server health and heap usage.
+running browser can continue to read server health and heap usage. Before
+comparing the sidebar with the chat index, the check waits for the index to
+include the last fixture note.
+The wheel check runs at the initial five-row height, where the recent chats
+overflow, before the resize checks expand the list.
 
 `node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
 folder with **New folder** and another through a chat turn with a fixture
@@ -266,8 +276,11 @@ The Factory smoke opens the workspace, checks that opening starts no work, and
 captures an issue from a folder. The required `test` job verifies that both smoke
 scenarios passed on the exact candidate.
 
-The scheduled and manually dispatched **Factory browser regression** workflow runs
-all five Flow shards independently. The suite IDs map to these runner parts.
+The **Factory browser regression** workflow runs all five Flow shards
+independently on each push to `dev`, including merges. It tests the combined
+commit on `dev` and reports its own results. The Verify checks still gate staging
+deployment. For a replay, manually dispatch the regression workflow on the
+branch you want to test. The suite IDs map to these runner parts.
 
 | Suite                      | Runner part              |
 | -------------------------- | ------------------------ |
@@ -374,8 +387,10 @@ test-merge requests follow publication of the reconciled candidate.
 and archival of saved issues.
 
 `node scripts/flow-browser.mjs --manual-close` checks the Resolved view's
-filtered Select all, cancellation, and both closure actions. It checks the
-saved Fixed decisions and Retro choices and confirms an unselected issue stays open.
+filtered Select all, cancellation, and both closure actions. Submitting Close
+dismisses the dialog while the save is in progress, and another Close waits
+for that request. It checks the saved Fixed decisions and Retro choices and
+confirms an unselected issue stays open.
 
 `node scripts/flow-browser.mjs --artifact-cleanup-actions` holds a Flow block and
 artifact cleanup open in a disposable project. It checks the header and Action
@@ -542,7 +557,11 @@ regression drains queued prompts through an injected provider while Factory is
 paused and another action is running. It starts no live model work.
 `node --test scripts/boss-run-queue.check.mjs` lets an active block finish while
 Factory is paused, reopens Factory, and verifies that Play fills two Run slots
-from the retained requests.
+from the retained requests. It also verifies that Play leaves unstarted backlog
+issues untouched. The queue header browser scenario uses **Start** to request a
+Run slot and checks that cancelling the request removes the tile from the header.
+The saved checkpoint regression checks that Run usage drops when a Flow waits
+and another issue takes the freed slot.
 The `--inbox-discuss` browser scenario waits for Factory to acknowledge the pause
 before sending through Project Discuss. Its repair check runs the preceding Discuss
 and Night Run scenarios in the same browser session.
@@ -629,8 +648,10 @@ guard preserves alternate-index semantics. These tests start no production work.
 
 `node scripts/flow-browser.mjs --actions-menu` holds two FlowService executions
 with an injected executor, expires the page session, and opens the actions menu.
-The menu renews its session and shows both running rows and their Flow output
-links. The check verifies the Boss batch name fits on one line, elapsed time
+The menu renews its session and shows both open rows and their Flow output links.
+The header counts only granted slots, and the menu shows the checkpoint reason
+for the action that released its slot. The check verifies the Boss batch name
+fits on one line, elapsed time
 refreshes in place, the six icon buttons have accessible names, and keyboard
 focus is visible. The open menu removes completed work. The disposable fixture
 saves screenshots and `actions-menu-proof.json`
@@ -985,34 +1006,38 @@ as it observes phases, starting before Boss admission. It retains the runner
 startup revision, the observed candidate, and the stage and code of a store
 failure even if Coordination is unavailable. Retry starts a new timing record
 and references the previous attempt. It leaves the original phase boundaries
-intact, including operations with no observed finish. When a restart confirms
+intact, including operations with no observed finish. When Retry observes the
+exact published candidate, it can close a pending publication wait using the
+saved start and the new acknowledgement. The interval identifies the runner
+revision that observed each boundary. When a restart confirms
 that the linked PR already merged, recovery attaches the receipt and timing to
 the interrupted attempt before saving its result. It reuses matching local
 evidence and leaves unobserved timing intervals unknown.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
-and any observed Run queue wait. A Run wait before attempt entry is outside the
-attempt's elapsed time. The first runner observation of a completed CI workflow
+and any observed Run queue wait. It records contribution queue entry and Boss
+admission separately from the wait to regain Run capacity. A Run wait before
+attempt entry is outside the attempt's elapsed time. The first runner observation of a completed CI workflow
 records the provider's latest observed job completion when available. It is
 separate from readiness polling, readiness waits, and resumed merge
 confirmation. Delivery receipt construction and persistence have their own
 intervals.
 
 The timing artifact distinguishes the last observation, export, and Flow
-attempt end. Retro extends the original artifact with the evidence upload and
-shared outcome confirmation retained with the attempt. The shared operation
+attempt end. Artifacts and Retro show the timeline through attempt end with the
+evidence upload and shared outcome confirmation retained with the attempt. The shared operation
 receipt gives the confirmed outcome and timestamp. A separate runner observation
 closes the confirmation interval when the runner receives the response. Open
-or missing boundaries remain unknown. The observed and unknown totals cover
-the window through the last retained outcome observation.
+or missing boundaries remain unknown, including any gap before attempt end.
 Boss delivery timing links the contribution PR and merge revision to the final
 batch issue, PR, and target merge revision. The slot interval runs from the
 start of the contribution's Boss slot wait to the recorded grant. The
 batch-to-target interval uses the two PR merge timestamps. Each duration is
 unknown if either boundary is missing. The contribution's saved trace has an
 open delivery interval. The final batch's trace and delivery receipt report
-the intervals for each included issue. These intervals are separate from
-Merge attempt elapsed time.
+the intervals for each included issue. The timeline displays these delivery
+intervals with their contribution and receipt identity. Attempt elapsed time
+covers the current attempt's observations.
 The Boss delivery queue shows the current owner or blocking operation, elapsed
 time since queue entry, and the last recorded change in the wait. The elapsed
 time advances while the queue is open. An older queue entry may have no recorded
@@ -2252,6 +2277,12 @@ require manual confirmation for outstanding child proof. That confirmation
 applies only to child checks. Historical closure records retain the decisions
 made at the time.
 
+When you confirm **Fixed** on an individual Boss contribution, Factory first
+checks the owning batch's retained evidence. It reruns supported focused commands
+with missing proof in a clean checkout of the delivered commit. A successful
+Close keeps the output and browser results with their commit, tree, and digests.
+If a check fails or cannot be verified, the issue stays open.
+
 Boss carries the child IDs, Work verdicts, and requested check bindings in the
 contribution receipt. The delivered Close checklist retains the source commit,
 tree, attempt, evidence, and reason for each outstanding check. It also links
@@ -2378,39 +2409,70 @@ the collector's evidence checks without a deployed host or GitHub writes.
 ### Hosted Boss restart recovery proof
 
 Run this scenario on a separate Factory installation and disposable project with
-its own issue stores and port. Use a GitHub `factory-proof/` target that requires
-up-to-date checks and already contains the installed Factory revision. Configure
-the project's delivery target and GitHub App for that branch before creating any
-issues. Run the preflight from a checkout containing the proof script.
+its own issue stores and port. Use a fresh GitHub `factory-proof/` target that
+contains the delivered candidate and requires up-to-date checks without a bypass
+for the Factory GitHub App. Configure the project's delivery target and GitHub
+App for that branch before creating any issues. Run the preflight from a checkout
+containing the proof script.
 
 ```sh
 node scripts/boss-restart-hosted-proof.mjs "$project" "$repository" "$target" preflight
 ```
 
-Prepare three bug issues that reproduce a controlled Factory defect: one in
-Work, one in Merge, and one that can reach a failed replacement. Reproduce
-against a fixture installation on the disposable branch. Keep each repair small,
-include the focused regression command, and leave the project's production
-installation and target untouched. The local fixture in
-`scripts/boss-restart.check.mjs` shows how to trigger each entry point. Its fake
-PR and readiness values are suitable for rehearsing the sequence locally, while
-the hosted scenario requires three real repair merges.
+Create three disposable bug issues and reserve their IDs before starting any
+blocks. The two Merge issues need ordinary merge-ready fixture changes. In the
+disposable installation, add the following fixture immediately after
+`controller.signal.throwIfAborted()` in `executeBlock` in
+`scripts/factory-ui/flow-service.mjs`. Substitute the three reserved issue IDs.
+
+```js
+const restartProof = {
+  WORK_ISSUE_ID: 'work',
+  MERGE_ISSUE_ID: 'merge',
+  FAILED_REPLACEMENT_ISSUE_ID: 'merge',
+};
+if (Object.hasOwn(restartProof, issue.id) && restartProof[issue.id] === block.kind) {
+  const factoryBug =
+    `Hosted restart fixture blocks ${issue.id} in ${block.kind}. ` +
+    'Remove only this issue’s restartProof entry in scripts/factory-ui/flow-service.mjs. ' +
+    'Run node --test scripts/boss-restart.check.mjs and retain its output.';
+  throw Object.assign(Error(factoryBug), { factoryBug });
+}
+```
+
+Commit the fixture on the disposable target using its protected PR process and
+start the isolated installation from the resulting clean revision. Each linked
+Boss repair should remove only the entry named in its blocker diagnostic. This
+lets the first two repairs leave the later cases reproducible. Use real GitHub
+PRs and the normal Factory delivery and restart paths for the three repairs.
 
 1. Start the Work issue. Wait for Boss Chat to link the repair issue and for
    GitHub to confirm its protected repair merge. Interrupt the isolated runner
    after it saves `merged` and before it prepares the restart.
-   For a controlled reproduction, set a breakpoint immediately after the
-   `merged` write in `advanceDelivery` and stop the paused process.
-   Record the interruption time and old PID in the run notes. Save the pending
-   operation below, then restart the runner against the same project and
-   checkout. Let Boss finish the saved recovery and continue the original Work.
+   For a controlled reproduction, break on the call to `prepareRestart` in
+   `advanceRecovery` in `scripts/factory-ui/boss-restart.mjs`. At that point the
+   `merged` checkpoint is durable and Factory has yet to prepare the restart.
+   Terminate the paused runner.
+   Record the operation ID, interruption time, and stopped PID in the run notes.
+   Save the pending operation with the `snapshot` command below before restarting
+   the runner against the same project and checkout. Record the new runner PID
+   and confirm it differs from the stopped PID. Let Boss finish the saved recovery
+   and continue the original Work.
 2. Start the Merge issue. Let Boss publish, merge, drain and restart the
    isolated listener. Wait for the new process to continue the saved Merge.
-3. Run the failed-replacement case last. After the repair checkout is prepared,
-   interrupt only the isolated replacement before it becomes ready. Retain the
-   supervisor receipt and logs. Start the prior isolated installation again
-   against the same project so Boss can record the failed receipt. Verify that
-   it leaves the original attempt blocked. Keep the evidence until verification finishes.
+3. Run the failed-replacement case last. Set the same `prepareRestart`
+   breakpoint. While the runner is paused there, create an empty
+   `.issues/factory-integration.lock` directory in the isolated project to hold
+   the drain, as in `scripts/factory-restart.check.mjs`, then resume the runner.
+   Once `supervisor.json`
+   names the isolated supervisor PID, send it `SIGUSR1` to enable the Node
+   inspector. Set a breakpoint in `waitForReplacement` in
+   `scripts/factory-restart.mjs` after the child PID is written to the restart
+   receipt and before readiness polling. Release the fixture lock you created.
+   When the breakpoint hits, terminate only the child named in the receipt and
+   let the supervisor finish. Retain the supervisor receipt and logs. Start the
+   prior isolated installation again against the same project so Boss can record
+   the failed receipt. Verify that it leaves the original attempt blocked.
 
 Use the SHA-256 operation ID from the saved `boss-factory-recovery` coordination
 record for each issue. Its input identifies the source issue, Work or Merge
@@ -2426,10 +2488,12 @@ node "$script" "$project" "$repository" "$target" verify \
 
 Keep the proof JSON and interruption notes with the issue. The export includes
 Boss Chat, the linked issues, GitHub's PR and required-check records, restart
-logs and receipts, and the original and resumed attempts. Verification checks
-that each recovery used a separate protected PR, the Work retry retained its
-original issue and PR, Work and Merge each resumed once on the verified
-replacement, and the failure left the original attempt blocked.
+logs and receipts, and the original and resumed attempts. The exporter checks
+for one linked repair issue and one PR on its branch, including closed PRs. It
+checks that the Work retry retained its original issue and PR, that Work and
+Merge each resumed their saved block once, and that the failed replacement
+receipt belongs to the blocked recovery's restart job. Keep the PID notes with
+the export to show the interruption between the two Work captures.
 
 Boss batch reports follow each contribution's final receipt back to the recorded
 repair attempt and turn. Close saves the contribution receipt and the enclosing

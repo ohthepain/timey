@@ -3,6 +3,8 @@ import { basename } from 'node:path';
 import { parse } from 'yaml';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import { projectReportingDays, projectReportingZone } from './project-reporting-days.mjs';
+import { fixedClosureReviews } from './closure-review.mjs';
+import { savedIssueNumbers } from './issue-numbers.mjs';
 
 const reportCaches = new Map();
 const reportingCaches = new Map();
@@ -36,8 +38,14 @@ export function projectIssueRecords(root) {
 }
 
 function reportingFields(content, path) {
-  const { created, closure, closure_history } = reportMetadata(content, path) ?? {};
-  return { created, closure, closure_history };
+  const { title, created, closure, closure_history, github_issue } = reportMetadata(content, path) ?? {};
+  return {
+    title,
+    created,
+    closure,
+    closure_history,
+    githubNumber: github_issue?.workflow ? github_issue.number : null,
+  };
 }
 
 export function projectReportingRecords(root) {
@@ -83,19 +91,47 @@ function closureCount(closures, reason) {
 
 function dailyClosureStats(days, fixed, work) {
   return days.map(({ date, from, until }, index) => {
-    const count = fixed.filter(
-      (at) => at >= from && (at < until || (index === days.length - 1 && at === until))
-    ).length;
+    const issues = fixed
+      .filter(({ at }) => at >= from && (at < until || (index === days.length - 1 && at === until)))
+      .map(({ issue }) => issue);
     const activeMs = work.reduce(
       (total, [start, end]) => total + Math.max(0, Math.min(until, end) - Math.max(from, start)),
       0
     );
-    return { date, fixed: count, averageMinutes: count ? activeMs / (count * 60_000) : null };
+    const fixedCount = issues.length;
+    return { date, fixed: fixedCount, averageMinutes: fixedCount ? activeMs / (fixedCount * 60_000) : null, issues };
   });
 }
 
-function dailyReporting(closures, reports, end, { timeZone = projectReportingZone(), workHistory = () => [] }) {
-  const fixed = closures.filter(({ reason }) => reason === 'fixed').map(({ at }) => at);
+function fixedClosureIssues(root, closures, records) {
+  const fixed = closures.filter(({ reason }) => reason === 'fixed');
+  const numbers = savedIssueNumbers(root, [...new Set(fixed.map(({ id }) => id))]);
+  return fixed.map(({ id, at, title, number }) => {
+    const report = records.get(id);
+    const issue = {
+      id,
+      title: [report?.title, title, id].find(Boolean),
+      number: [report?.githubNumber, number, numbers[id]].find(Number.isSafeInteger) ?? null,
+      exists: Boolean(report),
+    };
+    return { at, issue };
+  });
+}
+
+function deletedFixedClosures(root, reports, end) {
+  return fixedClosureReviews(root)
+    .filter(({ issueId }) => !reports.has(issueId))
+    .map(({ issueId, issueNumber, title, closedAt, reason }) => ({
+      id: issueId,
+      title,
+      number: issueNumber,
+      reason,
+      at: timestamp(closedAt),
+    }))
+    .filter(({ at }) => at !== null && at <= end);
+}
+
+function dailyReporting(fixed, reports, end, { timeZone = projectReportingZone(), workHistory = () => [] }) {
   const work = workHistory(reports, end);
   return { timeZone, days: dailyClosureStats(projectReportingDays(end, timeZone), fixed, work) };
 }
@@ -110,6 +146,9 @@ export function projectHomeStats(root, now = new Date(), historySince = null, op
     return time !== null && time >= start && time <= end;
   };
   const closures = reports.flatMap((report) => recordedClosures(report, end));
+  const records = new Map(reports.map((report) => [report.id, report]));
+  closures.push(...deletedFixedClosures(root, records, end));
+  const fixed = fixedClosureIssues(root, closures, records);
   const closureTotals = {
     fixed: closureCount(closures, 'fixed'),
     duplicate: closureCount(closures, 'duplicate'),
@@ -118,7 +157,7 @@ export function projectHomeStats(root, now = new Date(), historySince = null, op
   const incompleteHistory = (timestamp(historySince) ?? Infinity) > start;
   return {
     closureTotals,
-    reporting: dailyReporting(closures, reports, end, options),
+    reporting: dailyReporting(fixed, reports, end, options),
     created: new Set(reports.filter((report) => within(report.created)).map(({ id }) => id)).size,
     closed: new Set(closures.filter(({ at }) => at >= start).map(({ id }) => id)).size,
     total: new Set(reports.map(({ id }) => id)).size,

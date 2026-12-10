@@ -326,8 +326,8 @@ Capacity for one issue Flow worker. A saved wait can release Run capacity while
 retaining ownership of the attempt and any Merge slot.
 
 **Boss delivery slot**:
-Authority for one Factory Merge attempt to update, verify, repair, and deliver a
-candidate to a managed repository and target branch.
+Authority for one Factory Merge attempt to update or merge its pull request on a
+managed repository and target branch.
 
 **Boss batch**:
 A temporary integration branch and the issues that merged into it. A new

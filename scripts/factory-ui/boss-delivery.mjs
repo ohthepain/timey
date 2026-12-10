@@ -7,6 +7,7 @@ import {
   carryDrainedBatches,
   contributionOrigin,
   deferredContribution,
+  existingContributionBatch,
   killBatchMembership,
   manualBatchForIssue,
   noteBatchCutoff,
@@ -122,12 +123,20 @@ function retainDeliveryTime(target, elapsedMs) {
 function releaseQueueEntry(target, attempt, paused) {
   const entry = target.queue.find((item) => item.attempt === attempt);
   if (!entry) return;
+  releasePreparationClaim(target, attempt);
   if (!paused) {
     target.queue = target.queue.filter((item) => item !== entry);
     return;
   }
   entry.state = 'paused';
   delete entry.grant;
+  delete entry.preparationBasis;
+  delete entry.preparationClaim;
+}
+
+function releasePreparationClaim(target, attempt) {
+  const holder = target.queue.find((item) => item.attempt === target.holder);
+  if (holder?.preparationClaim === attempt) delete holder.preparationClaim;
 }
 
 export function canRemoveBossEntry(target, entry, closed) {
@@ -164,15 +173,25 @@ async function newMessages(store, writes) {
   };
 }
 
-export async function waitForBoss(boss, request, signal, progress, checkpoint, timing) {
+export async function waitForBoss(boss, request, signal, progress, checkpoint, timing, prepare) {
   let previous;
+  let waited = false;
+  let finishQueue;
+  const finishAdmission = timing?.begin('boss-slot-wait');
   const requestSlot = () => boss.requestSlot(request);
   const observeAdmission = async () => {
     signal.throwIfAborted();
-    if (await requestBossSlot()) return true;
-    noteBossWait(await readBossTarget());
-    return false;
+    if (await requestBossSlot()) return grantAdmission();
+    const target = await readBossTarget();
+    noteBossWait(target);
+    if (prepare && !waited) return preparationOffer(target, request);
   };
+  function grantAdmission() {
+    finishQueue?.({ status: 'granted' });
+    finishAdmission?.({ status: 'granted' });
+    timing?.mark('boss-slot-granted');
+    return { admitted: true };
+  }
   async function requestBossSlot() {
     if (!timing) return requestSlot();
     return timing.bossSlotRequest(requestSlot, previous === undefined);
@@ -189,24 +208,80 @@ export async function waitForBoss(boss, request, signal, progress, checkpoint, t
   function noteBossWait(target) {
     const entry = target?.queue.find(({ attempt }) => attempt === request.attempt);
     const wait = { ...bossQueueWait(target, entry, boss.store.now()), queuedAt: entry?.queuedAt };
+    finishQueue ??= startQueue(entry);
     const signature = JSON.stringify(wait);
     if (signature === previous) return;
     previous = signature;
     reportBossWait(wait);
+  }
+  function startQueue(entry) {
+    if (!entry || !timing) return;
+    const phase = request.batchFinal ? 'batch-admission-queue' : 'contribution-queue';
+    return timing.begin(phase, { startedAt: entry.queuedAt });
   }
   function reportBossWait(wait) {
     const changedAt = wait.changedAt ?? boss.store.now();
     timing?.mark('boss-slot-state', { ...wait, changedAt, status: 'queued' });
     progress(bossWaitMessage(wait, changedAt) + '\n', true);
   }
-  if (await observeAdmission()) return;
+  let decision = await observeAdmission();
+  const prepareOffered = async () => {
+    if (!decision || waited || !prepare) return;
+    signal.throwIfAborted();
+    waited = await boss.claimPreparation(request, decision);
+    await prepareClaimedOffer(waited, prepare, decision);
+  };
   const wait = async () => {
     do {
       await delay(1000, undefined, { signal });
-    } while (!(await observeAdmission()));
+      decision = await observeAdmission();
+    } while (!decision);
   };
-  if (checkpoint) await checkpoint('Waiting for the Boss Merge slot.', wait);
-  else await wait();
+  const waitForAdmission = () => (checkpoint ? checkpoint('Waiting for the Boss Merge slot.', wait) : wait());
+  while (!decision?.admitted) {
+    await prepareOffered();
+    await waitForAdmission();
+  }
+}
+
+async function prepareClaimedOffer(claimed, prepare, decision) {
+  if (claimed) await prepare(decision);
+}
+
+function preparationOffer(target, { attempt, batchBranch }) {
+  if (!target || target.hold) return;
+  return batchPreparationOffer(target, attempt, batchBranch);
+}
+
+function batchPreparationOffer(target, attempt, batchBranch) {
+  if (!batchBranch) return;
+  const next = nextPreparationEntry(target, attempt, batchBranch);
+  if (!next) return;
+  return availablePreparationBasis(target, batchBranch);
+}
+
+function nextPreparationEntry(target, attempt, batchBranch) {
+  const next = target?.queue.find((entry) => eligibleWaiting(target, entry));
+  if (next?.attempt !== attempt || !preparesInBatch(target, next, batchBranch)) return;
+  return next;
+}
+
+function availablePreparationBasis(target, batchBranch) {
+  const holder = target.queue.find((entry) => entry.attempt === target.holder);
+  if (!holder) return;
+  return holderPreparationBasis(holder, batchBranch);
+}
+
+function holderPreparationBasis(holder, batchBranch) {
+  const basis = holder.preparationBasis;
+  if (!basis) return;
+  if (holder.preparationClaim) return;
+  if (basis.batchBranch !== batchBranch) return;
+  return basis;
+}
+
+function preparesInBatch(target, entry, branch) {
+  return !entry.batchFinal && existingContributionBatch(target, entry.issue)?.branch === branch;
 }
 
 function openForBossWait(target) {
@@ -538,6 +613,19 @@ export class BossDelivery {
     );
   }
 
+  setPreparationBasis(attempt, basis) {
+    return this.update((target) => updatePreparationBasis(target, attempt, basis));
+  }
+
+  claimPreparation(request, basis) {
+    return this.update((target) => {
+      if (!isDeepStrictEqual(preparationOffer(target, request), basis)) return false;
+      const holder = target.queue.find((entry) => entry.attempt === target.holder);
+      holder.preparationClaim = request.attempt;
+      return true;
+    });
+  }
+
   remove(issue, attempt, closed) {
     return this.update((target) => {
       const entry = target.queue.find((item) => item.issue === issue && item.attempt === attempt);
@@ -692,6 +780,20 @@ export class BossDelivery {
     );
     await this.finish(attempt, { paused: outcome === 'rejected', result: observed });
   }
+}
+
+function updatePreparationBasis(target, attempt, basis) {
+  const holder = target.queue.find((entry) => entry.attempt === target.holder && entry.attempt === attempt);
+  if (!holder) return;
+  if (matchesPreparationBatch(target, holder, basis)) holder.preparationBasis = basis;
+  else delete holder.preparationBasis;
+}
+
+function matchesPreparationBatch(target, holder, basis) {
+  if (!basis) return false;
+  const batch = assignedBatch(target, holder);
+  if (!batch) return false;
+  return batch.branch === basis.batchBranch;
 }
 
 function retainsContribution({ killed, included }, issue, { pr, revision }) {

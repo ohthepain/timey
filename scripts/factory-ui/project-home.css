@@ -439,6 +439,16 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 .home-report-average {
   --series-color: #9ad6b0;
 }
+.home-report-plots {
+  --home-report-axis-left: 44px;
+  --home-report-axis-right: 25px;
+  display: grid;
+  gap: 12px;
+  position: relative;
+}
+.home-report-plot {
+  position: relative;
+}
 .home-report-chart {
   display: block;
   width: 100%;
@@ -446,6 +456,91 @@ body:has(.workspace[data-home-view='open'][data-project-home-tab='issues']) #new
 }
 .home-report-average-chart {
   height: 128px;
+}
+.home-report-values,
+.home-report-days {
+  position: absolute;
+  inset: 0;
+}
+.home-report-values {
+  color: #eee;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+[data-home-chart-value] {
+  position: absolute;
+  transform: translateX(-50%);
+  text-shadow:
+    0 0 3px #1c1d1d,
+    0 0 3px #1c1d1d;
+  white-space: nowrap;
+}
+[data-home-chart-value][data-placement='above'] {
+  transform: translate(-50%, -100%);
+}
+.home-report-days {
+  display: grid;
+  grid-template-columns: minmax(0, 0.5fr) repeat(5, minmax(0, 1fr)) minmax(0, 0.5fr);
+  padding-left: var(--home-report-axis-left);
+  padding-right: var(--home-report-axis-right);
+}
+[data-home-reporting-day] {
+  appearance: none;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+[data-home-reporting-day]:first-child {
+  margin-left: calc(-1 * var(--home-report-axis-left));
+}
+[data-home-reporting-day]:last-child {
+  margin-right: calc(-1 * var(--home-report-axis-right));
+}
+[data-home-reporting-day][aria-expanded='true'] {
+  background: rgb(172 202 255 / 8%);
+}
+[data-home-reporting-day]:focus-visible {
+  outline: 2px solid #9ec3ff;
+  outline-offset: -2px;
+}
+.home-report-detail {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  box-sizing: border-box;
+  width: min(320px, 100%);
+  max-height: min(250px, 65dvh);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid #515963;
+  border-radius: 8px;
+  background: #23282d;
+  color: #eee;
+  font-size: 13px;
+  box-shadow: 0 5px 16px #0008;
+}
+.home-report-detail[data-side='above'] {
+  top: auto;
+  bottom: 100%;
+}
+.home-report-detail h4,
+.home-report-detail p {
+  margin: 0 0 4px;
+}
+.home-report-detail ul {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.home-report-detail a {
+  color: #9ec3ff;
 }
 .home-daily-summary {
   cursor: pointer;

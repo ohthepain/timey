@@ -410,3 +410,17 @@ test('an issue request persists across a replacement and restarts only after the
   );
   t.diagnostic(JSON.stringify(f.requests()));
 });
+
+test('automatic restart drains and restores an explicitly paused Factory', async (t) => {
+  const f = await startFixture(t);
+  await post(f, '/api/project-settings', { action: 'save-auto-restart', autoRestart: true });
+  await post(f, '/api/server-play', {});
+  const paused = await post(f, '/api/server-pause', {});
+  assert.equal(paused.mode, 'paused');
+  await f.send({ merge: request(f, 'batch') });
+  pull(f);
+
+  const runtime = await replacement(f, f.revision, 'paused');
+  assert.equal(runtime.server.mode, 'paused');
+  assert.equal(f.requests()[0].phase, 'completed');
+});

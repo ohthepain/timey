@@ -40,7 +40,11 @@ export function assignToBatch(target, batch, entry) {
 }
 
 function destinationBatch(target, issue, now) {
-  return batchForIssue(target, issue) ?? manualBatchForIssue(target, issue) ?? openBatch(target, now, issue);
+  return existingContributionBatch(target, issue) ?? openBatch(target, now, issue);
+}
+
+export function existingContributionBatch(target, issue) {
+  return batchForIssue(target, issue) ?? manualBatchForIssue(target, issue) ?? acceptingBatch(target, issue);
 }
 
 function priorWorkBatch(batch, issue, assigned) {
@@ -59,12 +63,17 @@ function rememberRollover(previous, entry) {
 const includeOnce = (values, value) => (values.includes(value) ? values : [...values, value]);
 
 function openBatch(target, now, issue) {
+  const current = acceptingBatch(target, issue);
+  if (current) return current;
   const batches = (target.batches ??= []);
-  const current = batches.at(-1);
-  if (acceptsAssignments(current) && !current.removedIssueIds?.includes(issue)) return current;
   const batch = newBatch(now);
   batches.push(batch);
   return batch;
+}
+
+function acceptingBatch(target, issue) {
+  const current = target.batches?.at(-1);
+  if (acceptsAssignments(current) && !current.removedIssueIds?.includes(issue)) return current;
 }
 
 function newBatch(now) {
@@ -227,12 +236,16 @@ export function clearPendingBatchAssignment(batch, issue) {
   if (batch.manualAssignments) batch.manualAssignments = batch.manualAssignments.filter((id) => id !== issue);
 }
 
-function contributionRecord(attemptId, { pr, revision, head, rejoin, mergedAt, slotWait, deliveryReceipt, batch }) {
+function contributionRecord(
+  attemptId,
+  { pr, revision, head, tree, rejoin, mergedAt, slotWait, deliveryReceipt, batch }
+) {
   const { proof, projected } = batch ?? {};
   return {
     pr,
     revision,
     head,
+    ...(tree && { tree }),
     attemptId,
     mergedAt,
     slotWait,

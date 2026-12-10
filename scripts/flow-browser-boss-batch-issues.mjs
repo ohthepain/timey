@@ -231,8 +231,7 @@ async function checkKillBatch(page, service, boss, screenshot) {
   const { successorIssueId } = await response.json();
   assert.equal(successorIssueId, null, 'Kill must not immediately create a successor batch.');
   await page.getByText('Its contributions are waiting for the next queue drain.').waitFor();
-  const queueStatus = page.locator(`#factory-queue-strip [data-queue-issue="${batch.id}"] [data-queue-status]`);
-  assert.equal(await queueStatus.innerText(), 'Killed');
+  await page.locator(`#factory-queue-strip [data-queue-issue="${batch.id}"]`).waitFor({ state: 'detached' });
   assert.equal(await page.getByRole('link', { name: 'Open the successor batch', exact: true }).count(), 0);
   assert.equal(await kill.isVisible(), false);
   assert.equal(await page.getByRole('button', { name: '■ Stop', exact: true }).isVisible(), false);
@@ -322,10 +321,7 @@ async function checkHistoricalCarryoverRemoval(page, service, boss, carried) {
   const { number } = await service.projectStores.readIssue(carried.issue);
   await page.goto('/?issue=' + batch.id);
   await page.getByRole('heading', { name: 'Previously included issues', exact: true }).waitFor();
-  const successorStatus = page.locator(
-    `#factory-queue-strip [data-queue-issue="${carried.issue}"] [data-queue-status]`
-  );
-  assert.equal(await successorStatus.innerText(), 'Killed');
+  assert.equal(await page.locator(`#factory-queue-strip [data-queue-issue="${carried.issue}"]`).count(), 0);
   assert.equal(await page.getByRole('heading', { name: 'Included issues', exact: true }).isVisible(), false);
   const remove = removeFromBatch(page, regularIssue);
   await confirmBatchRemoval(page, remove, new RegExp('pending carryover in #' + number + '\\b'));

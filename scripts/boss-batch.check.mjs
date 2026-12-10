@@ -42,6 +42,7 @@ import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
 import { mergeRepairHistory } from './factory-ui/merge-repair-history.mjs';
+import { receiptFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { mergedIssueState } from './factory-ui/merged-issue.mjs';
 import { issueDependencyBlocker } from './factory-ui/flow-issue-dependencies.mjs';
 import { cleanEnvironment, digest, git } from './factory-ui/common.mjs';
@@ -314,6 +315,7 @@ function mergeContext(
     onProgress = () => {},
     onMergePullRequest,
     workResult = { focusedTests: [testCommand] },
+    workProofFile,
   } = {}
 ) {
   const attempt = { id: attemptId, startedAt: f.boss.store.now() };
@@ -327,7 +329,16 @@ function mergeContext(
     ...(contribution && { bossContribution: contribution }),
     blocks: [
       { kind: 'publish', attempts: [{ status: 'completed', endedAt: pr.at, result: { pr: pr.number } }] },
-      { kind: 'work', attempts: [{ status: 'completed', result: workResult }] },
+      {
+        kind: 'work',
+        attempts: [
+          {
+            status: 'completed',
+            result: workResult,
+            ...(workProofFile && { id: 'original-work', artifacts: { files: { proof: workProofFile } } }),
+          },
+        ],
+      },
       { kind: 'merge', ...block },
     ],
   };
@@ -507,6 +518,211 @@ test('Boss only publishes verified contributions, directly to the batch after ea
   );
   assert.equal(world.refs.get(target), base);
 });
+
+function writeContributionBrowserProof(input, command) {
+  const output = input.environment.TIMEY_FLOW_BROWSER_OUTPUT;
+  mkdirSync(output, { recursive: true });
+  const screenshot = Buffer.from('Contribution browser screenshot fixture');
+  const name = 'contribution.png';
+  writeFileSync(join(output, name), screenshot);
+  writeFileSync(
+    join(output, 'results.json'),
+    JSON.stringify({
+      candidate: {
+        revision: git(input.cwd, 'rev-parse', 'HEAD'),
+        tree: git(input.cwd, 'rev-parse', 'HEAD^{tree}'),
+        clean: true,
+      },
+      command,
+      passed: true,
+      results: [{ name: flowBrowserScenarioNames[command.at(-1)], passed: true }],
+      files: [{ name, sha256: digest(screenshot) }],
+    })
+  );
+  writeFileSync(input.log, 'The fixture browser scenario passed.\n');
+}
+
+for (const conflict of [true, false]) {
+  const label = conflict
+    ? 'Boss contribution retains repaired PR #219 Work checks through receipt and Close'
+    : 'Boss contribution retains exact Metrics browser proof after a target refresh without a repair';
+  test(label, async (t) => {
+    const f = await fixture(t);
+    const workSelector = conflict ? '--project-discuss' : '--project-navigation';
+    const omitted = ['node', 'scripts/flow-browser.mjs', '--folder-delete-selection'];
+    const browser = ['node', 'scripts/flow-browser.mjs', ...(conflict ? [] : ['--ci-part=1a-inbox']), workSelector];
+    const notes = ['node', '--test', 'scripts/local-notes.check.mjs'];
+    const failed = ['node', '--test', '--test-name-pattern=Local Notes fault', 'scripts/local-notes.check.mjs'];
+    const missingLog = [
+      'node',
+      '--test',
+      '--test-name-pattern=Unretained Local Notes',
+      'scripts/local-notes.check.mjs',
+    ];
+    const [metrics] = metricsCommands;
+    const hosted = 'Observe the protected batch contribution on the hosted runner.';
+    const registry = 'scripts/browser-scenario-policy.mjs';
+    const registerScenarios = (selectors) =>
+      'export const flowBrowserScenarioNames = ' +
+      JSON.stringify(Object.fromEntries(selectors.map((flag) => [flag, flowBrowserScenarioNames[flag]]))) +
+      ';\n';
+    const paths = ['scripts/factory-ui/flow-merge.mjs', 'scripts/factory-ui/issue-closure-ui.js'];
+    mkdirSync(join(f.root, 'scripts/factory-ui'), { recursive: true });
+    addChange(f.root, registry, registerScenarios([workSelector, omitted.at(-1)]));
+    for (const path of paths) addChange(f.root, path, '// common base\n');
+
+    const world = repositoryWorld(f.root);
+    const pr = pullRequest(f, world, 'retained-proof', conflict ? 219 : 413, published[0]);
+    if (conflict) for (const path of paths) addChange(pr.checkout, path, '// Work-side change\n');
+    const workHead = git(pr.checkout, 'rev-parse', 'HEAD');
+    const workTree = git(pr.checkout, 'rev-parse', 'HEAD^{tree}');
+    world.prs.get(pr.number).head.sha = workHead;
+    const workProofFile = retainFixture(f.root, 'work-proof.json', { head: workHead, tree: workTree });
+    const focusedTests = conflict ? [notes, failed, missingLog, browser, omitted] : [metrics, browser, omitted];
+    const batch = await f.boss.reserveWorkBatch(pr.issue, 'original-work');
+    if (conflict) for (const path of paths) addChange(f.root, path, '// target-side change\n');
+    const comparison = addChange(f.root, registry, registerScenarios([workSelector]));
+    world.refs.set(batch.branch, comparison);
+
+    const execute = world.execute;
+    world.execute = async (input) => {
+      const argv = [input.command, ...input.args];
+      if (argv[1] === browser[1]) {
+        assert.deepEqual(argv, browser);
+        writeContributionBrowserProof(input, argv);
+        return '';
+      }
+      if (JSON.stringify(argv) === JSON.stringify(missingLog)) return '';
+      if (JSON.stringify(argv) === JSON.stringify(failed)) {
+        writeFileSync(input.log, 'The Local Notes fault was reproduced.\n');
+        throw Object.assign(Error('Local Notes fault'), { exitCode: 1 });
+      }
+      if (JSON.stringify(argv) === JSON.stringify(notes)) {
+        writeFileSync(input.log, 'The focused Local Notes check passed.\n');
+        return '';
+      }
+      if (JSON.stringify(argv) === JSON.stringify(metrics)) {
+        const output = input.environment.TIMEY_FOCUSED_TEST_OUTPUT;
+        mkdirSync(output, { recursive: true });
+        writeFileSync(join(output, 'merge-conflict-metrics.png'), 'Metrics screenshot fixture');
+        writeFileSync(
+          join(output, 'factory-telemetry.json'),
+          JSON.stringify({ source: git(input.cwd, 'rev-parse', 'HEAD') })
+        );
+        writeFileSync(input.log, 'The Metrics browser assertion passed.\n');
+        return '';
+      }
+      return execute(input);
+    };
+    const ready = world.provider.ready;
+    world.provider.ready = async function (...args) {
+      const result = await ready.apply(this, args);
+      return { ...result, checks: result.checks.map((check) => ({ ...check, conclusion: 'SUCCESS' })) };
+    };
+    const id = 'contribution-proof';
+    let repairs = 0;
+    const result = await runMerge(f, world, pr, id, [], {
+      contribution: { batchId: batch.id, branch: batch.branch, base: pr.base },
+      workResult: { head: workHead, tree: workTree, focusedTests, hostedProof: [hosted] },
+      workProofFile,
+      expectedFocusedCommands: conflict ? [notes, failed, missingLog] : [metrics],
+      repair(error) {
+        assert.ok(conflict, error.message);
+        assert.equal(error.code, 'target-conflict');
+        repairs += 1;
+        for (const path of paths) {
+          writeFileSync(join(pr.checkout, path), '// Work and target-side changes\n');
+          git(pr.checkout, 'add', '--', path);
+        }
+        git(pr.checkout, 'commit', '--no-edit');
+        return {};
+      },
+    });
+    assert.equal(repairs, Number(conflict));
+    const receipt = evidenceJson(result, 'Candidate delivery receipt');
+    const head = result.result.head;
+    const tree = git(pr.checkout, 'rev-parse', 'HEAD^{tree}');
+    const repairAttemptId = conflict ? id + '-repair-1' : undefined;
+    assert.notEqual(tree, workTree);
+    assert.equal(receipt.checks[0].conclusion, 'SUCCESS');
+    const [work] = receipt.workProof.attempts;
+    assert.deepEqual([work.head, work.tree, work.file.sha256], [workHead, workTree, workProofFile.sha256]);
+    assert.equal(digest(readFileSync(workProofFile.path)), workProofFile.sha256);
+    assert.equal(receipt.workProof.hostedProof[0].check, hosted);
+    const allReplays = [...receipt.browserReplays, ...(receipt.focusedReplays ?? []), ...(receipt.bossChecks ?? [])];
+    const replay = allReplays.find(({ command }) => JSON.stringify(command) === JSON.stringify(browser));
+    assert.deepEqual(replay.coverage, [{ command: browser, scenarios: [flowBrowserScenarioNames[workSelector]] }]);
+    assert.equal(replay.exit, 0);
+    assert.equal(replay.repairAttemptId, repairAttemptId);
+    assert.deepEqual([replay.candidate.head ?? replay.candidate.commit, replay.candidate.tree], [head, tree]);
+    assert.equal(digest(readFileSync(replay.log.path)), replay.log.sha256);
+    assert.equal(digest(readFileSync(replay.results.path)), replay.results.sha256);
+    assert.equal(digest(readFileSync(replay.files[0].path)), replay.files[0].sha256);
+    const metricsReplay = allReplays.find(({ command }) => JSON.stringify(command) === JSON.stringify(metrics));
+    if (conflict) {
+      const checks = [notes, failed, missingLog].map((check) =>
+        allReplays.find(({ command }) => JSON.stringify(command) === JSON.stringify(check))
+      );
+      assert.deepEqual(
+        checks.map(({ exit }) => exit),
+        [0, 1, 0]
+      );
+      for (const { candidate, repairAttemptId: repairId, log } of checks) {
+        assert.deepEqual([candidate.head ?? candidate.commit, candidate.tree, repairId], [head, tree, repairAttemptId]);
+        if (log) assert.equal(digest(readFileSync(log.path)), log.sha256);
+      }
+      assert.ok(checks[0].log);
+      assert.ok(checks[1].log);
+      assert.equal(checks[2].log, undefined);
+    } else {
+      assert.deepEqual(metricsReplay.candidate, { head, tree });
+      assert.equal(metricsReplay.exit, 0);
+      assert.equal(metricsReplay.repairAttemptId, undefined);
+      assert.equal(digest(readFileSync(metricsReplay.log.path)), metricsReplay.log.sha256);
+      for (const artifact of ['factory-telemetry.json', 'merge-conflict-metrics.png']) {
+        const file = metricsReplay.files.find(({ path }) => path.endsWith('/' + artifact));
+        assert.equal(digest(readFileSync(file.path)), file.sha256);
+      }
+    }
+
+    const close = receiptFeatureProof(
+      f.root,
+      result.result.deliveryReceipt,
+      { head, tree },
+      {
+        delivered: { commit: result.result.revision, tree },
+        workProof: receipt.workProof,
+        boss: { checkout: pr.checkout, commands: focusedTests, receipt: {} },
+      }
+    );
+    const verdicts = new Map(close.current.checks.map(({ command, status }) => [JSON.stringify(command), status]));
+    assert.equal(verdicts.get(JSON.stringify(browser)), 'passed');
+    assert.equal(verdicts.get(JSON.stringify(omitted)), 'missing');
+    if (conflict) {
+      assert.equal(verdicts.get(JSON.stringify(notes)), 'passed');
+      assert.equal(verdicts.get(JSON.stringify(failed)), 'failed');
+      assert.equal(verdicts.get(JSON.stringify(missingLog)), 'missing');
+    } else {
+      const metric = close.current.checks.find(({ command }) => JSON.stringify(command) === JSON.stringify(metrics));
+      assert.equal(metric.status, 'passed');
+      assert.deepEqual(metric.replay.files, metricsReplay.files);
+    }
+    assert.equal(close.outstandingHosted[0].check, hosted);
+    t.diagnostic(
+      JSON.stringify({
+        work: { head: workHead, tree: workTree },
+        candidate: { head, tree, comparison },
+        repairAttemptId,
+        command: replay.command,
+        screenshot: replay.files[0].sha256,
+        metrics: metricsReplay && { command: metricsReplay.command, files: metricsReplay.files },
+        coverage: replay.coverage,
+        verdicts: [...verdicts],
+        hosted,
+      })
+    );
+  });
+}
 
 test('a direct Boss contribution leaves GitHub unchanged on a failed local check and reconciles a lost PR response', async (t) => {
   const f = await fixture(t);
@@ -2464,7 +2680,9 @@ test('Protected Boss Merge recovers the same checked PR after a 22P05 delivery w
   mkdirSync(join(f.root, 'scripts'));
   writeFileSync(
     join(f.root, 'scripts/browser-scenario-policy.mjs'),
-    "export const flowBrowserScenarioNames = { '--project-issues': 'Project issues' };"
+    'export const flowBrowserScenarioNames = ' +
+      JSON.stringify({ '--project-issues': flowBrowserScenarioNames['--project-issues'] }) +
+      ';'
   );
   git(f.root, 'add', 'scripts');
   git(f.root, 'commit', '-m', 'Register focused browser fixture');
@@ -3299,6 +3517,8 @@ test('Boss Merge records a failed local browser shard, its repair handoff and CI
   assert.equal(repair.repairedRevision, repairs[0]);
   const ci = interval('first-ci-discovery');
   assert.deepEqual([ci.revision, ci.runId, ci.runAttempt], [repairs[0], '50', 2]);
+  assert.equal(ci.repairAttemptId, repair.repairAttemptId);
+  assert.equal(ci.runnerRevision, report.runnerRevision);
   assert.equal(interval('ci-queue').elapsedMs, null);
   assert.equal(report.coveredMs + report.unclassifiedMs, report.elapsedMs);
 });
@@ -3367,6 +3587,157 @@ async function waitForQueue(f, issue) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.fail('Merge did not request its delivery slot.');
+}
+
+test('a paused preparation waiter releases the next issue to prepare', async (t) => {
+  const f = await fixture(t);
+  const first = await contributionWithoutPR(f, 'first');
+  const second = await contributionWithoutPR(f, 'second');
+  const third = await contributionWithoutPR(f, 'third');
+  const requests = [first, second, third].map((work, index) => ({
+    issueId: work.issue,
+    attempt: work.issue,
+    batchBranch: work.contribution.branch,
+    publishedAt: published[index],
+  }));
+  await f.boss.requestSlot(requests[0]);
+  await f.boss.requestSlot(requests[1]);
+  await f.boss.requestSlot(requests[2]);
+  const basis = { batchBranch: first.contribution.branch, candidateRef: 'issue/first', candidateHead: 'candidate' };
+  await f.boss.setPreparationBasis('first', basis);
+  assert.equal(await f.boss.claimPreparation(requests[1], basis), true);
+
+  await f.boss.finish('second', { paused: true });
+
+  assert.equal(await f.boss.claimPreparation(requests[2], basis), true);
+});
+
+async function contributionWithoutPR(f, issue) {
+  const batch = await f.boss.reserveWorkBatch(issue, 'work-' + issue);
+  const checkout = join(f.root, '.issues', issue);
+  const branch = 'issue/' + issue;
+  const base = git(f.root, 'rev-parse', f.destination);
+  git(f.root, 'worktree', 'add', '-b', branch, checkout, base);
+  const head = addChange(checkout, issue + '.txt');
+  return { issue, checkout, branch, head, base, contribution: { batchId: batch.id, branch: batch.branch, base } };
+}
+
+function holdContributionChecks(world, holder) {
+  const ready = world.provider.ready;
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let pending = true;
+  world.provider.ready = function (pr, branch, head, options) {
+    if (pending && branch === holder.branch && options?.waitForChecks)
+      throw Object.assign(Error('Waiting for the contribution checks.'), {
+        code: 'STRATEGY_PENDING',
+        ciProgress: { head, completedSuites: [], earlyChecksRunning: true },
+      });
+    return ready.call(this, pr, branch, head, options);
+  };
+  return {
+    waiting: waiting.promise,
+    delay() {
+      waiting.resolve();
+      return release.promise;
+    },
+    release() {
+      pending = false;
+      release.resolve();
+    },
+  };
+}
+
+function assertUnpublishedContribution(world, work) {
+  assert.equal(world.refs.has(work.branch), false, 'Preparation must not push the queued branch.');
+  assert.equal(
+    [...world.prs.values()].some(({ head }) => head.ref === work.branch),
+    false
+  );
+  assert.equal(git(work.checkout, 'rev-parse', 'HEAD'), work.head, 'The main issue checkout is unchanged.');
+}
+
+async function observeQueuedPreparation(f, world, { first, second, third }, checks) {
+  const observed = { prepared: Promise.withResolvers(), preparation: [], promotions: [] };
+  const tasks = [];
+  tasks.push(runMerge(f, world, first, 'first', [], { contribution: first.contribution, mergeDelay: checks.delay }));
+  try {
+    await Promise.race([checks.waiting, tasks[0]]);
+    assert.equal((await current(f)).holder, 'first');
+    tasks.push(mergeWithPreparationObservation(f, world, second, observed));
+    await waitForQueue(f, second.issue);
+    tasks.push(mergeWithPreparationObservation(f, world, third, observed));
+    await waitForQueue(f, third.issue);
+    assert.equal(
+      await Promise.race([observed.prepared.promise.then(() => true), delay(5000, false, { ref: false })]),
+      true,
+      'The next contribution did not prepare before the current GitHub checks finished.'
+    );
+    await delay(1100);
+    assert.deepEqual(observed.preparation, ['second']);
+    assert.equal((await current(f)).holder, 'first');
+    assertUnpublishedContribution(world, second);
+    assertUnpublishedContribution(world, third);
+  } finally {
+    checks.release();
+    await Promise.allSettled(tasks);
+  }
+  return { ...observed, results: (await Promise.all(tasks)).map(({ result }) => result) };
+}
+
+function mergeWithPreparationObservation(f, world, work, { preparation, prepared, promotions }) {
+  return runMerge(f, world, work, work.issue, [], {
+    contribution: work.contribution,
+    onProgress(message) {
+      if (message.includes('Reused the prepared Boss contribution')) promotions.push(work.issue);
+    },
+    verifyLocal({ checkout }) {
+      if (checkout === work.checkout) return;
+      assert.equal(readFileSync(join(checkout, 'first.txt'), 'utf8'), 'first.txt\n');
+      assert.equal(readFileSync(join(checkout, work.issue + '.txt'), 'utf8'), work.issue + '.txt\n');
+      preparation.push(work.issue);
+      prepared.resolve();
+    },
+  });
+}
+
+function advanceBatchAfterMerge(f, world, first) {
+  const landedTarget = Promise.withResolvers();
+  world.afterMerge(({ head, base, merge_commit_sha }) => {
+    if (head.ref !== first.branch) return;
+    const checkout = join(f.root, '.issues', 'advanced-batch-target');
+    git(f.root, 'worktree', 'add', '--detach', checkout, merge_commit_sha);
+    const advanced = addChange(checkout, 'advanced-target.txt');
+    world.refs.set(base.ref, advanced);
+    landedTarget.resolve(advanced);
+  });
+  return landedTarget;
+}
+
+for (const advanced of [false, true]) {
+  const outcome = advanced ? 'and rechecks a changed batch tip' : 'while the holder waits for GitHub checks';
+  test('only the next Boss contribution prepares ' + outcome, async (t) => {
+    const f = await fixture(t);
+    const world = repositoryWorld(f.root);
+    const first = await contributionWithoutPR(f, 'first');
+    const second = await contributionWithoutPR(f, 'second');
+    const third = await contributionWithoutPR(f, 'third');
+    assert.equal(second.contribution.batchId, first.contribution.batchId);
+    assert.equal(third.contribution.batchId, first.contribution.batchId);
+    const newTarget = advanced && advanceBatchAfterMerge(f, world, first);
+    const checks = holdContributionChecks(world, first);
+    const observed = await observeQueuedPreparation(f, world, { first, second, third }, checks);
+    assert.deepEqual(observed.promotions, advanced ? [] : ['second']);
+    assert.deepEqual(
+      observed.results.map(({ pr }) => pr),
+      [...world.prs.keys()]
+    );
+    assert.ok([...world.prs.values()].every(({ merged_at }) => merged_at));
+    if (newTarget) {
+      assert.equal(observed.results[1].target, await newTarget.promise);
+      assert.equal(git(second.checkout, 'show', 'HEAD:advanced-target.txt'), 'advanced-target.txt');
+    }
+  });
 }
 
 const conflictFiles = [' shared a.txt', 'shared b.txt'];
@@ -3489,6 +3860,14 @@ for (const destination of ['dev', target]) {
     release.resolve();
     const [a, b] = await Promise.all([firstMerge, secondMerge]);
     const landedFirst = a.result.revision;
+    const { intervals } = JSON.parse(readFileSync(b.evidence.find(({ key }) => key === 'mergeTiming').path));
+    const queued = intervals.filter(({ phase }) => phase === 'contribution-queue');
+    const admission = intervals.find(({ phase }) => phase === 'boss-slot-wait');
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].attemptId, 'second');
+    assert.equal(queued[0].revision, second.head);
+    assert.ok(queued[0].elapsedMs > 0);
+    assert.ok(Date.parse(queued[0].finishedAt) <= Date.parse(admission.finishedAt));
 
     assert.deepEqual(events[0], { operation: 'fetch', branch: effectiveBranch, target: landedFirst, holder: 'second' });
     const comparison = (revision) =>
@@ -4699,10 +5078,21 @@ test('Close carries the five #454 Work verdicts through a repaired Boss batch an
     priorityChildren.map(({ id, title }) => [id, title])
   );
   const initial = conversationDelivery(root, candidate, delivered.commit, original, 'missing');
+  const matchingLog = retainFixture(
+    root,
+    'priority-batch-retro.log',
+    'Passed on the batch candidate and delivered tree'
+  );
   const batchReceipt = retainFixture(root, 'priority-batch-receipt.json', {
     ...JSON.parse(readFileSync(initial.deliveryReceipt.path, 'utf8')),
     bossContributions: [],
     delivered,
+    focusedReplays: [candidate, delivered].map(({ commit: head, tree }) => ({
+      candidate: { head, tree },
+      command: priorityCommands.retro,
+      exit: 0,
+      log: matchingLog,
+    })),
     browserReplays: [
       priorityBrowser(root, 'unrelated', candidate, ['node', 'scripts/flow-browser.mjs', '--project-issues']),
     ],
@@ -4752,11 +5142,18 @@ test('Close carries the five #454 Work verdicts through a repaired Boss batch an
       priorityChildren[index].commands
     );
     for (const requirement of focused) {
-      assert.equal(requirement.status, 'unresolved');
-      assert.match(requirement.reason, /different candidate/);
       assert.equal(requirement.attemptId, historical.attemptId);
       assert.deepEqual(requirement.candidate, { commit: work.head, tree: work.tree });
-      assert.deepEqual(requirement.result.candidate, contribution);
+      if (requirement.check === priorityCommands.retro.join(' ')) {
+        assert.equal(requirement.status, 'satisfied');
+        assert.deepEqual(requirement.result.candidate, candidate);
+        assert.ok(text.includes('Satisfied · ' + requirement.check));
+      } else {
+        assert.equal(requirement.status, 'unresolved');
+        assert.match(requirement.reason, /different candidate/);
+        assert.deepEqual(requirement.result.candidate, contribution);
+        assert.ok(text.includes('Outstanding proof · ' + requirement.check));
+      }
     }
   }
   assert.ok(panel.querySelector('#close-with-unresolved-proof'));
@@ -4791,7 +5188,7 @@ test('Close carries the five #454 Work verdicts through a repaired Boss batch an
     }
   );
   const reason = 'Close with the outstanding Priority checks recorded.';
-  await confirmOutstandingBossProof(t, flows, batch.issue, artifact, reason);
+  await confirmOutstandingBossProof(t, flows, batch.issue, artifact, '  ' + reason + '  ');
   await waitForClosure(flows, batch.issue);
   const closed = flows.selected(batch.issue);
   const manifest = closed.accepted_result.evidence.find(({ source }) => source === artifact.deliveryRecord.path);
@@ -5288,7 +5685,11 @@ async function confirmOutstandingBossProof(t, flows, id, artifact, details) {
   assert.equal(flows.selected(id).closed, false);
   const confirmed = await bossCloseDialog(t, flows, id);
   confirmed.panel.querySelector('#close-with-unresolved-proof').checked = true;
-  confirmed.panel.querySelector('#reopen-reason').value = details;
+  const reason = confirmed.panel.querySelector('#reopen-reason');
+  reason.value = '   ';
+  await assert.rejects(flows.closeWithReason(confirmed.ui.decision(), artifact), /explain|enter a reason/i);
+  assert.equal(flows.selected(id).closed, false);
+  reason.value = details;
   await flows.closeWithReason(confirmed.ui.decision(), artifact);
 }
 

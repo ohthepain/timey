@@ -176,8 +176,9 @@
   }
 
   function s3Summary(totals = []) {
-    return totals.map(({ project, store, operation, calls, attempts, failures, bytesRead, bytesWritten }) =>
-      row(
+    return totals.map((total) => {
+      const { project, store, operation, calls, attempts, failures, bytesRead, bytesWritten } = total;
+      return row(
         [project, store, operation].join(' · '),
         number.format(calls) +
           ' calls · ' +
@@ -185,9 +186,31 @@
           ' SDK attempts · ' +
           number.format(failures) +
           ' failed calls',
-        number.format(bytesRead) + ' object bytes read · ' + number.format(bytesWritten) + ' object bytes written'
-      )
-    );
+        number.format(bytesRead) + ' object bytes read · ' + number.format(bytesWritten) + ' object bytes written',
+        s3Breakdown(total)
+      );
+    });
+  }
+
+  function s3Breakdown(total) {
+    if (total.operation === 'PutObject') {
+      const { failures, putConflicts, otherPutFailures } = total;
+      const unclassified = failures - putConflicts - otherPutFailures;
+      const parts = [
+        number.format(putConflicts) + ' conditional conflicts',
+        number.format(otherPutFailures) + ' other PUT failures',
+      ];
+      if (unclassified > 0) parts.push(number.format(unclassified) + ' unclassified PUT failures');
+      return parts.join(' · ');
+    }
+    if (total.operation === 'GetObject')
+      return (
+        number.format(total.conflictReadbackCalls) +
+        ' conflict readback calls · ' +
+        number.format(total.conflictReadbackBytes) +
+        ' conflict readback object bytes'
+      );
+    return '';
   }
 
   const views = {

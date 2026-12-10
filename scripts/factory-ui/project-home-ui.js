@@ -44,10 +44,10 @@
     return Math.max(1, Math.ceil(maximum / (2 * unit))) * unit;
   }
 
-  function reportingPlotAxes(context, { width, height, days, values, dateLabels }) {
+  function reportingPlotAxes(context, { width, height, days, values, dateLabels, style }) {
     const last = days.length - 1;
-    const left = 44;
-    const right = width - 25;
+    const left = Number.parseFloat(style.getPropertyValue('--home-report-axis-left'));
+    const right = width - Number.parseFloat(style.getPropertyValue('--home-report-axis-right'));
     const top = 10;
     const bottom = height - (dateLabels ? 47 : 12);
     const x = (index) => left + ((right - left) * index) / last;
@@ -66,7 +66,7 @@
       context.strokeRect(left, y(value), right - left, 0);
     }
     if (dateLabels) drawReportingDates(context, days, x, bottom, width);
-    return { x, y };
+    return { x, y, midpoint: (top + bottom) / 2 };
   }
 
   function drawReportingDates(context, days, x, bottom, width) {
@@ -89,8 +89,24 @@
     canvas.height = Math.round(height * ratio);
     const context = canvas.getContext('2d');
     context.scale(ratio, ratio);
-    const { x, y } = reportingPlotAxes(context, { width, height, days, values, dateLabels });
-    drawReportingLine(context, values, x, y, getComputedStyle(canvas).color);
+    const style = getComputedStyle(canvas);
+    const axes = reportingPlotAxes(context, { width, height, days, values, dateLabels, style });
+    drawReportingLine(context, values, axes.x, axes.y, style.color);
+    canvas.nextElementSibling.innerHTML = reportingValueLabels(days, values, axes);
+  }
+
+  function reportingValueLabels(days, values, { x, y, midpoint }) {
+    return values
+      .map((value, index) => {
+        if (value === null) return '';
+        const dot = y(value);
+        const above = dot > midpoint;
+        const offset = above ? -6 : 6;
+        return `<span data-home-chart-value="${escape(days[index].date)}"
+          data-placement="${above ? 'above' : 'below'}" style="left:${x(index)}px;top:${dot + offset}px">
+          ${reportingNumber.format(value)}</span>`;
+      })
+      .join('');
   }
 
   function updateReportingPlot(id, days, key, dateLabels) {
@@ -101,12 +117,13 @@
     paintReportingPlot(canvas);
   }
 
-  function renderClosureActivity({ closureTotals, reporting: { timeZone, days } }) {
+  function renderClosureActivity({ closureTotals, reporting: { timeZone, days } }, reportingDays) {
     for (const reason of ['fixed', 'duplicate', 'wont-do'])
       $('home-closure-' + reason).textContent = reportingNumber.format(closureTotals[reason]);
     $('home-reporting-zone').textContent = `Reporting days start at 6 a.m. (${timeZone}).`;
     updateReportingPlot('home-fixed-chart', days, 'fixed', false);
     updateReportingPlot('home-average-chart', days, 'averageMinutes', true);
+    reportingDays.update(days);
     const rows = days.map(({ date, fixed, averageMinutes }, index) => {
       const partial = index === days.length - 1 ? ' (partial)' : '';
       const minutes =
@@ -120,6 +137,107 @@
       </tr>`;
     });
     window.timeyView.render($('home-daily-rows'), rows.join(''));
+  }
+
+  function reportingDayButton({ date }, selected) {
+    const day = escape(date);
+    const label = escape(reportingDate.format(new Date(date)));
+    return `<button type="button" data-view-key="${day}" data-home-reporting-day="${day}"
+      aria-label="${label} issue details" aria-controls="home-reporting-day-detail"
+      aria-expanded="${date === selected}"></button>`;
+  }
+
+  function reportingIssueNumber({ id, number, exists }) {
+    if (number === null || number === undefined) return '';
+    const label = '#' + escape(number);
+    return exists ? `<a href="/?issue=${encodeURIComponent(id)}">${label}</a> ` : `<span>${label}</span> `;
+  }
+
+  function reportingDayDetail({ date, fixed, averageMinutes, issues = [] }) {
+    const label = reportingDate.format(new Date(date));
+    const counts = fixed === 1 ? '1 Fixed closure' : `${reportingNumber.format(fixed)} Fixed closures`;
+    const summary =
+      averageMinutes === null
+        ? 'No Fixed closures'
+        : `${counts} · ${reportingNumber.format(averageMinutes)} min average`;
+    const issueRows = issues.map(
+      (issue) => `<li>${reportingIssueNumber(issue)}<span>${escape(issue.title)}</span></li>`
+    );
+    const list = issueRows.length ? `<ul>${issueRows.join('')}</ul>` : '';
+    return `<h4 id="home-reporting-selected-date">${escape(label)}</h4><p>${summary}</p>${list}`;
+  }
+
+  function positionReportingDetail(plots, detail, trigger) {
+    const frame = plots.getBoundingClientRect();
+    const button = trigger.getBoundingClientRect();
+    const panel = detail.getBoundingClientRect();
+    const anchor = button.left + button.width / 2 - frame.left;
+    detail.style.left = `${Math.max(0, Math.min(anchor - panel.width / 2, frame.width - panel.width))}px`;
+    const below = window.innerHeight - frame.bottom;
+    detail.dataset.side = panel.height > below && frame.top > below ? 'above' : 'below';
+  }
+
+  function bindReportingDays() {
+    const plots = $('home-reporting-plots');
+    const triggers = $('home-reporting-days');
+    const detail = $('home-reporting-day-detail');
+    let days = new Map();
+    let active;
+
+    function close() {
+      active?.setAttribute('aria-expanded', 'false');
+      detail.hidden = true;
+      active = undefined;
+    }
+
+    function open(button) {
+      const day = days.get(button.dataset.homeReportingDay);
+      if (!day) return;
+      active?.setAttribute('aria-expanded', 'false');
+      active = button;
+      button.setAttribute('aria-expanded', 'true');
+      detail.hidden = false;
+      window.timeyView.render(detail, reportingDayDetail(day));
+      positionReportingDetail(plots, detail, button);
+    }
+
+    function openFromTarget({ target }) {
+      const button = target.closest('[data-home-reporting-day]');
+      if (button && button !== active) open(button);
+    }
+
+    triggers.addEventListener('pointerover', openFromTarget);
+    triggers.addEventListener('focusin', openFromTarget);
+    triggers.addEventListener('click', (event) => {
+      openFromTarget(event);
+      (detail.querySelector('a') ?? detail).focus();
+    });
+    plots.addEventListener('pointerleave', () => {
+      if (!plots.contains(document.activeElement)) close();
+    });
+    plots.addEventListener('focusout', ({ relatedTarget }) => {
+      if (!plots.contains(relatedTarget) && !plots.matches(':hover')) close();
+    });
+    document.addEventListener('pointerdown', ({ target }) => {
+      if (!plots.contains(target)) close();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !active) return;
+      if (detail.contains(document.activeElement)) active.focus({ preventScroll: true });
+      close();
+    });
+
+    return {
+      close,
+      update(reporting) {
+        const selected = active?.dataset.homeReportingDay;
+        days = new Map(reporting.map((day) => [day.date, day]));
+        window.timeyView.render(triggers, reporting.map((day) => reportingDayButton(day, selected)).join(''));
+        const retained = triggers.querySelector('[aria-expanded="true"]');
+        if (retained) open(retained);
+        else close();
+      },
+    };
   }
 
   function homeMessage(message, key, renderMessage) {
@@ -168,6 +286,7 @@
     nightIndex,
     composerDock,
   }) => {
+    const reportingDays = bindReportingDays();
     const discuss = window.createProjectDiscussUI({
       request,
       post,
@@ -227,10 +346,16 @@
         );
     }
 
+    function showHome(value) {
+      $('project-home').hidden = !value;
+      if (!value) reportingDays.close();
+    }
+
     function selectProjectTab(tab) {
       if (!labels.has(tab)) tab = 'home';
       if (tab === projectTab) return;
       projectTab = tab;
+      reportingDays.close();
       $('project-home').dataset.projectTab = tab;
       document.querySelector('.workspace').dataset.projectHomeTab = tab;
       document.querySelector('.flow-footer')?.classList.toggle('discuss-hidden', ['discuss', 'reports'].includes(tab));
@@ -371,7 +496,7 @@
       $('home-stats-note').textContent = stats.incompleteHistory
         ? 'Includes archived issues. Older closure history is incomplete; shown counts include known closures.'
         : 'Includes archived issues. Each issue closed during the period counts once, including reopened issues.';
-      renderClosureActivity(stats);
+      renderClosureActivity(stats, reportingDays);
       renderRuns('home-investigations', investigationSessions(), 'investigation');
       renderRuns('home-automate-sessions', automateSessions(), 'automate');
     }
@@ -730,7 +855,7 @@
       setVisible(value) {
         const wasVisible = state.visible;
         state.visible = value;
-        $('project-home').hidden = !value;
+        showHome(value);
         updateTabSelection();
         updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
         loadIssuesFrame();

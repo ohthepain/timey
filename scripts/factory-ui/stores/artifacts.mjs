@@ -232,6 +232,10 @@ function s3Transfer(attempts, bytesRead = 0, bytesWritten = 0) {
   return { attempts, bytesRead, bytesWritten };
 }
 
+function conditionalPutConflict(error) {
+  return [409, 412].includes(error.$metadata?.httpStatusCode);
+}
+
 class S3Artifacts extends ArtifactStore {
   #coordinationBodies = new Map();
   #coordinationBytes = 0;
@@ -249,9 +253,10 @@ class S3Artifacts extends ArtifactStore {
     this.registerUpload = options.registerUpload;
     this.withUpload = options.withUpload;
   }
-  async send(command, cached) {
+  async send(command, { cached, conflictReadback = false } = {}) {
     const operation = command.constructor.name.replace(/Command$/, '');
-    const record = beginActivity('s3', operation, { project: this.projectId, store: this.id });
+    const s3Kind = conflictReadback ? 'conflict-readback' : undefined;
+    const record = beginActivity('s3', operation, { project: this.projectId, store: this.id, s3Kind });
     let metadata;
     try {
       const result = await this.client.send(command);
@@ -265,7 +270,10 @@ class S3Artifacts extends ArtifactStore {
         record('Completed', s3Transfer(attempts || 1));
         return cached;
       }
-      record('Failed', s3Transfer(attempts));
+      record('Failed', {
+        ...s3Transfer(attempts),
+        s3Kind: operation === 'PutObject' ? (conditionalPutConflict(error) ? 'put-conflict' : 'put-failure') : s3Kind,
+      });
       throw error;
     }
   }
@@ -450,19 +458,19 @@ class S3Artifacts extends ArtifactStore {
         })
       );
     } catch (error) {
-      if (![409, 412].includes(error.$metadata?.httpStatusCode)) throw error;
-      return verified(ref, await this.read(ref));
+      if (!conditionalPutConflict(error)) throw error;
+      return verified(ref, await this.read(ref, { conflictReadback: true }));
     }
     if (verify) verified(ref, await this.read(ref));
   }
-  async read(ref) {
-    return (await this.readObject(this.objectKey(ref))).body;
+  async read(ref, options) {
+    return (await this.readObject(this.objectKey(ref), options)).body;
   }
   async readVerified(ref) {
     if (ref.purpose !== 'coordination' || ref.bytes > S3Artifacts.#cacheByteLimit) return super.readVerified(ref);
     const key = this.objectKey(ref);
     const cached = this.#coordinationBodies.get(key);
-    const result = await this.readObject(key, cached);
+    const result = await this.readObject(key, { cached });
     const body = verified(ref, result.body);
     if (!result.etag || result.etag === '*') return body;
     this.rememberCoordinationBody(key, result === cached ? cached : { etag: result.etag, body: Buffer.from(body) });
@@ -480,11 +488,12 @@ class S3Artifacts extends ArtifactStore {
       entries.delete(oldest);
     }
   }
-  async readObject(Key, cached) {
+  async readObject(Key, options) {
+    const cached = options?.cached;
     try {
       return await this.send(
         new GetObjectCommand({ Bucket: this.bucket, Key, ...(cached && { IfNoneMatch: cached.etag }) }),
-        cached
+        options
       );
     } catch (error) {
       if (missingS3(error))

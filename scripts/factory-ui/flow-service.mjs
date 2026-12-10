@@ -10,6 +10,7 @@ import { bossBatchAssignable, bossBatchMembershipView } from './boss-batch-membe
 import { visibleQueueBatches } from './boss-batch-outline.mjs';
 import { prepareBatchBranch } from './boss-batch-github.mjs';
 import { BossDelivery, bossContributionForIssue } from './boss-delivery.mjs';
+import { implicitRunRequest } from './boss-run-queue.mjs';
 import { deliveryConnection } from './delivery-connection.mjs';
 import { bossDeliveryConfig } from './boss-checkpoint.mjs';
 import { prepareBatchWorkspace, prepareMissingBatchWorkspace, publishBatchIssue } from './boss-batch-flow.mjs';
@@ -60,17 +61,26 @@ import {
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
 import { fileGeneration } from './file-read-cache.mjs';
 import {
+  individualBossContribution,
   mergedDelivery,
   mergedIssueMessage,
   allowsMergedAction,
   mergedIssueState,
   observedMergeReceipt,
 } from './merged-issue.mjs';
+import { startBackgroundAction } from './server-action-inventory.mjs';
 import { resolutionRequired, resolvedDelivery, resolvedStrategyDelivery } from './issue-resolution.mjs';
 import { pendingIssueMerge } from './flow-merge-state.mjs';
-import { mergeTiming } from './flow-merge-timing.mjs';
+import { confirmedMergeOutcome, mergeTiming, withMergeOutcome } from './flow-merge-timing.mjs';
+import { mergeTimingReport } from './merge-timing-ui.mjs';
 import { mergeRepairHistory } from './merge-repair-history.mjs';
-import { confirmedBossBatchMerge, finishSavedMerge, recoverDisconnectedMerge } from './flow-merge-recovery.mjs';
+import {
+  confirmAttemptFinish,
+  confirmedBossBatchMerge,
+  finishSavedMerge,
+  readAttemptFinish,
+  recoverDisconnectedMerge,
+} from './flow-merge-recovery.mjs';
 import { abortPendingMerge, pendingBranchDecision } from './flow-update-branch.mjs';
 import { BranchRepairs } from './branch-repair.mjs';
 import { observeDisconnectedFlow } from './flow-reconciliation.mjs';
@@ -296,6 +306,7 @@ function contributionIssues(contributions) {
 
 const hiddenRepoFolders = new Set(['.git', '.issues', 'node_modules', '.next', '.turbo', 'coverage', 'dist', 'build']);
 const confirmationBlocks = new Set(['close', 'delete-worktree']);
+const autoplayEndBlocks = new Set(['close', 'retro', 'cleanup']);
 
 const branchActions = new Set([
   'abort-merge',
@@ -1079,7 +1090,8 @@ class IssueFlows {
   }
   async executionQueues() {
     const queue = this.runCapacity.queue();
-    if (!queue || this.service.storeStatus?.unavailable) return { runRequests: new Map(), mergeTargets: new Map() };
+    if (!queue || this.service.storeStatus?.unavailable)
+      return { runCapacity: null, runRequests: new Map(), mergeTargets: new Map() };
     const repository = bossDeliveryConfig(this.service.root)?.repository.toLowerCase();
     const [run, targets] = await Promise.all([
       queue.read().catch(() => undefined),
@@ -1092,7 +1104,10 @@ class IssueFlows {
           }),
     ]);
     return {
-      runRequests: new Map(run?.entries.map((entry) => [entry.issueId, entry])),
+      runCapacity: runCapacityUsage(run),
+      runRequests: new Map(
+        run?.entries.filter((entry) => !implicitRunRequest(entry)).map((entry) => [entry.issueId, entry])
+      ),
       mergeTargets: new Map((targets || []).map((target) => [target.branch, target])),
     };
   }
@@ -1299,7 +1314,12 @@ class IssueFlows {
         observedFlow && this.observer.observe(observedFlow, { refresh, backgroundRemote: selectedOnly }),
         this.executionQueues(),
       ]);
-    queues.headerBatches = await this.visibleHeaderBatches(queues, visibleIssues, issues);
+    const queued = bossQueuedIssues(queues);
+    queues.headerBatches = await this.visibleHeaderBatches(
+      queues,
+      visibleIssues.filter(({ id }) => queued.has(id)),
+      issues
+    );
     const badgeIndex = issueBadgeIndex(annotations, [...issues, ...this.groups.archivedGroups()], incoming);
     const index = this.indexRows(visibleIssues, {
       id,
@@ -1333,6 +1353,8 @@ class IssueFlows {
       catalog,
       catalogErrors,
       issues: index,
+      queuedIssueIds: [...queued],
+      runCapacity: queues.runCapacity,
     };
     if (!requestOnly) {
       try {
@@ -1756,8 +1778,24 @@ class IssueFlows {
   }
   async file(id, path, artifactId, options) {
     if (artifactId) {
-      const { path: retainedPath } = await this.openArtifact(this.read(this.selected(id)), artifactId);
-      return readShownFile(this.service.root, retainedPath, options);
+      const flow = this.read(this.selected(id));
+      const artifact = await this.openArtifact(flow, artifactId);
+      const file = readShownFile(this.service.root, artifact.path, { ...options, sha256: artifact.sha256 });
+      if (artifact.label !== 'Merge timing') return file;
+      const report = mergeTimingReport(file.content, artifact.attemptId);
+      if (!report) return file;
+      const block = [...flow.blocks, ...(flow.retiredBlocks ?? [])].find(({ id }) => id === artifact.blockId);
+      const attempt = block?.attempts.find(({ id }) => id === artifact.attemptId);
+      if (!attempt) return file;
+      const outcome = await confirmedMergeOutcome(this.service.projectStores, id, attempt);
+      return {
+        ...file,
+        mergeTiming: withMergeOutcome(
+          { ...report, endedAt: attempt.endedAt ?? report.endedAt },
+          attempt.mergeTimingTail,
+          outcome
+        ),
+      };
     }
     const root = this.fileRoot(id);
     const retained = await openProjectEvidence(this.service, id, path);
@@ -1770,7 +1808,7 @@ class IssueFlows {
     const retained = await openProjectEvidence(this.service, id, path, sha256);
     return readShownFile(root, retained ?? path, { sha256 });
   }
-  async manualClosureArtifact(id, revision) {
+  async manualClosureArtifact(id, revision, { replayBossProof } = {}) {
     await this.requireResolved(id);
     const issue = this.selected(id);
     const children = groupChildren(issue);
@@ -1786,9 +1824,34 @@ class IssueFlows {
       );
     assertCurrent();
     const proofFlow = await this.hydrateClosureProof(issue, flow);
-    const artifact = await manualFlowClosureArtifact(this.service, issue, proofFlow, this.deliveryOptions);
+    const artifact = await this.reviewManualClosureArtifact(issue, proofFlow, replayBossProof);
     assertCurrent();
     return artifact;
+  }
+  async reviewManualClosureArtifact(issue, flow, replayBossProof) {
+    const review = () => manualFlowClosureArtifact(this.service, issue, flow, this.deliveryOptions, replayBossProof);
+    if (!replayBossProof || !individualBossContribution(flow)) return review();
+    const service = this.service;
+    const task = {
+      ...startBackgroundAction('boss-close-proof', issue.id, 'Check delivered Boss proof', issue.title),
+      issueId: issue.id,
+      outputHref: `/?issue=${encodeURIComponent(issue.id)}`,
+    };
+    service.issueStorageTasks ||= new Set();
+    requireThat(
+      ![...service.issueStorageTasks].some(({ id }) => id === task.id),
+      'Delivered proof is already being checked.'
+    );
+    service.serverControl?.allowNewBlock?.();
+    service.ownServer();
+    service.issueStorageTasks.add(task);
+    service.flowChanges?.notify('actions');
+    try {
+      return await review();
+    } finally {
+      service.issueStorageTasks.delete(task);
+      service.flowChanges?.notify('actions');
+    }
   }
   cleanupContext(id) {
     const issue = this.selected(id);
@@ -1923,11 +1986,8 @@ class IssueFlows {
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
+    const proofReason = closureProofReason(input, groupProof, outstanding, proofConfirmation);
     if (proofConfirmation) return { closureReview: proofConfirmation };
-    requireThat(
-      !outstanding.length || (!input.automatic && input.closeWithUnresolvedProof === true),
-      'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
-    );
     const branches = (input.cleanup?.selectedResources || []).filter((item) =>
       ['local-branch', 'remote-branch'].includes(item.kind)
     );
@@ -1940,7 +2000,7 @@ class IssueFlows {
         groupProof: {
           ...groupProof,
           ...(outstanding.length && {
-            proofDecision: { resolution, reason: input.reason?.trim() || null },
+            proofDecision: { resolution, reason: proofReason },
           }),
         },
       }),
@@ -2392,8 +2452,7 @@ class IssueFlows {
       blockedBlock = next;
       if (this.autoplay.get(issueId)?.mode !== 'playing') return;
       if (!next) return await this.finishGitHubRoute(issue, 'Flow complete');
-      if (['close', 'retro', 'cleanup'].includes(next.kind))
-        return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
+      if (autoplayEndBlocks.has(next.kind)) return await this.finishGitHubRoute(issue, 'Close the issue when ready.');
       const status = latestCurrentAttempt(next)?.status;
       const needsRetry = ['failed', 'blocked', 'stopped'].includes(status);
       if (needsRetry && !retry)
@@ -2924,7 +2983,8 @@ class IssueFlows {
     if (!['playing', 'waiting'].includes(playback?.mode)) {
       const runId = assignment?.runId ?? playback?.runId ?? randomUUID();
       const claim = await this.githubClaims.acquire(issue, runId, 'route');
-      if (['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode)) return this.view(issue.id);
+      const current = this.autoplay.get(issue.id);
+      if (['playing', 'waiting'].includes(current?.mode)) return this.view(issue.id);
       if (!assignment) this.service.fixer?.control(issue.id, 'play');
       this.autoplay.set(issue.id, { mode: 'playing', runId: claim?.runId ?? runId });
       if (this.runCapacity.queue()) await this.advanceAutoplay(issue.id, true);
@@ -4524,21 +4584,30 @@ class IssueFlows {
     this.active.set(issue.id, owned);
     let githubClaim;
     const previousClaim = this.githubClaims.local(issue);
+    const previous = latestCurrentAttempt(block);
     try {
-      githubClaim = await this.githubClaims.acquire(issue, attempt.id, 'block');
-      if (githubClaim) attempt.githubRunId = githubClaim.runId;
-      await prepareMissingBatchWorkspace(this.service, flow, block.kind);
       if (block.kind === 'merge') {
         owned.timing = mergeTiming(
           join(this.service.root, '.issues/factory-ui/flow-evidence', attempt.id),
           attempt,
           undefined,
-          latestCurrentAttempt(block)
+          previous
         );
         owned.timing.mark('attempt-entry', { targetBranch: deliveryTarget(flow).branch });
         const slot = this.runCapacity.slots.get(issue.id);
         if (slot?.blockId === block.id) owned.timing.runDispatch(slot);
       }
+      const prepare = async () => {
+        githubClaim = await this.githubClaims.acquire(issue, attempt.id, 'block');
+        if (githubClaim) attempt.githubRunId = githubClaim.runId;
+        await prepareMissingBatchWorkspace(this.service, flow, block.kind);
+      };
+      if (owned.timing)
+        await owned.timing.measure('attempt-preparation', undefined, async () => {
+          owned.timing.restorePrevious(await this.retainedMergeTiming(issue.id, previous));
+          await prepare();
+        });
+      else await prepare();
       const admit = owned.timing?.begin('flow-admission');
       const blocker = retryingBlocker(flow, block, route);
       if (blocker) attempt.retryingBlocker = blocker;
@@ -4593,6 +4662,18 @@ class IssueFlows {
         });
       this.active.delete(issue.id);
       throw error;
+    }
+  }
+  async retainedMergeTiming(issueId, attempt = {}) {
+    const evidence = attempt.evidence?.findLast(({ key }) => key === 'mergeTiming');
+    if (!evidence?.sha256) return;
+    try {
+      const { path, sha256 } = evidence;
+      const retained = await openProjectEvidence(this.service, issueId, path, sha256);
+      const file = readShownFile(this.service.root, retained ?? path, { sha256 });
+      return mergeTimingReport(file.content, attempt.id);
+    } catch {
+      // The timing recorder can still use the previous runner's local checkpoint.
     }
   }
   attemptMetadata(block, run) {
@@ -5069,15 +5150,8 @@ class IssueFlows {
     const operationId = 'finish-' + owner.attemptId;
     for (;;) {
       try {
-        const receipt = await stores.coordination.get('operations/' + encodeURIComponent(operationId));
-        if (receipt?.value.status === 'confirmed') {
-          requireThat(
-            sameOwner(receipt.value.input.owner, owner),
-            'The confirmed attempt belongs to a different owner.'
-          );
-          await stores.refresh({ issueIds: [issue.id] });
-          return;
-        }
+        const receipt = await readAttemptFinish(stores, owner);
+        if (receipt?.status === 'confirmed') return await confirmAttemptFinish(stores, this.store, owner, receipt);
         requireThat(
           !assignment || !this.service.fixer?.isHeld(assignment.id),
           'The operator paused or stopped this run.'
@@ -5090,6 +5164,7 @@ class IssueFlows {
           'The operator paused or stopped this run.'
         );
         for (const command of await stores.commands(owner)) await stores.acknowledgeStop(owner, command.id);
+        if (receipt) return await confirmAttemptFinish(stores, this.store, owner, receipt);
         await this.commitAttemptOutcome(owner, outcome, operationId);
         await stores.refresh({ issueIds: [issue.id] });
         return;
@@ -5747,6 +5822,20 @@ class IssueFlows {
     this.executor.close();
   }
 }
+function closureProofReason(input, groupProof, outstanding, confirmation) {
+  if (!outstanding.length) return null;
+  requireThat(
+    confirmation || (!input.automatic && input.closeWithUnresolvedProof === true),
+    'Review the outstanding child proof and explicitly confirm closing with it unresolved.'
+  );
+  const reason = typeof input.reason === 'string' ? input.reason.trim() || null : null;
+  requireThat(
+    groupProof.kind !== 'boss-batch' || reason,
+    'Enter a reason for closing the Boss batch with outstanding child proof.'
+  );
+  return reason;
+}
+
 function addGitHubContext(attempt, context, resumed = false) {
   const report = attempt.details.find(({ key }) => key === 'report');
   if (report && typeof report.value === 'string') {
@@ -5794,6 +5883,16 @@ function visibleBossContribution(batch, issues) {
 
 function killableBossBatch(batch) {
   if (batch && !batch.delivery && !batch.closed) return { id: batch.id };
+}
+
+function bossQueuedIssues({ runRequests, mergeTargets }) {
+  const merges = [...mergeTargets.values()].flatMap(({ queue }) => queue.map(({ issue }) => issue));
+  return new Set([...runRequests.keys(), ...merges]);
+}
+
+function runCapacityUsage(run) {
+  if (!run) return null;
+  return { limit: run.limit, granted: run.entries.filter(({ state }) => state === 'granted').length };
 }
 
 function issueExecutionStatus({ issue, row, flow, delivered, contribution, run, merge }) {
