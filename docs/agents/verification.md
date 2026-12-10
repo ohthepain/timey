@@ -2504,7 +2504,9 @@ Boss batch reports follow each contribution's final receipt back to the recorded
 repair attempt and turn. Close saves the contribution receipt and the enclosing
 batch receipt with their separate candidate identities. Retro follows those same
 links, including legacy Close records, and retains the triggering failure, repair
-diff and replay with their original revisions. Receipt or attachment gaps retain
+diff and replay with their original revisions. The repair log export lists each
+turn once per attempt and retains the related issue IDs and distinct log references.
+Receipt or attachment gaps retain
 the recorded digest and a reason. Contribution timing uses the saved slot wait
 and PR merge timestamps. Missing boundaries leave the corresponding interval
 unknown.
