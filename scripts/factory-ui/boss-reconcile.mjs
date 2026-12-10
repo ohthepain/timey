@@ -1,5 +1,5 @@
 import { deliveryOutcomeWrite, recordDeliveryMessage, recordQueueMessage } from './boss-chat.mjs';
-import { reconcileBossEntry } from './boss-delivery.mjs';
+import { pauseDisconnectedBossEntry, reconcileBossEntry } from './boss-delivery.mjs';
 import { lookupFlowPR } from './flow-delivery.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { reconcileStoppedBossWrite } from './flow-merge.mjs';
@@ -110,10 +110,26 @@ function closedEntrySummary(issue, write, name) {
   return name + ' was closed. I released its merge queue entry.';
 }
 
-export async function reconcileBossQueue(boss, target, stores, provider, onError) {
+async function reconcileDisconnectedContribution(boss, entry, write, localAttemptActive) {
+  const canPause = [localAttemptActive, !entry.batchFinal, !write, ['active', 'waiting'].includes(entry.state)].every(
+    Boolean
+  );
+  if (!canPause) return;
+  const claim = await boss.store.get('claims/' + entry.issue);
+  const localClaim = [claim?.value.runnerId === boss.store.runnerId, claim?.value.attemptId === entry.attempt].every(
+    Boolean
+  );
+  if (!localClaim || localAttemptActive(entry)) return;
+  await pauseDisconnectedBossEntry(boss, entry, claim);
+  return true;
+}
+
+export async function reconcileBossQueue(boss, target, stores, provider, onError, localAttemptActive) {
   for (const entry of target.queue) {
     try {
-      await reconcileEntry(boss, entry, target.writes[entry.attempt], stores, provider);
+      const write = target.writes[entry.attempt];
+      if (!(await reconcileDisconnectedContribution(boss, entry, write, localAttemptActive)))
+        await reconcileEntry(boss, entry, write, stores, provider);
     } catch (error) {
       onError(error);
     }

@@ -490,6 +490,12 @@ checks the saved batch and its GitHub PR before releasing the claim. An
 unresolved PR outcome or an operator hold keeps the claim in place. Recovery
 does not start Merge. Retry uses the saved block and its existing approvals.
 
+After a local restart, Boss pauses a contribution's delivery queue entry if
+the exact issue claim belongs to this runner, the attempt is no longer active,
+and Boss has no saved GitHub write for it. Other contributions can take the
+slot. The paused entry keeps its queue position for Retry, and the issue claim
+still requires explicit ownership recovery.
+
 Local Stop remains available during a storage outage. Remote Stop stays requested
 until the owning runner confirms cancellation. Neither an elapsed timeout nor a
 Stop request releases ownership by itself.
