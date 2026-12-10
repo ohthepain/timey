@@ -336,7 +336,8 @@ the batch when its final Merge takes the delivery slot, freezing membership
 and proof. Each batch delivers against the current target independently. An issue
 is **Integrated** once its PR lands on this branch and **Delivered** once
 the verified batch PR lands on the managed target. The batch issue keeps
-the final PR, delivery receipt, and Retro in the Boss folder.
+the final PR, delivery receipt, and Retro in the Boss folder. Its issue type is
+**Boss Batch** and its flow is Request, Merge, and Close.
 
 **Killed Boss batch**:
 A batch whose delivery the operator ended. It retains its membership and

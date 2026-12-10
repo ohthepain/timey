@@ -3940,9 +3940,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const definition = state.index.catalog.find((entry) => entry.id === (block.definition ?? block.kind));
     const open = state.view.issue.status !== 'closed';
     const disabled = open ? '' : ' disabled';
-    const suggestedType = values.fields?.type || flow.routeType;
+    const suggestedType = flow.bossBatch ? 'boss-batch' : values.fields?.type || flow.routeType;
     const selectedType = values.confirmedType || '';
-    const types = { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
+    const types = flow.bossBatch
+      ? { 'boss-batch': 'Boss Batch' }
+      : { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
     const type = `<label class="field">Issue type<select name="confirmedType" data-field="confirmedType"${disabled}><option value="">Suggested type (${escape(types[suggestedType])})</option>${Object.entries(
       types
     )
@@ -5308,7 +5310,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const key = draftKey();
     const values = new FormData(event.target);
     const wording = String(values.get('wording') || '');
-    toast('Clarifying the request…');
+    toast(state.view.flow.bossBatch ? 'Saving the Boss Batch request…' : 'Clarifying the request…');
     const result = await action('request', {
       wording,
       type: values.get('confirmedType'),

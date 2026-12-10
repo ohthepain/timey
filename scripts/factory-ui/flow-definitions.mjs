@@ -8,7 +8,8 @@ import { withoutBlock } from './flow-block-data.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { validBlockSkillName } from './skills.mjs';
 
-export const issueTypes = ['bug', 'feature', 'investigation'];
+export const requestIssueTypes = ['bug', 'feature', 'investigation'];
+export const issueTypes = [...requestIssueTypes, 'boss-batch'];
 const bundled = systemFlowDirectory();
 const bundledDefinitions = join(bundled, 'definitions');
 const customDirectory = 'user/flow/definitions';
@@ -172,7 +173,10 @@ function readDefaults(root) {
 let builtinFlows;
 export function bundledFlow(type) {
   builtinFlows ??= readFlowDefinitions().entries;
-  return builtinFlows.find((entry) => entry.issueTypes.includes(type)) ?? builtinFlows[0];
+  return (
+    builtinFlows.find((entry) => entry.issueTypes.includes(type)) ??
+    builtinFlows.find((entry) => entry.id === 'delivery')
+  );
 }
 
 export function readFlowDefinitions(root, catalog) {

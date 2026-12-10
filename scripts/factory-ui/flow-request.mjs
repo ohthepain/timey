@@ -5,7 +5,7 @@ import { digest, requireThat } from './common.mjs';
 import { redactValue } from './activity.mjs';
 import { groupChildScopes, groupChildren } from './issue-group.mjs';
 
-import { issueTypes } from './flow-definitions.mjs';
+import { requestIssueTypes } from './flow-definitions.mjs';
 
 export function requestGroupDetails(issue, block) {
   if (block.kind !== 'request') return [];
@@ -53,8 +53,8 @@ function requestSchema(values, investigative, details) {
   const confirmedType = details.find(({ key }) => key === 'confirmedType')?.value;
   const compatibleTypes =
     investigative === undefined
-      ? issueTypes
-      : issueTypes.filter((type) => (type === 'investigation') === investigative);
+      ? requestIssueTypes
+      : requestIssueTypes.filter((type) => (type === 'investigation') === investigative);
   const allowedTypes = compatibleTypes.includes(confirmedType) ? [confirmedType] : compatibleTypes;
   return {
     type: 'object',
@@ -68,7 +68,7 @@ function requestSchema(values, investigative, details) {
 
 function clarifiedFields(output, schema, values) {
   const fields = redactValue(JSON.parse(output));
-  requireThat(issueTypes.includes(fields.type), 'Request clarification is missing a valid issue type.');
+  requireThat(requestIssueTypes.includes(fields.type), 'Request clarification is missing a valid issue type.');
   requireThat(
     schema.properties.type.enum.includes(fields.type),
     'Request clarification must preserve the master’s work type or confirmed issue type and honor the Investigate annotation.'

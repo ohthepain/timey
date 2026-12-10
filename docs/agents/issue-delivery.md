@@ -18,6 +18,9 @@ before its first push and PR. The contribution PR opens against the
 integration branch. The final batch PR delivers the combined work to the
 configured destination. The batch issue uses the same PR dropdown for each
 contribution and for its own delivery PR once it exists.
+Boss creates the batch issue with the **Boss Batch** issue type and its Request,
+Merge, and Close flow. To restore that flow on an existing batch, open
+**Request**, set **Issue type** to **Boss Batch**, and select **Save changes**.
 Open the batch issue to see **Included issues**. The section lists the complete
 recorded membership with each issue's display number, title, and issue page link.
 Boss saves each contribution's receipt requirements when the PR lands. The
