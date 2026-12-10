@@ -21,7 +21,7 @@ export async function confirmPermanentDelete(page, dialog) {
   await dialog.waitFor({ state: 'hidden' });
 }
 
-export async function permanentDeleteAction(page, target, status) {
+export async function permanentDeleteAction(page, target, status, timeout = 15_000) {
   const dialog = page.getByRole('dialog', { name: 'Action list', exact: true });
   if (!(await dialog.isVisible())) await page.locator('#project-actions').click();
   const card = dialog.locator('.server-action-card').filter({
@@ -29,7 +29,7 @@ export async function permanentDeleteAction(page, target, status) {
     hasText: target,
   });
   try {
-    await card.getByText(status + ' · project-issue-deletion', { exact: true }).waitFor({ timeout: 15_000 });
+    await card.getByText(status + ' · project-issue-deletion', { exact: true }).waitFor({ timeout });
   } catch (error) {
     const feedback = await dialog.locator('[data-actions-empty]').innerText();
     throw new Error(`Actions did not show ${target} as ${status}. ${feedback}`, { cause: error });

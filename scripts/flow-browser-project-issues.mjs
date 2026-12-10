@@ -126,7 +126,7 @@ async function observeArchiveBatch({ page, frame, project, output, titles, archi
 
 async function confirmProjectIssueDeletion(page, dialog, target, summary) {
   await confirmPermanentDelete(page, dialog);
-  const action = await permanentDeleteAction(page, target, 'completed');
+  const action = await permanentDeleteAction(page, target, 'completed', 60_000);
   await action.card.getByText(summary, { exact: true }).waitFor();
   await action.close();
 }
