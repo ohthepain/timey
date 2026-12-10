@@ -3140,6 +3140,86 @@ test('Merge runs focused compatibility checks on the combined candidate before p
   assert.equal(result.result.revision, 'actual-merge');
 });
 
+test('Merge blocks on the actual phase of a saved Work checkpoint replay', async (t) => {
+  const replay = 'Boss Close preparation passes Fallow';
+  const formatting = 'START format-changed: vp fmt --check source.txt\n';
+  const fallow = 'PASS format-changed: format-changed.log\nSTART fallow: fallow audit\n';
+  const fixtures = [
+    {
+      phase: 'changed-file formatting',
+      outcome: 'failed',
+      output: formatting + 'FAIL format-changed: format-changed.log\nFix changed-file formatting.\n',
+    },
+    {
+      phase: 'affected compatibility',
+      outcome: 'was interrupted',
+      output:
+        formatting +
+        fallow +
+        'PASS fallow: fallow.log\nSTART affected-compatibility: node scripts/pr-repair-tests.mjs --affected\n' +
+        'Interrupted while running:\n\nVerification cancelled. No remaining checks were started.\n',
+    },
+    {
+      phase: 'Fallow',
+      outcome: 'failed',
+      output: formatting + fallow + 'FAIL fallow: fallow.log\nFallow found an unused export.\n',
+    },
+  ];
+  for (const { phase, outcome, output } of fixtures) {
+    await t.test(`${phase} ${outcome}`, async (t) => {
+      let logPath;
+      const f = mergeFixture(t, {
+        browser({ command, args, log }) {
+          assert.deepEqual([command, ...args], replayCommand);
+          logPath = log;
+          writeFileSync(log, output);
+          throw Object.assign(Error('The saved checkpoint exited unsuccessfully.'), { exitCode: 1 });
+        },
+      });
+      await f.run('understand');
+      const { checkout, base } = f.flow.workspace;
+      const replayCommand = ['node', 'scripts/verify.mjs', '--work-checks', '--base', base];
+      const manifest = '.github/pr-repair-tests/boss-close-fallow-checkpoint.json';
+      mkdirSync(dirname(join(checkout, manifest)), { recursive: true });
+      writeFileSync(join(checkout, manifest), JSON.stringify({ version: 2, name: replay, command: replayCommand }));
+      f.git('-C', checkout, 'add', manifest);
+      f.git('-C', checkout, 'commit', '-qm', 'Save the Work checkpoint replay');
+      f.advanceTarget();
+
+      const phaseMessage = `Work checkpoint phase ${phase} ${outcome}.`;
+      function assertDiagnostic(message) {
+        assert.ok(message.includes(replay), message);
+        assert.ok(message.includes(phaseMessage), message);
+        assert.ok(message.includes('Retained replay log'), message);
+        assert.ok(message.includes(logPath), message);
+      }
+
+      await assert.rejects(f.run('merge'), (error) => {
+        assertDiagnostic(error.message);
+        const retained = error.evidence.find(({ path }) => path === logPath);
+        assert.ok(retained, 'The Merge blocker retains the replay log.');
+        assert.equal(readFileSync(retained.path, 'utf8'), output);
+        assert.equal(retained.sha256, digest(output));
+        return true;
+      });
+      const repairRequests = f.calls
+        .filter(({ method }) => method === 'turn')
+        .map(({ prompt }) => JSON.parse(prompt))
+        .filter(({ failure }) => failure);
+      assert.equal(repairRequests.length, 1);
+      const [repair] = repairRequests;
+      assertDiagnostic(repair.failure);
+      const [{ log }] = repair.failedChecks;
+      assert.equal(readFileSync(log, 'utf8'), output);
+      assert.ok(repair.evidence.some(({ path, originalPath }) => path === log && originalPath === logPath));
+      assert.deepEqual(f.observations, []);
+      t.diagnostic(
+        JSON.stringify({ replay, phase: phaseMessage, replayLogSha256: digest(output), mergeBlocked: true })
+      );
+    });
+  }
+});
+
 test('Merge gates the candidate push on a saved repair check and then waits for required GitHub CI', async (t) => {
   const { inspectReadiness } = await import('./factory-ui/strategy-readiness.mjs');
   const manifest = '.github/pr-repair-tests/factory-refresh-startup.json';
@@ -4910,6 +4990,96 @@ test('Merge stops when repairs cycle back to the same failing source tree', asyn
   assert.equal(repairs, 2);
 });
 
+for (const retrieval of ['job API', 'run fallback']) {
+  test('Merge repair receives readable terminal-formatted logs via the ' + retrieval, async (t) => {
+    const direct = retrieval === 'job API';
+    const assertion = 'AssertionError: expected 2, received 1';
+    const formatted = '\x1b[31mAssertionError:\x1b[0m expected \x1b[1m2\x1b[0m, received 1';
+    const job = {
+      id: 89,
+      run_id: 77,
+      run_attempt: 2,
+      name: 'Non-browser tests (1/3)',
+      status: 'completed',
+      conclusion: 'failure',
+    };
+    const url = 'https://github.com/test/fixture/actions/runs/77/job/89';
+    let revision;
+    let repaired = false;
+    const f = mergeFixture(t, {
+      onReady() {
+        if (repaired) return;
+        throw Object.assign(Error('Failed checks: ' + job.name), {
+          code: 'ci-failure',
+          earlyVerificationFailure: direct,
+          githubChecks: [{ name: job.name, detailsUrl: url }],
+        });
+      },
+      async github(args) {
+        switch (args[1]) {
+          case 'graphql':
+            return JSON.stringify({ data: { repository: { pullRequest: {} } } });
+          case 'repos/test/fixture/actions/runs/77':
+            return JSON.stringify({ head_sha: revision, run_attempt: job.run_attempt });
+          case 'repos/test/fixture/actions/jobs/89':
+            return JSON.stringify({ ...job, head_sha: revision });
+          case 'repos/test/fixture/actions/jobs/89/logs':
+            assert.ok(direct);
+            if (!args.includes('--allow-escape-sequences'))
+              throw Error(
+                'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway'
+              );
+            return formatted;
+          case 'download':
+            throw Error('No verification artifact was uploaded.');
+          case 'view':
+            assert.ok(!direct);
+            assert.equal(args[2], '77');
+            assert.equal(args[args.indexOf('--attempt') + 1], '2');
+            assert.ok(args.includes('--log-failed'));
+            return formatted;
+          default:
+            assert.fail('Unexpected GitHub operation: ' + args.join(' '));
+        }
+      },
+    });
+    await f.run('understand');
+    const { checkout } = f.flow.workspace;
+    const git = (...args) => f.git('-C', checkout, ...args);
+    revision = git('rev-parse', 'HEAD');
+    const turn = f.connection.turn.bind(f.connection);
+    f.connection.turn = async (...args) => {
+      const input = JSON.parse(args[2]);
+      assert.equal(input.failedRevision, revision);
+      assert.deepEqual(input.ciRuns, [
+        { head: revision, runId: '77', attempt: 2, checks: [{ name: job.name, runId: '77', jobId: '89', url }] },
+      ]);
+      const [log] = input.evidence;
+      const output = readFileSync(log.path, 'utf8');
+      assert.equal(output, assertion);
+      assert.equal(readFileSync(log.originalPath, 'utf8'), assertion);
+      assert.equal(digest(output), log.sha256);
+      assert.deepEqual(input.failedChecks, []);
+      t.diagnostic(
+        JSON.stringify({
+          retrieval,
+          failedRevision: input.failedRevision,
+          ciRuns: input.ciRuns,
+          output,
+          sha256: log.sha256,
+        })
+      );
+      writeFileSync(join(checkout, 'source.txt'), 'Repair the failed CI assertion.\n');
+      git('commit', '-am', 'Repair failed assertion');
+      repaired = true;
+      return turn(...args);
+    };
+    const result = await f.run('merge');
+    assert.equal(result.result.revision, 'actual-merge', result.summary);
+    assert.ok(repaired);
+  });
+}
+
 test('GitHub repair evidence rejects a run for another commit', async (t) => {
   const { retainGitHubFailure } = await import('./factory-ui/flow-ci-evidence.mjs');
   const f = fixture(t);
@@ -4956,7 +5126,7 @@ test('GitHub repair retains failed job output when verification artifacts are un
     ],
   };
   await retainGitHubFailure(provider, error, 'expected', f.root);
-  assert.match(readFileSync(error.evidence[0].path, 'utf8'), /CI test failed before evidence upload/);
+  assert.equal(readFileSync(error.evidence[0].path, 'utf8'), 'AssertionError: CI test failed before evidence upload.');
   assert.deepEqual(
     error.githubRuns.map(({ head, runId, attempt, checks }) => [
       head,
@@ -5000,6 +5170,7 @@ test('Merge collects a completed shard log before its Verify run finishes', asyn
         case 'repos/test/fixture/actions/jobs/89':
           return JSON.stringify(job);
         case 'repos/test/fixture/actions/jobs/89/logs':
+          assert.equal(job.run_attempt, 2, 'Never fetch a log for an older run attempt.');
           return 'AssertionError: the Work attempt had not started.';
         case 'download':
           downloadedArtifact = args[args.indexOf('--name') + 1];
@@ -5015,10 +5186,13 @@ test('Merge collects a completed shard log before its Verify run finishes', asyn
   };
   await retainGitHubFailure(provider, error, 'expected', f.root);
   assert.equal(downloadedArtifact, 'verification-suite-non-browser-1-2');
-  assert.match(readFileSync(error.evidence[0].path, 'utf8'), /Work attempt had not started/);
+  assert.equal(readFileSync(error.evidence[0].path, 'utf8'), 'AssertionError: the Work attempt had not started.');
   assert.equal(error.githubRuns[0].checks[0].jobId, '89');
   job.run_attempt = 1;
-  await assert.rejects(retainGitHubFailure(provider, error, 'expected', f.root), /current candidate and run attempt/);
+  const stale = { earlyVerificationFailure: true, githubChecks: error.githubChecks };
+  await assert.rejects(retainGitHubFailure(provider, stale, 'expected', f.root), /current candidate and run attempt/);
+  assert.equal(stale.evidence, undefined);
+  t.diagnostic('Run 77 attempt 2 rejected job 89 from attempt 1 before downloading its log.');
 });
 
 test('Merge retries temporary readiness failures before merging', async (t) => {
