@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 const script = fileURLToPath(new URL('./factory-source-bundle.sh', import.meta.url));
 
 function git(cwd, ...args) {
-  return execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' }).toString().trim();
+  return execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+    .toString()
+    .trim();
 }
 
 function history(t) {
