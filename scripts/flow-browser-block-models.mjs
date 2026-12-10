@@ -9,16 +9,22 @@ async function chooseModel(page, current, next, poll) {
   const picker = page.locator('select[name="model"][data-field="model"]');
   const control = picker.locator('..');
   assert.equal(await control.locator('span').textContent(), current);
-  const opened = () => picker.evaluate((select) => select.matches(':open'));
-  await poll(
-    async () => {
-      if (await opened()) return true;
-      await picker.click();
-      return opened();
-    },
-    Boolean,
-    'The native model picker did not open.'
-  );
+  const observation = await picker.evaluateHandle((select) => {
+    const state = { opened: false, frame: 0 };
+    const observe = () => {
+      state.opened = select.matches(':open');
+      if (!state.opened) state.frame = requestAnimationFrame(observe);
+    };
+    observe();
+    return state;
+  });
+  try {
+    await picker.click();
+    await poll(() => observation.evaluate(({ opened }) => opened), Boolean, 'The native model picker did not open.');
+  } finally {
+    await observation.evaluate(({ frame }) => cancelAnimationFrame(frame));
+    await observation.dispose();
+  }
   await picker.press('Escape');
   await picker.selectOption(next);
   return picker;

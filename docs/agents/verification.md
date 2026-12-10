@@ -2204,6 +2204,11 @@ Run resolves the blocker. The scenario saves unavailable and recovered
 screenshots. Provider observations and execution results are disposable fixtures;
 this does not establish live model entitlements or output quality.
 
+The `flow-block-models` PR repair check runs storage recovery before the block
+model scenario and reports both results by name. The model scenario verifies
+that a click opens the native picker. It observes the open state during the
+gesture so Chrome can dismiss its popup before Playwright returns from the click.
+
 The PR repair-first step records V8 coverage under `.issues/repair-first-coverage`.
 The early suite's Fallow audit consumes that coverage when the directory exists.
 Verify also includes the replay's available coverage in the report. The parallel
