@@ -282,6 +282,57 @@ async function deliveryRetro(t, blocks, setup = () => ({})) {
   return (key) => JSON.parse(readFileSync(sections[key].path));
 }
 
+test('Retro exports each recorded repair once with all its command logs and its turn link', async (t) => {
+  const attempt = { id: 'merge-attempt', evidence: [] };
+  const threadId = 'repair-thread';
+  const first = { id: 'repair-1', threadId, turnId: 'repair-turn-1' };
+  const second = { id: 'repair-2', threadId, turnId: 'repair-turn-2' };
+  const sections = await deliveryRetro(t, [{ kind: 'merge', attempts: [attempt] }], ({ root }) => {
+    const directory = join(root, '.issues/factory-ui/flow-evidence', attempt.id);
+    const repeated = retroFile(join(directory, 'first.log'), 'First repair command');
+    const extra = retroFile(join(directory, 'extra.log'), 'Extra first repair command');
+    const retry = retroFile(join(directory, 'retry.log'), 'Second repair command');
+    attempt.evidence = [
+      ...[[repeated], [repeated, extra], [repeated]].map((logs, index) => ({
+        ...retroFile(join(directory, `reference-${index}.json`), { logs }),
+        repairTurn: first,
+      })),
+      { ...retroFile(join(directory, 'retry.json'), { logs: [retry] }), repairTurn: second },
+    ];
+    return {
+      codex: {
+        async ready() {},
+        async call(method, params) {
+          assert.equal(method, 'thread/read');
+          assert.equal(params.threadId, threadId);
+          return { thread: { turns: [first, second].map(({ turnId }) => ({ id: turnId })) } };
+        },
+      },
+    };
+  });
+  const repairs = sections('repairs');
+  assert.equal(repairs.length, 2);
+  const threads = sections('threads');
+  const observed = repairs.map(({ attemptId, id, threadId, turnId, logs }) => {
+    const turn = threads.find((thread) => thread.id === threadId)?.turns.find((entry) => entry.id === turnId);
+    assert.ok(turn);
+    assert.ok(turn.attemptIds.includes(attemptId));
+    assert.ok(turn.repairAttemptIds.includes(id));
+    return {
+      attemptId,
+      id,
+      threadId,
+      turnId: turn.id,
+      logs: logs.map(({ path }) => readFileSync(path, 'utf8')),
+    };
+  });
+  assert.deepEqual(observed, [
+    { attemptId: attempt.id, ...first, logs: ['First repair command', 'Extra first repair command'] },
+    { attemptId: attempt.id, ...second, logs: ['Second repair command'] },
+  ]);
+  t.diagnostic(JSON.stringify(observed));
+});
+
 test('Retro recovers an uncertain Merge index and its ordered repair turns without evidence links', async (t) => {
   const id = 'uncertain-attempt';
   const sections = await deliveryRetro(
@@ -559,8 +610,9 @@ test('Retro retains both browser replays on the batch verification commit', asyn
 });
 
 test('Retro and Close retain browser proof on the batch candidate when the full suite ran on the repair', async (t) => {
-  for (const gap of [null, 'different tree', 'missing log', 'altered results']) {
-    await t.test(gap ?? 'verified batch replay', async (t) => {
+  for (const variant of ['mixed revisions', 'different tree', 'missing log', 'altered results']) {
+    await t.test(variant, async (t) => {
+      const gap = variant !== 'mixed revisions';
       const close = { id: 'close-attempt', evidence: [] };
       const merge = { id: 'merge-attempt', status: 'completed' };
       let candidate;
@@ -576,19 +628,26 @@ test('Retro and Close retain browser proof on the batch candidate when the full 
           candidate = { commit: 'batch-commit', tree };
           const delivered = { commit: 'delivery-commit', tree };
           const fullSuite = { tested: { ...candidate, verificationCommit: 'repair-commit' }, merge: delivered };
-          const replayTree = gap === 'different tree' ? 'earlier-tree' : tree;
+          const replayTree = variant === 'different tree' ? 'earlier-tree' : tree;
           const results = retroFile(join(directory, 'results.json'), {
             passed: true,
             candidate: { revision: candidate.commit, tree: replayTree, clean: true },
           });
           const log = retroFile(join(directory, 'browser.log'), 'Focused batch replay passed.');
-          if (gap === 'missing log') rmSync(log.path);
-          if (gap === 'altered results') writeFileSync(results.path, '{}');
+          if (variant === 'missing log') rmSync(log.path);
+          if (variant === 'altered results') writeFileSync(results.path, '{}');
+          const batchReplay = { candidate: { head: candidate.commit, tree: replayTree }, exit: 0, log, results };
+          const repairResults = retroFile(join(directory, 'repair-results.json'), {
+            passed: true,
+            candidate: { revision: 'repair-commit', tree, clean: true },
+          });
           const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
             candidate,
             delivered,
             fullSuite,
-            browserReplays: [{ candidate: { head: candidate.commit, tree: replayTree }, exit: 0, log, results }],
+            browserReplays: gap
+              ? [batchReplay]
+              : [batchReplay, { ...batchReplay, candidate: { head: 'repair-commit', tree }, results: repairResults }],
           });
           merge.result = { head: candidate.commit, revision: delivered.commit, deliveryReceipt };
           close.evidence.push(
@@ -603,8 +662,11 @@ test('Retro and Close retain browser proof on the batch candidate when the full 
       );
       const [retro] = sections('deliveryReceipts');
       const closeDelivery = sections('closeDelivery');
-      const [groupReplay] = sections('groupVerifications').filter(({ results }) => results);
-      assert.equal(groupReplay.finalCandidate, !gap);
+      const groupReplays = sections('groupVerifications').filter(({ results }) => results);
+      assert.deepEqual(
+        groupReplays.map(({ finalCandidate }) => finalCandidate),
+        gap ? [false] : [true, true]
+      );
       for (const [replay, proof] of [
         [retro.finalBrowser, retro.proofRevisions],
         [closeDelivery.browser, closeDelivery.proofRevisions],
@@ -619,6 +681,9 @@ test('Retro and Close retain browser proof on the batch candidate when the full 
           assert.deepEqual(observed, { revision: candidate.commit, tree: candidate.tree, clean: true });
           const [row] = proof.items.filter(({ kind }) => kind === 'browser');
           assert.deepEqual(row.source, candidate);
+          assert.equal(row.finalCandidate, true);
+          assert.equal(proof.revisions.verificationCandidate.commit, 'repair-commit');
+          assert.equal(proof.items.find(({ kind }) => kind === 'batch-ci').source.commit, 'repair-commit');
           assert.equal(row.status, 'passed');
           assert.equal(proof.deliveryReplayGap, undefined);
         }
@@ -632,6 +697,142 @@ test('Retro and Close retain browser proof on the batch candidate when the full 
     });
   }
 });
+
+function standaloneRepairRound(directory, round, variant) {
+  const commit = 'repair-' + round;
+  const tree = 'tree-' + round;
+  const artifact = retroFile(join(directory, 'browser-' + round + '.json'), {
+    candidate: { revision: variant === 'wrong revision' ? 'other' : commit, tree, clean: variant !== 'dirty checkout' },
+    command: ['node', 'scripts/flow-browser.mjs', '--merge-target-update'],
+    results: [{ name: 'Update the target before merge', passed: true }],
+    passed: true,
+  });
+  const result = retroFile(join(directory, 'round-' + round + '.json'), {
+    evidence: [{ ...artifact, label: 'Recorded operation result' }],
+  });
+  if (variant === 'invalid digest') writeFileSync(artifact.path, '{}');
+  return {
+    round,
+    failure: { revision: { commit: 'before-' + round, tree: 'before-tree-' + round } },
+    repairedRevision: { commit, tree },
+    result,
+  };
+}
+
+test('Retro attributes standalone browser results to the repair that ran them', async (t) => {
+  for (const variant of ['valid', 'wrong revision', 'dirty checkout', 'invalid digest']) {
+    await t.test(variant, async (t) => {
+      const merge = { id: 'merge-attempt', status: 'completed', evidence: [] };
+      const sections = await deliveryRetro(t, [{ kind: 'merge', attempts: [merge] }], ({ root }) => {
+        const directory = join(root, '.issues/factory-ui/flow-evidence', merge.id);
+        const first = standaloneRepairRound(directory, 1, variant);
+        const last = standaloneRepairRound(directory, 2, 'valid');
+        const index = retroFile(join(directory, 'repair-index.json'), { attemptId: merge.id, attempts: [first, last] });
+        merge.evidence.push({ ...index, label: 'Merge repair index' });
+        merge.result = {
+          revision: 'delivered-commit',
+          deliveryReceipt: retroFile(join(directory, 'delivery-receipt.json'), {
+            candidate: last.repairedRevision,
+            delivered: { commit: 'delivered-commit', tree: last.repairedRevision.tree },
+          }),
+        };
+      });
+      const [
+        {
+          attempts: [first, last],
+        },
+      ] = sections('mergeRepairs');
+      assert.equal(last.browserFixture.repairAttemptId, 'merge-attempt-repair-2');
+      const [receipt] = sections('deliveryReceipts');
+      const fixtures = receipt.proofRevisions.items.filter(({ repairFixture }) => repairFixture);
+      if (variant === 'valid') {
+        assert.equal(first.browserFixture.sourceCommit, 'repair-1');
+        assert.equal(first.browserFixture.repairAttemptId, 'merge-attempt-repair-1');
+        assert.ok(existsSync(first.browserFixture.file.path));
+        assert.deepEqual(
+          fixtures.map(({ round, status }) => [round, status]),
+          [
+            [1, 'passed'],
+            [2, 'passed'],
+          ]
+        );
+      } else {
+        assert.equal(first.browserFixture, undefined);
+        assert.deepEqual(
+          fixtures.map(({ round }) => round),
+          [2]
+        );
+      }
+      assert.equal(fixtures.at(-1).finalCandidate, false);
+    });
+  }
+});
+
+const mergeTargetScenarios = [
+  'Update the target before merge',
+  'Repair the target conflict before merge',
+  'Update without conflicts or target drift',
+];
+
+test('Retro exports merge-target results and preserves the unavailable #469 scenario entries', async (t) => {
+  const cases = [
+    { id: 'matching', status: 'passed' },
+    { id: 'failed', status: 'failed' },
+    { id: 'missing', status: 'missing' },
+    { id: 'mismatched', status: 'different-candidate' },
+    { id: 'legacy-469', status: 'unavailable' },
+  ];
+  const attempts = cases.map(({ id }) => ({ id, status: 'completed' }));
+  const sections = await deliveryRetro(t, [{ kind: 'merge', attempts }], ({ root }) => {
+    const directory = join(root, '.issues/factory-ui/flow-evidence');
+    const candidate = {
+      commit: '104b9a40b83c2e5c3384b61272a197f86fe2935b',
+      tree: '57eea879be1ec29b896d43cde9bb3d35c3f555ee',
+    };
+    for (const attempt of attempts) {
+      const fixture = mergeTargetFixture(attempt.id, candidate);
+      const file = retroFile(join(directory, attempt.id + '-fixture.json'), fixture);
+      if (attempt.id === 'missing') rmSync(file.path);
+      const receipt = {
+        candidate,
+        repairBrowserProof: { sourceCommit: candidate.commit, sourceTree: candidate.tree, file },
+      };
+      attempt.result = {
+        revision: candidate.commit,
+        deliveryReceipt: retroFile(join(directory, attempt.id + '-receipt.json'), receipt),
+      };
+    }
+  });
+  const receipts = sections('deliveryReceipts');
+  for (const [index, { status }] of cases.entries()) {
+    const [row] = receipts[index].proofRevisions.items.filter(({ kind }) => kind === 'browser');
+    assert.equal(row.status, status);
+    if (status === 'passed') {
+      assert.deepEqual(
+        row.scenarios,
+        mergeTargetScenarios.map((name) => ({ name, passed: true }))
+      );
+      assert.ok(existsSync(row.evidence[0].exported.path));
+    }
+    if (status === 'unavailable') assert.deepEqual(row.scenarios, [{}, {}, {}]);
+  }
+});
+
+function mergeTargetFixture(id, candidate) {
+  return {
+    sourceCommit: id === 'mismatched' ? 'earlier-revision' : candidate.commit,
+    sourceTree: candidate.tree,
+    sourceClean: true,
+    sourceDiff: '',
+    fixture: 'Browser Merge control with a disposable bare remote and simulated GitHub responses.',
+    scenarios: mergeTargetScenarios.map((title) => mergeTargetScenario(id, title)),
+  };
+}
+
+function mergeTargetScenario(id, title) {
+  const result = { head: 'fixture-head', revision: 'fixture-delivery' };
+  return id === 'legacy-469' ? { title, result } : { title, name: title, passed: id !== 'failed', result };
+}
 
 test('Retro exports an attached delivered replay alongside the saved Close decision', async (t) => {
   const close = { id: 'close-attempt', evidence: [] };

@@ -3140,6 +3140,86 @@ test('Merge runs focused compatibility checks on the combined candidate before p
   assert.equal(result.result.revision, 'actual-merge');
 });
 
+test('Merge blocks on the actual phase of a saved Work checkpoint replay', async (t) => {
+  const replay = 'Boss Close preparation passes Fallow';
+  const formatting = 'START format-changed: vp fmt --check source.txt\n';
+  const fallow = 'PASS format-changed: format-changed.log\nSTART fallow: fallow audit\n';
+  const fixtures = [
+    {
+      phase: 'changed-file formatting',
+      outcome: 'failed',
+      output: formatting + 'FAIL format-changed: format-changed.log\nFix changed-file formatting.\n',
+    },
+    {
+      phase: 'affected compatibility',
+      outcome: 'was interrupted',
+      output:
+        formatting +
+        fallow +
+        'PASS fallow: fallow.log\nSTART affected-compatibility: node scripts/pr-repair-tests.mjs --affected\n' +
+        'Interrupted while running:\n\nVerification cancelled. No remaining checks were started.\n',
+    },
+    {
+      phase: 'Fallow',
+      outcome: 'failed',
+      output: formatting + fallow + 'FAIL fallow: fallow.log\nFallow found an unused export.\n',
+    },
+  ];
+  for (const { phase, outcome, output } of fixtures) {
+    await t.test(`${phase} ${outcome}`, async (t) => {
+      let logPath;
+      const f = mergeFixture(t, {
+        browser({ command, args, log }) {
+          assert.deepEqual([command, ...args], replayCommand);
+          logPath = log;
+          writeFileSync(log, output);
+          throw Object.assign(Error('The saved checkpoint exited unsuccessfully.'), { exitCode: 1 });
+        },
+      });
+      await f.run('understand');
+      const { checkout, base } = f.flow.workspace;
+      const replayCommand = ['node', 'scripts/verify.mjs', '--work-checks', '--base', base];
+      const manifest = '.github/pr-repair-tests/boss-close-fallow-checkpoint.json';
+      mkdirSync(dirname(join(checkout, manifest)), { recursive: true });
+      writeFileSync(join(checkout, manifest), JSON.stringify({ version: 2, name: replay, command: replayCommand }));
+      f.git('-C', checkout, 'add', manifest);
+      f.git('-C', checkout, 'commit', '-qm', 'Save the Work checkpoint replay');
+      f.advanceTarget();
+
+      const phaseMessage = `Work checkpoint phase ${phase} ${outcome}.`;
+      function assertDiagnostic(message) {
+        assert.ok(message.includes(replay), message);
+        assert.ok(message.includes(phaseMessage), message);
+        assert.ok(message.includes('Retained replay log'), message);
+        assert.ok(message.includes(logPath), message);
+      }
+
+      await assert.rejects(f.run('merge'), (error) => {
+        assertDiagnostic(error.message);
+        const retained = error.evidence.find(({ path }) => path === logPath);
+        assert.ok(retained, 'The Merge blocker retains the replay log.');
+        assert.equal(readFileSync(retained.path, 'utf8'), output);
+        assert.equal(retained.sha256, digest(output));
+        return true;
+      });
+      const repairRequests = f.calls
+        .filter(({ method }) => method === 'turn')
+        .map(({ prompt }) => JSON.parse(prompt))
+        .filter(({ failure }) => failure);
+      assert.equal(repairRequests.length, 1);
+      const [repair] = repairRequests;
+      assertDiagnostic(repair.failure);
+      const [{ log }] = repair.failedChecks;
+      assert.equal(readFileSync(log, 'utf8'), output);
+      assert.ok(repair.evidence.some(({ path, originalPath }) => path === log && originalPath === logPath));
+      assert.deepEqual(f.observations, []);
+      t.diagnostic(
+        JSON.stringify({ replay, phase: phaseMessage, replayLogSha256: digest(output), mergeBlocked: true })
+      );
+    });
+  }
+});
+
 test('Merge gates the candidate push on a saved repair check and then waits for required GitHub CI', async (t) => {
   const { inspectReadiness } = await import('./factory-ui/strategy-readiness.mjs');
   const manifest = '.github/pr-repair-tests/factory-refresh-startup.json';

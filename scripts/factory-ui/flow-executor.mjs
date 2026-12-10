@@ -1881,6 +1881,7 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
             Error(`The block command ${timedOut ? 'timed out' : `failed (${termination || code})`}. Inspect ${log}.`),
             {
               exitCode: timedOut ? 124 : code,
+              terminationSignal: termination,
               commandOutput: output,
               evidence: [{ path: log, label: 'Failed command output' }],
             }
