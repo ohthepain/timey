@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "Merge focused replay recognizes each passing browser scenario by name",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^Merge focused replay recognizes each passing browser scenario by name$",
+    "scripts/flow-executor.check.mjs"
+  ],
+  "expectedTests": ["Merge focused replay recognizes each passing browser scenario by name"],
+  "source": {
+    "attemptId": "c5c1fa60-2f2f-4681-b85d-baa1e64ce2d0",
+    "checkout": "01d487a763adeb75c4e659162d6c289d84131698",
+    "tree": "fc43b7fab708deee482d09a966566fd283c301c1"
+  }
+}

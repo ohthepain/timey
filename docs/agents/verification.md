@@ -1142,6 +1142,10 @@ During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
 focused checks.
+Focused Merge replays match each expected browser case against the scenario
+name after the `PASS browser scenario:` reporter prefix. The replay check for
+the Boss Inbox sequence verifies that all four selected cases are recorded as
+passing by name.
 For a version 2 record that needs a longer browser replay, set `timeoutMs` to
 an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
