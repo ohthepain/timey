@@ -1446,8 +1446,11 @@ then exports and audits the staged snapshot. The pre-merge-commit hook uses the
 same audit for an automatic merge commit. Staged audits reject new findings and
 warnings even when optional Fallow enforcement is disabled. Work also checks the
 issue changes against its saved comparison base. Merge checks formatting and
-Fallow against the fetched destination before pushing each candidate and sends
-failures to the owning repair loop. Publish uses the existing committed candidate.
+Fallow against the fetched destination before pushing each candidate. If Fallow
+reports that it could not create the temporary worktree, Merge retries once with
+the same candidate and audit base. A second setup failure blocks the audit and
+shows the Fallow diagnostic. Actionable findings still go to the owning repair
+loop. Publish uses the existing committed candidate.
 Strategy candidate checks and CI also enforce Fallow with
 `TIMEY_FALLOW_ENFORCE=1 TIMEY_FALLOW_WARNINGS=error`. Skipped or warning-bearing
 evidence cannot satisfy these strategy checks or be reused from the legacy cache.
