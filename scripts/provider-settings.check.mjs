@@ -188,6 +188,18 @@ test('manual disable interrupts affected work once, preserves other providers, a
   assert.equal(modelAvailability(root, 'google:pro').status, 'disabled');
   assert.equal(stopped.length, 1);
 });
+test('closing a Codex connection after spawn fails leaves the test process running', async (t) => {
+  const root = project(t);
+  initializeProviderConfig(root);
+  enable(root, 'codex');
+  const connection = new CodexConnection({ root, command: join(root, 'missing-codex') });
+
+  await assert.rejects(connection.ready(), { code: 'ENOENT' });
+  const kill = t.mock.method(connection.child, 'kill', () => {});
+  connection.close();
+  assert.equal(kill.mock.callCount(), 0);
+});
+
 test('a provider pause preserves Codex’s confirmed interruption and partial output', async (t) => {
   const root = project(t);
   initializeProviderConfig(root);
