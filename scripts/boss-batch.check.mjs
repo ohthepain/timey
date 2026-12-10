@@ -4836,7 +4836,9 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
     children.map(({ id }, index) => [id, index === 0 ? 'satisfied' : 'unresolved'])
   );
   assert.deepEqual(
-    [...panel.querySelectorAll('li > a')].map((link) => link.textContent.replace(/^#\d+ /, '')),
+    [...panel.querySelectorAll('section[aria-labelledby="closure-boss-issues"] > ul > li > details > summary')].map(
+      (summary) => summary.textContent.replace(/^#\d+ /, '')
+    ),
     children.map(({ title }) => title)
   );
   assert.match(proof.children[1].requirements[0].reason, /failed/);

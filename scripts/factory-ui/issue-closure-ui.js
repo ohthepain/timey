@@ -283,20 +283,43 @@
 
   function revisionProofSummary(proof, issueId) {
     if (!proof) return '';
-    const revisions = Object.entries(proof.revisions)
-      .filter(([, revision]) => revision)
-      .map(([role, revision]) => {
-        const observed =
-          role === 'observedCheckout' && proof.verificationRerun === false ? ' · No verification rerun' : '';
-        return `<li>${revisionLabels[role]} · ${revisionText(revision)}${observed}</li>`;
-      })
-      .join('');
-    const items = proof.items
-      .filter(({ kind }) => kind !== 'work')
-      .map((item) => revisionProofRow(item, issueId))
-      .join('');
+    const revisions = deliveryRevisionGroups(proof);
+    for (const item of proof.items.filter(({ kind }) => kind !== 'work'))
+      revisionGroup(revisions, item.source).rows.push(revisionProofRow(item, issueId));
+    const rows = [...revisions.values()].map(deliveryRevisionRow).join('');
     const gap = proof.deliveryReplayGap ? `<p>${esc(proof.deliveryReplayGap)}</p>` : '';
-    return proofSection('Delivery revisions', revisions) + gap + proofSection('Evidence by revision', items);
+    return proofSection('Delivery revisions', rows) + gap;
+  }
+
+  function deliveryRevisionGroups({ revisions: roles, verificationRerun }) {
+    const revisions = new Map();
+    for (const [role, revision] of Object.entries(roles).filter(([, revision]) => revision)) {
+      revisionGroup(revisions, revision).labels.push(deliveryRevisionLabel(role, verificationRerun));
+    }
+    return revisions;
+  }
+
+  function deliveryRevisionLabel(role, verificationRerun) {
+    const label = revisionLabels[role];
+    return role === 'observedCheckout' && verificationRerun === false ? label + ' · No verification rerun' : label;
+  }
+
+  function deliveryRevisionRow({ revision, labels, rows }) {
+    if (!revision.commit)
+      return `<li>${proofDisclosure('Evidence without a recorded revision', `<ul>${rows.join('')}</ul>`)}</li>`;
+    const label = labels.join(' · ') || 'Evidence source revision ' + revision.commit.slice(0, 12);
+    const evidence = rows.length ? proofDisclosure('Evidence by revision', `<ul>${rows.join('')}</ul>`) : '';
+    return `<li>${proofDisclosure(label, `<p>${revisionText(revision)}</p>` + evidence)}</li>`;
+  }
+
+  function revisionGroup(revisions, revision = {}) {
+    const key = JSON.stringify([revision.commit, revision.tree]);
+    if (!revisions.has(key)) revisions.set(key, { revision, labels: [], rows: [] });
+    return revisions.get(key);
+  }
+
+  function proofDisclosure(label, body) {
+    return `<details data-closure-disclosure><summary>${esc(label)}</summary>${body}</details>`;
   }
 
   const revisionProofLabels = {
@@ -400,7 +423,14 @@
     const request = proofRequestText(requestedProof, requirements);
     const receipt = receiptLink(id, deliveryReceipt, 'Contribution receipt');
     const subIssues = children.map((child) => bossProofIssue(child, id)).join('');
-    return `<li><a href="/?issue=${encodeURIComponent(id)}">${esc(label)}</a>${receipt}${request}${requirementSummary(requirements, issueId)}${subIssues ? `<ul aria-label="Sub-issues">${subIssues}</ul>` : ''}</li>`;
+    const link = `<p><a href="/?issue=${encodeURIComponent(id)}">Open issue</a></p>`;
+    const details =
+      link +
+      receipt +
+      request +
+      requirementSummary(requirements, issueId) +
+      (subIssues ? `<ul aria-label="Sub-issues">${subIssues}</ul>` : '');
+    return `<li>${proofDisclosure(label, details)}</li>`;
   }
 
   function issueProofLabel(number, title) {

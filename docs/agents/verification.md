@@ -2261,8 +2261,9 @@ is removed. The attachment index maps the original reference to a retained
 file and SHA-256, with a reason for files that cannot be retained. Work uses the
 same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
-The Close revision view distinguishes local replay coverage from hosted CI and
-shows when no retained browser replay covers the delivered tree.
+In Close, expand a delivery revision, then expand **Evidence by revision** to
+see the local replays and hosted CI recorded for that commit and tree. The
+dialog shows when no retained browser replay covers the delivered tree.
 When the batch candidate shares a tree with the full-suite verification commit,
 Retro and Close prefer a replay on the batch candidate. They verify the results
 and log digests and retain the commit and tree recorded by the replay.
@@ -2293,7 +2294,8 @@ Close keeps the output and browser results with their commit, tree, and digests.
 If a check fails or cannot be verified, the issue stays open.
 
 Boss carries the child IDs, Work verdicts, and requested check bindings in the
-contribution receipt. The delivered Close checklist retains the source commit,
+contribution receipt. Expand an entry under **Integrated issues** in Close to
+see its receipt and proof details. The checklist retains the source commit,
 tree, attempt, evidence, and reason for each outstanding check. It also links
 back to the batch receipt and recorded repair. If a legacy receipt has an empty
 child list, Close can recover the IDs from retained group Work verdicts. Batch CI
