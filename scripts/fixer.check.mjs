@@ -9,7 +9,7 @@ import { FactoryUI } from './factory-test-service.mjs';
 import { BlockCatalog, userBlocks } from './factory-ui/block-catalog.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
-import { newFlow } from './factory-ui/flow-store.mjs';
+import { makeBlock, newFlow } from './factory-ui/flow-store.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { closeProjectStores, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
 
@@ -98,13 +98,14 @@ function fixtureProject(t, issues) {
   return { root, servers };
 }
 
-async function startFactory(fixture, run, { beforeListen, actionsRecoveryProbe, ...options } = {}) {
+async function startFactory(fixture, run, { beforeListen, actionsRecoveryProbe, clarify, ...options } = {}) {
   const { root } = fixture;
   const service = new FactoryUI(root);
   service.flows = createIssueFlows(service, {
     executor: { run, close() {} },
     observer: { observe: async () => ({}) },
     actionsRecoveryProbe,
+    clarify,
   });
   const stores = await ensureProjectStores(service, { fresh: true });
   beforeListen?.(stores);
@@ -220,6 +221,206 @@ function saveProof(name, evidence) {
   const revision = execFileSync('git', ['rev-parse', 'HEAD']).toString().trim();
   writeFileSync(join(evidenceDirectory, name), JSON.stringify({ revision, ...evidence }, null, 2) + '\n');
 }
+
+const outageBatch = {
+  id: '20261210T013525113-0a45cb0046214796',
+  title: 'Boss batch · 0a45cb00',
+  number: 526,
+  block: 'merge',
+};
+
+async function createOutageBatch(factory) {
+  const { id, title, number } = outageBatch;
+  const bossBatch = '0a45cb00-4621-4796-b85c-540db37f4813';
+  const wording =
+    title + '\n\nIntegration branch: `boss/batch/' + bossBatch + '`\n\nSee Included issues for batch membership.';
+  const report = `---\nid: ${id}\ntitle: ${title}\nstate: backlog\nrequest_type: feature\nrun_retro: true\n---\n\n## Original request\n\n${wording}\n`;
+  const { entries } = factory.service.flows.catalog.read();
+  const target = { remote: 'origin', branch: 'number_2' };
+  const flow = newFlow({ id, title, content: report, request_type: 'feature' }, target, entries);
+  const [request] = flow.blocks;
+  const close = flow.blocks.find(({ kind }) => kind === 'close');
+  const merge = { ...makeBlock('merge', ['request'], false, entries), id: 'merge', flowKey: 'merge' };
+  request.data = { wording, fields: { type: 'feature', goal: title }, runRetro: true };
+  close.after = [merge.id];
+  const { flow: saved } = await factory.stores.createIssue({
+    id,
+    number,
+    report,
+    storeId: 'files',
+    operationId: 'create-' + id,
+    flow: {
+      ...flow,
+      bossBatch,
+      autoClose: true,
+      destination: { branch: target.branch },
+      workspace: { checkout: factory.service.root, branch: 'boss/batch/' + bossBatch },
+      blocks: [request, merge, close],
+    },
+  });
+  await factory.stores.refresh({ issueIds: [id] });
+  saved.blocks[0].data.fields = null;
+  await factory.service.flows.store.save(saved, saved.revision);
+}
+
+function divertOutageBatch(factory, flow) {
+  const { entries } = factory.service.flows.catalog.read();
+  const [request, merge, close, ...followups] = flow.blocks;
+  const investigate = { ...makeBlock('investigate', ['request'], false, entries), id: 'work', flowKey: 'work' };
+  const create = { ...makeBlock('create-issues', [investigate.id], false, entries), id: 'create-issues' };
+  const report = { ...makeBlock('generate-report', [create.id], false, entries), id: 'generate-report' };
+  const original = merge.attempts.at(-1);
+  const startedAt = Date.parse(original.endedAt) + 10_000;
+  const divertedAt = new Date(startedAt + 10_000).toISOString();
+  original.invalidatedAt = divertedAt;
+  request.data.fields = { type: 'investigation', goal: 'Clarify the requested batch outcome.' };
+  request.attempts.push({
+    id: 'dc332e11-14ca-419b-8ccf-0b113a85f62b',
+    status: 'completed',
+    startedAt: new Date(startedAt).toISOString(),
+    endedAt: new Date(startedAt + 11_000).toISOString(),
+    artifacts: { values: { type: 'investigation' } },
+  });
+  return factory.service.flows.store.save(
+    {
+      ...flow,
+      definition: { id: 'investigation', name: 'Investigation' },
+      routeType: 'investigation',
+      blocks: [request, investigate, create, report],
+      retiredBlocks: [...(flow.retiredBlocks ?? []), merge, close, ...followups],
+    },
+    flow.revision
+  );
+}
+
+test('Boss batch #526 Fixer recovers the original Merge route after an artifact outage', async (t) => {
+  const proof = [];
+  for (const scenario of ['retry', 'diverted', 'approval', 'stop']) {
+    await t.test(scenario, async (t) => {
+      const fixture = fixtureProject(t, scenario === 'approval' ? [approvalIssue] : []);
+      const calls = [];
+      const evidence = { path: join(fixture.root, '.issues/batch-merge.log'), label: 'Saved Merge check output' };
+      writeFileSync(evidence.path, 'Original batch Merge evidence.');
+      const candidate = { head: 'e0af7a148850', target: 'number_2' };
+      const confirmation = { pr: 526, head: candidate.head, target: candidate.target };
+      const result = scenario === 'approval' ? { ...candidate, mergeConfirmation: confirmation } : candidate;
+      const factory = await startFactory(
+        fixture,
+        ({ block, continuing }) => {
+          calls.push({ kind: block.kind, id: block.id, continuing });
+          if (continuing) return { status: 'blocked', summary: 'The guarded Merge retry ran.' };
+          return {
+            status: 'blocked',
+            summary: 'The original batch Merge check needs attention.',
+            result,
+            evidence: [evidence],
+            ...(['retry', 'approval'].includes(scenario) && { operationalBlocker: 'STORE_UNAVAILABLE' }),
+          };
+        },
+        {
+          clarify() {
+            calls.push({ kind: 'request' });
+            assert.fail('Boss batch recovery started Request.');
+          },
+          fixer: {
+            manual: true,
+            advise() {
+              calls.push({ kind: 'diagnosis' });
+              assert.fail('Boss batch recovery started Fixer diagnosis.');
+            },
+          },
+        }
+      );
+      await createOutageBatch(factory);
+      const flows = factory.service.flows;
+      const fixer = factory.service.fixer;
+      const stores = factory.stores;
+      const read = () => stores.readIssue(outageBatch.id).then(({ flow }) => flow);
+      const saveEvidence = flows.saveAttemptEvidence.bind(flows);
+      let online = false;
+      t.mock.method(flows, 'deliveryProvider', () => ({ findIssueBranchPR: async () => null }));
+      t.mock.method(flows, 'saveAttemptEvidence', (...args) => {
+        if (!online) throw Object.assign(Error('Artifact upload failed (ENOTFOUND).'), { code: 'STORE_UNAVAILABLE' });
+        return saveEvidence(...args);
+      });
+      const { attemptId } = await startBlock(factory, outageBatch);
+      await waitFor(() => !flows.active.has(outageBatch.id), 'the interrupted Merge to hand off to Fixer');
+      const [assignment] = fixer.assignments();
+      assert.equal(assignment.blocker.attemptId, attemptId);
+      assert.equal(assignment.blocker.code, 'STORE_UNAVAILABLE');
+      assert.equal((await savedAttempt(stores, outageBatch, attemptId)).status, 'running');
+      online = true;
+      await fixer.tick();
+      const operationId = 'finish-' + attemptId;
+      const receipt = async () => (await stores.coordination.get('operations/' + operationId)).value;
+      const confirmed = await receipt();
+      assert.equal(confirmed.status, 'confirmed');
+      const original = await savedAttempt(stores, outageBatch, attemptId);
+      assert.deepEqual(original.result, result);
+      assert.ok(original.evidence.some(({ path }) => path === evidence.path));
+      const manifestKey = 'evidence/' + outageBatch.id;
+      const evidenceRecord = (await stores.coordination.get(manifestKey)).value;
+      const savedEvidence = evidenceRecord.files.find(({ path }) => path === evidence.path);
+      assert.deepEqual(savedEvidence.attemptIds, [attemptId]);
+
+      if (scenario !== 'retry') await divertOutageBatch(factory, await read());
+      const before = await read();
+      const control = scenario === 'stop' ? 'stop' : 'pause';
+      fixer.control(outageBatch.id, control);
+      await fixer.tick();
+      assert.deepEqual(await read(), before);
+      assert.equal(fixer.assignments()[0].status, control === 'stop' ? 'stopped' : 'paused');
+      if (control !== 'stop') {
+        fixer.control(outageBatch.id, 'play');
+        await fixer.tick();
+        await fixer.tick();
+        if (scenario === 'retry')
+          await waitFor(() => calls.length === 2 && !flows.active.has(outageBatch.id), 'one Merge retry');
+      }
+
+      const recovered = await read();
+      if (control !== 'stop') {
+        const [request, merge, close] = recovered.blocks;
+        assert.deepEqual([request.kind, merge.kind, close.kind], ['request', 'merge', 'close']);
+        assert.equal(merge.id, 'merge');
+        assert.deepEqual(merge.after, ['request']);
+        assert.deepEqual(close.after, ['merge']);
+        assert.equal(recovered.routeType, 'feature');
+        assert.deepEqual(merge.attempts[0], original);
+        assert.equal(recovered.retiredBlocks?.some(({ id }) => id === merge.id) ?? false, false);
+        if (scenario !== 'retry') {
+          assert.equal(request.attempts[0].id, 'dc332e11-14ca-419b-8ccf-0b113a85f62b');
+          const waiting = await flows.fixerState(assignment);
+          assert.equal(waiting.status, 'waiting');
+          assert.match(waiting.reason, scenario === 'approval' ? /existing approval/ : /check needs attention/);
+        }
+      }
+      await fixer.tick();
+      assert.deepEqual(await read(), recovered);
+      assert.deepEqual(await receipt(), confirmed);
+      assert.deepEqual(
+        (await stores.coordination.get(manifestKey)).value.files.find(({ path }) => path === evidence.path),
+        savedEvidence
+      );
+      assert.deepEqual(calls, [
+        { kind: 'merge', id: 'merge', continuing: false },
+        ...(scenario === 'retry' ? [{ kind: 'merge', id: 'merge', continuing: true }] : []),
+      ]);
+      proof.push({
+        scenario,
+        control,
+        route: recovered.blocks.map(({ id, kind, after }) => ({ id, kind, after })),
+        attemptId,
+        finishStatus: confirmed.status,
+        candidate: result,
+        evidence: { label: evidence.label, attemptIds: savedEvidence.attemptIds, sha256: savedEvidence.sha256 },
+        calls,
+        repeatedRecoveryRevision: recovered.revision,
+      });
+    });
+  }
+  saveProof('boss-batch-526-fixer-proof.json', { scenarios: proof });
+});
 
 test('a saved Retro lets Factory restart during a storage outage and resumes at Cleanup', async (t) => {
   const issue = firstIssue;

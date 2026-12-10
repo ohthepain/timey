@@ -494,6 +494,7 @@ const completedBlock = (block, flow) =>
   (block.kind === 'request' && Boolean(block.data.fields) && !latestCurrentAttempt(block));
 
 function routeBlockComplete(issue, flow, block) {
+  if (flow.bossBatch && block.kind === 'request') return true;
   if (delegatedBatchPublish(flow, block)) return true;
   const sequential = sequentialWork(issue, flow, block);
   if (sequential) return sequential.finished;
