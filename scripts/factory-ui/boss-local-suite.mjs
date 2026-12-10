@@ -13,15 +13,16 @@ import { hostname, release, version } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import {
   bossBrowserChecks,
+  bossCompatibilityChecks,
   bossStartupCheck,
   bossStartupRecord,
   localDeliveryChecks,
   prRepairPaths,
   prRepairRecordPath,
 } from '../verify-ci-suites.mjs';
-import { flowBrowserSmokeArgs, flowBrowserSmokeCases } from '../browser-scenario-policy.mjs';
+import { flowBrowserScenarioNames, flowBrowserSmokeArgs, flowBrowserSmokeCases } from '../browser-scenario-policy.mjs';
 import { cleanEnvironment, digest, git, writeJson } from './common.mjs';
-import { stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
+import { bossCompatibilityArgs, stackVerificationArgs, workVerificationScript } from './flow-verification.mjs';
 
 const schema = 1;
 const browserPreflights = bossBrowserChecks.map(([name]) => name);
@@ -85,7 +86,7 @@ function runtimeFiles(checkout, env) {
   ];
 }
 
-export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
+function verificationInputs(checkout, inputs) {
   try {
     const env = cleanEnvironment();
     // This variable selects the destination for telemetry, not the tests to run.
@@ -98,20 +99,36 @@ export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
       environment: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)),
       files: runtimeFiles(checkout, env),
       runner: runnerSources(),
-      preflight: preflightInputs(checkout),
+      ...(inputs.affectedReplay !== undefined && { preflight: preflightInputs(checkout) }),
     };
     return {
-      scope,
-      tree,
-      target,
-      command: [process.execPath, ...stackVerificationArgs(target, true)],
-      affectedReplay: prRepairPaths.some((path) => existsSync(join(checkout, path))),
+      ...inputs,
       fallow: ['1', 'true'].includes(env.TIMEY_FALLOW_ENFORCE),
       environment: digest(JSON.stringify(runtime)),
     };
   } catch {
     // When the runner cannot identify its inputs, execute the suite normally.
   }
+}
+
+export function bossSuiteInputs({ checkout }, { tree, target }, scope) {
+  return verificationInputs(checkout, {
+    scope,
+    tree,
+    target,
+    command: [process.execPath, ...stackVerificationArgs(target, true)],
+    affectedReplay: prRepairPaths.some((path) => existsSync(join(checkout, path))),
+  });
+}
+
+export function bossCompatibilityInputs({ checkout }, { head, tree, target }, scope) {
+  return verificationInputs(checkout, {
+    scope,
+    head,
+    tree,
+    target,
+    command: [process.execPath, ...bossCompatibilityArgs(target)],
+  });
 }
 
 function receiptPath({ checkout }, head, target) {
@@ -130,8 +147,8 @@ function completedCheck(check, fallow) {
   );
 }
 
-function completeSuite(report, head, { tree, target, command, fallow, affectedReplay }) {
-  const identity = [
+function completedVerification(report, head, { tree, target, command }) {
+  return [
     report.revision === head,
     report.snapshot_tree === tree,
     report.base === target,
@@ -141,8 +158,13 @@ function completeSuite(report, head, { tree, target, command, fallow, affectedRe
     !report.error,
     complete(report),
     JSON.stringify(report.invocation) === JSON.stringify(command),
-  ];
-  if (!identity.every(Boolean)) return false;
+    ['snapshot', 'execution-preflight'].every((name) => passedPhase(report, name)),
+  ].every(Boolean);
+}
+
+function completeSuite(report, head, inputs) {
+  if (!completedVerification(report, head, inputs)) return false;
+  const { fallow, affectedReplay } = inputs;
   const checks = ['fallow', bossStartupCheck, ...browserPreflights, 'browser', ...localDeliveryChecks];
   if (report.changed_files.length) {
     checks.push('format-changed');
@@ -151,7 +173,6 @@ function completeSuite(report, head, { tree, target, command, fallow, affectedRe
   return [
     JSON.stringify(report.checks.map(({ name }) => name).sort()) === JSON.stringify(checks.sort()),
     report.checks.every((check) => completedCheck(check, fallow)),
-    ['snapshot', 'execution-preflight'].every((name) => passedPhase(report, name)),
   ].every(Boolean);
 }
 
@@ -166,10 +187,10 @@ function evidenceBody({ checkout }, path) {
   return readFileSync(path);
 }
 
-function suiteFiles(workspace, path, head, inputs) {
+function verificationFiles(workspace, path, completed) {
   const body = evidenceBody(workspace, path);
   const report = JSON.parse(body);
-  if (!completeSuite(report, head, inputs)) throw Error('Boss verification summary is incomplete.');
+  if (!completed(report)) throw Error('Boss verification summary is incomplete.');
   for (const check of report.checks) validateBrowserCoverage(workspace, check, report);
   const files = report.checks.flatMap(({ log, artifacts = [] }) => [
     { path: log, sha256: digest(evidenceBody(workspace, log)) },
@@ -183,6 +204,11 @@ function suiteFiles(workspace, path, head, inputs) {
 
 function browserCheckExpectation({ name, expectedCases, command }) {
   if (name === 'browser') return { command: ['node', ...flowBrowserSmokeArgs], cases: flowBrowserSmokeCases };
+  if (name === 'boss-merge-browser')
+    return {
+      command: ['node', ...command.slice(1)],
+      cases: command.map((arg) => flowBrowserScenarioNames[arg]).filter(Boolean),
+    };
   if (browserPreflights.includes(name)) return preflightExpectation(command, expectedCases);
 }
 
@@ -210,31 +236,70 @@ function validateBrowserCoverage(workspace, check, { revision, snapshot_tree }) 
 }
 
 export function saveBossSuite(workspace, head, inputs, attempt, evidence) {
+  const path = receiptPath(workspace, head, inputs.target);
+  saveVerification(workspace, path, { inputs, head, attempt }, evidence, (report) =>
+    completeSuite(report, head, inputs)
+  );
+}
+
+export function readBossSuite(workspace, head, inputs, attempts) {
+  const path = receiptPath(workspace, head, inputs.target);
+  return readVerification(workspace, path, { inputs, head }, attempts, (report) => completeSuite(report, head, inputs));
+}
+
+function saveVerification(workspace, path, receipt, evidence, completed) {
   try {
-    const path = receiptPath(workspace, head, inputs.target);
     const summary = evidence.find(({ key }) => key === 'report');
-    const proof = suiteFiles(workspace, summary.path, head, inputs);
+    const proof = verificationFiles(workspace, summary.path, completed);
     mkdirSync(dirname(path), { recursive: true });
-    writeJson(path, { schema, inputs, head, attempt, ...proof });
+    writeJson(path, { schema, ...receipt, ...proof });
   } catch {
     // A passing invocation may have incomplete retained evidence. Future attempts must rerun it.
   }
 }
 
-export function readBossSuite(workspace, head, inputs, attempts) {
+function readVerification(workspace, path, identity, attempts, completed) {
   try {
-    const path = receiptPath(workspace, head, inputs.target);
     const saved = JSON.parse(evidenceBody(workspace, path));
     const matches = [
       saved.schema === schema,
-      saved.head === head,
       attempts.includes(saved.attempt),
-      JSON.stringify(saved.inputs) === JSON.stringify(inputs),
+      Object.entries(identity).every(([key, value]) => JSON.stringify(saved[key]) === JSON.stringify(value)),
     ];
     if (!matches.every(Boolean)) return;
-    const actual = suiteFiles(workspace, saved.report.path, head, inputs);
+    const actual = verificationFiles(workspace, saved.report.path, completed);
     if (JSON.stringify(actual) === JSON.stringify({ report: saved.report, files: saved.files })) return saved;
   } catch {
     // Missing, unreadable or incomplete evidence is a cache miss.
   }
+}
+
+function compatibilityReceipt({ checkout }, inputs) {
+  return join(checkout, '.issues/evidence/boss-compatibility', digest(JSON.stringify(inputs)) + '.json');
+}
+
+function completeCompatibility(report, inputs) {
+  if (!completedVerification(report, inputs.head, inputs)) return false;
+  const expected = ['fallow', ...bossCompatibilityChecks.map(([name]) => name)];
+  if (report.changed_files.length) expected.push('format-changed');
+  return [
+    JSON.stringify(report.checks.map(({ name }) => name).sort()) === JSON.stringify(expected.sort()),
+    report.checks.every((check) => completedCheck(check, inputs.fallow)),
+    bossCompatibilityChecks.every(
+      ([name, ...args]) =>
+        JSON.stringify(report.checks.find((check) => check.name === name)?.command) ===
+        JSON.stringify([process.execPath, ...args])
+    ),
+  ].every(Boolean);
+}
+
+export function saveBossCompatibility(workspace, inputs, attempt, evidence) {
+  const path = compatibilityReceipt(workspace, inputs);
+  saveVerification(workspace, path, { inputs, attempt }, evidence, (report) => completeCompatibility(report, inputs));
+}
+
+export function readBossCompatibility(workspace, inputs, attempts) {
+  if (!inputs) return;
+  const path = compatibilityReceipt(workspace, inputs);
+  return readVerification(workspace, path, { inputs }, attempts, (report) => completeCompatibility(report, inputs));
 }

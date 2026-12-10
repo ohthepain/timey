@@ -11,6 +11,7 @@ import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
 import {
   bossBrowserChecks,
+  bossCompatibilityChecks,
   bossStartupCheck,
   bossStartupRecord,
   ciSuites,
@@ -85,7 +86,7 @@ const sourceEnv = { ...process.env };
 const localResults = sourceEnv.TIMEY_FACTORY_LOCAL_RESULTS;
 const coverageOutput = ciSuite && sourceEnv.TIMEY_CI_COVERAGE_OUTPUT;
 const firstFailure = sourceEnv.TIMEY_FACTORY_FIRST_FAILURE;
-const retainInvocation = firstFailure || stackBrowserParts.length > 0 || bossBrowserPreflight;
+const retainInvocation = firstFailure || stackBrowserParts.length > 0 || bossBrowserPreflight || bossCompatibility;
 const deliveryCases = { browser: flowBrowserSmokeCases };
 let savedFirstFailure = false;
 const collectTestResults = Boolean(ciSuite || localResults);
@@ -393,7 +394,7 @@ async function checkExecutionPreflight() {
 
 async function runVerificationChecks() {
   if (ciSuite !== 'early') await checkExecutionPreflight();
-  if (bossCompatibility) return runBossCompatibilityChecks();
+  if (bossCompatibility) return runParallelChecks(bossCompatibilityChecks);
   if (bossBrowserPreflight) return runBatchDeliveryChecks();
   return runDeliveryChecks();
 }
@@ -459,18 +460,6 @@ async function runBossBrowserPreflight() {
       environment: { ...replayEnvironment(record.environment), ...environment },
     });
   }
-}
-
-function runBossCompatibilityChecks() {
-  return runParallelChecks([
-    [
-      'boss-metadata-publication',
-      '--test',
-      '--test-name-pattern=^Update Branch block(s publish admission and completion in two Git metadata commits| publication failure leaves no local execution or shared claim)$',
-      'scripts/project-stores-flow.check.mjs',
-    ],
-    ['boss-merge-browser', 'scripts/flow-browser.mjs', '--ci-part=2', '--live-verification', '--merge-target-update'],
-  ]);
 }
 
 async function runStackBrowserParts() {

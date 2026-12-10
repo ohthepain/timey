@@ -56,7 +56,7 @@ import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { createProjectStores } from './factory-ui/stores/project-stores.mjs';
 import { recoverOwnership } from './factory-ui/stores/recovery.mjs';
 import { createFixerRuntime } from './factory-ui/fixer-runtime.mjs';
-import { bossBrowserChecks, bossStartupCheck, prRepairPaths } from './verify-ci-suites.mjs';
+import { bossBrowserChecks, bossCompatibilityChecks, bossStartupCheck, prRepairPaths } from './verify-ci-suites.mjs';
 import { formatArgs } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 
@@ -385,7 +385,7 @@ function runMerge(f, world, pr, id, runs, setup) {
     },
     async verifyBossCompatibility(_ctx, workspace) {
       const head = git(workspace.checkout, 'rev-parse', 'HEAD');
-      return (await setup?.verifyCompatibility?.(head)) ?? [];
+      return (await setup?.verifyCompatibility?.(head, workspace)) ?? [];
     },
     async verifyStack(_ctx, workspace, folder, _execute, commands, _observeCheck, onFailure) {
       const head = git(workspace.checkout, 'rev-parse', 'HEAD');
@@ -1651,13 +1651,19 @@ function fixtureBrowserArtifact(directory, name, command, head, tree) {
     candidate: { revision: head, tree },
     command: ['node', ...command.slice(1)],
     passed: true,
-    results: (name === 'browser' ? flowBrowserSmokeCases : ['fixture scenario']).map((name) => ({
+    results: fixtureBrowserCases(name, command).map((name) => ({
       name,
       passed: true,
     })),
   });
   writeFileSync(path, contents);
   return { path, sha256: digest(contents) };
+}
+
+function fixtureBrowserCases(name, command) {
+  if (name === 'browser') return flowBrowserSmokeCases;
+  if (name === 'boss-merge-browser') return command.map((arg) => flowBrowserScenarioNames[arg]).filter(Boolean);
+  return ['fixture scenario'];
 }
 
 function fixtureSuiteCommands(checkout, base, changed) {
@@ -1987,6 +1993,166 @@ function retryProtectedMerge({ f, world, batch, finalPR, runs, events, previous 
       events.push({ action: 'full verification', head: candidate.head });
       return passingFullSuite(candidate);
     },
+  });
+}
+
+function compatibilityPass(workspace, head) {
+  const { checkout, base } = workspace;
+  const directory = mkdtempSync(join(checkout, '.issues/evidence/compatibility-fixture-'));
+  const path = join(directory, 'summary.json');
+  const at = new Date().toISOString();
+  const completed = { passed: true, startedAt: at, finishedAt: at };
+  const tree = git(checkout, 'rev-parse', head + '^{tree}');
+  const changed = git(checkout, 'diff', '--name-only', base, head).split('\n').filter(Boolean);
+  const commands = [
+    ...fixtureSuiteCommands(checkout, base, changed).filter(([name]) => ['fallow', 'format-changed'].includes(name)),
+    ...bossCompatibilityChecks.map(([name, ...args]) => [name, process.execPath, ...args]),
+  ];
+  const checks = commands.map(([name, ...command]) => {
+    const log = join(directory, name + '.log');
+    writeFileSync(log, 'Disposable compatibility check passed.\n');
+    return {
+      name,
+      command,
+      log,
+      ...completed,
+      ...(command[0] === 'skipped' ? { skipped: true } : { exit: 0 }),
+      ...(name === 'boss-merge-browser' && {
+        artifacts: [fixtureBrowserArtifact(directory, name, command, head, tree)],
+      }),
+    };
+  });
+  writeFileSync(
+    path,
+    JSON.stringify({
+      revision: head,
+      snapshot_tree: tree,
+      base,
+      checkpoint: 'verification',
+      snapshot: 'working-tree',
+      invocation: [
+        process.execPath,
+        fileURLToPath(new URL('./verify.mjs', import.meta.url)),
+        '--boss-compatibility',
+        '--base',
+        base,
+      ],
+      phases: ['snapshot', 'execution-preflight'].map((name) => ({ name, ...completed })),
+      changed_files: changed,
+      checks,
+      ...completed,
+    })
+  );
+  return { path, key: 'report', label: 'Verification summary' };
+}
+
+async function stopCompatibilityMerge(t, change) {
+  const f = await fixture(t);
+  if (change === 'target') git(f.root, 'commit', '--allow-empty', '-m', 'Advance target without changing its tree');
+  const world = repositoryWorld(f.root);
+  const { batch, finalPR } = await integrateRecoveryBatch(f, world, ['child'], []);
+  if (change === 'target') world.refs.set(target, git(f.root, 'rev-parse', target + '^'));
+  const events = observeProtectedRepair(world, finalPR, (result) => result);
+  const original = world.prs.get(finalPR.number).head.sha;
+  const destination = world.refs.get(target);
+  const interrupted = new AbortController();
+  const passes = [];
+  const setup = {
+    batch,
+    verifySuite: passingFullSuite,
+    verifyCompatibility(head, workspace) {
+      mkdirSync(join(workspace.checkout, '.issues/evidence'), { recursive: true });
+      const evidence = compatibilityPass(workspace, head);
+      const report = JSON.parse(readFileSync(evidence.path));
+      if (change === 'incomplete pass' && !passes.length) {
+        report.checks.pop();
+        writeFileSync(evidence.path, JSON.stringify(report));
+      }
+      passes.push({ head, target: workspace.base, evidence });
+      return [evidence];
+    },
+  };
+  const id = 'compatibility-stopped';
+  const waiting = Object.assign(Error('Required Verify check is pending.'), {
+    code: 'STRATEGY_PENDING',
+    githubChecks: [{ name: 'test', isRequired: true, status: 'IN_PROGRESS' }],
+  });
+  world.onReady(({ number }) => {
+    if (number === finalPR.number) throw waiting;
+  });
+  await assert.rejects(
+    runMerge(f, world, finalPR, id, [], {
+      ...setup,
+      signal: interrupted.signal,
+      mergeDelay() {
+        assert.equal(passes.length, 1, 'Merge reached the required-check wait after compatibility passed.');
+        interrupted.abort();
+        interrupted.signal.throwIfAborted();
+      },
+    }),
+    (error) => {
+      assert.equal(error.name, 'AbortError');
+      assert.ok(error.evidence.some(({ path }) => path === passes[0].evidence.path));
+      return true;
+    }
+  );
+  const [first] = passes;
+  assert.equal(first.head, original);
+  assert.equal(first.target, destination);
+  assert.equal(world.prs.get(finalPR.number).state, 'open');
+  assert.equal(events.filter(({ action }) => action === 'merge request').length, 0);
+  world.onReady(null);
+  return { f, world, finalPR, setup, id, passes, first };
+}
+
+function changeCompatibilityRetry(change, { f, world, finalPR, first }) {
+  const { checkout } = finalPR;
+  if (change === 'candidate') {
+    git(checkout, 'commit', '--allow-empty', '-m', 'Change candidate without changing its tree');
+    const head = git(checkout, 'rev-parse', 'HEAD');
+    world.refs.set(finalPR.branch, head);
+    world.prs.get(finalPR.number).head.sha = head;
+  }
+  if (change === 'target') world.refs.set(target, git(f.root, 'rev-parse', target));
+  if (change === 'verification inputs') git(checkout, 'config', 'core.abbrev', '15');
+  if (change === 'missing log') rmSync(JSON.parse(readFileSync(first.evidence.path)).checks[0].log);
+}
+
+for (const change of ['none', 'candidate', 'target', 'verification inputs', 'missing log', 'incomplete pass']) {
+  test('Protected Boss Merge compatibility Retry with ' + change, async (t) => {
+    const fixture = await stopCompatibilityMerge(t, change);
+    const { f, world, finalPR, setup, id, passes, first } = fixture;
+    const originalDigest = digest(readFileSync(first.evidence.path));
+    changeCompatibilityRetry(change, fixture);
+    const retry = await runMerge({ ...f, boss: await f.reopen() }, world, finalPR, 'compatibility-retry', [], {
+      ...setup,
+      previous: [{ id, status: 'stopped' }],
+    });
+    assert.equal(retry.result.pr, finalPR.number);
+    const originalEvidence = retry.evidence.find(({ path }) => path === first.evidence.path);
+    if (change === 'none') {
+      assert.equal(passes.length, 1, 'The same PR and inputs must reuse the completed pass.');
+      assert.equal(originalEvidence?.sha256, originalDigest);
+      assert.equal(digest(readFileSync(originalEvidence.path)), originalDigest);
+    } else {
+      assert.equal(originalEvidence, undefined);
+      const last = passes.at(-1);
+      assert.notEqual(last, first);
+      assert.equal(last.head, retry.result.head);
+      assert.equal(last.target, retry.result.target);
+      assert.equal(last.head === first.head, change !== 'candidate');
+      assert.equal(last.target === first.target, change !== 'target');
+      assert.ok(retry.evidence.some(({ path }) => path === last.evidence.path));
+    }
+    t.diagnostic(
+      JSON.stringify({
+        change,
+        pr: retry.result.pr,
+        originalDigest,
+        retained: originalEvidence?.sha256,
+        compatibilityRuns: passes.map(({ head, target }) => ({ head, target })),
+      })
+    );
   });
 }
 

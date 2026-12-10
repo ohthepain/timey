@@ -8,6 +8,7 @@ import { candidateBrowserTestPolicy } from './candidate-browser-scenarios.mjs';
 import { commandSummary } from './checks.mjs';
 
 export const workVerificationScript = fileURLToPath(new URL('../verify.mjs', import.meta.url));
+export const bossCompatibilityArgs = (base) => [workVerificationScript, '--boss-compatibility', '--base', base];
 export const stackVerificationArgs = (base, browserPreflight) => [
   workVerificationScript,
   '--base',
@@ -238,7 +239,7 @@ export async function runBossCompatibility(ctx, workspace, folder, execute) {
   return stackCheck(ctx, workspace, log, async () => {
     const output = await invoke(
       process.execPath,
-      [workVerificationScript, '--boss-compatibility', '--base', workspace.base],
+      bossCompatibilityArgs(workspace.base),
       'Running focused Boss compatibility checks.'
     );
     return [summaryEvidence(commandSummary(workspace.checkout, output))];
