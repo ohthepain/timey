@@ -122,7 +122,7 @@ test('store choices exclude artifact-only providers and never expose secret valu
   configured(f.root);
   writeFileSync(
     join(f.root, '.env'),
-    'FACTORY_ISSUES_DB_URL=postgresql://private-value/db\nFACTORY_DB_PASSWORD=hidden-password\nFACTORY_ARTIFACTS_BUCKET_REGION=eu-central-1\n'
+    'FACTORY_STORAGE_POSTGRES_URL=postgresql://private-value/db\nFACTORY_STORAGE_POSTGRES_PASSWORD=hidden-password\nFACTORY_ARTIFACTS_BUCKET_REGION=eu-central-1\n'
   );
   const view = safeStoreView(f.root);
   assert.deepEqual(
@@ -132,7 +132,9 @@ test('store choices exclude artifact-only providers and never expose secret valu
   assert.ok(!JSON.stringify(view).includes('private-value'));
   assert.ok(!JSON.stringify(view).includes('hidden-password'));
   assert.equal(
-    view.stores.find(({ id }) => id === 'team').references.find(({ name }) => name === 'FACTORY_DB_PASSWORD').available,
+    view.stores
+      .find(({ id }) => id === 'team')
+      .references.find(({ name }) => name === 'FACTORY_STORAGE_POSTGRES_PASSWORD').available,
     true
   );
   assert.equal(
@@ -162,7 +164,9 @@ test('registry rejects role mismatches, secret literals, stale writes, and impli
         f.root,
         {
           ...base,
-          stores: base.stores.map((store) => (store.id === 'team' ? { ...store, urlEnv: 'OTHER_FACTORY_URL' } : store)),
+          stores: base.stores.map((store) =>
+            store.id === 'team' ? { ...store, urlEnv: 'FACTORY_OTHER_STORAGE_URL' } : store
+          ),
         },
         { expectedRevision: revision }
       ),

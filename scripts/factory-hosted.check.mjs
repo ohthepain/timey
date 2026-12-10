@@ -237,19 +237,19 @@ test('child environments keep app secrets and provider secrets apart', () => {
     DATABASE_URL: 'postgres://app',
     AUTH_DATABASE_URL: 'postgres://auth',
     BETTER_AUTH_SECRET: 'secret',
-    OPENAI_API_KEY: 'sk-test',
-    TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY: 'key',
+    FACTORY_OPENAI_API_KEY: 'sk-test',
+    FACTORY_GITHUB_APP_PRIVATE_KEY: 'key',
     GH_TOKEN: 'gh',
     PATH: '/usr/bin',
   };
   const web = webEnvironment(env);
   const factory = factoryEnvironment(env);
   assert.equal(web.DATABASE_URL, 'postgres://app');
-  assert.equal(web.OPENAI_API_KEY, undefined);
+  assert.equal(web.FACTORY_OPENAI_API_KEY, undefined);
   assert.equal(web.GH_TOKEN, undefined);
   assert.equal(factory.DATABASE_URL, undefined);
   assert.equal(factory.BETTER_AUTH_SECRET, undefined);
-  assert.equal(factory.OPENAI_API_KEY, 'sk-test');
+  assert.equal(factory.FACTORY_OPENAI_API_KEY, 'sk-test');
   assert.equal(factory.FACTORY_HOSTED, '1');
 });
 
@@ -382,7 +382,7 @@ test('a failed drain does not promote the image or leave admission paused', asyn
   const calls = [];
   const result = await replaceTask({
     acquireLock: async () => ({ release: async () => calls.push('release') }),
-    taskIdentity: async () => ({ taskArn: 'task-1' }),
+    taskIdentity: async () => ({ taskArn: 'task-1', factoryEnabled: true }),
     environmentDigest: async () => 'sha256:old',
     pushRevision: async () => calls.push('push'),
     drain: async () => ({ ok: false, message: 'Factory still has work in progress.' }),
@@ -396,6 +396,22 @@ test('a failed drain does not promote the image or leave admission paused', asyn
   assert.equal(result.ok, false);
   assert.equal(result.promoted, false);
   assert.deepEqual(calls, ['push', 'resume', 'release']);
+});
+
+test('a running web-only task can be replaced without draining Factory', async () => {
+  const calls = [];
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => calls.push('release') }),
+    taskIdentity: async () => ({ taskArn: 'task-1', factoryEnabled: false }),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => calls.push('push'),
+    drain: async () => assert.fail('A web-only task has no Factory to drain.'),
+    promote: async () => calls.push('promote'),
+    deploy: async () => calls.push('deploy'),
+    verify: async () => calls.push('verify'),
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ['push', 'promote', 'deploy', 'verify', 'release']);
 });
 
 test('scale-down refuses while work is still running', async () => {

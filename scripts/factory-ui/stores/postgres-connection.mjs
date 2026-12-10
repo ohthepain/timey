@@ -4,7 +4,7 @@ import { recordMergePostgresFailure } from '../merge-store-failures.mjs';
 import pg from 'pg';
 import { createMonitoredPostgresPool } from '../../../src/server/postgres-pool.mjs';
 import { beginActivity, diagnosticContext, recordActivity } from '../diagnostic-activity.mjs';
-import { readProjectEnv } from '../project-env.mjs';
+import { projectEnvironment } from '../project-env.mjs';
 import { storeUnavailable } from './availability.mjs';
 import { assertStore, storeError } from './providers/records.mjs';
 
@@ -69,13 +69,14 @@ function explainFailure(code, reason) {
 }
 
 function environment(root) {
-  return { ...readProjectEnv(root), ...process.env };
+  return projectEnvironment(root);
 }
 function parsedOptions(config, env) {
-  const url = config.connectionString || config.url || env[config.urlEnv || 'FACTORY_ISSUES_DB_URL'];
+  const urlName = config.urlEnv || 'FACTORY_STORAGE_POSTGRES_URL';
+  const url = config.connectionString || config.url || env[urlName];
   assertStore(
     typeof url === 'string' && /^postgres(?:ql)?:\/\//.test(url),
-    'Configure a dedicated Factory Postgres connection reference.'
+    `Configure ${urlName} with a dedicated Factory Postgres URL.`
   );
   try {
     const parsed = new pg.Client({ connectionString: url }).connectionParameters;
@@ -84,9 +85,11 @@ function parsedOptions(config, env) {
       password: parsed.password,
       connectionTimeoutMillis: 5000,
       idleTimeoutMillis: 30_000,
-      ...(env[config.userEnv || 'FACTORY_DB_USER'] && { user: env[config.userEnv || 'FACTORY_DB_USER'] }),
-      ...(env[config.passwordEnv || 'FACTORY_DB_PASSWORD'] && {
-        password: env[config.passwordEnv || 'FACTORY_DB_PASSWORD'],
+      ...(env[config.userEnv || 'FACTORY_STORAGE_POSTGRES_USER'] && {
+        user: env[config.userEnv || 'FACTORY_STORAGE_POSTGRES_USER'],
+      }),
+      ...(env[config.passwordEnv || 'FACTORY_STORAGE_POSTGRES_PASSWORD'] && {
+        password: env[config.passwordEnv || 'FACTORY_STORAGE_POSTGRES_PASSWORD'],
       }),
     };
   } catch {

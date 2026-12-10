@@ -90,9 +90,9 @@ function fixtureFiles(output) {
           id: 'postgres',
           kind: 'postgres',
           label: 'Disposable PostgreSQL',
-          urlEnv: 'TIMEY_FIXER_DATABASE_URL',
-          userEnv: 'TIMEY_FIXER_DATABASE_USER',
-          passwordEnv: 'TIMEY_FIXER_DATABASE_PASSWORD',
+          urlEnv: 'FACTORY_FIXER_TEST_DATABASE_URL',
+          userEnv: 'FACTORY_FIXER_TEST_DATABASE_USER',
+          passwordEnv: 'FACTORY_FIXER_TEST_DATABASE_PASSWORD',
         },
       ],
     })
@@ -147,7 +147,8 @@ function launchFactory({ output, project, entry, databaseUrl, cleanup }) {
   const child = spawn(process.execPath, [entry, '--project', project, '--port', '0'], {
     env: {
       ...process.env,
-      TIMEY_FIXER_DATABASE_URL: databaseUrl,
+      FACTORY_FIXER_TEST_DATABASE_URL: databaseUrl,
+      FACTORY_CREDENTIAL_PROJECT_ROOT: project,
       TIMEY_FIXER_BROWSER_OUTPUT: output,
       XDG_STATE_HOME: join(output, 'state'),
     },

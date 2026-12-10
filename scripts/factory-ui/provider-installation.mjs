@@ -1,3 +1,4 @@
+import { providerCredentials } from './project-env.mjs';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
@@ -35,11 +36,11 @@ export function installationRecipe(id) {
     process.platform === 'win32' && id === 'anthropic' ? 'irm https://claude.ai/install.ps1 | iex' : recipe.command;
   return { ...recipe, command, checkCommand: `${recipe.executable} --version` };
 }
-export async function providerCommand(root, command, args) {
+export async function providerCommand(root, command, args, provider) {
   return (
     await execute(nativeAgentCommand(command), args, {
       cwd: root,
-      env: cleanEnvironment(),
+      env: { ...cleanEnvironment(), ...(provider ? providerCredentials(root, provider) : {}) },
       timeout: 20000,
       maxBuffer: 2 * 1024 * 1024,
     })

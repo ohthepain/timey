@@ -3,7 +3,7 @@ import { git } from './common.mjs';
 import { githubTestProvider, importGitHubTestResults } from './factory-ci-source.mjs';
 import { createFactoryTelemetryStore } from './factory-telemetry-store.mjs';
 import { summarizeFactoryTests } from './factory-test-summary.mjs';
-import { readProjectEnv } from './project-env.mjs';
+import { projectEnvironment } from './project-env.mjs';
 import { projectReportingRecords } from './project-home-stats.mjs';
 import { readStoreConfig, requireStore } from './stores/config.mjs';
 import { createFactoryPool } from './stores/postgres-connection.mjs';
@@ -15,11 +15,11 @@ const pausedFor =
   /waiting for (?:human|permission|review|required (?:pull request|pr) review|shared storage)|shared storage (?:pause|is unavailable)|permission required/i;
 
 function metricsConnection(root, registry) {
-  const env = { ...readProjectEnv(root), ...process.env };
+  const env = projectEnvironment(root);
   const configured = requireStore(registry, registry.coordination, 'coordination');
   if (env.FACTORY_METRICS_DB_URL) return { urlEnv: 'FACTORY_METRICS_DB_URL' };
   if (configured.kind === 'postgres') return configured;
-  return env.FACTORY_ISSUES_DB_URL ? {} : null;
+  return env.FACTORY_STORAGE_POSTGRES_URL ? {} : null;
 }
 
 function githubRemoteKey(root) {

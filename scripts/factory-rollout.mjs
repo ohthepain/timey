@@ -8,19 +8,23 @@ export async function replaceTask(deps) {
   const lock = await deps.acquireLock();
   try {
     const identity = await deps.taskIdentity();
+    if (!identity?.taskArn)
+      return { ok: false, stage: 'identity', message: 'No running task is available to replace.', promoted: false };
     const previousDigest = await deps.environmentDigest();
     await deps.pushRevision();
-    const drained = await deps.drain(identity);
-    if (!drained.ok) {
-      await deps.cancelDrain(identity);
-      return { ok: false, stage: 'drain', message: drained.message, promoted: false };
+    if (identity.factoryEnabled) {
+      const drained = await deps.drain(identity);
+      if (!drained.ok) {
+        await deps.cancelDrain(identity);
+        return { ok: false, stage: 'drain', message: drained.message, promoted: false };
+      }
     }
     const current = await deps.taskIdentity();
     if (current.taskArn !== identity.taskArn)
       return {
         ok: false,
         stage: 'identity',
-        message: 'The drained task is no longer the running task.',
+        message: 'The running task changed before image promotion.',
         promoted: false,
       };
     await deps.promote();

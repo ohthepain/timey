@@ -1,8 +1,7 @@
 import { CodexAccountConnection } from './codex-account.mjs';
 
 const lifetime = 5 * 60 * 1000;
-let snapshot;
-let pending;
+const quotas = new Map();
 
 function windowView(window) {
   if (!Number.isFinite(window?.usedPercent)) return null;
@@ -42,14 +41,21 @@ async function fetchQuota(connect) {
   }
 }
 
-export function readCodexQuota({ force = false, connect = () => new CodexAccountConnection() } = {}) {
-  if (pending) return pending;
-  if (!force && snapshot && Date.now() - snapshot.checkedAt < lifetime) return snapshot;
-  pending = fetchQuota(connect)
+function quotaFor(root) {
+  const quota = quotas.get(root) ?? {};
+  quotas.set(root, quota);
+  return quota;
+}
+
+export function readCodexQuota({ root, force = false, connect = () => new CodexAccountConnection(root) } = {}) {
+  const quota = quotaFor(root);
+  if (quota.pending) return quota.pending;
+  if (!force && quota.snapshot && Date.now() - quota.snapshot.checkedAt < lifetime) return quota.snapshot;
+  quota.pending = fetchQuota(connect)
     .catch(() => ({ status: 'unavailable' }))
-    .then((value) => (snapshot = { ...value, checkedAt: Date.now() }))
+    .then((value) => (quota.snapshot = { ...value, checkedAt: Date.now() }))
     .finally(() => {
-      pending = undefined;
+      quota.pending = undefined;
     });
-  return pending;
+  return quota.pending;
 }

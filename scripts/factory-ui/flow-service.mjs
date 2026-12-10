@@ -62,6 +62,7 @@ import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs'
 import { fileGeneration } from './file-read-cache.mjs';
 import {
   individualBossContribution,
+  isKilledBossBatch,
   mergedDelivery,
   mergedIssueMessage,
   allowsMergedAction,
@@ -159,7 +160,7 @@ import {
 import { flowHumanInput } from './flow-human-input.mjs';
 import { liveProofSummary, saveLiveProof } from './flow-live-proof.mjs';
 import { liveVerificationReviews } from './flow-live-verification.mjs';
-import { groupClosureSnapshot, outstandingChildProof } from './flow-group-closure.mjs';
+import { groupClosureSnapshot, outstandingChildProof, reviewBatchContributionClosures } from './flow-group-closure.mjs';
 import { FolderOperations } from './folder-operations.mjs';
 import {
   executionBlockSkill,
@@ -1916,7 +1917,11 @@ class IssueFlows {
       view.flow.revision === flow.revision,
       'The flow changed. Open Close again to review the current proof.'
     );
-    return { ...view.closurePreview, flowRevision: view.flow.revision };
+    const groupProof = await reviewBatchContributionClosures(
+      this.service.projectStores,
+      view.closurePreview.groupProof
+    );
+    return { ...view.closurePreview, groupProof, flowRevision: view.flow.revision };
   }
   async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
     const batchDelivery = bossBatch?.delivery;
@@ -1973,7 +1978,7 @@ class IssueFlows {
     const checkout = flowWorkspace(this.service, flow)?.checkout;
     const proofFlow = issue.issue_group || flow.bossBatch ? await this.hydrateClosureProof(issue, flow) : flow;
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
-    const { groupProof, childProof } = groupClosureSnapshot(
+    const { groupProof: snapshot, childProof } = groupClosureSnapshot(
       this.service.root,
       issue,
       proofFlow,
@@ -1987,6 +1992,7 @@ class IssueFlows {
         bossBatchEvidence: artifact?.bossBatchEvidence,
       }
     );
+    const groupProof = await reviewBatchContributionClosures(this.service.projectStores, snapshot);
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
@@ -2014,12 +2020,25 @@ class IssueFlows {
           : resolution === 'fixed' && requestBlock(flow).data.runRetro === true,
       branches,
     };
-    delete flow.autoClose;
     closureBlocks(flow, catalog);
     await this.store.save(flow, flow.revision);
-    let result;
+    const result = await this.recordClosureDecision(issue, flow.closing, input, artifact, absorbed);
+    const closedFlow = this.read(this.selected(issue.id));
+    delete closedFlow.autoClose;
+    setRetroBlock(closedFlow, catalog);
+    resolveBlockingErrors(closedFlow, 'close', ['close']);
+    await this.store.save(closedFlow, closedFlow.revision);
+    this.pause(issue.id, 'Issue closed');
+    this.resumeClosure(issue.id);
+    return result;
+  }
+  async recordClosureDecision(issue, closing, input, artifact, absorbed) {
+    const previousClaim = this.githubClaims.local(issue);
+    const previousScope = previousClaim?.scope;
+    let claim;
     try {
-      result = await this.service.decideIssue(
+      claim = await this.githubClaims.acquire(issue, closing.id, 'closure');
+      return await this.service.decideIssue(
         issue.id,
         input.state,
         'close',
@@ -2027,20 +2046,19 @@ class IssueFlows {
         input.reason,
         input.resolution,
         null,
-        artifact && { ...artifact, groupProof: flow.closing.groupProof },
+        artifact && { ...artifact, groupProof: closing.groupProof },
         { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true, absorbed }
       );
     } catch (error) {
-      await this.rollbackClosure(issue.id, flow.closing.id);
+      if (await this.rollbackClosure(issue.id, closing.id)) {
+        if (claim && claim === previousClaim) claim.scope = previousScope;
+        else if (claim)
+          await this.githubClaims.release(issue, claim).catch((failure) => {
+            error.message += '\n' + this.githubClaims.releaseFailure(failure);
+          });
+      }
       throw error;
     }
-    const closedFlow = this.read(this.selected(issue.id));
-    setRetroBlock(closedFlow, catalog);
-    resolveBlockingErrors(closedFlow, 'close', ['close']);
-    await this.store.save(closedFlow, closedFlow.revision);
-    this.pause(issue.id, 'Issue closed');
-    this.resumeClosure(issue.id);
-    return result;
   }
   async rollbackClosure(id, closingId) {
     const issue = this.selected(id);
@@ -2049,6 +2067,7 @@ class IssueFlows {
     if (flow.closing?.id !== closingId) return;
     delete flow.closing;
     await this.store.save(flow, flow.revision, { purpose: 'closure' });
+    return true;
   }
   requireReopen(input) {
     const issue = this.selected(input.issueId);
@@ -2501,7 +2520,7 @@ class IssueFlows {
   }
   async finishGitHubRoute(issue, reason) {
     const held = this.githubClaims.local(issue);
-    if (held) {
+    if (held && held.scope !== 'closure') {
       await this.githubClaims.release(issue, held);
       delete this.autoplay.get(issue.id)?.runId;
     }
@@ -3655,12 +3674,13 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async rewindIssueRun(issue, flow, { deleting = false } = {}) {
+    const deletingKilledBatch = deleting && isKilledBossBatch(flow);
     requireThat(
       !issue.closed &&
         !mergedDelivery(flow) &&
         !['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode) &&
         (flow.discarding ||
-          (deleting && (flowWorkspace(this.service, flow) || discardableWork(flow))) ||
+          (deleting && (deletingKilledBatch || flowWorkspace(this.service, flow) || discardableWork(flow))) ||
           flow.blocks.some(({ attempts }) =>
             attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id)
           )),
@@ -3690,7 +3710,7 @@ class IssueFlows {
         flow = await this.store.save(flow, flow.revision);
       }
       await discardResources(this, issue, flow, flow.discarding);
-      resetDiscardedFlow(this.service.root, flow);
+      resetDiscardedFlow(this.service.root, flow, { retainHistory: deletingKilledBatch });
       const reset = await this.store.save(flow, flow.revision);
       this.autoplay.delete(issue.id);
       return reset;

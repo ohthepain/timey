@@ -880,7 +880,9 @@ export async function pauseDisconnectedBossEntry(boss, entry, claim) {
   if (!read) return;
   const target = read.value;
   const current = target.queue.find(({ attempt, issue, state, batchFinal }) =>
-    [attempt === entry.attempt, issue === entry.issue, state === entry.state, !batchFinal].every(Boolean)
+    [attempt === entry.attempt, issue === entry.issue, state === entry.state, batchFinal === entry.batchFinal].every(
+      Boolean
+    )
   );
   if (![current, !target.writes[entry.attempt]].every(Boolean)) return;
   releaseAttempt(target, entry.attempt, true);

@@ -1124,7 +1124,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.ok(repair.merged_at);
   assert.equal(final.result.head, repair.merge_commit_sha);
   assert.equal(world.prs.size, 5);
-  assert.deepEqual(world.dependencyInstalls, [finalPR.checkout]);
+  assert.deepEqual(world.dependencyInstalls, [second.checkout, finalPR.checkout]);
   const stored = await resumed.boss.batch(batch.issue);
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Delivered');
   assert.equal((await restarted.boss.contribution(second.issue)).status, 'Delivered');
@@ -1822,6 +1822,7 @@ function observeProtectedRepair(world, finalPR, finishRepair) {
 
 const staleBatchDependencies = 'installed dependencies do not match the snapshot lockfile';
 const batchInstallFailure = 'Fixture package archive is unavailable.';
+const staleDependencyDiagnostic = `Execution preflight: ${staleBatchDependencies}. Run pnpm install --frozen-lockfile in this checkout.`;
 
 function installBatchLockfileHooks(root, checkout, installedLock) {
   const hooks = join(root, '.git', 'hooks');
@@ -1837,7 +1838,7 @@ function installBatchLockfileHooks(root, checkout, installedLock) {
         `echo '${hook}' >> .issues/lockfile-hooks.log\n` +
         'git show :pnpm-lock.yaml > .issues/staged-lock.yaml\n' +
         'cmp -s .issues/staged-lock.yaml node_modules/.pnpm/lock.yaml || {\n' +
-        `echo 'Execution preflight: ${staleBatchDependencies}. Run pnpm install --frozen-lockfile in this checkout.' >&2\n` +
+        `echo '${staleDependencyDiagnostic}' >&2\n` +
         'exit 1\n}\n',
       { mode: 0o755 }
     );
@@ -1853,6 +1854,91 @@ function pendingBatchLockfileMerge(checkout) {
     status: git(checkout, 'status', '--porcelain'),
     lock: git(checkout, 'show', ':pnpm-lock.yaml'),
   };
+}
+
+for (const mode of ['fresh Merge', 'Retry against an advanced batch', 'Retry with a modified index']) {
+  test(`Boss contribution handles a staged dependency lockfile change on ${mode}`, async (t) => {
+    const f = await fixture(t, { withLockfile: true });
+    const world = repositoryWorld(f.root);
+    const work = await contributionWithoutPR(f, 'lockfile-child');
+    const { checkout, contribution, head } = work;
+    const installed = join(checkout, 'node_modules/.pnpm/lock.yaml');
+    const lock = "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: false\n";
+    const incoming = addChange(f.root, 'pnpm-lock.yaml', lock);
+    const advanced = mode === 'Retry against an advanced batch';
+    const tip = advanced ? addChange(f.root, 'advanced-batch.txt') : incoming;
+    const hooks = installBatchLockfileHooks(f.root, checkout, installed);
+    world.refs.set(contribution.branch, incoming);
+    const execute = world.execute;
+    world.execute = async (input) => {
+      const { command, args, log } = input;
+      if (command === 'node' && args[2] === 'early') {
+        assert.deepEqual(args, [
+          'scripts/verify.mjs',
+          '--ci-suite',
+          'early',
+          '--base',
+          world.refs.get(contribution.branch),
+        ]);
+        writeFileSync(log, 'Disposable early verification passed.\n');
+        return '';
+      }
+      if (command === 'git' && ['merge', 'commit'].includes(args[0])) return executeCommand(input);
+      return execute(input);
+    };
+    const previous = [];
+    if (mode !== 'fresh Merge') {
+      const args = ['merge', '--no-edit', '--no-overwrite-ignore', incoming];
+      await assert.rejects(
+        executeCommand({
+          command: 'git',
+          args,
+          cwd: checkout,
+          log: join(f.root, '.issues', 'prior-merge.log'),
+          signal: new AbortController().signal,
+          onProgress() {},
+        }),
+        { commandOutput: new RegExp(staleBatchDependencies) }
+      );
+      previous.push({
+        id: 'legacy-merge',
+        status: 'blocked',
+        step: 'git ' + args.join(' '),
+        output: staleDependencyDiagnostic,
+      });
+    }
+    if (mode === 'Retry with a modified index') {
+      writeFileSync(join(checkout, 'local.txt'), 'Keep the staged operator edit.\n');
+      git(checkout, 'add', 'local.txt');
+      const staged = pendingBatchLockfileMerge(checkout);
+      await assert.rejects(
+        runMerge(f, world, work, 'unsafe-lockfile-retry', [], { contribution, previous }),
+        /cannot confirm.*belong to this attempt/i
+      );
+      assert.deepEqual(pendingBatchLockfileMerge(checkout), staged);
+      assert.deepEqual(hooks(), ['pre-merge-commit']);
+      assert.deepEqual(world.dependencyInstalls, []);
+      assert.equal(world.refs.get(contribution.branch), incoming);
+      assert.equal(world.prs.size, 0);
+      return;
+    }
+    world.refs.set(contribution.branch, tip);
+    const result = await runMerge(f, world, work, 'recover-contribution-lockfile', [], {
+      contribution,
+      previous,
+      repair() {
+        assert.fail('A clean staged lockfile merge must recover without a repair turn.');
+      },
+    });
+    const recovered = advanced ? git(checkout, 'rev-parse', result.result.head + '^1') : result.result.head;
+    assert.deepEqual(git(checkout, 'show', '-s', '--format=%P', recovered).split(' '), [head, incoming]);
+    assert.deepEqual(hooks(), ['pre-merge-commit', 'pre-commit', ...(advanced ? ['pre-merge-commit'] : [])]);
+    assert.equal(readFileSync(installed, 'utf8'), lock);
+    assert.deepEqual(world.dependencyInstalls, [checkout]);
+    assert.equal(result.result.target, tip);
+    assert.equal(world.refs.get(contribution.branch), result.result.revision);
+    assert.equal(git(checkout, 'status', '--porcelain'), '');
+  });
 }
 
 async function batchLockfileSyncFixture(t, outcome) {
@@ -4923,7 +5009,9 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
     children.map(({ id }, index) => [id, index === 0 ? 'satisfied' : 'unresolved'])
   );
   assert.deepEqual(
-    [...panel.querySelectorAll('li > a')].map((link) => link.textContent.replace(/^#\d+ /, '')),
+    [...panel.querySelectorAll('section[aria-labelledby="closure-boss-issues"] > ul > li > details > summary')].map(
+      (summary) => summary.textContent.replace(/^#\d+ /, '')
+    ),
     children.map(({ title }) => title)
   );
   assert.match(proof.children[1].requirements[0].reason, /failed/);
@@ -4953,7 +5041,53 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   t.diagnostic(JSON.stringify({ retainedCI: result.checks, rendered: text, proof }));
   assert.match(text, /Full suite · Passed/);
   assert.match(text, /Required CI · test · Passed/);
+  await checkIndividuallyAcceptedBatch(t, service.projectStores, flows, batch.issue, children, {
+    commit: revision,
+    tree,
+  });
 });
+
+async function checkIndividuallyAcceptedBatch(t, stores, flows, batchId, children, delivered) {
+  const [reopened, accepted, differentCommit, differentTree, dismissed] = children;
+  await writeContributionClosure(stores, accepted.id, delivered);
+  await writeContributionClosure(stores, differentCommit.id, { ...delivered, commit: 'different-commit' });
+  await writeContributionClosure(stores, differentTree.id, { ...delivered, tree: 'different-tree' });
+  await writeContributionClosure(stores, dismissed.id, delivered, 'duplicate');
+  await writeContributionClosure(stores, reopened.id, delivered, 'fixed', 'open');
+  const partial = await bossCloseDialog(t, flows, batchId);
+  assert.deepEqual(
+    partial.proof.children.map(({ acceptedClosure }) => Boolean(acceptedClosure)),
+    [false, true, false, false, false]
+  );
+  assert.ok(partial.panel.querySelector('#close-with-unresolved-proof'));
+
+  for (const { id } of [reopened, differentCommit, differentTree, dismissed])
+    await writeContributionClosure(stores, id, delivered);
+  const reviewed = await bossCloseDialog(t, flows, batchId);
+  assert.equal(reviewed.panel.querySelector('#close-with-unresolved-proof'), null);
+  assert.match(reviewed.text, /Accepted as Fixed on this delivery/);
+  assert.equal(reviewed.proof.children.at(-1).requirements[0].status, 'unresolved');
+  await flows.closeWithReason(
+    { ...reviewed.ui.decision(), resolution: 'fixed' },
+    { revision: delivered.commit, checkout: stores.root, evidence: [] }
+  );
+  assert.equal(flows.selected(batchId).closed, true);
+}
+
+async function writeContributionClosure(stores, id, delivered, reason = 'fixed', location = 'closed') {
+  const { report, revision, storeId } = await stores.readIssueReport(id);
+  const body = report.slice(report.indexOf('\n---', 4));
+  const header = report.slice(0, -body.length).split('\nclosure:')[0];
+  const state = location === 'closed' ? 'closed' : 'backlog';
+  const closure = `\nclosure:\n  reason: ${reason}\n  delivered: ${JSON.stringify(delivered)}`;
+  await stores.issueStore(storeId).commit({
+    issueId: id,
+    report: header.replace(/^state: .*$/m, 'state: ' + state) + closure + body,
+    location,
+    expectedRevision: revision,
+    operationId: `fixture-closure-${id}-${delivered.commit}-${delivered.tree}-${reason}-${location}`,
+  });
+}
 
 const priorityGroup = {
   id: '20261205T190408707-96ddc364c15e12f4',

@@ -1,3 +1,4 @@
+import { codexApiAuthentication } from './project-env.mjs';
 import { nativeAgentCommand } from './native-agent-command.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import { assertProviderActive, guardProviderWork } from './provider-runtime.mjs';
@@ -62,7 +63,8 @@ export class CodexConnection {
       throw failure;
     }
     requireThat(!this.closing, 'This Codex connection closed before startup completed.');
-    this.child = spawn(nativeAgentCommand(this.command), [...toolArgs, ...this.args], {
+    const authentication = codexApiAuthentication(this.root);
+    this.child = spawn(nativeAgentCommand(this.command), [...authentication.args, ...toolArgs, ...this.args], {
       env: cleanEnvironment(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -77,6 +79,12 @@ export class CodexConnection {
       capabilities: { experimentalApi: this.experimentalApi },
     });
     this.send({ method: 'initialized' });
+    try {
+      await authentication.authenticate((method, params) => this.call(method, params));
+    } catch (error) {
+      this.child?.kill();
+      throw error;
+    }
     this.phase('connected', 'initialize');
     return initialized;
   }

@@ -353,10 +353,15 @@
           try {
             const preview = await request('project-issue-deletion', { action: 'preview', selected, partial: true });
             if (!dialog.open || review !== deletionReview) return;
+            const rewindsIssue = preview.issues.some(({ rewind, killedBossBatch }) => rewind && !killedBossBatch);
+            const rewindsBatch = preview.issues.some(({ rewind, killedBossBatch }) => rewind && killedBossBatch);
             status.textContent =
               'This permanently deletes the eligible issues and removes them from their masters. Evidence still in use is kept.' +
-              (preview.issues.some(({ rewind }) => rewind)
+              (rewindsIssue
                 ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
+                : '') +
+              (rewindsBatch
+                ? ' Rewind discards uncommitted batch changes, removes batch-owned worktrees and branches, and closes open batch PRs. Factory keeps member issues and integration branches needed by retained contributions.'
                 : '');
             const titles = new Map(issues.map(({ id, title }) => [id, title]));
             const eligible = preview.issues.map(({ id, basis, masterId }) => ({ id, location, basis, masterId }));

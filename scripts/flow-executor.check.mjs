@@ -172,7 +172,7 @@ function fixture(t, options = {}) {
     };
     return executor.run({
       issue,
-      flow,
+      flow: { ...flow },
       block,
       attempt,
       definition: changes.definition,
@@ -1420,6 +1420,37 @@ test('Work checkout retry recreates a missing checkout for a saved issue branch'
   assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
   assert.equal(inCheckout('rev-parse', 'HEAD'), head);
   assert.equal(readFileSync(join(workspace.checkout, 'source.txt'), 'utf8'), 'Saved issue work.\n');
+});
+
+test('Work starts in the checkout it prepared after a discard', async (t) => {
+  const f = fixture(t);
+  f.flow.discarded = { id: '514d2b12-8508-4176-9b45-bfaf03e33ced' };
+
+  const { workspace } = await f.run('work');
+
+  assert.equal(workspace.branch, 'codex/issue-fixture-issue-restart-514d2b12');
+  assert.equal(f.calls.filter(({ method }) => method === 'workspace').length, 1);
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
+});
+
+test('Work refuses a checkout that changes branches during dependency recovery', async (t) => {
+  const f = fixture(t, {
+    execute({ command, cwd }) {
+      assert.equal(command, 'pnpm');
+      execFileSync('git', ['-C', cwd, 'switch', '-c', 'unexpected-branch'], { stdio: 'pipe' });
+      mkdirSync(join(cwd, 'node_modules/.pnpm'), { recursive: true });
+      writeFileSync(join(cwd, 'node_modules/.pnpm/lock.yaml'), readFileSync(join(cwd, 'pnpm-lock.yaml')));
+    },
+  });
+  const { workspace } = await f.run('understand');
+  mkdirSync(join(workspace.checkout, '.issues/evidence'), { recursive: true });
+  writeFileSync(
+    join(workspace.checkout, '.issues/evidence/dependency-recovery.json'),
+    JSON.stringify({ status: 'blocked', retryLimit: 3, attempts: [] })
+  );
+
+  await assert.rejects(f.run('work', { continuing: true }), /checkout changed branches/);
+  assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
 });
 
 test('Work checkout retry reports the other worktree and preserves its dirty files and branch', async (t) => {

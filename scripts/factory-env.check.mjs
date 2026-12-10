@@ -1,15 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { setupFactoryEnv } from './factory-setup.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { githubAppCredentials } from './factory-ui/github-app.mjs';
 import { githubAppEnvironmentKeys } from './factory-ui/project-env.mjs';
 
 beforeEach((t) => {
-  for (const key of githubAppEnvironmentKeys) {
+  for (const key of [...githubAppEnvironmentKeys, 'FACTORY_CREDENTIAL_PROJECT_ROOT', 'FACTORY_WORKSPACE']) {
     const original = process.env[key];
     delete process.env[key];
     t.after(() => {
@@ -24,24 +25,25 @@ test('factory credentials load from the owning project .env without being export
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(
     join(root, '.env'),
-    'TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID=123\nTIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID=456\nTIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY="test-key\\nsecond-line"\n'
+    'FACTORY_GITHUB_APP_ID=123\nFACTORY_GITHUB_APP_INSTALL_ID=456\nFACTORY_GITHUB_APP_PRIVATE_KEY="test-key\\nsecond-line"\n'
   );
   const credentials = githubAppCredentials(root, 'fixture/repo');
   assert.ok(credentials);
   assert.equal(credentials.config.appId, 123);
   assert.equal(credentials.config.installationId, 456);
   assert.equal(credentials.config.privateKey, 'test-key\nsecond-line');
-  assert.equal(process.env.TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID, undefined);
+  assert.equal(process.env.FACTORY_GITHUB_APP_ID, undefined);
 });
 
 test('exported credentials override project values without changing process.env', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'factory-env-precedence-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const name = 'TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID';
+  const name = 'FACTORY_GITHUB_APP_ID';
   process.env[name] = '999';
+  process.env.FACTORY_CREDENTIAL_PROJECT_ROOT = root;
   writeFileSync(
     join(root, '.env'),
-    'TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID=123\nTIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID=456\nTIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY=test-key\n'
+    'FACTORY_GITHUB_APP_ID=123\nFACTORY_GITHUB_APP_INSTALL_ID=456\nFACTORY_GITHUB_APP_PRIVATE_KEY=test-key\n'
   );
   assert.equal(githubAppCredentials(root, 'fixture/repo').config.appId, 999);
   assert.equal(process.env[name], '999');
@@ -55,7 +57,7 @@ test('setup preserves existing .env contents and is idempotent with a multiline 
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
-  const original = '# Existing settings\nOTHER_SETTING=keep-me\nTIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID=123\n';
+  const original = '# Existing settings\nOTHER_SETTING=keep-me\nFACTORY_GITHUB_APP_ID=123\n';
   writeFileSync(join(root, '.env'), original);
   assert.equal(setupFactoryEnv(root, { appId: '999', installationId: '456', privateKey }).added, 2);
   const configured = readFileSync(join(root, '.env'), 'utf8');
@@ -114,4 +116,49 @@ test('providers share authentication requests until credentials change', async (
   githubAppCredentials(root, 'fixture/repo').request = request;
   assert.equal((await githubAppCredentials(root, 'fixture/repo').session()).token, 'fixture-token-457');
   assert.equal(calls, 6, 'Changed credentials reused the old token.');
+});
+
+test('an injected key binds to one project and worktrees inherit their owner credentials', (t) => {
+  const parent = mkdtempSync(join(tmpdir(), 'factory-credential-scope-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const root = join(parent, 'project');
+  const checkout = join(parent, 'checkout');
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', [
+    '-C',
+    root,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '-qm',
+    'Fixture',
+    '--allow-empty',
+  ]);
+  execFileSync('git', ['-C', root, 'worktree', 'add', '-q', '--detach', checkout]);
+  writeFileSync(
+    join(root, '.env'),
+    'FACTORY_GITHUB_APP_ID=123\nFACTORY_GITHUB_APP_INSTALL_ID=456\nFACTORY_GITHUB_APP_PRIVATE_KEY=fixture-key\n'
+  );
+  writeFileSync(join(checkout, '.env'), 'FACTORY_GITHUB_APP_ID=99\n');
+  writeFileSync(
+    join(parent, '.env'),
+    'FACTORY_GITHUB_APP_ID=321\nFACTORY_GITHUB_APP_INSTALL_ID=456\nFACTORY_GITHUB_APP_PRIVATE_KEY=other-fixture-key\n'
+  );
+  process.env.FACTORY_GITHUB_APP_ID = '500';
+  assert.equal(githubAppCredentials(root, 'fixture/repo').config.appId, 123);
+  process.env.FACTORY_CREDENTIAL_PROJECT_ROOT = root;
+  assert.equal(githubAppCredentials(checkout, 'fixture/repo').config.appId, 500);
+  assert.equal(githubAppCredentials(parent, 'fixture/other').config.appId, 321);
+});
+
+test('legacy GitHub credentials in .env and .issues are ignored after cutover', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-legacy-credentials-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, '.env'), 'FACTORY_GITHUB_APP_ID=123\n');
+  const issues = join(root, '.issues');
+  mkdirSync(issues);
+  writeFileSync(join(issues, 'github-app.json'), JSON.stringify({ appId: 123, privateKey: 'fixture-key' }));
+  assert.equal(githubAppCredentials(root, 'fixture/repo'), null);
 });

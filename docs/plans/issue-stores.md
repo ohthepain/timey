@@ -222,9 +222,9 @@ test namespaces and the configured Factory resources.
 
 | Setting                                           | Purpose                                                |
 | ------------------------------------------------- | ------------------------------------------------------ |
-| `FACTORY_ISSUES_DB_URL`                           | Postgres connection address and database               |
-| `FACTORY_DB_USER`                                 | Postgres user                                          |
-| `FACTORY_DB_PASSWORD`                             | Postgres authentication                                |
+| `FACTORY_STORAGE_POSTGRES_URL`                    | Postgres connection address and database               |
+| `FACTORY_STORAGE_POSTGRES_USER`                   | Postgres user                                          |
+| `FACTORY_STORAGE_POSTGRES_PASSWORD`               | Postgres authentication                                |
 | `FACTORY_ARTIFACTS_BUCKET`                        | Existing S3 bucket for shared artifacts                |
 | `FACTORY_ARTIFACTS_BUCKET_REGION`                 | S3 bucket region, confirmed as `eu-central-1`          |
 | `AWS_REGION` or the configured AWS profile region | DynamoDB region when a DynamoDB store is configured    |
@@ -237,7 +237,7 @@ or saved destinations.
 
 Prepare a dedicated Factory database. For example, if Timey uses `timey_db`,
 Factory can use `timey_issues_db` on the same Postgres server. A separate schema
-inside `timey_db` is not allowed. `FACTORY_ISSUES_DB_URL` must target the dedicated
+inside `timey_db` is not allowed. `FACTORY_STORAGE_POSTGRES_URL` must target the dedicated
 Factory database. Configuration validation must reject the installed application's
 database target, including connections that differ only in credentials or schema.
 The user confirmed that the supplied connection targets a dedicated Factory

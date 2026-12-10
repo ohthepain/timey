@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { prepareBatchWorkspace, publishBatchIssue } from './factory-ui/boss-batch-flow.mjs';
-import { bossBatchTarget, killBatchMembership } from './factory-ui/boss-batches.mjs';
+import { batchFinalBranch, bossBatchTarget, killBatchMembership } from './factory-ui/boss-batches.mjs';
 import { BossDelivery } from './factory-ui/boss-delivery.mjs';
 import { git } from './factory-ui/common.mjs';
 import { ensureProjectStores } from './factory-ui/stores/runtime.mjs';
@@ -275,11 +275,14 @@ async function checkKillBatch(page, service, boss, screenshot) {
 
 async function checkKilledBatchDeletion(page, service, boss) {
   const { root, flows, projectStores: stores } = service;
-  const { branch, tip, included } = await boss.batch(batch.id);
+  const { id, branch, tip, included } = await boss.batch(batch.id);
   const checkout = join(root, '.issues/issue-work', batch.id);
   git(root, 'worktree', 'add', '-b', branch, checkout, tip);
+  const finalBranch = batchFinalBranch(id);
+  const finalCheckout = checkout + '-final';
+  git(root, 'worktree', 'add', '-b', finalBranch, finalCheckout, tip);
   const draft = join(checkout, 'uncommitted-batch-repair.txt');
-  writeFileSync(draft, 'Keep this unfinished repair.\n');
+  writeFileSync(draft, 'Unfinished repair.\n');
   const issue = flows.selected(batch.id);
   const flow = flows.read(issue);
   flow.workspace = { branch, base: tip, checkout };
@@ -287,14 +290,28 @@ async function checkKilledBatchDeletion(page, service, boss) {
   const before = await stores.readIssue(regularIssue.id);
 
   await page.reload();
-  await page.locator('#delete-issue').click();
+  const cleanup = page.getByRole('button', { name: 'Cleanup and Delete', exact: true });
+  await cleanup.click();
   const dialog = page.getByRole('dialog', { name: 'Permanently delete issue' });
-  await dialog.getByText(/keeps its member issues, branches, and checkouts/).waitFor();
-  assert.equal(await dialog.getByText(/Rewind before deletion/).count(), 0);
+  await dialog.getByText(/Rewind discards uncommitted batch changes/).waitFor();
+  await dialog.getByText(/Rewind before deletion/).waitFor();
   await dialog.locator('#folder-delete-dismiss').click();
   assert.ok(await stores.readIssue(batch.id));
+  assert.equal(readFileSync(draft, 'utf8'), 'Unfinished repair.\n');
+  assert.equal(git(root, 'rev-parse', finalBranch), tip);
 
-  await page.locator('#delete-issue').click();
+  git(root, 'worktree', 'lock', finalCheckout);
+  await cleanup.click();
+  await confirmPermanentDelete(page, dialog);
+  const kept = await permanentDeleteAction(page, batch.title, 'failed');
+  await kept.card.getByText(/shared, locked, or checked out at a different path/).waitFor();
+  await kept.close();
+  assert.ok(await stores.readIssue(batch.id));
+  assert.equal(existsSync(finalCheckout), true);
+  git(root, 'worktree', 'unlock', finalCheckout);
+
+  await page.goto('/?issue=' + batch.id);
+  await cleanup.click();
   await confirmPermanentDelete(page, dialog);
   const action = await permanentDeleteAction(page, batch.title, 'completed');
   await action.card.getByText('Deleted 1 issue.', { exact: true }).waitFor();
@@ -305,7 +322,9 @@ async function checkKilledBatchDeletion(page, service, boss) {
   assert.deepEqual({ report: after.report, flow: after.flow }, { report: before.report, flow: before.flow });
   assert.deepEqual((await boss.batch(batch.id)).included, included);
   assert.equal(git(root, 'rev-parse', branch), tip);
-  assert.equal(readFileSync(draft, 'utf8'), 'Keep this unfinished repair.\n');
+  assert.equal(existsSync(checkout), false);
+  assert.equal(existsSync(finalCheckout), false);
+  assert.equal(git(root, 'branch', '--list', finalBranch), '');
 }
 
 async function checkHistoricalCarryoverRemoval(page, service, boss, carried) {

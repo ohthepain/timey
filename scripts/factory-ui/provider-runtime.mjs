@@ -12,26 +12,14 @@ import {
 import { writeJson } from './common.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { installationRecipe } from './provider-installation.mjs';
-import { readProjectEnv } from './project-env.mjs';
+import { factoryCredential, providerCredentialKeys } from './project-env.mjs';
 
 const runtimes = new Map();
 const observationPath = (root) => join(root, '.issues/factory-ui/provider-observations.json');
-const providerEnvironmentVariables = {
-  codex: ['OPENAI_API_KEY'],
-  anthropic: ['ANTHROPIC_API_KEY'],
-  google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
-};
 function providerEnvironment(root, id) {
-  const projectEnv = readProjectEnv(root);
-  return providerEnvironmentVariables[id].map((name) => {
-    const processValue = process.env[name]?.trim();
-    const projectValue = projectEnv[name]?.trim();
-    return {
-      name,
-      source: processValue ? 'Factory environment' : projectValue ? '.env' : null,
-      present: Boolean(processValue || projectValue),
-    };
-  });
+  const [name] = providerCredentialKeys[id];
+  const present = Boolean(factoryCredential(root, name));
+  return [{ name, source: present ? 'project .env or scoped deployment environment' : null, present }];
 }
 function runtime(root) {
   const key = realpathSync(root);
@@ -187,7 +175,7 @@ export function changeProviderEnabled(root, input) {
 }
 async function fetchQuota(root, id) {
   if (id !== 'codex') return;
-  const value = await readCodexQuota({ force: true });
+  const value = await readCodexQuota({ root, force: true });
   // Named Codex allowance pools are not necessarily shared across all models.
   // Use only the documented default Codex pool; unknown pools cannot be assigned.
   if (value.status !== 'available') return;

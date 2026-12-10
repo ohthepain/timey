@@ -983,6 +983,76 @@ test('Rewind closes the stack draft before deleting its checked remote branches 
   assert.equal(git('rev-parse', unrelated), head);
 });
 
+test('Rewind closes a killed batch repair PR and removes its branches without deleting the contribution source', async (t) => {
+  const { id, root, service, git } = fixture(t);
+  const repository = { full_name: 'test/fixture' };
+  git('remote', 'add', 'origin', 'https://github.com/test/fixture.git');
+  const remote = join(root, '.issues', 'boss-discard-remote.git');
+  git('init', '--bare', remote);
+  const head = git('rev-parse', 'HEAD');
+  const batch = 'killed-batch';
+  const integration = 'boss/batch/' + batch;
+  const final = 'boss/final/' + batch;
+  const repair = 'boss/repair/' + batch + '-' + head;
+  const unrelated = 'boss/repair/other-' + head;
+  const checkout = join(root, '.issues/issue-work', id);
+  git('worktree', 'add', '-b', integration, checkout, head);
+  git('worktree', 'add', '-b', final, checkout + '-final', head);
+  git('branch', repair);
+  git('branch', unrelated);
+  git('push', remote, integration, final, repair, unrelated);
+  const pr = {
+    number: 31,
+    state: 'open',
+    draft: false,
+    head: { ref: repair, sha: head, repo: repository },
+    base: { ref: integration, repo: repository },
+  };
+  const flows = {
+    service,
+    deliveryOptions: {
+      discardGit(_root, command, ...args) {
+        return git(command, ...args.map((arg) => (arg === 'origin' ? remote : arg)));
+      },
+    },
+    deliveryProvider() {
+      return {
+        config: { repository: repository.full_name },
+        async findIssueBranchPR(branch) {
+          return branch === repair ? pr : null;
+        },
+        async gh(args) {
+          assert.deepEqual(args, ['api', '--method', 'PATCH', 'repos/test/fixture/pulls/31', '-f', 'state=closed']);
+          assert.equal(pr.state, 'open');
+          pr.state = 'closed';
+          return JSON.stringify(pr);
+        },
+      };
+    },
+  };
+  const issue = { id };
+  const flow = {
+    issueId: id,
+    bossBatch: batch,
+    bossBatchKilled: { at: new Date().toISOString() },
+    target: { remote: 'origin', branch: 'number_2' },
+    workspace: { branch: final, checkout: checkout + '-final' },
+    blocks: [],
+  };
+  const plan = await planDiscard(flows, issue, flow);
+  await discardResources(flows, issue, flow, plan);
+  await discardResources(flows, issue, flow, plan);
+  assert.equal(pr.state, 'closed');
+  assert.equal(git('branch', '--list', final, repair), '');
+  assert.equal(existsSync(checkout), false);
+  assert.equal(existsSync(checkout + '-final'), false);
+  assert.equal(git('rev-parse', integration), head);
+  assert.equal(
+    git('--git-dir=' + remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'),
+    [integration, unrelated].join('\n')
+  );
+});
+
 test('saving Your words acknowledges the admitted Request without waiting for clarification', async (t) => {
   const { id, service } = fixture(t);
   const entered = Promise.withResolvers();
