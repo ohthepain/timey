@@ -1,16 +1,21 @@
+import { codexApiAuthentication } from './project-env.mjs';
 import { AgentProcess } from './agent-process.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
 
 // Metadata-only connection: it cannot start an AI turn or alter sign-in.
 export class CodexAccountConnection {
+  constructor(root) {
+    this.root = root;
+  }
   async ready() {
     if (!this.starting) this.starting = this.initialize();
     return this.starting;
   }
   async initialize() {
+    const authentication = codexApiAuthentication(this.root);
     this.process = new AgentProcess({
       command: 'codex',
-      args: ['app-server', '--listen', 'stdio://'],
+      args: [...authentication.args, 'app-server', '--listen', 'stdio://'],
       cwd: process.cwd(),
       env: cleanEnvironment(),
       protocol: 'codex',
@@ -24,6 +29,7 @@ export class CodexAccountConnection {
       capabilities: { experimentalApi: false },
     });
     this.process.send({ method: 'initialized' });
+    await authentication.authenticate((method, params) => this.process.call(method, params));
     return result;
   }
   call(method, params, _onSlow = null, timeoutMs = 15000) {

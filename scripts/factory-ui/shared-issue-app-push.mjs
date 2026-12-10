@@ -1,3 +1,4 @@
+import { isFactoryCredentialName } from './project-env.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { cleanEnvironment, requireThat } from './common.mjs';
@@ -26,7 +27,7 @@ const url = `https://github.com/${repository}.git`;
 const remote = 'timey-queue-app';
 const env = cleanEnvironment();
 for (const key of Object.keys(env)) {
-  if (/^(?:GIT_TRACE|GIT_CURL_VERBOSE$|TIMEY_SOFTWARE_FACTORY_GITHUB_|GH_TOKEN$|GITHUB_TOKEN$)/.test(key))
+  if (isFactoryCredentialName(key) || /^(?:GIT_TRACE|GIT_CURL_VERBOSE$|GH_TOKEN$|GITHUB_TOKEN$)/.test(key))
     delete env[key];
 }
 const git = (args, authentication = {}) =>
@@ -80,7 +81,7 @@ try {
       '-c',
       'http.followRedirects=false',
       '--config-env',
-      `http.${url}.extraHeader=TIMEY_QUEUE_GIT_AUTHORIZATION`,
+      `http.${url}.extraHeader=FACTORY_GITHUB_QUEUE_GIT_AUTHORIZATION`,
       'push',
       '--no-mirror',
       '--no-verify',
@@ -90,7 +91,7 @@ try {
       remote,
       `${commit}:${targetRef}`,
     ],
-    { TIMEY_QUEUE_GIT_AUTHORIZATION: `Authorization: Basic ${authorization}` }
+    { FACTORY_GITHUB_QUEUE_GIT_AUTHORIZATION: `Authorization: Basic ${authorization}` }
   );
   process.stdout.write(
     JSON.stringify({

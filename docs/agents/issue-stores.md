@@ -28,7 +28,7 @@ history they still contain.
 
 1. In **Project settings → Issue Storage**, add and save a Postgres destination.
    Then open **Project settings → Postgres** to see whether its required
-   `FACTORY_ISSUES_DB_URL`, `FACTORY_DB_USER`, and `FACTORY_DB_PASSWORD`
+   `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`, and `FACTORY_STORAGE_POSTGRES_PASSWORD`
    environment variables are available. Configure missing values in the project's
    private environment. The URL
    names a dedicated database, such as `timey_issues_db`; it cannot be the
@@ -516,11 +516,11 @@ checks the saved batch and its GitHub PR before releasing the claim. An
 unresolved PR outcome or an operator hold keeps the claim in place. Recovery
 does not start Merge. Retry uses the saved block and its existing approvals.
 
-After a local restart, Boss pauses a contribution's delivery queue entry if
-the exact issue claim belongs to this runner, the attempt is no longer active,
-and Boss has no saved GitHub write for it. Other contributions can take the
-slot. The paused entry keeps its queue position for Retry, and the issue claim
-still requires explicit ownership recovery.
+Boss pauses a disconnected contribution or final batch Merge if the exact issue
+claim belongs to this runner, the attempt is no longer active, and Boss has no
+saved GitHub write for it. Another Merge can take the delivery slot. The paused
+entry keeps its queue position for Retry, and the issue claim still requires
+explicit ownership recovery.
 
 Local Stop remains available during a storage outage. Remote Stop stays requested
 until the owning runner confirms cancellation. Neither an elapsed timeout nor a

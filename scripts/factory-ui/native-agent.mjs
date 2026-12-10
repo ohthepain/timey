@@ -1,3 +1,4 @@
+import { providerCredentials } from './project-env.mjs';
 import { assertProviderActive, guardProviderWork, observeProvider, providerCatalogs } from './provider-runtime.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -222,7 +223,12 @@ export class NativeAgentConnection {
       command: this.options.command || command,
       args: [...(this.options.commandArgs || []), ...args],
       cwd: this.session.cwd,
-      env: { ...cleanEnvironment(), ...this.options.env, CLAUDE_CODE_SDK_READS_SESSION_STATE: '1' },
+      env: {
+        ...cleanEnvironment(),
+        ...this.options.env,
+        ...providerCredentials(this.root, this.selection.provider),
+        CLAUDE_CODE_SDK_READS_SESSION_STATE: '1',
+      },
       protocol: command,
       event: (message) => this.nativeEvent(message),
       request: (message) => this.nativeRequest(message),

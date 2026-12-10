@@ -206,20 +206,37 @@ async function requireFreshCandidateTarget(ctx, workspace, invoke, state) {
 
 async function synchronize(workspace, target, invoke, prepare, state) {
   const pendingMerge = pendingIssueMerge(workspace.checkout);
-  if (pendingMerge) return resumeTargetConflict(workspace, target, pendingMerge, state);
+  if (pendingMerge) await resumePendingTargetMerge(workspace, target, pendingMerge, invoke, prepare, state);
   const head = headOf(workspace);
   if (includesCommit(workspace, head, target)) return;
   requireThat(cleanCheckout(workspace), 'Preserve checkout changes in a commit before merging the target branch.');
   await prepare('batch-sync-dependencies');
-  if (state.batchFinal) requireTargetMergeStart(workspace, head);
+  if (hasBossTarget(state)) requireTargetMergeStart(workspace, head);
   await mergeTarget(workspace, { branch: workspace.branch, head, target }, invoke, prepare, state);
 }
 
-async function resumeTargetConflict(workspace, target, pendingMerge, state) {
+async function resumePendingTargetMerge(workspace, target, pendingMerge, invoke, prepare, state) {
   requireThat(
     includesCommit(workspace, target, pendingMerge.target),
     'The checkout has a different merge in progress. Reconcile it before retrying.'
   );
+  if (!pendingMerge.conflicts.length && retryStagedDependencies(state)) {
+    const identity = { branch: workspace.branch, ...pendingMerge };
+    const expectedTree = cleanTargetMergeTree(workspace.checkout, pendingMerge);
+    if (expectedTree) return completeStagedTargetMerge(workspace.checkout, identity, invoke, prepare, { expectedTree });
+  }
+  return resumeTargetConflict(workspace, pendingMerge, state);
+}
+
+function cleanTargetMergeTree(checkout, { head, target }) {
+  try {
+    return git(checkout, 'merge-tree', '--write-tree', head, target);
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+}
+
+async function resumeTargetConflict(workspace, pendingMerge, state) {
   await recordLocalMergeConflict(state.telemetry, workspace.checkout);
   state.comparisonTarget = pendingMerge.target;
   const conflict = state.conflicts.capture(workspace.checkout, pendingMerge, true);
@@ -254,16 +271,28 @@ async function mergeTarget({ checkout }, identity, invoke, prepare, state) {
       state.telemetry
     );
   } catch (error) {
-    if (state.batchFinal && stagedDependencyMismatch(error))
-      return completeStagedTargetMerge(checkout, identity, invoke, prepare, error);
+    if (hasBossTarget(state) && stagedDependencyMismatch(error.commandOutput))
+      return completeStagedTargetMerge(checkout, identity, invoke, prepare, { cause: error });
     throwTargetCommitFailure(error);
   }
 }
 
-function stagedDependencyMismatch(error) {
+function stagedDependencyMismatch(output) {
   return /^Execution preflight: installed dependencies do not match the snapshot lockfile\. Run pnpm install --frozen-lockfile\b/m.test(
-    error.commandOutput ?? ''
+    output ?? ''
   );
+}
+
+function hasBossTarget({ batch, batchFinal }) {
+  return Boolean(batch || batchFinal);
+}
+
+function retryStagedDependencies(state) {
+  return hasBossTarget(state) && state.mergeAttempts?.some(blockedByStagedDependencies);
+}
+
+function blockedByStagedDependencies({ status, invalidatedAt, output }) {
+  return status === 'blocked' && !invalidatedAt && stagedDependencyMismatch(output);
 }
 
 function unownedTargetMerge(cause) {
@@ -273,17 +302,21 @@ function unownedTargetMerge(cause) {
   );
 }
 
-async function completeStagedTargetMerge(checkout, identity, invoke, prepare, mergeError) {
+async function completeStagedTargetMerge(checkout, identity, invoke, prepare, recovery) {
   const tree = stagedTargetMergeTree(checkout, identity);
-  if (!tree) throw unownedTargetMerge(mergeError);
+  requireStagedTargetTree(tree, recovery);
   try {
     await prepare('batch-merged-lock-dependencies');
   } catch (error) {
     error.message = 'Could not install dependencies for the staged target lockfile. ' + error.message;
     throw error;
   }
-  if (stagedTargetMergeTree(checkout, identity) !== tree) throw unownedTargetMerge(mergeError);
+  requireStagedTargetTree(stagedTargetMergeTree(checkout, identity), { ...recovery, expectedTree: tree });
   await invoke('git', ['commit', '--no-edit']).catch(throwTargetCommitFailure);
+}
+
+function requireStagedTargetTree(tree, { cause, expectedTree = tree }) {
+  if (!tree || tree !== expectedTree) throw unownedTargetMerge(cause);
 }
 
 function throwTargetCommitFailure(error) {
@@ -1418,7 +1451,7 @@ async function projectMovedContribution(ctx, workspace, invoke, moved, target) {
 }
 
 async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
-  if (!state.batchFinal || !existsSync(join(checkout, 'pnpm-lock.yaml'))) return;
+  if (!hasBossTarget(state) || !existsSync(join(checkout, 'pnpm-lock.yaml'))) return;
   const folder = join(state.folder, logFolder);
   mkdirSync(folder, { recursive: true });
   await ensureWorkDependencies(ctx, checkout, folder, execute);
@@ -2670,6 +2703,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     batch,
     sourcePR,
     batchFinal: finalBatch,
+    mergeAttempts: ctx.block.attempts,
     preparedMerge,
     authorizeDelivery() {
       return requireOpenDeliveryIssues(service, ctx, Object.keys(this.batchFinal?.included ?? {}));

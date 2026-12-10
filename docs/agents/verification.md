@@ -12,8 +12,10 @@ preserves the batch and that confirming releases a stale Merge claim, retains
 the included issues and their contribution records, and shows the contributions
 waiting for the next queue drain. It repeats the request, checks that the next
 delivery cycle creates the successor, and opens its checkout at the saved tip.
-It also cancels and then confirms deletion of a killed batch issue with a dirty
-repair checkout and verifies that the member issue, branch, and repair file survive.
+It also cancels and then confirms **Cleanup and Delete** for a killed batch with
+a dirty checkout. A locked worktree blocks deletion and keeps the issue record.
+After unlocking it, the test verifies that Rewind removes the batch worktrees
+and final branch while preserving the member issue and its contribution branch.
 
 `node --test scripts/factory-postgres-usage.check.mjs` runs the PostgreSQL
 header monitor against a disposable PostgreSQL server. It checks read and write
@@ -305,7 +307,7 @@ leaves the active scenario's duration and outcome empty if Verify stops it at
 the command deadline. A canceled GitHub job can prevent the upload. The first
 scenario offset measures browser-runner setup. GitHub job step timestamps
 provide additional job boundaries. See
-[Investigate's Actions reader](factory-ui.md#factory-github-app-credentials) for readback.
+[Investigate's Actions reader](factory-ui.md#factory-credentials) for readback.
 
 `node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --boss-auto-restart --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
@@ -1741,14 +1743,16 @@ declared workspaces. If dependencies are missing or stale, it runs
 running verification. The block records the install output and stops if setup
 fails.
 
-When a fetched target changes the Boss batch lockfile, the pre-merge hook can
-reject the staged merge because the installed dependencies match the old lock.
-Merge checks the pending parents, issue branch, and staged tree before running
-the existing frozen install. It checks the same state again before retrying the
-commit once through the normal hooks. Candidate verification and protected
-delivery follow the commit. If the install fails or Merge cannot confirm the
-staged merge belongs to the attempt, it stops with the checkout and diagnostics
-retained.
+When a fetched target changes the lockfile during a Boss contribution or final
+batch Merge, the pre-merge hook can reject the staged merge because the installed
+dependencies match the old lock. Merge checks the pending parents, issue branch,
+and staged tree before running the frozen install. It checks the same state
+again before retrying the commit once through the normal hooks. When Retry finds
+a staged merge after a recorded lockfile mismatch, it also compares the index
+with a fresh Git merge of the same parents. If the batch branch advanced, Merge
+then synchronizes with the latest tip before verifying and delivering the
+candidate. An install failure or unrecognized staged tree leaves the checkout
+and diagnostics available for reconciliation.
 
 Before any verification command runs, the exporter checks the installed pnpm lock
 against the exported lock and requires dependencies for each declared workspace.

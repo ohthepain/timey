@@ -225,7 +225,7 @@ test('safe views retain connection references while excluding private values', (
   const f = fixture(t, legacy());
   writeFileSync(
     join(f.root, '.env'),
-    'FACTORY_ISSUES_DB_URL=postgresql://private-value/db\nFACTORY_DB_PASSWORD=hidden-password\n'
+    'FACTORY_STORAGE_POSTGRES_URL=postgresql://private-value/db\nFACTORY_STORAGE_POSTGRES_PASSWORD=hidden-password\n'
   );
   const view = safeStoreView(f.root);
   assert.equal(view.profiles.length, 3);

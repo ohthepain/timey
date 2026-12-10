@@ -1362,20 +1362,23 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issue = state.view?.issue;
     const closed = issue?.status === 'closed';
     const pending = issue?.state === 'needs-approval';
+    const killedBatch = Boolean(issue?.batchTermination?.at);
     $('worktree-hint').hidden = pending;
     for (const id of ['approve-issue', 'delete-pending-issue']) {
       $(id).hidden = !pending;
       $(id).disabled = busy;
     }
-    $('delete-issue').hidden = issue?.location !== 'open' || closed || pending;
-    $('delete-issue').disabled = busy || Boolean(issue?.readOnly && !issue.batchTermination?.at);
+    const deleteIssue = $('delete-issue');
+    deleteIssue.textContent = killedBatch ? 'Cleanup and Delete' : 'Delete issue';
+    deleteIssue.hidden = issue?.location !== 'open' || closed || pending;
+    deleteIssue.disabled = busy || Boolean(issue?.readOnly && !killedBatch);
     const routeAction = playbackAction();
     $('close-with-reason').hidden =
       !issue ||
       state.view?.flow?.routeType === 'investigation' ||
       closed ||
       pending ||
-      Boolean(issue.batchTermination?.at) ||
+      killedBatch ||
       issue.batchDeliveryPending ||
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
@@ -2351,13 +2354,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const preview = await post('project-issue-deletion', { action: 'preview', partial: true, selected });
       if (!dialog.open || review !== folderDeletionReview) return;
       for (const { id, title } of preview.issues) labels.set(id, issueLabel({ ...entries.get(id), title }));
+      const rewindsIssue = preview.issues.some(({ rewind, killedBossBatch }) => rewind && !killedBossBatch);
+      const rewindsBatch = preview.issues.some(({ rewind, killedBossBatch }) => rewind && killedBossBatch);
       status.textContent = preview.issues.length
         ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.' +
-          (preview.issues.some(({ rewind }) => rewind)
+          (rewindsIssue
             ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
             : '') +
-          (preview.issues.some(({ killedBossBatch }) => killedBossBatch)
-            ? ' Deleting a killed Boss batch keeps its member issues, branches, and checkouts.'
+          (rewindsBatch
+            ? ' Rewind discards uncommitted batch changes, removes batch-owned worktrees and branches, and closes open batch PRs. Factory keeps member issues and integration branches needed by retained contributions.'
             : '')
         : 'None of the selected issues can be deleted.';
       eligible.querySelector('ul').innerHTML = preview.issues

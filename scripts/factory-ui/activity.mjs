@@ -2,7 +2,7 @@ import { approvalActivity } from './approval-activity.mjs';
 import { turnFailure } from './turn-failure.mjs';
 
 const maxText = 100000;
-const sensitiveName = /(?:secret|password|token|credential|private_key|access_key)/i;
+const sensitiveName = /(?:secret|password|token|credential|private_key|access_key|api_key)/i;
 function environmentSecrets() {
   return Object.entries(process.env)
     .filter(([name, value]) => sensitiveName.test(name) && value.length >= 8)

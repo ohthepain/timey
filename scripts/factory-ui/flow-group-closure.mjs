@@ -382,10 +382,14 @@ export async function reviewBatchContributionClosures(stores, groupProof) {
 }
 
 async function reviewContributionClosure(stores, row, delivered) {
-  const report = await stores.readIssueReport(row.id).catch(ignoreMissingContribution);
+  const report = await readContributionReport(stores, row.id);
   if (!['closed', 'archive'].includes(report?.location)) return row;
   const acceptance = contributionAcceptance(report.report, delivered);
   return acceptance ? { ...row, acceptedClosure: acceptance } : row;
+}
+
+function readContributionReport(stores, id) {
+  if (id) return stores.readIssueReport(id).catch(ignoreMissingContribution);
 }
 
 function ignoreMissingContribution(error) {

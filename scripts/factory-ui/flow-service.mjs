@@ -62,6 +62,7 @@ import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs'
 import { fileGeneration } from './file-read-cache.mjs';
 import {
   individualBossContribution,
+  isKilledBossBatch,
   mergedDelivery,
   mergedIssueMessage,
   allowsMergedAction,
@@ -3669,12 +3670,13 @@ class IssueFlows {
     return this.view(issue.id);
   }
   async rewindIssueRun(issue, flow, { deleting = false } = {}) {
+    const deletingKilledBatch = deleting && isKilledBossBatch(flow);
     requireThat(
       !issue.closed &&
         !mergedDelivery(flow) &&
         !['playing', 'waiting'].includes(this.autoplay.get(issue.id)?.mode) &&
         (flow.discarding ||
-          (deleting && (flowWorkspace(this.service, flow) || discardableWork(flow))) ||
+          (deleting && (deletingKilledBatch || flowWorkspace(this.service, flow) || discardableWork(flow))) ||
           flow.blocks.some(({ attempts }) =>
             attempts.some((attempt) => !flow.reopen || attempt.reopenId === flow.reopen.id)
           )),
@@ -3704,7 +3706,7 @@ class IssueFlows {
         flow = await this.store.save(flow, flow.revision);
       }
       await discardResources(this, issue, flow, flow.discarding);
-      resetDiscardedFlow(this.service.root, flow);
+      resetDiscardedFlow(this.service.root, flow, { retainHistory: deletingKilledBatch });
       const reset = await this.store.save(flow, flow.revision);
       this.autoplay.delete(issue.id);
       return reset;

@@ -27,6 +27,18 @@ import { appendFileSync } from 'node:fs';
 const log=${JSON.stringify(log)};
 const name=process.argv[1].split('/').pop();
 const args=process.argv.slice(2);
+if (process.env.FACTORY_TEST_EXPECT_PROVIDER_KEYS === '1' && args[0] !== '--version') {
+  const names = { openai: 'OPENAI_API_KEY', claude: 'ANTHROPIC_API_KEY', gemini: 'GEMINI_API_KEY' };
+  const expected = names[name];
+  for (const key of Object.values(names)) {
+    if (process.env[key] !== (key === expected ? 'fixture-key-for-' + name : undefined))
+      throw Error('Native provider key scope is incorrect.');
+  }
+  if (name === 'codex' && !args.includes('cli_auth_credentials_store="ephemeral"'))
+    throw Error('Codex did not opt into ephemeral authentication.');
+  if (process.env.FACTORY_GITHUB_APP_PRIVATE_KEY || process.env.FACTORY_OPENAI_API_KEY)
+    throw Error('Factory credentials reached a provider process.');
+}
 if(args[0]==='--version') { console.log('native-fixture 1'); process.exit(0); }
 if(args[0]==='auth') { console.log(JSON.stringify({loggedIn:true,email:'fixture@example.invalid',authMethod:'claudeai'})); process.exit(0); }
 createInterface({input:process.stdin}).on('line',line=>{
@@ -35,6 +47,10 @@ createInterface({input:process.stdin}).on('line',line=>{
  if(!m.id && !m.request_id) return;
  let result;
  if(method==='initialize') result=name==='claude'?{models:[{value:'claude-sonnet-test',displayName:'Claude Sonnet Test'}]}:{agentCapabilities:{loadSession:true}};
+ else if(method==='account/login/start') {
+   if (name!=='codex' || m.params.apiKey!=='fixture-key-for-codex') throw Error('Wrong Codex key.');
+   result={type:'apiKey'};
+ }
  else if(method==='account/read') result={account:{type:'chatgpt',email:'fixture@example.invalid'}};
  else if(method==='model/list') result={data:[{id:'codex-test',model:'codex-test',displayName:'Codex Test'}],nextCursor:null};
  else if(method==='account/rateLimits/read') result={rateLimits:{limitId:'codex',primary:{usedPercent:20,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+3600}}};
@@ -81,7 +97,7 @@ test('Setup reuses an existing native sign-in without opening a terminal or send
   const { root, log } = fixture(t);
   const result = await setupProvider(root, 'google');
   assert.equal(result.ready, true);
-  assert.match(result.message, /Existing native sign-in found/);
+  assert.match(result.message, /Provider authentication confirmed/);
   const requests = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
   assert.ok(requests.every((entry) => !/prompt|turn|authenticate|login/.test(entry.method)));
 });
@@ -141,4 +157,30 @@ test('native installation locations work before Factory is restarted', async (t)
   writeFileSync(join(root, '.local/bin/claude'), source, { mode: 0o700 });
   const result = await setupProvider(root, 'anthropic');
   assert.equal(result.ready, true);
+});
+
+test('provider discovery passes only the selected project API key to the native provider', async (t) => {
+  const { root } = fixture(t);
+  const old = process.env.FACTORY_TEST_EXPECT_PROVIDER_KEYS;
+  process.env.FACTORY_TEST_EXPECT_PROVIDER_KEYS = '1';
+  t.after(() => {
+    if (old === undefined) delete process.env.FACTORY_TEST_EXPECT_PROVIDER_KEYS;
+    else process.env.FACTORY_TEST_EXPECT_PROVIDER_KEYS = old;
+  });
+  writeFileSync(
+    join(root, '.env'),
+    [
+      'FACTORY_OPENAI_API_KEY=fixture-key-for-codex',
+      'FACTORY_ANTHROPIC_API_KEY=fixture-key-for-claude',
+      'FACTORY_GEMINI_API_KEY=fixture-key-for-gemini',
+      'FACTORY_GITHUB_APP_PRIVATE_KEY=unrelated-fixture-key',
+    ].join('\n')
+  );
+  for (const id of Object.keys(providerNames)) {
+    const result = await refreshProvider(root, id);
+    const provider = result.providers.find((entry) => entry.id === id);
+    assert.equal(provider.ready, true, provider.message);
+    assert.equal(provider.environmentVariables[0].present, true);
+    assert.doesNotMatch(JSON.stringify(provider), /fixture-key/);
+  }
 });
