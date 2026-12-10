@@ -229,7 +229,7 @@ test('HTTP retires Classic delivery operations while shared delivery rejects tok
     'https://unrelated.invalid'
   );
   assert.equal(foreign.status, 400);
-  assert.match((await foreign.json()).error, /must come from the local factory page/);
+  assert.match((await foreign.json()).error, /This operation must come from the factory page/);
   const preview = prepareIssueDelivery(service, 'open', { issueId: f.issueId });
   for (const [path, input] of [
     ['issue-delivery-preflight', { kind: 'open', input: { issueId: f.issueId } }],

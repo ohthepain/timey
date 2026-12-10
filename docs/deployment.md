@@ -1,6 +1,6 @@
 # Timey deployment
 
-Timey deploys the web app the same way Logmaster does: Node 24.11.0, pnpm 12.15.0, TanStack Start on port 3000, ARM64 ECS Fargate, ECR, and SSM SecureString parameters. Factory stays on the workstation. This stack does not deploy it.
+Timey deploys the web app the same way Logmaster does: Node 24.11.0, pnpm 12.15.0, TanStack Start on port 3000, ARM64 ECS Fargate, ECR, and SSM SecureString parameters. Factory stays off unless `factory_enabled` is true. The hosted layout runs Factory in the same task as Timey.
 
 ## Ownership
 
@@ -76,7 +76,47 @@ aws ssm put-parameter --region eu-central-1 --name /timey/staging/GOOGLE_CLIENT_
 aws ssm put-parameter --region eu-central-1 --name /timey/staging/GOOGLE_CLIENT_SECRET --value 'GOOGLE_CLIENT_SECRET' --type SecureString --overwrite
 ```
 
-While either value is still `replace-me`, the sign-in screens omit **Continue with Google**. Password sign-in continues to work. Set both values together; a single real value stops authentication from starting.
+While either value is still `replace-me`, the sign-in screens omit **Continue with Google**. Password sign-in continues to work. Set both values together; a single real value stops authentication from starting. Google sign-in connects to an existing password account for the same verified email.
+
+## Hosted Factory
+
+Leave `factory_enabled` false until an operator approves the environment. Production stays off until the staging checks in [the Factory plan](plans/factory-on-fargate.md) have passed. Staging's public name is `https://factory.staging.factoryfresh.org`.
+
+The task runs two processes. Timey listens on port 3000 as the `node` user. Factory listens on port 4317 as the `factory` user. `tini` is pid 1 and `scripts/container-supervisor.mjs` stops the container if either process exits. A failed Codex run or a failed Work block stays inside Factory and does not fail the Timey health check. App database URLs, the auth secret, SMTP, and the Google client are removed from the Factory process. The GitHub App settings and `OPENAI_API_KEY` are removed from the Timey process. The task role is still shared: both processes can use its EFS and ECS Exec permissions.
+
+The workspace is an encrypted General Purpose EFS access point mounted at `/var/factory/workspace`. Factory holds an exclusive lock there for the life of the process. The project clone, worktrees, `.issues`, and the Codex home live on that volume. Scratch and package caches stay on task storage. The installed Factory source and the image revision stay under `/opt/factory` and `/app`, separate from the clone.
+
+The load balancer authenticates the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
+
+A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image, drains the running task through ECS Exec, promotes the environment tag only after the drain, and restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
+
+Store the Factory secrets after apply, then apply again so the listener reads the OIDC client secret:
+
+```sh
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID --value 'APP_ID' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID --value 'INSTALL_ID' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY --value 'PRIVATE_KEY' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/OPENAI_API_KEY --value 'OPENAI_API_KEY' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_OIDC_CLIENT_SECRET --value 'OIDC_CLIENT_SECRET' --type SecureString --overwrite
+```
+
+The GitHub App needs contents, pull requests, and checks on the project repository. Metadata read is included with those permissions. Codex keeps its session under `/var/factory/workspace/codex-home`. The deploy role also needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the Factory rollout table, `ecr:BatchGetImage` and `ecr:PutImage` to move the environment tag, and `ecs:ExecuteCommand` on the service. The session-manager plugin has to be installed where deploy and scale scripts run.
+
+Drain a task without replacing it:
+
+```sh
+aws ecs execute-command --region eu-central-1 --cluster timey-staging-cluster --task TASK_ARN --container app --interactive --command "node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317"
+```
+
+Resume admission when a drain or deploy stops before replacement:
+
+```sh
+aws ecs execute-command --region eu-central-1 --cluster timey-staging-cluster --task TASK_ARN --container app --interactive --command "node /app/scripts/factory-drain.mjs --cancel --origin http://127.0.0.1:4317"
+```
+
+Roll back by putting the saved image digest back on the environment tag and forcing a new deployment. The deploy script does that when verification fails. ECS circuit-breaker status alone does not prove which digest the shared tag points at.
+
+The checked-in task size remains 0.5 vCPU and 1 GiB, with one Factory run slot. Raise memory to 2 GiB before raising CPU if a staging Work run shows memory pressure. This checkout has not run that staging task, so CPU, memory, restarts, and hours are not measured yet. The new monthly cost in `eu-central-1` is the Fargate difference for the chosen size and running hours, plus EFS storage and throughput, CloudWatch logs, data transfer, and Codex usage. Price the Fargate and EFS portions from the current regional rates after the first staging week and attach that estimate to the production decision. Keep the existing staging shutdown schedule; it now drains Factory first.
 
 ## CI and releases
 
@@ -103,9 +143,11 @@ The task uses the mutable environment image tag. The commit SHA tag is the rollb
 
 ```sh
 terraform -chdir=terraform fmt -check -recursive
-terraform -chdir=terraform init -backend=false -input=false
-terraform -chdir=terraform validate
+TF_DATA_DIR="${TMPDIR:-/tmp}/timey-terraform-validate" terraform -chdir=terraform init -backend=false -input=false
+TF_DATA_DIR="${TMPDIR:-/tmp}/timey-terraform-validate" terraform -chdir=terraform validate
 scripts/test-database-provisioning.sh
 ```
+
+Keep that init in its own data directory. Running it in `terraform/.terraform` clears the S3 backend, and the next plan then stops until `terraform init -reconfigure -backend-config=backend.hcl`.
 
 Those checks do not prove that a listener priority is free, that the certificate and DNS exist, or that the current shared state matches this configuration.

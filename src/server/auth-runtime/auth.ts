@@ -5,7 +5,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { createMonitoredPostgresPool } from '../postgres-pool.mjs';
 import { z } from 'zod';
 import * as schema from '../../../auth/schema';
-import { googleOAuth } from './google';
+import { googleAccountLinking, googleOAuth } from './google';
 import { passwordResetDelivery } from './mail';
 
 let instance: ReturnType<typeof createAuth> | undefined;
@@ -26,7 +26,7 @@ function createAuth() {
     baseURL: url.origin,
     trustedOrigins: [url.origin],
     database: drizzleAdapter(drizzle({ client: pool }), { provider: 'pg', schema }),
-    ...(google ? { socialProviders: { google } } : {}),
+    ...(google ? { socialProviders: { google }, account: { accountLinking: googleAccountLinking } } : {}),
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,

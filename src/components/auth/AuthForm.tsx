@@ -100,7 +100,10 @@ function googleStart(screen: string, returnTo: string) {
 }
 
 function signInError(screen: string, error: string) {
-  return error && (screen === 'login' || screen === 'signup') ? 'Sign-in did not finish. Try again.' : '';
+  if (!error || (screen !== 'login' && screen !== 'signup')) return '';
+  if (error === 'account_not_linked')
+    return 'An account with this email already exists. Sign in with your password, then use Google from that account.';
+  return 'Sign-in did not finish. Try again.';
 }
 
 function assertSuccess(result: { error: { message?: string } | null }) {

@@ -18,17 +18,43 @@ fi
 region="$(terraform -chdir="$TIMEY_TF_DIR" output -raw aws_region)"
 repository="$(terraform -chdir="$TIMEY_TF_DIR" output -raw ecr_repository_url)"
 revision="$(git -C "$TIMEY_ROOT" rev-parse HEAD)"
+if ! factory_enabled="$(terraform -chdir="$TIMEY_TF_DIR" output -raw factory_enabled 2>/dev/null)"; then
+  factory_enabled=false
+fi
+bundle="$TIMEY_ROOT/factory-image/source.bundle"
+rm -f "$bundle"
+if [[ "$factory_enabled" == "true" ]]; then
+  git -C "$TIMEY_ROOT" bundle create "$bundle" HEAD --branches --tags
+fi
 aws ecr get-login-password --region "$region" | docker login --username AWS --password-stdin "${repository%%/*}"
 docker build --platform linux/arm64 \
+  --build-arg "FACTORY_SOURCE_REVISION=$revision" \
   -t "$repository:$revision" -t "$repository:$TIMEY_ENV" "$TIMEY_ROOT"
+rm -f "$bundle"
 docker push "$repository:$revision"
-docker push "$repository:$TIMEY_ENV"
+if [[ "$factory_enabled" != "true" ]]; then
+  docker push "$repository:$TIMEY_ENV"
+fi
 if [[ "$mode" == '--push-only' ]]; then
   echo 'Image pushed. Set ecs_desired_count=1 in the environment tfvars, then review and apply a new Terraform plan.'
   exit 0
 fi
 cluster="$(terraform -chdir="$TIMEY_TF_DIR" output -raw ecs_cluster_name)"
 service="$(terraform -chdir="$TIMEY_TF_DIR" output -raw ecs_service_name)"
+if [[ "$factory_enabled" == "true" ]]; then
+  table="$(terraform -chdir="$TIMEY_TF_DIR" output -raw factory_rollout_table)"
+  origin="$(terraform -chdir="$TIMEY_TF_DIR" output -raw app_url)"
+  node "$TIMEY_ROOT/scripts/factory-rollout.mjs" deploy \
+    --region "$region" \
+    --cluster "$cluster" \
+    --service "$service" \
+    --environment "$TIMEY_ENV" \
+    --repository "$repository" \
+    --revision "$revision" \
+    --origin "$origin" \
+    --table "$table"
+  exit $?
+fi
 count="$(aws ecs describe-services --region "$region" --cluster "$cluster" --services "$service" --query 'services[0].desiredCount' --output text)"
 if [[ "$count" == 0 || "$count" == None ]]; then
   echo 'Service is not activated. Set ecs_desired_count=1 and review and apply Terraform before deploying.' >&2

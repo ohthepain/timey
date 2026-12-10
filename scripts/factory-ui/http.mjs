@@ -54,6 +54,7 @@ import { editProjectIssues } from './project-issues-bulk.mjs';
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
 import { createServer } from 'node:http';
+import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
 import { z } from 'zod';
 import { runtimeInfo } from './runtime.mjs';
 import { queueResponse } from './queue-response.mjs';
@@ -223,17 +224,13 @@ function isFixedAcceptance(value) {
   return value.kind === 'close' && (!value.resolution || value.resolution === 'fixed');
 }
 
-function authorize(request, token, port) {
-  requireThat(request.headers.host === `127.0.0.1:${port}`, 'Use the local URL printed by this server.');
+function authorize(request, token, port, actionOrigin) {
   requireThat(
     authenticated(request, token, port),
     'This page session expired, possibly because the local server restarted. Reload this page and try again. No action was performed.'
   );
   if (request.method === 'POST') {
-    requireThat(
-      request.headers.origin === `http://127.0.0.1:${port}`,
-      'This operation must come from the local factory page.'
-    );
+    requireThat(request.headers.origin === actionOrigin, 'This operation must come from the factory page.');
     requireThat(
       request.headers['x-factory-action'] === 'manual' && request.headers['content-type'] === 'application/json',
       'Explicit JSON actions are required.'
@@ -826,6 +823,7 @@ export function createFactoryServer(service, options = {}) {
   service.flowChanges = createFlowChanges(service.root, options.onSourceFileChange);
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
   const token = randomBytes(32).toString('hex');
+  const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -838,13 +836,35 @@ export function createFactoryServer(service, options = {}) {
       `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors ${projectIssueEmbed || projectIssueRequestEmbed ? "'self'" : "'none'"}; base-uri 'none'; form-action 'self'${accountFrameSource(accountFrameOrigin)}`
     );
     try {
-      requireThat(request.headers.host === `127.0.0.1:${server.address().port}`, 'Use the local factory address.');
-      response.setHeader('X-Factory-Instance', server.instanceId);
-      if (request.method === 'GET' && request.url === '/api/health') {
+      const gate = admitFactoryRequest({
+        method: request.method,
+        url: request.url,
+        host: request.headers.host,
+        identity: request.headers['x-amzn-oidc-identity'],
+        port: server.address().port,
+        hosted,
+      });
+      if (gate.health) {
         response.statusCode = 204;
+        response.setHeader('X-Factory-Instance', server.instanceId);
         return response.end();
       }
-      await respond(service, request, response, token, server.address().port, accountFrameOrigin);
+      if (!gate.ok) {
+        response.statusCode = gate.status;
+        response.setHeader('Content-Type', 'application/json');
+        return response.end(JSON.stringify({ error: gate.message }));
+      }
+      response.setHeader('X-Factory-Instance', server.instanceId);
+      await respond(
+        service,
+        request,
+        response,
+        token,
+        server.address().port,
+        accountFrameOrigin,
+        gate.actionOrigin,
+        hosted
+      );
     } catch (error) {
       response.statusCode = 400;
       response.setHeader('Content-Type', 'application/json');
@@ -916,9 +936,9 @@ function accountFrameSource(origin) {
   return origin ? `; frame-src 'self' ${origin}` : '';
 }
 
-async function respond(service, request, response, token, port, accountOrigin) {
-  if (isPage(request)) return page(service, request, response, token, port, accountOrigin);
-  authorize(request, token, port);
+async function respond(service, request, response, token, port, accountOrigin, actionOrigin, hosted) {
+  if (isPage(request)) return page(service, request, response, token, port, accountOrigin, actionOrigin, hosted);
+  authorize(request, token, port, actionOrigin);
   const url = new URL(request.url, 'http://127.0.0.1');
   if (request.method === 'GET' && url.pathname === '/api/flow-changes')
     return service.flowChanges.subscribe(response, resolveIssueNumber(service, url.searchParams.get('issue')));
@@ -962,14 +982,14 @@ async function respondToAction(service, request, response, path) {
   if (topic) service.flowChanges.notify(topic);
   return response.end(content);
 }
-function page(service, request, response, token, port, accountOrigin) {
-  const url = new URL(request.url, 'http://127.0.0.1');
+function page(service, request, response, token, port, accountOrigin, actionOrigin, hosted) {
+  const url = new URL(request.url, actionOrigin);
   if (url.pathname === '/factory/reports') {
     url.searchParams.set('projectTab', 'reports');
     response.writeHead(302, { Location: '/?' + url.searchParams });
     return response.end();
   }
-  response.setHeader('Set-Cookie', `timey_factory_${port}=${token}; HttpOnly; SameSite=Strict; Path=/`);
+  response.setHeader('Set-Cookie', sessionCookie(port, token, hosted));
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
   const name = pages[url.pathname] ?? 'flow.html';
@@ -978,7 +998,7 @@ function page(service, request, response, token, port, accountOrigin) {
     `data-factory-instance="${response.getHeader('X-Factory-Instance')}"`
   );
   if (!accountOrigin) return response.end(html);
-  const query = new URLSearchParams({ factoryOrigin: `http://127.0.0.1:${port}` });
+  const query = new URLSearchParams({ factoryOrigin: actionOrigin });
   const frame = `<iframe title="Timey account" src="${accountOrigin}/auth/factory-account?${query}" height="40" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe><script src="/project-account-ui.js" defer></script>`;
   response.end(html.replace('<!-- project-account -->', frame));
 }

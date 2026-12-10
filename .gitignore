@@ -41,6 +41,7 @@ terraform/backend.hcl
 terraform/**/.terraform/
 terraform/*.tfplan
 terraform/environments/**/terraform.tfvars
+factory-image/source.bundle
 
 # Issue reports and their display numbers are synced from the queue branch.
 /.issues/**

@@ -2,6 +2,11 @@ output "ecr_repository_url" { value = aws_ecr_repository.app.repository_url }
 output "ecs_cluster_name" { value = aws_ecs_cluster.app.name }
 output "ecs_service_name" { value = aws_ecs_service.app.name }
 output "app_url" { value = var.app_origin }
+output "factory_enabled" { value = var.factory_enabled }
+output "factory_url" { value = var.factory_enabled ? var.factory_origin : "" }
+output "factory_rollout_table" {
+  value = var.factory_enabled ? aws_dynamodb_table.factory_rollout[0].name : ""
+}
 output "aws_region" { value = var.aws_region }
 output "shared_alb_dns_name" { value = data.terraform_remote_state.shared.outputs.alb_dns_name }
 output "tenant_database_name" { value = local.tenant_database_name }

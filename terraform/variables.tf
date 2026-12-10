@@ -89,3 +89,71 @@ variable "smtp_secure" {
   type        = bool
   default     = false
 }
+
+variable "factory_enabled" {
+  description = "Run Factory beside Timey in this environment. Leave false until staging has passed and an operator approves production."
+  type        = bool
+  default     = false
+}
+
+variable "factory_origin" {
+  description = "Public HTTPS origin for Factory, without a trailing slash."
+  type        = string
+  default     = ""
+}
+
+variable "factory_listener_rule_priority" {
+  description = "Unused HTTPS listener priority for the Factory hostname. Required when Factory is enabled."
+  type        = number
+  default     = 0
+}
+
+variable "factory_project_url" {
+  description = "HTTPS Git URL cloned onto the Factory workspace."
+  type        = string
+  default     = ""
+}
+
+variable "factory_project_revision" {
+  description = "Full Git commit the workspace tracks when it has no local edits."
+  type        = string
+  default     = ""
+}
+
+variable "factory_operator_subjects" {
+  description = "OIDC subject identifiers allowed to use Factory after the load balancer login."
+  type        = list(string)
+  default     = []
+}
+
+variable "factory_oidc_issuer" {
+  type    = string
+  default = "https://accounts.google.com"
+}
+
+variable "factory_oidc_authorization_endpoint" {
+  type    = string
+  default = "https://accounts.google.com/o/oauth2/v2/auth"
+}
+
+variable "factory_oidc_token_endpoint" {
+  type    = string
+  default = "https://oauth2.googleapis.com/token"
+}
+
+variable "factory_oidc_user_info_endpoint" {
+  type    = string
+  default = "https://openidconnect.googleapis.com/v1/userinfo"
+}
+
+variable "factory_oidc_client_id" {
+  description = "OIDC client restricted to Factory operators. The client secret is stored in SSM."
+  type        = string
+  default     = ""
+}
+
+variable "factory_certificate_arn" {
+  description = "Extra ACM certificate for the Factory hostname. Leave empty when the app certificate already covers it."
+  type        = string
+  default     = ""
+}

@@ -8,7 +8,9 @@ import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { recordFactoryFatalErrors } from './factory-ui/heap-crash.mjs';
 import { writeJson } from './factory-ui/common.mjs';
-import { cleanProjectAssetUploads } from './factory-ui/stores/runtime.mjs';
+import { cleanProjectAssetUploads, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
+import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplacement } from './factory-workspace.mjs';
 
 // No chat, worker or integration starts until a reviewed browser action is submitted.
 async function main() {
@@ -19,14 +21,28 @@ async function main() {
     initializeProviderConfig(project);
   }
   const service = new FactoryUI(project, {
-      preview: process.argv.includes('--preview'),
-      authoritativeUrl: optionValue('--authoritative-url'),
-    }),
-    server = createFactoryServer(service, { restart: () => handoffRestart(service, server) });
-  server.listen(port, '127.0.0.1', () => {
-    if (service.reviewMode === 'live') publishDiscovery(service.root, server);
+    preview: process.argv.includes('--preview'),
+    authoritativeUrl: optionValue('--authoritative-url'),
+  });
+  service.hosted = process.env.FACTORY_HOSTED === '1';
+  if (service.hosted) {
+    clearPreviousDrain(service.root);
+    if (!reconcileReplacement(service.root).admit) service.deploymentDraining = true;
+  }
+  const server = createFactoryServer(service, {
+    restart: () => {
+      if (service.hosted) throw Error('Hosted Factory restarts through an operator deployment.');
+      return handoffRestart(service, server);
+    },
+  });
+  const host = bindHost();
+  server.listen(port, host, () => {
+    if (service.reviewMode === 'live' && host === '127.0.0.1') publishDiscovery(service.root, server);
+    void configureHostedRunLimit(service);
+    const printed =
+      host === '0.0.0.0' ? process.env.FACTORY_PUBLIC_ORIGIN : `http://127.0.0.1:${server.address().port}/`;
     console.log(
-      `Factory UI: http://127.0.0.1:${server.address().port}/\nProject: ${service.root}\nOpening or refreshing the page does not launch work.`
+      `Factory UI: ${printed}\nProject: ${service.root}\nOpening or refreshing the page does not launch work.`
     );
   });
   const stopProviderMonitoring = monitorProviders(service.root);
@@ -35,6 +51,7 @@ async function main() {
   }, 60_000);
   assetCleanup.unref();
   const close = () => {
+    if (service.hosted) noteShutdown(service.root);
     clearInterval(assetCleanup);
     stopProviderMonitoring();
     service.close();
@@ -61,6 +78,26 @@ function publishDiscovery(project, server) {
   } catch (error) {
     console.warn(`Could not publish Factory discovery: ${error.message}`);
   }
+}
+
+async function configureHostedRunLimit(service) {
+  if (!service.hosted || !process.env.FACTORY_RUN_LIMIT) return;
+  try {
+    const project = await ensureProjectStores(service, { display: true });
+    const limit = await applyHostedRunLimit(bossRunQueue(project.coordination), process.env.FACTORY_RUN_LIMIT);
+    if (limit) console.log(`Factory run limit: ${limit}`);
+  } catch (error) {
+    console.warn('Factory run limit was not applied. New work stays paused. ' + error.message);
+    service.deploymentDraining = true;
+  }
+}
+
+function bindHost() {
+  const host = process.env.FACTORY_BIND_HOST || '127.0.0.1';
+  if (!['127.0.0.1', '0.0.0.0'].includes(host)) throw Error('Factory bind address must be 127.0.0.1 or 0.0.0.0.');
+  if (host === '0.0.0.0' && !process.env.FACTORY_PUBLIC_ORIGIN)
+    throw Error('Set FACTORY_PUBLIC_ORIGIN before binding Factory beyond loopback.');
+  return host;
 }
 
 function options() {

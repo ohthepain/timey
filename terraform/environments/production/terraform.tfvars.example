@@ -13,3 +13,5 @@ smtp_host                  = "email-smtp.eu-central-1.amazonaws.com"
 smtp_port                  = 587
 smtp_from                  = "no-reply@themethod.live"
 smtp_secure                = false
+# Enable only after staging Factory checks pass and an operator approves production.
+factory_enabled            = false
