@@ -302,12 +302,54 @@ function compatibilityNodeArgs(args, { expectedCases, environment = {} }) {
     : args;
 }
 
+const checkpointPhases = {
+  'format-changed': 'changed-file formatting',
+  'factory-installation-import': 'Factory installation import preflight',
+  fallow: 'Fallow',
+  'affected-compatibility': 'affected compatibility',
+};
+const checkpointMarker =
+  /^(START|PASS|FAIL) (format-changed|factory-installation-import|fallow|affected-compatibility): /gm;
+
+function activeCheckpointPhase(output) {
+  let phase;
+  for (const [, status, name] of output.matchAll(checkpointMarker)) {
+    phase = phaseAfterMarker(phase, status, name);
+  }
+  return checkpointPhases[phase];
+}
+
+function phaseAfterMarker(phase, status, name) {
+  if ((phase ?? name) !== name) return phase;
+  return status === 'PASS' ? undefined : name;
+}
+
+function interruptedCheckpoint(output, { exitCode, terminationSignal }) {
+  return terminationSignal || exitCode === 124 || /^Verification cancelled\./m.test(output);
+}
+
+function checkpointFailure(output, error) {
+  const phase = activeCheckpointPhase(output);
+  const outcome = interruptedCheckpoint(output, error) ? 'was interrupted' : 'failed';
+  return `Work checkpoint${phase ? ' phase ' + phase : ''} ${outcome}.`;
+}
+
+function isWorkCheckpoint([, script, mode]) {
+  return script === 'scripts/verify.mjs' && mode === '--work-checks';
+}
+
+function compatibilityExit(error, record) {
+  if (Number.isInteger(error.exitCode)) return error;
+  if (error.terminationSignal && isWorkCheckpoint(record.command)) return error;
+  throw error;
+}
+
 async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
   const [command, ...args] = record.command;
   const log = join(folder, 'check.log');
   const files = join(folder, 'files');
   writeFileSync(log, '', { mode: 0o600 });
-  const exit = await execute({
+  const error = await execute({
     command,
     args: compatibilityNodeArgs(args, record),
     cwd: workspace.checkout,
@@ -321,24 +363,34 @@ async function runCompatibilityNode(ctx, workspace, folder, record, execute) {
       ...focusedTestOutput(files),
     },
   }).then(
-    () => 0,
+    () => null,
     (error) => {
-      if (!Number.isInteger(error.exitCode) || ctx.signal.aborted) throw error;
-      return error.exitCode;
+      if (ctx.signal.aborted) throw error;
+      return compatibilityExit(error, record);
     }
   );
+  return compatibilityNodeResult(record, log, files, error);
+}
+
+function compatibilityNodeResult(record, log, files, error) {
   const output = readFileSync(log, 'utf8');
-  const reason = exit
-    ? commandLogError(log).original || `Node check exited with ${exit}.`
-    : nodeOutputReason(record, output);
+  const reasons = error
+    ? compatibilityFailureReasons(record, log, output, error)
+    : [nodeOutputReason(record, output)].filter(Boolean);
   return {
     ...record,
-    exit,
-    passed: !reason,
+    exit: error ? error.exitCode : 0,
+    passed: !reasons.length,
     log,
-    reasons: [reason].filter(Boolean),
+    reasons,
     files: [{ path: log, sha256: digest(output), label: record.name }, ...focusedTestFiles(files)],
   };
+}
+
+function compatibilityFailureReasons(record, log, output, error) {
+  const diagnostic = commandLogError(log).original || `Node check exited with ${error.exitCode}.`;
+  if (!isWorkCheckpoint(record.command)) return [diagnostic];
+  return [checkpointFailure(output, error), diagnostic];
 }
 
 function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execute) {
@@ -349,7 +401,7 @@ function runCompatibilityCheck(ctx, workspace, folder, candidate, record, execut
 }
 
 function compatibilityReport(folder, report, evidence, attempt) {
-  const { name, command, reasons, passed } = attempt;
+  const { name, command, reasons, passed, log } = attempt;
   const path = join(folder, 'preflight.json');
   writeJson(path, report);
   const file = {
@@ -362,7 +414,12 @@ function compatibilityReport(folder, report, evidence, attempt) {
   if (passed) return artifacts;
   const failure = repairableBlocker(
     'ci-failure',
-    ['Failed compatibility check ' + name, command.join(' '), ...reasons].join('\n'),
+    [
+      'Failed compatibility check ' + name,
+      command.join(' '),
+      ...reasons,
+      ...(isWorkCheckpoint(command) ? [`[Retained replay log](${log})`] : []),
+    ].join('\n'),
     artifacts
   );
   failure.verificationFailure = { summaries: [path] };
