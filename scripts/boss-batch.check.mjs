@@ -4868,7 +4868,53 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   t.diagnostic(JSON.stringify({ retainedCI: result.checks, rendered: text, proof }));
   assert.match(text, /Full suite · Passed/);
   assert.match(text, /Required CI · test · Passed/);
+  await checkIndividuallyAcceptedBatch(t, service.projectStores, flows, batch.issue, children, {
+    commit: revision,
+    tree,
+  });
 });
+
+async function checkIndividuallyAcceptedBatch(t, stores, flows, batchId, children, delivered) {
+  const [reopened, accepted, differentCommit, differentTree, dismissed] = children;
+  await writeContributionClosure(stores, accepted.id, delivered);
+  await writeContributionClosure(stores, differentCommit.id, { ...delivered, commit: 'different-commit' });
+  await writeContributionClosure(stores, differentTree.id, { ...delivered, tree: 'different-tree' });
+  await writeContributionClosure(stores, dismissed.id, delivered, 'duplicate');
+  await writeContributionClosure(stores, reopened.id, delivered, 'fixed', 'open');
+  const partial = await bossCloseDialog(t, flows, batchId);
+  assert.deepEqual(
+    partial.proof.children.map(({ acceptedClosure }) => Boolean(acceptedClosure)),
+    [false, true, false, false, false]
+  );
+  assert.ok(partial.panel.querySelector('#close-with-unresolved-proof'));
+
+  for (const { id } of [reopened, differentCommit, differentTree, dismissed])
+    await writeContributionClosure(stores, id, delivered);
+  const reviewed = await bossCloseDialog(t, flows, batchId);
+  assert.equal(reviewed.panel.querySelector('#close-with-unresolved-proof'), null);
+  assert.match(reviewed.text, /Accepted as Fixed on this delivery/);
+  assert.equal(reviewed.proof.children.at(-1).requirements[0].status, 'unresolved');
+  await flows.closeWithReason(
+    { ...reviewed.ui.decision(), resolution: 'fixed' },
+    { revision: delivered.commit, checkout: stores.root, evidence: [] }
+  );
+  assert.equal(flows.selected(batchId).closed, true);
+}
+
+async function writeContributionClosure(stores, id, delivered, reason = 'fixed', location = 'closed') {
+  const { report, revision, storeId } = await stores.readIssueReport(id);
+  const body = report.slice(report.indexOf('\n---', 4));
+  const header = report.slice(0, -body.length).split('\nclosure:')[0];
+  const state = location === 'closed' ? 'closed' : 'backlog';
+  const closure = `\nclosure:\n  reason: ${reason}\n  delivered: ${JSON.stringify(delivered)}`;
+  await stores.issueStore(storeId).commit({
+    issueId: id,
+    report: header.replace(/^state: .*$/m, 'state: ' + state) + closure + body,
+    location,
+    expectedRevision: revision,
+    operationId: `fixture-closure-${id}-${delivered.commit}-${delivered.tree}-${reason}-${location}`,
+  });
+}
 
 const priorityGroup = {
   id: '20261205T190408707-96ddc364c15e12f4',

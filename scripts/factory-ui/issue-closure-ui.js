@@ -57,7 +57,7 @@
     }
 
     function addProofDecision(groupProof, cleanupOnly) {
-      if (!groupProof?.children.some(hasOutstandingProof)) return false;
+      if (!requiresProofConfirmation(groupProof)) return false;
       panel.insertAdjacentHTML(
         'beforeend',
         '<label data-closure-checkbox><input type="checkbox" id="close-with-unresolved-proof"> Close with outstanding child proof</label>'
@@ -236,6 +236,10 @@
 
   const sharedExplanation = 'The factory prepares a queue PR for the report. Local work is preserved.';
   const verdictLabels = { missing: 'Missing', failed: 'Failed', passed: 'Passed' };
+
+  function requiresProofConfirmation({ requiresProofConfirmation, children = [] } = {}) {
+    return requiresProofConfirmation ?? children.some(hasOutstandingProof);
+  }
 
   function hasOutstandingProof({ requirements = [], children = [] }) {
     return requirements.some(({ status }) => status === 'unresolved') || children.some(hasOutstandingProof);
@@ -416,10 +420,10 @@
   }
 
   function bossProofIssue(
-    { id, title, number, requestedProof, requirements = [], children = [], deliveryReceipt },
+    { id, title, number, requestedProof, requirements = [], children = [], deliveryReceipt, acceptedClosure },
     issueId
   ) {
-    const label = issueProofLabel(number, title);
+    const label = issueProofLabel(number, title) + (acceptedClosure ? ' · Accepted as Fixed on this delivery' : '');
     const request = proofRequestText(requestedProof, requirements);
     const receipt = receiptLink(id, deliveryReceipt, 'Contribution receipt');
     const subIssues = children.map((child) => bossProofIssue(child, id)).join('');

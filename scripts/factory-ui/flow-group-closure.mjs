@@ -20,6 +20,7 @@ import { applyDeliveredReplays, groupLiveProofSummary } from './flow-live-proof.
 import { groupChildren, singleRunMaster } from './issue-group.mjs';
 import { individualBossContribution, mergedDelivery } from './merged-issue.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
+import { reportMetadata } from './issue-report-storage.mjs';
 
 function verifiedReceipt(root, { path, sha256 }) {
   const bytes = readFileSync(retainedEvidencePath(root, path, sha256));
@@ -370,6 +371,37 @@ function closureFeatureProof({ root, issue, flow, candidate, receipt, delivered 
   });
 }
 
+export async function reviewBatchContributionClosures(stores, groupProof) {
+  if (groupProof?.kind !== 'boss-batch') return groupProof;
+  const { delivered } = groupProof;
+  const children = await Promise.all(
+    groupProof.children.map((row) => reviewContributionClosure(stores, row, delivered))
+  );
+  const reviewed = { ...groupProof, children };
+  return { ...reviewed, requiresProofConfirmation: outstandingChildProof(reviewed).length > 0 };
+}
+
+async function reviewContributionClosure(stores, row, delivered) {
+  const report = await stores.readIssueReport(row.id).catch(ignoreMissingContribution);
+  if (!['closed', 'archive'].includes(report?.location)) return row;
+  const acceptance = contributionAcceptance(report.report, delivered);
+  return acceptance ? { ...row, acceptedClosure: acceptance } : row;
+}
+
+function ignoreMissingContribution(error) {
+  if (error.code !== 'STORE_ISSUE_MISSING') throw error;
+}
+
+function contributionAcceptance(report, delivered) {
+  const closure = reportMetadata(report)?.closure;
+  if (closure?.reason !== 'fixed') return;
+  return matchingAcceptance(closure.delivered, delivered);
+}
+
+function matchingAcceptance(accepted, delivered) {
+  if (['commit', 'tree'].every((key) => delivered?.[key] && accepted?.[key] === delivered[key])) return { delivered };
+}
+
 export function outstandingChildProof(groupProof) {
   return (groupProof?.children ?? [])
     .flatMap(closureProofRows)
@@ -382,6 +414,7 @@ export function outstandingChildProof(groupProof) {
 }
 
 function closureProofRows(row) {
+  if (row.acceptedClosure) return [];
   return [row, ...(row.children ?? []).flatMap(closureProofRows)];
 }
 

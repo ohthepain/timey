@@ -2301,6 +2301,11 @@ back to the batch receipt and recorded repair. If a legacy receipt has an empty
 child list, Close can recover the IDs from retained group Work verdicts. Batch CI
 appears alongside the checklist at the revision it tested.
 
+When a contribution is already closed as **Fixed** for the same delivered commit
+and tree, batch Close shows that acceptance and skips a second confirmation for
+that contribution. Its proof verdicts remain visible, including any hosted or
+browser checks without a matching observation.
+
 For a focused or browser check that still needs a delivered replay, use the
 existing `live-proof authorize` and `live-proof attach` commands with
 `source: "delivered-replay"`. Authorize the exact child ID and check text shown

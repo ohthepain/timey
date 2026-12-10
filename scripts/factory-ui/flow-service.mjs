@@ -159,7 +159,7 @@ import {
 import { flowHumanInput } from './flow-human-input.mjs';
 import { liveProofSummary, saveLiveProof } from './flow-live-proof.mjs';
 import { liveVerificationReviews } from './flow-live-verification.mjs';
-import { groupClosureSnapshot, outstandingChildProof } from './flow-group-closure.mjs';
+import { groupClosureSnapshot, outstandingChildProof, reviewBatchContributionClosures } from './flow-group-closure.mjs';
 import { FolderOperations } from './folder-operations.mjs';
 import {
   executionBlockSkill,
@@ -1916,7 +1916,11 @@ class IssueFlows {
       view.flow.revision === flow.revision,
       'The flow changed. Open Close again to review the current proof.'
     );
-    return { ...view.closurePreview, flowRevision: view.flow.revision };
+    const groupProof = await reviewBatchContributionClosures(
+      this.service.projectStores,
+      view.closurePreview.groupProof
+    );
+    return { ...view.closurePreview, groupProof, flowRevision: view.flow.revision };
   }
   async closurePreview(issue, flow, checkout, requestOnly, resolved, bossBatch) {
     const batchDelivery = bossBatch?.delivery;
@@ -1969,7 +1973,7 @@ class IssueFlows {
     const checkout = flowWorkspace(this.service, flow)?.checkout;
     const proofFlow = issue.issue_group || flow.bossBatch ? await this.hydrateClosureProof(issue, flow) : flow;
     if (reviewProof && !reviewProof.current()) return { closureReview: {} };
-    const { groupProof, childProof } = groupClosureSnapshot(
+    const { groupProof: snapshot, childProof } = groupClosureSnapshot(
       this.service.root,
       issue,
       proofFlow,
@@ -1983,6 +1987,7 @@ class IssueFlows {
         bossBatchEvidence: artifact?.bossBatchEvidence,
       }
     );
+    const groupProof = await reviewBatchContributionClosures(this.service.projectStores, snapshot);
     requireThat(!groupProof?.scopeUnavailable, 'The sealed Boss batch contribution list is unavailable.');
     const outstanding = outstandingChildProof(groupProof);
     const proofConfirmation = reviewProof?.confirmation(groupProof, outstanding);
