@@ -60,5 +60,37 @@ resource "terraform_data" "configuration" {
       condition     = (var.smtp_host == "") == (var.smtp_from == "")
       error_message = "Set smtp_host and smtp_from together. Password reset mail needs both."
     }
+    precondition {
+      condition     = !var.factory_enabled || can(regex("^https://[a-z0-9.-]+$", var.factory_origin))
+      error_message = "Factory needs an HTTPS origin with only a hostname."
+    }
+    precondition {
+      condition = !var.factory_enabled || (
+        var.factory_listener_rule_priority >= 1 &&
+        var.factory_listener_rule_priority <= 50000 &&
+        var.factory_listener_rule_priority != var.alb_listener_rule_priority
+      )
+      error_message = "Factory needs its own listener priority from 1 through 50000."
+    }
+    precondition {
+      condition     = !var.factory_enabled || can(regex("^https://github\\.com/[^/]+/[^/#?]+(?:\\.git)?$", var.factory_project_url))
+      error_message = "Factory needs an https://github.com/owner/repository URL."
+    }
+    precondition {
+      condition     = !var.factory_enabled || can(regex("^[a-f0-9]{40}$", var.factory_project_revision))
+      error_message = "Factory needs the full 40-character project revision."
+    }
+    precondition {
+      condition     = !var.factory_enabled || length(var.factory_operator_subjects) > 0
+      error_message = "Factory needs at least one operator subject."
+    }
+    precondition {
+      condition     = !var.factory_enabled || length(var.factory_oidc_client_id) > 0
+      error_message = "Factory needs an OIDC client id."
+    }
+    precondition {
+      condition     = !var.factory_enabled || contains([0, 1], var.ecs_desired_count)
+      error_message = "A Factory task uses desired count 0 or 1."
+    }
   }
 }

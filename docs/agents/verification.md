@@ -1703,6 +1703,13 @@ JSON, successful readiness, bounded retention and exclusion of response secrets.
 These fixtures deploy no live service and do not diagnose a historical timeout
 when its original readiness observations were not retained.
 
+`node --test scripts/factory-source-bundle.check.mjs` creates the Factory source
+bundle from a depth-1 checkout and from a complete checkout with no remote. It
+clones each bundle and checks the deploy commit, the tagged ancestor, and
+`git merge-base --is-ancestor`. The depth-1 checkout is fetched before bundling.
+Leaving that fetch out omits the parent commit, and `git clone` of the bundle
+exits 128.
+
 ## Issue PR delivery
 
 Follow [issue delivery](issue-delivery.md) for contribution assembly, complete-issue
@@ -1773,6 +1780,8 @@ continuation, its limit, and actual blocker handling.
 
 Fallow already skips hidden agent tooling. `.fallowrc.json` explicitly excludes
 `.agents/**` so this intentional scope does not emit `skipped-source-dotdir`.
+It also excludes `.timey-format-staged-*`, the temporary copies the staged
+formatter writes while checking a commit.
 Application code remains checked, including new unused exports; the real CLI
 regression is in `scripts/fallow-css-reset.check.mjs`.
 

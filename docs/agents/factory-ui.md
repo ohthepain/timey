@@ -379,7 +379,10 @@ source; the external restart command below can install an already verified check
 Use `--port NUMBER` only when a fixed local port is needed.
 
 When Timey runs locally from the selected project checkout, its header shows a
-**Factory** link to that workspace. The live Factory launcher records its bound
+**Factory** link to that workspace. A hosted Factory uses `FACTORY_PUBLIC_ORIGIN`
+and an operator allowlist; deployment controls stay on the loopback address.
+The [deployment guide](../deployment.md#hosted-factory) is the staging setup.
+The live Factory launcher records its bound
 port and instance ID in the project's `.issues/factory-discovery.json`. Timey
 checks the loopback health response for the matching instance ID and hides the
 link when the instance stops responding. The check also rejects a stale record

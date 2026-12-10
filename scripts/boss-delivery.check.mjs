@@ -296,15 +296,64 @@ test('a failed slot request write leaves the queue empty', async (t) => {
   assert.equal((await bossMessages(store))[0].outcome.status, 'admitted');
 });
 
-test('the Boss protects a live claim and reconciles only the exact remotely merged PR', async (t) => {
+test('a replacement runner pauses disconnected Merge entries and admits the next live issue', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
+  await boss.enable();
+  const issues = ['interrupted', 'stopped', 'live', 'remote'];
+  const claims = issues.map((issue) => ({
+    key: 'claims/' + issue,
+    value: {
+      issueId: issue,
+      attemptId: issue + '-merge',
+      runnerId: issue === 'remote' ? 'another-runner' : boss.store.runnerId,
+      ...(issue === 'stopped' && { stopRequested: true }),
+    },
+  }));
+  await boss.store.commit(
+    'merge-claims',
+    claims.map(({ key }) => ({ key, revision: null })),
+    claims
+  );
+  for (const [index, { value }] of claims.entries())
+    assert.equal(await boss.admission(value.issueId, value.attemptId), index === 0);
+
+  const stores = { readIssue: async () => ({ location: 'open', flow: { blocks: [] } }) };
+  const provider = { inspect: () => assert.fail('No PR was published.') };
+  const localAttemptActive = ({ attempt }) => attempt === 'live-merge';
+  await reconcileBossQueue(
+    boss,
+    (await boss.store.get(boss.key)).value,
+    stores,
+    provider,
+    assert.fail,
+    localAttemptActive
+  );
+
+  assert.equal(await boss.admission('live', 'live-merge'), true, 'the old holder and stopped waiter no longer block');
+  const { queue } = (await boss.store.get(boss.key)).value;
+  assert.deepEqual(
+    queue.map(({ attempt, state }) => [attempt, state]),
+    [
+      ['interrupted-merge', 'paused'],
+      ['stopped-merge', 'paused'],
+      ['live-merge', 'active'],
+      ['remote-merge', 'waiting'],
+    ]
+  );
+  for (const { key, value } of claims) assert.deepEqual((await boss.store.get(key)).value, value);
+});
+
+test('the Boss protects an interrupted Merge with a pending write and reconciles only the exact merged PR', async (t) => {
   const open = await fixture(t);
   const boss = new BossDelivery(await open(), 'fixture/timey', 'dev');
   await boss.enable();
   assert.equal(await boss.admission('issue', 'attempt'), true);
   const identity = { pr: 41, head: 'candidate', target: 'base' };
   await boss.grant('attempt', identity);
+  const { value: beforeWrite } = await boss.store.get(boss.key);
   await boss.markWrite('attempt', identity);
-  const claim = { key: 'claims/issue', value: { attemptId: 'attempt' } };
+  const claim = { key: 'claims/issue', value: { attemptId: 'attempt', runnerId: boss.store.runnerId } };
   await boss.store.commit('hold-fixture-claim', [{ key: claim.key, revision: null }], [claim]);
   const stores = {
     readIssue: async () => ({
@@ -331,7 +380,9 @@ test('the Boss protects a live claim and reconciles only the exact remotely merg
     },
   };
   const tick = async () =>
-    reconcileBossQueue(boss, (await boss.store.get(boss.key)).value, stores, provider, assert.fail);
+    reconcileBossQueue(boss, (await boss.store.get(boss.key)).value, stores, provider, assert.fail, () => false);
+  await reconcileBossQueue(boss, beforeWrite, stores, provider, assert.fail, () => false);
+  assert.equal((await boss.store.get(boss.key)).value.holder, 'attempt');
   await tick();
   assert.equal(probes, 1);
   assert.equal((await bossMessages(boss.store)).length, 1);

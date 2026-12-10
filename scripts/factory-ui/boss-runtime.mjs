@@ -110,7 +110,10 @@ function dispatchTarget(service, config, boss, target, { dispatch, signal, runne
 
 function reconcileTarget(service, config, boss, target) {
   const provider = new StrategyProvider(service.root, config);
-  return reconcileBossQueue(boss, target, service.projectStores, provider, reportBossError);
+  return reconcileBossQueue(boss, target, service.projectStores, provider, reportBossError, (entry) => {
+    service.ownServer();
+    return service.flows?.active.get(entry.issue)?.attemptId === entry.attempt;
+  });
 }
 
 async function tickTarget(service, config, boss, target, signal, runner, openFlows) {

@@ -15,7 +15,7 @@ resource "aws_iam_role_policy" "ecs_secrets" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["ssm:GetParameters"]
-      Resource = local.app_secret_arns
+      Resource = concat(local.app_secret_arns, local.factory_secret_arns)
     }]
   })
 }
