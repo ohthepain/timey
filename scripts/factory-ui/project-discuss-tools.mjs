@@ -376,18 +376,21 @@ export function createProjectDiscussTools(service, options = {}) {
       requireThat(Object.hasOwn(registry, name), 'Choose a registered project tool.');
       const descriptor = registry[name];
       const parsed = descriptor.schema.parse(input);
-      if (descriptor.path) {
-        requireThat(
-          !options.readOnly && service.reviewMode !== 'preview',
-          'Project preview cannot change the project.'
-        );
-        service.ownServer();
-        if (!descriptor.pauseSafe && !['stop', 'pause', 'investigation-stop', 'automate-stop'].includes(parsed.action))
-          service.serverControl?.allow(descriptor.path, parsed);
-      }
+      if (descriptor.path) await admitProjectToolMutation(service, options, descriptor, parsed);
       return descriptor.run(parsed);
     },
   };
+}
+
+async function admitProjectToolMutation(service, options, descriptor, input) {
+  requireThat(!options.readOnly && service.reviewMode !== 'preview', 'Project preview cannot change the project.');
+  service.ownServer();
+  await options.admitMutation?.(descriptor.path, input);
+  if (checksServerPause(descriptor, input)) service.serverControl?.allow(descriptor.path, input);
+}
+
+function checksServerPause(descriptor, input) {
+  return !descriptor.pauseSafe && !['stop', 'pause', 'investigation-stop', 'automate-stop'].includes(input.action);
 }
 
 function storedIssueList(service, location, issueId) {

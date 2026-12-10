@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { googleOAuth } from './google';
+import { googleAccountLinking, googleOAuth } from './google';
 
 describe('Google sign-in credentials', () => {
   it('stays off when both values are missing or placeholders', () => {
@@ -11,6 +11,14 @@ describe('Google sign-in credentials', () => {
     expect(googleOAuth({ GOOGLE_CLIENT_ID: ' id ', GOOGLE_CLIENT_SECRET: ' secret ' })).toEqual({
       clientId: 'id',
       clientSecret: 'secret',
+    });
+  });
+
+  it('lets a verified Google identity connect to an existing password account', () => {
+    expect(googleAccountLinking).toEqual({
+      enabled: true,
+      trustedProviders: ['google'],
+      requireLocalEmailVerified: false,
     });
   });
 

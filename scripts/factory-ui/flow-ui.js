@@ -1740,10 +1740,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function sidebarIssueList({ id, label, content, hidden, placeholder = '' }) {
     const listId = escape(id);
-    const grip = content
-      ? `<div data-sidebar-list-grip role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="${listId}" aria-label="Resize ${escape(label)}" aria-valuemax="520" aria-valuenow="260" title="Drag to resize this folder, or press Up and Down"></div>`
-      : '';
-    return `<div data-sidebar-list-region${hidden ? ' hidden' : ''}><div id="${listId}" class="folder-items" data-sidebar-list data-view-scroll style="${window.sidebarListResize.listStyle(id)}">${content || placeholder}</div>${grip}</div>`;
+    return `<div data-sidebar-list-region${hidden ? ' hidden' : ''}>
+      <div id="${listId}" class="folder-items" data-sidebar-list data-view-scroll style="${window.sidebarListResize.listStyle(id)}">${content || placeholder}</div>
+      <button type="button" class="small-button" data-sidebar-list-more aria-controls="${listId}" hidden>Show more…</button>
+      <div data-sidebar-list-grip role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="${listId}" aria-label="Resize ${escape(label)}" aria-valuemax="520" aria-valuenow="260" title="Drag to resize this list, or press Up and Down" hidden></div>
+    </div>`;
+  }
+
+  function sidebarScrollToggle(id, label) {
+    const name = `Scroll within ${escape(label)}`;
+    return `<button type="button" class="icon-button" data-sidebar-list-toggle aria-controls="${escape(id)}" aria-label="${name}" title="${name}"></button>`;
   }
 
   function isProjectDiscussion() {
@@ -1868,7 +1874,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         const selected = state.folder === folder;
         const id = 'sidebar-folder-' + encodeURIComponent(folder);
         const list = sidebarIssueList({ id, label: folder, content: rows(children, id, true), hidden: collapsed });
-        return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div>${list}</section>`;
+        return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a>${sidebarScrollToggle(id, folder)}<button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div>${list}</section>`;
       })
       .join('');
     const closed = issues.filter((issue) => issue.status === 'closed');
@@ -1877,9 +1883,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const archive = (state.archivedIssues || []).filter(matches);
     const empty = '<p class="sidebar-empty">No matching issues.</p>';
     const collection = (id, name, content, { count, placeholder = empty } = {}) => {
-      const list = sidebarIssueList({ id: id + '-list', label: name, content, placeholder });
+      const listId = id + '-list';
+      const list = sidebarIssueList({ id: listId, label: name, content, placeholder });
       const badge = count == null ? '' : `<span class="folder-count">${count}</span>`;
-      return `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${filtering || !state.collapsedCollections.has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure">${name}${badge}</summary>${list}</details>`;
+      return `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${filtering || !state.collapsedCollections.has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure" aria-label="${name}">${name}${badge}${sidebarScrollToggle(listId, name)}</summary>${list}</details>`;
     };
     const statusCollections = [
       { id: 'in-progress-issues', name: 'In progress', matches: (issue) => issue.status === 'running' },
@@ -1895,16 +1902,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const members = issues.filter((issue) => !issue.paused && issue.status !== 'closed' && matches(issue));
       return collection(id, name, rows(members, id), { count: members.length });
     });
-    view.render(
-      $('issue-list'),
+    const sidebar = document.createElement('template');
+    sidebar.innerHTML =
       statusCollections.join('') +
-        `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering, githubWorkflows)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
-        collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
-        collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
-          placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
-        }),
-      'flow-sidebar:' + state.index.project
-    );
+      `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering, githubWorkflows)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
+      collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
+      collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
+        placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
+      });
+    window.sidebarListResize.prepare(sidebar.content);
+    view.render($('issue-list'), sidebar.content, 'flow-sidebar:' + state.index.project);
   }
 
   function githubSidebarFolder(folder, filtering, githubWorkflows) {
@@ -1958,7 +1965,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       hidden: !expanded,
       placeholder: '<p class="sidebar-empty">No saved issues.</p>',
     });
-    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small></div>${list}</section>`;
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}</div>${list}</section>`;
   }
 
   function isSidebarIssueDraggable(issue) {
@@ -2152,6 +2159,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   window.addEventListener('factory-archive-updated', loadArchive);
 
   $('issue-list').addEventListener('click', (event) => {
+    if (event.target.closest('[data-sidebar-list-toggle]')) return;
     const githubFolder = event.target.closest('[data-toggle-github-folder]');
     if (githubFolder) {
       const folder = githubFolder.dataset.toggleGithubFolder;

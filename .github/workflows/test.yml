@@ -257,7 +257,7 @@ jobs:
       - run: terraform -chdir=terraform validate
       - name: Check shell syntax
         run: |
-          for script in scripts/tf-*.sh scripts/deploy.sh scripts/deploy-provision-db.sh scripts/staging-*.sh scripts/test-database-provisioning.sh; do
+          for script in scripts/tf-*.sh scripts/deploy.sh scripts/factory-source-bundle.sh scripts/deploy-provision-db.sh scripts/staging-*.sh scripts/test-database-provisioning.sh; do
             bash -n "$script"
           done
           sh -n scripts/docker-entrypoint.sh
@@ -281,6 +281,9 @@ jobs:
       AWS_REGION: eu-central-1
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A depth-1 checkout omits parent commits from the Factory source bundle, and the image clone then fails.
+          fetch-depth: 0
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN_DEPLOY }}
@@ -320,6 +323,9 @@ jobs:
       AWS_REGION: eu-central-1
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A depth-1 checkout omits parent commits from the Factory source bundle, and the image clone then fails.
+          fetch-depth: 0
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN_DEPLOY }}

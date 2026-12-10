@@ -24,10 +24,9 @@ definitions in the glossary; link between them instead of repeating content.
 
 ## Required checks before handoff
 
-Fix formatting and Fallow findings as part of the implementation. Run the
-project's formatter and required lint checks early, then rerun them after the
-last edit in the checkout you will hand back. Check the exact staged snapshot
-before committing.
+Leave the changed-file format check in [the agent guide](../../AGENTS.md) passing
+after the last edit, including on the exact staged snapshot before committing.
+Fix Fallow findings as part of the implementation.
 
 Run the strict Fallow step audit against the commit recorded at the start of
 the step. [Verification](verification.md) defines the check scopes and evidence

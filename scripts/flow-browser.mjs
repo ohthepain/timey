@@ -6,7 +6,7 @@ import { workspaceHeaderBrowserChecks } from './flow-browser-workspace-header.mj
 import { projectNightBrowserChecks } from './flow-browser-project-night-fixture.mjs';
 import { proposalBrowserChecks } from './flow-browser-proposals.mjs';
 import { fixtureRoute, withHealthyBrowserFixture, observeFlowRefresh } from './flow-browser-routes.mjs';
-import { readyControl } from './browser-controls.mjs';
+import { dragGrip, readyControl } from './browser-controls.mjs';
 import {
   masterDragBrowserChecks,
   masterIssueBrowserChecks,
@@ -921,11 +921,11 @@ function assertGraphBounds(bounds) {
 }
 
 async function seedSidebarOverflow() {
-  const ids = Array.from({ length: 24 }, (_, index) => '20261120-sidebar-overflow-' + index);
+  const ids = Array.from({ length: 26 }, (_, index) => '20261120-sidebar-overflow-' + index);
   await importBrowserIssues(
     project,
     ids.map((id, index) => {
-      const folder = index < 12 ? 'Overflow A' : 'Overflow B';
+      const folder = index < 13 ? 'Overflow A' : 'Overflow B';
       return {
         id,
         report: `---\nid: ${id}\ntitle: Overflowing issue ${index}\nstate: backlog\nfolder: ${folder}\n---\n\nSidebar scrolling fixture.\n`,
@@ -948,15 +948,33 @@ async function removeSidebarOverflow({ ids, store, noteIds }) {
   assert.equal(await page.locator('#open-issues [data-issue^="20261120-sidebar-overflow-"]').count(), 0);
 }
 
-async function sidebarListMeasurements(page) {
-  const labels = ['Local notes', 'Overflow A', 'Overflow B'];
-  const gripFor = (label) => page.getByRole('separator', { name: 'Resize ' + label, exact: true });
-  const targets = await Promise.all(
-    labels.map(async (label) => [label, await gripFor(label).getAttribute('aria-controls')])
-  );
-  const listFor = (id) => page.locator('[id="' + id + '"]');
-  const heights = () => Promise.all(targets.map(([, id]) => listFor(id).evaluate((list) => list.clientHeight)));
-  return { targets, heights, gripFor, listFor };
+async function sidebarListControls(page, label) {
+  const toggle = page.getByRole('button', { name: 'Scroll within ' + label, exact: true });
+  const id = await toggle.getAttribute('aria-controls');
+  const list = page.locator('[id="' + id + '"]');
+  return {
+    toggle,
+    list,
+    grip: page.getByRole('separator', { name: 'Resize ' + label, exact: true }),
+    height: () => list.evaluate((node) => node.clientHeight),
+    visibleCount: () => list.locator(':scope > :visible').count(),
+  };
+}
+
+async function assertSidebarMode({ toggle, grip }, enabled) {
+  assert.equal(await toggle.getAttribute('aria-pressed'), String(enabled));
+  assert.equal(await grip.isVisible(), enabled);
+  assert.equal(await toggle.evaluate((node) => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)');
+}
+
+async function checkWholeSidebarScroll(page, list) {
+  const sidebar = page.locator('.sidebar-content');
+  const scrollTop = () => sidebar.evaluate((node) => node.scrollTop);
+  await list.locator(':scope > :visible').first().hover();
+  const before = await scrollTop();
+  await page.mouse.wheel(0, 100);
+  await poll(scrollTop, (top) => top > before, 'An off section did not scroll the sidebar');
+  assert.equal(await list.evaluate((node) => node.scrollTop), 0);
 }
 
 async function checkNestedSidebarScroll(list, page) {
@@ -981,28 +999,62 @@ async function checkNestedSidebarScroll(list, page) {
   assert.equal(await scrollTop(sidebar), before);
 }
 
-async function checkSidebarHeightPersistence(page, browser, baseURL) {
-  const { gripFor, heights } = await sidebarListMeasurements(page);
-  const initial = await heights();
-  for (const [index, label] of ['Local notes', 'Overflow A', 'Overflow B'].entries()) {
-    const before = await heights();
-    await gripFor(label).press(index === 2 ? 'Home' : 'ArrowUp');
-    const after = await heights();
-    assert.ok(after[index] < before[index], label + ' did not shrink');
-    assert.equal(after.filter((height, position) => height !== before[position]).length, 1);
+async function checkSidebarHeightPersistence(page) {
+  const a = await sidebarListControls(page, 'Overflow A');
+  const b = await sidebarListControls(page, 'Overflow B');
+  await assertSidebarMode(a, false);
+  await assertSidebarMode(b, false);
+  await assertSidebarMode(await sidebarListControls(page, 'Local notes'), false);
+  await checkWholeSidebarScroll(page, a.list);
+
+  await a.toggle.click();
+  await dragGrip(page, a.grip, -26);
+  const savedA = await a.height();
+  await a.toggle.click();
+  const more = a.list.locator('..').getByRole('button', { name: 'Show more…', exact: true });
+  const reveals = [];
+  for (const count of [5, 10, 13]) {
+    assert.equal(await a.visibleCount(), count);
+    assert.equal(await b.visibleCount(), 5);
+    reveals.push({ count, height: await a.height() });
+    if (count < 13) await more.click();
   }
-  const resized = await heights();
-  const storageState = await page.context().storageState();
-  const reopened = await browser.newContext({ baseURL, storageState, viewport: page.viewportSize() });
-  try {
-    const tab = await reopened.newPage();
-    await tab.goto('/');
-    const measurements = await sidebarListMeasurements(tab);
-    assert.deepEqual(await measurements.heights(), resized);
-  } finally {
-    await reopened.close();
-  }
-  return { initial, resized };
+  assert.equal(await more.isVisible(), false);
+  assert.ok(reveals[0].height < reveals[1].height && reveals[1].height < reveals[2].height);
+  await screenshot('sidebar-scroll-whole-column');
+
+  await a.toggle.click();
+  await assertSidebarMode(a, true);
+  assert.equal(await a.height(), savedA, 'Show more preserves the height set by the grip');
+  await checkNestedSidebarScroll(a.list, page);
+  await dragGrip(page, a.grip, -52);
+  const resizedA = await a.height();
+  assert.equal(resizedA, savedA - 52);
+
+  await b.toggle.click();
+  await checkNestedSidebarScroll(b.list, page);
+  const beforeB = await b.height();
+  await dragGrip(page, b.grip, -26);
+  const resizedB = await b.height();
+  assert.equal(resizedB, beforeB - 26);
+  assert.notEqual(resizedA, resizedB);
+  assert.equal(await a.height(), resizedA);
+  await b.toggle.click();
+
+  await page.reload();
+  await assertSidebarMode(a, true);
+  await assertSidebarMode(b, false);
+  assert.equal(await a.height(), resizedA);
+  await checkWholeSidebarScroll(page, b.list);
+  await b.toggle.click();
+  await assertSidebarMode(b, true);
+  assert.equal(await b.height(), resizedB);
+  return {
+    reveals,
+    heightBeforeReveals: savedA,
+    restored: { a: resizedA, b: resizedB },
+    modesAfterRefresh: [true, false],
+  };
 }
 
 try {
@@ -1065,16 +1117,19 @@ try {
     try {
       await page.goto('/');
       await page.locator('#sidebar-file-tree details').first().waitFor();
-      const { targets, listFor } = await sidebarListMeasurements(page);
-      const sizes = await checkSidebarHeightPersistence(page, browser, baseURL);
+      const sizes = await checkSidebarHeightPersistence(page);
+      const notes = await sidebarListControls(page, 'Local notes');
+      await notes.toggle.click();
       for (const viewport of [
         { width: 1440, height: 720 },
         { width: 760, height: 600 },
       ]) {
         await page.setViewportSize(viewport);
         await page.reload();
-        await sidebarListMeasurements(page);
-        for (const [, id] of targets) await checkNestedSidebarScroll(listFor(id), page);
+        for (const label of ['Local notes', 'Overflow A', 'Overflow B']) {
+          const { list } = await sidebarListControls(page, label);
+          await checkNestedSidebarScroll(list, page);
+        }
         const fileTree = page.locator('#sidebar-file-tree');
         await fileTree.scrollIntoViewIfNeeded();
         await fileTree.hover({ position: { x: 25, y: 8 } });
@@ -1094,6 +1149,7 @@ try {
         assert.ok((await page.locator('.sidebar').boundingBox()).width > widthBefore);
         await screenshot('sidebar-scroll-' + viewport.width);
       }
+      await notes.toggle.click();
       writeFileSync(join(output, 'sidebar-scroll.json'), JSON.stringify({ candidate, sizes }, null, 2));
     } finally {
       await removeSidebarOverflow(fixture);

@@ -34,7 +34,6 @@
 
   function showChats(request) {
     const nav = byId('sidebar-chat-list');
-    const grip = byId('sidebar-chat-resize');
     const pinned = [
       { kind: 'project', title: 'Project Discussion' },
       { kind: 'boss', title: 'The Boss' },
@@ -46,7 +45,7 @@
       if (next === signature) return;
       signature = next;
       nav.replaceChildren(...entries.map(chatLink));
-      grip.hidden = entries.length <= 2;
+      window.sidebarListResize.updateList(nav);
     };
     let reading = false;
     const refresh = () => {

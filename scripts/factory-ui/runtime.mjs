@@ -1,13 +1,34 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, requireThat } from './common.mjs';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
-export function runtimeInfo(service) {
+const imageRevisionPath = '/opt/factory/factory-image-revision.json';
+
+export function readImageRevision(env = process.env) {
+  const path = env.FACTORY_IMAGE_REVISION_FILE || imageRevisionPath;
+  if (!existsSync(path)) return null;
+  try {
+    const record = JSON.parse(readFileSync(path, 'utf8'));
+    if (!/^[a-f0-9]{40}$/.test(record.revision || '')) return null;
+    if (typeof record.checkout !== 'string' || !record.checkout.startsWith('/')) return null;
+    return { revision: record.revision, checkout: record.checkout, branch: record.branch || '' };
+  } catch {
+    return null;
+  }
+}
+
+export function runtimeInfo(service, env = process.env) {
+  const image = readImageRevision(env);
   if (service.runtimeIdentity)
     return {
       ...service.runtimeIdentity,
-      sourceChanged: git(source, 'rev-parse', 'HEAD') !== service.runtimeIdentity.revision || sourceDirty(),
+      sourceChanged: image
+        ? imageSourceChanged(image)
+        : git(source, 'rev-parse', 'HEAD') !== service.runtimeIdentity.revision || sourceDirty(),
     };
+  if (image) return imageRuntime(service, image);
   return {
     sourceChanged: sourceDirty(),
     pid: process.pid,
@@ -18,6 +39,29 @@ export function runtimeInfo(service) {
     mode: service.reviewMode || 'live',
     authoritativeUrl: service.authoritativeUrl || null,
   };
+}
+
+function imageRuntime(service, image) {
+  const checkoutReady = existsSync(join(image.checkout, '.git')) || existsSync(join(image.checkout, 'HEAD'));
+  return {
+    sourceChanged: checkoutReady ? imageSourceChanged(image) : true,
+    pid: process.pid,
+    project: service.root,
+    checkout: image.checkout,
+    revision: image.revision,
+    branch: image.branch || (checkoutReady ? git(image.checkout, 'branch', '--show-current') : ''),
+    mode: service.reviewMode || 'live',
+    authoritativeUrl: service.authoritativeUrl || null,
+  };
+}
+
+function imageSourceChanged(image) {
+  try {
+    if (git(image.checkout, 'rev-parse', 'HEAD') !== image.revision) return true;
+    return Boolean(git(image.checkout, 'status', '--porcelain', '--untracked-files=all'));
+  } catch {
+    return true;
+  }
 }
 function sourceDirty() {
   return Boolean(git(source, 'status', '--porcelain', '--untracked-files=all'));

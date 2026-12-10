@@ -165,6 +165,7 @@ export function serverControl(service, restart) {
     if (currentPhase() === 'idle') service.wakeBossRunQueue?.();
   }
   function request() {
+    if (service.hosted) return requestOperatorDeployment();
     requireThat([restart, service.reviewMode !== 'preview'].every(Boolean), 'Restart the live server, not a preview.');
     service.ownServer();
     if (service.autoRestart?.requestUser) {
@@ -174,6 +175,14 @@ export function serverControl(service, restart) {
     }
     if (!restartPhase()) localPhase = 'draining';
     return status();
+  }
+  function requestOperatorDeployment() {
+    requireThat(service.reviewMode !== 'preview', 'Restart the live server, not a preview.');
+    const state = pauseForDeployment();
+    const path = join(service.root, '.issues', 'factory-ui', 'operator-deployment.json');
+    mkdirSync(dirname(path), { recursive: true });
+    writeJson(path, { requestedAt: new Date().toISOString(), task: process.env.ECS_TASK_ARN || null });
+    return { ...state, deployment: 'operator' };
   }
   function allowNewBlock() {
     pollRestart();
