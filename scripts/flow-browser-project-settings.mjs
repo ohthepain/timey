@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { initializeFolderSettings, readFolderSettings } from './factory-ui/issue-folder-settings.mjs';
+import { git } from './factory-ui/common.mjs';
 
 async function preferences(page) {
   const response = await page.request.get('/api/project-preferences');
@@ -166,6 +167,34 @@ async function checkIncompleteStorage({ page, project, observations }) {
     if (config === null) rmSync(configPath);
     else writeFileSync(configPath, config);
     writeFileSync(deliveryPath, delivery);
+  }
+}
+
+async function checkGitSettings({ page, project, observations }) {
+  const legacy = join(project, '.issues/issue-delivery-config.json');
+  const saved = join(project, '.issues/git-settings.json');
+  const previous = readFileSync(legacy);
+  const remotes = git(project, 'remote').split('\n');
+  const origin = remotes.includes('origin') ? git(project, 'config', '--get', 'remote.origin.url') : null;
+  git(project, 'config', 'remote.origin.url', 'https://github.com/test/fixture.git');
+  try {
+    const dialog = await settingsPage(page, 'git');
+    const headings = await dialog.locator('#project-settings-content h3').allTextContents();
+    assert.deepEqual(headings.slice(0, 2), ['Git repository', 'GitHub App connection']);
+    assert.equal(await dialog.getByLabel('Repository', { exact: true }).inputValue(), 'test/fixture');
+    await dialog.getByLabel('Default PR target', { exact: true }).fill('release/example');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await dialog.locator('[data-settings-status]').getByText('Saved', { exact: true }).waitFor();
+    await settingsPage(page, 'git');
+    assert.equal(await dialog.getByLabel('Default PR target', { exact: true }).inputValue(), 'release/example');
+    assert.equal(existsSync(legacy), false);
+    assert.equal(JSON.parse(readFileSync(saved, 'utf8')).target, 'release/example');
+    observations.push({ check: 'Git settings save and reload above the App connection', passed: true });
+  } finally {
+    rmSync(saved, { force: true });
+    writeFileSync(legacy, previous);
+    if (origin === null) git(project, 'config', '--unset', 'remote.origin.url');
+    else git(project, 'config', 'remote.origin.url', origin);
   }
 }
 
@@ -634,6 +663,7 @@ export async function projectSettingsBrowserChecks({
       passed: true,
     });
     await checkIncompleteStorage(scope);
+    await checkGitSettings(scope);
     await settingsPage(page, 'skills');
     await screenshot('project-settings');
     passed = true;

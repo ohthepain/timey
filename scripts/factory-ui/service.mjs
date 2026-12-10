@@ -165,7 +165,7 @@ export class FactoryUI {
     try {
       this.sharedIssues = createSharedIssueQueue(this, options.sharedIssues);
     } catch (error) {
-      if (!error.message?.includes('Configure GitHub issue delivery before enabling the shared queue.')) throw error;
+      if (error.code !== 'SHARED_QUEUE_GIT_SETUP') throw error;
       this.sharedIssues = null;
       this.sharedQueueStartupWarning = error.message;
     }

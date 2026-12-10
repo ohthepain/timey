@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, requireThat } from './common.mjs';
+import { githubProjectConnection, githubRemoteRepository, readProjectGitSettings } from './project-git-settings.mjs';
 
 export function sharedIssueQueueEnabled(root) {
   const path = join(root, 'factory.config.json');
@@ -25,13 +26,16 @@ export function queueReportPaths(exclude = false) {
 
 export function sharedIssueQueueConfig(root) {
   if (!sharedIssueQueueEnabled(root)) return null;
-  const path = join(root, '.issues/issue-delivery-config.json');
-  requireThat(existsSync(path), 'Configure GitHub issue delivery before enabling the shared queue.');
-  const config = readJson(path);
-  validateDeliveryConfig(config);
-  const branch = sharedIssueQueueBranch(root, config.target);
+  const saved = readProjectGitSettings(root) ?? { provider: 'github', repository: githubRemoteRepository(root) };
+  const parsed = githubProjectConnection.safeParse(saved);
+  if (!parsed.success)
+    throw Object.assign(Error('Configure a GitHub repository in Git settings to use the shared queue.'), {
+      code: 'SHARED_QUEUE_GIT_SETUP',
+    });
+  const { target, ...connection } = parsed.data;
+  const branch = sharedIssueQueueBranch(root, target);
   return {
-    ...config,
+    ...connection,
     target: branch,
     separateBranch: branch,
     direct: directPublication(root, branch),
@@ -51,18 +55,6 @@ function reviewRequired(root, branch) {
   requireThat(typeof required === 'boolean', 'Set sharedIssueQueueReviewRequired to true or false.');
   requireThat(required || branch, 'A queue without required reviews needs a dedicated queue branch.');
   return required;
-}
-
-function validateDeliveryConfig(config) {
-  const names = [
-    [config.repository, /^[\w.-]+\/[\w.-]+$/],
-    [config.remote, /^[a-zA-Z0-9][\w.-]*$/],
-    [config.target, /^[a-zA-Z0-9][\w./-]*$/],
-  ];
-  requireThat(
-    config.provider === 'github' && names.every(([value, pattern]) => typeof value === 'string' && pattern.test(value)),
-    'The shared queue requires a configured GitHub repository, remote and target branch.'
-  );
 }
 
 export function queueMetadataPath(path) {

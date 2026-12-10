@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { deliveryFixture } from './factory-workflow-fixture.mjs';
 import { addAction } from './issue-delivery-scenario.mjs';
@@ -59,7 +59,7 @@ function fixture(t, answer = 'dev') {
     throw Error('Must not restart implementation');
   };
   service.preflight = () => {
-    assert.equal(JSON.parse(readFileSync(join(root, '.issues/issue-delivery-config.json'))).target, 'dev');
+    assert.equal(JSON.parse(readFileSync(join(root, '.issues/git-settings.json'))).target, 'dev');
     throw Error('Reached the existing operation');
   };
   return { queue, root, issueId, service, record };
@@ -78,6 +78,18 @@ test('existing config is preserved and configuration changes count as relevant r
   const { ensureDeliverySetup } = await import('./factory-ui/delivery-setup.mjs');
   assert.equal(ensureDeliverySetup(f.service, f.record), true);
   assert.equal(JSON.parse(readFileSync(join(f.root, '.issues/issue-delivery-config.json'))).target, 'main');
+});
+
+test('delivery can complete partial Git settings and retire the legacy file', async (t) => {
+  const { root, service, record } = fixture(t);
+  const legacy = join(root, '.issues/issue-delivery-config.json');
+  writeJson(legacy, { provider: 'github', repository: 'fixture/timey', remote: 'origin' });
+  const { ensureDeliverySetup } = await import('./factory-ui/delivery-setup.mjs');
+  assert.equal(ensureDeliverySetup(service, record), true);
+  assert.equal(existsSync(legacy), false);
+  const settings = JSON.parse(readFileSync(join(root, '.issues/git-settings.json'), 'utf8'));
+  assert.equal(settings.target, 'dev');
+  assert.equal(settings.repository, 'fixture/timey');
 });
 
 test('check failures retain bounded in-project log output and an actionable retry', async (t) => {

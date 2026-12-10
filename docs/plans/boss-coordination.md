@@ -200,6 +200,10 @@ number to limit simultaneous issue runs across the project's Coordination
 store. Leave the field blank for no limit. Lowering the limit lets running
 blocks finish and holds new grants until capacity is available.
 
+This setting opens only the project's Coordination store. A project that uses
+Git for coordination needs its Git connection. Projects using other
+Coordination stores can set capacity before configuring the GitHub queue.
+
 The Factory header shows how many slots are granted out of that limit. The
 separate Action list can include attempts waiting at a saved checkpoint and
 results still being confirmed in shared storage.

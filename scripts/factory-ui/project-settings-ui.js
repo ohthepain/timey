@@ -135,7 +135,7 @@
     }
     function renderGit() {
       const git = data.git;
-      return `<h3>GitHub App connection</h3><p>Repository · ${esc(git.repository || 'Not configured')}</p><p>Remote · ${esc(git.remote || 'Not configured')} · Target · ${esc(git.target || 'Not configured')}</p>${references(git)}<p>Required permissions</p>${pre(git.permissionsRequired)}<button class="small-button" type="button" data-settings-action="test-git">Test connection</button><p data-connection-result role="status"></p><h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
+      return `<h3>Git repository</h3><p>Provider · GitHub</p><form data-settings-form><label class="field">Repository<input name="repository" value="${esc(git.repository)}" placeholder="owner/name" required></label><p>Remote · ${esc(git.remote)}</p><label class="field">Default PR target<input name="target" value="${esc(git.target)}" placeholder="Branch name"></label><p>Leave blank to choose a target when setting up code delivery.</p>${saveButton}</form><h3>GitHub App connection</h3>${references(git)}<p>Required permissions</p>${pre(git.permissionsRequired)}<button class="small-button" type="button" data-settings-action="test-git">Test connection</button><p data-connection-result role="status"></p><h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
         ['admin-prune-worktrees', 'Prune Worktrees'],
         ['admin-remote-open', 'Clean up remote branches'],
         ['admin-local-open', 'Clean up local branches'],
@@ -778,7 +778,7 @@
     }
     function save() {
       if (busy || !form()) return false;
-      if (!dirty()) {
+      if (!dirty() && page !== 'git') {
         notifySaved();
         return true;
       }
@@ -810,6 +810,13 @@
           hotkeys: () => post('/api/project-preferences', { revision: data.revision, hotkeys: fields }),
           'merge-repairs': () => post('/api/project-preferences', { revision: data.revision, mergeRepairs: fields }),
           storage: () => saveStoreSettings(fields),
+          git: () =>
+            post('/api/project-settings', {
+              action: 'save-git',
+              revision: data.git.revision,
+              provider: data.git.provider,
+              ...fields,
+            }),
           'run-capacity': () =>
             post('/api/project-settings', {
               action: 'save-run-capacity',

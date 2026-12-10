@@ -106,6 +106,7 @@ import { localNoteAction } from './local-note-routes.mjs';
 import { controlServerAction } from './server-action.mjs';
 import {
   ensureProjectStores,
+  ensureProjectCoordination,
   testStoreConnection,
   closeProjectStores,
   openProjectEvidence,
@@ -575,6 +576,7 @@ const independentActions = new Set([
 const localActions = new Map([
   ['/api/github-issues', ['view-all']],
   ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
+  ['/api/project-settings', ['save-git', 'test-git', 'save-run-capacity']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen']],
 ]);
@@ -627,7 +629,6 @@ function storeReadNeeded(path, query) {
     '/api/markdown-discuss',
     '/api/night-discuss',
     '/api/boss-chat',
-    '/api/project-run-capacity',
     '/api/investigation-reports',
   ].includes(path);
 }
@@ -1561,7 +1562,7 @@ function discussView(service, conversation, owner) {
 }
 
 async function runCapacitySettings(service) {
-  const store = service.projectStores?.coordination;
+  const store = await ensureProjectCoordination(service);
   const run = store && (await bossRunQueue(store).read());
   return { runCapacity: { limit: run?.limit ?? null } };
 }

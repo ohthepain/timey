@@ -1,11 +1,16 @@
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, git, readJson, requireThat } from './common.mjs';
 import { lifecycleEvent, retainAnswer, saveLifecycle } from './lifecycle-store.mjs';
+import {
+  githubRemoteRepository,
+  projectGitSettingsSource,
+  readProjectGitSettings,
+  writeProjectGitSettings,
+} from './project-git-settings.mjs';
 
 export function deliveryConfigBasis(root) {
-  const path = join(root, '.issues/issue-delivery-config.json');
-  return existsSync(path) ? digest(readFileSync(path)) : null;
+  return readProjectGitSettings(root)?.target ? digest(readFileSync(projectGitSettingsSource(root))) : null;
 }
 function deliverySetupFailure(service, record) {
   const run = service.store.runs.find((r) => r.id === record.childRunId);
@@ -23,13 +28,12 @@ export function recoverDeliverySetup(service, record) {
   ensureDeliverySetup(service, record);
 }
 function repository(root) {
-  const url = git(root, 'remote', 'get-url', 'origin');
-  const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+)\.git$/.exec(url);
+  const repo = githubRemoteRepository(root);
   requireThat(
-    match,
+    repo,
     'The origin remote is not a supported GitHub repository. Correct origin, then retry this operation.'
   );
-  return match[1];
+  return repo;
 }
 function savedTarget(service, record, repo) {
   if (!existsSync(service.store.directory)) return null;
@@ -95,7 +99,6 @@ function writeConfig(service, repo, answer) {
     git(service.root, 'check-ref-format', '--branch', answer.target) === answer.target,
     'Enter a valid target branch name.'
   );
-  const path = join(service.root, '.issues/issue-delivery-config.json');
   const value = {
     provider: 'github',
     repository: repo,
@@ -103,16 +106,20 @@ function writeConfig(service, repo, answer) {
     target: answer.target,
     decision: answer.source,
   };
-  try {
-    writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const current = readJson(path);
+  const current = readProjectGitSettings(service.root);
+  if (current) {
+    const changed =
+      'Pull request settings were saved differently by another action. Review the current settings before retrying.';
     requireThat(
-      ['provider', 'repository', 'remote', 'target'].every((key) => current[key] === value[key]),
-      'Pull request settings were saved differently by another action. Review the current settings before retrying.'
+      ['provider', 'repository', 'remote'].every((key) => current[key] === value[key]),
+      changed
     );
+    if (current.target) {
+      requireThat(current.target === value.target, changed);
+      return;
+    }
   }
+  writeProjectGitSettings(service.root, { ...current, ...value });
 }
 export function answerDeliverySetup(service, record, input) {
   const repo = repository(service.root);
@@ -122,10 +129,10 @@ export function answerDeliverySetup(service, record, input) {
   );
   requireThat(validBranch(input.text), 'Enter a target branch name, for example dev or main.');
   const target = input.text.trim();
-  if (deliveryConfigBasis(service.root)) {
-    const current = readJson(join(service.root, '.issues/issue-delivery-config.json'));
+  const current = readProjectGitSettings(service.root);
+  if (current) {
     requireThat(
-      current.repository === repo && current.target === target,
+      current.repository === repo && (!current.target || current.target === target),
       'Pull request settings were saved differently while this question was open. Review them before continuing.'
     );
   }

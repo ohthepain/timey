@@ -1223,24 +1223,22 @@ after rotating a provider key.
 Rename the entries in the owning project's `.env` or deployment secret
 configuration before starting the upgraded Factory.
 
-| Previous name                                        | New name                            |
-| ---------------------------------------------------- | ----------------------------------- |
-| `FACTORY_GITHUB_APP_ID`                              | `FACTORY_GITHUB_APP_ID`             |
-| `FACTORY_GITHUB_INSTALL_ID`                          | `FACTORY_GITHUB_APP_INSTALL_ID`     |
-| `FACTORY_GITHUB_PRIVATE_KEY`                         | `FACTORY_GITHUB_APP_PRIVATE_KEY`    |
-| `TIMEY_QUEUE_GITHUB_TOKEN`                           | `FACTORY_GITHUB_QUEUE_PR_TOKEN`     |
-| `GH_TOKEN` used for GitHub Issues                    | `FACTORY_GITHUB_ISSUES_TOKEN`       |
-| `FACTORY_ISSUES_DB_URL`                              | `FACTORY_STORAGE_POSTGRES_URL`      |
-| `FACTORY_DB_USER`                                    | `FACTORY_STORAGE_POSTGRES_USER`     |
-| `FACTORY_DB_PASSWORD`                                | `FACTORY_STORAGE_POSTGRES_PASSWORD` |
-| `OPENAI_API_KEY` used by Factory                     | `FACTORY_OPENAI_API_KEY`            |
-| `ANTHROPIC_API_KEY` used by Factory                  | `FACTORY_ANTHROPIC_API_KEY`         |
-| `GEMINI_API_KEY` or `GOOGLE_API_KEY` used by Factory | `FACTORY_GEMINI_API_KEY`            |
+| Previous name                                        | New name                         |
+| ---------------------------------------------------- | -------------------------------- |
+| `FACTORY_GITHUB_APP_ID`                              | `FACTORY_GITHUB_APP_ID`          |
+| `FACTORY_GITHUB_INSTALL_ID`                          | `FACTORY_GITHUB_APP_INSTALL_ID`  |
+| `FACTORY_GITHUB_PRIVATE_KEY`                         | `FACTORY_GITHUB_APP_PRIVATE_KEY` |
+| `TIMEY_QUEUE_GITHUB_TOKEN`                           | `FACTORY_GITHUB_QUEUE_PR_TOKEN`  |
+| `GH_TOKEN` used for GitHub Issues                    | `FACTORY_GITHUB_ISSUES_TOKEN`    |
+| `OPENAI_API_KEY` used by Factory                     | `FACTORY_OPENAI_API_KEY`         |
+| `ANTHROPIC_API_KEY` used by Factory                  | `FACTORY_ANTHROPIC_API_KEY`      |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` used by Factory | `FACTORY_GEMINI_API_KEY`         |
 
-Factory interprets saved references to the three old Postgres defaults as
-references to the new names. For other Postgres destinations, rename custom
-variables and their saved references together. Use purpose-specific names
-beginning with `FACTORY_` and ending in `_URL`, `_USER`, or `_PASSWORD`.
+Update existing Postgres destinations in `.issues/stores.json` so their
+`urlEnv`, `userEnv`, and `passwordEnv` references match the configured variables.
+The defaults are `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`,
+and `FACTORY_STORAGE_POSTGRES_PASSWORD`. Use purpose-specific names for additional
+destinations, beginning with `FACTORY_` and ending in `_URL`, `_USER`, or `_PASSWORD`.
 
 If the installation used `.issues/github-app.json`, migrate the App ID, installation
 ID, and PEM key to the three GitHub App variables. Confirm the GitHub App

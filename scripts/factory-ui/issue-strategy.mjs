@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { readQueue } from './data.mjs';
-import { digest, git, readJson, requireThat, writeJson } from './common.mjs';
+import { digest, git, requireThat, writeJson } from './common.mjs';
 import { saveLifecycle, lifecycleEvent } from './lifecycle-store.mjs';
 import { issueWorkChat } from './issue-work-chat.mjs';
 import { updateIssueChatTitle } from './chat-name.mjs';
@@ -36,16 +36,10 @@ import {
 } from './strategy-repair.mjs';
 import { synchronizeStrategyTarget } from './strategy-target.mjs';
 import { inclusionPrompt, inspectPriorIssueInclusion, intentionalInclusion } from './strategy-inclusion.mjs';
-
-const issueDeliveryConfigPath = (root) => join(root, '.issues/issue-delivery-config.json');
-
-function readIssueDeliveryConfig(root) {
-  const path = issueDeliveryConfigPath(root);
-  return existsSync(path) ? readJson(path) : null;
-}
+import { readProjectGitSettings } from './project-git-settings.mjs';
 
 function strategyConfig(service, record) {
-  return record?.work?.config || readIssueDeliveryConfig(service.root);
+  return record?.work?.config || readProjectGitSettings(service.root);
 }
 
 export function strategyBasis(service, issue) {
@@ -114,7 +108,7 @@ export function strategyView(service, issue) {
     // An unavailable saved checkout should not prevent the rest of the issue page from rendering.
   }
   return {
-    ...strategyConfigFields(work, readIssueDeliveryConfig(service.root)),
+    ...strategyConfigFields(work, readProjectGitSettings(service.root)),
     ...strategyWorkFields(work),
     ...strategyDisplay(service, record, issue),
     basis: strategyBasis(service, issue),
@@ -422,7 +416,7 @@ function strategyRecord(service, issue) {
 }
 
 function validatedDeliveryConfig(service, old) {
-  const config = old?.config || readIssueDeliveryConfig(service.root);
+  const config = old?.config || readProjectGitSettings(service.root);
   requireThat(configuredDeliveryTarget(config), 'Configure the issue repository, remote and target before starting.');
   return config;
 }

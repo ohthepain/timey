@@ -4,6 +4,7 @@ import { redactValue } from './activity.mjs';
 import { digest } from './common.mjs';
 import { savedAttemptFinish } from './flow-merge-recovery.mjs';
 import { openProjectEvidence } from './stores/runtime.mjs';
+import { projectGitSettingsSource } from './project-git-settings.mjs';
 
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const attemptDirectoryName = new RegExp(`^${uuid}$`);
@@ -104,7 +105,9 @@ function pullRequestIssues(root, flows, text) {
   const numbers = new Set([...text.matchAll(pullRequestReference)].map(([, number]) => Number(number)));
   if (!numbers.size) return [];
   const issues = join(root, '.issues');
-  const config = readJsonEvidence(join(issues, 'issue-delivery-config.json'), issues);
+  const configPath = projectGitSettingsSource(root);
+  if (!configPath) return [];
+  const config = readJsonEvidence(configPath, issues);
   const repository = config?.value.repository;
   if (!repository) return [];
   const directory = join(issues, 'store-runtime/github-observations');

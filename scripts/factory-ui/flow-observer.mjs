@@ -3,13 +3,14 @@ import { pendingIssueMerge } from './flow-merge-state.mjs';
 import { deliveryTarget, flowPullRequestNumber } from './flow-block-data.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanEnvironment, digest, readJson, writeJson } from './common.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { flowPRLink, lookupFlowPR } from './flow-delivery.mjs';
 import { startingBranchUpstream } from './flow-update-branch.mjs';
 import { mergedDelivery, predatesIssueCapture } from './merged-issue.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 
 const execute = promisify(execFile);
 export async function flowGit(root, ...args) {
@@ -22,12 +23,8 @@ export async function flowGit(root, ...args) {
   return stdout.trim();
 }
 export function flowTarget(root) {
-  const file = join(root, '.issues/issue-delivery-config.json');
-  if (existsSync(file)) {
-    const config = JSON.parse(readFileSync(file, 'utf8'));
-    return { remote: config.remote || 'origin', branch: config.target || 'dev', base: null };
-  }
-  return { remote: 'origin', branch: 'dev', base: null };
+  const { remote, target } = readProjectGitSettings(root) ?? {};
+  return { remote: remote || 'origin', branch: target || 'dev', base: null };
 }
 export function flowWorkspace(service, flow) {
   return flow.workspace ?? legacyWorkspace(legacyLifecycle(service, flow));
@@ -102,9 +99,8 @@ export function createFlowObserver(service, options = {}) {
     if (!backgroundRemote || refresh) return observation;
   }
   function observePR(flow, number, branch, refresh) {
-    const configPath = join(service.root, '.issues/issue-delivery-config.json');
-    if (!existsSync(configPath)) return;
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = readProjectGitSettings(service.root);
+    if (!config) return;
     const path = join(service.root, '.issues/store-runtime/github-observations', digest(flow.issueId) + '.json');
     let cached = remote.get(flow.issueId);
     if (!cached) {

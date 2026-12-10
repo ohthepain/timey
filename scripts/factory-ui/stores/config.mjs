@@ -9,17 +9,10 @@ import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from '../shared-issue
 
 const identity = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
 const envName = z.string().regex(/^[A-Z][A-Z0-9_]*$/);
-const previousPostgresReferences = new Map([
-  ['FACTORY_ISSUES_DB_URL', 'FACTORY_STORAGE_POSTGRES_URL'],
-  ['FACTORY_DB_USER', 'FACTORY_STORAGE_POSTGRES_USER'],
-  ['FACTORY_DB_PASSWORD', 'FACTORY_STORAGE_POSTGRES_PASSWORD'],
-]);
 function postgresEnvName(suffix, defaultName) {
   return z
-    .preprocess(
-      (name) => previousPostgresReferences.get(name) ?? name,
-      z.string().regex(new RegExp(`^FACTORY_[A-Z0-9_]+_${suffix}$`), `Use a FACTORY_ reference ending in _${suffix}.`)
-    )
+    .string()
+    .regex(new RegExp(`^FACTORY_[A-Z0-9_]+_${suffix}$`), `Use a FACTORY_ reference ending in _${suffix}.`)
     .default(defaultName);
 }
 const role = z.enum(['issue', 'coordination', 'artifact']);

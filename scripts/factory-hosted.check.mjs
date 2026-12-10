@@ -141,6 +141,62 @@ test('the hosted page rejects anonymous users, a foreign host, and a bad origin'
   assert.match(body.error, /factory page/);
 });
 
+test('Run Capacity and Git settings work before the legacy issue queue is configured', async (t) => {
+  const { root, git } = gitFixture(t, 'factory-hosted-settings-');
+  git('remote', 'add', 'origin', 'https://github.com/fixture/timey.git');
+  mkdirSync(join(root, '.issues'));
+  writeFileSync(
+    join(root, 'factory.config.json'),
+    JSON.stringify({ sharedIssueQueue: true, sharedIssueQueueBranch: 'issue-queue' })
+  );
+  writeFileSync(
+    join(root, '.issues/stores.json'),
+    JSON.stringify({ version: 1, projectId: 'fixture', stores: [{ id: 'files', kind: 'files', label: 'Files' }] })
+  );
+  const service = new FactoryUI(root);
+  t.after(() => service.close());
+  const server = createFactoryServer(service, { hosted });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => new Promise((done) => server.close(done)));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const page = await fetch(origin);
+  const cookie = page.headers.getSetCookie()[0].split(';')[0];
+  await page.body.cancel();
+  const settings = () => fetch(origin + '/api/project-run-capacity', { headers: { cookie } });
+  const save = (value) =>
+    fetch(origin + '/api/project-settings', {
+      method: 'POST',
+      headers: { origin, cookie, 'content-type': 'application/json', 'x-factory-action': 'manual' },
+      body: JSON.stringify(value),
+    });
+
+  const before = await settings();
+  assert.equal(before.status, 200, await before.clone().text());
+  assert.deepEqual(await before.json(), { runCapacity: { limit: null } });
+  const capacity = await save({ action: 'save-run-capacity', limit: 3 });
+  assert.equal(capacity.status, 200, await capacity.clone().text());
+  assert.deepEqual(await (await settings()).json(), { runCapacity: { limit: 3 } });
+
+  const current = await (await fetch(origin + '/api/project-settings', { headers: { cookie } })).json();
+  const saved = await save({
+    action: 'save-git',
+    revision: current.git.revision,
+    provider: 'github',
+    repository: 'fixture/timey',
+  });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const { git: connection } = await saved.json();
+  assert.equal(connection.provider, 'github');
+  assert.equal(connection.repository, 'fixture/timey');
+  assert.equal(connection.remote, 'origin');
+  assert.equal(connection.target, null);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.issues/git-settings.json'), 'utf8')), {
+    provider: 'github',
+    repository: 'fixture/timey',
+    remote: 'origin',
+  });
+});
+
 test('hosted restart asks for an operator deployment instead of replacing the process', (t) => {
   const { root, git } = gitFixture(t, 'factory-hosted-restart-');
   mkdirSync(join(root, '.issues'), { recursive: true });

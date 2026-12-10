@@ -7,6 +7,7 @@ import { digest, git, requireThat, writeJson } from './common.mjs';
 import { deliveryTarget, latestCurrentAttempt, startingPoint } from './flow-block-data.mjs';
 import { StrategyProvider } from './strategy-provider.mjs';
 import { assertChecks, waitStrategyReadiness } from './strategy-readiness.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 
 const oid = z.string().regex(/^[a-f0-9]{40}$/);
 const disposableBranch = z
@@ -40,9 +41,9 @@ export function proposedLiveVerification(manifest) {
 }
 
 function verificationConfig(root, flow, request, sharedBranch) {
-  const config = JSON.parse(readFileSync(join(root, '.issues/issue-delivery-config.json'), 'utf8'));
+  const config = readProjectGitSettings(root);
   requireThat(
-    config.provider === 'github' && config.repository === request.repository,
+    config?.provider === 'github' && config.repository === request.repository,
     'Use the configured GitHub repository for live verification.'
   );
   const reserved = [config.target, deliveryTarget(flow).branch, flow.workspace?.branch, sharedBranch];

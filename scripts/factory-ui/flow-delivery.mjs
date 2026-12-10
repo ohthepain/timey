@@ -1,4 +1,5 @@
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
@@ -72,12 +73,8 @@ export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
     !service.sharedIssues?.branch || service.sharedIssues.branch !== deliveryTarget(ctx.flow).branch,
     'Choose a code destination outside the shared issue queue.'
   );
-  const path = join(service.root, '.issues/issue-delivery-config.json');
-  requireThat(
-    existsSync(path),
-    'Configure .issues/issue-delivery-config.json before publishing or delivering this issue PR.'
-  );
-  const config = JSON.parse(readFileSync(path, 'utf8'));
+  const config = readProjectGitSettings(service.root);
+  requireThat(config, 'Configure the repository in Git settings before publishing or delivering this issue PR.');
   requireThat(
     config.provider === 'github' &&
       /^[\w.-]+\/[\w.-]+$/.test(config.repository) &&

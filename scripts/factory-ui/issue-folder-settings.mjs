@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDocument } from 'yaml';
 import { digest, requireThat } from './common.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 import { requireAvailableDirectory } from './folder-trash.mjs';
 import {
   folderSettingsFields,
@@ -564,7 +565,7 @@ function initialProjectValues(root, fields) {
   const values = Object.fromEntries(fields.map((field) => [field.key, field.fallback]));
   const config = jsonFile(join(root, 'factory.config.json'));
   const defaults = jsonFile(join(root, '.issues/model-settings.json')).defaults || {};
-  const delivery = jsonFile(join(root, '.issues/issue-delivery-config.json'));
+  const delivery = readProjectGitSettings(root) ?? {};
   return {
     ...values,
     branch: [delivery.target, values.branch].find(Boolean),

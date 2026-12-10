@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { ciSuiteId, ciSuites, flowSuiteParts } from '../verify-ci-suites.mjs';
-import { cleanEnvironment, readJson, requireThat } from './common.mjs';
+import { cleanEnvironment, requireThat } from './common.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { runGitHubCli } from './github-cli.mjs';
 import { githubFetch } from './github-http.mjs';
 import { safeGitHubFailure } from './github-request-failure.mjs';
+import { githubProjectConnection, readProjectGitSettings } from './project-git-settings.mjs';
 
 const minute = 60_000;
 const retryWindow = 15 * minute;
@@ -52,8 +53,7 @@ const definition = {
 
 function configuredRepository(root) {
   try {
-    const { provider, repository } = readJson(join(root, '.issues', 'issue-delivery-config.json'));
-    if (provider === 'github' && /^[\w.-]+\/[\w.-]+$/.test(repository)) return repository;
+    return githubProjectConnection.safeParse(readProjectGitSettings(root)).data?.repository;
   } catch {
     return undefined;
   }

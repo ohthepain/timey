@@ -1,10 +1,10 @@
 import { requireDraftHandoff } from '../issue-draft-handoff.mjs';
 import { deliveryMode, draftHandoff } from './delivery-mode.mjs';
 import { statSync } from 'node:fs';
-import { join } from 'node:path';
 import { approvedPlan, issueBasis, completionStage } from '../issue-delivery-policy.mjs';
 import { DeliveryStore, evidence } from '../issue-delivery-store.mjs';
-import { readJson, git } from './common.mjs';
+import { git, requireThat } from './common.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 
 const unfinished = new Set(['recommended', 'reserved', 'setup', 'running', 'blocked', 'completed', 'failed']);
 export function completionChoice(queue, issue) {
@@ -34,7 +34,8 @@ function readyRecord(queue, issue, delivery) {
   if (selected === draftHandoff && delivery.readiness.kind !== draftHandoff) return false;
   if (delivery.mode && selected !== delivery.mode) return false;
   try {
-    const config = readJson(join(queue.root, '.issues/issue-delivery-config.json'));
+    const config = readProjectGitSettings(queue.root);
+    requireThat(config, 'Configure the repository in Git settings.');
     const plan = approvedPlan(queue.root, issue.id);
     const basis = issueBasis(queue, issue, config, plan);
     if (delivery.readiness.basis !== basis) return false;

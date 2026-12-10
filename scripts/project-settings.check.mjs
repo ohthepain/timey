@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readProjectSettingsOverview, changeProjectSettings } from './factory-ui/project-settings-overview.mjs';
 import { changeFolderSettings } from './factory-ui/folder-settings-routes.mjs';
 import { githubAppEnvironmentKeys } from './factory-ui/project-env.mjs';
+import { gitFixture } from './git-fixture.mjs';
+import { sharedIssueQueueConfig } from './factory-ui/shared-issue-config.mjs';
 
 function fixture(t, shared = false) {
   const environment = Object.fromEntries(githubAppEnvironmentKeys.map((key) => [key, process.env[key]]));
@@ -182,4 +184,50 @@ test('Creating project defaults initializes the project root through its existin
   const result = await changeFolderSettings(service, { project: true, action: 'create' });
   assert.equal(result.kind, 'project');
   assert.ok(readFileSync(join(service.root, 'folder.md'), 'utf8').includes('selection_strategy'));
+});
+
+test('Git settings migrate existing delivery preferences and protect the distinct queue branch', (t) => {
+  const { root, git } = gitFixture(t, 'git-settings-');
+  git('remote', 'add', 'origin', 'git@github.com:fixture/timey.git');
+  mkdirSync(join(root, '.issues'));
+  writeFileSync(
+    join(root, 'factory.config.json'),
+    JSON.stringify({ sharedIssueQueue: true, sharedIssueQueueBranch: 'issue-queue' })
+  );
+  const legacy = join(root, '.issues/issue-delivery-config.json');
+  assert.equal(sharedIssueQueueConfig(root).repository, 'fixture/timey');
+  const previous = {
+    provider: 'github',
+    repository: 'fixture/timey',
+    remote: 'origin',
+    target: 'dev',
+    decision: { path: 'answer.json' },
+  };
+  writeFileSync(legacy, JSON.stringify(previous));
+  const service = { root, ownServer() {} };
+  const { git: connection } = readProjectSettingsOverview(service);
+  assert.equal(connection.target, 'dev');
+  const input = {
+    action: 'save-git',
+    revision: connection.revision,
+    provider: 'github',
+    repository: connection.repository,
+  };
+  assert.throws(
+    () => changeProjectSettings(service, { ...input, target: 'issue-queue' }),
+    /outside the shared issue queue/
+  );
+  assert.throws(
+    () => changeProjectSettings(service, { ...input, repository: 'elsewhere/timey' }),
+    /match the checkout/
+  );
+  assert.throws(() => changeProjectSettings(service, { ...input, target: '-release' }), /valid PR target branch/);
+  assert.equal(existsSync(legacy), true);
+
+  const saved = changeProjectSettings(service, input);
+  assert.equal(existsSync(legacy), false);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.issues/git-settings.json'), 'utf8')), previous);
+  changeProjectSettings(service, { ...input, revision: saved.git.revision, target: '' });
+  assert.equal(readProjectSettingsOverview(service).git.target, null);
+  assert.equal(sharedIssueQueueConfig(root).target, 'issue-queue');
 });

@@ -304,8 +304,7 @@ function buildProject(runtime, config, runnerId) {
     recordStores,
   });
   runtime.project.assetUploadRegistry = () => artifactUploadRegistry(runtime);
-  runtime.service.projectStores = runtime.project;
-  runtime.service.artifacts = runtime.artifacts;
+  if (runtime.service.projectStores) runtime.service.projectStores = runtime.project;
 }
 
 async function inspectionRecordAccess(records) {
@@ -396,6 +395,11 @@ async function prepareLegacy(runtime) {
       'Open Factory to verify and import the existing shared queue before using this command.'
     );
     sharedIssueQueueConfig(service.root);
+    assertStore(
+      !service.sharedQueueStartupWarning,
+      'STORE_BOOTSTRAP_REQUIRED',
+      'Restart Factory to connect the legacy issue queue before importing its reports.'
+    );
     const warning = await service.sharedIssues?.refreshInBackground(true);
     assertStore(!warning, 'STORE_IMPORT_CONFLICT', 'Reconcile the legacy shared queue before enabling stores.');
   }
@@ -700,11 +704,7 @@ async function waitForStoreRefresh(runtime, fresh, scope) {
   return runtime.project;
 }
 
-export async function ensureProjectStores(
-  service,
-  { fresh = false, allowCached = false, allowPending = false, display = false, issueIds } = {}
-) {
-  if (service.reviewMode === 'preview') return service.projectStores || null;
+function projectRuntime(service) {
   let runtime = runtimes.get(service);
   if (!runtime) {
     runtime = { service, providers: new Map(), opened: new Set(), ready: false };
@@ -714,6 +714,25 @@ export async function ensureProjectStores(
   }
   const config = readStoreConfig(service.root, { persistIdentity: true });
   if (runtime.config?.revision !== config.revision) buildProject(runtime, config);
+  return runtime;
+}
+
+export async function ensureProjectCoordination(service) {
+  if (service.reviewMode === 'preview') return service.projectStores?.coordination;
+  const runtime = projectRuntime(service);
+  await followCoordination(runtime);
+  return runtime.project.coordination;
+}
+
+export async function ensureProjectStores(
+  service,
+  { fresh = false, allowCached = false, allowPending = false, display = false, issueIds } = {}
+) {
+  if (service.reviewMode === 'preview') return service.projectStores || null;
+  const runtime = projectRuntime(service);
+  service.projectStores = runtime.project;
+  service.artifacts = runtime.artifacts;
+  const { config } = runtime;
   const snapshot = ((display && !fresh) || issueIds?.length) && readSnapshot(service.root);
   if (display && !fresh && snapshot?.projectId === config.projectId) {
     if (runtime.registeredProject !== runtime.project) activate(runtime);

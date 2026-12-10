@@ -141,12 +141,16 @@ Use the shared server operations in `scripts/issue-delivery.mjs` through either
 reads saved state only. Mutations are explicit coordinator operations under the
 selected issue's authority; worker completion grants no publication permission.
 
-Configure `.issues/issue-delivery-config.json` with `provider: "github"`, the
-explicit `repository` (`owner/name`), `remote: "origin"` and target branch. The
-configured repository must match the Git remote. No configuration is inferred
-from branch names or supplied by the browser. The production adapter uses `gh`
-and the existing Git credential setup. Live access and publication remain guarded
-operations. Reading this guide or running fixtures authorizes neither.
+In **Project Settings → Git**, confirm the GitHub repository (`owner/name`)
+and set the default PR target for code delivery. The repository must match the
+checkout's Git remote. New settings use `origin`. Set the default PR target
+before running the verified delivery operations described here. Shared queue
+publication uses its own dedicated branch.
+
+Factory saves Git settings in `.issues/git-settings.json`. It reads older
+`.issues/issue-delivery-config.json` files until the next save, which
+preserves the configuration in the new file and removes the old one.
+The production adapter uses `gh` and the existing Git credential setup.
 
 For an explicitly selected verified delivery, the operation sequence is:
 
