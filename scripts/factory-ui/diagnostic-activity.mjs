@@ -111,6 +111,34 @@ function activityStore() {
           bytes_read = bytes_read + excluded.bytes_read,
           bytes_written = bytes_written + excluded.bytes_written;
       END;
+    CREATE TABLE IF NOT EXISTS s3_activity_breakdowns (
+      project TEXT NOT NULL,
+      store TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      put_conflicts INTEGER NOT NULL,
+      other_put_failures INTEGER NOT NULL,
+      conflict_readback_calls INTEGER NOT NULL,
+      conflict_readback_bytes INTEGER NOT NULL,
+      PRIMARY KEY (project, store, operation)
+    );
+    CREATE TRIGGER IF NOT EXISTS count_s3_breakdown AFTER INSERT ON diagnostic_activity
+      WHEN NEW.category = 's3' AND json_extract(NEW.details, '$.s3Kind') IS NOT NULL BEGIN
+        INSERT INTO s3_activity_breakdowns VALUES (
+          json_extract(NEW.details, '$.project'),
+          json_extract(NEW.details, '$.store'),
+          json_extract(NEW.details, '$.operation'),
+          json_extract(NEW.details, '$.s3Kind') = 'put-conflict',
+          json_extract(NEW.details, '$.s3Kind') = 'put-failure',
+          json_extract(NEW.details, '$.s3Kind') = 'conflict-readback',
+          CASE WHEN json_extract(NEW.details, '$.s3Kind') = 'conflict-readback'
+            THEN json_extract(NEW.details, '$.bytesRead') ELSE 0 END
+        )
+        ON CONFLICT (project, store, operation) DO UPDATE SET
+          put_conflicts = put_conflicts + excluded.put_conflicts,
+          other_put_failures = other_put_failures + excluded.other_put_failures,
+          conflict_readback_calls = conflict_readback_calls + excluded.conflict_readback_calls,
+          conflict_readback_bytes = conflict_readback_bytes + excluded.conflict_readback_bytes;
+      END;
     CREATE INDEX IF NOT EXISTS diagnostic_category ON diagnostic_activity (category, id DESC);
     CREATE TRIGGER IF NOT EXISTS prune_diagnostic_activity AFTER INSERT ON diagnostic_activity BEGIN
       DELETE FROM diagnostic_activity WHERE category = NEW.category AND id <= (
@@ -171,7 +199,12 @@ export function observeActivity(category, operation, details, work) {
 }
 
 const s3TotalsQuery = `SELECT project, store, operation, calls, attempts, failures,
-  bytes_read AS bytesRead, bytes_written AS bytesWritten FROM s3_activity_totals`;
+  bytes_read AS bytesRead, bytes_written AS bytesWritten,
+  COALESCE(put_conflicts, 0) AS putConflicts,
+  COALESCE(other_put_failures, 0) AS otherPutFailures,
+  COALESCE(conflict_readback_calls, 0) AS conflictReadbackCalls,
+  COALESCE(conflict_readback_bytes, 0) AS conflictReadbackBytes
+  FROM s3_activity_totals LEFT JOIN s3_activity_breakdowns USING (project, store, operation)`;
 
 export function readProjectS3Activity(projectId) {
   try {
@@ -188,6 +221,7 @@ export function readProjectS3Activity(projectId) {
           json_extract(details, '$.startedAt') AS startedAt,
           json_extract(details, '$.durationMs') AS durationMs,
           json_extract(details, '$.status') AS status,
+          json_extract(details, '$.s3Kind') AS s3Kind,
           json_extract(details, '$.attempts') AS attempts,
           json_extract(details, '$.bytesRead') AS bytesRead,
           json_extract(details, '$.bytesWritten') AS bytesWritten

@@ -195,9 +195,10 @@ export function updateStoredGroup(root, updates) {
   );
 }
 
-export function deletePendingIssueReport(root, issue, expectedFlowRevision) {
+export function deletePendingIssueReport(root, issue, expectedFlowRevision, options) {
   requireThat(issue.state === 'needs-approval', 'Only an issue awaiting approval can be deleted here.');
-  if (registeredProjectStores(root)) return deleteRegisteredReport(root, issue, 'proposal', expectedFlowRevision);
+  if (registeredProjectStores(root))
+    return deleteRegisteredReport(root, issue, 'proposal', expectedFlowRevision, undefined, options);
   const path = storedIssuePath(root, issue.id, 'open');
   const lock = join(root, '.issues/factory.lock');
   mkdirSync(lock);
@@ -211,11 +212,18 @@ export function deletePendingIssueReport(root, issue, expectedFlowRevision) {
   }
 }
 
-export function deleteArchivedIssueReport(root, id, expectedContent) {
+export function deleteArchivedIssueReport(root, id, expectedContent, options) {
   if (registeredProjectStores(root)) {
     requireThat(typeof expectedContent === 'string', 'The expected archived report is required.');
     retainClosureReviews(root, reportMetadata(expectedContent));
-    return deleteRegisteredReport(root, { id, content: expectedContent, location: 'archive' }, 'archive');
+    return deleteRegisteredReport(
+      root,
+      { id, content: expectedContent, location: 'archive' },
+      'archive',
+      undefined,
+      undefined,
+      options
+    );
   }
   const path = storedIssuePath(root, id, 'archive');
   const lock = join(root, '.issues/factory.lock');

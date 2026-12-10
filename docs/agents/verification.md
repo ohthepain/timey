@@ -89,6 +89,14 @@ partially completed folder move, and verifies both issues attach to the same
 master. It saves the observed selections and destinations in
 `sidebar-multi-drag.json`.
 
+`node scripts/flow-browser.mjs --permanent-delete` uses disposable issues and
+an S3 transport fixture. It holds the issue tombstone and the S3 response
+independently. The scenario checks that acceptance closes the confirmation
+and hides the issue before the tombstone commits. While Actions shows each
+delayed phase, it saves a local note and opens an unrelated issue. It verifies
+completion, a visible S3 failure on a second deletion, and retry of the failed
+object. It retains `permanent-delete.json` and screenshots.
+
 `node scripts/flow-browser.mjs --folder-delete-selection` checks action
 availability as selection changes, cancellation, keyboard access to blocked
 reasons for active work and workspace cleanup, and the exact confirmation list.
@@ -126,7 +134,11 @@ from the queue refreshes the chat.
 The `project-discuss-note-fixture-polling` PR repair check runs Project Discuss,
 issue disposition, and paused Inbox Discuss in the order used by Merge
 compatibility. The Boss sidebar fixture yields between note writes so the
-running browser can continue to read server health and heap usage.
+running browser can continue to read server health and heap usage. Before
+comparing the sidebar with the chat index, the check waits for the index to
+include the last fixture note.
+The wheel check runs at the initial five-row height, where the recent chats
+overflow, before the resize checks expand the list.
 
 `node scripts/flow-browser.mjs --project-discuss-folders` creates one issue
 folder with **New folder** and another through a chat turn with a fixture
@@ -837,6 +849,17 @@ These checks inject proposal responses and create no issues in the live queue.
 For an installed Chrome when the Playwright Chromium cache is unavailable, run
 `TIMEY_BROWSER_CHANNEL=chrome pnpm run test:browser`.
 
+Run `node --test scripts/fixer-browser.check.mjs` with PostgreSQL tools
+(`initdb`, `pg_ctl`) and `zip` on PATH and Chrome installed. The check creates a disposable
+PostgreSQL cluster and routes Factory's database connections through a local
+link it can cut after a durable commit. Boss restarts the Factory process while
+that link remains down. Chromium checks both Fixer chats across the restart,
+Boss's replies and delivery queue, and the Work, Merge, approval, Pause, and Stop
+controls. The test prints the location of `proof.zip` under `.issues/evidence/`.
+The archive contains the Playwright trace and PostgreSQL operation records
+with the checkout commit and tree. Run it on a clean committed checkout for
+delivery evidence.
+
 `node scripts/flow-browser.mjs --connection-recovery` checks expired sessions and
 recovery after a lost action response in Flow with a disposable issue.
 It waits for initialized controls and the pause request before dropping health
@@ -983,34 +1006,38 @@ as it observes phases, starting before Boss admission. It retains the runner
 startup revision, the observed candidate, and the stage and code of a store
 failure even if Coordination is unavailable. Retry starts a new timing record
 and references the previous attempt. It leaves the original phase boundaries
-intact, including operations with no observed finish. When a restart confirms
+intact, including operations with no observed finish. When Retry observes the
+exact published candidate, it can close a pending publication wait using the
+saved start and the new acknowledgement. The interval identifies the runner
+revision that observed each boundary. When a restart confirms
 that the linked PR already merged, recovery attaches the receipt and timing to
 the interrupted attempt before saving its result. It reuses matching local
 evidence and leaves unobserved timing intervals unknown.
 
 The retained Merge timing artifact records dispatch, the first Merge command,
-and any observed Run queue wait. A Run wait before attempt entry is outside the
-attempt's elapsed time. The first runner observation of a completed CI workflow
+and any observed Run queue wait. It records contribution queue entry and Boss
+admission separately from the wait to regain Run capacity. A Run wait before
+attempt entry is outside the attempt's elapsed time. The first runner observation of a completed CI workflow
 records the provider's latest observed job completion when available. It is
 separate from readiness polling, readiness waits, and resumed merge
 confirmation. Delivery receipt construction and persistence have their own
 intervals.
 
 The timing artifact distinguishes the last observation, export, and Flow
-attempt end. Retro extends the original artifact with the evidence upload and
-shared outcome confirmation retained with the attempt. The shared operation
+attempt end. Artifacts and Retro show the timeline through attempt end with the
+evidence upload and shared outcome confirmation retained with the attempt. The shared operation
 receipt gives the confirmed outcome and timestamp. A separate runner observation
 closes the confirmation interval when the runner receives the response. Open
-or missing boundaries remain unknown. The observed and unknown totals cover
-the window through the last retained outcome observation.
+or missing boundaries remain unknown, including any gap before attempt end.
 Boss delivery timing links the contribution PR and merge revision to the final
 batch issue, PR, and target merge revision. The slot interval runs from the
 start of the contribution's Boss slot wait to the recorded grant. The
 batch-to-target interval uses the two PR merge timestamps. Each duration is
 unknown if either boundary is missing. The contribution's saved trace has an
 open delivery interval. The final batch's trace and delivery receipt report
-the intervals for each included issue. These intervals are separate from
-Merge attempt elapsed time.
+the intervals for each included issue. The timeline displays these delivery
+intervals with their contribution and receipt identity. Attempt elapsed time
+covers the current attempt's observations.
 The Boss delivery queue shows the current owner or blocking operation, elapsed
 time since queue entry, and the last recorded change in the wait. The elapsed
 time advances while the queue is open. An older queue entry may have no recorded
@@ -1919,8 +1946,8 @@ in the real Issues iframe, verifies that the editor and resize handle are absent
 archives only the checked reports, and opens an issue in the normal Flow view.
 It also checks that open selections retain the bulk editor. All archive fixtures
 are isolated; the user's production closed reports are never moved by this test.
-The deletion assertions wait for the dialog to finish processing before checking
-the reported counts and saved files. The `project-issues-deletion-completion`
+The deletion assertions wait for acceptance to dismiss the dialog and use
+Actions to check the reported counts before reading the saved files. The `project-issues-deletion-completion`
 repair check runs Issue Reopen and Project App before replaying this scenario.
 
 The project Issues browser check switches through the visible Open and Closed
@@ -2271,42 +2298,181 @@ include the authorization ID, result, observations, and command logs in the
 attachment. A passing attachment updates only the authorized child check. The
 recorded closure decision and earlier proof remain visible.
 
+### Verify Auto-restart on a deployed Factory host
+
+Use a disposable GitHub repository and a disposable Factory host. Boss batches
+use a target named `number_2`, so create that branch in the disposable repository.
+Start it at the verified candidate commit. Configure active rulesets with
+up-to-date required status checks and no bypass for the Factory App. Require
+`test` from the Verify workflow on `number_2`. For targets under
+`boss/batch/`, require `Batch contribution checks` from the Verify batch
+contribution workflow. Allow merge commits and set required approving reviews
+to zero so Boss can merge under the rules. Use a required check you can hold
+and release on the final PR.
+
+Configure the Factory GitHub App and the installed checkout's `origin` for the
+disposable repository. Enable Boss coordination for `number_2` and give the
+project its own stores and listener port. Give the Factory process access to an
+audio output that you can record. Factory uses `say` on macOS and `espeak` on
+other hosts.
+
+[Deploy the verified candidate](factory-ui.md#managed-deployment) on the host.
+Keep the deployment receipt as `deployment.json` in an evidence directory
+outside the deployed checkout. Run the collector on the host against the
+listener's loopback address, with `gh` authenticated to read the disposable
+repository and its active branch rules. Set `repository`, `url`, and `evidence`
+to the repository in `OWNER/REPO` form, the Factory URL, and the evidence
+directory, respectively. Use this shell function from the candidate checkout.
+
+```sh
+script=scripts/boss-auto-restart-hosted-proof.mjs
+snapshot() {
+  name=$1
+  shift
+  node "$script" snapshot "$repository" "$url" "$@" > "$evidence/$name.json"
+}
+snapshot baseline
+```
+
+For these eligibility checks, leave the installed checkout and listener at the
+deployed candidate. Use small, disjoint test contributions. Get PR numbers from
+GitHub. In the browser's Network panel, inspect The Boss response to
+`GET /api/boss-chat`. Find the batch by its issue in `targets[].batches` and
+use its full `id`.
+
+1. Enable **Auto-restart**. Merge a Boss contribution into its batch branch while
+   the final PR is held. When the contribution lands, run
+   `snapshot partial "$contribution_pr" "$batch"`.
+2. Leave the final PR open on `number_2` with its required check pending. Run
+   `snapshot open "$final_pr" "$batch"`.
+3. Temporarily turn off **Allow merge commits** and let the required checks pass.
+   Wait for Merge to show **Blocked** with the diagnostic
+   `Enable merge commits in the GitHub repository settings before using Full Send.`
+   The PR stays unmerged. Run `snapshot failed "$final_pr" "$batch"`.
+4. Restore **Allow merge commits** and turn off **Auto-restart**. Retry Merge
+   and let Boss deliver the batch. When GitHub confirms the merge, run
+   `snapshot disabled "$final_pr" "$batch"`.
+5. Enable **Auto-restart** again. Merge a separate PR into the same protected
+   target through GitHub with no Boss Merge attempt. Run
+   `snapshot external "$external_pr"`.
+
+Each of these cases leaves the restart queue empty and the original listener
+healthy. Keep the protected target's strict required checks in force.
+
+1. Let Boss merge a fresh one-item batch. Run
+   `snapshot one-pending "$one_pr" "$one_batch"` before updating the installed
+   checkout. Match the pending request to the batch and its final PR's merge
+   revision. Fetch `number_2` and use `git merge --ff-only` with that exact
+   revision in the installed checkout. Let Factory restart.
+   When the replacement is healthy at that revision, run
+   `snapshot one-ready "$one_pr" "$one_batch"`.
+2. Let Boss seal and publish a fresh batch with at least two contributions.
+   Hold its required check while you start independent work through Boss. Keep
+   that work active when you release the check and let Boss complete the final
+   merge. Run `snapshot multi-pending "$multi_pr" "$multi_batch"` while the
+   independent work is active and the checkout still awaits the merge.
+3. In the installed checkout, create an untracked
+   `auto-restart-proof-dirty.txt` with recognizable test content. Run
+   `snapshot multi-dirty "$multi_pr" "$multi_batch"` before fetching and
+   fast-forwarding to the exact multi-item merge revision. Leave the file in
+   place. Let the independent work finish and wait for the **Auto-restart is
+   blocked** banner. Run `snapshot multi-blocked "$multi_pr" "$multi_batch"`.
+   Check that the file's contents and the running listener's identity match
+   the observations before the fast-forward.
+4. Move the test file into the evidence directory with its original name.
+   Start recording the host's audio output before you select **Retry restart**.
+   In the browser's Network panel, preserve the log and save the response body for
+   `/api/server-auto-restart-retry` as `retry.json`. Wait for a new listener
+   to become healthy at the exact merge revision. Run
+   `snapshot multi-ready "$multi_pr" "$multi_batch"` once both announcements
+   are visible in The Boss chat.
+5. Save the recorded shutdown and healthy announcements as `shutdown.wav`
+   and `healthy.wav`. Play both files and match the words to the corresponding
+   Boss messages. Retain the capture times and what you heard with the run
+   notes. The collector checks the recordings and their hashes. Listening
+   establishes that the host spoke each announcement.
+
+Run the verifier and retain the evidence directory with the verified candidate's
+issue.
+
+```sh
+node "$script" verify "$evidence" > "$evidence/auto-restart-proof.json"
+```
+
+The export ties the deployment commit and tree to the protected PRs, batch IDs,
+merge revisions, listener health observations, blocked update, and retry. Keep
+the announcement files beside the export so reviewers can play them and check
+their hashes. The local
+`node --test scripts/boss-auto-restart-hosted-proof.check.mjs` check exercises
+the collector's evidence checks without a deployed host or GitHub writes.
+
 ### Hosted Boss restart recovery proof
 
 Run this scenario on a separate Factory installation and disposable project with
-its own issue stores and port. Use a GitHub `factory-proof/` target that requires
-up-to-date checks and already contains the installed Factory revision. Configure
-the project's delivery target and GitHub App for that branch before creating any
-issues. Run the preflight from a checkout containing the proof script.
+its own issue stores and port. Use a fresh GitHub `factory-proof/` target that
+contains the delivered candidate and requires up-to-date checks without a bypass
+for the Factory GitHub App. Configure the project's delivery target and GitHub
+App for that branch before creating any issues. Run the preflight from a checkout
+containing the proof script.
 
 ```sh
 node scripts/boss-restart-hosted-proof.mjs "$project" "$repository" "$target" preflight
 ```
 
-Prepare three bug issues that reproduce a controlled Factory defect: one in
-Work, one in Merge, and one that can reach a failed replacement. Reproduce
-against a fixture installation on the disposable branch. Keep each repair small,
-include the focused regression command, and leave the project's production
-installation and target untouched. The local fixture in
-`scripts/boss-restart.check.mjs` shows how to trigger each entry point. Its fake
-PR and readiness values are suitable for rehearsing the sequence locally, while
-the hosted scenario requires three real repair merges.
+Create three disposable bug issues and reserve their IDs before starting any
+blocks. The two Merge issues need ordinary merge-ready fixture changes. In the
+disposable installation, add the following fixture immediately after
+`controller.signal.throwIfAborted()` in `executeBlock` in
+`scripts/factory-ui/flow-service.mjs`. Substitute the three reserved issue IDs.
+
+```js
+const restartProof = {
+  WORK_ISSUE_ID: 'work',
+  MERGE_ISSUE_ID: 'merge',
+  FAILED_REPLACEMENT_ISSUE_ID: 'merge',
+};
+if (Object.hasOwn(restartProof, issue.id) && restartProof[issue.id] === block.kind) {
+  const factoryBug =
+    `Hosted restart fixture blocks ${issue.id} in ${block.kind}. ` +
+    'Remove only this issue’s restartProof entry in scripts/factory-ui/flow-service.mjs. ' +
+    'Run node --test scripts/boss-restart.check.mjs and retain its output.';
+  throw Object.assign(Error(factoryBug), { factoryBug });
+}
+```
+
+Commit the fixture on the disposable target using its protected PR process and
+start the isolated installation from the resulting clean revision. Each linked
+Boss repair should remove only the entry named in its blocker diagnostic. This
+lets the first two repairs leave the later cases reproducible. Use real GitHub
+PRs and the normal Factory delivery and restart paths for the three repairs.
 
 1. Start the Work issue. Wait for Boss Chat to link the repair issue and for
    GitHub to confirm its protected repair merge. Interrupt the isolated runner
    after it saves `merged` and before it prepares the restart.
-   For a controlled reproduction, set a breakpoint immediately after the
-   `merged` write in `advanceDelivery` and stop the paused process.
-   Record the interruption time and old PID in the run notes. Save the pending
-   operation below, then restart the runner against the same project and
-   checkout. Let Boss finish the saved recovery and continue the original Work.
+   For a controlled reproduction, break on the call to `prepareRestart` in
+   `advanceRecovery` in `scripts/factory-ui/boss-restart.mjs`. At that point the
+   `merged` checkpoint is durable and Factory has yet to prepare the restart.
+   Terminate the paused runner.
+   Record the operation ID, interruption time, and stopped PID in the run notes.
+   Save the pending operation with the `snapshot` command below before restarting
+   the runner against the same project and checkout. Record the new runner PID
+   and confirm it differs from the stopped PID. Let Boss finish the saved recovery
+   and continue the original Work.
 2. Start the Merge issue. Let Boss publish, merge, drain and restart the
    isolated listener. Wait for the new process to continue the saved Merge.
-3. Run the failed-replacement case last. After the repair checkout is prepared,
-   interrupt only the isolated replacement before it becomes ready. Retain the
-   supervisor receipt and logs. Start the prior isolated installation again
-   against the same project so Boss can record the failed receipt. Verify that
-   it leaves the original attempt blocked. Keep the evidence until verification finishes.
+3. Run the failed-replacement case last. Set the same `prepareRestart`
+   breakpoint. While the runner is paused there, create an empty
+   `.issues/factory-integration.lock` directory in the isolated project to hold
+   the drain, as in `scripts/factory-restart.check.mjs`, then resume the runner.
+   Once `supervisor.json`
+   names the isolated supervisor PID, send it `SIGUSR1` to enable the Node
+   inspector. Set a breakpoint in `waitForReplacement` in
+   `scripts/factory-restart.mjs` after the child PID is written to the restart
+   receipt and before readiness polling. Release the fixture lock you created.
+   When the breakpoint hits, terminate only the child named in the receipt and
+   let the supervisor finish. Retain the supervisor receipt and logs. Start the
+   prior isolated installation again against the same project so Boss can record
+   the failed receipt. Verify that it leaves the original attempt blocked.
 
 Use the SHA-256 operation ID from the saved `boss-factory-recovery` coordination
 record for each issue. Its input identifies the source issue, Work or Merge
@@ -2322,10 +2488,12 @@ node "$script" "$project" "$repository" "$target" verify \
 
 Keep the proof JSON and interruption notes with the issue. The export includes
 Boss Chat, the linked issues, GitHub's PR and required-check records, restart
-logs and receipts, and the original and resumed attempts. Verification checks
-that each recovery used a separate protected PR, the Work retry retained its
-original issue and PR, Work and Merge each resumed once on the verified
-replacement, and the failure left the original attempt blocked.
+logs and receipts, and the original and resumed attempts. The exporter checks
+for one linked repair issue and one PR on its branch, including closed PRs. It
+checks that the Work retry retained its original issue and PR, that Work and
+Merge each resumed their saved block once, and that the failed replacement
+receipt belongs to the blocked recovery's restart job. Keep the PID notes with
+the export to show the interruption between the two Work captures.
 
 Boss batch reports follow each contribution's final receipt back to the recorded
 repair attempt and turn. Close saves the contribution receipt and the enclosing

@@ -544,8 +544,9 @@ available. Restarting work requires a future reopen operation; merged-issue
 reopening is deferred. See [ADR 0020](docs/adr/0020-freeze-merged-issues.md).
 
 **Request block**:
-The required first block and owner of Your words and the derived request fields. Saving the wording
-or refreshing Request reruns clarification. An active Investigate annotation
+The required first block and owner of Your words, the reporter's confirmed type,
+optional expected behavior and observable check, and the derived request fields.
+Saving the inputs or refreshing Request reruns clarification. An active Investigate annotation
 sets the required issue type. A change of issue type applies that
 type's default flow.
 

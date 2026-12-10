@@ -82,11 +82,11 @@ const serverControlUI = (() => {
     trigger.setAttribute('aria-expanded', 'true');
     updateActionClocks(dialog);
     actionClock ??= setInterval(() => updateActionClocks(dialog), 1000);
-    loadActions(dialog, request);
+    fetchActions(dialog, request);
   }
-  function show(value, request) {
+  function show(value, request, actionsChanged = false) {
     const element = panel();
-    refreshOpenActions(value, request);
+    refreshOpenActions(value, request, actionsChanged);
     state = value;
     showAutoRestart(value.autoRestart, request);
     const count = element.querySelector('[data-server-count]');
@@ -173,11 +173,14 @@ const serverControlUI = (() => {
       });
     };
   }
-  function refreshOpenActions(value, request) {
+  function refreshOpenActions(value, request, actionsChanged) {
     const dialog = actionsDialog();
     if (!dialog.open) return;
-    if (state && counts(value) !== counts(state)) fetchActions(dialog, request);
+    if (actionsChanged || actionCountsChanged(value)) fetchActions(dialog, request);
     else loadActions(dialog, request);
+  }
+  function actionCountsChanged(value) {
+    return state && counts(value) !== counts(state);
   }
   function loadActions(dialog, request) {
     if (actionsPending || Date.now() - actionsRequestedAt < 2000) return;

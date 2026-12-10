@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readDiagnosticActivity, withDiagnosticContext } from './factory-ui/diagnostic-activity.mjs';
+import {
+  readDiagnosticActivity,
+  readProjectS3Activity,
+  withDiagnosticContext,
+} from './factory-ui/diagnostic-activity.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { readStoreConfig, writeStoreConfig } from './factory-ui/stores/config.mjs';
 import { closeProjectStores, testStoreConnection } from './factory-ui/stores/runtime.mjs';
@@ -84,6 +88,119 @@ test('S3 diagnostics count commands and completed object bytes without retaining
       ['PutObject', 0, 0, 0, 'Failed'],
     ]
   );
+});
+
+test('S3 diagnostics persist conditional upload conflicts and their readback bytes', async (t) => {
+  const projectId = 's3-conflict-project';
+  const body = Buffer.from('retained bytes');
+  const corrupt = Buffer.alloc(body.length);
+  const rejected = (httpStatusCode) =>
+    Object.assign(Error('private-provider-message'), { $metadata: { httpStatusCode, attempts: 1 } });
+  const download = (bytes) => ({
+    Body: {
+      async transformToByteArray() {
+        if (bytes instanceof Error) throw bytes;
+        return bytes;
+      },
+    },
+  });
+  const responses = [
+    {},
+    download(body),
+    rejected(409),
+    download(body),
+    rejected(412),
+    download(body),
+    rejected(409),
+    download(corrupt),
+    rejected(412),
+    download(Error('private-body-error')),
+    rejected(403),
+    download(body),
+  ];
+  const keys = new Set();
+  const store = await openArtifactStore(
+    { id: 's3', kind: 's3', bucket: 'private-bucket', region: 'us-east-1', prefix: 'private-object-prefix' },
+    {
+      root: process.cwd(),
+      projectId,
+      s3Client: {
+        async send({ input }) {
+          keys.add(input.Key);
+          const response = responses.shift();
+          assert.ok(response, 'Unexpected S3 request');
+          if (response instanceof Error) throw response;
+          return response;
+        },
+      },
+    }
+  );
+  const ref = await store.put({ body, verify: true });
+  assert.deepEqual(await store.put({ body, verify: true }), ref);
+  assert.deepEqual(await store.put({ body }), ref);
+  await assert.rejects(store.put({ body }), { code: 'ARTIFACT_CORRUPT' });
+  await assert.rejects(store.put({ body }), { code: 'STORE_UNAVAILABLE' });
+  await assert.rejects(store.put({ body }), { code: 'STORE_UNAVAILABLE' });
+  assert.deepEqual(await store.get(ref), body);
+  assert.equal(responses.length, 0);
+  assert.equal(keys.size, 1);
+
+  const { totals: rows, recent } = readProjectS3Activity(projectId);
+  const totals = rows.map((row) => ({ ...row }));
+  assert.deepEqual(totals, [
+    {
+      project: projectId,
+      store: 's3',
+      operation: 'GetObject',
+      calls: 6,
+      attempts: 5,
+      failures: 1,
+      bytesRead: 70,
+      bytesWritten: 0,
+      putConflicts: 0,
+      otherPutFailures: 0,
+      conflictReadbackCalls: 4,
+      conflictReadbackBytes: 42,
+    },
+    {
+      project: projectId,
+      store: 's3',
+      operation: 'PutObject',
+      calls: 6,
+      attempts: 6,
+      failures: 5,
+      bytesRead: 0,
+      bytesWritten: 14,
+      putConflicts: 4,
+      otherPutFailures: 1,
+      conflictReadbackCalls: 0,
+      conflictReadbackBytes: 0,
+    },
+  ]);
+  assert.deepEqual(
+    recent.filter(({ s3Kind }) => s3Kind === 'conflict-readback').map(({ status, bytesRead }) => [status, bytesRead]),
+    [
+      ['Failed', 0],
+      ['Completed', 14],
+      ['Completed', 14],
+      ['Completed', 14],
+    ]
+  );
+  assert.equal(JSON.stringify({ totals, recent, rows: readDiagnosticActivity().rows }).includes('private-'), false);
+
+  const diagnostics = new URL('./factory-ui/diagnostic-activity.mjs', import.meta.url).href;
+  const restarted = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `import { readProjectS3Activity } from ${JSON.stringify(diagnostics)};
+       console.log(JSON.stringify(readProjectS3Activity(${JSON.stringify(projectId)}).totals));`,
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.deepEqual(JSON.parse(restarted), totals);
+  t.diagnostic('Persisted totals after restart: ' + restarted.trim());
 });
 
 test('S3 revalidates unchanged coordination reads and reports changed or missing objects', async () => {

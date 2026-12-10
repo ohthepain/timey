@@ -30,6 +30,13 @@ Close lists the focused commands and shows any retained replay from an earlier
 tree. A focused command is satisfied when a
 matching passing result with retained evidence identifies the delivered
 candidate or its recorded verification commit on the delivered tree.
+When a Boss contribution's tree changes, Merge retains its Work command results
+alongside the original Work proof. Each replay records its candidate, exit
+result, available log, and repair attempt when applicable. Browser replays keep
+the Work command's scenario selectors and shard and map that command to the
+observed scenarios in the receipt. Close leaves checks outstanding when their
+evidence is missing, failed, or bound to a different tree. Explicitly requested
+hosted checks appear in the receipt and Close until their evidence is available.
 
 For a sealed Boss batch, Merge fetches the current destination and prepares the
 candidate from the batch's contributions before opening the final pull request.
@@ -54,6 +61,12 @@ includes the executable's contents and tolerates the filesystem change timestamp
 that macOS updates when Chrome launches. Factory verifies the completed summary
 and the hashes of its logs and artifacts in the batch checkout. Older or
 incomplete evidence triggers a fresh run.
+
+On Retry, Factory also reuses completed Boss compatibility checks when the
+candidate commit and tree, destination, and verification inputs match. Factory
+checks the original summary, logs, and browser artifacts in the batch checkout
+and links the original summary to the new attempt. A changed input or missing,
+incomplete, or modified evidence triggers a fresh compatibility run.
 
 The delivery receipt records the commit that actually ran the full suite.
 Factory checks formatting, Fallow, focused proof, and compatibility for the

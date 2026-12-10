@@ -1219,7 +1219,13 @@ async function read(service, request, response, owner) {
       outputHistory(service.store, url.searchParams.get('id'), url.searchParams.get('before')),
     '/api/run': () => savedRun(service, url.searchParams.get('id')),
   };
-  if (Object.hasOwn(routes, url.pathname)) return response.end(JSON.stringify(await routes[url.pathname]()));
+  if (Object.hasOwn(routes, url.pathname)) {
+    const result = await routes[url.pathname]();
+    const pending = service.pendingIssueDeletions;
+    if (pending?.size && ['/api/flow', '/api/queue', '/api/issue-storage'].includes(url.pathname) && result.issues)
+      return response.end(JSON.stringify({ ...result, issues: result.issues.filter(({ id }) => !pending.has(id)) }));
+    return response.end(JSON.stringify(result));
+  }
   response.statusCode = 404;
   response.end(JSON.stringify({ error: 'Not found' }));
 }

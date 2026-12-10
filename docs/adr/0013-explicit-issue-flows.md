@@ -97,16 +97,20 @@ unresolved blocker elsewhere. Permitted skip or removal resolves its blockers;
 history remains. Browsing availability and ordinary form validation do not
 replace the retained error. Fixing a cause starts no automatic retry.
 
-Saving Your words or clicking the Request wand reruns Request clarification.
-An active Investigate annotation requires the Investigation type. Otherwise
-the agent derives the issue type within the master’s work type constraints.
-The agent also derives the goal, requested proof, known facts, and constraints.
-Requested proof proposes a concrete way to demonstrate the goal
-and honors any evidence the user asks for. If the type changes, the controller
+Save Your words, the issue type, and optional expected behavior and observable
+check in Request. Saving or clicking the Request wand reruns clarification.
+Request preserves an explicit type within the master's work type constraints.
+An active Investigate annotation requires the Investigation type. When the
+reporter leaves the type open, classification follows the requested outcome.
+Review the expected behavior and requested proof before starting Work.
+The preview identifies unconfirmed observations, diagnostic questions for Work,
+and open questions that may warrant Investigation. Work receives the original
+wording and these fields with the goal, proof, known facts, and constraints.
+If the type changes, the controller
 applies the new type's default flow. Rebuilding preserves the progress of retained blocks
 and keeps displaced blocks in history.
 
-Saving changed **Your words** invalidates Request and every later block across
+Saving changed Request inputs invalidates Request and every later block across
 all lanes before clarification runs, even if the derived goal and requested
 proof match. Earlier attempts and evidence remain in history. The edit keeps
 the issue checkout, local edits, commits, and any linked open PR. Merged issues

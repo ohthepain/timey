@@ -476,6 +476,44 @@ test('Deleting an open sub-issue resumes across separate Git Issue and Coordinat
   assert.match(master.report, /deleted: true/);
 });
 
+test('Scoped Permanent Delete protects the target and master while a peer edits another issue', async (t) => {
+  const f = await fixture(t);
+  const peer = f.create(f.root, 'peer');
+  await createDeletionMaster(f);
+  await f.add('other', { state: 'backlog', location: 'open' });
+  const { mutate } = annotationRunner(f, peer);
+  const request = { ...(await childDeletionRequest(f)), scoped: true };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const commitGroup = f.issues.commitGroup.bind(f.issues);
+  t.mock.method(f.issues, 'commitGroup', async (input) => {
+    if (input.operationId === request.operationId + '/tombstone') {
+      entered.resolve();
+      await release.promise;
+    }
+    return commitGroup(input);
+  });
+  const deleting = f.project.deleteIssue(request);
+  try {
+    await Promise.race([entered.promise, deleting.then(() => assert.fail('Deletion did not pause before removal.'))]);
+    for (const id of ['child', 'master']) {
+      await assert.rejects(mutate(referenceInput('other', id, 'hold-' + id)), { code: 'STORE_MIGRATING' });
+    }
+    const saved = await peer.readIssue('other');
+    const changed = await peer.saveIssue({
+      issueId: saved.id,
+      expectedRevision: saved.revision,
+      report: saved.report.replace('body', 'A peer can save this edit during deletion.'),
+      operationId: 'edit-other-during-delete',
+    });
+    assert.match(changed.report, /A peer can save this edit/);
+  } finally {
+    release.resolve();
+    assert.equal((await deleting).deleted, true);
+  }
+  assert.equal(await f.project.coordination.get('project/migration'), null);
+});
+
 test('Sequential membership creates the full fifty-child group in one confirmed operation', async (t) => {
   const f = await fixture(t);
   const ids = Array.from({ length: 50 }, (_, position) => 'child-' + position);

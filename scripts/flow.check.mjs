@@ -52,6 +52,7 @@ import { issueCleanupIdentities, previewIssueCleanupResource } from './factory-u
 import { appendMessage, saveConversationState } from './factory-ui/conversation-store.mjs';
 import { maximumTextInputLength, oversizedTextInputMessage, validateTextInput } from './factory-ui/codex-input.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
+import { clarifyRequest } from './factory-ui/flow-request.mjs';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -1507,6 +1508,169 @@ test('external target changes and worktree deletion are observed without startin
   assert.equal(view.flow.blocks.filter((b) => b.kind === 'update-branch').length, 1);
   git('worktree', 'remove', checkout);
   assert.equal((await observer.observe(flow)).worktreeExists, false);
+});
+
+test('Request intake preserves report scope, proof and explicit types', async (t) => {
+  const { service } = fixture(t);
+  const header =
+    'Header says 1 action running but Action Menu shows 2. It looks like the artifact cleanup action is not counted.';
+  const polish =
+    'Polish Inbox filters, chat headers, and local note editing\n\n- Inbox filters. Add a backgroundless magnifying-glass toggle immediately to the left of the count in the Inbox header. It shows or hides the Badge selector and “Attention first” control. Default to collapsed on first use, then restore the last open or closed state and filter settings when Timey reopens. Keep those settings applied while the controls are hidden.\n- Chat headers. Remove breadcrumbs and the dev refresh button from every chat view, including Project Discuss, issue chats, and embedded chat panels.\n- Local note editing. Enter inserts a newline. Cmd+Enter on Mac or Ctrl+Enter elsewhere saves. Escape and the × button immediately discard unsaved edits. Use backgroundless checkmark and × buttons with accessible labels for Save and Cancel.\n\nVerify that the Inbox panel and settings survive reopening Timey, that both header controls are gone across chat views, and that saving preserves line breaks while cancelling restores the previously saved note.';
+  const pinning =
+    "Keep the left column full height in Project Discuss\n\nIn Project Discuss chat, the left column stops above the bottom of the view near the composer. This happens at the composer's default height and when the composer grows, such as when entering several lines.\n\nThe left column should reach the bottom of the chat view at every composer height. Preserve chat pinning behavior. Investigate whether the element at the bottom of the chat that supports pinning contributes to the cutoff.\n\nVerify that the left column reaches the bottom with the composer at its default and expanded heights, that chat pinning still works, and that the issue view still lays out correctly.";
+  const ambiguous =
+    'Change how making a project private affects existing collaborators. Should they keep access or lose it immediately?';
+  const causeOnly = 'Investigate why the left column stops above the composer. Identify the cause.';
+  const headerProof =
+    'Run cleanup and another action. Confirm two running actions in the header, then one when cleanup completes.';
+  const featureChecks = [
+    'Reopen Timey. Verify the Inbox panel state and settings survive.',
+    'Check every chat view for the removal of both header controls.',
+    'Save a note with line breaks, then cancel edits and confirm the saved note is restored.',
+  ];
+  const pinningChecks = ['default composer height', 'expanded composer height', 'chat pinning', 'issue view'];
+  const answers = new Map([
+    [
+      header,
+      {
+        type: 'bug',
+        goal: 'Count cleanup among active actions.',
+        requestedProof: headerProof,
+        unconfirmedClaims: 'Cleanup may be missing from the count.',
+      },
+    ],
+    [
+      polish,
+      {
+        type: 'feature',
+        goal: 'Polish Inbox filters, chat headers, and local note editing.',
+        requestedProof: featureChecks.join('\n'),
+        unconfirmedClaims: 'Check the existing sidebar label and count.',
+      },
+    ],
+    [
+      pinning,
+      {
+        type: 'bug',
+        goal: 'Keep the left column full height.',
+        diagnosticQuestions: 'Does the element that supports pinning contribute to the cutoff?',
+        requestedProof: pinningChecks.join('\n'),
+        constraints: 'Preserve chat pinning.',
+      },
+    ],
+    [
+      ambiguous,
+      { type: 'investigation', openQuestions: 'Should existing collaborators keep access or lose it immediately?' },
+    ],
+    [causeOnly, { type: 'investigation', goal: 'Identify the cause of the column cutoff.' }],
+  ]);
+  let workDetails;
+  const flows = createIssueFlows(service, {
+    executor: executor(async ({ details }) => {
+      workDetails = details;
+      return { summary: 'Captured Work inputs.' };
+    }),
+    clarify: (root, definition, attempt, signal, _discussion, tools, investigative) =>
+      clarifyRequest(
+        root,
+        definition,
+        attempt,
+        signal,
+        () => ({
+          async begin() {},
+          async ask(input, _attachments, schema) {
+            const { wording, confirmedType, expectedBehavior, observableCheck } = JSON.parse(input);
+            const answer = answers.get(wording);
+            assert.ok(answer, 'The provider should receive the reporter’s original wording.');
+            if (confirmedType) assert.deepEqual(schema.properties.type.enum, [confirmedType]);
+            return JSON.stringify({
+              ...Object.fromEntries(schema.required.map((key) => [key, ''])),
+              ...answer,
+              ...(confirmedType && { type: confirmedType }),
+              ...(expectedBehavior && { goal: expectedBehavior }),
+              ...(observableCheck && { requestedProof: [answer.requestedProof, observableCheck].join('\n') }),
+            });
+          },
+          close() {},
+        }),
+        tools,
+        investigative
+      ),
+  });
+  t.after(() => flows.close());
+
+  async function capture(description, type) {
+    return flows.action({ action: 'capture', requestId: randomUUID(), description, type, folder: 'Inbox' });
+  }
+  async function review({ issue, flow }, inputs = {}) {
+    return flows.action({
+      action: 'request',
+      issueId: issue.id,
+      revision: flow.revision,
+      wording: requestData(flow).wording,
+      ...inputs,
+    });
+  }
+
+  const mismatch = await review(await capture(header));
+  assert.equal(mismatch.flow.routeType, 'bug');
+  assert.equal(flows.selected(mismatch.issue.id).request_type, 'bug');
+  const work = mismatch.flow.blocks.find(({ kind }) => kind === 'work');
+  const admitted = await flows.action({
+    action: 'start',
+    issueId: mismatch.issue.id,
+    revision: mismatch.flow.revision,
+    blockId: work.id,
+  });
+  assert.equal(admitted.accepted, true);
+  await flows.active.get(mismatch.issue.id)?.task;
+  assert.equal(workDetails?.type, 'bug');
+  assert.equal(workDetails?.requestedProof, headerProof);
+  assert.equal(workDetails?.wording, header);
+
+  const feature = await review(await capture(polish));
+  const featureFields = requestData(feature.flow).fields;
+  assert.equal(feature.flow.routeType, 'feature');
+  assert.equal(featureFields.wording, polish);
+  assert.deepEqual(featureFields.requestedProof.split('\n'), featureChecks);
+  assert.match(featureFields.unconfirmedClaims, /sidebar label and count/);
+  assert.equal(featureFields.knownFacts, '');
+  assert.ok(feature.flow.blocks.some(({ kind }) => kind === 'work'));
+
+  const pinned = await capture(pinning);
+  assert.equal(pinned.flow.routeType, 'bug');
+  assert.equal(flows.selected(pinned.issue.id).request_type, 'bug');
+  assert.ok(pinned.flow.blocks.every(({ attempts }) => attempts.length === 0));
+  assert.equal(requestData(pinned.flow).wording, pinning);
+  const pinFields = requestData((await review(pinned)).flow).fields;
+  assert.match(pinFields.diagnosticQuestions, /supports pinning/);
+  assert.deepEqual(pinFields.requestedProof.split('\n'), pinningChecks);
+  assert.equal(pinFields.constraints, 'Preserve chat pinning.');
+
+  const intentional = await capture(pinning, 'feature');
+  assert.equal(flows.selected(intentional.issue.id).request_type, 'feature');
+  assert.equal((await review(intentional)).flow.routeType, 'feature');
+  const reporterInputs = {
+    expectedBehavior: 'Keep the column full height with a tall composer.',
+    observableCheck: 'Expand the composer and check the column reaches the bottom.',
+  };
+  const confirmed = await review(await flows.view(pinned.issue.id), { type: 'bug', ...reporterInputs });
+  const fields = requestData(confirmed.flow).fields;
+  assert.equal(fields.type, 'bug');
+  assert.equal(fields.goal, reporterInputs.expectedBehavior);
+  assert.deepEqual(fields.requestedProof.split('\n'), [...pinningChecks, reporterInputs.observableCheck]);
+  const confirmedWork = confirmed.flow.blocks.find(({ kind }) => kind === 'work');
+  for (const [key, value] of Object.entries(reporterInputs))
+    assert.equal(confirmedWork.details.find((detail) => detail.key === key)?.value, value);
+  assert.equal((await review(confirmed)).flow.routeType, 'bug');
+
+  const pendingDecision = await review(await capture(ambiguous));
+  assert.equal(pendingDecision.flow.routeType, 'investigation');
+  assert.match(requestData(pendingDecision.flow).fields.openQuestions, /keep access or lose it/);
+  assert.ok(pendingDecision.flow.blocks.some(({ kind }) => kind === 'investigate'));
+  const investigation = await capture(causeOnly);
+  assert.equal(investigation.flow.routeType, 'investigation');
+  assert.equal((await review(investigation)).flow.routeType, 'investigation');
 });
 
 test('a changed Request type applies its default Markdown flow and preserves earlier history', async (t) => {

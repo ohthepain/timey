@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
+import { JSDOM } from 'jsdom';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { readCodexQuota } from './factory-ui/codex-quota.mjs';
 import { git } from './factory-ui/common.mjs';
@@ -158,7 +159,9 @@ test('S3 counts survive a Factory restart and outlive recent request history', (
     import { beginActivity, flushDiagnosticActivity } from ${JSON.stringify(diagnostics)};
     const scope = { project: 'fixture', store: 'artifacts' };
     for (let index = 0; index < 125; index++)
-      beginActivity('s3', 'GetObject', scope)('Completed', { attempts: 2, bytesRead: 42, bytesWritten: 0 });
+      beginActivity('s3', 'GetObject', scope)('Completed', {
+        attempts: 2, bytesRead: 42, bytesWritten: 0, ...(index === 0 && { s3Kind: 'conflict-readback' })
+      });
     beginActivity('s3', 'PutObject', scope)('Failed', { attempts: 1, bytesRead: 0, bytesWritten: 0 });
     flushDiagnosticActivity();
   `);
@@ -187,6 +190,10 @@ test('S3 counts survive a Factory restart and outlive recent request history', (
       failures: 0,
       bytesRead: 5250,
       bytesWritten: 0,
+      putConflicts: 0,
+      otherPutFailures: 0,
+      conflictReadbackCalls: 1,
+      conflictReadbackBytes: 42,
     },
     {
       project: 'fixture',
@@ -197,6 +204,62 @@ test('S3 counts survive a Factory restart and outlive recent request history', (
       failures: 1,
       bytesRead: 0,
       bytesWritten: 64,
+      putConflicts: 0,
+      otherPutFailures: 0,
+      conflictReadbackCalls: 0,
+      conflictReadbackBytes: 0,
     },
   ]);
+});
+
+test('S3 diagnostics display classified counts alongside historical totals', async (t) => {
+  const ui = new URL('./factory-ui/', import.meta.url);
+  const dom = new JSDOM(readFileSync(new URL('flow.html', ui), 'utf8'), { runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const { document } = window;
+  window.fetch = async (path) => {
+    assert.equal(path, '/api/diagnostic-activity');
+    return {
+      ok: true,
+      json: async () => ({
+        rows: [],
+        codexTotal: 0,
+        s3: [
+          {
+            project: 'fixture',
+            store: 'artifacts',
+            operation: 'PutObject',
+            calls: 8,
+            attempts: 8,
+            failures: 7,
+            bytesRead: 0,
+            bytesWritten: 14,
+            putConflicts: 3,
+            otherPutFailures: 2,
+          },
+          {
+            project: 'fixture',
+            store: 'artifacts',
+            operation: 'GetObject',
+            calls: 6,
+            attempts: 6,
+            failures: 1,
+            bytesRead: 70,
+            bytesWritten: 0,
+            conflictReadbackCalls: 3,
+            conflictReadbackBytes: 28,
+          },
+        ],
+      }),
+    };
+  };
+  document.getElementById('diagnostics-view').value = 's3';
+  window.eval(readFileSync(new URL('diagnostics-ui.js', ui), 'utf8'));
+  await new Promise(setImmediate);
+  const [put, get] = [...document.querySelectorAll('#diagnostics-content li')].map((row) => row.textContent);
+  assert.match(put, /7 failed calls/);
+  assert.match(put, /3 conditional conflicts · 2 other PUT failures · 2 unclassified PUT failures/);
+  assert.match(get, /70 object bytes read/);
+  assert.match(get, /3 conflict readback calls · 28 conflict readback object bytes/);
 });

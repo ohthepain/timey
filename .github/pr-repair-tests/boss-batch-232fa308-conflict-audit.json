@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "name": "Boss batch 232fa308 merge conflict formatting and Fallow audit",
+  "command": [
+    "node",
+    "scripts/verify.mjs",
+    "--work-checks",
+    "--base",
+    "985ba5772d76fa8bc03b2bccb672a290eaaad574",
+    "--checkpoint-only"
+  ],
+  "source": {
+    "attemptId": "a1fe28ea-03bc-4ee2-b19d-7f1528bc30af",
+    "checkout": "985ba5772d76fa8bc03b2bccb672a290eaaad574",
+    "tree": "6882ecee9391413b82d897b4abf50951e6100da6"
+  }
+}
