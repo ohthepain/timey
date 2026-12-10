@@ -1053,7 +1053,9 @@ replies, and saving or ending a temporary chat remain available. Factory saves
 Play and Pause for this runner and restores that choice on restart.
 
 A server restart holds new actions while current work finishes. The header
-shows the restart status separately from Play or Pause. The replacement server
+shows the restart status separately from Play or Pause. You can list Git branches
+in the Destination dialog during the wait. Saving a new branch requires Factory
+to admit changes again. The replacement server
 checks the queue on startup when the saved choice is Running.
 
 If Factory briefly stops responding, Flow keeps the current view visible while

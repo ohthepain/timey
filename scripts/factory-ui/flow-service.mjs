@@ -390,6 +390,7 @@ function fileLocation(root, path) {
 const cachedFlowActions = new Set([
   'agent-answer',
   'cancel-confirmation',
+  'destination-branches',
   'reveal-definition',
   'open-block-extension',
   'inspect-github-claim',
@@ -2756,6 +2757,8 @@ class IssueFlows {
   }
   async preparedAction(input, storesReady, deletionOptions) {
     if (['inspect-github-claim', 'clear-github-claim'].includes(input.action)) return this.githubClaimAction(input);
+    if (input.action === 'destination-branches')
+      return this.destinationBranches(this.read(this.selected(input.issueId)));
 
     if (!storesReady && this.actionNeedsFreshStore(input)) await prepareFlowActionStores(this.service, input);
     if (
@@ -3100,7 +3103,6 @@ class IssueFlows {
     if (input.action === 'stop') return this.stop(flow, input);
     if (input.action === 'agent-answer') return this.answerAgent(issue, flow, input);
     requireThat(!this.flowBuilds.has(issue.id), 'Wait for the flow structure to finish building.');
-    if (input.action === 'destination-branches') return this.destinationBranches(flow);
     if (input.action === 'preview-publish' || input.action === 'confirm-publish')
       return this.reviewPublication(issue, flow, input, catalog);
     if (input.action === 'play') return this.playRoute(issue, flow, input);

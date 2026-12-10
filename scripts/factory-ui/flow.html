@@ -2505,11 +2505,13 @@
           <span>Branch</span>
           <select id="destination-branch"></select>
         </label>
-        <label class="field">Issue storage profile<select id="destination-issue-store" required></select></label>
-        <p class="detail-copy" id="destination-store-source"></p>
-        <p class="detail-copy">
-          Changing the Issue storage profile moves the saved issue records and artifacts after verification.
-        </p>
+        <div id="destination-storage" hidden>
+          <label class="field">Issue storage profile<select id="destination-issue-store"></select></label>
+          <p class="detail-copy" id="destination-store-source"></p>
+          <p class="detail-copy">
+            Changing the Issue storage profile moves the saved issue records and artifacts after verification.
+          </p>
+        </div>
         <div class="block-actions">
           <button class="small-button" value="cancel">Cancel</button>
           <button class="small-button" id="retry-branches" type="button" hidden>Retry</button>
