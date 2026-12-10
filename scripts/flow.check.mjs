@@ -983,6 +983,76 @@ test('Rewind closes the stack draft before deleting its checked remote branches 
   assert.equal(git('rev-parse', unrelated), head);
 });
 
+test('Rewind closes a killed batch repair PR and removes its branches without deleting the contribution source', async (t) => {
+  const { id, root, service, git } = fixture(t);
+  const repository = { full_name: 'test/fixture' };
+  git('remote', 'add', 'origin', 'https://github.com/test/fixture.git');
+  const remote = join(root, '.issues', 'boss-discard-remote.git');
+  git('init', '--bare', remote);
+  const head = git('rev-parse', 'HEAD');
+  const batch = 'killed-batch';
+  const integration = 'boss/batch/' + batch;
+  const final = 'boss/final/' + batch;
+  const repair = 'boss/repair/' + batch + '-' + head;
+  const unrelated = 'boss/repair/other-' + head;
+  const checkout = join(root, '.issues/issue-work', id);
+  git('worktree', 'add', '-b', integration, checkout, head);
+  git('worktree', 'add', '-b', final, checkout + '-final', head);
+  git('branch', repair);
+  git('branch', unrelated);
+  git('push', remote, integration, final, repair, unrelated);
+  const pr = {
+    number: 31,
+    state: 'open',
+    draft: false,
+    head: { ref: repair, sha: head, repo: repository },
+    base: { ref: integration, repo: repository },
+  };
+  const flows = {
+    service,
+    deliveryOptions: {
+      discardGit(_root, command, ...args) {
+        return git(command, ...args.map((arg) => (arg === 'origin' ? remote : arg)));
+      },
+    },
+    deliveryProvider() {
+      return {
+        config: { repository: repository.full_name },
+        async findIssueBranchPR(branch) {
+          return branch === repair ? pr : null;
+        },
+        async gh(args) {
+          assert.deepEqual(args, ['api', '--method', 'PATCH', 'repos/test/fixture/pulls/31', '-f', 'state=closed']);
+          assert.equal(pr.state, 'open');
+          pr.state = 'closed';
+          return JSON.stringify(pr);
+        },
+      };
+    },
+  };
+  const issue = { id };
+  const flow = {
+    issueId: id,
+    bossBatch: batch,
+    bossBatchKilled: { at: new Date().toISOString() },
+    target: { remote: 'origin', branch: 'number_2' },
+    workspace: { branch: final, checkout: checkout + '-final' },
+    blocks: [],
+  };
+  const plan = await planDiscard(flows, issue, flow);
+  await discardResources(flows, issue, flow, plan);
+  await discardResources(flows, issue, flow, plan);
+  assert.equal(pr.state, 'closed');
+  assert.equal(git('branch', '--list', final, repair), '');
+  assert.equal(existsSync(checkout), false);
+  assert.equal(existsSync(checkout + '-final'), false);
+  assert.equal(git('rev-parse', integration), head);
+  assert.equal(
+    git('--git-dir=' + remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'),
+    [integration, unrelated].join('\n')
+  );
+});
+
 test('saving Your words acknowledges the admitted Request without waiting for clarification', async (t) => {
   const { id, service } = fixture(t);
   const entered = Promise.withResolvers();
@@ -1034,6 +1104,62 @@ test('saving Your words acknowledges the admitted Request without waiting for cl
     await flows.active.get(id)?.task;
   }
   assert.equal(requestData((await flows.view(id)).flow).fields.goal, 'Saved request');
+});
+
+test('saving Boss Batch on an existing batch restores delivery and retains its saved work', async (t) => {
+  const { root, git, id, service } = fixture(t);
+  const flows = createIssueFlows(service, {
+    executor: executor(() => assert.fail('Saving the issue type started a block.')),
+    clarify: () => assert.fail('Saving a Boss batch requires no agent.'),
+  });
+  t.after(() => flows.close());
+  const issue = flows.selected(id);
+  const existing = flows.read(issue);
+  const saveType = (revision) =>
+    flows.action({
+      issueId: id,
+      revision,
+      action: 'request',
+      wording: requestData(existing).wording,
+      type: 'boss-batch',
+      background: true,
+    });
+  await assert.rejects(saveType(existing.revision));
+  assert.equal(flows.read(issue).revision, existing.revision);
+
+  const changed = newFlow({ ...issue, request_type: 'investigation' }, existing.target);
+  const investigation = changed.blocks.find(({ kind }) => kind === 'investigate');
+  const investigationAttempt = { id: 'old-investigation', status: 'failed', summary: 'Starting branch missing.' };
+  investigation.attempts.push(investigationAttempt);
+  const merge = existing.blocks.find(({ kind }) => kind === 'merge');
+  merge.attempts.push({ id: 'old-merge', status: 'failed', summary: 'Previous delivery failed.' });
+  changed.retiredBlocks = [merge];
+  const base = git('rev-parse', 'dev');
+  const branch = 'boss/batch/type-fixture';
+  const checkout = join(root, '.issues', 'issue-work', id);
+  git('worktree', 'add', '-b', branch, checkout, base);
+  writeFileSync(join(checkout, 'uncommitted.txt'), 'Retained batch repair.\n');
+  changed.bossBatch = 'type-fixture';
+  changed.workspace = { branch, checkout, base };
+  changed.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: base };
+  changed.destination = { branch: 'dev', pr: 27 };
+  changed.bossContributions = [{ issueId: 'earlier-contribution', pr: 26, revision: base }];
+  const saved = await flows.store.save(changed, existing.revision);
+
+  await saveType(saved.revision);
+  const restored = flows.read(flows.selected(id));
+  assert.equal(restored.routeType, 'boss-batch');
+  assert.equal(requestData(restored).fields.type, 'boss-batch');
+  assert.deepEqual(
+    restored.blocks.map(({ kind }) => kind),
+    ['request', 'merge', 'close']
+  );
+  assert.deepEqual(restored.blocks.find(({ kind }) => kind === 'merge').attempts, merge.attempts);
+  assert.deepEqual(restored.retiredBlocks.find(({ kind }) => kind === 'investigate').attempts, [investigationAttempt]);
+  for (const key of ['bossBatch', 'workspace', 'startingPoint', 'destination', 'bossContributions'])
+    assert.deepEqual(restored[key], changed[key], key);
+  assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), base);
+  assert.equal(readFileSync(join(checkout, 'uncommitted.txt'), 'utf8'), 'Retained batch repair.\n');
 });
 
 test('background Request clarification retains its failure after Save changes returns', async (t) => {

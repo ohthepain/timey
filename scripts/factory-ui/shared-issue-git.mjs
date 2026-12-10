@@ -1,3 +1,4 @@
+import { githubAppEnvironment } from './project-env.mjs';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,7 +18,11 @@ export function pushSharedIssueCommit(root, request) {
       [fileURLToPath(new URL('./shared-issue-app-push.mjs', import.meta.url))],
       {
         cwd: root,
-        env: cleanEnvironment(),
+        env: {
+          ...cleanEnvironment(),
+          ...Object.fromEntries(Object.entries(githubAppEnvironment(root)).filter(([, value]) => value !== undefined)),
+          FACTORY_CREDENTIAL_PROJECT_ROOT: root,
+        },
         input: JSON.stringify(request),
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],

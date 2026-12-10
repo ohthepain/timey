@@ -20,11 +20,17 @@
       <li>Return here and choose <strong>Check again</strong>. Then enable the models you want and Save.</li></ol>
       <p class="muted">If the command works in your terminal but Factory cannot find it, restart Factory from that terminal so it receives the same PATH.</p></div>`;
   }
+  function providerInstallButton({ id, setup }) {
+    if (setup?.step !== 'install' || !setup.canInstall) return '';
+    return `<button type="button" class="primary-button" data-provider-action="install" data-provider-id="${id}">Install ${setup.agent}</button>`;
+  }
+  function providerSetupButton({ id, ready, setup }) {
+    const label = { check: 'Setup', error: 'Retry setup' }[setup?.step];
+    if (ready || !label) return '';
+    return `<button type="button" class="primary-button" data-provider-action="setup" data-provider-id="${id}">${label}</button>`;
+  }
   function providerActions(provider) {
-    const setup = provider.setup;
-    const install = setup?.step === 'install' && setup.canInstall;
-    const signIn = !provider.ready && !['install', 'installing'].includes(setup?.step);
-    return `<div data-provider-actions>${install ? `<button type="button" class="primary-button" data-provider-action="install" data-provider-id="${provider.id}">Install ${setup.agent}</button>` : ''}${signIn ? `<button type="button" class="primary-button" data-provider-action="setup" data-provider-id="${provider.id}">${{ error: 'Retry setup', signin: 'Sign in' }[setup?.step] || 'Setup'}</button>` : ''}<button type="button" class="small-button" data-provider-action="refresh" data-provider-id="${provider.id}">${provider.ready ? 'Refresh models and quota' : 'Check again'}</button><a href="${guides[provider.id]}" target="_blank" rel="noreferrer">Installation guide</a></div>`;
+    return `<div data-provider-actions>${providerInstallButton(provider)}${providerSetupButton(provider)}<button type="button" class="small-button" data-provider-action="refresh" data-provider-id="${provider.id}">${provider.ready ? 'Refresh models and quota' : 'Check again'}</button><a href="${guides[provider.id]}" target="_blank" rel="noreferrer">Installation guide</a></div>`;
   }
   function providerConfiguration(provider, esc) {
     const environment = provider.environmentVariables
@@ -40,7 +46,7 @@
       .join('');
     return `
           <p>${esc(provider.message)}</p>
-          <div data-provider-environment><strong>Optional API-key variables</strong><p>These are alternatives to signing in with the provider's native CLI account.</p><ul>${environment}</ul></div>
+          <div data-provider-environment><strong>Optional API-key variables</strong><p>Set the variable in the project's .env or deployment secrets to use an API key.</p><ul>${environment}</ul></div>
           ${providerActions(provider)}
           ${setupGuidance(provider, esc)}
           <p data-provider-result="${provider.id}" role="status"></p>

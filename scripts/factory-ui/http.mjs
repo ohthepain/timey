@@ -1207,7 +1207,7 @@ async function read(service, request, response, owner) {
       ),
     '/api/codex-quota': async () => {
       if (!providerIsActive(service.root, 'codex')) return { status: 'disabled' };
-      const quota = await readCodexQuota({ force: url.searchParams.has('refresh') });
+      const quota = await readCodexQuota({ root: service.root, force: url.searchParams.has('refresh') });
       return providerIsActive(service.root, 'codex') ? quota : { status: 'disabled' };
     },
     '/api/server-actions': () => serverActions(service),

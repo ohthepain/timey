@@ -100,10 +100,18 @@ export function reserveBatchWork(target, issueId, generation, now) {
 
 export function sealBatch(target, batch, now) {
   if (batch.sealedAt) return;
+  rollOverPendingContributions(target, batch);
   batch.sealedAt = now;
   batch.reason = batch.closing ?? 'drain';
   batch.sealedMembers = Object.keys(batch.included);
-  if (batch.closing) batch.rolledOver = [...new Set([...batch.rolledOver, ...waitingIssues(target, batch)])];
+}
+
+function rollOverPendingContributions(target, batch) {
+  const pending = pendingContributions(target, batch);
+  const paused = pausedContributions(target, pending);
+  const rollover = batch.closing ? pending : paused;
+  batch.rolledOver = [...new Set([...(batch.rolledOver ?? []), ...rollover.map(({ issue }) => issue)])];
+  for (const { issue } of paused) clearPendingBatchAssignment(batch, issue);
 }
 
 export function sealedBatchMembership(batch) {
@@ -142,8 +150,16 @@ export function pendingBatchIssueIds(batch) {
   );
 }
 
-function waitingIssues(target, batch) {
-  return target.queue.filter((entry) => awaitsContribution(target, batch, entry)).map(({ issue }) => issue);
+function pendingContributions(target, batch) {
+  return target.queue.filter((entry) => awaitsContribution(target, batch, entry));
+}
+
+function pausedContributions(target, entries) {
+  return entries.filter(({ state, attempt }) => state === 'paused' && !Object.hasOwn(target.writes, attempt));
+}
+
+function pendingManualAssignment(batch, paused) {
+  return batch.manualAssignments?.some((issue) => !paused.some((entry) => entry.issue === issue));
 }
 
 function awaitsContribution(target, batch, { batchFinal, issue, state, batch: assigned }) {
@@ -167,13 +183,12 @@ function defaultBatchMembership(target, batch, issue) {
 }
 
 export function readyForFinalMerge(target, batch) {
+  if ([batch.closed, batch.killed, batch.delivery, !Object.keys(batch.included).length].some(Boolean)) return false;
+  const pending = pendingContributions(target, batch);
+  const paused = pausedContributions(target, pending);
   return [
-    !batch.closed,
-    !batch.killed,
-    !batch.delivery,
-    Object.keys(batch.included).length,
-    !batch.manualAssignments?.length,
-    batch.sealedAt || batch.closing || !waitingIssues(target, batch).length,
+    !pendingManualAssignment(batch, paused),
+    batch.sealedAt || batch.closing || pending.length === paused.length,
   ].every(Boolean);
 }
 

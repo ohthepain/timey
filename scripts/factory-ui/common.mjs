@@ -1,3 +1,4 @@
+import { isFactoryCredentialName } from './project-env.mjs';
 import { beginActivity, diagnosticContext } from './diagnostic-activity.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
@@ -31,15 +32,19 @@ function gitExecutableGeneration(path, cwd) {
   return null;
 }
 
+function gitLocalVariables(path) {
+  return execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env: { PATH: path } });
+}
+
 export function cleanEnvironment() {
-  const env = { ...process.env };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !isFactoryCredentialName(key)));
   const path = process.env.PATH;
   const cwd = process.cwd();
   const executable = gitExecutableGeneration(path, cwd);
   const selection = JSON.stringify([path, cwd, executable]);
   let names = executable && gitEnvironmentNames?.selection === selection ? gitEnvironmentNames.names : null;
   if (!names) {
-    names = new Set(execFileSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).trim().split('\n'));
+    names = new Set(gitLocalVariables(path).trim().split('\n'));
     gitEnvironmentNames =
       executable && gitExecutableGeneration(path, cwd) === executable ? { selection, names } : undefined;
   }

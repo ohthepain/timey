@@ -1,3 +1,4 @@
+import { providerCredentials } from './project-env.mjs';
 import {
   installationRecipe,
   missingInstallation,
@@ -28,7 +29,7 @@ function model(id, entry) {
   };
 }
 async function discoverCodex(root) {
-  const connection = new CodexAccountConnection();
+  const connection = new CodexAccountConnection(root);
   try {
     await connection.ready();
     const { account } = await connection.call('account/read', { refreshToken: false });
@@ -47,7 +48,7 @@ async function discoverCodex(root) {
   }
 }
 async function discoverClaude(root) {
-  const auth = JSON.parse(await providerCommand(root, 'claude', ['auth', 'status']));
+  const auth = JSON.parse(await providerCommand(root, 'claude', ['auth', 'status'], 'anthropic'));
   if (auth.loggedIn !== true)
     throw Object.assign(Error('Sign in with Claude Code, then check again.'), { code: 'AGENT_SIGN_IN_REQUIRED' });
   const process = new AgentProcess({
@@ -63,7 +64,7 @@ async function discoverClaude(root) {
       'stdio',
     ],
     cwd: root,
-    env: cleanEnvironment(),
+    env: { ...cleanEnvironment(), ...providerCredentials(root, 'anthropic') },
     protocol: 'claude',
     event() {},
     request() {
@@ -85,7 +86,7 @@ async function discoverGoogle(root) {
     command: 'gemini',
     args: ['--acp'],
     cwd: root,
-    env: { ...cleanEnvironment(), NO_BROWSER: 'true' },
+    env: { ...cleanEnvironment(), ...providerCredentials(root, 'google'), NO_BROWSER: 'true' },
     protocol: 'gemini',
     event() {},
     request() {
@@ -145,7 +146,7 @@ function recordSetup(root, id, setup, message) {
   observeProvider(root, id, { ready: false, setup, message, checkedAt: Date.now() });
   return { setup, guide: providerGuides[id], message };
 }
-export async function setupProvider(root, id, { openTerminal = openProviderTerminal } = {}) {
+export async function setupProvider(root, id) {
   requireThat(Object.hasOwn(providerNames, id), 'Choose a supported provider.');
   const recipe = installationRecipe(id);
   try {
@@ -170,30 +171,13 @@ export async function setupProvider(root, id, { openTerminal = openProviderTermi
     return {
       ready: true,
       guide: providerGuides[id],
-      message: 'Existing native sign-in found. Choose which models to enable, then Save.',
+      message: 'Provider authentication confirmed. Choose which models to enable, then Save.',
     };
-  if (process.platform !== 'darwin')
-    return recordSetup(
-      root,
-      id,
-      { ...recipe, step: 'signin' },
-      `Run ${recipe.loginCommand} in your terminal, finish sign-in, then check again.`
-    );
-  try {
-    await openTerminal(recipe.loginCommand, { directory: root });
-  } catch {
-    return recordSetup(
-      root,
-      id,
-      { ...recipe, step: 'signin' },
-      `Could not open Terminal. Run ${recipe.loginCommand} in your terminal, then check again.`
-    );
-  }
   return recordSetup(
     root,
     id,
     { ...recipe, step: 'signin' },
-    `Finish ${recipe.agent} sign-in in Terminal, then choose Check again. Signing in may change the native agent account used by other projects. Setup sends no model prompt.`
+    `Run ${recipe.loginCommand} in your terminal, finish sign-in, then check again.`
   );
 }
 export async function installProvider(root, id, { openTerminal = openProviderTerminal } = {}) {

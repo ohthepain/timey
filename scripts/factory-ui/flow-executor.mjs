@@ -193,14 +193,12 @@ export function createFlowExecutor(service, options = {}) {
           sourceWorkspace = await workspaceFor(service, context);
           ctx.onWorkSource('before', sourceObservation(sourceWorkspace));
         }
-        if (!command && context.block.kind === 'work')
-          await prepareWorkDependencies(
-            context,
-            sourceWorkspace ?? (await workspaceFor(service, context)),
-            evidenceDirectory(service, context)
-          );
+        if (!command && context.block.kind === 'work') {
+          sourceWorkspace ??= await workspaceFor(service, context);
+          await prepareWorkDependencies(context, sourceWorkspace, evidenceDirectory(service, context));
+        }
         const result = !command
-          ? await runModel(service, context, owned, runtime)
+          ? await runModel(service, context, owned, runtime, sourceWorkspace)
           : await runReconciledCommand(scopedService, context, {
               ...runtime,
               repair:
@@ -216,7 +214,7 @@ export function createFlowExecutor(service, options = {}) {
         owned.connection?.close();
         removeInvestigationSnapshot(owned.snapshot);
         active.delete(ctx.issue.id);
-        if (sourceWorkspace) {
+        if (ctx.attempt.workIssueIds && sourceWorkspace) {
           try {
             ctx.onWorkSource('after', sourceObservation(sourceWorkspace));
           } catch {
@@ -407,12 +405,23 @@ async function workspaceFor(service, ctx, prepare = true) {
     saveLifecycle(service, record, { chatCheckout: { ...workspace } });
   }
   if (prepare && !existsSync(path)) restoreDetachedWorktree(service.root, ctx.issue.id, workspace);
+  workspace.checkout = validatedWorkspacePath(service.root, workspace);
+  if (prepare) rememberWorkspace(service, ctx, record, workspace);
+  await ctx.onWorkspace?.(workspace);
+  return workspace;
+}
+
+function validatedWorkspacePath(root, workspace) {
+  const path = resolve(workspace.checkout);
   requireThat(
     existsSync(path),
     'The saved issue checkout is missing. Restore it or explicitly reconcile the saved workspace.'
   );
   const canonical = realpathSync(path);
-  requireThat(insideManagedCheckout(managed, canonical), 'The checkout resolves outside the managed issue folder.');
+  requireThat(
+    insideManagedCheckout(realpathSync(join(root, '.issues')), canonical),
+    'The checkout resolves outside the managed issue folder.'
+  );
   requireThat(
     realpathSync(git(canonical, 'rev-parse', '--show-toplevel')) === canonical,
     'The saved issue checkout is not the root of a Git worktree. Restore it before retrying.'
@@ -423,14 +432,11 @@ async function workspaceFor(service, ctx, prepare = true) {
   );
   requireThat(
     realpathSync(git(canonical, 'rev-parse', '--path-format=absolute', '--git-common-dir')) ===
-      realpathSync(git(service.root, 'rev-parse', '--path-format=absolute', '--git-common-dir')),
+      realpathSync(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')),
     'The saved checkout belongs to another repository.'
   );
   git(canonical, 'rev-parse', '--verify', workspace.base);
-  workspace.checkout = canonical;
-  if (prepare) rememberWorkspace(service, ctx, record, workspace);
-  await ctx.onWorkspace?.(workspace);
-  return workspace;
+  return canonical;
 }
 
 function rememberWorkspace(service, ctx, record, workspace) {
@@ -1337,7 +1343,7 @@ async function blockModelSkills(connection, root, workspace, name) {
   return selectedSkills(skills, [name]);
 }
 
-async function runModel(service, ctx, owned, options) {
+async function runModel(service, ctx, owned, options, preparedWorkspace) {
   ctx = liveProofContext(withGroupProof(ctx));
   const liveProof = modelLiveProof(ctx, options);
   ctx = {
@@ -1356,7 +1362,11 @@ async function runModel(service, ctx, owned, options) {
     'Enable at least one edit before starting this block.'
   );
   assertSharedBlockClaim(service, ctx);
-  const workspace = ctx.snapshot || (await workspaceFor(service, ctx));
+  const workspace =
+    ctx.snapshot ??
+    (preparedWorkspace
+      ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
+      : await workspaceFor(service, ctx));
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
   const inquiry = modelInvestigationReads(service, ctx, owned, options);
   const tools = inquiry.tools ?? modelToolRegistry(outputExecution, ctx);

@@ -1216,6 +1216,8 @@ discussions retain their separate evidence-reading capability. Failed Request
 attempts retain bounded stage, transport, and item-count diagnostics without
 prompts or provider text. `flow-executor.mjs` runs model blocks in their own
 Codex conversations and uses the protected operation adapters for delivery.
+Each Work attempt reuses the checkout prepared for dependency setup when it
+starts the model, including the first attempt after discarding work or reopening.
 Command file artifacts select the latest evidence entry with the declared key.
 Merge selects the final delivery log while preserving earlier failed verification
 checkpoints in their original evidence order.
