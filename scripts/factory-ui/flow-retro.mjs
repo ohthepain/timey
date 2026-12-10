@@ -218,10 +218,13 @@ function repairLinks(repairs = []) {
 }
 
 function exportRepairEvidence(root, directory, attempts) {
-  const files = attempts.flatMap(({ id, evidence }) =>
-    (evidence ?? []).filter(({ repairTurn }) => repairTurn).map((file) => ({ id, file }))
+  const files = attempts.flatMap(({ id: attemptId, evidence }) =>
+    (evidence ?? []).filter(({ repairTurn }) => repairTurn).map((file) => ({ attemptId, file }))
   );
-  return files.map(({ id, file }, index) => exportRepair(root, directory, id, file, index + 1));
+  const repairs = Map.groupBy(files, ({ attemptId, file: { repairTurn } }) =>
+    JSON.stringify([attemptId, repairTurn.id, repairTurn.turnId])
+  );
+  return Array.from(repairs.values(), (references, index) => exportRepair(root, directory, references, index + 1));
 }
 
 function exportMergeTimings(root, directory, attempts) {
@@ -874,19 +877,34 @@ function exportWorkVerification(root, directory, attempt, prefix, threads, opera
   };
 }
 
-function exportRepair(root, directory, attemptId, file, repairIndex) {
-  const linked = { attemptId, ...file.repairTurn };
+function readRepairLogs(root, file) {
   try {
     const { logs } = JSON.parse(readRetroEvidence(root, file));
-    return {
-      ...linked,
-      logs: logs.map((log, index) =>
-        exportRepairAttachment(root, directory, log, `repair-${repairIndex}-command-${index + 1}.log`)
-      ),
-    };
+    requireThat(Array.isArray(logs) && logs.every((log) => log && typeof log === 'object'), 'Invalid repair logs.');
+    return { logs };
   } catch (error) {
-    return { ...linked, unavailable: error.message };
+    return { unavailable: error.message };
   }
+}
+
+function exportRepair(root, directory, references, repairIndex) {
+  const [{ attemptId, file }] = references;
+  const records = references.map(({ file }) => readRepairLogs(root, file));
+  const errors = [...new Set(records.map(({ unavailable }) => unavailable).filter(Boolean))];
+  const logs = Map.groupBy(
+    records.flatMap(({ logs }) => logs ?? []),
+    ({ path, sha256 }) => JSON.stringify([path, sha256])
+  );
+  return {
+    attemptId,
+    ...file.repairTurn,
+    logs: records.some(({ logs }) => logs)
+      ? Array.from(logs.values(), ([log], index) =>
+          exportRepairAttachment(root, directory, log, `repair-${repairIndex}-command-${index + 1}.log`)
+        )
+      : undefined,
+    unavailable: errors.join('\n') || undefined,
+  };
 }
 
 export async function runRetro(service, ctx, create = createDiscussionRuntime) {

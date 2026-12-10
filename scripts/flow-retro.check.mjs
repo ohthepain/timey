@@ -282,6 +282,57 @@ async function deliveryRetro(t, blocks, setup = () => ({})) {
   return (key) => JSON.parse(readFileSync(sections[key].path));
 }
 
+test('Retro exports each recorded repair once with all its command logs and its turn link', async (t) => {
+  const attempt = { id: 'merge-attempt', evidence: [] };
+  const threadId = 'repair-thread';
+  const first = { id: 'repair-1', threadId, turnId: 'repair-turn-1' };
+  const second = { id: 'repair-2', threadId, turnId: 'repair-turn-2' };
+  const sections = await deliveryRetro(t, [{ kind: 'merge', attempts: [attempt] }], ({ root }) => {
+    const directory = join(root, '.issues/factory-ui/flow-evidence', attempt.id);
+    const repeated = retroFile(join(directory, 'first.log'), 'First repair command');
+    const extra = retroFile(join(directory, 'extra.log'), 'Extra first repair command');
+    const retry = retroFile(join(directory, 'retry.log'), 'Second repair command');
+    attempt.evidence = [
+      ...[[repeated], [repeated, extra], [repeated]].map((logs, index) => ({
+        ...retroFile(join(directory, `reference-${index}.json`), { logs }),
+        repairTurn: first,
+      })),
+      { ...retroFile(join(directory, 'retry.json'), { logs: [retry] }), repairTurn: second },
+    ];
+    return {
+      codex: {
+        async ready() {},
+        async call(method, params) {
+          assert.equal(method, 'thread/read');
+          assert.equal(params.threadId, threadId);
+          return { thread: { turns: [first, second].map(({ turnId }) => ({ id: turnId })) } };
+        },
+      },
+    };
+  });
+  const repairs = sections('repairs');
+  assert.equal(repairs.length, 2);
+  const threads = sections('threads');
+  const observed = repairs.map(({ attemptId, id, threadId, turnId, logs }) => {
+    const turn = threads.find((thread) => thread.id === threadId)?.turns.find((entry) => entry.id === turnId);
+    assert.ok(turn);
+    assert.ok(turn.attemptIds.includes(attemptId));
+    assert.ok(turn.repairAttemptIds.includes(id));
+    return {
+      attemptId,
+      id,
+      threadId,
+      turnId: turn.id,
+      logs: logs.map(({ path }) => readFileSync(path, 'utf8')),
+    };
+  });
+  assert.deepEqual(observed, [
+    { attemptId: attempt.id, ...first, logs: ['First repair command', 'Extra first repair command'] },
+    { attemptId: attempt.id, ...second, logs: ['Second repair command'] },
+  ]);
+  t.diagnostic(JSON.stringify(observed));
+});
+
 test('Retro recovers an uncertain Merge index and its ordered repair turns without evidence links', async (t) => {
   const id = 'uncertain-attempt';
   const sections = await deliveryRetro(
