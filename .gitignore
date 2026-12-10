@@ -23,6 +23,7 @@ coverage/
 
 *.tmp
 *.swp
+.timey-format-staged-*
 
 /server/build
 /public/build
