@@ -11,11 +11,12 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
@@ -41,6 +42,7 @@ import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
+import { runWorkVerification } from './factory-ui/flow-verification.mjs';
 import { mergeRepairHistory } from './factory-ui/merge-repair-history.mjs';
 import { receiptFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { mergedIssueState } from './factory-ui/merged-issue.mjs';
@@ -379,10 +381,12 @@ function runMerge(f, world, pr, id, runs, setup) {
     execute: world.execute,
     mergeDelay: setup?.mergeDelay ?? (() => {}),
     repair: setup?.repair,
-    async verifyWork(_ctx, workspace) {
-      await setup?.verifyLocal?.(workspace);
-      return { evidence: [] };
-    },
+    verifyWork:
+      setup?.verifyWork ??
+      (async (_ctx, workspace) => {
+        await setup?.verifyLocal?.(workspace);
+        return { evidence: [] };
+      }),
     async verifyBossCompatibility(_ctx, workspace) {
       const head = git(workspace.checkout, 'rev-parse', 'HEAD');
       return (await setup?.verifyCompatibility?.(head, workspace)) ?? [];
@@ -394,6 +398,89 @@ function runMerge(f, world, pr, id, runs, setup) {
       if (commands) assert.deepEqual(commands, setup?.expectedFocusedCommands ?? [testCommand]);
       return setup?.verifySuite?.({ head, tree, folder, workspace, commands, onFailure });
     },
+  });
+}
+
+for (const scenario of ['transient', 'persistent', 'actionable finding']) {
+  test('Merge Fallow audit handles ' + scenario, async (t) => {
+    const f = await fixture(t);
+    addChange(f.root, '.gitignore', '.issues/\nnode_modules\n');
+    addChange(f.root, 'package.json', '{"name":"fallow-audit-fixture","private":true}\n');
+    const base = addChange(f.root, 'pnpm-lock.yaml', readFileSync('pnpm-lock.yaml'));
+    const world = repositoryWorld(f.root);
+    const pr = pullRequest(f, world, 'fallow-audit', 1, published[0]);
+    const head = git(pr.checkout, 'rev-parse', 'HEAD');
+    symlinkSync(resolve('node_modules'), join(pr.checkout, 'node_modules'), 'dir');
+    const message = `could not create a temporary worktree for base ref '${base}'`;
+    const setupError = { error: true, message, exit_code: 2 };
+    const finding = scenario === 'actionable finding';
+    const report = {
+      kind: 'audit',
+      version: '3.35.0',
+      schema_version: 13,
+      verdict: finding ? 'fail' : 'pass',
+      attribution: { gate: 'new-only' },
+      dead_code: {
+        workspace_diagnostics: [],
+        total_issues: Number(finding),
+        unused_files: finding ? [{ path: 'fallow-audit.txt', introduced: true }] : [],
+      },
+    };
+    const audits = [];
+    const repairs = [];
+    const command = join(f.root, '.issues', 'fallow-fixture');
+    const merge = runMerge(f, world, pr, 'fallow-audit', [], {
+      verifyWork(ctx, workspace, folder) {
+        return runWorkVerification(ctx, workspace, folder, async (input) => {
+          const output = finding || (scenario === 'transient' && audits.length) ? report : setupError;
+          const exit = output.exit_code ?? Number(finding);
+          writeFileSync(
+            command,
+            `#!/usr/bin/env node\nconsole.log(${JSON.stringify(JSON.stringify(output))});\nprocess.exitCode = ${exit};\n`,
+            { mode: 0o755 }
+          );
+          audits.push({ head: git(input.cwd, 'rev-parse', 'HEAD'), base: input.args.at(-1), exit });
+          return executeCommand({ ...input, environment: { TIMEY_FALLOW_COMMAND: command } }).catch((error) => {
+            if (!error.commandOutput?.includes('FAIL fallow:')) t.diagnostic(error.commandOutput);
+            throw error;
+          });
+        });
+      },
+      repair(error, _round, { failedChecks }) {
+        repairs.push({ code: error.code, checks: failedChecks.map(({ name, reasons }) => ({ name, reasons })) });
+        return { status: 'blocked', summary: 'Fixture stopped after recording the repair handoff.' };
+      },
+    });
+    if (scenario === 'transient') {
+      const result = await merge;
+      assert.equal(result.result.head, head);
+      assert.ok(world.prs.get(pr.number).merged_at);
+      assert.ok(
+        result.evidence.some(({ path }) => path.endsWith('command.log') && readFileSync(path, 'utf8').includes(message))
+      );
+    } else {
+      await assert.rejects(merge, (error) => {
+        if (!finding) assert.equal(error.code, 'fallow-worktree-setup', error.message);
+        assert.ok(
+          error.message.includes(finding ? 'Tests or verification checks failed (fallow)' : message),
+          error.message
+        );
+        t.diagnostic(error.message);
+        return true;
+      });
+      assert.equal(world.prs.get(pr.number).merged_at, undefined);
+    }
+    assert.deepEqual(
+      audits,
+      (finding ? [1] : [2, scenario === 'transient' ? 0 : 2]).map((exit) => ({ head, base, exit }))
+    );
+    assert.equal(repairs.length, Number(finding));
+    if (finding) {
+      assert.equal(repairs[0].code, 'ci-failure');
+      assert.equal(repairs[0].checks[0].name, 'fallow');
+      assert.ok(repairs[0].checks[0].reasons.includes('Introduced unused file: fallow-audit.txt'));
+    }
+    t.diagnostic(JSON.stringify({ audits, repairs, merged: Boolean(world.prs.get(pr.number).merged_at) }));
   });
 }
 

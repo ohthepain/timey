@@ -1427,25 +1427,47 @@ async function prepareBatchSync(ctx, { checkout }, state, execute, logFolder) {
 async function checkMergeCandidate(ctx, workspace, options, state, head, target) {
   const identity = head + ':' + target;
   if (state.checked === identity) return;
-  try {
-    const folder = join(state.folder, 'audit-' + head + '-' + target);
-    const check = await state.timing.measure(
+  const folder = join(state.folder, 'audit-' + head + '-' + target);
+  const auditWorkspace = { ...workspace, base: target };
+  const timing = timingOf({ head, tree: treeOf(workspace), target });
+  const verify = (directory) =>
+    state.timing.measure(
       'local-preflight',
-      timingOf({ head, tree: treeOf(workspace), target }),
-      () => options.verifyWork(ctx, { ...workspace, base: target }, folder),
+      timing,
+      () => options.verifyWork(ctx, auditWorkspace, directory),
       ({ evidence }) => ({ evidence })
     );
+  try {
+    const check = await verify(folder).catch(async (error) => {
+      const diagnostic = error.verificationFailure?.worktreeSetupError;
+      if (!diagnostic) throw error;
+      state.evidence.push(...error.evidence);
+      ctx.signal.throwIfAborted();
+      requireCleanCandidate(workspace, head);
+      ctx.onProgress(`Fallow setup failed. Retrying the same candidate and base once. ${diagnostic}\n`, true);
+      return verify(join(folder, 'retry'));
+    });
     requireCleanCandidate(workspace, head);
     state.evidence.push(...check.evidence);
     state.checked = identity;
   } catch (error) {
-    if (!error.verificationFailure) throw error;
-    throw Object.assign(error, {
-      code: 'ci-failure',
-      blockerKey: 'merge-candidate-audit',
-      message: `Local formatting and Fallow checkpoint failed on ${head.slice(0, 12)}. ${error.message}`,
-    });
+    throw mergeCandidateAuditFailure(error, head);
   }
+}
+
+function mergeCandidateAuditFailure(error, head) {
+  if (!error.verificationFailure) return error;
+  const diagnostic = error.verificationFailure.worktreeSetupError;
+  if (diagnostic)
+    return Object.assign(error, {
+      code: 'fallow-worktree-setup',
+      message: `Fallow setup blocked the audit on ${head.slice(0, 12)} after two attempts. ${diagnostic}`,
+    });
+  return Object.assign(error, {
+    code: 'ci-failure',
+    blockerKey: 'merge-candidate-audit',
+    message: `Local formatting and Fallow checkpoint failed on ${head.slice(0, 12)}. ${error.message}`,
+  });
 }
 
 async function prepareCompatibilityEvidence(ctx, workspace, execute, state) {
