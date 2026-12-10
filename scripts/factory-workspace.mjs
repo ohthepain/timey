@@ -51,8 +51,15 @@ export function factoryEnvironment(env) {
   return next;
 }
 
+const linuxLock = ['exec 9>"$1" || exit 2', 'flock -n 9 || exit 2', 'shift', 'exec "$@"'].join('\n');
+
 export function lockCommand(platform = process.platform) {
-  if (platform === 'linux') return { command: 'flock', prefix: (lockPath, command, args) => ['-n', lockPath, command, ...args] };
+  if (platform === 'linux') {
+    return {
+      command: 'sh',
+      prefix: (lockPath, command, args) => ['-c', linuxLock, 'factory-lock', lockPath, command, ...args],
+    };
+  }
   return {
     command: 'python3',
     prefix: (lockPath, command, args) => ['-c', pythonLock, lockPath, command, ...args],

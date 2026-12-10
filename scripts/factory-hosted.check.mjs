@@ -1,5 +1,5 @@
 import { request as httpRequest } from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -159,7 +159,10 @@ test('hosted restart asks for an operator deployment instead of replacing the pr
   assert.equal(replaced, false);
   assert.equal(status.deployment, 'operator');
   assert.equal(status.restartPhase, 'deployment');
-  assert.equal(readFileSync(join(root, '.issues/factory-ui/operator-deployment.json'), 'utf8').includes('requestedAt'), true);
+  assert.equal(
+    readFileSync(join(root, '.issues/factory-ui/operator-deployment.json'), 'utf8').includes('requestedAt'),
+    true
+  );
 });
 
 test('image revision keeps ancestor and tag comparisons', (t) => {
@@ -223,7 +226,10 @@ test('bootstrap leaves a dirty workspace untouched and hides the token', async (
   assert.equal(result.dirty, true);
   assert.equal(result.preserved, true);
   assert.equal(JSON.stringify(result).includes('super-secret-token'), false);
-  assert.equal(calls.some((args) => args.includes('checkout')), false);
+  assert.equal(
+    calls.some((args) => args.includes('checkout')),
+    false
+  );
 });
 
 test('child environments keep app secrets and provider secrets apart', () => {
@@ -261,12 +267,15 @@ test('a new hosted project gets one run slot and keeps an existing limit', async
   assert.equal(await applyHostedRunLimit({ ...queue, snapshot: async () => ({ value: { limit: 3 } }) }, '1'), 3);
 });
 
-test('the workspace lock rejects a second holder and releases when the owner stops', async (t) => {
+async function assertExclusiveLock(t, platform) {
   const root = mkdtempSync(join(tmpdir(), 'factory-lock-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const lock = join(root, 'workspace.lock');
-  const locked = lockCommand();
+  const locked = lockCommand(platform);
   const first = spawn(locked.command, locked.prefix(lock, 'sleep', ['30']), { stdio: 'ignore' });
+  t.after(() => {
+    if (first.exitCode === null) first.kill('SIGKILL');
+    rmSync(root, { recursive: true, force: true });
+  });
   await delay(300);
   const second = spawn(locked.command, locked.prefix(lock, 'true', []), { stdio: 'ignore' });
   const denied = await new Promise((done) => second.on('exit', done));
@@ -276,6 +285,13 @@ test('the workspace lock rejects a second holder and releases when the owner sto
   await delay(100);
   const third = spawn(locked.command, locked.prefix(lock, 'true', []), { stdio: 'ignore' });
   assert.equal(await new Promise((done) => third.on('exit', done)), 0);
+}
+
+test('the workspace lock rejects a second holder and releases when the owner stops', async (t) => {
+  await assertExclusiveLock(t, process.platform);
+  if (process.platform !== 'linux' && spawnSync('flock', ['--version'], { stdio: 'ignore' }).status === 0) {
+    await assertExclusiveLock(t, 'linux');
+  }
 });
 
 test('either process exiting fails the container, while a provider error does not', async (t) => {
@@ -285,7 +301,10 @@ test('either process exiting fails the container, while a provider error does no
   const web = {
     name: 'web',
     command: process.execPath,
-    args: ['-e', 'process.on("SIGTERM",()=>{require("fs").writeFileSync(process.env.MARKER,"stopped");process.exit(0)});setInterval(()=>{},1000);'],
+    args: [
+      '-e',
+      'process.on("SIGTERM",()=>{require("fs").writeFileSync(process.env.MARKER,"stopped");process.exit(0)});setInterval(()=>{},1000);',
+    ],
     env: { ...process.env, MARKER: marker },
   };
   const crashed = supervise({
@@ -319,8 +338,14 @@ test('either process exiting fails the container, while a provider error does no
     graceMs: 200,
   });
   await delay(150);
-  assert.equal(logs.some((line) => line.includes('[factory] provider failed')), true);
-  assert.equal(noisy.children.every((child) => child.exitCode === null), true);
+  assert.equal(
+    logs.some((line) => line.includes('[factory] provider failed')),
+    true
+  );
+  assert.equal(
+    noisy.children.every((child) => child.exitCode === null),
+    true
+  );
   await noisy.stop();
 });
 
@@ -398,16 +423,31 @@ test('drain cancels admission when work outlasts the wait', async () => {
     now: () => clock[Math.min(polls, clock.length - 1)],
     fetchImpl: async (url, options = {}) => {
       calls.push(url + ' ' + (options.method || 'GET'));
-      if (url.endsWith('/'))
-        return { ok: true, headers: { getSetCookie: () => ['timey_factory_4317=abc; HttpOnly'] } };
+      if (url.endsWith('/')) return { ok: true, headers: { getSetCookie: () => ['timey_factory_4317=abc; HttpOnly'] } };
       if (url.endsWith('/api/server-status')) {
         polls += 1;
-        return { ok: true, json: async () => ({ restartPhase: 'deployment', actions: 1, operations: 0, chats: 0, approvals: 0, locks: [] }) };
+        return {
+          ok: true,
+          json: async () => ({
+            restartPhase: 'deployment',
+            actions: 1,
+            operations: 0,
+            chats: 0,
+            approvals: 0,
+            locks: [],
+          }),
+        };
       }
       return { ok: true, json: async () => ({}) };
     },
   });
   assert.equal(result.ok, false);
-  assert.equal(calls.some((call) => call.includes('/api/deployment-cancel')), true);
-  assert.equal(calls.some((call) => call.includes('drained')), false);
+  assert.equal(
+    calls.some((call) => call.includes('/api/deployment-cancel')),
+    true
+  );
+  assert.equal(
+    calls.some((call) => call.includes('drained')),
+    false
+  );
 });
