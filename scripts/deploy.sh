@@ -24,7 +24,7 @@ fi
 bundle="$TIMEY_ROOT/factory-image/source.bundle"
 rm -f "$bundle"
 if [[ "$factory_enabled" == "true" ]]; then
-  git -C "$TIMEY_ROOT" bundle create "$bundle" HEAD --branches --tags
+  bash "$TIMEY_ROOT/scripts/factory-source-bundle.sh" "$TIMEY_ROOT" "$bundle"
 fi
 aws ecr get-login-password --region "$region" | docker login --username AWS --password-stdin "${repository%%/*}"
 docker build --platform linux/arm64 \

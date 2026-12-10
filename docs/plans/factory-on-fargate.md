@@ -24,10 +24,12 @@ after the staging checks pass and the operator approves the rollout.
   making the web app unhealthy. Test both outcomes. Keep the existing web
   startup path for deployments with Factory disabled.
 - Keep the installed Factory source separate from the writable project clone.
-  Build from the same commit as the web app. Teach Factory's runtime version
-  checks to read the image revision and retain the Git ancestry and tag
-  comparisons used by **Requires Factory version**. Exercise those checks in the
-  image since the current implementation reads the installed Git checkout.
+  Build from the same commit as the web app, using a complete checkout. A
+  depth-1 bundle omits parent objects and cannot be cloned. Teach Factory's
+  runtime version checks to read the image revision and retain the Git ancestry
+  and tag comparisons used by **Requires Factory version**. Exercise those
+  checks in the image since the current implementation reads the installed Git
+  checkout.
 
 **Check.** Boot the actual ARM64 image with a disposable database and workspace.
 Verify both processes, both health responses, process failure behavior, signal
