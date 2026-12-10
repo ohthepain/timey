@@ -137,8 +137,9 @@ Block response artifact; the agent does not need filesystem write access to save
 that response. Missing historical evidence remains a reported gap. Retro follow-ups
 retain the source issue and receive a sanitized snapshot of its saved attempts.
 Conflict and CI repair attempts retain their worker turn IDs and declared command
-logs. The retrospective export links those turns to their attempts and includes
-copies of the logs with their hashes.
+logs. The retrospective export lists each combination of attempt, repair, and
+turn IDs once. It links the recorded turn and includes a copy of each unique
+command log with its hash, including logs saved on repeated references.
 It shows issue folders, a downward block graph, and a block inspector. Issue names
 include their numbers and wrap. The **Worktree** menu appears in the branch status
 row. Its tooltip says whether a worktree has yet to be created or was deleted.

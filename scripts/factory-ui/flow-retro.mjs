@@ -100,12 +100,12 @@ async function retroHistory(service, { issue, flow, signal }) {
   const threads = await Promise.all([...threadIds].map((id) => readThread(service.codex, id, signal, threadAttempts)));
   signal.throwIfAborted();
   return {
+    issueId: issue.id,
     report: issue.content,
     timeline,
     attempts,
     mergeAttempts,
     mergeRepairs,
-    contributions,
     histories,
     closeDelivery,
     threads: threads.toSorted((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity)),
@@ -149,12 +149,12 @@ function withIndexedRepairTurns(attempts, mergeAttempts, indexes) {
   });
 }
 
-function retroEvidence(root, { mergeAttempts, mergeRepairs, contributions, histories, closeDelivery, ...history }) {
+function retroEvidence(root, { issueId, mergeAttempts, mergeRepairs, histories, closeDelivery, ...history }) {
   const directory = join(root, '.issues/factory-ui/flow-evidence', 'retro-' + randomUUID());
   const fixtures = deliveryRepairFixtures(root, mergeAttempts, mergeRepairs);
   const safe = redactValue({
     ...history,
-    repairs: exportRepairEvidence(root, directory, [...history.attempts, ...contributions]),
+    repairs: exportRepairEvidence(root, directory, repairEvidenceSources(issueId, history.attempts, histories)),
     mergeRepairs: mergeRepairs.map((entry, index) =>
       exportMergeRepair(
         root,
@@ -217,11 +217,24 @@ function repairLinks(repairs = []) {
   }));
 }
 
-function exportRepairEvidence(root, directory, attempts) {
-  const files = attempts.flatMap(({ id, evidence }) =>
-    (evidence ?? []).filter(({ repairTurn }) => repairTurn).map((file) => ({ id, file }))
+function repairEvidenceSources(issueId, attempts, histories) {
+  const contributions = histories.flatMap(({ attempt, enclosing, contribution }) => [
+    { attempt, issueIds: [contribution.issueId] },
+    { attempt: enclosing?.attempt, issueIds: [contribution.batchIssueId, contribution.issueId] },
+  ]);
+  return [...attempts.map((attempt) => ({ attempt, issueIds: [issueId] })), ...contributions];
+}
+
+function exportRepairEvidence(root, directory, sources) {
+  const files = sources.flatMap(({ attempt, issueIds }) =>
+    (attempt?.evidence ?? [])
+      .filter(({ repairTurn }) => repairTurn)
+      .map((file) => ({ attemptId: attempt.id, file, issueIds }))
   );
-  return files.map(({ id, file }, index) => exportRepair(root, directory, id, file, index + 1));
+  const turns = Map.groupBy(files, ({ attemptId, file: { repairTurn } }) =>
+    JSON.stringify([attemptId, repairTurn.threadId, repairTurn.turnId ?? repairTurn.id])
+  );
+  return [...turns.values()].map((entries, index) => exportRepair(root, directory, entries, index + 1));
 }
 
 function exportMergeTimings(root, directory, attempts) {
@@ -874,19 +887,37 @@ function exportWorkVerification(root, directory, attempt, prefix, threads, opera
   };
 }
 
-function exportRepair(root, directory, attemptId, file, repairIndex) {
-  const linked = { attemptId, ...file.repairTurn };
+function uniqueRepairFiles(files) {
+  return [...new Map(files.map((file) => [JSON.stringify([file.path, file.sha256]), file])).values()];
+}
+
+function readRepairManifest(root, file) {
   try {
     const { logs } = JSON.parse(readRetroEvidence(root, file));
-    return {
-      ...linked,
-      logs: logs.map((log, index) =>
-        exportRepairAttachment(root, directory, log, `repair-${repairIndex}-command-${index + 1}.log`)
-      ),
-    };
+    requireThat(Array.isArray(logs) && logs.every((log) => log && typeof log === 'object'), 'Invalid repair logs.');
+    return { logs };
   } catch (error) {
-    return { ...linked, unavailable: error.message };
+    return { gap: { path: file.path, sha256: file.sha256, unavailable: error.message } };
   }
+}
+
+function exportRepair(root, directory, entries, repairIndex) {
+  const [{ attemptId, file }] = entries;
+  const issueIds = [...new Set(entries.flatMap((entry) => entry.issueIds).filter(Boolean))];
+  const manifests = uniqueRepairFiles(entries.map((entry) => entry.file)).map((source) =>
+    readRepairManifest(root, source)
+  );
+  const evidenceGaps = manifests.map(({ gap }) => gap).filter(Boolean);
+  const linked = { attemptId, ...file.repairTurn, issueIds };
+  if (evidenceGaps.length === manifests.length)
+    return { ...linked, unavailable: evidenceGaps[0].unavailable, evidenceGaps };
+  return {
+    ...linked,
+    logs: uniqueRepairFiles(manifests.flatMap(({ logs }) => logs ?? [])).map((log, index) =>
+      exportRepairAttachment(root, directory, log, `repair-${repairIndex}-command-${index + 1}.log`)
+    ),
+    ...(evidenceGaps.length && { evidenceGaps }),
+  };
 }
 
 export async function runRetro(service, ctx, create = createDiscussionRuntime) {
