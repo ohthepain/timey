@@ -473,6 +473,134 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
   assert.match(history.timing.batchToTarget.unknown, /missing/);
 });
 
+test('Retro exports each Boss batch repair turn once with its issue links and evidence', async (t) => {
+  const attemptId = 'batch-merge';
+  const childIds = ['first-child', 'second-child', 'third-child'];
+  const missingDigest = '0'.repeat(64);
+  const firstTurn = { id: 'batch-repair-1', threadId: 'batch-thread', turnId: 'first-turn' };
+  const secondTurn = { id: 'batch-repair-2', threadId: 'batch-thread', turnId: 'second-turn' };
+  const childTurn = { id: 'child-repair-1', threadId: 'child-thread', turnId: 'child-turn' };
+  let batchId;
+  const sections = await deliveryRetro(t, [], ({ root, flow, id }) => {
+    batchId = id;
+    const directory = join(root, '.issues/factory-ui/flow-evidence', attemptId);
+    const log = (name, body) => retroFile(join(directory, name + '.log'), body);
+    const turn = (name, repairTurn, logs) => ({
+      ...retroFile(join(directory, name + '.json'), { logs }),
+      repairTurn,
+    });
+    const firstLog = log('first', 'First repair log');
+    const missing = { path: join(directory, 'missing.log'), sha256: missingDigest };
+    const delivery = { pr: 204, revision: 'batch-landing', tested: { commit: 'batch-head', tree: 'batch-tree' } };
+    flow.bossBatch = 'batch';
+    flow.bossContributions = childIds.map((id, index) => ({
+      id,
+      pr: 200 + index,
+      head: id + '-head',
+      revision: id + '-landing',
+      tree: id + '-tree',
+    }));
+    flow.blocks.push({
+      kind: 'merge',
+      attempts: [
+        {
+          id: attemptId,
+          status: 'completed',
+          result: {
+            pr: delivery.pr,
+            head: delivery.tested.commit,
+            revision: delivery.revision,
+            batchDelivery: delivery,
+            deliveryReceipt: retroFile(join(directory, 'batch-receipt.json'), { candidate: delivery.tested }),
+          },
+          evidence: [
+            turn('first-turn', firstTurn, [firstLog]),
+            turn('second-turn', secondTurn, [log('second', 'Second repair log')]),
+            turn('first-turn-extra', firstTurn, [firstLog, log('extra', 'Additional repair log'), missing]),
+          ],
+        },
+      ],
+    });
+    return {
+      projectStores: {
+        async readIssue(issueId) {
+          const { pr, head, revision, tree } = flow.bossContributions.find(({ id }) => id === issueId);
+          const deliveryReceipt = retroFile(join(directory, issueId + '-receipt.json'), {
+            candidate: { commit: head, tree },
+          });
+          const evidence =
+            issueId === childIds[0] ? [turn('child-turn', childTurn, [log('child', 'Child repair log')])] : [];
+          return {
+            flow: {
+              blocks: [
+                {
+                  kind: 'merge',
+                  attempts: [
+                    {
+                      id: issueId + '-merge',
+                      status: 'completed',
+                      result: { pr, head, revision, batch: { issue: id }, deliveryReceipt },
+                      evidence,
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        },
+      },
+    };
+  });
+  const repairs = sections('repairs');
+  const parentRepairs = repairs.filter((repair) => repair.attemptId === attemptId);
+  assert.equal(parentRepairs.length, 2);
+  assert.deepEqual(
+    repairs.map(({ logs, ...repair }) => ({
+      ...repair,
+      logs: logs.map(({ path, sha256, unavailable }) => {
+        if (unavailable) {
+          assert.match(unavailable, /unavailable/);
+          return { sha256, missing: true };
+        }
+        assert.equal(digest(readFileSync(path)), sha256);
+        return { sha256 };
+      }),
+    })),
+    [
+      {
+        attemptId,
+        ...firstTurn,
+        issueIds: [batchId, ...childIds],
+        logs: [
+          { sha256: digest('First repair log') },
+          { sha256: digest('Additional repair log') },
+          { sha256: missingDigest, missing: true },
+        ],
+      },
+      {
+        attemptId,
+        ...secondTurn,
+        issueIds: [batchId, ...childIds],
+        logs: [{ sha256: digest('Second repair log') }],
+      },
+      {
+        attemptId: 'first-child-merge',
+        ...childTurn,
+        issueIds: [childIds[0]],
+        logs: [{ sha256: digest('Child repair log') }],
+      },
+    ]
+  );
+  const histories = sections('batchContributions');
+  assert.deepEqual(
+    histories.map(({ issueId, batch }) => [issueId, batch.issueId]),
+    childIds.map((id) => [id, batchId])
+  );
+  t.diagnostic(
+    JSON.stringify({ repairs, issueLinks: histories.map(({ issueId, batch }) => [issueId, batch.issueId]) })
+  );
+});
+
 test('Retro shows the tested issue, delivered batch and observed checkout from legacy Close evidence', async (t) => {
   const close = { id: 'close-attempt', evidence: [] };
   const sections = await deliveryRetro(t, [{ kind: 'close', attempts: [close] }], ({ root }) => {
