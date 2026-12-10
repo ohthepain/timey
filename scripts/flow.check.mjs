@@ -1134,6 +1134,62 @@ test('saving Your words acknowledges the admitted Request without waiting for cl
   assert.equal(requestData((await flows.view(id)).flow).fields.goal, 'Saved request');
 });
 
+test('saving Boss Batch on an existing batch restores delivery and retains its saved work', async (t) => {
+  const { root, git, id, service } = fixture(t);
+  const flows = createIssueFlows(service, {
+    executor: executor(() => assert.fail('Saving the issue type started a block.')),
+    clarify: () => assert.fail('Saving a Boss batch requires no agent.'),
+  });
+  t.after(() => flows.close());
+  const issue = flows.selected(id);
+  const existing = flows.read(issue);
+  const saveType = (revision) =>
+    flows.action({
+      issueId: id,
+      revision,
+      action: 'request',
+      wording: requestData(existing).wording,
+      type: 'boss-batch',
+      background: true,
+    });
+  await assert.rejects(saveType(existing.revision));
+  assert.equal(flows.read(issue).revision, existing.revision);
+
+  const changed = newFlow({ ...issue, request_type: 'investigation' }, existing.target);
+  const investigation = changed.blocks.find(({ kind }) => kind === 'investigate');
+  const investigationAttempt = { id: 'old-investigation', status: 'failed', summary: 'Starting branch missing.' };
+  investigation.attempts.push(investigationAttempt);
+  const merge = existing.blocks.find(({ kind }) => kind === 'merge');
+  merge.attempts.push({ id: 'old-merge', status: 'failed', summary: 'Previous delivery failed.' });
+  changed.retiredBlocks = [merge];
+  const base = git('rev-parse', 'dev');
+  const branch = 'boss/batch/type-fixture';
+  const checkout = join(root, '.issues', 'issue-work', id);
+  git('worktree', 'add', '-b', branch, checkout, base);
+  writeFileSync(join(checkout, 'uncommitted.txt'), 'Retained batch repair.\n');
+  changed.bossBatch = 'type-fixture';
+  changed.workspace = { branch, checkout, base };
+  changed.startingPoint = { ref: 'refs/heads/dev', name: 'dev', commit: base };
+  changed.destination = { branch: 'dev', pr: 27 };
+  changed.bossContributions = [{ issueId: 'earlier-contribution', pr: 26, revision: base }];
+  const saved = await flows.store.save(changed, existing.revision);
+
+  await saveType(saved.revision);
+  const restored = flows.read(flows.selected(id));
+  assert.equal(restored.routeType, 'boss-batch');
+  assert.equal(requestData(restored).fields.type, 'boss-batch');
+  assert.deepEqual(
+    restored.blocks.map(({ kind }) => kind),
+    ['request', 'merge', 'close']
+  );
+  assert.deepEqual(restored.blocks.find(({ kind }) => kind === 'merge').attempts, merge.attempts);
+  assert.deepEqual(restored.retiredBlocks.find(({ kind }) => kind === 'investigate').attempts, [investigationAttempt]);
+  for (const key of ['bossBatch', 'workspace', 'startingPoint', 'destination', 'bossContributions'])
+    assert.deepEqual(restored[key], changed[key], key);
+  assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), base);
+  assert.equal(readFileSync(join(checkout, 'uncommitted.txt'), 'utf8'), 'Retained batch repair.\n');
+});
+
 test('background Request clarification retains its failure after Save changes returns', async (t) => {
   const { id, service } = fixture(t);
   const completion = Promise.withResolvers();

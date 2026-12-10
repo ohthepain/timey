@@ -3282,15 +3282,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function loadDestinationBranches() {
     const dialog = $('destination-dialog');
+    const issueId = state.issueId;
     const result = await action('destination-branches');
-    const store = await issueStoreUI.fill($('destination-issue-store'), {
-      issueId: state.issueId,
-    });
-    $('destination-issue-store').dataset.saved = store.selected;
-    $('destination-issue-store').required = false;
-    $('destination-store-source').textContent = issueStoreUI.savedLabel(store);
-    if (!dialog.open) return;
-    if (result) destinationChecks.set(state.issueId, result);
+    if (!dialog.open || issueId !== state.issueId) return;
+    $('destination-storage').hidden = true;
+    if (result) destinationChecks.set(issueId, result);
     renderGraph();
     const branches = result?.branches;
     const destination = state.view.destination;
@@ -3313,6 +3309,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
     $('destination-branch').value = destination.follows ? '' : destination.branch;
     if (unavailable && !destination.follows) $('destination-branch').selectedOptions[0].disabled = true;
+    await loadDestinationStorage(dialog, issueId);
+  }
+
+  async function loadDestinationStorage(dialog, issueId) {
+    const select = $('destination-issue-store');
+    const store = await issueStoreUI.fill(select, { issueId }).catch(() => null);
+    if (!store || !dialog.open || issueId !== state.issueId) return;
+    select.dataset.saved = store.selected;
+    select.required = false;
+    $('destination-store-source').textContent = issueStoreUI.savedLabel(store);
+    $('destination-storage').hidden = false;
   }
 
   function elapsedLabel(milliseconds) {
@@ -3952,9 +3959,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const definition = state.index.catalog.find((entry) => entry.id === (block.definition ?? block.kind));
     const open = state.view.issue.status !== 'closed';
     const disabled = open ? '' : ' disabled';
-    const suggestedType = values.fields?.type || flow.routeType;
+    const suggestedType = flow.bossBatch ? 'boss-batch' : values.fields?.type || flow.routeType;
     const selectedType = values.confirmedType || '';
-    const types = { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
+    const types = flow.bossBatch
+      ? { 'boss-batch': 'Boss Batch' }
+      : { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
     const type = `<label class="field">Issue type<select name="confirmedType" data-field="confirmedType"${disabled}><option value="">Suggested type (${escape(types[suggestedType])})</option>${Object.entries(
       types
     )
@@ -5320,7 +5329,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const key = draftKey();
     const values = new FormData(event.target);
     const wording = String(values.get('wording') || '');
-    toast('Clarifying the request…');
+    toast(state.view.flow.bossBatch ? 'Saving the Boss Batch request…' : 'Clarifying the request…');
     const result = await action('request', {
       wording,
       type: values.get('confirmedType'),
@@ -6065,7 +6074,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (button.hasAttribute('data-destination-open')) {
       $('destination-heading').textContent = button.dataset.destinationLabel || 'Destination branch';
       $('destination-message').textContent = 'Checking branches…';
-      for (const id of ['retry-branches', 'destination-choices', 'save-destination']) $(id).hidden = true;
+      for (const id of ['retry-branches', 'destination-choices', 'destination-storage', 'save-destination'])
+        $(id).hidden = true;
       $('destination-dialog').showModal();
       return void loadDestinationBranches();
     }
@@ -6405,7 +6415,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       event.preventDefault();
       const branch = $('destination-branch').value || null;
       const storeId = $('destination-issue-store').value;
-      if (storeId && storeId !== $('destination-issue-store').dataset.saved) {
+      if (!$('destination-storage').hidden && storeId && storeId !== $('destination-issue-store').dataset.saved) {
         try {
           if (!(await moveIssueStore(storeId))) return;
         } catch (error) {
