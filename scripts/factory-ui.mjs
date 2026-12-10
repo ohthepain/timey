@@ -21,9 +21,9 @@ async function main() {
     initializeProviderConfig(project);
   }
   const service = new FactoryUI(project, {
-      preview: process.argv.includes('--preview'),
-      authoritativeUrl: optionValue('--authoritative-url'),
-    });
+    preview: process.argv.includes('--preview'),
+    authoritativeUrl: optionValue('--authoritative-url'),
+  });
   service.hosted = process.env.FACTORY_HOSTED === '1';
   if (service.hosted) {
     clearPreviousDrain(service.root);
@@ -39,7 +39,8 @@ async function main() {
   server.listen(port, host, () => {
     if (service.reviewMode === 'live' && host === '127.0.0.1') publishDiscovery(service.root, server);
     void configureHostedRunLimit(service);
-    const printed = host === '0.0.0.0' ? process.env.FACTORY_PUBLIC_ORIGIN : `http://127.0.0.1:${server.address().port}/`;
+    const printed =
+      host === '0.0.0.0' ? process.env.FACTORY_PUBLIC_ORIGIN : `http://127.0.0.1:${server.address().port}/`;
     console.log(
       `Factory UI: ${printed}\nProject: ${service.root}\nOpening or refreshing the page does not launch work.`
     );

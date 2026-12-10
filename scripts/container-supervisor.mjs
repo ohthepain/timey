@@ -3,7 +3,15 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { factoryEnvironment, lockCommand, webEnvironment } from './factory-workspace.mjs';
 
-export function supervise({ web, factory, spawnProcess = spawn, graceMs = 10_000, stdout = process.stdout, stderr = process.stderr, signals = process }) {
+export function supervise({
+  web,
+  factory,
+  spawnProcess = spawn,
+  graceMs = 10_000,
+  stdout = process.stdout,
+  stderr = process.stderr,
+  signals = process,
+}) {
   const children = [];
   let stopping = false;
   let failure = 0;

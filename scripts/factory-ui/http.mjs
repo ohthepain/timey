@@ -855,7 +855,16 @@ export function createFactoryServer(service, options = {}) {
         return response.end(JSON.stringify({ error: gate.message }));
       }
       response.setHeader('X-Factory-Instance', server.instanceId);
-      await respond(service, request, response, token, server.address().port, accountFrameOrigin, gate.actionOrigin, hosted);
+      await respond(
+        service,
+        request,
+        response,
+        token,
+        server.address().port,
+        accountFrameOrigin,
+        gate.actionOrigin,
+        hosted
+      );
     } catch (error) {
       response.statusCode = 400;
       response.setHeader('Content-Type', 'application/json');

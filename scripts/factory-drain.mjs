@@ -72,7 +72,8 @@ async function main() {
   const originFlag = process.argv.indexOf('--origin');
   const origin = originFlag < 0 ? 'http://127.0.0.1:4317' : process.argv[originFlag + 1];
   const rootFlag = process.argv.indexOf('--project');
-  const root = rootFlag < 0 ? process.env.FACTORY_WORKSPACE || '/var/factory/workspace/project' : process.argv[rootFlag + 1];
+  const root =
+    rootFlag < 0 ? process.env.FACTORY_WORKSPACE || '/var/factory/workspace/project' : process.argv[rootFlag + 1];
   const cancelOnly = process.argv.includes('--cancel');
   if (cancelOnly) {
     const page = await fetch(origin + '/', { redirect: 'error' });

@@ -266,7 +266,17 @@ async function forceDeployment(options) {
     options.service,
     '--force-new-deployment',
   ]);
-  aws(['ecs', 'wait', 'services-stable', '--region', options.region, '--cluster', options.cluster, '--services', options.service]);
+  aws([
+    'ecs',
+    'wait',
+    'services-stable',
+    '--region',
+    options.region,
+    '--cluster',
+    options.cluster,
+    '--services',
+    options.service,
+  ]);
 }
 
 async function verifyPublic(options) {
@@ -283,7 +293,8 @@ function deployDependencies(options) {
     pushRevision: async () => {},
     drain: async (identity) => {
       const output = execute(options, identity, 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317');
-      if (!output.includes('drained ' + identity.taskArn)) return { ok: false, message: output || 'Factory drain failed.' };
+      if (!output.includes('drained ' + identity.taskArn))
+        return { ok: false, message: output || 'Factory drain failed.' };
       return { ok: true };
     },
     cancelDrain: async (identity) => {
@@ -305,7 +316,8 @@ function scaleDependencies(options) {
     taskIdentity: async () => runningTask(options),
     drain: async (identity) => {
       const output = execute(options, identity, 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317');
-      if (!output.includes('drained ' + identity.taskArn)) return { ok: false, message: output || 'Factory drain failed.' };
+      if (!output.includes('drained ' + identity.taskArn))
+        return { ok: false, message: output || 'Factory drain failed.' };
       return { ok: true };
     },
     cancelDrain: async (identity) => {
