@@ -38,7 +38,7 @@ function reviewIssue(service, workflow, { id, location }) {
     masterId,
     proposal: issue.state === 'needs-approval',
     killedBossBatch,
-    rewind: !killedBossBatch && needsRewind(service, issue, flow),
+    rewind: killedBossBatch ? !flow.discarded || Boolean(flow.discarding) : needsRewind(service, issue, flow),
   };
 }
 
@@ -120,19 +120,8 @@ async function deleteIssue(service, workflow, row, options) {
   );
   const issue = workflow.selected(row.id);
   requireThat(digest(issue.content) === row.reportBasis, 'The issue report changed. Review it again before deleting.');
-  if (row.killedBossBatch) {
+  if (row.killedBossBatch)
     requireThat(service.projectStores, 'The project Issue Store is required to delete a killed Boss batch.');
-    const result = await deleteRegisteredReport(
-      service.root,
-      issue,
-      'killed-boss-batch',
-      row.revision,
-      undefined,
-      options
-    );
-    options?.recordUploads(result);
-    return 'deleted';
-  }
   let revision = row.revision;
   if (row.rewind) {
     if (service.projectStores) await checkOpenDeletionBeforeRewind(service.projectStores, row, options);
@@ -141,9 +130,12 @@ async function deleteIssue(service, workflow, row, options) {
     requireThat(flow.revision === row.revision, 'This issue changed after review. Review it again before deleting.');
     revision = (await workflow.rewindIssueRun(issue, flow, { deleting: true })).revision;
   }
-  if (service.sharedIssues) return deletionPublication(service.sharedIssues.deleteProposal(issue));
-  const result = await deleteRegisteredReport(service.root, issue, 'open', revision, row.masterId, options);
+  if (service.sharedIssues && !row.killedBossBatch)
+    return deletionPublication(service.sharedIssues.deleteProposal(issue));
+  const purpose = row.killedBossBatch ? 'killed-boss-batch' : 'open';
+  const result = await deleteRegisteredReport(service.root, issue, purpose, revision, row.masterId, options);
   options?.recordUploads(result);
+  if (row.killedBossBatch) return 'deleted';
   const children = groupChildren(issue).map(({ id }) => id);
   if (children.length) await service.projectStores.refresh({ issueIds: children });
   if (row.masterId) workflow.pause(row.masterId, 'A deleted sub-issue was removed from the master.');

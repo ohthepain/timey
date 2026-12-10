@@ -1,3 +1,4 @@
+import { codexApiAuthentication } from './project-env.mjs';
 import { configuredCodexSettings } from './native-codex-settings.mjs';
 import { temporaryGrillingSkill } from './discussion-grilling.mjs';
 import { spawn } from 'node:child_process';
@@ -37,15 +38,20 @@ class DiscussionCodex extends CodexConnection {
     mkdirSync(this.files);
     mkdirSync(this.home, { mode: 0o700 });
   }
+  configureRuntime(authentication) {
+    const settings = { ...configuredCodexSettings(), ...(this.model ? { model: this.model } : {}) };
+    if (!authentication.args.length)
+      symlinkSync(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json'), join(this.home, 'auth.json'));
+    writeFileSync(join(this.home, 'config.toml'), configuration(settings, this.home, this.suppliedText), {
+      mode: 0o600,
+    });
+  }
   async connect() {
     try {
-      const settings = { ...configuredCodexSettings(), ...(this.model ? { model: this.model } : {}) };
-      symlinkSync(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json'), join(this.home, 'auth.json'));
-      writeFileSync(join(this.home, 'config.toml'), configuration(settings, this.home, this.suppliedText), {
-        mode: 0o600,
-      });
+      const authentication = codexApiAuthentication(this.root);
+      this.configureRuntime(authentication);
       const env = { PATH: process.env.PATH, HOME: homedir(), CODEX_HOME: this.home };
-      this.child = spawn('codex', ['app-server', '--listen', 'stdio://'], {
+      this.child = spawn('codex', [...authentication.args, 'app-server', '--listen', 'stdio://'], {
         cwd: this.cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -62,6 +68,7 @@ class DiscussionCodex extends CodexConnection {
         capabilities: { experimentalApi: Boolean(this.tools) },
       });
       this.send({ method: 'initialized' });
+      await authentication.authenticate((method, params) => this.call(method, params));
       return result;
     } catch {
       this.close();

@@ -17,8 +17,10 @@ preserves the batch and that confirming releases a stale Merge claim, retains
 the included issues and their contribution records, and shows the contributions
 waiting for the next queue drain. It repeats the request, checks that the next
 delivery cycle creates the successor, and opens its checkout at the saved tip.
-It also cancels and then confirms deletion of a killed batch issue with a dirty
-repair checkout and verifies that the member issue, branch, and repair file survive.
+It also cancels and then confirms **Cleanup and Delete** for a killed batch with
+a dirty checkout. A locked worktree blocks deletion and keeps the issue record.
+After unlocking it, the test verifies that Rewind removes the batch worktrees
+and final branch while preserving the member issue and its contribution branch.
 
 `node --test scripts/factory-postgres-usage.check.mjs` runs the PostgreSQL
 header monitor against a disposable PostgreSQL server. It checks read and write
@@ -79,8 +81,11 @@ both stored values. It saves the observations in
 and label with the opened issue before selection, after selection, and after
 reload. It checks keyboard focus, hover, queued Run and Merge slots, and live
 delivery of an integrated Boss contribution. Each Inbox row must expose a named
-link to its issue. The check saves the observed statuses, source commit and tree,
-and browser environment in `inbox-execution-status.json`.
+link to its issue. The PR repair check runs shared navigation, Investigate, and
+Inbox drag first. When earlier scenarios leave more rows in the Inbox, the
+status check uses **Show more…** to reveal the link. The check saves the observed
+statuses, source commit and tree, and browser environment in
+`inbox-execution-status.json`.
 
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
@@ -310,7 +315,7 @@ leaves the active scenario's duration and outcome empty if Verify stops it at
 the command deadline. A canceled GitHub job can prevent the upload. The first
 scenario offset measures browser-runner setup. GitHub job step timestamps
 provide additional job boundaries. See
-[Investigate's Actions reader](factory-ui.md#factory-github-app-credentials) for readback.
+[Investigate's Actions reader](factory-ui.md#factory-credentials) for readback.
 
 `node scripts/flow-browser.mjs --ci-part=1b --ai-providers --project-settings --boss-auto-restart --asset-storage`
 replays the Settings sequence. The Asset Storage check holds the first page from
@@ -1118,6 +1123,8 @@ processes, so nested Node suites cannot overwrite the outer suite's results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+The `flow-route-start-pause` repair check holds Request through the Start response
+and observes Work start and route pauses before checking the block order.
 The `boss-batch-queued-merge` repair check waits for the second Merge to report
 that it is queued before checking the saved queue and allowing the first Merge
 to finish.
@@ -1139,6 +1146,10 @@ During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
 focused checks.
+Focused Merge replays match each expected browser case against the scenario
+name after the `PASS browser scenario:` reporter prefix. The replay check for
+the Boss Inbox sequence verifies that all four selected cases are recorded as
+passing by name.
 For a version 2 record that needs a longer browser replay, set `timeoutMs` to
 an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
@@ -1758,14 +1769,16 @@ declared workspaces. If dependencies are missing or stale, it runs
 running verification. The block records the install output and stops if setup
 fails.
 
-When a fetched target changes the Boss batch lockfile, the pre-merge hook can
-reject the staged merge because the installed dependencies match the old lock.
-Merge checks the pending parents, issue branch, and staged tree before running
-the existing frozen install. It checks the same state again before retrying the
-commit once through the normal hooks. Candidate verification and protected
-delivery follow the commit. If the install fails or Merge cannot confirm the
-staged merge belongs to the attempt, it stops with the checkout and diagnostics
-retained.
+When a fetched target changes the lockfile during a Boss contribution or final
+batch Merge, the pre-merge hook can reject the staged merge because the installed
+dependencies match the old lock. Merge checks the pending parents, issue branch,
+and staged tree before running the frozen install. It checks the same state
+again before retrying the commit once through the normal hooks. When Retry finds
+a staged merge after a recorded lockfile mismatch, it also compares the index
+with a fresh Git merge of the same parents. If the batch branch advanced, Merge
+then synchronizes with the latest tip before verifying and delivering the
+candidate. An install failure or unrecognized staged tree leaves the checkout
+and diagnostics available for reconciliation.
 
 Before any verification command runs, the exporter checks the installed pnpm lock
 against the exported lock and requires dependencies for each declared workspace.
@@ -2278,8 +2291,9 @@ is removed. The attachment index maps the original reference to a retained
 file and SHA-256, with a reason for files that cannot be retained. Work uses the
 same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
-The Close revision view distinguishes local replay coverage from hosted CI and
-shows when no retained browser replay covers the delivered tree.
+In Close, expand a delivery revision, then expand **Evidence by revision** to
+see the local replays and hosted CI recorded for that commit and tree. The
+dialog shows when no retained browser replay covers the delivered tree.
 When the batch candidate shares a tree with the full-suite verification commit,
 Retro and Close prefer a replay on the batch candidate. They verify the results
 and log digests and retain the commit and tree recorded by the replay.
@@ -2310,11 +2324,17 @@ Close keeps the output and browser results with their commit, tree, and digests.
 If a check fails or cannot be verified, the issue stays open.
 
 Boss carries the child IDs, Work verdicts, and requested check bindings in the
-contribution receipt. The delivered Close checklist retains the source commit,
+contribution receipt. Expand an entry under **Integrated issues** in Close to
+see its receipt and proof details. The checklist retains the source commit,
 tree, attempt, evidence, and reason for each outstanding check. It also links
 back to the batch receipt and recorded repair. If a legacy receipt has an empty
 child list, Close can recover the IDs from retained group Work verdicts. Batch CI
 appears alongside the checklist at the revision it tested.
+
+When a contribution is already closed as **Fixed** for the same delivered commit
+and tree, batch Close shows that acceptance and skips a second confirmation for
+that contribution. Its proof verdicts remain visible, including any hosted or
+browser checks without a matching observation.
 
 For a focused or browser check that still needs a delivered replay, use the
 existing `live-proof authorize` and `live-proof attach` commands with

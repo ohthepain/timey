@@ -87,16 +87,18 @@ test('reconciling a stale local claim leaves a replacement remote claim intact',
 test('interrupted creation and release reconcile the exact remote claim', async (t) => {
   const { base, first, second } = fixture(t);
   const wrapper = join(base, 'git');
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const quotedGit = "'" + realGit.replaceAll("'", "'\\''") + "'";
   writeFileSync(
     wrapper,
     `#!/bin/sh
 if [ "$3" = push ]; then
   if [ "$TIMEY_TEST_PUSH_FAILURE" = after ]; then
-    "$TIMEY_TEST_REAL_GIT" "$@" || exit $?
+    ${quotedGit} "$@" || exit $?
   fi
   exit 92
 fi
-exec "$TIMEY_TEST_REAL_GIT" "$@"
+exec ${quotedGit} "$@"
 `,
     { mode: 0o700 }
   );
@@ -105,7 +107,6 @@ exec "$TIMEY_TEST_REAL_GIT" "$@"
       env: {
         ...process.env,
         PATH: base + ':' + process.env.PATH,
-        TIMEY_TEST_REAL_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
         TIMEY_TEST_PUSH_FAILURE: when,
       },
     });

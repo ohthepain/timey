@@ -252,9 +252,9 @@
         unsaved: true,
         ...(kind === 'postgres' && {
           schema: 'factory',
-          urlEnv: 'FACTORY_ISSUES_DB_URL',
-          userEnv: 'FACTORY_DB_USER',
-          passwordEnv: 'FACTORY_DB_PASSWORD',
+          urlEnv: 'FACTORY_STORAGE_POSTGRES_URL',
+          userEnv: 'FACTORY_STORAGE_POSTGRES_USER',
+          passwordEnv: 'FACTORY_STORAGE_POSTGRES_PASSWORD',
         }),
         ...(kind === 'dynamodb' && { table: '', regionEnv: 'AWS_REGION' }),
         ...(kind === 's3' && { bucketEnv: 'FACTORY_ARTIFACTS_BUCKET', regionEnv: 'FACTORY_ARTIFACTS_BUCKET_REGION' }),

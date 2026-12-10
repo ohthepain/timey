@@ -190,6 +190,8 @@ test('restart counts actual work once, blocks new work and waits for chats, perm
     assert.equal(playing.mode, 'running');
     assert.equal(playing.phase, 'draining');
     assert.equal(wakes, 0, 'Changing the saved mode must not dispatch work during a restart');
+    assert.doesNotThrow(() => control.allow('/api/flow-action', { action: 'destination-branches' }));
+    assert.throws(() => control.allow('/api/flow-action', { action: 'destination' }), /New work is paused/);
     assert.throws(() => control.allow('/api/start'), /New work is paused/);
     assert.throws(() => control.allow('/api/lifecycle-answer'), /New work is paused/);
     assert.throws(() => control.allow('/api/project-discuss-action', { action: 'send' }), /New work is paused/);

@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Legacy GitHub credentials and shared issue Git fixtures",
+  "expectedTests": [
+    "legacy GitHub credentials in .env and .issues are ignored after cutover",
+    "the App helper acknowledges an actual atomic Git transaction without exposing its token",
+    "interrupted creation and release reconcile the exact remote claim"
+  ],
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^(legacy GitHub credentials in \\.env and \\.issues are ignored after cutover|the App helper acknowledges an actual atomic Git transaction without exposing its token|interrupted creation and release reconcile the exact remote claim)$",
+    "scripts/factory-env.check.mjs",
+    "scripts/shared-issue-claims.check.mjs",
+    "scripts/shared-issue-atomic-archive.check.mjs"
+  ],
+  "source": {
+    "attemptId": "6797a29a-f000-4a58-a172-b9e3473f5b0a",
+    "checkout": "3f82d073be9b3c50287871a4304f797f4c9c387a",
+    "tree": "e39774aedf7cb1c9316eacd0763f10a296f906dc"
+  }
+}

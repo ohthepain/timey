@@ -56,12 +56,12 @@ test('Settings reads effective lifecycle labels and the real human-input adapter
 test('Settings projects secret references and availability without returning private material', (t) => {
   const service = fixture(t);
   writeFileSync(
-    join(service.root, '.issues/github-app.json'),
-    JSON.stringify({ appId: 42, installationId: 21, privateKey: 'private-secret-value', repository: 'example/project' })
+    join(service.root, '.env'),
+    'FACTORY_GITHUB_APP_ID=42\nFACTORY_GITHUB_APP_INSTALL_ID=21\nFACTORY_GITHUB_APP_PRIVATE_KEY=private-secret-value\n'
   );
   const view = readProjectSettingsOverview(service);
   assert.equal(view.git.configured, true);
-  assert.ok(view.git.references.some(({ name, available }) => name.endsWith('#privateKey') && available));
+  assert.ok(view.git.references.some(({ name, available }) => name === 'FACTORY_GITHUB_APP_PRIVATE_KEY' && available));
   assert.ok(!JSON.stringify(view).includes('private-secret-value'));
   assert.deepEqual(view.storage.providers, ['local', 'github']);
 });
@@ -125,8 +125,8 @@ test('Git connection tests report authentication and required permissions withou
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
   writeFileSync(
-    join(service.root, '.issues/github-app.json'),
-    JSON.stringify({ appId: 42, installationId: 21, privateKey, repository: 'example/project' })
+    join(service.root, '.env'),
+    `FACTORY_GITHUB_APP_ID=42\nFACTORY_GITHUB_APP_INSTALL_ID=21\nFACTORY_GITHUB_APP_PRIVATE_KEY=${JSON.stringify(privateKey)}\n`
   );
   const originalFetch = globalThis.fetch;
   t.after(() => {

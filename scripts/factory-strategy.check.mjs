@@ -2035,9 +2035,10 @@ test('installation credentials sign JWTs, restrict repository, share refresh and
 
 test('installation credentials can be loaded from server environment settings', (t) => {
   const names = [
-    'TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID',
-    'TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY',
-    'TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID',
+    'FACTORY_GITHUB_APP_ID',
+    'FACTORY_GITHUB_APP_PRIVATE_KEY',
+    'FACTORY_GITHUB_APP_INSTALL_ID',
+    'FACTORY_CREDENTIAL_PROJECT_ROOT',
   ];
   const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   t.after(() => {
@@ -2046,10 +2047,10 @@ test('installation credentials can be loaded from server environment settings', 
       else process.env[name] = previous[name];
     }
   });
-  process.env.TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID = '5';
-  process.env.TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY =
-    '-----BEGIN PRIVATE KEY-----\\nkey\\n-----END PRIVATE KEY-----';
-  process.env.TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID = '9';
+  process.env.FACTORY_CREDENTIAL_PROJECT_ROOT = '/tmp/project';
+  process.env.FACTORY_GITHUB_APP_ID = '5';
+  process.env.FACTORY_GITHUB_APP_PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\\nkey\\n-----END PRIVATE KEY-----';
+  process.env.FACTORY_GITHUB_APP_INSTALL_ID = '9';
   const credentials = githubAppCredentials('/tmp/project', 'fixture/timey');
   assert.equal(credentials.config.appId, 5);
   assert.equal(credentials.config.installationId, 9);

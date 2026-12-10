@@ -9,6 +9,7 @@ import { ensureIssueNumbers } from './issue-numbers.mjs';
 import { parse } from 'yaml';
 import { investigationReport } from './investigation-records.mjs';
 import { queueClaimPath, readQueueClaim } from './shared-issue-paths.mjs';
+import { factoryCredential } from './project-env.mjs';
 import { createSharedIssueGit, pushSharedIssueCommit } from './shared-issue-git.mjs';
 
 const numbersPath = '.issues/issue-numbers.json';
@@ -146,26 +147,29 @@ export function createSharedIssuePublication({
   assertPublicationTarget(direct, separateBranch, target);
   const directory = join(root, '.issues/shared-publication');
   const environment = cleanEnvironment();
-  const queueToken = environment.TIMEY_QUEUE_GITHUB_TOKEN;
-  delete environment.TIMEY_QUEUE_GITHUB_TOKEN;
   delete environment.GH_TOKEN;
   delete environment.GITHUB_TOKEN;
   Object.assign(environment, { GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' });
 
-  const githubEnvironment = { ...environment, GH_TOKEN: queueToken };
+  function githubCommand(args, options) {
+    const token = factoryCredential(root, 'FACTORY_GITHUB_QUEUE_PR_TOKEN');
+    requireThat(token, 'Configure FACTORY_GITHUB_QUEUE_PR_TOKEN for this project.');
+    return runGitHubCliSync(args, { ...options, env: { ...options.env, GH_TOKEN: token } }, repository);
+  }
 
   function command(program, args, { input, env = {} } = {}) {
+    const options = {
+      cwd: root,
+      encoding: 'utf8',
+      input,
+      env: { ...environment, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 30000,
+      maxBuffer: 8 * 1024 * 1024,
+    };
+    if (program === 'gh') return githubCommand(args, options);
     try {
-      const options = {
-        cwd: root,
-        encoding: 'utf8',
-        input,
-        env: { ...(program === 'gh' ? githubEnvironment : environment), ...env },
-        stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 30000,
-        maxBuffer: 8 * 1024 * 1024,
-      };
-      return program === 'gh' ? runGitHubCliSync(args, options, repository) : execFileSync(program, args, options);
+      return execFileSync(program, args, options);
     } catch (error) {
       throw Error(`Shared issue publication: ${program} ${args[0]} failed.`, { cause: error });
     }

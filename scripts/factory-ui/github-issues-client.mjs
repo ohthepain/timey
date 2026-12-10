@@ -1,13 +1,11 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 import { redactValue } from './activity.mjs';
-import { cleanEnvironment, requireThat } from './common.mjs';
+import { requireThat } from './common.mjs';
+import { factoryCredential } from './project-env.mjs';
 import { githubFetch } from './github-http.mjs';
 import { githubRunClaims } from './github-run-claim-transport.mjs';
 
 const apiOrigin = 'https://api.github.com';
-const gh = promisify(execFile);
 const incomplete = 'GitHub returned an incomplete issue response. Refresh and try again.';
 const deleteIssue = `mutation DeleteFactoryIssue($issueId: ID!) {
   deleteIssue(input: { issueId: $issueId }) { repository { nameWithOwner } }
@@ -22,19 +20,10 @@ const duplicateTargetResponse = z.object({
   errors: z.array(z.unknown()).max(0).optional(),
 });
 
-async function githubToken(root) {
-  try {
-    const { stdout } = await gh('gh', ['auth', 'token', '--hostname', 'github.com'], {
-      cwd: root,
-      env: { ...cleanEnvironment(), GH_DEBUG: '', GH_PROMPT_DISABLED: '1' },
-      timeout: 10000,
-    });
-    const token = stdout.trim();
-    requireThat(token, 'No GitHub token.');
-    return token;
-  } catch {
-    throw Error('Configure GH_TOKEN or sign in with gh auth login on the Factory server.');
-  }
+function githubToken(root) {
+  const token = factoryCredential(root, 'FACTORY_GITHUB_ISSUES_TOKEN');
+  requireThat(token, 'Configure FACTORY_GITHUB_ISSUES_TOKEN for this project.');
+  return token;
 }
 
 function positiveInteger(value) {

@@ -7,6 +7,7 @@ import { openFilesRecords } from './factory-ui/stores/providers/files.mjs';
 import { recordStore } from './factory-ui/stores/providers/records.mjs';
 import { writeBrowserEvidenceFixture } from './flow-browser-evidence-fixture.mjs';
 import { runFocusedBrowser } from './factory-ui/flow-browser-evidence.mjs';
+import { replayFocusedCommands } from './factory-ui/flow-focused-evidence.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -171,7 +172,7 @@ function fixture(t, options = {}) {
     };
     return executor.run({
       issue,
-      flow,
+      flow: { ...flow },
       block,
       attempt,
       definition: changes.definition,
@@ -1421,6 +1422,37 @@ test('Work checkout retry recreates a missing checkout for a saved issue branch'
   assert.equal(readFileSync(join(workspace.checkout, 'source.txt'), 'utf8'), 'Saved issue work.\n');
 });
 
+test('Work starts in the checkout it prepared after a discard', async (t) => {
+  const f = fixture(t);
+  f.flow.discarded = { id: '514d2b12-8508-4176-9b45-bfaf03e33ced' };
+
+  const { workspace } = await f.run('work');
+
+  assert.equal(workspace.branch, 'codex/issue-fixture-issue-restart-514d2b12');
+  assert.equal(f.calls.filter(({ method }) => method === 'workspace').length, 1);
+  assert.equal(f.calls.findLast(({ method }) => method === 'turn').cwd, workspace.checkout);
+});
+
+test('Work refuses a checkout that changes branches during dependency recovery', async (t) => {
+  const f = fixture(t, {
+    execute({ command, cwd }) {
+      assert.equal(command, 'pnpm');
+      execFileSync('git', ['-C', cwd, 'switch', '-c', 'unexpected-branch'], { stdio: 'pipe' });
+      mkdirSync(join(cwd, 'node_modules/.pnpm'), { recursive: true });
+      writeFileSync(join(cwd, 'node_modules/.pnpm/lock.yaml'), readFileSync(join(cwd, 'pnpm-lock.yaml')));
+    },
+  });
+  const { workspace } = await f.run('understand');
+  mkdirSync(join(workspace.checkout, '.issues/evidence'), { recursive: true });
+  writeFileSync(
+    join(workspace.checkout, '.issues/evidence/dependency-recovery.json'),
+    JSON.stringify({ status: 'blocked', retryLimit: 3, attempts: [] })
+  );
+
+  await assert.rejects(f.run('work', { continuing: true }), /checkout changed branches/);
+  assert.equal(f.calls.filter(({ method }) => method === 'turn').length, 1);
+});
+
 test('Work checkout retry reports the other worktree and preserves its dirty files and branch', async (t) => {
   const f = fixture(t);
   const { workspace } = await f.run('understand');
@@ -1748,6 +1780,44 @@ test('focused browser replay retains a hash-named attachment log', async (t) => 
   );
   assert.equal(result.files.find((file) => file.label === name)?.sha256, sha256);
   assert.equal(readFileSync(join(folder, name), 'utf8'), log);
+});
+
+test('Merge focused replay recognizes each passing browser scenario by name', async (t) => {
+  const { root, git } = fixture(t);
+  const candidate = { head: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+  const command = [
+    'node',
+    'scripts/flow-browser.mjs',
+    '--ci-part=1a',
+    '--project-navigation',
+    '--project-investigate',
+    '--inbox-flow',
+    '--inbox-execution-status',
+  ];
+  const expectedCases = [
+    'The shared Factory header keeps every project tab and relocated control usable',
+    'Investigate fills the workspace and restores the selected investigation after Discuss',
+    'Issue flow dates, statuses, folder ordering and block drag',
+    'Inbox and opened issue share execution and delivery status',
+  ];
+  const replays = replayFocusedCommands(
+    { signal: new AbortController().signal },
+    { checkout: root },
+    join(root, '.issues'),
+    candidate,
+    [[{ command, expectedCases }]],
+    async ({ command: tool, args, log }) => {
+      assert.deepEqual([tool, ...args], command);
+      writeFileSync(log, expectedCases.map((name) => `START ${name}\nPASS browser scenario: ${name}\n`).join(''));
+    },
+    { timing: { measure: (_name, _identity, run) => run() } }
+  );
+  const { value: replay } = await replays.next();
+  assert.deepEqual(
+    replay.caseResults,
+    expectedCases.map((name) => ({ name, passed: true }))
+  );
+  assert.equal(replay.exit, 0);
 });
 
 test('Work saves valid single-scenario evidence submitted in orderedBrowserReplay', async (t) => {

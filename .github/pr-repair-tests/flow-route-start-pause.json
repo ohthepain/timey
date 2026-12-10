@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "name": "flow-route-start-pause",
+  "command": [
+    "node",
+    "--test",
+    "--test-name-pattern=^issue route Start runs Update Branch without confirmation and Pause lets the active block finish$",
+    "scripts/flow.check.mjs"
+  ],
+  "expectedTests": ["issue route Start runs Update Branch without confirmation and Pause lets the active block finish"],
+  "source": {
+    "attemptId": "6797a29a-f000-4a58-a172-b9e3473f5b0a",
+    "checkout": "1fb86ac190e78eea4272860afc9e5a407fa112b8",
+    "tree": "97c8467a3565b779d7c52ec000aadc2be1391f8a"
+  }
+}

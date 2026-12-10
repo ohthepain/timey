@@ -18,7 +18,8 @@ function addRetro(flow, catalog) {
   const close = flow.blocks.find((block) => block.kind === 'close');
   const retro = makeBlock('retro', close ? [close.id] : [], false, catalog);
   retro.id = 'closure-retro';
-  flow.blocks.push(retro);
+  const cleanup = flow.blocks.findIndex((block) => block.kind === 'cleanup');
+  flow.blocks.splice(cleanup < 0 ? flow.blocks.length : cleanup, 0, retro);
   return retro;
 }
 

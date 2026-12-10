@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { githubIssuesClient } from './factory-ui/github-issues-client.mjs';
@@ -235,4 +238,28 @@ test('requires a remote read of the exact claim before reporting an acquisition'
   assert.deepEqual(await connect().readRunClaim('issue-42'), acquired);
   await api.releaseRunClaim('issue-42', acquired.oid);
   assert.equal(await connect().readRunClaim('issue-42'), null);
+});
+
+test('GitHub Issues require the project token even when gh has an ambient token', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-github-issues-token-'));
+  const inherited = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = 'ambient-fixture-token';
+  t.after(() => {
+    if (inherited === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = inherited;
+    rmSync(root, { recursive: true, force: true });
+  });
+  let calls = 0;
+  const api = githubIssuesClient(root, repository, {
+    async request(_url, options) {
+      calls++;
+      assert.equal(options.headers.Authorization, 'Bearer issues-fixture-token');
+      return page([]);
+    },
+  });
+  await assert.rejects(api.list(), /FACTORY_GITHUB_ISSUES_TOKEN/);
+  assert.equal(calls, 0);
+  writeFileSync(join(root, '.env'), 'FACTORY_GITHUB_ISSUES_TOKEN=issues-fixture-token\n');
+  assert.deepEqual(await api.list(), []);
+  assert.equal(calls, 1);
 });

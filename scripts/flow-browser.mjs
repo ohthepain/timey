@@ -2527,6 +2527,15 @@ try {
       ).click();
     };
     const select = page.locator('#destination-branch');
+    service.serverControl.pause();
+    try {
+      await openDestination();
+      await select.waitFor();
+      await select.locator('option[value="older"]').waitFor({ state: 'attached' });
+      await page.locator('#destination-dialog').getByRole('button', { name: 'Cancel' }).click();
+    } finally {
+      service.serverControl.play();
+    }
     await openDestination();
     await select.waitFor();
     assert.equal(await select.locator('option').first().textContent(), 'Follow starting branch');

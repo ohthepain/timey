@@ -15,10 +15,10 @@ locals {
     { name = "FACTORY_IMAGE_REVISION_FILE", value = "/opt/factory/factory-image-revision.json" },
   ] : []
   factory_secrets = var.factory_enabled ? [
-    { name = "TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID", valueFrom = aws_ssm_parameter.factory_github_app_id[0].arn },
-    { name = "TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID", valueFrom = aws_ssm_parameter.factory_github_install_id[0].arn },
-    { name = "TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY", valueFrom = aws_ssm_parameter.factory_github_private_key[0].arn },
-    { name = "OPENAI_API_KEY", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
+    { name = "FACTORY_GITHUB_APP_ID", valueFrom = aws_ssm_parameter.factory_github_app_id[0].arn },
+    { name = "FACTORY_GITHUB_APP_INSTALL_ID", valueFrom = aws_ssm_parameter.factory_github_install_id[0].arn },
+    { name = "FACTORY_GITHUB_APP_PRIVATE_KEY", valueFrom = aws_ssm_parameter.factory_github_private_key[0].arn },
+    { name = "FACTORY_OPENAI_API_KEY", valueFrom = aws_ssm_parameter.factory_openai_api_key[0].arn },
   ] : []
   factory_secret_arns = var.factory_enabled ? [
     aws_ssm_parameter.factory_github_app_id[0].arn,
@@ -36,7 +36,7 @@ locals {
 
 resource "aws_ssm_parameter" "factory_github_app_id" {
   count = var.factory_enabled ? 1 : 0
-  name  = "${local.ssm_prefix}/TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID"
+  name  = "${local.ssm_prefix}/FACTORY_GITHUB_APP_ID"
   type  = "SecureString"
   value = "replace-me"
   lifecycle {
@@ -46,7 +46,7 @@ resource "aws_ssm_parameter" "factory_github_app_id" {
 
 resource "aws_ssm_parameter" "factory_github_install_id" {
   count = var.factory_enabled ? 1 : 0
-  name  = "${local.ssm_prefix}/TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID"
+  name  = "${local.ssm_prefix}/FACTORY_GITHUB_APP_INSTALL_ID"
   type  = "SecureString"
   value = "replace-me"
   lifecycle {
@@ -56,7 +56,7 @@ resource "aws_ssm_parameter" "factory_github_install_id" {
 
 resource "aws_ssm_parameter" "factory_github_private_key" {
   count = var.factory_enabled ? 1 : 0
-  name  = "${local.ssm_prefix}/TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY"
+  name  = "${local.ssm_prefix}/FACTORY_GITHUB_APP_PRIVATE_KEY"
   type  = "SecureString"
   value = "replace-me"
   lifecycle {
@@ -66,7 +66,7 @@ resource "aws_ssm_parameter" "factory_github_private_key" {
 
 resource "aws_ssm_parameter" "factory_openai_api_key" {
   count = var.factory_enabled ? 1 : 0
-  name  = "${local.ssm_prefix}/OPENAI_API_KEY"
+  name  = "${local.ssm_prefix}/FACTORY_OPENAI_API_KEY"
   type  = "SecureString"
   value = "replace-me"
   lifecycle {

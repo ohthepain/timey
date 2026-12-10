@@ -58,6 +58,7 @@ function isChatRequest(path, input) {
 }
 function allowedWhilePaused(phase, path, input) {
   if (finishing.has(path)) return true;
+  if (path === '/api/flow-action' && input.action === 'destination-branches') return true;
   return phase === 'paused' && isChatRequest(path, input);
 }
 

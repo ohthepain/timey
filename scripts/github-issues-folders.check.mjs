@@ -12,6 +12,7 @@ import { groupChildren } from './factory-ui/issue-group.mjs';
 import { decideIssue, issueClosurePreview } from './factory-ui/issue-decision.mjs';
 import { reportMetadata, storedIssuePath, updateStoredIssueMetadata } from './factory-ui/issue-report-storage.mjs';
 import { gitFixture } from './git-fixture.mjs';
+import { githubRunClaimFixture } from './github-run-claim-fixture.mjs';
 
 const repository = 'fixture/project';
 const stamp = '2026-01-01T00:00:00.000Z';
@@ -30,6 +31,7 @@ function remoteFixture() {
   let lostCommentResponse;
   const writes = [];
   const client = {
+    ...githubRunClaimFixture(),
     async list() {
       if (listingError) throw Error(listingError);
       return structuredClone([...issues.values()]);
@@ -175,6 +177,7 @@ function fixture(t, remote, options = {}) {
     },
   });
   service.flows = flows;
+  service.decideIssue = (...args) => decideIssue(service, ...args);
   t.after(() => flows.close());
   for (const [folder, repo] of [
     ['GitHub Issues', repository],
@@ -275,6 +278,48 @@ test('closes the GitHub issue through the normal Factory decision', async (t) =>
   assert.equal(flows.selected(issueId).location, 'closed');
   assert.equal(flows.selected(issueId).closure.reason, 'cannot-reproduce');
   assert.deepEqual(await action('open-workflow', { number }), { issueId });
+});
+
+test('Factory Close leaves a claimed GitHub issue open and retries through Retro and Cleanup', async (t) => {
+  const remote = remoteFixture();
+  const { action, flows } = fixture(t, remote, {
+    async executor() {
+      return { summary: 'Retro finished.', result: { recommendations: [] } };
+    },
+  });
+  const { number, node_id: sourceId } = await remote.client.create({ title: 'Update the menu' });
+  const { issueId } = await action('open-workflow', { number });
+  const saved = () => flows.read(flows.selected(issueId));
+  const close = () =>
+    flows.closeWithReason({
+      issueId,
+      flowRevision: saved().revision,
+      ...issueClosurePreview(flows.service, flows.selected(issueId)),
+      reason: 'Could not reproduce.',
+      resolution: 'cannot-reproduce',
+      runClosureRetro: true,
+    });
+  const owner = await remote.client.acquireRunClaim(sourceId, { runId: 'original', runner: 'Other Factory' });
+
+  await assert.rejects(close, /GitHub issue claim is held by run original/);
+  assert.equal((await remote.client.get(number)).state, 'open');
+  assert.equal(flows.selected(issueId).closed, false);
+  assert.equal(saved().closing, undefined);
+  assert.deepEqual(await remote.client.readRunClaim(sourceId), owner);
+
+  await remote.client.releaseRunClaim(sourceId, owner.oid);
+  await close();
+  await waitFor(() => saved().closing?.complete && !flows.closureTasks.has(issueId));
+  assert.equal((await remote.client.get(number)).state, 'closed');
+  for (const kind of ['close', 'retro', 'cleanup'])
+    assert.equal(
+      saved()
+        .blocks.find((block) => block.kind === kind)
+        .attempts.at(-1)?.status,
+      'completed',
+      kind
+    );
+  assert.equal(await remote.client.readRunClaim(sourceId), null);
 });
 
 test('GitHub workflow uses fresh Start and Resume inputs, publishes one comment, and stops safely', async (t) => {

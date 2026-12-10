@@ -34,7 +34,9 @@ export async function recoverWorkerText(service, run, error, options = {}) {
     turnId,
     'Cannot identify the interrupted assignment turn. Reconcile its saved chat; no replacement was started.'
   );
-  const cli = options.connection || new CodexConnection({ command: service.codex.command, args: service.codex.args });
+  const cli =
+    options.connection ||
+    new CodexConnection({ root: service.root, command: service.codex.command, args: service.codex.args });
   const deadline = Date.now() + (options.waitMs ?? 900000);
   service.store.update(run, {
     summary: 'Connection lost. Checking the original worker turn; no replacement is being started.',

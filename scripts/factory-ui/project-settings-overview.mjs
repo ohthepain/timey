@@ -29,23 +29,6 @@ function json(root, path) {
   return value;
 }
 
-function privateKeyReference(config, file) {
-  if (config.privateKey) return { name: file + '#privateKey', available: true, source: file };
-  if (config.privateKeyPath)
-    return { name: config.privateKeyPath, available: existsSync(config.privateKeyPath), source: file };
-  return { name: file + '#privateKey', available: Boolean(config.privateKey), source: file };
-}
-
-function fileCredentialReferences(root) {
-  const file = '.issues/github-app.json';
-  const config = json(root, file);
-  return [
-    { name: file + '#appId', available: Boolean(config.appId), source: file },
-    { name: file + '#installationId', available: Boolean(config.installationId), source: file },
-    privateKeyReference(config, file),
-  ];
-}
-
 function environmentCredentialReferences(environment) {
   return githubAppEnvironmentKeys.map((name) => ({
     name,
@@ -58,13 +41,12 @@ function connectionView(root) {
   const { repository = null, remote = null, target = null } = json(root, '.issues/issue-delivery-config.json');
   const environment = githubAppEnvironment(root);
   const usesEnvironment = githubAppEnvironmentKeys.some((name) => environment[name]);
-  const references = usesEnvironment ? environmentCredentialReferences(environment) : fileCredentialReferences(root);
   return {
     repository,
     remote,
     target,
-    configured: usesEnvironment || existsSync(join(root, '.issues/github-app.json')),
-    references,
+    configured: usesEnvironment,
+    references: environmentCredentialReferences(environment),
     permissionsRequired,
   };
 }
@@ -156,7 +138,7 @@ async function testGitConnection(root) {
   try {
     const credentials = githubAppCredentials(root, view.repository);
     requireThat(credentials, 'Configure GitHub App credentials before testing its connection.');
-    const session = await credentials.session();
+    const session = await credentials.refresh();
     const response = await githubFetch(view.repository, `https://api.github.com/repos/${view.repository}`, {
       headers: {
         Authorization: 'Bearer ' + session.token,
