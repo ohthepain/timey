@@ -5,7 +5,14 @@ import { batchFinalBranch, usesBossBatches } from './boss-batches.mjs';
 import { bossContributionProof, bossContributionSnapshot, replayBossContributions } from './boss-batch-proof.mjs';
 import { retryFailedHostedJobs } from './boss-hosted-retry.mjs';
 import { recoverBossProof } from './boss-recovered-proof.mjs';
-import { bossSuiteInputs, readBossSuite, saveBossSuite } from './boss-local-suite.mjs';
+import {
+  bossCompatibilityInputs,
+  bossSuiteInputs,
+  readBossCompatibility,
+  readBossSuite,
+  saveBossCompatibility,
+  saveBossSuite,
+} from './boss-local-suite.mjs';
 import {
   batchProvider,
   batchRepairExpectation,
@@ -1518,13 +1525,40 @@ async function checkBossCompatibility(ctx, workspace, options, state) {
   const key = head + ':' + target;
   if (!state.batchFinal || state.bossCompatibility === key) return;
   requireBatchLineage(state.batchFinal, workspace, head);
-  const folder = join(state.folder, 'boss-compatibility-' + head + '-' + target);
-  const evidence = await measureMergeSuite(state, 'boss-compatibility', () =>
-    verifyBossCompatibility(ctx, { ...workspace, base: target }, folder, options)
-  ).catch(markBatchCompatibilityFailure);
-  requireCleanCandidate(workspace, head);
-  state.evidence.push(...evidence);
+  const scope = bossVerificationScope(ctx, state);
+  const inputs = bossCompatibilityInputs(workspace, state.candidate, scope);
+  const saved = readBossCompatibility(workspace, inputs, bossVerificationAttempts(ctx));
+  if (saved) {
+    requireCleanCandidate(workspace, head);
+    recordBossCompatibilityReuse(ctx, state, saved);
+  } else {
+    const folder = join(state.folder, 'boss-compatibility-' + head + '-' + target);
+    const evidence = await measureMergeSuite(state, 'boss-compatibility', () =>
+      verifyBossCompatibility(ctx, { ...workspace, base: target }, folder, options)
+    ).catch(markBatchCompatibilityFailure);
+    requireCleanCandidate(workspace, head);
+    retainBossCompatibility(ctx, workspace, state.candidate, inputs, evidence);
+    state.evidence.push(...evidence);
+  }
   state.bossCompatibility = key;
+}
+
+function retainBossCompatibility(ctx, workspace, candidate, inputs, evidence) {
+  if (!inputs) return;
+  const current = bossCompatibilityInputs(workspace, candidate, inputs.scope);
+  if (JSON.stringify(inputs) === JSON.stringify(current))
+    saveBossCompatibility(workspace, inputs, ctx.attempt.id, evidence);
+}
+
+function recordBossCompatibilityReuse(ctx, state, { report, attempt }) {
+  const original = { ...report, key: 'report', label: 'Original Boss compatibility summary' };
+  state.evidence.push(original);
+  state.timing.mark('boss-compatibility-reused', {
+    ...timingOf(state.candidate),
+    fromAttemptId: attempt,
+    evidence: [original],
+  });
+  ctx.onProgress('Reusing the completed Boss compatibility checks.\n', true);
 }
 
 function markBatchCompatibilityFailure(error) {
@@ -1587,18 +1621,20 @@ function saveCurrentBossSuite(ctx, workspace, state, inputs, evidence) {
 }
 
 function currentBossSuiteInputs(ctx, workspace, state) {
-  if (state.batchFinal)
-    return bossSuiteInputs(workspace, state.candidate, [
-      state.repository,
-      state.batchFinal.id,
-      state.workspaceBranch,
-      deliveryTarget(ctx.flow).branch,
-    ]);
+  if (state.batchFinal) return bossSuiteInputs(workspace, state.candidate, bossVerificationScope(ctx, state));
+}
+
+function bossVerificationScope(ctx, state) {
+  return [state.repository, state.batchFinal.id, state.workspaceBranch, deliveryTarget(ctx.flow).branch];
+}
+
+function bossVerificationAttempts(ctx) {
+  const active = ctx.block.attempts.filter(({ invalidatedAt }) => !invalidatedAt).map(({ id }) => id);
+  return [...active, ctx.attempt.id];
 }
 
 function reuseBossSuite(ctx, workspace, state, inputs, folder) {
-  const active = ctx.block.attempts.filter(({ invalidatedAt }) => !invalidatedAt).map(({ id }) => id);
-  const attempts = [...active, ctx.attempt.id];
+  const attempts = bossVerificationAttempts(ctx);
   const { head } = state.candidate;
   const repair = state.batchRepairSource;
   const sources = repair?.head === head ? [head, repair.prepared] : [head];
