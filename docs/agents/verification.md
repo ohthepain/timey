@@ -1,5 +1,10 @@
 # Verification
 
+`node --test scripts/factory-remote-mcp.check.mjs` uses an authenticated MCP
+client and a disposable Factory project. It checks the issue lifecycle against
+Factory’s browser API, verifies waiting decisions and blockers, and checks
+that unauthorized clients cannot read or create issues.
+
 `node scripts/flow-browser.mjs --boss-batch-included-issues` exercises the
 batch membership controls in a disposable Factory project. It drags an issue
 onto an open batch, cancels and then confirms removal, and checks that the issue

@@ -69,7 +69,7 @@ resource "aws_ecs_task_definition" "app" {
       { name = "SMTP_PORT", value = tostring(var.smtp_port) },
       { name = "SMTP_FROM", value = var.smtp_from },
       { name = "SMTP_SECURE", value = var.smtp_secure ? "true" : "false" },
-    ], local.factory_environment)
+    ], local.factory_environment, local.factory_mcp_environment)
     secrets = concat([
       { name = "AUTH_DATABASE_URL", valueFrom = aws_ssm_parameter.auth_database_url.arn },
       { name = "DATABASE_URL", valueFrom = aws_ssm_parameter.domain_database_url.arn },

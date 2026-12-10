@@ -151,3 +151,34 @@ scripts/test-database-provisioning.sh
 Keep that init in its own data directory. Running it in `terraform/.terraform` clears the S3 backend, and the next plan then stops until `terraform init -reconfigure -backend-config=backend.hcl`.
 
 Those checks do not prove that a listener priority is free, that the certificate and DNS exist, or that the current shared state matches this configuration.
+
+## Enable Factory MCP on staging
+
+Factory exposes Streamable HTTP at `https://staging.factoryfresh.org/mcp`.
+The staging listener forwards this path and its OAuth protected-resource
+metadata to the existing Factory task. The Factory browser keeps its own
+hostname and ALB sign-in.
+
+1. Configure an OAuth authorization server that advertises its metadata,
+   supports Authorization Code with PKCE for interactive clients, and issues
+   signed `at+jwt` access tokens. Set the token audience to
+   `https://staging.factoryfresh.org/mcp`. Register the intended MCP client
+   with the authorization server according to its client setup.
+2. Set `factory_mcp` in the staging Terraform inputs. Use the issuer and its
+   HTTPS JWKS URL. Map each authorized issuer subject to an existing
+   `factory_operator_subjects` entry. Choose an unused listener priority
+   lower than the app and Factory rule numbers.
+3. Ensure the shared listener has an ACM certificate for
+   `staging.factoryfresh.org`. Set `factory_mcp.certificate` if this state
+   needs to attach one. Apply staging Terraform and deploy the candidate
+   through the existing staging delivery process.
+4. Connect an authenticated Streamable HTTP client. Check the workflow on a
+   disposable issue. Compare the MCP results with Factory's issue view and
+   storage lists. Verify that calls with no token and calls from a signed-in
+   subject outside the operator mapping are rejected.
+
+Use a stable `requestId` for issue creation and reuse it after an uncertain
+response. Query `issues_list` with the issue ID to get the current revision,
+report basis, and closure reasons. Use `issue_status` for on-demand execution
+state. Factory still owns decisions such as approvals and exceptions for
+outstanding closure proof. MCP marks write tools for client confirmation.
