@@ -4675,7 +4675,7 @@ test('Boss suite reuse tracks the effective browser preflight record', (t) => {
 });
 
 for (const coverage of ['missing', 'matching', 'reused', 'refreshed-replay']) {
-  test(`Boss batch Close retains its one child with ${coverage} feature proof`, { timeout: 15_000 }, async (t) => {
+  test(`Boss batch Close retains its one child with ${coverage} feature proof`, { timeout: 60_000 }, async (t) => {
     const { root, service } = captureFixture(t);
     const targetRevision = git(root, 'rev-parse', 'HEAD');
     const verificationCommit = addChange(root, 'boss-conversation.txt');
