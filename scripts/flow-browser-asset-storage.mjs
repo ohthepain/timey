@@ -70,9 +70,10 @@ function mockS3({ objects, copy }) {
   ]);
   const handlers = {
     HeadObjectCommand(contents, { Key }) {
-      const { Size, ContentType, disappearsAfterListing } = contents.get(Key);
-      if (disappearsAfterListing) throw Object.assign(Error('Object removed during listing'), { name: 'NotFound' });
-      return { ContentLength: Size, ContentType };
+      const object = contents.get(Key);
+      if (!object || object.disappearsAfterListing)
+        throw Object.assign(Error('Missing fixture object'), { name: 'NotFound' });
+      return { ContentLength: object.Size, ContentType: object.ContentType };
     },
     ListObjectsV2Command(contents, { Prefix, ContinuationToken }) {
       return listObjects(contents, Prefix, ContinuationToken);

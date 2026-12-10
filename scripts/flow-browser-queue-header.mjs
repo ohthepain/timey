@@ -257,7 +257,7 @@ export async function queueHeaderBrowserChecks({ page, service, project, screens
 
     assert.ok(await strip.evaluate((element) => element.scrollLeft > 0));
     await page.reload();
-    await strip.getByText('Waiting for Run slot', { exact: true }).waitFor();
+    await updatedTile.getByText('Waiting for Run slot', { exact: true }).waitFor();
     assert.equal(await strip.evaluate((element) => element.scrollLeft), 0);
     const refreshed = verifyOutlines(await queueRows(strip));
     assert.deepEqual(refreshed, light);

@@ -120,7 +120,10 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
   assert.equal(await page.locator('#close-with-reason').isVisible(), true);
   assert.equal(await page.locator('#close-with-reason').isEnabled(), true);
   await page.locator('[data-block="request"]').click();
-  assert.equal(await page.locator('#request-form textarea').isDisabled(), true);
+  const request = page.locator('#request-form');
+  for (const name of ['Your words', 'Expected behavior (optional)', 'Observable check (optional)']) {
+    assert.equal(await request.getByRole('textbox', { name, exact: true }).isDisabled(), true);
+  }
   await page.locator('[data-block="merge"]').click();
   assert.equal(await page.locator('#run-block').isVisible(), false);
   assert.equal(await page.locator('[data-action="refresh-definition"]').isDisabled(), true);
@@ -175,13 +178,13 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
     after.blocks.find((block) => block.kind === 'merge').attempts,
     saved.blocks.find((block) => block.kind === 'merge').attempts
   );
-  assert.equal(await page.locator('#reopen-issue').isVisible(), true);
-  const reopen = await page.request.post('/api/issue-decision', {
-    headers: { Origin: new URL(page.url()).origin, 'X-Factory-Action': 'manual' },
-    data: { issueId: id, kind: 'reopen' },
-  });
-  assert.equal(reopen.ok(), false);
-  assert.match(JSON.stringify(await reopen.json()), /merged.*read.only/i);
+  observations.delete(id);
+  await page.getByRole('button', { name: 'Reopen', exact: true }).click();
+  await poll(() => !flows.selected(id).closed, Boolean, 'Merged issue did not reopen.');
+  const reopened = flows.read(flows.selected(id));
+  assert.ok(reopened.reopen?.id);
+  assert.equal(reopened.pastDeliveries.at(-1).destination.url, pr.url);
+  assert.equal(reopened.destination, undefined);
   writeFileSync(
     join(output, 'merged-issue-readonly.json'),
     JSON.stringify(
@@ -197,7 +200,7 @@ async function checkResolution({ page, project, flows, screenshot, output, poll 
         httpMutationsRejected: true,
         bulkPreservedOtherIssue: true,
         closedWithReason: true,
-        reopenBlocked: true,
+        reopenedWithDeliveryHistory: true,
       },
       null,
       2
@@ -223,8 +226,8 @@ async function requireExistingProof({ page, proof, proofText, id, flows }) {
     await page.locator('#close-with-reason').click();
     await dialog.locator('#closure-reason').selectOption('fixed');
     await dialog.getByRole('button', { name: 'Close issue', exact: true }).click();
-    await dialog.getByText(error).waitFor();
-    await dialog.locator('#cancel-issue-closure').click();
+    await page.locator('#error-banner').getByText(error).waitFor();
+    await dialog.waitFor({ state: 'hidden' });
     assert.equal(flows.selected(id).closed, false);
     writeFileSync(proof, proofText);
     await page.reload();
@@ -392,7 +395,11 @@ async function closeDirectly({ page, flows, poll }, id, reason) {
   await dialog.locator('#closure-reason').selectOption(reason);
   await dialog.getByRole('button', { name: 'Close issue', exact: true }).click();
   await dialog.waitFor({ state: 'hidden' });
-  assert.equal(flows.selected(id).closure.reason, reason);
+  await poll(
+    () => flows.selected(id).closure?.reason,
+    (saved) => saved === reason,
+    'Direct closure was not saved.'
+  );
   await poll(() => !flows.closureBusy(id), Boolean, 'Direct closure cleanup did not finish.');
 }
 

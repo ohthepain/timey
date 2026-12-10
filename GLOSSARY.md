@@ -541,8 +541,8 @@ output; the inspector shows inputs before read-only latest outputs.
 An issue whose PR has a successful Merge receipt or a retained GitHub merge
 observation. Its issue settings and work flow are read-only, including historical
 attempts and block definitions. Close and its Retro/Cleanup sequence remain
-available. Restarting work requires a future reopen operation; merged-issue
-reopening is deferred. See [ADR 0020](docs/adr/0020-freeze-merged-issues.md).
+available. Reopening after closure preserves the previous delivery and prepares a new
+implementation cycle. See [ADR 0020](docs/adr/0020-freeze-merged-issues.md).
 
 **Request block**:
 The required first block and owner of Your words, the reporter's confirmed type,
