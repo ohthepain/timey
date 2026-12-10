@@ -79,8 +79,11 @@ both stored values. It saves the observations in
 and label with the opened issue before selection, after selection, and after
 reload. It checks keyboard focus, hover, queued Run and Merge slots, and live
 delivery of an integrated Boss contribution. Each Inbox row must expose a named
-link to its issue. The check saves the observed statuses, source commit and tree,
-and browser environment in `inbox-execution-status.json`.
+link to its issue. The PR repair check runs shared navigation, Investigate, and
+Inbox drag first. When earlier scenarios leave more rows in the Inbox, the
+status check uses **Show more…** to reveal the link. The check saves the observed
+statuses, source commit and tree, and browser environment in
+`inbox-execution-status.json`.
 
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and

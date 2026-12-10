@@ -58,6 +58,19 @@ function rowSelector({ id }) {
   return '#open-issues [data-issue="' + id + '"]';
 }
 
+async function revealInboxRow(page, fixture) {
+  const row = page.locator(rowSelector(fixture));
+  await row.waitFor({ state: 'attached' });
+  if (!(await row.isVisible())) {
+    const list = page
+      .locator('#open-issues [data-sidebar-list-region]')
+      .filter({ has: page.locator(`[data-issue="${fixture.id}"]`) });
+    await list.getByRole('button', { name: 'Show more…', exact: true }).click();
+  }
+  await row.waitFor();
+  return row;
+}
+
 async function readIcon(page, scope, status) {
   const selector = scope + ' [data-execution-status="' + status + '"] svg';
   const observation = await page.waitForFunction(
@@ -79,7 +92,7 @@ async function checkPair(page, fixture) {
   const heading = '#issue-execution-status';
   await page.locator(heading).getByText(fixture.label, { exact: true }).waitFor();
   const selector = rowSelector(fixture);
-  const row = page.locator(selector);
+  const row = await revealInboxRow(page, fixture);
   const icon = await readIcon(page, selector, fixture.status);
   assert.equal(await row.getByRole('tooltip', { includeHidden: true }).textContent(), fixture.label);
   assert.deepEqual(await readIcon(page, heading, fixture.status), icon);
@@ -103,7 +116,7 @@ async function checkHoverAndFocus(page, row, { status, label }) {
 async function checkSelection(page, fixture) {
   await page.goto('/');
   const selector = rowSelector(fixture);
-  const row = page.locator(selector);
+  const row = await revealInboxRow(page, fixture);
   const before = await readIcon(page, selector, fixture.status);
   const queueTile = page.locator(`#factory-queue-strip [data-queue-issue="${fixture.id}"]`);
   const queued = ['run', 'merge', 'implemented-merge'].includes(fixture.name);
