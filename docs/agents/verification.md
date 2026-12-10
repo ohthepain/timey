@@ -841,11 +841,12 @@ Use `pnpm run test:folder-settings:browser` for the isolated folder settings,
 repair, search, grouping eligibility, and selected Open or Closed bulk actions.
 The fixture injects AI responses and execution, and uses disposable reports.
 The aggregate factory and browser scripts include these checks.
-Run `node scripts/flow-browser.mjs --sidebar-scroll` to check that Local notes
-and two issue folders resize and scroll independently at desktop and narrow
-widths. The fixture loads real notes and issues, restores their heights in a
-fresh browser context, and checks that the column's width handle still works.
-It retains screenshots and `sidebar-scroll.json`.
+Run `node scripts/flow-browser.mjs --sidebar-scroll` to check both scroll modes
+in two issue folders at desktop and narrow widths. The fixture checks the
+default toggle styling, whole-column scrolling, repeated **Show more…** reveals,
+pointer resizing, and distinct settings and heights after refresh. It retains
+screenshots and `sidebar-scroll.json`. The `--project-discuss` scenario checks
+that enabling list scrolling still works alongside the Chats disclosure.
 For the isolated investigation follow-up review, run
 `node scripts/flow-browser.mjs --investigation-followups`.
 `node --test scripts/flow-followups.check.mjs` checks reviewed creation, lineage,
