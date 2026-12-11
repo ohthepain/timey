@@ -186,8 +186,12 @@ the placement of each time opposite its sender icon. They save
 
 `node scripts/flow-browser.mjs --issue-annotations` checks both sides of an
 issue dependency and review hold, their reference counts, and clearing those
-references. It waits for the live issue snapshot before counting Blocked badges
-in the issue heading, sidebar, and master’s group. It records a version
+references. It checks that Enter opens Annotations and Home returns to Request
+on an attached sub-issue. The `flow-investigation-after-annotations` PR repair
+check runs the annotation scenario before the investigation flows and reports
+each result by name. The annotation scenario waits for the live issue snapshot
+before counting Blocked badges in the issue heading, sidebar, and master’s group.
+It records a version
 requirement on an old runner, after restarting at the same revision, and on a
 runner at the required revision. The check uses
 disposable Factory processes and retains the observations in
