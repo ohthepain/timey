@@ -772,7 +772,11 @@ function closureReplayFixture(f, children, verdicts, command) {
       command,
       exit: 0,
       log: retain('browser.log', 'Browser check passed.'),
-      results: retain('browser.json', { passed: true, candidate: { revision: head, tree, clean: true } }),
+      results: retain('browser.json', {
+        passed: true,
+        candidate: { revision: head, tree, clean: true },
+        results: [{ name: 'Close child checks', passed: true }],
+      }),
       children: children.map(({ id }) => ({ id, attemptId: work.id, checks: [command], shared: false })),
     },
   };
@@ -1289,7 +1293,11 @@ test('Close after Boss batch delivery keeps CI and browser proof on their observ
     command: ['node', 'scripts/flow-browser.mjs', '--project-discuss-disposition'],
     exit: 0,
     log: retain('browser.log', 'Focused replay passed.'),
-    results: retain('results.json', { passed: true, candidate: { revision: head, tree, clean: true } }),
+    results: retain('results.json', {
+      passed: true,
+      candidate: { revision: head, tree, clean: true },
+      results: [{ name: 'Project discussion', passed: true }],
+    }),
   };
   result.deliveryReceipt = retain('receipt.json', { candidate: testedIssueCandidate, browser, checks });
   await f.close();
@@ -1422,7 +1430,7 @@ function bossFinalCI(f, target, tested, delivered, conclusion) {
   return provider;
 }
 
-function bossCloseRevisions(f, target, replay) {
+function bossCloseRevisions(f, target, replay, repairedBatch) {
   const { head, tree } = f.ctx.flow.blocks[0].attempts[0].result;
   const contribution = f.source.git('commit-tree', tree, '-p', head, '-m', 'Integrate contribution');
   writeFileSync(join(f.source.root, 'batch.js'), 'export const batch = true;\n');
@@ -1439,7 +1447,17 @@ function bossCloseRevisions(f, target, replay) {
     f.source.git('add', 'pnpm-lock.yaml', '.gitignore');
   }
   const deliveredTree = f.source.git('write-tree');
-  const batchHead = f.source.git('commit-tree', deliveredTree, '-p', contribution, '-m', 'Verify batch candidate');
+  const verificationCommit = repairedBatch
+    ? f.source.git('commit-tree', deliveredTree, '-p', contribution, '-m', 'Verify repaired candidate')
+    : undefined;
+  const parents = [contribution, ...[verificationCommit].filter(Boolean)];
+  const batchHead = f.source.git(
+    'commit-tree',
+    deliveredTree,
+    ...parents.flatMap((parent) => ['-p', parent]),
+    '-m',
+    'Assemble batch'
+  );
   const delivered = f.source.git('commit-tree', deliveredTree, '-p', batchHead, '-m', 'Deliver batch');
   const directory = join(realpathSync(f.root), '.issues', 'issue-work');
   mkdirSync(directory);
@@ -1455,17 +1473,19 @@ function bossCloseRevisions(f, target, replay) {
     checkout,
     candidate: { commit: head, tree },
     delivered: { commit: delivered, tree: deliveredTree },
-    tested: { commit: batchHead, tree: deliveredTree, parents: [contribution] },
+    tested: { commit: batchHead, tree: deliveredTree, parents, ...(verificationCommit && { verificationCommit }) },
   };
 }
 
+function retainBossCloseFile(f, name, value) {
+  const path = join(f.folder, name);
+  const bytes = typeof value === 'string' ? value : JSON.stringify(value);
+  writeFileSync(path, bytes);
+  return { path, sha256: digest(bytes) };
+}
+
 function bossFocusedReceipts(f, { candidate, delivered, tested }, proof, browserProof) {
-  const keep = (name, value) => {
-    const path = join(f.folder, name);
-    const bytes = typeof value === 'string' ? value : JSON.stringify(value);
-    writeFileSync(path, bytes);
-    return { path, sha256: digest(bytes) };
-  };
+  const keep = (name, value) => retainBossCloseFile(f, name, value);
   const replay = (source, index, exit = 0) => ({
     candidate: { head: source.commit, tree: source.tree },
     command: bossWorkCommands[index],
@@ -1480,10 +1500,14 @@ function bossFocusedReceipts(f, { candidate, delivered, tested }, proof, browser
     'wrong identity': () => replay({ commit: candidate.commit, tree: delivered.tree }, 1),
     passed: () => replay(tested, 1),
   }[proof]?.();
+  const priorBrowser = tested.verificationCommit
+    ? bossFixtureBrowserProof((name, value) => keep('contribution-' + name, value), candidate, 'passed')
+    : undefined;
   const contribution = keep('boss-receipt.json', {
     candidate,
     checks: [{ name: 'test', conclusion: 'SUCCESS' }],
     focusedReplays: [...contributionProof, exact, ...[!browserProof && second].filter(Boolean)],
+    browser: priorBrowser,
   });
   if (!browserProof) return { contribution };
   const browser = bossFixtureBrowserProof(keep, tested, browserProof);
@@ -1528,7 +1552,17 @@ function retainBossBatchReceipt(f, merge, revisions, deliveryReceipt) {
 
 async function bossIndividualClose(
   t,
-  { proof, route = 'manual', conclusion = 'SUCCESS', childProof, noArtifact, browserProof, declaration, replay }
+  {
+    proof,
+    route = 'manual',
+    conclusion = 'SUCCESS',
+    childProof,
+    noArtifact,
+    browserProof,
+    declaration,
+    replay,
+    repairedBatch,
+  }
 ) {
   const f = fixture(t);
   f.edit((metadata) => {
@@ -1537,7 +1571,7 @@ async function bossIndividualClose(
   });
   const id = f.ctx.issue.id;
   const target = 'number_2';
-  const revisions = bossCloseRevisions(f, target, replay);
+  const revisions = bossCloseRevisions(f, target, replay, repairedBatch);
   const { candidate, delivered, tested, checkout } = revisions;
   const provider = bossFinalCI(f, target, tested, delivered.commit, conclusion);
   const flows = createIssueFlows(f.service, {
@@ -1610,7 +1644,7 @@ async function bossIndividualClose(
     ...(route === 'without revision' ? {} : { flowRevision: saved.revision }),
   };
   assert.equal(await flows.issueResolved(flows.selected(id)), true);
-  return { f, flows, id, input, revisions, batch };
+  return { f, flows, id, input, revisions, batch, merge };
 }
 
 async function assertBossIssueRemainsOpen({ f, flows, id, revisions }) {
@@ -1679,6 +1713,99 @@ test('Boss individual Fixed requires observed browser coverage on a verified sam
   const { f, input } = fixture;
   await assert.rejects(decideIssueAndCleanup(f.service, input), /--boss-close-fixture/);
   await assertBossIssueRemainsOpen(fixture);
+});
+
+function retainRepairedBatchReplay({ f, merge, revisions }, variant) {
+  const { candidate, tested, delivered } = revisions;
+  const source = {
+    commit:
+      variant === 'unrelated commit'
+        ? f.source.git('commit-tree', tested.tree, '-m', 'Unrelated revision')
+        : variant === 'verification commit'
+          ? tested.verificationCommit
+          : tested.commit,
+    tree: variant === 'wrong tree' ? candidate.tree : tested.tree,
+  };
+  const keep = (name, value) => retainBossCloseFile(f, name, value);
+  const browser = bossFixtureBrowserProof(keep, source, 'passed');
+  if (variant === 'failed replay') browser.exit = 1;
+  if (variant === 'dirty checkout') {
+    const observed = JSON.parse(readFileSync(browser.results.path, 'utf8'));
+    observed.candidate.clean = false;
+    browser.results = keep('boss-browser-results.json', observed);
+  }
+  if (variant === 'missing results') rmSync(browser.results.path);
+  if (variant === 'missing log') rmSync(browser.log.path);
+  if (variant === 'altered results') writeFileSync(browser.results.path, '{}');
+  const receipt = keep('final-batch-receipt.json', {
+    candidate: { commit: tested.commit, tree: tested.tree },
+    delivered,
+    fullSuite: { tested, merge: delivered },
+    browserReplays: [browser],
+  });
+  if (variant === 'altered receipt') writeFileSync(receipt.path, '{}');
+  retainBossBatchReceipt(f, merge, revisions, receipt);
+  return { source, browser };
+}
+
+function assertRepairedBatchReplay(record, { source, browser }, { merge, revisions }) {
+  const { candidate, tested, delivered } = revisions;
+  assert.notEqual(candidate.tree, delivered.tree);
+  assert.equal(new Set([tested.commit, tested.verificationCommit, delivered.commit]).size, 3);
+  assert.deepEqual(record.browser.candidate, { head: source.commit, tree: source.tree });
+  assert.equal(record.browser.scope, 'boss-batch');
+  assert.deepEqual(record.browser.scenarios, browser.scenarios);
+  assert.equal(record.batchCI.candidate.commit, tested.commit);
+  assert.equal(record.proofRevisions.revisions.verificationCandidate.commit, tested.verificationCommit);
+  const row = record.proofRevisions.items.find(({ id }) => id === browser.results.sha256);
+  assert.equal(row.scope, 'boss-batch');
+  assert.equal(row.status, 'passed');
+  assert.deepEqual(row.source, source);
+  assert.deepEqual(row.scenarios, browser.scenarios);
+  assert.equal(record.proofRevisions.deliveryReplayGap, undefined);
+  for (const key of ['results', 'log']) {
+    const file = record.browser[key];
+    assert.equal(file.issueId, merge.batch.issue);
+    assert.equal(file.sha256, browser[key].sha256);
+    assert.equal(digest(readFileSync(file.path)), file.sha256);
+  }
+}
+
+test('Boss individual Close retains only verified browser proof on the repaired batch tree', async (t) => {
+  const variants = [
+    'batch candidate',
+    'verification commit',
+    'wrong tree',
+    'unrelated commit',
+    'failed replay',
+    'dirty checkout',
+    'missing results',
+    'missing log',
+    'altered results',
+    'altered receipt',
+  ];
+  for (const variant of variants) {
+    await t.test(variant, async (t) => {
+      const fixture = await bossIndividualClose(t, { proof: 'passed', repairedBatch: true });
+      const { f, flows, id, input } = fixture;
+      const retained = retainRepairedBatchReplay(fixture, variant);
+      await decideIssueAndCleanup(f.service, input);
+      await flows.closureTasks.get(id);
+      const [closed] = readQueue(f.root, { location: 'closed', issueId: id }).issues;
+      const file = closed.accepted_result.evidence.find(({ source }) => basename(source) === 'merged-delivery.json');
+      const record = JSON.parse(readFileSync(file.path, 'utf8'));
+      if (['batch candidate', 'verification commit'].includes(variant)) {
+        assertRepairedBatchReplay(record, retained, fixture);
+      } else {
+        assert.equal(Boolean(record.browser), false);
+        assert.match(record.proofRevisions.deliveryReplayGap, /No retained passing browser replay/);
+        assert.equal(
+          record.proofRevisions.items.some(({ finalCandidate }) => finalCandidate),
+          false
+        );
+      }
+    });
+  }
 });
 
 function bossCloseReplayExecutor(calls, output) {

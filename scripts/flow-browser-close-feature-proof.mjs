@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { digest, git } from './factory-ui/common.mjs';
+import { batchCloseEvidence } from './factory-ui/flow-delivery.mjs';
+import { deliveryProofRevisions, readProofAttachment } from './factory-ui/delivery-proof-revisions.mjs';
 import { writeBrowserIssue } from './flow-browser-fixture.mjs';
 
 const command = ['node', '--test', 'scripts/store-git-transaction.check.mjs'];
@@ -67,6 +69,10 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
     await dialog.locator('#cancel-issue-closure').click();
   }
   const bossChildProof = await inspectBossChildProof({ page, service, project, folder, screenshot });
+  const savedBatchReplay = await inspectSavedBatchReplay(
+    { page, service, project, folder, screenshot },
+    bossChildProof
+  );
   const proof = {
     sourceCommit: candidate.revision,
     sourceTree: candidate.tree,
@@ -75,8 +81,114 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
     candidate,
     observations: portableObservations(output, observations),
     bossChildProof,
+    savedBatchReplay,
   };
   writeFileSync(join(output, 'close-feature-proof.json'), JSON.stringify(proof, null, 2));
+}
+
+async function inspectSavedBatchReplay({ page, service, project, folder, screenshot }, owner) {
+  const { contributionId, tested: issueCandidate, delivered } = owner;
+  const id = '20261202-saved-child-batch-replay';
+  const { tree } = delivered;
+  const verificationCommit = git(project, 'commit-tree', tree, '-m', 'Verify repaired batch');
+  const batchCandidate = git(project, 'commit-tree', tree, '-p', verificationCommit, '-m', 'Assemble repaired batch');
+  const tested = { commit: batchCandidate, tree, verificationCommit };
+  const batchDelivery = { pr: 92, tested, merge: delivered, revision: delivered.commit };
+  const browser = saveBatchBrowserReplay(folder, { head: verificationCommit, tree });
+  const deliveryReceipt = retain(
+    folder,
+    'child-batch-delivery.json',
+    JSON.stringify({ candidate: tested, delivered, browserReplays: [browser] }),
+    'Retained child batch receipt'
+  );
+  await writeBrowserIssue(service, { id, title: 'Retain the repaired batch replay', body: 'Review the saved replay.' });
+  const flow = service.flows.read(service.flows.selected(id));
+  flow.merged = {
+    pr: batchDelivery.pr,
+    head: tested.commit,
+    revision: delivered.commit,
+    batchDelivery,
+    deliveryReceipt,
+  };
+  await service.flows.store.save(flow, flow.revision);
+  const batch = await batchCloseEvidence(service, id, batchDelivery);
+  const proofRevisions = deliveryProofRevisions(
+    (file) => readProofAttachment(project, file),
+    {
+      testedIssueCandidate: issueCandidate,
+      delivered,
+      batchDelivery,
+      batchReceipt: batch.file,
+      batchBrowserReplays: batch.receipt.browserReplays,
+      batchCI: { pr: batchDelivery.pr, candidate: { commit: tested.commit, tree }, checks: [] },
+    },
+    {}
+  );
+  const region = await openSavedBatchReplay(page, contributionId, proofRevisions);
+  const revision = region.locator('summary').filter({ hasText: 'Verification candidate' });
+  await revision.click();
+  await revision.locator('..').getByText('Evidence by revision', { exact: true }).click();
+  const row = revision.locator('..');
+  const text = await row.innerText();
+  assert.match(text, /Boss batch browser replay · Passed/);
+  assert.match(text, /Review retained batch replay · Passed/);
+  assert.ok(text.includes(verificationCommit));
+  assert.ok(text.includes(tree));
+  assert.doesNotMatch(await region.innerText(), /No retained passing browser replay/);
+  const hrefs = await inspectBatchReplayLinks(page, row, id, [browser.log, browser.results]);
+  await screenshot('close-saved-batch-browser-replay');
+  return { issueCandidate, batchCandidate, verificationCommit, delivered, hrefs };
+}
+
+async function openSavedBatchReplay(page, contributionId, proofRevisions) {
+  await page.goto('/?issue=' + contributionId);
+  await page.evaluate(
+    ({ contributionId, proofRevisions }) => {
+      const region = document.createElement('section');
+      region.setAttribute('aria-label', 'Saved child Close proof');
+      region.innerHTML = window.renderSavedClosureProof({ proofRevisions }, contributionId, 'child-close-fixture');
+      document.body.prepend(region);
+    },
+    { contributionId, proofRevisions }
+  );
+  return page.getByRole('region', { name: 'Saved child Close proof' });
+}
+
+async function inspectBatchReplayLinks(page, row, id, files) {
+  const hrefs = {};
+  for (const file of files) {
+    const href = await row.getByRole('link', { name: file.label }).getAttribute('href');
+    const query = new URLSearchParams(href.split('?')[1]);
+    assert.equal(query.get('issue'), id);
+    assert.equal(query.get('sha256'), file.sha256);
+    const response = await page.request.get(href);
+    assert.ok(response.ok(), await response.text());
+    assert.equal(digest((await response.json()).content), file.sha256);
+    hrefs[file.label] = href;
+  }
+  return hrefs;
+}
+
+function saveBatchBrowserReplay(folder, candidate) {
+  const command = ['node', 'scripts/flow-browser.mjs', '--close-feature-proof'];
+  const name = 'Review retained batch replay';
+  return {
+    candidate,
+    command,
+    exit: 0,
+    log: retain(folder, 'child-batch-browser.log', 'PASS browser scenario: ' + name, 'Batch browser log'),
+    results: retain(
+      folder,
+      'child-batch-browser.json',
+      JSON.stringify({
+        candidate: { revision: candidate.head, tree: candidate.tree, clean: true },
+        command,
+        passed: true,
+        results: [{ name, passed: true }],
+      }),
+      'Batch browser results'
+    ),
+  };
 }
 
 async function inspectBossChildProof({ page, service, project, folder, screenshot }) {

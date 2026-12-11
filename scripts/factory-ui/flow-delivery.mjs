@@ -1,4 +1,10 @@
-import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
+import {
+  deliveryProofRevisions,
+  proofJson,
+  readProofAttachment,
+  receiptBrowserReplays,
+  retainedBrowserReplay,
+} from './delivery-proof-revisions.mjs';
 import { readProjectGitSettings } from './project-git-settings.mjs';
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
@@ -33,6 +39,7 @@ import { queueReportPaths } from './shared-issue-config.mjs';
 import { groupLiveProofSummary } from './flow-live-proof.mjs';
 import { currentGroupAttempts, requireGroupProof, retainedGroupAttempt } from './flow-group-proof.mjs';
 import {
+  deliveredBrowserReplay,
   deliveryReplayCandidate,
   localDeliveryIdentity,
   exactDeliveryReceipt,
@@ -41,6 +48,7 @@ import {
   receiptDeliveredBrowserReplay,
   receiptFeatureProof,
   receiptRepairBrowserProof,
+  resolveDeliveryReceipt,
   savedDeliveryIdentity,
 } from './flow-repair-evidence.mjs';
 import { evidencePath, retainedEvidencePath } from './stores/evidence.mjs';
@@ -812,7 +820,6 @@ async function batchClosureDelivery(service, ctx, provider, workspace, merged) {
       checkout: workspace.checkout,
       commands,
       ...finalEvidence,
-      receipt: (batch.delivery.tested?.commit ?? finalPR.head) === finalPR.head ? finalEvidence.receipt : {},
       history,
     },
   };
@@ -829,24 +836,48 @@ export async function batchCloseEvidence(service, id, delivery, fallback) {
   const tree = observedTree ?? (delivery.merge?.parents?.[1] === head ? delivery.merge.tree : undefined);
   if (!head || !tree) return { receipt: {} };
   await hydrateProjectEvidence(service, id);
-  const file = exactDeliveryReceipt(root, record.flow, { head, tree, pr: delivery.pr, revision: delivery.revision });
-  const receipt = proofJson((ref) => readProofAttachment(root, ref), file).data ?? {};
+  const { file, data: receipt } = resolveDeliveryReceipt(root, record.flow, {
+    head,
+    tree,
+    pr: delivery.pr,
+    revision: delivery.revision,
+    receiptSha256: delivery.receiptSha256,
+  });
+  if (!receipt) return { receipt: {} };
+  const repairs = closureRepairRevisions(root, record.flow).map((repair) => ({
+    ...repair,
+    issueId: id,
+    evidence: repair.evidence.map((ref) => ({ ...ref, issueId: id })),
+  }));
   const recovery = bossCloseRecovery(record.flow, mergedDelivery(record.flow));
   const recovered = recovery ? recoverBossProof(root, receipt, recovery.attempts, recovery) : receipt;
   return {
-    file: file && { ...file, issueId: id },
-    receipt: {
-      ...recovered,
-      browserReplays: batchReceiptBrowsers(recovered).map((replay) => ownedCloseReplay(replay, id)),
-      bossChecks: (recovered.bossChecks ?? []).map((replay) => ownedCloseReplay(replay, id)),
-    },
+    file: { ...file, issueId: id },
+    receipt: ownedBatchProof(root, recovered, delivery, repairs, id),
     issueId: id,
-    repairs: closureRepairRevisions(root, record.flow).map((repair) => ({
-      ...repair,
-      issueId: id,
-      evidence: repair.evidence.map((ref) => ({ ...ref, issueId: id })),
-    })),
+    repairs,
   };
+}
+
+function ownedBatchProof(root, receipt, fullSuite, repairs, issueId) {
+  const { browser, orderedBrowserReplays, ...data } = receipt;
+  const priorRepairs = [...repairs, ...(data.featureProof?.repairs ?? [])];
+  const browserReplays = receiptBrowserReplays({
+    ...receipt,
+    featureProof: { repairs: priorRepairs },
+  });
+  return {
+    ...data,
+    fullSuite,
+    featureProof: { ...data.featureProof, repairs: priorRepairs.map(({ replays, ...repair }) => repair) },
+    browserReplays: browserReplays.map((replay) => ownedBatchBrowser(root, replay, issueId)),
+    bossChecks: (data.bossChecks ?? []).map((replay) => ownedCloseReplay(replay, issueId)),
+  };
+}
+
+function ownedBatchBrowser(root, replay, issueId) {
+  const { scenarios, environment } = retainedBrowserReplay((file) => readProofAttachment(root, file), replay);
+  return { ...ownedCloseReplay(replay, issueId), scenarios, environment, scope: 'boss-batch' };
 }
 
 function assertMatchingDelivery(flow, workspace, number, delivered, merged) {
@@ -946,7 +977,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   ctx.signal.throwIfAborted();
   const workProof = closureWorkProof(ctx, candidate, identity?.tree);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
-  const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
+
   const repairs = closureRepairRevisions(ctx.evidenceRoot, ctx.flow);
   const featureProof = await closureFeatureProof(
     ctx,
@@ -964,6 +995,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     replayBossProof,
     provider.config.repository
   );
+  const browser = closureBrowser(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity, boss);
   const repairBrowserProof = receiptRepairBrowserProof(ctx.evidenceRoot, deliveryReceipt, replayCandidate);
   const observedCheckout = localDeliveryIdentity(ctx.evidenceRoot, git(ctx.evidenceRoot, 'rev-parse', 'HEAD'));
   const record = {
@@ -984,11 +1016,16 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     mergeEvidence: closureMergeEvidence(ctx.flow, candidate, delivered, deliveryReceipt),
     delivered: identity,
     browser,
-    browserCandidateGap: receiptBrowserCandidateGap(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity),
+    browserCandidateGap: closureBrowserCandidateGap(
+      ctx.evidenceRoot,
+      browser,
+      deliveryReceipt,
+      testedIssueCandidate,
+      identity
+    ),
     featureProof,
     bossProof,
-    batchReceipt: boss?.file,
-    batchRepairs: boss?.repairs,
+    ...closureBatchRecord(boss),
     repairBrowserProof,
     repairBrowserFixtures: repairs.flatMap(({ browserFixture }) => (browserFixture ? [browserFixture] : [])),
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
@@ -1013,6 +1050,25 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   };
 }
 
+function closureBatchRecord(boss) {
+  if (!boss) return;
+  return {
+    batchReceipt: boss.file,
+    batchBrowserReplays: boss.receipt.browserReplays,
+    batchRepairs: boss.repairs,
+  };
+}
+
+function closureBrowser(root, receipt, candidate, delivered, boss) {
+  const batch =
+    boss && deliveredBrowserReplay(root, boss.receipt, boss.receipt.fullSuite?.tested ?? candidate, delivered);
+  return batch ?? receiptDeliveredBrowserReplay(root, receipt, candidate, delivered);
+}
+
+function closureBrowserCandidateGap(root, browser, receipt, candidate, delivered) {
+  if (!browser) return receiptBrowserCandidateGap(root, receipt, candidate, delivered);
+}
+
 async function closureFeatureProof(ctx, workspace, folder, receipt, candidate, details, execute, repository) {
   const summarize = () => receiptFeatureProof(ctx.evidenceRoot, receipt, candidate, details);
   const proof = summarize();
@@ -1030,7 +1086,7 @@ async function closureFeatureProof(ctx, workspace, folder, receipt, candidate, d
   const saved = details.boss.receipt;
   details.boss.receipt = {
     ...saved,
-    browserReplays: [...batchReceiptBrowsers(saved), ...closeReplays(records, 'browser', ctx.issue.id)],
+    orderedBrowserReplays: closeReplays(records, 'browser', ctx.issue.id),
     bossChecks: [...(saved.bossChecks ?? []), ...closeReplays(records, 'check', ctx.issue.id)],
   };
   return { ...summarize(), verificationRerun: records.length > 0 };
@@ -1043,18 +1099,18 @@ function closeReplays(records, kind, issueId) {
     .map((replay) => ownedCloseReplay(replay, issueId));
 }
 
-function batchReceiptBrowsers({ browser, browserReplays }) {
-  return browserReplays ?? [browser].filter(Boolean);
-}
-
 function ownedCloseReplay({ log, results, files, recoveredFrom, ...replay }, issueId) {
   return {
     ...replay,
     ...(log && { log: { issueId, ...log } }),
-    ...(results && { results: { issueId, ...results } }),
+    ...(results && { results: ownedBrowserResults(results, issueId) }),
     ...(files && { files: files.map((file) => ({ issueId, ...file })) }),
     ...(recoveredFrom && { recoveredFrom: ownedRecoveryOrigin(recoveredFrom, issueId) }),
   };
+}
+
+function ownedBrowserResults({ attachmentIndex, ...results }, issueId) {
+  return { issueId, ...results, ...(attachmentIndex && { attachmentIndex: { issueId, ...attachmentIndex } }) };
 }
 
 function ownedRecoveryOrigin({ timing, headConfirmation, ...origin }, issueId) {

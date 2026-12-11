@@ -1151,7 +1151,9 @@ function bossReplayEvidence({ browser, check }) {
 function receiptReplays(state, commit) {
   const records = state.bossReplays.get(commit) ?? [];
   const [browser] = state.browser.get(commit) ?? [];
-  const bossBrowser = records.map(({ browser }) => browser).filter(Boolean);
+  const bossBrowser = [...state.bossReplays.values()].flatMap((entries) =>
+    entries.map(({ browser }) => browser).filter(Boolean)
+  );
   return {
     browser,
     browserReplays: [...state.browser.values()].flat().concat(bossBrowser),
@@ -1331,6 +1333,7 @@ function deliveryReceipt(service, ctx, state, provider, result, candidate, deliv
     ...replays,
     bossDelivery: state.bossDeliveryTiming,
     fullSuite: retainedBatchSuite(result.batchDelivery),
+    batchCI: batchReceiptCI(result, candidate),
     rejoin: result.rejoin,
     compatibility: state.compatibility.get(replayCommit + ':' + comparisonTarget),
     browserProofReason: replays.browser && 'Focused scenarios rerun on this candidate commit and tree.',
@@ -1348,6 +1351,10 @@ function retainDeliveryReceipt(state, receipt) {
   };
   state.evidence.push(file);
   return file;
+}
+
+function batchReceiptCI({ batchDelivery, pr, checks = [] }, candidate) {
+  if (batchDelivery) return { pr, candidate, checks };
 }
 
 function retainedBatchSuite(delivery) {

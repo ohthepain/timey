@@ -88,13 +88,15 @@ target. When the evidence came from the prepared parent of a protected repair me
 the earlier attempt must also record publication of the final PR head. Recovered checks
 retain the original attempt, command, and attachment hashes. Missing or invalid
 files and checks that still need hosted proof remain outstanding. Close and
-Retro keep the actual browser replay revision and the full-suite verification
-revision. A verified replay from the final PR head or its verified prepared
-commit can cover the delivered tree. Local browser fixtures stay with the
-repair round that produced them, including when a later repair delivers.
-Close and Retro link retained fixture results and preserve their environment.
-Merge-target fixtures record each scenario name and outcome after its
-assertions pass.
+Retro show the browser replay revision, batch candidate, full-suite verification
+commit, delivered revision, and CI identity. Child Close links batch-scoped
+browser proof through the issue that owns the batch receipt. A passing replay
+on a recorded batch revision can cover the delivered tree after Factory checks
+the receipt, results, log, and attachments against their saved digests. Replay
+results retain their scenario names, outcomes, and fixture environment. Earlier
+replays stay with the repair round that produced them, including when a later
+repair delivers. A missing or changed attachment leaves the browser proof
+outstanding. Hosted proof has its own requirements.
 The Boss posts a start message when Merge has the final PR and a finish message
 when Factory records delivery. Each message links to the PR and the issues in
 the batch at that point. Coordination outcome links open the specific reply in

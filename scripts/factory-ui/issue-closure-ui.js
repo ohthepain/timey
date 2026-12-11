@@ -361,12 +361,13 @@
     status,
     relationship,
     batchRelationship,
+    scope,
     unavailable,
     environment = {},
     ...item
   }) {
     return [
-      revisionProofLabels[kind],
+      scope === 'boss-batch' ? 'Boss batch browser replay' : revisionProofLabels[kind],
       pr && 'PR #' + pr,
       evidenceStatus(status),
       environmentLabel[environment.kind],
@@ -393,7 +394,13 @@
   }
 
   function scenarioRows({ scenarios = [] }) {
-    return scenarios.map(({ name, passed }) => `<li>${esc(name)} · ${passed ? 'Passed' : 'Failed'}</li>`).join('');
+    return scenarios.map(({ name, passed }) => `<li>${esc(name)} · ${scenarioOutcome(passed)}</li>`).join('');
+  }
+
+  function scenarioOutcome(passed) {
+    if (passed === true) return 'Passed';
+    if (passed === false) return 'Failed';
+    return 'Outcome unavailable';
   }
 
   function ciProofRows({ checks = [], jobs = [] }) {
