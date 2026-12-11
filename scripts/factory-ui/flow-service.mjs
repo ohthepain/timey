@@ -64,7 +64,7 @@ import {
   projectEvidenceManifest,
 } from './stores/runtime.mjs';
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
-import { fileGeneration } from './file-read-cache.mjs';
+import { FileReadCache, fileGeneration } from './file-read-cache.mjs';
 import {
   individualBossContribution,
   isKilledBossBatch,
@@ -462,6 +462,14 @@ function readCommandError(path) {
   }
 }
 
+function issueReportMetadata(content, path) {
+  const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
+  requireThat(header, `The issue report ${basename(path)} has no valid metadata.`);
+  const metadata = parse(header);
+  requireThat(metadata && typeof metadata.title === 'string', `The issue report ${basename(path)} needs a title.`);
+  return structuredClone(metadata);
+}
+
 function conditionalField(key, value) {
   return value ? { [key]: value } : {};
 }
@@ -843,7 +851,9 @@ class IssueFlows {
     this.discards = new Set();
     this.captures = new Map();
     this.closureTasks = new Map();
-    this.reportHeaders = new Map();
+    this.reportHeaders = new FileReadCache(issueReportMetadata, 32 * 1024 * 1024, {
+      measure: (metadata) => Buffer.byteLength(JSON.stringify(metadata)),
+    });
     this.githubSync = new GitHubWorkflowSync(this);
     this.githubClaims = new GitHubRunClaims(service);
     this.groups = new FlowGrouping(this);
@@ -887,7 +897,6 @@ class IssueFlows {
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
     const homes = this.service.projectStores ? snapshotIssueIndex(snapshot) : null;
     const issues = [];
-    const reportHeaders = selectedId ? this.reportHeaders : new Map();
     const closedState = closedIssueState(this.service.root);
     const locations = selectedId ? ['open', 'closed', 'archive'] : ['open', 'closed'];
     for (const location of locations) {
@@ -899,18 +908,9 @@ class IssueFlows {
         : listStoredIssues(this.service.root, location);
       for (const path of paths) {
         if (homes && !homes.has(basename(path, '.md'))) continue;
-        const content = readFileSync(path, 'utf8');
-        const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
-        requireThat(header, `The issue report ${basename(path)} has no valid metadata.`);
-        const cached = this.reportHeaders.get(path);
-        const metadata = cached?.header === header ? cached.metadata : parse(header);
-        requireThat(
-          metadata && typeof metadata.title === 'string',
-          `The issue report ${basename(path)} needs a title.`
-        );
-        reportHeaders.set(path, { header, metadata });
+        const { content, value: metadata } = this.reportHeaders.readWithContent(path);
         issues.push({
-          ...structuredClone(metadata),
+          ...metadata,
           id: basename(path, '.md'),
           content,
           location,
@@ -923,7 +923,6 @@ class IssueFlows {
         });
       }
     }
-    this.reportHeaders = reportHeaders;
     return issues;
   }
   selected(id, snapshot) {

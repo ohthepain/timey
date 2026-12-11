@@ -126,6 +126,22 @@ aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_OIDC_C
 
 The GitHub App needs contents, pull requests, and checks on the project repository. Metadata read is included with those permissions. Codex keeps its session under `/var/factory/workspace/codex-home`. The deploy role also needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the Factory rollout table, `ecr:DescribeImages`, `ecr:BatchGetImage`, and `ecr:PutImage` on the image repository, and `ecs:ListTasks`, `ecs:DescribeTasks`, and `ecs:ExecuteCommand` for the environment's cluster and tasks. The session-manager plugin has to be installed where deploy and scale scripts run.
 
+### Configure staging Factory Postgres
+
+Before applying staging Terraform with `factory_enabled`, populate these existing
+SecureString parameters in `eu-central-1`. ECS reads them when a new task starts.
+
+| Parameter Store path                   | Variable used by Factory's Postgres destination |
+| -------------------------------------- | ----------------------------------------------- |
+| `/timey/staging/FACTORY_ISSUES_DB_URL` | `FACTORY_STORAGE_POSTGRES_URL`                  |
+| `/timey/staging/FACTORY_DB_USER`       | `FACTORY_STORAGE_POSTGRES_USER`                 |
+| `/timey/staging/FACTORY_DB_PASSWORD`   | `FACTORY_STORAGE_POSTGRES_PASSWORD`             |
+
+Use a URL in the form `postgresql://HOST:5432/DATABASE?sslmode=require` and a
+database role for Factory. After ECS replaces the task, open **Project settings →
+Postgres → Test server connection**. Follow the [Postgres setup guide](agents/issue-stores.md#prepare-postgres)
+to prepare the dedicated database and select a storage destination.
+
 Before replacing a task, the rollout reads its task definition and drains Factory only if the running task has it enabled. This also covers a transition from a web-only task. AWS requires `Resource: "*"` for `ecs:DescribeTaskDefinition` because the action has no resource-level authorization. Keep it in its own policy statement and restrict `aws:RequestedRegion` to `eu-central-1`. The staging scale scripts use the same permission. See the [ECS service authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
 
 Drain a task without replacing it:

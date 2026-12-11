@@ -84,8 +84,9 @@ after the executor retains results; it creates no source-project worktrees or
 branches. `investigation-records.mjs` supplies shared classification for Flow and
 archive/publication. Investigations archive directly and restore open, with
 ordinary issue closure and archive rules retained for other types.
-`project-home-stats.mjs` reads open, closed, and archived reports; shared closure
-history is preserved by `scripts/factory-completion.mjs`.
+`project-home-stats.mjs` reads open, closed, and archived reports. Its reporting
+cache and Flow's report header cache keep parsed metadata independently of the
+report body. `scripts/factory-completion.mjs` preserves shared closure history.
 Project Metrics and Tests use `factory-telemetry.mjs` to collect server samples
 and issue events and `factory-ci-source.mjs` to read GitHub Actions results.
 `factory-telemetry-store.mjs` owns their PostgreSQL tables and queries.

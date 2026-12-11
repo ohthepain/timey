@@ -3,6 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { installSnapshot, readSnapshot } from './factory-ui/stores/snapshots.mjs';
@@ -92,6 +93,28 @@ test('display cache detects changed and missing fragments without returning a pa
     else fs.unlinkSync(path);
     assert.throws(() => readSnapshot(f.root), { code: 'STORE_INVALID_SNAPSHOT' });
   }
+});
+
+test('existing display fragments serve report text and flow without the duplicated provider record', (t) => {
+  const f = fixture(t);
+  const [issue] = f.snapshot.issues;
+  const legacy = { ...issue, issue: { id: issue.id, report: Buffer.from(issue.report) } };
+  const body = JSON.stringify(legacy);
+  const ref = { id: issue.id, sha256: createHash('sha256').update(body).digest('hex') };
+  fs.mkdirSync(join(f.root, '.issues/store-runtime/snapshot-issues', issue.id), { recursive: true });
+  fs.writeFileSync(fragment(f, ref), body);
+  fs.writeFileSync(f.path, JSON.stringify({ ...f.snapshot, version: 2, issues: [ref] }));
+
+  const [cached] = readSnapshot(f.root).issues;
+  assert.equal(cached.report, issue.report);
+  assert.deepEqual(cached.flow, issue.flow);
+  assert.equal(Object.hasOwn(cached, 'issue'), false);
+  assert.ok(Object.isFrozen(cached.flow));
+
+  installSnapshot(f.root, { ...f.snapshot, issues: [legacy] });
+  const [current] = stored(f).issues;
+  assert.deepEqual(JSON.parse(fs.readFileSync(fragment(f, current), 'utf8')), issue);
+  assert.equal(fs.readFileSync(fragment(f, ref), 'utf8'), body);
 });
 
 test('a failed manifest publication restores projections and the prior readable generation', (t) => {

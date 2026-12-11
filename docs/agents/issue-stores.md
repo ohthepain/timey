@@ -180,8 +180,10 @@ while one shared refresh runs in the background. Polling starts another refresh
 no sooner than 30 seconds after the previous refresh finishes. After a server
 restart, cached issues remain read-only until storage is confirmed. A failed
 refresh shows a warning and preserves cached browsing. Shared edits and execution
-still wait for fresh authoritative checks. Postgres reads the selected reports,
-flows, and sequential memberships in batches during a shared refresh.
+still wait for fresh authoritative checks. The local snapshot keeps issue
+metadata in memory and loads full reports and flows from verified fragments
+on demand. Postgres reads the selected reports, flows, and sequential
+memberships in batches during a shared refresh.
 Opening an issue refreshes its retained
 evidence manifest in the background. Issue views and evidence listings use
 manifest metadata. Opening a file or command log verifies the requested bytes
