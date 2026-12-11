@@ -49,6 +49,73 @@ void test('PR repair plans apply throughout their PR and stop applying after joi
   assert.equal(existsSync(join(root, 'fixed-ran')), true);
 });
 
+void test('early CI replays unchanged repair records when a committed test title changes', (t) => {
+  const { root, git } = gitFixture(t, 'pr-repair-early-');
+  const records = '.github/pr-repair-tests';
+  const testFile = 'startup.check.mjs';
+  const titles = { original: 'startup is ready', renamed: 'startup reports readiness' };
+  const writeCase = (title) =>
+    writeFileSync(join(root, testFile), `import { test } from 'node:test';\ntest('${title}', () => {});\n`);
+  const writeRecord = (name, file, title) => {
+    const args = ['node', '--test', '--test-name-pattern=^' + title + '$', file];
+    writeFileSync(
+      join(root, records, name + '.json'),
+      JSON.stringify({
+        version: 2,
+        name,
+        command: args,
+        expectedTests: [title],
+        source: { runId: '1', jobId: '2', checkout: 'a'.repeat(40), tree: 'b'.repeat(40) },
+      })
+    );
+    return args;
+  };
+  const commit = (message) => {
+    git('add', '.');
+    git('commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const replay = (base) => {
+    const result = spawnSync(process.execPath, [runner, '--base', base], { cwd: root, encoding: 'utf8' });
+    t.diagnostic(
+      `node scripts/pr-repair-tests.mjs --base ${base} at ${git('rev-parse', 'HEAD')}: exit ${result.status}\n${result.stdout}${result.stderr}`
+    );
+    return result;
+  };
+
+  mkdirSync(join(root, records), { recursive: true });
+  writeCase(titles.original);
+  writeFileSync(join(root, 'unrelated.check.mjs'), "throw Error('Unrelated repair ran');\n");
+  const [, ...staleArgs] = writeRecord('startup', './' + testFile, titles.original);
+  writeRecord('unrelated', 'unrelated.check.mjs', 'unrelated');
+  const base = commit('Save the destination repair records');
+
+  writeCase(titles.renamed);
+  commit('Rename only the startup test title');
+  assert.equal(git('diff', '--name-only', base, 'HEAD'), testFile);
+  const node = spawnSync(process.execPath, staleArgs, { cwd: root, encoding: 'utf8' });
+  assert.equal(node.status, 0, node.stderr);
+  t.diagnostic(`node ${staleArgs.join(' ')}: exit ${node.status}`);
+  const stale = replay(base);
+  assert.equal(stale.status, 1, stale.stdout + stale.stderr);
+  assert.match(stale.stdout, /RUN PR repair: startup/);
+  assert.match(stale.stderr, /Expected Node cases did not pass: startup is ready/);
+
+  writeRecord('startup', './' + testFile, titles.renamed);
+  const repaired = commit('Update the repair record to name the renamed case');
+  const passed = replay(base);
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.match(passed.stderr, /✔ startup reports readiness/);
+  assert.deepEqual(passed.stdout.match(/^RUN PR repair: .+$/gm), ['RUN PR repair: startup']);
+  assert.match(passed.stdout, /PASS PR repair: startup/);
+
+  writeFileSync(join(root, 'README.md'), 'Unrelated PR change\n');
+  commit('Commit an unrelated change');
+  const unrelated = replay(repaired);
+  assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
+  assert.doesNotMatch(unrelated.stdout, /RUN PR repair:/);
+});
+
 void test('a PR repair plan cannot select an aggregate suite as a focused regression', (t) => {
   const { root } = gitFixture(t, 'pr-repair-focus-');
   plan(root, [{ name: 'Broad suite', command: ['pnpm', 'run', 'test:browser'] }]);
