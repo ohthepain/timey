@@ -63,7 +63,8 @@ function sourceBytes(root, roots, path, sha256) {
   try {
     return verifiedSource(path, roots, sha256);
   } catch (error) {
-    return hydratedSource(root, path, sha256) ?? { reason: sourceFailure(error) };
+    const hydrated = root && hydratedSource(root, path, sha256);
+    return hydrated || { reason: sourceFailure(error) };
   }
 }
 
@@ -86,7 +87,7 @@ function identity(value, fallback) {
       typeof candidate === 'string' && candidate,
       fallback.revision,
     ].find(Boolean),
-    tree: [value.sourceTree, tree, fallback.tree].find(Boolean),
+    tree: [value.sourceTree, tree, value.snapshot_tree, fallback.tree].find(Boolean),
     uncommitted: value.uncommitted ?? fallback.uncommitted,
   };
 }
@@ -127,26 +128,26 @@ function readJson(body, path) {
   }
 }
 
-function saveAttachment(directory, source, body, sha256) {
+function saveAttachment(directory, source, body, sha256, layoutRoot) {
   if (dirname(source) === directory) return basename(source);
-  const extension = /^\.[\w-]{1,10}$/.test(extname(source)) ? extname(source) : '';
-  const path = sha256 + extension;
+  const path = attachmentPath(source, sha256, layoutRoot);
   const target = join(directory, path);
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  const root = realpathSync(directory);
+  requireThat(within(root, realpathSync(dirname(target))), 'The archive path is outside the evidence directory.');
   if (!existsSync(target)) writeFileSync(target, body, { mode: 0o600, flag: 'wx' });
-  requireThat(
-    digest(regularFile(target, [realpathSync(directory)])) === sha256,
-    'The archived attachment hash changed.'
-  );
+  requireThat(digest(regularFile(target, [root])) === sha256, 'The archived attachment hash changed.');
   return path;
+}
+
+function attachmentPath(source, sha256, layoutRoot) {
+  if (layoutRoot && within(layoutRoot, source)) return relative(layoutRoot, source);
+  const extension = /^\.[\w-]{1,10}$/.test(extname(source)) ? extname(source) : '';
+  return sha256 + extension;
 }
 
 function replayMismatch(expected, observed) {
   return expected.revision !== observed.revision || expected.tree !== observed.tree;
-}
-
-function resultsMismatch(data, expected) {
-  if (data?.candidate?.revision && replayMismatch(expected, identity(data, expected)))
-    return { reason: 'different-candidate', observed: identity(data, expected) };
 }
 
 function attachmentEntry(root, { path, sha256 }, { expected, parent }) {
@@ -199,15 +200,19 @@ function attachmentGap(entry, { source, reason, actualSha256 }) {
   return { ...entry, ...(actualSha256 && { source }), reason, actualSha256 };
 }
 
-function retainAttachment(directory, entry, found) {
+function retainAttachment(directory, entry, found, layoutRoot) {
   const { source, body, actualSha256: sha256 } = found;
-  return { ...entry, source, sha256, path: saveAttachment(directory, source, body, sha256) };
+  return { ...entry, source, sha256, path: saveAttachment(directory, source, body, sha256, layoutRoot) };
+}
+
+function browserResult(data, key) {
+  return data?.candidate?.revision && (key === 'results' || key === 'artifacts');
 }
 
 function recordResultMismatch(gaps, entry, data, key) {
-  if (key !== 'results') return;
-  const mismatch = resultsMismatch(data, entry);
-  if (mismatch) gaps.push({ ...entry, ...mismatch });
+  if (!browserResult(data, key)) return;
+  const observed = identity(data, entry);
+  if (replayMismatch(entry, observed)) gaps.push({ ...entry, reason: 'different-candidate', observed });
 }
 
 function availableCheckout(checkout) {
@@ -223,9 +228,12 @@ function savedWorkProofs(record) {
   return new Set(attempts.flatMap(({ file }) => (digestPattern.test(file?.sha256) ? [proofKey(file)] : [])));
 }
 
-function archiveAttachments(root, checkout, directory, record, { parent, output, workProof = false } = {}) {
+function archiveAttachments(root, checkout, directory, record, options = {}) {
+  const { parent, output, workProof = false, layoutRoot } = options;
   const checkoutRoot = availableCheckout(checkout);
-  const roots = [realpathSync(join(root, '.issues')), checkoutRoot].filter(Boolean);
+  const roots = layoutRoot
+    ? [realpathSync(layoutRoot)]
+    : [realpathSync(join(root, '.issues')), checkoutRoot].filter(Boolean);
   const storage = { root, roots, checkout: checkoutRoot };
   const attachments = [];
   const gaps = [];
@@ -272,7 +280,7 @@ function archiveAttachments(root, checkout, directory, record, { parent, output,
   }
   function save(entry, found, original = {}) {
     try {
-      const copy = retainAttachment(directory, entry, found);
+      const copy = retainAttachment(directory, entry, found, layoutRoot);
       attachments.push({ ...copy, ...original, path: copy.path, sha256: copy.sha256 });
     } catch (error) {
       gaps.push(attachmentGap({ ...entry, ...original }, { reason: sourceFailure(error) }));
@@ -316,16 +324,43 @@ function childContext(value, context, key) {
 }
 
 function attachmentRevision(data, key, expected) {
-  if (key === 'results' && data?.candidate?.revision) return identity(data, expected);
+  if (browserResult(data, key)) return identity(data, expected);
   return expected;
 }
 
 export function retainProofAttachments(root, checkout, directory, index, proof, options) {
   const { attachments, gaps } = archiveAttachments(root, checkout, directory, proof, options);
   if (!attachments.length && !gaps.length) return;
+  return writeAttachmentIndex(directory, index, attachments, gaps);
+}
+
+function writeAttachmentIndex(directory, index, attachments, gaps) {
   const path = join(directory, index);
   writeJson(path, { kind: 'proof-attachments', version: 1, attachments, gaps });
   return { path, sha256: digest(readFileSync(path)), label: 'Retained proof attachments' };
+}
+
+export function retainBrowserResultAttachments(result, original) {
+  const { candidate, attachmentIndex } = readJson(readFileSync(result.path), result.path) ?? {};
+  if (!attachmentIndex?.path) return [];
+  const directory = dirname(result.path);
+  const { attachments, gaps } = archiveAttachments(
+    undefined,
+    undefined,
+    directory,
+    { candidate, attachmentIndex },
+    {
+      parent: original,
+      layoutRoot: dirname(original),
+    }
+  );
+  result.attachmentIndex = writeAttachmentIndex(
+    directory,
+    basename(result.path) + '-attachments.json',
+    attachments,
+    gaps
+  );
+  return attachments.map(({ path, sha256 }) => ({ path: join(directory, path), sha256, archived: true }));
 }
 
 function browserOutput(data) {

@@ -7,7 +7,6 @@ import {
 import { formatArgs, formattingFiles } from './format-files.mjs';
 import { fallowAuditScope } from './verify-scope.mjs';
 import { runVerificationProcess } from './verify-process.mjs';
-import { retainBrowserEvidence } from './verify-browser-evidence.mjs';
 import { workMergeBrowser, workMergeChecks } from './verify-work-merge.mjs';
 import {
   bossBrowserChecks,
@@ -57,6 +56,7 @@ const args = process.argv.slice(2);
 const timeoutMs = 20 * 60 * 1000;
 const staged = args.includes('--staged');
 const auditOnly = args.includes('--audit-only');
+const { retainBrowserEvidence } = auditOnly ? {} : await import('./verify-browser-evidence.mjs');
 const workChecks = args.includes('--work-checks');
 const checkpointOnly = workChecks && args.includes('--checkpoint-only');
 const workMerge = workChecks && args.includes('--work-merge-checks');
