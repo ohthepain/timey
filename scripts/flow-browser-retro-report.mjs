@@ -72,8 +72,7 @@ export async function retroReportBrowserChecks({ page, project, service, output,
       const request = 'Keep the original release request in the report.';
       await writeBrowserIssue(service, { id, title, body: request });
       const checkout = await addCheckout(flows, project, id);
-      await page.goto('/');
-      await page.locator(`#open-issues [data-issue="${id}"]`).click();
+      await page.goto('/?issue=' + id);
       await page.locator('#issue-heading').getByRole('heading', { name: title, exact: true }).waitFor();
       await closeWithRetro(page);
       await retryTimedOutRetro(page, name);
