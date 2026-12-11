@@ -2421,13 +2421,19 @@ async function completeMergeResult(service, ctx, state, provider, workspace, pr,
 function recordCompletedProof(outcome, receipt) {
   const { batch, revision } = outcome.result;
   if (batch) batch.proof = { ...bossContributionProof(receipt), deliveryReceipt: outcome.result.deliveryReceipt };
-  else if (revision) recordPendingDelivery(outcome, receipt.featureProof?.current);
+  else if (revision) recordPendingDelivery(outcome, receipt.featureProof);
 }
 
-function recordPendingDelivery(outcome, feature) {
-  if (feature?.status !== 'outstanding') return;
-  outcome.result.deliveryVerification = { status: 'pending', reason: feature.reason };
-  outcome.summary += ' Delivery verification pending. ' + feature.reason;
+function recordPendingDelivery(outcome, { current, outstandingBrowser = [] } = {}) {
+  const reason = current?.status === 'outstanding' ? current.reason : pendingBrowserReason(outstandingBrowser);
+  if (!reason) return;
+  outcome.result.deliveryVerification = { status: 'pending', reason };
+  outcome.summary += ' Delivery verification pending. ' + reason;
+}
+
+function pendingBrowserReason(requirements) {
+  const browser = requirements.find(({ source }) => source === 'requested-browser');
+  if (browser) return browser.check + ' ' + browser.reason;
 }
 
 function retainMergeStackProof(service, ctx, state, workspace, result) {

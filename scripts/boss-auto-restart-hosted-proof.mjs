@@ -439,19 +439,85 @@ function verifyRetry(retry, blocked) {
   );
 }
 
+function wavEncoding(format, bitsPerSample, message) {
+  const encoding = format.readUInt16LE(0);
+  if (encoding !== 0xfffe) return encoding;
+  check(message, format.length >= 40);
+  check(
+    message,
+    format.readUInt16LE(18) > 0,
+    format.readUInt16LE(18) <= bitsPerSample,
+    format.toString('hex', 26, 40) === '000000001000800000aa00389b71'
+  );
+  return format.readUInt16LE(24);
+}
+
+function wavFrameBytes(format, message) {
+  check(message, format.length >= 16);
+  if (format.length !== 16) {
+    check(message, format.length >= 18);
+    check(message, format.readUInt16LE(16) === format.length - 18);
+  }
+  const channels = format.readUInt16LE(2);
+  const sampleRate = format.readUInt32LE(4);
+  const byteRate = format.readUInt32LE(8);
+  const frameBytes = format.readUInt16LE(12);
+  const bitsPerSample = format.readUInt16LE(14);
+  const encoding = wavEncoding(format, bitsPerSample, message);
+  const supportedBits = { 1: [8, 16, 24, 32], 3: [32, 64] };
+  check(
+    message,
+    supportedBits[encoding]?.includes(bitsPerSample),
+    channels > 0,
+    sampleRate > 0,
+    frameBytes === channels * (bitsPerSample / 8),
+    byteRate === sampleRate * frameBytes
+  );
+  return frameBytes;
+}
+
+function verifyWav(bytes, file) {
+  const message = 'Expected a complete WAV with nonempty audio in ' + file + '.';
+  check(message, bytes.length >= 12);
+  check(
+    message,
+    bytes.toString('latin1', 0, 4) === 'RIFF',
+    bytes.readUInt32LE(4) === bytes.length - 8,
+    bytes.toString('latin1', 8, 12) === 'WAVE'
+  );
+
+  let frameBytes = 0;
+  let dataSize = 0;
+  for (let offset = 12; offset < bytes.length;) {
+    check(message, offset + 8 <= bytes.length);
+    const tag = bytes.toString('latin1', offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    offset = start + size + (size % 2);
+    check(message, offset <= bytes.length);
+    if (tag === 'fmt ') {
+      check(message, frameBytes === 0);
+      frameBytes = wavFrameBytes(bytes.subarray(start, start + size), message);
+    }
+    if (tag === 'data') {
+      check(message, frameBytes > 0, dataSize === 0, size > 0, size % frameBytes === 0);
+      dataSize = size;
+    }
+  }
+  check(message, dataSize > 0);
+}
+
 function recordings(directory, blocked, ready, requestId) {
   const files = ['shutdown', 'healthy'].map((phase) => {
     const file = phase + '.wav';
     const bytes = readFileSync(join(directory, file));
+    verifyWav(bytes, file);
     const message = ready.announcements.find((entry) => entry.phase === phase && entry.id === requestId);
     check(
       'Expected the ' + phase + ' Boss Chat message and an audible recording from the retry.',
       message?.at > blocked.at,
       message?.at <= ready.at,
-      message?.text,
-      bytes.length > 44,
-      bytes.toString('ascii', 0, 4) === 'RIFF',
-      bytes.toString('ascii', 8, 12) === 'WAVE'
+      message?.text
     );
     return { file, sha256: digest(bytes), bytes: bytes.length, message };
   });

@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { digest } from './factory-ui/common.mjs';
+import { digest, git } from './factory-ui/common.mjs';
+import { bossClosureProof, bossContributionProof } from './factory-ui/boss-batch-proof.mjs';
+import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
+import { deliveryFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { runRetro } from './factory-ui/flow-retro.mjs';
 import { exportRetroThread } from './factory-ui/flow-retro-thread.mjs';
 import { gitFixture } from './git-fixture.mjs';
@@ -685,6 +688,111 @@ test('Retro shows the tested issue, delivered batch and observed checkout from l
   assert.equal(result.batchCI.candidate.commit, 'tested-batch');
   assert.equal(result.batchCI.checks[0].detailsUrl, 'batch-ci');
   assert.match(result.browser.unavailable, /No retained matching browser/);
+});
+
+const fixtureBrowserInput = 'Add a passing browser replay on the batch commit with digest-verified results and logs.';
+const fixtureOnlyProof = [
+  'Use a receipt fixture with distinct repair, batch, and delivery commits that share one tree.',
+  fixtureBrowserInput,
+  'Confirm that both Retro and Close export the replay with the batch commit and its actual tree.',
+  'Confirm that a different tree, a missing attachment, and an altered attachment each produce a proof gap.',
+].join(' ');
+const explicitBrowserProof = 'Run the Folder Chat browser scenario on the delivered candidate.';
+const fixtureProofCommand = [
+  'node',
+  '--test',
+  '--test-name-pattern=Retro and Close retain browser proof on the batch candidate|Retro retains both browser replays on the batch verification commit|Retro shows the tested issue',
+  'scripts/flow-retro.check.mjs',
+];
+
+function requestedScopeReceipt(root, keep, mode) {
+  const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+  const commit = git(root, 'rev-parse', 'HEAD');
+  const candidate = { commit, tree };
+  const delivered = { commit: git(root, 'commit-tree', tree, '-p', commit, '-m', 'Fixture delivery'), tree };
+  const requested = mode === 'fixture-only' ? fixtureOnlyProof : fixtureOnlyProof + ' ' + explicitBrowserProof;
+  const log = keep('fixture-command.log', 'The receipt fixture passed.');
+  const workProof = { requested, attempts: [{ head: commit, tree, focusedTests: [fixtureProofCommand], file: log }] };
+  const data = {
+    candidate,
+    delivered,
+    workProof,
+    bossChecks: [{ candidate, log, command: fixtureProofCommand, exit: 0 }],
+  };
+  const contribution = { id: 'fixture-contribution', ...bossContributionProof(data) };
+  assert.ok(!contribution.requirements.some(({ check }) => check === fixtureBrowserInput));
+  contribution.requirements.push({ check: fixtureBrowserInput, source: 'requested-browser' });
+  data.bossContributions = [contribution];
+  if (mode === 'matching replay') data.repairBrowserProof = scopeBrowserProof(keep, candidate, contribution.id);
+  return { ...data, featureProof: deliveryFeatureProof(root, data) };
+}
+
+function scopeBrowserProof(keep, { commit: sourceCommit, tree: sourceTree }, id) {
+  const file = keep('delivered-browser-proof.json', {
+    sourceCommit,
+    sourceTree,
+    sourceDiff: '',
+    command: ['node', 'scripts/flow-browser.mjs', '--folder-chat'],
+    scenarios: [{ name: 'Folder chat', passed: true }],
+    subIssueProof: [id, undefined].map((id) => ({
+      id,
+      check: explicitBrowserProof,
+      status: 'passed',
+      observation: 'Folder Chat scenario passed on the verified candidate sharing the delivered tree.',
+    })),
+  });
+  return { sourceCommit, sourceTree, file };
+}
+
+test('Boss, Retro and Close keep receipt fixture proof and require an explicit delivered browser replay', async (t) => {
+  for (const mode of ['fixture-only', 'missing replay', 'matching replay']) {
+    await t.test(mode, async (t) => {
+      const merge = { id: 'scope-merge', status: 'completed' };
+      const missing = mode === 'missing replay';
+      const sections = await deliveryRetro(t, [{ kind: 'merge', attempts: [merge] }], ({ root, flow, id }) => {
+        const keep = (name, value) => retroFile(join(root, '.issues/factory-ui/flow-evidence', merge.id, name), value);
+        const data = requestedScopeReceipt(root, keep, mode);
+        const {
+          candidate: { commit: head, tree },
+          delivered,
+          bossContributions,
+        } = data;
+        const receipt = keep('delivery-close-receipt.json', data);
+        merge.result = { pr: 19, head, revision: delivered.commit, deliveryReceipt: receipt };
+        const boss = bossClosureProof(root, receipt, { head, tree }, [...bossContributions, { id: 'conflict-only' }]);
+        assert.deepEqual(boss.children[1].requirements, []);
+        assert.equal(boss.children[1].outstandingProof, null);
+        assert.deepEqual(
+          boss.children[0].requirements.map(({ check, status }) => [check, status]),
+          [
+            [fixtureProofCommand.join(' '), 'satisfied'],
+            ...(mode === 'fixture-only' ? [] : [[explicitBrowserProof, missing ? 'unresolved' : 'satisfied']]),
+          ]
+        );
+        const close = groupClosureProof(root, { id }, flow, root);
+        assert.equal(close.featureProof.current.status, 'passed');
+        assert.equal(close.featureProof.retainedWork[0].file.sha256, data.bossChecks[0].log.sha256);
+        assert.deepEqual(
+          close.featureProof.outstandingBrowser.map(({ check }) => check),
+          missing ? [explicitBrowserProof] : []
+        );
+        assert.equal(Boolean(close.proofRevisions.deliveryReplayGap), missing);
+      });
+      const [{ proofRevisions }] = sections('deliveryReceipts');
+      assert.deepEqual(proofRevisions.checks, [{ command: fixtureProofCommand, status: 'passed' }]);
+      assert.ok(
+        proofRevisions.items.some(
+          ({ kind, command, status }) =>
+            kind === 'focused-command' && status === 'passed' && command.join(' ') === fixtureProofCommand.join(' ')
+        )
+      );
+      assert.deepEqual(
+        proofRevisions.outstandingBrowser.map(({ check }) => check),
+        missing ? [explicitBrowserProof] : []
+      );
+      assert.equal(Boolean(proofRevisions.deliveryReplayGap), missing);
+    });
+  }
 });
 
 test('Retro retains both browser replays on the batch verification commit', async (t) => {
