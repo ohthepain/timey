@@ -1,4 +1,9 @@
-import { proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
+import {
+  focusedBrowserResult,
+  isFocusedBrowserReplay,
+  proofJson,
+  readProofAttachment,
+} from './delivery-proof-revisions.mjs';
 import { legacyBrowserProofRequirements, requestedBrowserVerdicts } from './boss-batch-proof.mjs';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
@@ -347,11 +352,10 @@ function deliveredBossChecks(root, candidate, { workProof, commands, replays }, 
   return { candidate, checks, ...passingBrowserCheck(checks), ...bossFeatureStatus(workProof, checks) };
 }
 
-function bossFeatureStatus({ focusedScopeRecorded, requested }, checks) {
-  const status =
-    focusedScopeRecorded && checks.every(({ status }) => status === 'passed')
-      ? { status: 'passed' }
-      : featureStatus(checks, requested);
+function bossFeatureStatus({ focusedScopeRecorded }, checks) {
+  const status = focusedScopeRecorded
+    ? featureStatus(checks)
+    : { status: 'outstanding', reason: 'The required focused checks are unavailable.' };
   return { focusedScopeRecorded, ...status };
 }
 
@@ -384,9 +388,8 @@ function bossFocusedCheck(root, command, replays, work, policy) {
 }
 
 function passingFocusedWork(command, work) {
-  if (flowBrowserCommand(command)) return;
-  const workAttempt = work.find(({ focusedTests }) => focusedTests?.some((entry) => sameCommand(entry, command)));
-  if (workAttempt) return { command, status: 'passed', workAttempt };
+  if ([flowBrowserCommand(command), isFocusedBrowserReplay({ command })].some(Boolean)) return;
+  return passingCommandWork(command, work);
 }
 
 function bossReplayCovers(command, replay) {
@@ -403,6 +406,7 @@ function legacyBossCoverage(command, observed) {
 function bossReplayStatus(root, candidate, replay, command, policy) {
   if (!retainedProofFile(root, replay.log)) return 'missing';
   if (flowBrowserCommand(command)) return bossBrowserStatus(root, candidate, replay, command, policy);
+  if (isFocusedBrowserReplay(replay)) return focusedProofStatus(root, replay);
   return bossCommandStatus(replay);
 }
 
@@ -541,7 +545,7 @@ function featureCheck(root, candidate, replay, repair, equivalent = []) {
     (checks, source) => acceptEquivalentChecks(checks, exactFeatureChecks(root, source, replay, repair)),
     exact
   );
-  return { candidate, checks, ...passingBrowserCheck(checks), ...featureStatus(checks, replay.workProof.requested) };
+  return { candidate, checks, ...passingBrowserCheck(checks), ...featureStatus(checks) };
 }
 
 function acceptEquivalentChecks(exact, equivalent) {
@@ -557,11 +561,14 @@ function passingBrowserCheck(checks) {
   return { scenarios, command, evidence: results ?? file };
 }
 
-function featureStatus(checks, requested) {
+function featureStatus(checks) {
+  if (!checks.length) return { status: 'not-required' };
   const missing = checks.filter(({ status }) => status !== 'passed');
+  if (!missing.length) return { status: 'passed' };
+  const names = missing.map(({ command }) => command.join(' '));
   return {
-    status: !missing.length && checks.length ? 'passed' : 'outstanding',
-    reason: outstandingReason(missing, requested, checks.length),
+    status: 'outstanding',
+    reason: 'No retained passing replay on the delivered tree for ' + names.join(', ') + '.',
   };
 }
 
@@ -571,10 +578,18 @@ function focusedCheck(root, candidate, replays, repair, command, work) {
     return browserCheck(root, candidate, replay, repair, command);
   }
   const replay = replays.findLast((entry) => sameCommand(entry.command, command));
-  const check = { command, status: replayStatus(root, candidate, replay, command), replay };
-  if (check.status !== 'missing') return check;
+  const status = replayStatus(root, candidate, replay, command);
+  return existingCommandProof({ command, status, replay }, work);
+}
+
+function existingCommandProof(check, work) {
+  if (check.status !== 'missing' || isFocusedBrowserReplay(check.replay)) return check;
+  return passingCommandWork(check.command, work) ?? check;
+}
+
+function passingCommandWork(command, work) {
   const workAttempt = work.find(({ focusedTests }) => focusedTests?.some((entry) => sameCommand(entry, command)));
-  return workAttempt ? { command, status: 'passed', workAttempt } : check;
+  if (workAttempt) return { command, status: 'passed', workAttempt };
 }
 
 function matchesWork(root, candidate, attempt) {
@@ -609,14 +624,6 @@ function passingScenarios(scenarios) {
   return Array.isArray(scenarios) && scenarios.length > 0 && scenarios.every(({ passed }) => passed === true);
 }
 
-function outstandingReason(missing, requested, count) {
-  if (missing.length) {
-    const names = missing.map(({ command }) => command.join(' '));
-    return 'No retained passing replay on the delivered tree for ' + names.join(', ') + '.';
-  }
-  if (!count) return requested ?? 'No focused replay requirement was recorded.';
-}
-
 export function localDeliveryIdentity(checkout, commit) {
   if (!commit) return;
   try {
@@ -644,8 +651,18 @@ function coveredScenarios(replay, command) {
 
 function replayStatus(root, candidate, replay, command) {
   if (!retainedProofFile(root, replay?.log)) return 'missing';
-  if (!flowBrowserCommand(command)) return commandExitStatus(replay);
-  return browserReplayStatus(readEvidence(root, replay.results), candidate, replay, command);
+  if (flowBrowserCommand(command))
+    return browserReplayStatus(readEvidence(root, replay.results), candidate, replay, command);
+  return focusedReplayStatus(root, replay);
+}
+
+function focusedReplayStatus(root, replay) {
+  return isFocusedBrowserReplay(replay) ? focusedProofStatus(root, replay) : commandExitStatus(replay);
+}
+
+function focusedProofStatus(root, replay) {
+  const { status } = focusedBrowserResult((file) => readProofAttachment(root, file), replay);
+  return ['passed', 'failed'].includes(status) ? status : 'missing';
 }
 
 function browserReplayStatus(result, candidate, replay, command) {
@@ -790,8 +807,14 @@ function browserCandidateGap(browser, expected, equivalent) {
 
 function verifiedBrowserReplay(root, browser, head, tree) {
   if (!replayMatches(browser, head, tree)) return;
+  if (verifiedBrowserResult(root, browser, head, tree)) return browser;
+}
+
+function verifiedBrowserResult(root, browser, head, tree) {
+  if (isFocusedBrowserReplay(browser))
+    return focusedProofStatus(root, browser) === 'passed' && retainedProofFile(root, browser.log);
   const result = readEvidence(root, browser.results);
-  if (observedReplayMatches(result, head, tree) && retainedReplayAttachments(root, browser)) return browser;
+  return observedReplayMatches(result, head, tree) && retainedReplayAttachments(root, browser);
 }
 
 function retainedReplayAttachments(root, { log, files = [] }) {

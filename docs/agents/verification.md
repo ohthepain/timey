@@ -869,7 +869,15 @@ Boss's replies and delivery queue, and the Work, Merge, approval, Pause, and Sto
 controls. The test prints the location of `proof.zip` under `.issues/evidence/`.
 The archive contains the Playwright trace and PostgreSQL operation records
 with the checkout commit and tree. Run it on a clean committed checkout for
-delivery evidence.
+delivery evidence. Boss retains the focused replay archive with its digest,
+scenario, commit, and tree. The child’s Close evidence requires the retained
+archive to match its recorded digest.
+
+Run `node --test scripts/fixer-recovery-delivery.check.mjs` on a clean committed
+candidate with a tree that differs from its parent. The check runs the same
+PostgreSQL recovery through the Boss replay runner, opens the retained trace
+and operation records, and checks the child Close proof with the ZIP present,
+missing, and replaced.
 
 `node scripts/flow-browser.mjs --connection-recovery` checks expired sessions and
 recovery after a lost action response in Flow with a disposable issue.
@@ -1276,6 +1284,10 @@ delivery manifest, and Retro delivery receipt export link that browser proof
 with its repair round, environment, and digest. The Work proof keeps its own
 candidate identity and focused commands. For tree-changing repairs, the receipt
 records the feature replay or the evidence gap at each repaired candidate.
+A conflict repair stays visible when no focused replay was required. A browser
+replay provided as input to an automated receipt fixture is covered by the
+fixture command. A browser replay explicitly requested on the delivered
+candidate stays outstanding until matching evidence is retained.
 The receipt, Close, and Retro show the commit and tree each result actually
 tested. Close identifies the contribution merge, batch candidate, delivered
 revision, and any later checkout observed without a rerun. Browser results
@@ -2304,17 +2316,21 @@ same index for checkout-relative proof files and keeps the original candidate
 and uncommitted-source status. Close and Retro preserve the index and its files.
 In Close, expand a delivery revision, then expand **Evidence by revision** to
 see the local replays and hosted CI recorded for that commit and tree. The
-dialog shows when no retained browser replay covers the delivered tree.
+dialog identifies required browser replays that lack evidence on the delivered
+tree.
 When the batch candidate shares a tree with the full-suite verification commit,
 Retro and Close prefer a replay on the batch candidate. They verify the results
 and log digests and retain the commit and tree recorded by the replay.
 
 Boss plans focused verification from the sealed contributions and their
-matching receipts. When Merge observes an already-merged PR, it can recover
-passing checks from retained timing evidence for the same target and tree.
-A prepared revision must be tied to the acknowledged final PR head before its
-proof can be reused. Close keeps that source revision and attempt with the
-result.
+matching receipts. A conflict repair can complete without requiring a focused
+replay. A browser replay used as input to a receipt fixture is covered by the
+fixture command. A request to replay against the delivered candidate still
+requires matching browser evidence. When Merge observes an already-merged PR,
+it can recover passing checks from retained timing evidence for the same target
+and tree. A prepared revision must be tied to the acknowledged final PR head
+before its proof can be reused. Close keeps that source revision and attempt
+with the result.
 
 Closing an individual Boss contribution as **Fixed** requires confirmed
 delivery, acceptance of the issue result, passing required GitHub checks, and
@@ -2444,10 +2460,11 @@ healthy. Keep the protected target's strict required checks in force.
    `snapshot multi-ready "$multi_pr" "$multi_batch"` once both announcements
    are visible in The Boss chat.
 5. Save the recorded shutdown and healthy announcements as `shutdown.wav`
-   and `healthy.wav`. Play both files and match the words to the corresponding
-   Boss messages. Retain the capture times and what you heard with the run
-   notes. The collector checks the recordings and their hashes. Listening
-   establishes that the host spoke each announcement.
+   and `healthy.wav` in PCM or IEEE float WAV format. Play both files and match
+   the words to the corresponding Boss messages. Retain the capture times and
+   what you heard with the run notes. The verifier checks the WAV structure,
+   requires nonempty audio with complete frames, and records both file hashes.
+   Listening establishes that the host spoke each announcement.
 
 Run the verifier and retain the evidence directory with the verified candidate's
 issue.

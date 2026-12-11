@@ -2003,6 +2003,7 @@ test('ordered Work replay retains focused passes and carries the emitting scenar
 
 test('Merge reports the outstanding Folder Chat proof after external delivery on a different tree', async (t) => {
   const command = ['node', 'scripts/flow-browser.mjs', '--folder-chat'];
+  const hostedCheck = 'Observe the hosted deployment.';
   const f = mergeFixture(t, {
     merged: true,
     mergeTree: () => f.git('rev-parse', 'dev^{tree}'),
@@ -2013,7 +2014,9 @@ test('Merge reports the outstanding Folder Chat proof after external delivery on
   f.flow.blocks.push({
     id: 'work',
     kind: 'work',
-    attempts: [{ status: 'completed', result: { head: base, tree, focusedTests: [command] } }],
+    attempts: [
+      { status: 'completed', result: { head: base, tree, focusedTests: [command], hostedProof: [hostedCheck] } },
+    ],
   });
   f.advanceTarget();
   const { result } = await f.run('merge');
@@ -2024,6 +2027,7 @@ test('Merge reports the outstanding Folder Chat proof after external delivery on
   assert.equal(receipt.featureProof.current.status, 'outstanding');
   assert.deepEqual(result.deliveryVerification, { status: 'pending', reason: receipt.featureProof.current.reason });
   assert.match(result.deliveryVerification.reason, /--folder-chat/);
+  assert.equal(receipt.featureProof.outstandingHosted[0].check, hostedCheck);
 });
 
 test('Merge and Close retain the timing replay and repair turn after a target refresh', async (t) => {
@@ -3184,6 +3188,15 @@ test('Merge repairs a target conflict before requesting GitHub readiness', async
   };
   const result = await f.run('merge');
   assert.equal(result.result.revision, 'actual-merge');
+  const receipt = JSON.parse(readFileSync(result.result.deliveryReceipt.path, 'utf8'));
+  assert.equal(receipt.delivered.tree, receipt.candidate.tree);
+  assert.equal(receipt.workProof.requested, undefined);
+  assert.deepEqual(receipt.featureProof.commands, []);
+  assert.equal(receipt.featureProof.repairs.length, 1);
+  assert.equal(receipt.featureProof.repairs[0].featureCheck.status, 'not-required');
+  assert.deepEqual(receipt.featureProof.current, { candidate: receipt.delivered, checks: [], status: 'not-required' });
+  assert.doesNotMatch(result.summary, /Delivery verification pending/);
+  assert.equal(result.result.deliveryVerification, undefined);
   assert.deepEqual(
     f.observations.map(({ operation }) => operation),
     ['push', 'ready', 'ready', 'ready', 'merge']
