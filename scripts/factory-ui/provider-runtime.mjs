@@ -10,6 +10,7 @@ import {
   initializeProviderConfig,
 } from './provider-config.mjs';
 import { writeJson } from './common.mjs';
+import { usesCodexProjectApiKey } from './codex-authentication.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { installationRecipe } from './provider-installation.mjs';
 import { factoryCredential, providerCredentialKeys } from './project-env.mjs';
@@ -62,7 +63,9 @@ function mergeObservation(previous = {}, patch) {
 }
 export function observeProvider(root, id, observation) {
   const patch = providerObservation(root, id, observation);
-  if (!Object.keys(patch).length) return;
+  if (Object.keys(patch).length) recordProviderObservation(root, id, patch);
+}
+function recordProviderObservation(root, id, patch) {
   const state = runtime(root);
   state.catalogs[id] = mergeObservation(state.catalogs[id], patch);
   mkdirSync(join(root, '.issues/factory-ui'), { recursive: true });
@@ -120,6 +123,7 @@ export function providerSettings(root, { initialize = true } = {}) {
             ),
           }),
     catalogs = providerCatalogs(root);
+  const additionalCliSetup = { google: catalogs.google?.antigravitySetup };
   return {
     revision: config.revision,
     readOnly: !initialize,
@@ -136,6 +140,7 @@ export function providerSettings(root, { initialize = true } = {}) {
         ready: Boolean(catalog?.ready),
         message: catalog?.message || 'Setup has not been checked on this computer yet.',
         setup: catalog?.setup || { ...installationRecipe(id), step: 'check' },
+        antigravitySetup: additionalCliSetup[id],
         environmentVariables: providerEnvironment(root, id),
         checkedAt: catalog?.checkedAt || null,
         models: models.map((model) => ({
@@ -162,38 +167,46 @@ export function saveProviderSettings(root, input) {
         writeJson(observationPath(root), state.catalogs);
       }
     }
-  saveProviderConfig(root, input, providerCatalogs(root));
+  const saved = saveProviderConfig(root, input, providerCatalogs(root));
+  resetCodexAccountObservation(root, before?.providers.codex.useProjectApiKey, saved.providers.codex.useProjectApiKey);
   enforce(runtime(root));
   return providerSettings(root);
 }
-
+function allowProviderCompletion(root, id) {
+  for (const watch of runtime(root).watches) if (watch.provider === id) watch.allowCompletion = true;
+}
+function resetCodexAccountObservation(root, previous, current) {
+  if (previous === current || !factoryCredential(root, 'FACTORY_OPENAI_API_KEY')) return;
+  allowProviderCompletion(root, 'codex');
+  if (providerCatalogs(root).codex)
+    recordProviderObservation(root, 'codex', { accountKey: null, checkedAt: null, quota: { windows: [] } });
+}
 export function changeProviderEnabled(root, input) {
   saveProviderEnabled(root, input);
-  if (!input.active)
-    for (const watch of runtime(root).watches) if (watch.provider === input.provider) watch.allowCompletion = true;
+  if (!input.active) allowProviderCompletion(root, input.provider);
   return providerSettings(root);
 }
-async function fetchQuota(root, id) {
-  if (id !== 'codex') return;
+async function fetchQuota(root, useProjectApiKey) {
   const value = await readCodexQuota({ root, force: true });
   // Named Codex allowance pools are not necessarily shared across all models.
   // Use only the documented default Codex pool; unknown pools cannot be assigned.
-  if (value.status !== 'available') return;
+  if (value.status !== 'available' || usesCodexProjectApiKey(root) !== useProjectApiKey) return;
   const limits = value.limits?.filter((limit) => !limit.id || limit.id === 'codex') || [];
   const windows = limits.flatMap((limit) => limit.windows.map((window) => ({ ...window, checkedAt: value.checkedAt })));
   if (value.limits?.some((limit) => limit.id && limit.id !== 'codex'))
     windows.push({ id: 'unmapped-pool', remainingPercent: null, checkedAt: value.checkedAt });
-  if (windows.length) observeProvider(root, id, { quota: { windows } });
+  if (windows.length) observeProvider(root, 'codex', { quota: { windows } });
 }
 export async function refreshProviderQuota(root, id) {
-  if (!providerIsActive(root, id)) return;
-  const state = runtime(root);
-  if (!state.pending.has(id))
-    state.pending.set(
-      id,
-      fetchQuota(root, id).finally(() => state.pending.delete(id))
+  if (id !== 'codex' || !providerIsActive(root, id)) return;
+  const { pending } = runtime(root);
+  const useProjectApiKey = usesCodexProjectApiKey(root);
+  if (!pending.has(useProjectApiKey))
+    pending.set(
+      useProjectApiKey,
+      fetchQuota(root, useProjectApiKey).finally(() => pending.delete(useProjectApiKey))
     );
-  return state.pending.get(id);
+  return pending.get(useProjectApiKey);
 }
 function watchAvailability(root, watch) {
   try {

@@ -39,13 +39,13 @@ export function projectIssueRecords(root) {
 
 function reportingFields(content, path) {
   const { title, created, closure, closure_history, github_issue } = reportMetadata(content, path) ?? {};
-  return {
+  return structuredClone({
     title,
     created,
     closure,
     closure_history,
     githubNumber: github_issue?.workflow ? github_issue.number : null,
-  };
+  });
 }
 
 export function projectReportingRecords(root) {

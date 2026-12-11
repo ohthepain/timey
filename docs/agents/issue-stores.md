@@ -53,6 +53,10 @@ can reuse them. Within each Postgres record store, the runner queues writes that
 need the same database lock before checking out a connection. Reads can use the
 other connections while a write waits for the lock.
 
+For a file record store, the runner queues its writes to the same store directory
+before taking the filesystem lock. The lock still coordinates writers in other
+processes.
+
 When the database is unavailable, Factory explains whether it timed out waiting
 for a free connection, timed out opening one, or lost an open connection. It
 shows a general database error when it cannot identify the cause. A pool wait
@@ -176,8 +180,10 @@ while one shared refresh runs in the background. Polling starts another refresh
 no sooner than 30 seconds after the previous refresh finishes. After a server
 restart, cached issues remain read-only until storage is confirmed. A failed
 refresh shows a warning and preserves cached browsing. Shared edits and execution
-still wait for fresh authoritative checks. Postgres reads the selected reports,
-flows, and sequential memberships in batches during a shared refresh.
+still wait for fresh authoritative checks. The local snapshot keeps issue
+metadata in memory and loads full reports and flows from verified fragments
+on demand. Postgres reads the selected reports, flows, and sequential
+memberships in batches during a shared refresh.
 Opening an issue refreshes its retained
 evidence manifest in the background. Issue views and evidence listings use
 manifest metadata. Opening a file or command log verifies the requested bytes

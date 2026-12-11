@@ -84,8 +84,9 @@ after the executor retains results; it creates no source-project worktrees or
 branches. `investigation-records.mjs` supplies shared classification for Flow and
 archive/publication. Investigations archive directly and restore open, with
 ordinary issue closure and archive rules retained for other types.
-`project-home-stats.mjs` reads open, closed, and archived reports; shared closure
-history is preserved by `scripts/factory-completion.mjs`.
+`project-home-stats.mjs` reads open, closed, and archived reports. Its reporting
+cache and Flow's report header cache keep parsed metadata independently of the
+report body. `scripts/factory-completion.mjs` preserves shared closure history.
 Project Metrics and Tests use `factory-telemetry.mjs` to collect server samples
 and issue events and `factory-ci-source.mjs` to read GitHub Actions results.
 `factory-telemetry-store.mjs` owns their PostgreSQL tables and queries.
@@ -1290,8 +1291,10 @@ interrupted recovery reconciles the saved admission.
 request from retained attempts, including legacy review blockers. Flow views and
 sidebar rows expose it separately from execution status; the UI offers explicit
 Continue through the existing guarded operation.
-The project Issues tab uses `factory-ui/project-issues.html` for the shared
-queue, bulk editing, and archival. `http.mjs` redirects legacy browser links
+The project Issues tab uses `factory-ui/project-issues.html` for the issue list,
+bulk editing, and archival. The visible panel polls `/api/project-issues`.
+`factory-ui/project-issues-list.mjs` projects list rows and matches report text
+on the server. `http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
 bounded text from retained command logs and explains known errors in Progress.
 
@@ -1370,7 +1373,7 @@ native session identities distinct from Codex threads.
 
 `issue-chat-runtime.mjs` selects `NativeAgentConnection` for native models and
 retained native sessions. `native-agent.mjs` adapts Claude Code streaming control
-and Gemini CLI ACP into the chat and Flow event interface. `agent-process.mjs`
+and the ACP sessions of Gemini CLI and Antigravity CLI into the chat and Flow event interface. `agent-process.mjs`
 owns JSON-line framing, request correlation, and the child process group. Native
 agents retain their own authentication, tools, and session history. The shared
 `chat-tool-mcp.mjs` bridge exposes guarded Timey tools only during an active turn.
@@ -1391,7 +1394,9 @@ frozen execution and helper model choices. `provider-runtime.mjs` owns local
 native observations, availability, monitoring and interruption watches; its
 observations live under `.issues/factory-ui/` and contain no credentials.
 
-`provider-setup.mjs` discovers native metadata without a model prompt and separates
+`provider-setup.mjs` discovers native metadata without a model prompt. The Google
+catalog combines models advertised by Gemini CLI and Antigravity CLI and keeps
+each model bound to its originating CLI. Setup separates
 missing executables, startup errors and sign-in. Before the first check,
 `provider-runtime.mjs` reports that setup has not been checked and supplies the
 provider's native CLI and sign-in commands. Provider settings also list supported

@@ -137,8 +137,9 @@ Block response artifact; the agent does not need filesystem write access to save
 that response. Missing historical evidence remains a reported gap. Retro follow-ups
 retain the source issue and receive a sanitized snapshot of its saved attempts.
 Conflict and CI repair attempts retain their worker turn IDs and declared command
-logs. The retrospective export links those turns to their attempts and includes
-copies of the logs with their hashes.
+logs. The retrospective export lists each combination of attempt, repair, and
+turn IDs once. It links the recorded turn and includes a copy of each unique
+command log with its hash, including logs saved on repeated references.
 It shows issue folders, a downward block graph, and a block inspector. Issue names
 include their numbers and wrap. The **Worktree** menu appears in the branch status
 row. Its tooltip says whether a worktree has yet to be created or was deleted.
@@ -152,6 +153,14 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
+
+Use the scroll icon in a list section's title row to scroll that list on its own.
+The icon starts off so the whole sidebar scrolls. A section starts with up to five
+items in this mode. Select **Show more…** to double the number of shown items,
+up to the total available. Turn the icon on to scroll the full list and drag its
+bottom-right handle to resize it. You can also focus the handle and press Up or
+Down. The browser remembers the setting and dragged height for each list.
+Showing more items preserves the saved height.
 
 The sidebar **Inbox** links to Project Issues. Its count shows matching open
 issues. Select the magnifying glass beside the count to show or hide **Badge**
@@ -211,9 +220,11 @@ Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
 
 A single-run master shows live Codex progress and keeps its commentary after
-the run. An attached sub-issue shows updates tagged with its full issue ID,
-the shared **Master delivery** status, and a link to the master's full feed.
-Individual verification remains under **Sub-issue proof** on the master.
+the run. An attached sub-issue's **Request** tab replaces its block graph and
+shows its original request and proof status. The sub-issue also links to the
+master and shows **Master delivery** and updates tagged with its full issue ID.
+Detach the sub-issue to restore its saved Flow. The master lists all individual
+results under **Sub-issue proof**.
 Codex can address an update to multiple attached issues by listing their IDs
 in `[Issues: first-id, second-id]` after the progress marker.
 
@@ -745,15 +756,30 @@ the same agent; explicit turn settings may change its supported model. Started F
 settings snapshot. `model-settings.mjs` validates preferences against the settings
 reference. `codex.mjs` passes the effective model to `thread/start` and accepts model
 and reasoning effort on configured turns. Native-agent execution uses the installed
-Claude Code or Gemini CLI and its own supported login, billing, and permissions.
+Claude Code, Gemini CLI, or Antigravity CLI and its own supported login, billing,
+and permissions.
 
-Claude and Gemini support issue chats, project discussions, and ordinary
+Claude Code, Gemini CLI, and Antigravity CLI support issue chats, project discussions, and ordinary
 model-driven Flow blocks. Install and sign in through the vendor CLI on the machine
 running Timey. Missing installation, authentication, quota, or required capability
 stops the operation with an explanation. No other provider, model, or billing method
 is silently substituted. Background helpers remain on Codex; when project defaults
 select a native agent, these helpers use the built-in Codex defaults. The named Sol
 reviewer still selects an advertised Sol model.
+
+To select **Gemini 4 Neon**, open **Factory settings → AI providers** and enable
+**Google**. **Test Antigravity CLI** checks whether `agy` starts on the Factory
+host. When it is missing, **Install Antigravity CLI** opens Google's installer
+in Terminal on macOS. On other hosts, copy the displayed install command and
+run it on the Factory host. After installation, sign in with `agy` or configure
+[ACP API-key authentication](https://antigravity.google/docs/install/?tab=cli#agent-configuration-authtype)
+to use the project’s `FACTORY_GEMINI_API_KEY`. Choose **Refresh models and quota**
+or **Check again**. If Antigravity advertises
+Neon, select the desired variant and click **Save**. When Factory cannot read
+the account’s remaining quota, **Allow work without quota monitoring** makes
+the enabled model selectable. Existing Gemini CLI conversations continue on
+Gemini CLI. Choosing an Antigravity model for a conversation that supports
+handoff starts a fresh agent session and retains the previous history.
 
 A waiting native permission or question appears as **Needs your input**. **Open
 request** opens the running block's input card without starting another operation.
@@ -1053,7 +1079,9 @@ replies, and saving or ending a temporary chat remain available. Factory saves
 Play and Pause for this runner and restores that choice on restart.
 
 A server restart holds new actions while current work finishes. The header
-shows the restart status separately from Play or Pause. The replacement server
+shows the restart status separately from Play or Pause. You can list Git branches
+in the Destination dialog during the wait. Saving a new branch requires Factory
+to admit changes again. The replacement server
 checks the queue on startup when the saved choice is Running.
 
 If Factory briefly stops responding, Flow keeps the current view visible while
@@ -1216,29 +1244,35 @@ the key only to the selected provider. Codex uses an in-memory login for the
 key. Claude and Gemini receive their native API-key variables. Restart Factory
 after rotating a provider key.
 
+Under **Factory settings → AI providers → OpenAI**, **Use project API key when
+available** defaults to on. Factory uses `FACTORY_OPENAI_API_KEY` when it is
+configured. Turn the option off and save to use the Codex CLI’s existing sign-in
+on the Factory host while keeping the key stored. Factory can read the ChatGPT
+allowance when the CLI is signed in with ChatGPT. API-key sessions cannot report
+that allowance. Let running work finish, restart Factory to reconnect Codex,
+then choose **Refresh models and quota** to check the selected sign-in.
+
 ### Upgrade an existing installation
 
 Rename the entries in the owning project's `.env` or deployment secret
 configuration before starting the upgraded Factory.
 
-| Previous name                                        | New name                            |
-| ---------------------------------------------------- | ----------------------------------- |
-| `FACTORY_GITHUB_APP_ID`                              | `FACTORY_GITHUB_APP_ID`             |
-| `FACTORY_GITHUB_INSTALL_ID`                          | `FACTORY_GITHUB_APP_INSTALL_ID`     |
-| `FACTORY_GITHUB_PRIVATE_KEY`                         | `FACTORY_GITHUB_APP_PRIVATE_KEY`    |
-| `TIMEY_QUEUE_GITHUB_TOKEN`                           | `FACTORY_GITHUB_QUEUE_PR_TOKEN`     |
-| `GH_TOKEN` used for GitHub Issues                    | `FACTORY_GITHUB_ISSUES_TOKEN`       |
-| `FACTORY_ISSUES_DB_URL`                              | `FACTORY_STORAGE_POSTGRES_URL`      |
-| `FACTORY_DB_USER`                                    | `FACTORY_STORAGE_POSTGRES_USER`     |
-| `FACTORY_DB_PASSWORD`                                | `FACTORY_STORAGE_POSTGRES_PASSWORD` |
-| `OPENAI_API_KEY` used by Factory                     | `FACTORY_OPENAI_API_KEY`            |
-| `ANTHROPIC_API_KEY` used by Factory                  | `FACTORY_ANTHROPIC_API_KEY`         |
-| `GEMINI_API_KEY` or `GOOGLE_API_KEY` used by Factory | `FACTORY_GEMINI_API_KEY`            |
+| Previous name                                        | New name                         |
+| ---------------------------------------------------- | -------------------------------- |
+| `FACTORY_GITHUB_APP_ID`                              | `FACTORY_GITHUB_APP_ID`          |
+| `FACTORY_GITHUB_INSTALL_ID`                          | `FACTORY_GITHUB_APP_INSTALL_ID`  |
+| `FACTORY_GITHUB_PRIVATE_KEY`                         | `FACTORY_GITHUB_APP_PRIVATE_KEY` |
+| `TIMEY_QUEUE_GITHUB_TOKEN`                           | `FACTORY_GITHUB_QUEUE_PR_TOKEN`  |
+| `GH_TOKEN` used for GitHub Issues                    | `FACTORY_GITHUB_ISSUES_TOKEN`    |
+| `OPENAI_API_KEY` used by Factory                     | `FACTORY_OPENAI_API_KEY`         |
+| `ANTHROPIC_API_KEY` used by Factory                  | `FACTORY_ANTHROPIC_API_KEY`      |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` used by Factory | `FACTORY_GEMINI_API_KEY`         |
 
-Factory interprets saved references to the three old Postgres defaults as
-references to the new names. For other Postgres destinations, rename custom
-variables and their saved references together. Use purpose-specific names
-beginning with `FACTORY_` and ending in `_URL`, `_USER`, or `_PASSWORD`.
+Update existing Postgres destinations in `.issues/stores.json` so their
+`urlEnv`, `userEnv`, and `passwordEnv` references match the configured variables.
+The defaults are `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`,
+and `FACTORY_STORAGE_POSTGRES_PASSWORD`. Use purpose-specific names for additional
+destinations, beginning with `FACTORY_` and ending in `_URL`, `_USER`, or `_PASSWORD`.
 
 If the installation used `.issues/github-app.json`, migrate the App ID, installation
 ID, and PEM key to the three GitHub App variables. Confirm the GitHub App

@@ -8,11 +8,24 @@ export async function replaceTask(deps) {
   const lock = await deps.acquireLock();
   try {
     const identity = await deps.taskIdentity();
-    if (!identity?.taskArn)
-      return { ok: false, stage: 'identity', message: 'No running task is available to replace.', promoted: false };
+    const taskArn = identity?.taskArn ?? null;
+    if (taskArn && identity.lastStatus !== 'RUNNING')
+      return {
+        ok: false,
+        stage: 'identity',
+        message: `The ECS task is ${identity.lastStatus}. Retry once the task is running or has stopped.`,
+        promoted: false,
+      };
+    if (!taskArn && (await deps.desiredCount()) !== 1)
+      return {
+        ok: false,
+        stage: 'identity',
+        message: 'Deploying without a running task requires an active ECS service with a desired count of 1.',
+        promoted: false,
+      };
     const previousDigest = await deps.environmentDigest();
     await deps.pushRevision();
-    if (identity.factoryEnabled) {
+    if (taskArn && identity.factoryEnabled) {
       const drained = await deps.drain(identity);
       if (!drained.ok) {
         await deps.cancelDrain(identity);
@@ -20,7 +33,7 @@ export async function replaceTask(deps) {
       }
     }
     const current = await deps.taskIdentity();
-    if (current.taskArn !== identity.taskArn)
+    if ((current?.taskArn ?? null) !== taskArn)
       return {
         ok: false,
         stage: 'identity',
@@ -171,6 +184,7 @@ function runningTask(options) {
     ])
   );
   const task = described.tasks[0];
+  if (!task) throw Error('The task listed by ECS could not be described. Retry the rollout.');
   const definition = JSON.parse(
     aws([
       'ecs',
@@ -186,8 +200,28 @@ function runningTask(options) {
   const environment = definition.taskDefinition.containerDefinitions[0].environment || [];
   return {
     taskArn: task.taskArn,
+    lastStatus: task.lastStatus,
     factoryEnabled: environment.some((item) => item.name === 'FACTORY_ENABLED' && item.value === '1'),
   };
+}
+
+function desiredCount(options) {
+  return Number(
+    aws([
+      'ecs',
+      'describe-services',
+      '--region',
+      options.region,
+      '--cluster',
+      options.cluster,
+      '--services',
+      options.service,
+      '--query',
+      "services[?status=='ACTIVE'].desiredCount | [0]",
+      '--output',
+      'text',
+    ])
+  );
 }
 
 function environmentDigest(options) {
@@ -240,6 +274,19 @@ function promote(options, imageId) {
   ]);
 }
 
+const drainCommand = 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317';
+const cancelDrainCommand = 'node /app/scripts/factory-drain.mjs --cancel --origin http://127.0.0.1:4317';
+
+export async function drainRunningTask(run, taskArn) {
+  let output = await run(drainCommand);
+  if (!output.includes('drained ' + taskArn) && output.includes('did not stop admission')) {
+    await run(cancelDrainCommand);
+    output = await run(drainCommand);
+  }
+  if (!output.includes('drained ' + taskArn)) return { ok: false, message: output.trim() || 'Factory drain failed.' };
+  return { ok: true };
+}
+
 function execute(options, identity, command) {
   return aws([
     'ecs',
@@ -256,6 +303,18 @@ function execute(options, identity, command) {
     '--command',
     command,
   ]);
+}
+
+function commandOutput(error) {
+  return [error.stdout, error.stderr].filter(Boolean).join('\n');
+}
+
+function runInTask(options, identity, command) {
+  try {
+    return execute(options, identity, command);
+  } catch (error) {
+    return commandOutput(error) || error.message;
+  }
 }
 
 async function forceDeployment(options) {
@@ -293,16 +352,12 @@ function deployDependencies(options) {
   return {
     acquireLock: async () => dynamoLock(options, owner),
     taskIdentity: async () => runningTask(options),
+    desiredCount: async () => desiredCount(options),
     environmentDigest: async () => environmentDigest(options),
     pushRevision: async () => {},
-    drain: async (identity) => {
-      const output = execute(options, identity, 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317');
-      if (!output.includes('drained ' + identity.taskArn))
-        return { ok: false, message: output || 'Factory drain failed.' };
-      return { ok: true };
-    },
+    drain: (identity) => drainRunningTask((command) => runInTask(options, identity, command), identity.taskArn),
     cancelDrain: async (identity) => {
-      execute(options, identity, 'node /app/scripts/factory-drain.mjs --cancel --origin http://127.0.0.1:4317');
+      runInTask(options, identity, cancelDrainCommand);
     },
     promote: async () => promote(options, options.revision),
     deploy: () => forceDeployment(options),
@@ -318,14 +373,9 @@ function scaleDependencies(options) {
     desired: options.desired,
     acquireLock: async () => dynamoLock(options, owner),
     taskIdentity: async () => runningTask(options),
-    drain: async (identity) => {
-      const output = execute(options, identity, 'node /app/scripts/factory-drain.mjs --origin http://127.0.0.1:4317');
-      if (!output.includes('drained ' + identity.taskArn))
-        return { ok: false, message: output || 'Factory drain failed.' };
-      return { ok: true };
-    },
+    drain: (identity) => drainRunningTask((command) => runInTask(options, identity, command), identity.taskArn),
     cancelDrain: async (identity) => {
-      execute(options, identity, 'node /app/scripts/factory-drain.mjs --cancel --origin http://127.0.0.1:4317');
+      runInTask(options, identity, cancelDrainCommand);
     },
     setDesired: async (count) => {
       const args = [

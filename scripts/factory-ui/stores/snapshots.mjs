@@ -9,11 +9,11 @@ import {
   statSync,
   readdirSync,
 } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { cleanupDeletedCache } from './deletion-cache.mjs';
 import { validIdentity, assertStoreState, inputDigest } from './coordination.mjs';
-import { fileGeneration } from '../file-read-cache.mjs';
+import { FileReadCache, fileGeneration } from '../file-read-cache.mjs';
 
 const locations = { open: '.issues', closed: '.issues/closed', archive: '.issues/archive', github: '.issues/github' };
 const snapshotPath = (root) => join(root, '.issues/store-runtime/snapshot.json');
@@ -68,6 +68,46 @@ function fragmentPath(root, id, digest) {
   return join(root, '.issues/store-runtime/snapshot-issues', id, digest + '.json');
 }
 
+function decodeFragment(bytes, id, digest) {
+  assertStoreState(
+    bytesHash(bytes) === digest,
+    'STORE_INVALID_SNAPSHOT',
+    'A display snapshot fragment changed. Refresh authoritative storage.'
+  );
+  const issue = JSON.parse(bytes.toString());
+  assertStoreState(
+    issue.id === id && typeof issue.report === 'string',
+    'STORE_INVALID_SNAPSHOT',
+    'The display snapshot fragment identifies another issue.'
+  );
+  return issue;
+}
+
+const fragmentPayloads = new FileReadCache(
+  (content, path) => {
+    const { report, flow } = decodeFragment(content, basename(dirname(path)), basename(path, '.json'));
+    return { report, flow };
+  },
+  8 * 1024 * 1024,
+  { encoding: null }
+);
+
+function fragmentDisplay(metadata, path) {
+  return Object.freeze({
+    ...immutable(metadata),
+    get report() {
+      return fragmentPayloads.read(path).report;
+    },
+    get flow() {
+      return immutable(fragmentPayloads.read(path).flow);
+    },
+  });
+}
+
+function withoutProviderRecord({ issue: _providerRecord, ...display }) {
+  return display;
+}
+
 function readFragment(root, ref, previous) {
   const path = fragmentPath(root, ref.id, ref.sha256);
   const stamp = fileStamp(path);
@@ -77,19 +117,13 @@ function readFragment(root, ref, previous) {
     'A display snapshot fragment is missing. Refresh authoritative storage.'
   );
   if (previous?.stamp === stamp) return previous;
-  const bytes = readFileSync(path);
-  assertStoreState(
-    bytesHash(bytes) === ref.sha256,
-    'STORE_INVALID_SNAPSHOT',
-    'A display snapshot fragment changed. Refresh authoritative storage.'
-  );
-  const issue = JSON.parse(bytes.toString());
-  assertStoreState(
-    issue.id === ref.id && typeof issue.report === 'string',
-    'STORE_INVALID_SNAPSHOT',
-    'The display snapshot fragment identifies another issue.'
-  );
-  return { issue: immutable(issue), stamp, path, ref };
+  const {
+    report: _report,
+    flow: _flow,
+    ...metadata
+  } = withoutProviderRecord(decodeFragment(readFileSync(path), ref.id, ref.sha256));
+  const issue = fragmentDisplay(structuredClone(metadata), path);
+  return { issue, stamp, path, ref };
 }
 
 function hydrateSnapshot(root, stored, cached) {
@@ -101,7 +135,7 @@ function hydrateSnapshot(root, stored, cached) {
   const fragments = new Map();
   const issues =
     stored.version === 1
-      ? stored.issues
+      ? stored.issues.map(withoutProviderRecord)
       : stored.issues.map((ref) => {
           assertStoreState(!fragments.has(ref.id), 'STORE_INVALID_SNAPSHOT', 'The display snapshot repeats an issue.');
           const previous = cached?.fragments.get(ref.id);
@@ -246,7 +280,7 @@ function previousSnapshot(root, snapshot) {
 }
 
 function retainSkippedIssues(snapshot, previous, issues, skipped) {
-  if (!skipped.size) return snapshot;
+  if (!skipped.size) return { ...snapshot, issues };
   const records = (key) => [
     ...(snapshot[key] || []).filter((entry) => !skipped.has(entry.issueId)),
     ...(previous?.[key] || []).filter((entry) => skipped.has(entry.issueId)),
@@ -258,7 +292,8 @@ function projectIssues(root, snapshot, previous, byId, generations) {
   const changes = [];
   const skipped = new Set();
   const issues = [];
-  for (const issue of snapshot.issues) {
+  for (const incoming of snapshot.issues) {
+    const issue = withoutProviderRecord(incoming);
     assertStoreState(typeof issue.report === 'string', 'STORE_INVALID_SNAPSHOT', 'The snapshot report is missing.');
     const projected = issueChanges(root, issue, byId.get(issue.id), generations);
     changes.push(...projected.changes);

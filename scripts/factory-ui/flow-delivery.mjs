@@ -1,4 +1,5 @@
 import { deliveryProofRevisions, proofJson, readProofAttachment } from './delivery-proof-revisions.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 import { unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { prePublishBrowserEvidence } from './flow-browser-evidence.mjs';
 import { bossClosureProof, replayBossContributions } from './boss-batch-proof.mjs';
@@ -72,12 +73,8 @@ export function flowDeliveryProvider(service, ctx, workspace, options = {}) {
     !service.sharedIssues?.branch || service.sharedIssues.branch !== deliveryTarget(ctx.flow).branch,
     'Choose a code destination outside the shared issue queue.'
   );
-  const path = join(service.root, '.issues/issue-delivery-config.json');
-  requireThat(
-    existsSync(path),
-    'Configure .issues/issue-delivery-config.json before publishing or delivering this issue PR.'
-  );
-  const config = JSON.parse(readFileSync(path, 'utf8'));
+  const config = readProjectGitSettings(service.root);
+  requireThat(config, 'Configure the repository in Git settings before publishing or delivering this issue PR.');
   requireThat(
     config.provider === 'github' &&
       /^[\w.-]+\/[\w.-]+$/.test(config.repository) &&
@@ -950,6 +947,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   const workProof = closureWorkProof(ctx, candidate, identity?.tree);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
   const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
+  const repairs = closureRepairRevisions(ctx.evidenceRoot, ctx.flow);
   const featureProof = await closureFeatureProof(
     ctx,
     workspace,
@@ -959,7 +957,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     {
       delivered: identity,
       workProof,
-      repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
+      repairs,
       boss,
       includeChildRequirements: !singleRunMaster(ctx.issue),
     },
@@ -992,6 +990,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     batchReceipt: boss?.file,
     batchRepairs: boss?.repairs,
     repairBrowserProof,
+    repairBrowserFixtures: repairs.flatMap(({ browserFixture }) => (browserFixture ? [browserFixture] : [])),
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
   const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
@@ -1117,7 +1116,10 @@ async function replayDeliveredBossChecks(
   }
 }
 
-function closureEvidence(root, { workProof, deliveryReceipt, bossProof, browser, featureProof, repairBrowserProof }) {
+function closureEvidence(
+  root,
+  { workProof, deliveryReceipt, bossProof, browser, featureProof, repairBrowserProof, repairBrowserFixtures }
+) {
   return [
     ...(workProof.requirements ?? [])
       .filter(({ status }) => status === 'satisfied')
@@ -1125,14 +1127,15 @@ function closureEvidence(root, { workProof, deliveryReceipt, bossProof, browser,
     ...workProof.attempts.flatMap(({ file, status }) => (file && status !== 'unavailable' ? [file] : [])),
     ...(deliveryReceipt ? [deliveryReceipt] : []),
     ...new Map(
-      bossProof?.children.flatMap(({ requirements }) =>
-        requirements.flatMap(({ evidence = [] }) => evidence.map((file) => [file.sha256, file]))
-      )
+      bossProof?.children
+        .flatMap(({ requirements, children = [] }) => [...requirements, ...children.flatMap((row) => row.requirements)])
+        .flatMap(({ evidence = [] }) => evidence.map((file) => [file.sha256, file]))
     ).values(),
     ...[browser?.log, browser?.results, ...(browser?.files ?? []), ...focusedClosureProof(featureProof)].filter(
       (file) => file && retainedClosureProof(root, file)
     ),
     ...(repairBrowserProof ? [repairBrowserProof.file] : []),
+    ...repairBrowserFixtures.map(({ file }) => file),
   ];
 }
 

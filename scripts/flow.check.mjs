@@ -445,57 +445,85 @@ function insertLegacyVerify(flow) {
   return verify;
 }
 
-test('issue route Start runs Update Branch without confirmation and Pause lets the active block finish', async (t) => {
-  const { id, service } = fixture(t);
-  const started = [];
-  const work = Promise.withResolvers();
-  const flows = createIssueFlows(service, {
-    clarify: async () => ({ artifacts: { values: { type: 'bug', goal: 'Repair Save' } } }),
-    executor: executor(async ({ block, signal, input }) => {
-      started.push(block.kind);
-      if (block.kind === 'work') await work.promise;
-      if (block.kind === 'publish') assert.equal(input.automaticPublication, true);
-      assert.equal(signal.aborted, false);
-      return { summary: 'Done' };
-    }),
-  });
-  t.after(() => flows.close());
-  const action = (name, fields) =>
-    flows.action({ issueId: id, revision: flows.read(flows.selected(id)).revision, action: name, ...fields });
-  const pending = (kind) => flows.read(flows.selected(id)).blocks.find((block) => block.kind === kind);
-  const view = () => flows.view(id);
-  assert.deepEqual((await view()).autoplay, { mode: 'paused' });
-  assert.deepEqual(started, []);
-  const issue = flows.selected(id);
-  await assert.rejects(() => action('add', { kind: 'verify' }), /Run tests in Work or Merge/);
-  const legacy = flows.read(issue);
-  const verify = insertLegacyVerify(legacy);
-  const failed = { id: 'legacy-failure', status: 'blocked', summary: 'Browser test failed.' };
-  verify.attempts.push(failed);
-  const priorRoute = editFlow(legacy, { action: 'add', kind: 'update-branch', afterId: verify.id });
-  priorRoute.blocks.find(({ kind }) => kind === 'update-branch').after = [verify.id];
-  flows.store.save(priorRoute, priorRoute.revision);
-  await assert.rejects(() => action('continue', { blockId: verify.id }), /Choose a saved block/);
-  const migrated = flows.read(issue);
-  assert.deepEqual(migrated.retiredBlocks.find(({ id }) => id === verify.id).attempts, [failed]);
-  assert.deepEqual(migrated.blocks.find(({ kind }) => kind === 'update-branch').after, ['work']);
-  await action('play');
-  assert.deepEqual(started, ['work']);
-  assert.equal(pending('request').attempts.at(-1).status, 'completed');
-  await action('pause');
-  const running = flows.active.get(id).task;
-  work.resolve();
-  await running;
-  assert.deepEqual(started, ['work']);
-  await action('play');
-  while (flows.active.get(id)?.task) await flows.active.get(id).task;
-  assert.deepEqual(started, ['work', 'update-branch', 'publish', 'merge']);
-  assert.deepEqual((await view()).autoplay, { mode: 'paused', reason: 'Close the issue when ready.' });
-  for (const kind of ['publish', 'merge', 'close']) await action('remove', { blockId: pending(kind).id });
-  assert.equal((await view()).autoplay.mode, 'paused');
-  await action('play');
-  assert.deepEqual((await view()).autoplay, { mode: 'paused', reason: 'Flow complete' });
-});
+test(
+  'issue route Start runs Update Branch without confirmation and Pause lets the active block finish',
+  { timeout: 30_000 },
+  async (t) => {
+    const { id, service } = fixture(t);
+    const started = [];
+    const finishRequest = Promise.withResolvers();
+    const workStarted = Promise.withResolvers();
+    const work = Promise.withResolvers();
+    let routePaused;
+    const flows = createIssueFlows(service, {
+      clarify: async () => {
+        await finishRequest.promise;
+        return { artifacts: { values: { type: 'bug', goal: 'Repair Save' } } };
+      },
+      executor: executor(async ({ block, signal, input }) => {
+        started.push(block.kind);
+        if (block.kind === 'work') {
+          workStarted.resolve();
+          await work.promise;
+        }
+        if (block.kind === 'publish') assert.equal(input.automaticPublication, true);
+        assert.equal(signal.aborted, false);
+        return { summary: 'Done' };
+      }),
+    });
+    t.after(() => {
+      finishRequest.resolve();
+      work.resolve();
+      flows.close();
+    });
+    service.flowChanges = {
+      checkout() {},
+      notify() {
+        if (flows.autoplay.get(id)?.mode === 'paused') routePaused?.resolve();
+      },
+    };
+    const action = (name, fields) =>
+      flows.action({ issueId: id, revision: flows.read(flows.selected(id)).revision, action: name, ...fields });
+    const pending = (kind) => flows.read(flows.selected(id)).blocks.find((block) => block.kind === kind);
+    const view = () => flows.view(id);
+    assert.deepEqual((await view()).autoplay, { mode: 'paused' });
+    assert.deepEqual(started, []);
+    const issue = flows.selected(id);
+    await assert.rejects(() => action('add', { kind: 'verify' }), /Run tests in Work or Merge/);
+    const legacy = flows.read(issue);
+    const verify = insertLegacyVerify(legacy);
+    const failed = { id: 'legacy-failure', status: 'blocked', summary: 'Browser test failed.' };
+    verify.attempts.push(failed);
+    const priorRoute = editFlow(legacy, { action: 'add', kind: 'update-branch', afterId: verify.id });
+    priorRoute.blocks.find(({ kind }) => kind === 'update-branch').after = [verify.id];
+    flows.store.save(priorRoute, priorRoute.revision);
+    await assert.rejects(() => action('continue', { blockId: verify.id }), /Choose a saved block/);
+    const migrated = flows.read(issue);
+    assert.deepEqual(migrated.retiredBlocks.find(({ id }) => id === verify.id).attempts, [failed]);
+    assert.deepEqual(migrated.blocks.find(({ kind }) => kind === 'update-branch').after, ['work']);
+    await action('play');
+    finishRequest.resolve();
+    await workStarted.promise;
+    assert.deepEqual(started, ['work']);
+    assert.equal(pending('request').attempts.at(-1).status, 'completed');
+    await action('pause');
+    const running = flows.active.get(id).task;
+    work.resolve();
+    await running;
+    assert.deepEqual(started, ['work']);
+    routePaused = Promise.withResolvers();
+    await action('play');
+    await routePaused.promise;
+    assert.deepEqual(started, ['work', 'update-branch', 'publish', 'merge']);
+    assert.deepEqual((await view()).autoplay, { mode: 'paused', reason: 'Close the issue when ready.' });
+    for (const kind of ['publish', 'merge', 'close']) await action('remove', { blockId: pending(kind).id });
+    assert.equal((await view()).autoplay.mode, 'paused');
+    routePaused = Promise.withResolvers();
+    await action('play');
+    await routePaused.promise;
+    assert.deepEqual((await view()).autoplay, { mode: 'paused', reason: 'Flow complete' });
+  }
+);
 
 test('Flow notifies sidebar watchers when an issue is paused', async (t) => {
   const { id, service } = fixture(t);

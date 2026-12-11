@@ -174,6 +174,10 @@ function retainVerificationFailure(error, workspace, evidence) {
   const path = commandSummary(workspace.checkout, error.commandOutput);
   error.verificationFailure.summaries = [path];
   evidence.push(summaryEvidence(path));
+  const worktreeSetupError = readVerificationSummary(path)?.checks?.find(
+    ({ name }) => name === 'fallow'
+  )?.worktreeSetupError;
+  if (worktreeSetupError) error.verificationFailure.worktreeSetupError = worktreeSetupError;
 }
 
 function summaryEvidence(path) {

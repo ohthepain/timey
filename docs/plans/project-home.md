@@ -17,6 +17,13 @@ implementation evidence remain below.
 - Investigations concern a chosen aspect of the codebase or the codebase as a
   whole, including opportunities to improve working processes. Investigation is
   distinct from Retro, which reviews what happened on an issue.
+- **Review retros** opens a new Project Discuss conversation with an editable
+  draft. Send the draft to review non-Investigation issues, or edit the focus to
+  review Investigations in a separate conversation. The review searches every
+  issue folder for overlaps and shortlists up to five eligible issues from Retro.
+  Review and authorize the proposed edits, closures, deletions, and approvals
+  before Discuss acts. Factory asks for confirmation before permanent deletion.
+  Start approved work separately.
 - The **Investigate** tab in the Factory header opens the investigation workspace
   and retains the selected investigation when switching tabs. An investigation always
   applies to the entire project. There is no folder scope selector. A chosen

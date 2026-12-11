@@ -81,6 +81,37 @@ async function group(flows, configure = () => {}) {
   return { create, issueIds };
 }
 
+test('Confirming a three-issue master does not refresh unrelated stored issues', async (t) => {
+  const { newFlows, service } = fixture(t);
+  const stores = await ensureProjectStores(service, { fresh: true });
+  t.after(() => closeProjectStores(service));
+  const flows = newFlows();
+  const folder = 'Save repairs';
+  await flows.action({ action: 'create-folder', name: folder });
+  const issueIds = [];
+  for (const description of ['Save edits.', 'Show save errors.', 'Retain save history.']) {
+    const { issue } = await flows.action({
+      action: 'capture',
+      requestId: randomUUID(),
+      description,
+      folder,
+      storageProfile: 'files',
+    });
+    issueIds.push(issue.id);
+  }
+  const { id: previewId, wording } = await flows.action({ action: 'folder-group-preview', folder, issueIds });
+  const refresh = stores.refresh.bind(stores);
+  stores.refresh = (options) => {
+    assert.ok(options?.issueIds?.length, 'Master confirmation must not read a queue-wide snapshot.');
+    return refresh(options);
+  };
+  const master = await flows.action({ action: 'folder-group-create', previewId, wording, requestId: randomUUID() });
+  assert.deepEqual(
+    master.grouping.children.map(({ id }) => id),
+    issueIds
+  );
+});
+
 test('Investigative grouping enforces current types and preserves memberships on rejection', async (t) => {
   for (const shared of [false, true]) {
     await t.test(shared ? 'shared files store' : 'local reports', async (t) => {

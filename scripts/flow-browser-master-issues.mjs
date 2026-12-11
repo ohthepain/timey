@@ -269,6 +269,10 @@ async function confirmLock(page, control, confirmed) {
 
 async function checkManualRemoval(page, output, { master, children, titles }, service) {
   const [first, second] = children;
+  const savedFlow = service.flows.read(service.flows.selected(second));
+  const savedWork = savedFlow.blocks.find(({ kind }) => kind === 'work');
+  savedWork.label = 'Check retained selection';
+  await service.flows.store.save(savedFlow, savedFlow.revision);
   const lockProof = await checkProgressLock(page, service, master, first);
   const subIssues = page.locator('#issue-heading').getByRole('list', { name: 'Sub-issues', exact: true });
   await page.goto('/?issue=' + master);
@@ -291,8 +295,21 @@ async function checkManualRemoval(page, output, { master, children, titles }, se
   await page.locator('#open-issues [data-issue="' + second + '"]').click();
   await page.waitForURL((url) => url.searchParams.get('issue') === second);
   const masterRow = page.getByRole('group', { name: 'Master issue', exact: true });
+  const masterLink = masterRow.locator(`[data-open-folder-issue="${master}"]`);
+  await masterLink.waitFor();
+  assert.ok((await masterLink.innerText()).includes(titles[master]));
+  await page.getByRole('tab', { name: 'Request', exact: true }).waitFor();
+  const summary = page.locator('#attached-issue-summary');
+  await summary.getByRole('heading', { name: 'Request', exact: true }).waitFor();
+  await summary.getByText(titles[second] + '.', { exact: true }).waitFor();
+  await summary.getByText('Proof status', { exact: true }).waitFor();
+  await summary.getByText('Pending', { exact: true }).waitFor();
+  await page.locator('#graph').waitFor({ state: 'hidden' });
   await removeSubIssue(page, masterRow.locator('#remove-issue-master'));
   await masterRow.waitFor({ state: 'hidden' });
+  await summary.waitFor({ state: 'hidden' });
+  await page.getByRole('tab', { name: 'Flow', exact: true }).waitFor();
+  await page.locator(`#graph [data-block="${savedWork.id}"]`).getByText(savedWork.label, { exact: true }).waitFor();
   const removedFromChildPage = await observeIndependentIssue(page, second, titles[second]);
   await page.locator('#issue-heading').screenshot({ path: join(output, 'detached-sub-issue.png') });
 

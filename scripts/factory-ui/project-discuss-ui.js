@@ -254,8 +254,14 @@
         restoreConversationDraft(value.selected);
         editId = null;
       }
+      reconcileQueuedEdit();
       renderSession();
       notifySession(value.selected);
+    }
+    function reconcileQueuedEdit() {
+      if (!editId || session()?.queue?.some(({ id }) => id === editId)) return;
+      editId = null;
+      remember();
     }
     function notifySession(current) {
       options.onSession?.(current, log);
@@ -667,9 +673,7 @@
         : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"/></svg>';
       byId('discuss-cancel-edit').hidden = !editId;
       byId('discuss-editing').hidden = !editId;
-      byId('discuss-editing').textContent = editId
-        ? 'Editing a queued message. The current response keeps running.'
-        : '';
+      byId('discuss-editing').textContent = editId ? 'Editing a queued message.' : '';
       updateStatus(active, current.threadLock);
     }
     function updateStatus(active, threadLock) {

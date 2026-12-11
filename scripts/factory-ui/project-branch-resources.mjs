@@ -8,6 +8,7 @@ import { FlowStore } from './flow-store.mjs';
 import { listStoredIssues } from './issue-report-storage.mjs';
 import { loadLifecycles } from './lifecycle-store.mjs';
 import { DeliveryStore } from '../issue-delivery-store.mjs';
+import { projectGitSettingsSource } from './project-git-settings.mjs';
 
 export const heads = 'refs/heads/';
 
@@ -181,7 +182,7 @@ export function issueBranchResources(service, localRefs = null) {
 }
 
 export function defaultComparison(root, branches) {
-  if (isMissing(join(root, '.issues/issue-delivery-config.json'))) return null;
+  if (!projectGitSettingsSource(root)) return null;
   const { remote, branch } = flowTarget(root);
   return [`refs/remotes/${remote}/${branch}`, heads + branch].find((ref) => branches.has(ref)) || null;
 }

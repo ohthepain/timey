@@ -64,7 +64,7 @@ import {
   projectEvidenceManifest,
 } from './stores/runtime.mjs';
 import { evidencePath, evidenceResolverGeneration } from './stores/evidence.mjs';
-import { fileGeneration } from './file-read-cache.mjs';
+import { FileReadCache, fileGeneration } from './file-read-cache.mjs';
 import {
   individualBossContribution,
   isKilledBossBatch,
@@ -390,6 +390,7 @@ function fileLocation(root, path) {
 const cachedFlowActions = new Set([
   'agent-answer',
   'cancel-confirmation',
+  'destination-branches',
   'reveal-definition',
   'open-block-extension',
   'inspect-github-claim',
@@ -459,6 +460,14 @@ function readCommandError(path) {
   } catch {
     return {};
   }
+}
+
+function issueReportMetadata(content, path) {
+  const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
+  requireThat(header, `The issue report ${basename(path)} has no valid metadata.`);
+  const metadata = parse(header);
+  requireThat(metadata && typeof metadata.title === 'string', `The issue report ${basename(path)} needs a title.`);
+  return structuredClone(metadata);
 }
 
 function conditionalField(key, value) {
@@ -843,7 +852,9 @@ class IssueFlows {
     this.discards = new Set();
     this.captures = new Map();
     this.closureTasks = new Map();
-    this.reportHeaders = new Map();
+    this.reportHeaders = new FileReadCache(issueReportMetadata, 32 * 1024 * 1024, {
+      measure: (metadata) => Buffer.byteLength(JSON.stringify(metadata)),
+    });
     this.githubSync = new GitHubWorkflowSync(this);
     this.githubClaims = new GitHubRunClaims(service);
     this.groups = new FlowGrouping(this);
@@ -887,7 +898,6 @@ class IssueFlows {
     const numbers = existsSync(numbersPath) ? JSON.parse(readFileSync(numbersPath, 'utf8')).issues : {};
     const homes = this.service.projectStores ? snapshotIssueIndex(snapshot) : null;
     const issues = [];
-    const reportHeaders = selectedId ? this.reportHeaders : new Map();
     const closedState = closedIssueState(this.service.root);
     const locations = selectedId ? ['open', 'closed', 'archive'] : ['open', 'closed'];
     for (const location of locations) {
@@ -899,23 +909,14 @@ class IssueFlows {
         : listStoredIssues(this.service.root, location);
       for (const path of paths) {
         if (homes && !homes.has(basename(path, '.md'))) continue;
-        const content = readFileSync(path, 'utf8');
-        const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
-        requireThat(header, `The issue report ${basename(path)} has no valid metadata.`);
-        const cached = this.reportHeaders.get(path);
-        const metadata = cached?.header === header ? cached.metadata : parse(header);
-        requireThat(
-          metadata && typeof metadata.title === 'string',
-          `The issue report ${basename(path)} needs a title.`
-        );
-        reportHeaders.set(path, { header, metadata });
+        const { content, value: metadata } = this.reportHeaders.readWithContent(path);
         issues.push({
-          ...structuredClone(metadata),
+          ...metadata,
           id: basename(path, '.md'),
           content,
           location,
           closed: location !== 'open' || metadata.state === closedState,
-          issueNumber: numbers?.[basename(path, '.md')],
+          issueNumber: homes?.get(basename(path, '.md'))?.number ?? numbers?.[basename(path, '.md')],
           storeId: homes?.get(basename(path, '.md'))?.storeId,
           artifactStoreId: homes?.get(basename(path, '.md'))?.artifactStoreId,
           memberships: homes?.get(basename(path, '.md'))?.memberships,
@@ -923,7 +924,6 @@ class IssueFlows {
         });
       }
     }
-    this.reportHeaders = reportHeaders;
     return issues;
   }
   selected(id, snapshot) {
@@ -1127,6 +1127,14 @@ class IssueFlows {
       flow.bossContribution || mergedDelivery(flow)?.batch ? await this.bossContribution(flow) : undefined;
     return this.issueDelivered(issue, flow, bossBatch);
   }
+  async listIssueResolved(issue, flow, settings) {
+    if (!flow) return this.issueDelivered(issue, { blocks: [] });
+    if (flow.bossContribution && !mergedDelivery(flow)) {
+      const { catalog, folders, resolveFolder } = settings;
+      return this.issueResolved(issue, this.read(issue, catalog, folders, resolveFolder));
+    }
+    return this.issueResolved(issue, flow);
+  }
   issueDelivered(issue, flow, bossBatch) {
     const merge = mergedDelivery(flow);
     const legacy = !flow.reopen && !flow.discarded && this.service.lifecycleRuns?.[issue.id]?.work;
@@ -1210,17 +1218,26 @@ class IssueFlows {
     const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
     const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
+    const folders = createFolderSettingsSnapshot(this.service.root);
+    const assignableFolders = folders.folders.filter((folder) => folder.id && !folder.duplicate);
+    const catalog = this.catalog.read().entries;
+    const target = flowTarget(this.service.root);
     return {
       ...result,
       issues: await Promise.all(
         result.issues.map(async (row) => {
           const issue = issueById.get(row.id) ?? row;
           const open = issue.location === 'open' && !issue.closed;
-          let flow;
-          if (existsSync(this.store.path(row.id))) {
-            flow = open ? this.read(issue) : this.store.read(issue, flowTarget(this.service.root));
-          }
-          const resolved = open && (await this.issueResolved(issue, flow));
+          const flow = this.store.readForIssueList(issue, target);
+          const resolved =
+            open &&
+            this.service.reviewMode !== 'preview' &&
+            issue.state !== 'needs-approval' &&
+            (await this.listIssueResolved(issue, flow, {
+              catalog,
+              folders: assignableFolders,
+              resolveFolder: folders.resolve,
+            }));
           const approvals = this.agentApprovals(row.id);
           return {
             ...row,
@@ -1613,7 +1630,9 @@ class IssueFlows {
     }
     const masterId = this.groups.masterId(issue.id, issues);
     const master = masterId && issues.find(({ id }) => id === masterId);
-    if (!master || !singleRunMaster(master) || !groupChildren(master).some(({ id }) => id === issue.id)) return;
+    if (!master || !singleRunMaster(master)) return;
+    const child = groupChildren(master).find(({ id }) => id === issue.id);
+    if (!child) return;
     const masterFlow = this.visibleFlow(readFlow(master));
     const active = masterFlow.blocks.some(({ attempts }) => ['running', 'stopping'].includes(attempts.at(-1)?.status));
     const row = flowIndexState(masterFlow, master, active);
@@ -1622,6 +1641,7 @@ class IssueFlows {
       masterId,
       status: row.executionStatus ?? row.status,
       commentary: masterRunCommentary(masterFlow, issue.id),
+      child: this.groups.attachedRequest(issue, flow, master, masterFlow, child),
     };
   }
   groupingChildBadges(child, current, masterId, issues, badgeIndex, readFlow) {
@@ -2004,7 +2024,11 @@ class IssueFlows {
     this.groups.requireIndependent(issue.id);
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
-    requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
+    const absorbed = reviewProof?.absorbed === true && resolution === 'duplicate';
+    requireThat(
+      !issue.closed && (issue.state !== 'needs-approval' || absorbed),
+      'Choose an open issue that is ready for closure.'
+    );
     await this.requireSealedBatch(flow);
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
@@ -2063,7 +2087,7 @@ class IssueFlows {
     };
     closureBlocks(flow, catalog);
     await this.store.save(flow, flow.revision);
-    const result = await this.recordClosureDecision(issue, flow.closing, input, artifact);
+    const result = await this.recordClosureDecision(issue, flow.closing, input, artifact, absorbed);
     const closedFlow = this.read(this.selected(issue.id));
     delete closedFlow.autoClose;
     setRetroBlock(closedFlow, catalog);
@@ -2073,7 +2097,7 @@ class IssueFlows {
     this.resumeClosure(issue.id);
     return result;
   }
-  async recordClosureDecision(issue, closing, input, artifact) {
+  async recordClosureDecision(issue, closing, input, artifact, absorbed) {
     const previousClaim = this.githubClaims.local(issue);
     const previousScope = previousClaim?.scope;
     let claim;
@@ -2088,7 +2112,7 @@ class IssueFlows {
         input.resolution,
         null,
         artifact && { ...artifact, groupProof: closing.groupProof },
-        { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true }
+        { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true, absorbed }
       );
     } catch (error) {
       if (await this.rollbackClosure(issue.id, closing.id)) {
@@ -2757,6 +2781,8 @@ class IssueFlows {
   }
   async preparedAction(input, storesReady, deletionOptions) {
     if (['inspect-github-claim', 'clear-github-claim'].includes(input.action)) return this.githubClaimAction(input);
+    if (input.action === 'destination-branches')
+      return this.destinationBranches(this.read(this.selected(input.issueId)));
 
     if (!storesReady && this.actionNeedsFreshStore(input)) await prepareFlowActionStores(this.service, input);
     if (
@@ -3101,7 +3127,6 @@ class IssueFlows {
     if (input.action === 'stop') return this.stop(flow, input);
     if (input.action === 'agent-answer') return this.answerAgent(issue, flow, input);
     requireThat(!this.flowBuilds.has(issue.id), 'Wait for the flow structure to finish building.');
-    if (input.action === 'destination-branches') return this.destinationBranches(flow);
     if (input.action === 'preview-publish' || input.action === 'confirm-publish')
       return this.reviewPublication(issue, flow, input, catalog);
     if (input.action === 'play') return this.playRoute(issue, flow, input);

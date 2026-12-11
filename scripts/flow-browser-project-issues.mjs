@@ -7,6 +7,7 @@ import {
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { stringify } from 'yaml';
 import { requestBlock } from './factory-ui/flow-block-data.mjs';
 import { activeGroupRequest, childRequestSection } from './factory-ui/flow-group-scope.mjs';
@@ -232,7 +233,7 @@ async function assertOpenChildDeletion({ page, frame, project, service }) {
   );
   const select = frame.locator(`[data-select-issue="${child}"]`);
   const refresh = Promise.withResolvers();
-  const queueUrl = '**/api/queue?includeClosed=true';
+  const queueUrl = '**/api/project-issues';
   const delayQueueRefresh = async (route) => {
     await refresh.promise;
     await route.continue();
@@ -307,13 +308,47 @@ async function assertSelectedGroupDeleted({ page, frame, dialog, project, ids })
   for (const id of ids) assert.equal(existsSync(join(project, '.issues', id + '.md')), false);
 }
 
+async function assertProjectIssuesPolling(page, frame, issueId, response) {
+  const { issues, runs } = await response.json();
+  const row = issues.find(({ id }) => id === issueId);
+  assert.ok(row);
+  assert.equal(Object.hasOwn(row, 'content'), false);
+  assert.equal(Object.hasOwn(row, 'accepted_result'), false);
+  assert.equal(runs, undefined);
+  const search = frame.getByRole('searchbox', { name: 'Search issues' });
+  await search.fill('Open the normal issue view.');
+  await frame.locator(`[data-issue-row="${issueId}"]`).waitFor();
+  await search.clear();
+  const queuePath = (request) => new URL(request.url()).pathname === '/api/project-issues';
+  const visiblePoll = page.waitForRequest(queuePath);
+  await visiblePoll;
+  await page.locator('[data-project-tab="home"]').click();
+  await page.locator('#project-issues').waitFor({ state: 'hidden' });
+  const hiddenRequests = [];
+  const observe = (request) => {
+    if (queuePath(request)) hiddenRequests.push(request.url());
+  };
+  page.on('request', observe);
+  try {
+    await delay(4250);
+    assert.deepEqual(hiddenRequests, []);
+  } finally {
+    page.off('request', observe);
+  }
+  const resumed = page.waitForResponse(queuePath, { timeout: 3500 });
+  await page.locator('[data-project-tab="issues"]').click();
+  assert.equal((await resumed).status(), 200);
+}
+
 export async function projectIssuesBrowserChecks({ page, project, root, output, service }) {
   const { closed, titles, open, proposals, configuration } = await createFixtures(project, root);
   const deleted = new Set();
   try {
+    const list = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/project-issues');
     await page.goto('/?projectTab=issues');
     const frame = page.frameLocator('#project-issues iframe');
     await frame.locator('[data-project-issue-mode="open"]').waitFor();
+    await assertProjectIssuesPolling(page, frame, open, await list);
     assert.equal(await frame.locator('#queue-direction').isVisible(), false);
     await frame.locator('#queue-sort').selectOption('created');
     assert.equal(await frame.locator('#queue-direction').isVisible(), true);

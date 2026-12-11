@@ -4,6 +4,7 @@ import { startBackgroundAction } from './server-action-inventory.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanEnvironment, git, requireThat } from './common.mjs';
+import { projectGitSettingsSource } from './project-git-settings.mjs';
 import {
   defaultComparison,
   heads,
@@ -67,8 +68,8 @@ function configuredBranches(root) {
 }
 
 async function providerProtection(root, makeProvider) {
-  const path = join(root, '.issues/issue-delivery-config.json');
-  if (isMissing(path)) return [];
+  const path = projectGitSettingsSource(root);
+  if (!path) return [];
   const saved = readFileSync(path, 'utf8');
   const config = JSON.parse(saved);
   requireThat(
@@ -76,7 +77,10 @@ async function providerProtection(root, makeProvider) {
     'GitHub branch protection could not be checked for the configured repository.'
   );
   const { repo, names } = await githubBranchProtection(makeProvider(config), config.repository);
-  requireThat(readFileSync(path, 'utf8') === saved, 'The delivery configuration changed. Refresh the preview.');
+  requireThat(
+    projectGitSettingsSource(root) === path && readFileSync(path, 'utf8') === saved,
+    'Git settings changed. Refresh the preview.'
+  );
   return [repo.default_branch, ...names];
 }
 

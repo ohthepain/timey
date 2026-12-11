@@ -4,7 +4,10 @@ import { requireThat, writeJson } from './common.mjs';
 import { sessionProvider } from './agent-models.mjs';
 
 export function agentSessionPath(root, threadId) {
-  requireThat(/^(anthropic|google):[a-f0-9-]{36}$/.test(threadId), 'The agent session identity is invalid.');
+  requireThat(
+    /^(?:anthropic:|google:(?:antigravity-)?)[a-f0-9-]{36}$/.test(threadId),
+    'The agent session identity is invalid.'
+  );
   return join(root, '.issues/factory-ui/agent-sessions', threadId.replace(':', '-') + '.json');
 }
 

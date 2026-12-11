@@ -717,6 +717,7 @@ export class ProjectDiscuss {
     );
     if (existing) return resultView(existing.id);
     const session = this.createSession(requestId, input, context);
+    if (input.draftText !== undefined) session.draft.text = text(input.draftText, true);
     this.save(session);
     return resultView(session.id);
   }

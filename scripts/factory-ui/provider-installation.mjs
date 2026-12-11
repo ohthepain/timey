@@ -28,12 +28,22 @@ const recipes = {
     loginCommand: 'gemini',
     npm: true,
   },
+  antigravity: {
+    agent: 'Antigravity CLI',
+    command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    executable: 'agy',
+    loginCommand: 'agy',
+    npm: false,
+  },
 };
 export function installationRecipe(id) {
   requireThat(Object.hasOwn(recipes, id), 'Choose a supported provider.');
   const recipe = recipes[id];
-  const command =
-    process.platform === 'win32' && id === 'anthropic' ? 'irm https://claude.ai/install.ps1 | iex' : recipe.command;
+  const windowsCommand = {
+    anthropic: 'irm https://claude.ai/install.ps1 | iex',
+    antigravity: 'irm https://antigravity.google/cli/install.ps1 | iex',
+  }[id];
+  const command = process.platform === 'win32' ? (windowsCommand ?? recipe.command) : recipe.command;
   return { ...recipe, command, checkCommand: `${recipe.executable} --version` };
 }
 export async function providerCommand(root, command, args, provider) {

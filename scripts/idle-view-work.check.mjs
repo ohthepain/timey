@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { gitFixture } from './git-fixture.mjs';
 import { FlowStore, newFlow } from './factory-ui/flow-store.mjs';
 import { projectIssueRecords, projectHomeStats } from './factory-ui/project-home-stats.mjs';
 import { createIssueFlows } from './factory-ui/flow-service.mjs';
 import { registerEvidenceResolver } from './factory-ui/stores/evidence.mjs';
+import { FileReadCache } from './factory-ui/file-read-cache.mjs';
 
 function reads(t, path) {
   const original = fs.readFileSync;
@@ -122,6 +124,53 @@ test('Home reporting caches the metadata of an archive larger than the report ca
   assert.equal(projectHomeStats(f.root, now).created, 2);
   assert.equal(projectHomeStats(f.root, now).created, 2);
   assert.equal(count(), 1);
+});
+
+test('Home reporting does not retain large report bodies through cached metadata', (t) => {
+  const { root } = reportFixture(t);
+  for (let index = 0; index < 8; index++) {
+    const id = '20261122-large-' + index;
+    fs.writeFileSync(
+      join(root, '.issues', id + '.md'),
+      `---\nid: ${id}\ntitle: Distinct title ${index}\nstate: backlog\n---\n` + String(index).repeat(2 * 1024 * 1024)
+    );
+  }
+  const moduleUrl = new URL('./factory-ui/project-home-stats.mjs', import.meta.url).href;
+  const script = `
+    import { projectReportingRecords } from ${JSON.stringify(moduleUrl)};
+    global.gc();
+    const before = process.memoryUsage().heapUsed;
+    if (projectReportingRecords(process.argv[1]).length !== 9) throw Error('Missing fixture reports.');
+    global.gc();
+    console.log(process.memoryUsage().heapUsed - before);
+  `;
+  const retained = Number(
+    execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', script, root], { encoding: 'utf8' })
+  );
+  assert.ok(retained < 8 * 1024 * 1024, `Metadata retained ${retained} bytes for 16 MiB of report bodies.`);
+});
+
+test('Reading cached report metadata with content keeps both from one file generation', (t) => {
+  const { path } = reportFixture(t);
+  const cache = new FileReadCache((content) => content.match(/title: (.*)/)?.[1]);
+  assert.equal(cache.readWithContent(path).value, 'Alpha');
+  const original = fs.readFileSync;
+  const replacement = original(path, 'utf8').replace('Alpha', 'Bravo');
+  let replace = true;
+  fs.readFileSync = (...args) => {
+    if (String(args[0]) === path && replace) {
+      replace = false;
+      fs.writeFileSync(path + '.replacement', replacement);
+      fs.renameSync(path + '.replacement', path);
+    }
+    return original(...args);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readFileSync = original;
+    syncBuiltinESMExports();
+  });
+  assert.deepEqual(cache.readWithContent(path), { content: replacement, value: 'Bravo' });
 });
 
 function artifactsFixture(t) {

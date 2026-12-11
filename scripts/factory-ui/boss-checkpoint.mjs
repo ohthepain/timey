@@ -1,15 +1,12 @@
 import { usesBossBatches } from './boss-batches.mjs';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 import { BossDelivery } from './boss-delivery.mjs';
 import { atMorningCutoff } from './boss-handoff.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 
 export function bossDeliveryConfig(root) {
-  const path = join(root, '.issues/issue-delivery-config.json');
-  if (!existsSync(path)) return null;
-  const config = JSON.parse(readFileSync(path, 'utf8'));
-  if (config.provider !== 'github') return null;
+  const config = readProjectGitSettings(root);
+  if (config?.provider !== 'github') return null;
   return /^[\w.-]+\/[\w.-]+$/.test(config.repository) ? config : null;
 }
 

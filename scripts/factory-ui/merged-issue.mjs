@@ -30,7 +30,7 @@ function confirmedMerge(attempt) {
   return Boolean(result?.revision) && Number.isSafeInteger(result.pr);
 }
 
-function confirmedFlowMerge(flow) {
+export function confirmedFlowMerge(flow) {
   const attempts = [...flow.blocks, ...(flow.retiredBlocks || [])]
     .filter((block) => block.kind === 'merge')
     .flatMap((block) => block.attempts);

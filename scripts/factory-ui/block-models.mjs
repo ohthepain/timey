@@ -8,7 +8,7 @@ import { modelAvailability, providerCatalogs, refreshProviderQuota } from './pro
 import { readProviderConfig, providerForModel } from './provider-config.mjs';
 import { configuredCodexSettings } from './native-codex-settings.mjs';
 import { requireThat } from './common.mjs';
-import { sessionProvider, agentModel } from './agent-models.mjs';
+import { sessionAgent, modelAgent } from './agent-models.mjs';
 import { conversationState } from './conversation-store.mjs';
 
 const commands = new Set(['verify', 'publish', 'close', 'cleanup', 'delete-worktree']);
@@ -94,7 +94,7 @@ export function blockModelView(service, issue, flow, block, observed) {
     availability,
     defaultAvailability: defaultModel ? modelAvailability(service.root, defaultModel) : availability,
     choices: kind === 'select' ? modelChoices(block, settings) : [],
-    conversationProvider: binding?.threadId ? sessionProvider(binding.threadId) : null,
+    conversationAgent: binding?.threadId ? sessionAgent(binding.threadId) : null,
     locked: modelEditingLocked(service, issue, block),
   };
 }
@@ -132,7 +132,7 @@ function requiresModelHandoff(service, issue, flow, block, input) {
 }
 
 function needsProviderHandoff(threadId, input, defaultModel) {
-  return Boolean(threadId && sessionProvider(threadId) !== agentModel(input || defaultModel()).provider);
+  return Boolean(threadId && sessionAgent(threadId) !== modelAgent(input || defaultModel()));
 }
 export async function assertBlockModelAvailable(service, issue, flow, block) {
   let view = blockModelView(service, issue, flow, block);

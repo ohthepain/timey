@@ -47,7 +47,9 @@ different target remains visible and can run independently.
 An issue can already have an edited request. Review and edit the combined
 request before creating the master. The preview links each original issue and
 carries forward its requested proof and any required human checks. Start the
-master as a separate action. Creating it resets the attached issues to Not started
+master as a separate action. The confirmation form shows progress and displays
+creation errors beside the button. Confirmation refreshes the selected issues
+from shared storage before checking eligibility again. Creating it resets the attached issues to Not started
 and saves their previous states on the master. Creating or previewing a group starts no work,
 and a rejected preview changes no issue status. A retry of the same creation
 finishes any remaining status updates without creating another master.

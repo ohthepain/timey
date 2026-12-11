@@ -5,17 +5,29 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSyn
 import { join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { digest, requireThat, writeJson } from './common.mjs';
+import { z } from 'zod';
+import { digest, git, requireThat, writeJson } from './common.mjs';
 import { readAutoRestartSetting, readProjectSettings, saveAutoRestartSetting } from './project-settings.mjs';
 import { githubAppCredentials } from './github-app.mjs';
 import { githubAppEnvironment, githubAppEnvironmentKeys } from './project-env.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from './shared-issue-config.mjs';
 import { issueStorageDirectory } from './issue-report-storage.mjs';
+import { githubRemoteRepository, readProjectGitSettings, writeProjectGitSettings } from './project-git-settings.mjs';
+import { ensureProjectCoordination } from './stores/runtime.mjs';
 
 const run = promisify(execFile);
 const ordinaryStorageFields = ['sharedIssueQueueDirect', 'sharedIssueQueueReviewRequired'];
 const permissionsRequired = { contents: 'write', pull_requests: 'write' };
 const policySource = fileURLToPath(new URL('./guard.mjs', import.meta.url));
+const gitSettingsInput = z.object({
+  revision: z.string(),
+  provider: z.literal('github'),
+  repository: z
+    .string()
+    .trim()
+    .regex(/^[\w.-]+\/[\w.-]+$/),
+  target: z.string().trim().optional(),
+});
 
 function json(root, path) {
   if (!existsSync(join(root, path))) return {};
@@ -38,17 +50,58 @@ function environmentCredentialReferences(environment) {
 }
 
 function connectionView(root) {
-  const { repository = null, remote = null, target = null } = json(root, '.issues/issue-delivery-config.json');
+  const saved = readProjectGitSettings(root);
+  const { remote = 'origin', repository, target = null } = saved ?? {};
   const environment = githubAppEnvironment(root);
   const usesEnvironment = githubAppEnvironmentKeys.some((name) => environment[name]);
   return {
-    repository,
+    provider: 'github',
+    repository: repository ?? githubRemoteRepository(root, remote),
     remote,
     target,
+    revision: digest(JSON.stringify(saved)),
     configured: usesEnvironment,
     references: environmentCredentialReferences(environment),
     permissionsRequired,
   };
+}
+
+function repositoryOnRemote(root, remote, selected) {
+  const repository = githubRemoteRepository(root, remote);
+  requireThat(
+    repository?.toLowerCase() === selected.toLowerCase(),
+    `The GitHub repository must match the checkout's ${remote} remote.`
+  );
+  return repository;
+}
+
+function verifyPrTarget(root, branch) {
+  if (!branch) return;
+  try {
+    requireThat(git(root, 'check-ref-format', '--branch', branch) === branch, 'Enter a valid PR target branch.');
+  } catch {
+    throw Error('Enter a valid PR target branch.');
+  }
+  requireThat(
+    !sharedIssueQueueEnabled(root) || branch !== json(root, 'factory.config.json').sharedIssueQueueBranch,
+    'Choose a PR target outside the shared issue queue.'
+  );
+}
+
+function saveGitSettings(root, input) {
+  const parsed = gitSettingsInput.safeParse(input);
+  requireThat(parsed.success, 'Enter a GitHub repository as owner/name and an optional PR target branch.');
+  const current = connectionView(root);
+  requireThat(input.revision === current.revision, 'Git settings changed. Reopen Settings before saving.');
+  const saved = readProjectGitSettings(root) ?? {};
+  const { target = saved.target } = parsed.data;
+  const branch = target || undefined;
+  verifyPrTarget(root, branch);
+  const repository = repositoryOnRemote(root, current.remote, parsed.data.repository);
+  const settings = { ...saved, provider: 'github', repository, remote: current.remote, target: branch };
+  if (branch !== saved.target) delete settings.decision;
+  writeProjectGitSettings(root, settings);
+  return { git: connectionView(root) };
 }
 
 function lifecycleLabels(lifecycle) {
@@ -68,7 +121,7 @@ function githubStorageView(root) {
       configuration: {},
       editableFields: [],
       status:
-        'GitHub queue configuration is incomplete. Configure valid GitHub issue delivery and a dedicated queue branch before changing publication options.',
+        'GitHub queue configuration is incomplete. Set up the repository in Git settings and configure a dedicated queue branch.',
     };
   }
 }
@@ -246,11 +299,12 @@ export function changeProjectSettings(service, input) {
     'open-lifecycle': () => openProjectSource(service.root, '.issues/triage-labels.md'),
     'open-policy': () => openSource(policySource),
     'test-git': () => testGitConnection(service.root),
+    'save-git': () => saveGitSettings(service.root, input),
     'test-storage': () =>
       sharedIssueQueueEnabled(service.root) ? testGitConnection(service.root) : testLocalStorage(service.root),
     'save-storage': () => saveStorage(service, input),
     'save-run-capacity': async () => {
-      const store = service.projectStores?.coordination;
+      const store = await ensureProjectCoordination(service);
       requireThat(store, 'Open the project Coordination store before changing Run capacity.');
       return { runCapacity: await bossRunQueue(store).configure(input.limit) };
     },

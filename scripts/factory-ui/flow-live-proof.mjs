@@ -8,6 +8,7 @@ import { groupChildren } from './issue-group.mjs';
 import { mergedDelivery } from './merged-issue.mjs';
 import { evidencePath } from './stores/evidence.mjs';
 import { retainFlowEvidence } from './stores/flow-evidence.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 
 const checkText = z.string().trim().min(1).max(2000);
 const oid = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -219,7 +220,8 @@ function parseRequest(schema, input) {
 }
 
 function requireDisposableScope(root, flow, workspace, scope) {
-  const { repository } = JSON.parse(readFileSync(join(root, '.issues/issue-delivery-config.json'), 'utf8'));
+  const { repository } = readProjectGitSettings(root) ?? {};
+  requireThat(repository, 'Configure the repository in Git settings before authorizing live proof.');
   [scope.branch, scope.target].forEach((ref) => requireBranch(workspace, ref));
   requireThat(scope.branch !== scope.target, 'Choose distinct disposable source and target branches.');
   if (scope.repository.toLowerCase() !== repository.toLowerCase()) return;

@@ -31,7 +31,7 @@ import {
   providerSettings,
   saveProviderSettings,
 } from './provider-runtime.mjs';
-import { refreshProvider, setupProvider, installProvider } from './provider-setup.mjs';
+import { runProviderAction } from './provider-setup.mjs';
 import { flushDiagnosticActivity, readDiagnosticActivity, resetCodexActivity } from './diagnostic-activity.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
@@ -51,10 +51,13 @@ import { changeImplementationOrder } from './implementation-order-route.mjs';
 import { assignIssueFolder, createIssueFolder } from './issue-folders.mjs';
 import { GitHubIssueFolders } from './github-issues.mjs';
 import { editProjectIssues } from './project-issues-bulk.mjs';
+import { projectIssueReportMatches, projectIssuesList } from './project-issues-list.mjs';
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
 import { createServer } from 'node:http';
 import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
+import { remoteMcpSettings } from './remote-mcp-auth.mjs';
+import { remoteMcpRoute } from './remote-mcp.mjs';
 import { z } from 'zod';
 import { runtimeInfo } from './runtime.mjs';
 import { queueResponse } from './queue-response.mjs';
@@ -106,6 +109,7 @@ import { localNoteAction } from './local-note-routes.mjs';
 import { controlServerAction } from './server-action.mjs';
 import {
   ensureProjectStores,
+  ensureProjectCoordination,
   testStoreConnection,
   closeProjectStores,
   openProjectEvidence,
@@ -575,6 +579,7 @@ const independentActions = new Set([
 const localActions = new Map([
   ['/api/github-issues', ['view-all']],
   ['/api/issue-store-action', ['configure', 'test', 'test-postgres-server', 'create-postgres-database']],
+  ['/api/project-settings', ['save-git', 'test-git', 'save-run-capacity']],
   ['/api/local-notes-action', ['create', 'edit', 'complete', 'delete', 'move']],
   ['/api/closure-review', ['review', 'reopen']],
 ]);
@@ -614,6 +619,7 @@ function storeReadNeeded(path, query) {
     '/api/flow-file',
     '/api/shown-file',
     '/api/queue',
+    '/api/project-issues',
     '/api/issue',
     '/api/issue-report',
     '/api/issue-storage',
@@ -627,7 +633,6 @@ function storeReadNeeded(path, query) {
     '/api/markdown-discuss',
     '/api/night-discuss',
     '/api/boss-chat',
-    '/api/project-run-capacity',
     '/api/investigation-reports',
   ].includes(path);
 }
@@ -699,12 +704,8 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     },
     '/api/ai-provider-action': () => {
       service.ownServer();
-      requireThat(['setup', 'refresh', 'install'].includes(value.action), 'Choose Install, Sign in, or Check again.');
       assertProviderActive(service.root, value.provider);
-      if (value.action === 'install') return installProvider(service.root, value.provider);
-      return value.action === 'setup'
-        ? setupProvider(service.root, value.provider)
-        : refreshProvider(service.root, value.provider);
+      return runProviderAction(service.root, value);
     },
     '/api/project-settings': () => changeProjectSettings(service, value),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).action(value),
@@ -824,6 +825,12 @@ export function createFactoryServer(service, options = {}) {
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
   const token = randomBytes(32).toString('hex');
   const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
+  const mcp = remoteMcpRoute(
+    service,
+    options.remoteMcp ?? remoteMcpSettings(process.env, hosted),
+    remoteIssueControls(service),
+    body
+  );
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -836,6 +843,8 @@ export function createFactoryServer(service, options = {}) {
       `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors ${projectIssueEmbed || projectIssueRequestEmbed ? "'self'" : "'none'"}; base-uri 'none'; form-action 'self'${accountFrameSource(accountFrameOrigin)}`
     );
     try {
+      const remote = mcp(request, response);
+      if (remote) return await remote;
       const gate = admitFactoryRequest({
         method: request.method,
         url: request.url,
@@ -900,6 +909,15 @@ export function createFactoryServer(service, options = {}) {
     void closeProjectStores(service);
   });
   return server;
+}
+
+function remoteIssueControls(service) {
+  return {
+    flows: () => flows(service),
+    close: (value, proof) => closeReviewedIssue(service, value, proof),
+    archive: (value) => mutation(service, '/api/issue-storage-move', value),
+    requireEditable: (path, value) => requireEditableMutation(service, path, value),
+  };
 }
 
 function attachFixer(service, generation, options) {
@@ -1219,6 +1237,7 @@ async function read(service, request, response, owner) {
       return service.readShownFile((await openProjectEvidence(service, null, path)) ?? path);
     },
     '/api/issue-storage': () => storageResponse(service, url.searchParams.get('location')),
+    '/api/project-issues': () => projectIssuesResponse(service, url.searchParams),
     '/api/issue-storage-report': () =>
       readIssueStorageReport(service.root, issue(url.searchParams.get('issue')), url.searchParams.get('location')),
     '/api/issue-report': () => service.readSavedReport(issue(url.searchParams.get('issue'))),
@@ -1242,7 +1261,11 @@ async function read(service, request, response, owner) {
   if (Object.hasOwn(routes, url.pathname)) {
     const result = await routes[url.pathname]();
     const pending = service.pendingIssueDeletions;
-    if (pending?.size && ['/api/flow', '/api/queue', '/api/issue-storage'].includes(url.pathname) && result.issues)
+    if (
+      pending?.size &&
+      ['/api/flow', '/api/queue', '/api/project-issues', '/api/issue-storage'].includes(url.pathname) &&
+      result.issues
+    )
       return response.end(JSON.stringify({ ...result, issues: result.issues.filter(({ id }) => !pending.has(id)) }));
     return response.end(JSON.stringify(result));
   }
@@ -1255,6 +1278,19 @@ function storageResponse(service, location) {
   if (location !== 'archive') return result;
   const workflow = flows(service);
   return workflow.badgedList(result, [...workflow.issues(), ...workflow.groups.archivedGroups()]);
+}
+
+async function projectIssuesResponse(service, query) {
+  const search = query.get('search')?.trim();
+  if (query.get('location') !== 'archive')
+    return projectIssuesList(service, flows(service), { search, sortByHumanInput: query.get('sort') === 'humanInput' });
+  const archive = await storageResponse(service, 'archive');
+  if (!search) return archive;
+  const reports = archive.issues.map(({ id }) => ({
+    id,
+    content: readIssueStorageReport(service.root, id, 'archive').content,
+  }));
+  return { ...archive, ...projectIssueReportMatches(reports, search) };
 }
 
 function queueListResponse(service, owner, includeClosed) {
@@ -1437,9 +1473,9 @@ function readResource(service, request, response, owner) {
     );
     return response.end(readFileSync(file.path));
   }
-  if (request.url === '/favicon.ico') {
-    response.statusCode = 204;
-    return response.end();
+  if (path === '/favicon.ico') {
+    response.setHeader('Content-Type', 'image/x-icon');
+    return response.end(readFileSync(new URL('../../public/favicon.ico', import.meta.url)));
   }
   const scripts = {
     '/ai-text-ui.js': 'ai-text-ui.js',
@@ -1561,7 +1597,7 @@ function discussView(service, conversation, owner) {
 }
 
 async function runCapacitySettings(service) {
-  const store = service.projectStores?.coordination;
+  const store = await ensureProjectCoordination(service);
   const run = store && (await bossRunQueue(store).read());
   return { runCapacity: { limit: run?.limit ?? null } };
 }
@@ -1720,12 +1756,14 @@ function projectDiscuss(service) {
     },
     home: () => projectHome(service),
     flows: () => flows(service),
-    closeIssue: async (value, reviewProof) => {
-      await prepareStoreMutation(service, '/api/issue-decision', value);
-      return decideIssueAndCleanup(service, value, reviewProof);
-    },
+    closeIssue: (value, reviewProof) => closeReviewedIssue(service, value, reviewProof),
   });
   return service.projectDiscuss;
+}
+
+async function closeReviewedIssue(service, value, reviewProof) {
+  await prepareStoreMutation(service, '/api/issue-decision', value);
+  return decideIssueAndCleanup(service, value, reviewProof);
 }
 
 function viewSources(service) {

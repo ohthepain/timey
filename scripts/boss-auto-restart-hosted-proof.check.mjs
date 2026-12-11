@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from './factory-ui/common.mjs';
@@ -53,6 +53,36 @@ function restart(delivery, phase, previousPid, extra = {}) {
     ...extra,
   };
   return { ...delivery, restart: phase === 'completed' ? null : { branch: target, phase }, requests: [request] };
+}
+
+function pcmWav(frequency, frames = 800) {
+  const wav = Buffer.alloc(44 + frames * 2);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(frames * 2, 40);
+  for (let frame = 0; frame < frames; frame++) {
+    wav.writeInt16LE(Math.round(12_000 * Math.sin((2 * Math.PI * frequency * frame) / 8000)), 44 + frame * 2);
+  }
+  return wav;
+}
+
+function wavWithMetadata(wav) {
+  const junk = Buffer.alloc(10);
+  junk.write('JUNK');
+  junk.writeUInt32LE(1, 4);
+  junk[8] = 1;
+  const withMetadata = Buffer.concat([wav.subarray(0, 12), junk, wav.subarray(12)]);
+  withMetadata.writeUInt32LE(withMetadata.length - 8, 4);
+  return withMetadata;
 }
 
 function fixture(t) {
@@ -148,31 +178,51 @@ function fixture(t) {
   });
   save('retry', { pid: oneRuntime.pid, autoRestart: { branch: target, phase: 'draining' } });
   writeFileSync(join(dir, dirtyFile), marker);
-  for (const [name, sample] of [
-    ['shutdown', 64],
-    ['healthy', 192],
-  ]) {
-    const wav = Buffer.alloc(46, sample);
-    Buffer.from('524946462600000057415645666d74201000000001000100401f0000401f0000010008006461746102000000', 'hex').copy(
-      wav
-    );
-    writeFileSync(join(dir, name + '.wav'), wav);
-  }
+  writeFileSync(join(dir, 'shutdown.wav'), pcmWav(440));
+  writeFileSync(join(dir, 'healthy.wav'), wavWithMetadata(pcmWav(660)));
   const verify = () => spawnSync(process.execPath, [script.pathname, 'verify', dir], { encoding: 'utf8' });
   return { dir, save, snapshots, verify };
 }
 
 test('hosted Auto-restart verifier binds all observed scenarios to the deployed candidate and both recordings', (t) => {
-  const { verify } = fixture(t);
+  const { dir, snapshots, verify } = fixture(t);
   const result = verify();
   assert.equal(result.status, 0, result.stderr);
   const proof = JSON.parse(result.stdout);
   assert.deepEqual(proof.candidate, { head: candidate, tree });
   assert.equal(proof.snapshots['multi-ready'].runtime.revision, 'e'.repeat(40));
   assert.deepEqual(
-    proof.recordings.map(({ file }) => file),
-    ['shutdown.wav', 'healthy.wav']
+    proof.recordings,
+    ['shutdown.wav', 'healthy.wav'].map((file, index) => {
+      const wav = readFileSync(join(dir, file));
+      return {
+        file,
+        bytes: wav.length,
+        sha256: digest(wav),
+        message: snapshots['multi-ready'].announcements[index],
+      };
+    })
   );
+});
+
+test('hosted Auto-restart verifier rejects marker-only, truncated and empty WAVs', (t) => {
+  const { dir, verify } = fixture(t);
+  const markerOnly = Buffer.alloc(46);
+  markerOnly.write('RIFF', 0);
+  markerOnly.writeUInt32LE(markerOnly.length - 8, 4);
+  markerOnly.write('WAVE', 8);
+  const truncated = pcmWav(660).subarray(0, -2);
+  truncated.writeUInt32LE(truncated.length - 8, 4);
+  for (const [name, wav] of [
+    ['marker-only', markerOnly],
+    ['truncated', truncated],
+    ['empty', pcmWav(660, 0)],
+  ]) {
+    writeFileSync(join(dir, 'healthy.wav'), wav);
+    const result = verify();
+    assert.equal(result.status, 1, name);
+    assert.match(result.stderr, /complete WAV with nonempty audio in healthy\.wav/, name);
+  }
 });
 
 test('hosted Auto-restart verifier rejects a negative restart, a replaced blocked listener, lost edits and missing audio', (t) => {
