@@ -8,11 +8,24 @@ export async function replaceTask(deps) {
   const lock = await deps.acquireLock();
   try {
     const identity = await deps.taskIdentity();
-    if (!identity?.taskArn)
-      return { ok: false, stage: 'identity', message: 'No running task is available to replace.', promoted: false };
+    const taskArn = identity?.taskArn ?? null;
+    if (taskArn && identity.lastStatus !== 'RUNNING')
+      return {
+        ok: false,
+        stage: 'identity',
+        message: `The ECS task is ${identity.lastStatus}. Retry once the task is running or has stopped.`,
+        promoted: false,
+      };
+    if (!taskArn && (await deps.desiredCount()) !== 1)
+      return {
+        ok: false,
+        stage: 'identity',
+        message: 'Deploying without a running task requires an active ECS service with a desired count of 1.',
+        promoted: false,
+      };
     const previousDigest = await deps.environmentDigest();
     await deps.pushRevision();
-    if (identity.factoryEnabled) {
+    if (taskArn && identity.factoryEnabled) {
       const drained = await deps.drain(identity);
       if (!drained.ok) {
         await deps.cancelDrain(identity);
@@ -20,7 +33,7 @@ export async function replaceTask(deps) {
       }
     }
     const current = await deps.taskIdentity();
-    if (current.taskArn !== identity.taskArn)
+    if ((current?.taskArn ?? null) !== taskArn)
       return {
         ok: false,
         stage: 'identity',
@@ -171,6 +184,7 @@ function runningTask(options) {
     ])
   );
   const task = described.tasks[0];
+  if (!task) throw Error('The task listed by ECS could not be described. Retry the rollout.');
   const definition = JSON.parse(
     aws([
       'ecs',
@@ -186,8 +200,28 @@ function runningTask(options) {
   const environment = definition.taskDefinition.containerDefinitions[0].environment || [];
   return {
     taskArn: task.taskArn,
+    lastStatus: task.lastStatus,
     factoryEnabled: environment.some((item) => item.name === 'FACTORY_ENABLED' && item.value === '1'),
   };
+}
+
+function desiredCount(options) {
+  return Number(
+    aws([
+      'ecs',
+      'describe-services',
+      '--region',
+      options.region,
+      '--cluster',
+      options.cluster,
+      '--services',
+      options.service,
+      '--query',
+      "services[?status=='ACTIVE'].desiredCount | [0]",
+      '--output',
+      'text',
+    ])
+  );
 }
 
 function environmentDigest(options) {
@@ -318,6 +352,7 @@ function deployDependencies(options) {
   return {
     acquireLock: async () => dynamoLock(options, owner),
     taskIdentity: async () => runningTask(options),
+    desiredCount: async () => desiredCount(options),
     environmentDigest: async () => environmentDigest(options),
     pushRevision: async () => {},
     drain: (identity) => drainRunningTask((command) => runInTask(options, identity, command), identity.taskArn),

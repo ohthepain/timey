@@ -88,7 +88,7 @@ The workspace is an encrypted General Purpose EFS access point mounted at `/var/
 
 The load balancer authenticates the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
 
-A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image, drains the running task through ECS Exec, promotes the environment tag only after the drain, and restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
+A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image and drains the running task through ECS Exec before promoting the environment tag. If an active service has no task to drain, the rollout can promote the image once it confirms the task is still absent. A service with desired count 0 stays parked. The rollout restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
 
 For a new environment, populate the Factory SecureString parameters after the
 initial infrastructure apply. Apply again so the listener reads the OIDC client
@@ -102,9 +102,17 @@ the staging App ID resource uses
 `aws_ssm_parameter.factory_github_app_id[0]` and imports
 `/timey/staging/FACTORY_GITHUB_APP_ID`. Repeat for
 `factory_github_install_id`, `factory_github_private_key`, and
-`factory_openai_api_key`. Review the plan before applying, including which
-parameter ARNs the ECS execution role can read if you roll back to an old task
-definition. The OIDC parameter keeps its existing name.
+`factory_openai_api_key`. Use the environment's Factory-enabled Terraform
+variables and review the plan before applying. Keep the old parameters and ECS
+execution-role access available while ECS can still roll back to a task
+definition that references them. The OIDC parameter keeps its existing name.
+
+After the apply, check the task definition attached to the ECS service. Its
+secret names and parameter paths must match the new names below. If ECS stops
+tasks with `ResourceInitializationError` for a retired parameter, correct the
+task definition or restore the parameter and execution-role access before
+retrying the image rollout. The GitHub Actions deploy only updates the image
+and can run only the task definition already selected by the service.
 
 Staging parameter names:
 

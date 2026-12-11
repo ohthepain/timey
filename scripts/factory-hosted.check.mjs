@@ -484,7 +484,7 @@ test('a failed drain does not promote the image or leave admission paused', asyn
   const calls = [];
   const result = await replaceTask({
     acquireLock: async () => ({ release: async () => calls.push('release') }),
-    taskIdentity: async () => ({ taskArn: 'task-1', factoryEnabled: true }),
+    taskIdentity: async () => ({ taskArn: 'task-1', lastStatus: 'RUNNING', factoryEnabled: true }),
     environmentDigest: async () => 'sha256:old',
     pushRevision: async () => calls.push('push'),
     drain: async () => ({ ok: false, message: 'Factory still has work in progress.' }),
@@ -504,7 +504,7 @@ test('a running web-only task can be replaced without draining Factory', async (
   const calls = [];
   const result = await replaceTask({
     acquireLock: async () => ({ release: async () => calls.push('release') }),
-    taskIdentity: async () => ({ taskArn: 'task-1', factoryEnabled: false }),
+    taskIdentity: async () => ({ taskArn: 'task-1', lastStatus: 'RUNNING', factoryEnabled: false }),
     environmentDigest: async () => 'sha256:old',
     pushRevision: async () => calls.push('push'),
     drain: async () => assert.fail('A web-only task has no Factory to drain.'),
@@ -514,6 +514,71 @@ test('a running web-only task can be replaced without draining Factory', async (
   });
   assert.equal(result.ok, true);
   assert.deepEqual(calls, ['push', 'promote', 'deploy', 'verify', 'release']);
+});
+
+test('deploys an active service when no task is available to drain', async () => {
+  const calls = [];
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => calls.push('release') }),
+    desiredCount: async () => 1,
+    taskIdentity: async () => ({ taskArn: null, factoryEnabled: false }),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => {},
+    drain: async () => assert.fail('There is no task to drain.'),
+    promote: async () => calls.push('promote'),
+    deploy: async () => calls.push('deploy'),
+    verify: async () => calls.push('verify'),
+  });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.previousDigest, 'sha256:old');
+  assert.deepEqual(calls, ['promote', 'deploy', 'verify', 'release']);
+});
+
+test('refuses to deploy a parked service without a running task', async () => {
+  let released = false;
+  const result = await replaceTask({
+    acquireLock: async () => ({
+      release: async () => {
+        released = true;
+      },
+    }),
+    desiredCount: async () => 0,
+    taskIdentity: async () => ({ taskArn: null, factoryEnabled: false }),
+    promote: async () => assert.fail('A parked service must keep its image tag.'),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /desired count of 1/);
+  assert.equal(released, true);
+});
+
+test('refuses to promote an image when a task appears during no-task recovery', async () => {
+  const identities = [
+    { taskArn: null, factoryEnabled: false },
+    { taskArn: 'task-1', lastStatus: 'RUNNING', factoryEnabled: true },
+  ];
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => {} }),
+    desiredCount: async () => 1,
+    taskIdentity: async () => identities.shift(),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => {},
+    promote: async () => assert.fail('The newly running task has not drained.'),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /task changed before image promotion/);
+});
+
+test('waits for a starting task before attempting a deployment drain', async () => {
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => {} }),
+    taskIdentity: async () => ({ taskArn: 'task-1', lastStatus: 'PENDING', factoryEnabled: true }),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => {},
+    drain: async () => assert.fail('A pending task cannot be drained through ECS Exec.'),
+    promote: async () => assert.fail('A task that is starting must be protected.'),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /task is PENDING/);
 });
 
 test('scale-down refuses while work is still running', async () => {
