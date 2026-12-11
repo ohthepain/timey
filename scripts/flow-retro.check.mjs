@@ -443,6 +443,7 @@ test('Retro follows a Boss contribution receipt to the matching child repair and
     const results = retroFile(join(directory, 'browser.json'), {
       passed: true,
       candidate: { revision: candidate.commit, tree: candidate.tree, clean: true },
+      results: [{ name: 'Delivery replay', passed: true }],
     });
     const repairAttemptId = 'prior-child-merge';
     const repairOrigin = {
@@ -807,6 +808,7 @@ test('Retro retains both browser replays on the batch verification commit', asyn
       const command = ['node', 'scripts/flow-browser.mjs', selector];
       const results = retroFile(join(directory, selector + '.json'), {
         candidate: { revision: verificationCommit, tree, clean: true },
+        results: [{ name: selector, passed: true }],
         command,
         passed: true,
       });
@@ -821,12 +823,14 @@ test('Retro retains both browser replays on the batch verification commit', asyn
       browser: browserReplays[0],
       browserReplays,
     });
+    const contribution = { commit: 'contribution', tree: 'contribution-tree' };
     close.evidence.push(
       retroFile(join(directory, 'merged-delivery.json'), {
-        testedIssueCandidate: candidate,
+        testedIssueCandidate: contribution,
         delivered,
         batchDelivery: fullSuite,
-        deliveryReceipt,
+        batchReceipt: deliveryReceipt,
+        batchCI: { pr: 259, candidate, checks: [{ name: 'CI', conclusion: 'SUCCESS' }] },
       })
     );
   });
@@ -835,12 +839,16 @@ test('Retro retains both browser replays on the batch verification commit', asyn
   const { revisions, items } = result.proofRevisions;
   assert.equal(revisions.batchCandidate.commit, '29be4dfa');
   assert.equal(revisions.verificationCandidate.commit, '2f39f303');
+  assert.equal(items.find(({ kind }) => kind === 'batch-ci').source.commit, '29be4dfa');
+  assert.equal(result.proofRevisions.deliveryReplayGap, undefined);
   const browser = items.filter(({ kind }) => kind === 'browser');
   assert.equal(browser.length, 2);
   for (const replay of browser) {
     assert.equal(replay.source.commit, '2f39f303');
     assert.equal(replay.relationship, 'same-tree');
     assert.equal(replay.status, 'passed');
+    assert.equal(replay.scope, 'boss-batch');
+    assert.equal(replay.finalCandidate, true);
     assert.ok(existsSync(replay.evidence[0].exported.path));
   }
 });
@@ -868,6 +876,7 @@ test('Retro and Close retain browser proof on the batch candidate when the full 
           const results = retroFile(join(directory, 'results.json'), {
             passed: true,
             candidate: { revision: candidate.commit, tree: replayTree, clean: true },
+            results: [{ name: 'Batch replay', passed: true }],
           });
           const log = retroFile(join(directory, 'browser.log'), 'Focused batch replay passed.');
           if (variant === 'missing log') rmSync(log.path);
@@ -876,6 +885,7 @@ test('Retro and Close retain browser proof on the batch candidate when the full 
           const repairResults = retroFile(join(directory, 'repair-results.json'), {
             passed: true,
             candidate: { revision: 'repair-commit', tree, clean: true },
+            results: [{ name: 'Repair replay', passed: true }],
           });
           const deliveryReceipt = retroFile(join(directory, 'delivery-receipt.json'), {
             candidate,
@@ -943,6 +953,7 @@ function standaloneRepairRound(directory, round, variant) {
     results: [{ name: 'Update the target before merge', passed: true }],
     passed: true,
   });
+  const log = retroFile(join(directory, 'browser-' + round + '.log'), 'Replay passed.');
   const result = retroFile(join(directory, 'round-' + round + '.json'), {
     evidence: [{ ...artifact, label: 'Recorded operation result' }],
   });
@@ -951,6 +962,7 @@ function standaloneRepairRound(directory, round, variant) {
     round,
     failure: { revision: { commit: 'before-' + round, tree: 'before-tree-' + round } },
     repairedRevision: { commit, tree },
+    replays: [{ candidate: { head: commit, tree }, results: artifact, log, exit: 0 }],
     result,
   };
 }
@@ -983,6 +995,9 @@ test('Retro attributes standalone browser results to the repair that ran them', 
       const fixtures = receipt.proofRevisions.items.filter(({ repairFixture }) => repairFixture);
       if (variant === 'valid') {
         assert.equal(first.browserFixture.sourceCommit, 'repair-1');
+        assert.equal(first.replay.candidate.head, 'repair-1');
+        assert.deepEqual(first.replay.repairOrigin, { attemptId: merge.id, round: 1 });
+        assert.deepEqual(last.replay.repairOrigin, { attemptId: merge.id, round: 2 });
         assert.equal(first.browserFixture.repairAttemptId, 'merge-attempt-repair-1');
         assert.ok(existsSync(first.browserFixture.file.path));
         assert.deepEqual(
