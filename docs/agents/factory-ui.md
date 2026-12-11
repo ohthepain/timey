@@ -767,10 +767,14 @@ is silently substituted. Background helpers remain on Codex; when project defaul
 select a native agent, these helpers use the built-in Codex defaults. The named Sol
 reviewer still selects an advertised Sol model.
 
-To select **Gemini 4 Neon**, install [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)
-on the Factory host. Sign in with `agy`, or configure [ACP API-key authentication](https://antigravity.google/docs/install/?tab=cli#agent-configuration-authtype)
-to use the project’s `FACTORY_GEMINI_API_KEY`. Open **Factory settings → AI providers**,
-enable **Google**, and choose **Refresh models and quota** or **Check again**. If Antigravity advertises
+To select **Gemini 4 Neon**, open **Factory settings → AI providers** and enable
+**Google**. **Test Antigravity CLI** checks whether `agy` starts on the Factory
+host. When it is missing, **Install Antigravity CLI** opens Google's installer
+in Terminal on macOS. On other hosts, copy the displayed install command and
+run it on the Factory host. After installation, sign in with `agy` or configure
+[ACP API-key authentication](https://antigravity.google/docs/install/?tab=cli#agent-configuration-authtype)
+to use the project’s `FACTORY_GEMINI_API_KEY`. Choose **Refresh models and quota**
+or **Check again**. If Antigravity advertises
 Neon, select the desired variant and click **Save**. When Factory cannot read
 the account’s remaining quota, **Allow work without quota monitoring** makes
 the enabled model selectable. Existing Gemini CLI conversations continue on

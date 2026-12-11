@@ -123,6 +123,7 @@ export function providerSettings(root, { initialize = true } = {}) {
             ),
           }),
     catalogs = providerCatalogs(root);
+  const additionalCliSetup = { google: catalogs.google?.antigravitySetup };
   return {
     revision: config.revision,
     readOnly: !initialize,
@@ -139,6 +140,7 @@ export function providerSettings(root, { initialize = true } = {}) {
         ready: Boolean(catalog?.ready),
         message: catalog?.message || 'Setup has not been checked on this computer yet.',
         setup: catalog?.setup || { ...installationRecipe(id), step: 'check' },
+        antigravitySetup: additionalCliSetup[id],
         environmentVariables: providerEnvironment(root, id),
         checkedAt: catalog?.checkedAt || null,
         models: models.map((model) => ({

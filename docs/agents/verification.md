@@ -2172,11 +2172,14 @@ in its reported evidence directory. Vendor requests and login use fixtures.
 Provider setup checks also cover missing Claude/Gemini executables, an installed
 CLI that fails to start, npm prerequisites, recipe-only explicit installation,
 terminal launch failure, and native executables in a user install directory.
+The Antigravity version and install checks exercise the same missing and startup
+states while preserving Google's existing model list and readiness.
 The install launcher is injected: these checks install no software and open no
 real sign-in or terminal. The provider browser scenario holds Setup responses,
 checks scroll position before and after them, reads copied install commands from
 the real clipboard, and verifies that only a clicked Install sends that action.
-Both Anthropic and Google are exercised. Saving and ordinary Settings navigation
+Both Anthropic and Google are exercised, including Google's separate Antigravity
+test and install controls. Saving and ordinary Settings navigation
 retain their existing checks.
 
 `node scripts/flow-browser.mjs --investigation-toolbar` checks that the

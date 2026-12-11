@@ -141,7 +141,8 @@ approval makes the agreed shortlisted issues eligible to start.
 
 - Queued messages can be edited or removed before execution. An explicit save can
   change their text, attachments, model, effort, and skills. Editing a queued
-  message leaves the current response running.
+  message leaves any active response running. If the queue entry starts or is
+  removed during the edit, the composer keeps the text as a draft for a new message.
 - Edit on a sent message copies it to the composer. Sending the revision creates
   a new follow-up message and preserves the original history. Editing does not
   undo file changes or completed commands, and creates no history branches.

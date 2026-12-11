@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { refreshProvider, setupProvider, installProvider } from './factory-ui/provider-setup.mjs';
+import { refreshProvider, setupProvider, installProvider, runProviderAction } from './factory-ui/provider-setup.mjs';
 import { initializeProviderConfig, providerNames, saveProviderEnabled } from './factory-ui/provider-config.mjs';
 import { CodexConnection } from './factory-ui/codex.mjs';
 import { readCodexQuota } from './factory-ui/codex-quota.mjs';
@@ -30,7 +30,7 @@ import { appendFileSync } from 'node:fs';
 const log=${JSON.stringify(log)};
 const name=process.argv[1].split('/').pop();
 const args=process.argv.slice(2);
-if (name === 'agy' && (args.join(' ') !== 'acp --sandbox' || process.env.GEMINI_API_KEY !== 'fixture-neon-key'))
+if (name === 'agy' && args[0] !== '--version' && (args.join(' ') !== 'acp --sandbox' || process.env.GEMINI_API_KEY !== 'fixture-neon-key'))
   throw Error('Antigravity must receive its own ACP flags and the scoped Gemini key.');
 if (process.env.FACTORY_TEST_EXPECT_PROVIDER_KEYS === '1' && args[0] !== '--version') {
   const names = { openai: 'OPENAI_API_KEY', claude: 'ANTHROPIC_API_KEY', gemini: 'GEMINI_API_KEY' };
@@ -102,6 +102,41 @@ test('Antigravity discovery makes Neon selectable alongside Gemini CLI or on its
   assert.deepEqual(
     requests.filter(({ name }) => name === 'agy').map(({ method }) => method),
     ['initialize', 'session/new', 'initialize', 'session/new']
+  );
+});
+
+test('Antigravity test and install leave Google model discovery intact', async (t) => {
+  const { root, source } = fixture(t);
+  const google = (await refreshProvider(root, 'google')).providers.find(({ id }) => id === 'google');
+  const testCli = () => runProviderAction(root, { provider: 'google', action: 'test-antigravity' });
+  const missing = await testCli();
+  assert.equal(missing.setup.step, 'install');
+  const installCommand =
+    process.platform === 'win32'
+      ? 'irm https://antigravity.google/cli/install.ps1 | iex'
+      : 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+  assert.equal(missing.setup.command, installCommand);
+  const launched = [];
+  const install = () => installProvider(root, 'antigravity', { openTerminal: async (value) => launched.push(value) });
+  const installation = await install();
+  assert.equal(installation.setup.step, process.platform === 'darwin' ? 'installing' : 'install');
+  assert.deepEqual(launched, process.platform === 'darwin' ? [installCommand] : []);
+  const path = join(root, '.local/bin');
+  mkdirSync(path, { recursive: true });
+  const cli = join(path, 'agy');
+  writeFileSync(cli, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  assert.equal((await testCli()).setup.step, 'error');
+  assert.equal((await install()).setup.step, 'error');
+  writeFileSync(cli, source, { mode: 0o700 });
+  assert.equal((await testCli()).setup.step, 'ready');
+  assert.equal((await install()).setup.step, 'ready');
+  assert.deepEqual(launched, process.platform === 'darwin' ? [installCommand] : []);
+  const saved = saveProviderSettings(root, initializeProviderConfig(root)).providers.find(({ id }) => id === 'google');
+  assert.equal(saved.antigravitySetup.step, 'ready');
+  assert.deepEqual(saved, { ...google, antigravitySetup: saved.antigravitySetup });
+  assert.throws(
+    () => runProviderAction(root, { provider: 'anthropic', action: 'install-antigravity' }),
+    /supported provider action/
   );
 });
 

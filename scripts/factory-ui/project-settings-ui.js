@@ -986,10 +986,14 @@
       }
     });
     async function copyProviderCommand(button) {
-      const setup = data.providers.find((provider) => provider.id === button.dataset.providerCopy)?.setup;
-      const command = { install: setup?.command, check: setup?.checkCommand, signin: setup?.loginCommand }[
-        button.dataset.commandKind
-      ];
+      const provider = data.providers.find((provider) => provider.id === button.dataset.providerCopy);
+      const setup = provider?.setup;
+      const command = {
+        install: setup?.command,
+        check: setup?.checkCommand,
+        signin: setup?.loginCommand,
+        'install-antigravity': provider?.antigravitySetup?.command,
+      }[button.dataset.commandKind];
       if (!command) return;
       try {
         await navigator.clipboard.writeText(command);
@@ -1007,12 +1011,16 @@
       showError();
       const id = button.dataset.providerId,
         action = button.dataset.providerAction;
-      const output = content.querySelector(`[data-provider-result="${id}"]`);
+      const output = content.querySelector(
+        action.endsWith('-antigravity') ? '[data-antigravity-result]' : `[data-provider-result="${id}"]`
+      );
       if (output)
         output.textContent = {
           install: 'Opening installation in Terminal…',
           setup: 'Checking setup…',
           refresh: 'Checking native sign-in, models, and quota…',
+          'test-antigravity': 'Testing Antigravity CLI…',
+          'install-antigravity': 'Opening Antigravity installation in Terminal…',
         }[action];
       try {
         const result = await post('/api/ai-provider-action', { provider: id, action });
@@ -1027,6 +1035,7 @@
       }
     }
     function providerActionResult(id, action, result) {
+      if (action.endsWith('-antigravity')) return;
       if (action === 'refresh') {
         changed?.();
         window.dispatchEvent(new Event('factory-provider-settings-saved'));

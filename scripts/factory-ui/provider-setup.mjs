@@ -16,6 +16,7 @@ const providerGuides = {
   codex: 'https://developers.openai.com/codex/cli/',
   anthropic: 'https://code.claude.com/docs/en/setup',
   google: 'https://geminicli.com/docs/get-started/installation/',
+  antigravity: 'https://antigravity.google/docs/getting-started/?tab=cli',
 };
 const safeId = (id) => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,170}$/.test(id);
 function model(prefix, entry, labelSuffix = '') {
@@ -162,7 +163,8 @@ export async function refreshProvider(root, id) {
   return providerSettings(root);
 }
 function recordSetup(root, id, setup, message) {
-  observeProvider(root, id, { ready: false, setup, message, checkedAt: Date.now() });
+  if (id === 'antigravity') observeProvider(root, 'google', { antigravitySetup: { ...setup, message } });
+  else observeProvider(root, id, { ready: false, setup, message, checkedAt: Date.now() });
   return { setup, guide: providerGuides[id], message };
 }
 export async function setupProvider(root, id) {
@@ -217,11 +219,43 @@ function signInSetup(root, id, recipe) {
     `Run ${recipe.loginCommand} in your terminal, finish sign-in, then check again.`
   );
 }
+async function testAntigravity(root) {
+  const id = 'antigravity';
+  const recipe = installationRecipe(id);
+  const problem = await checkProviderInstallation(root, id, recipe);
+  return problem || recordSetup(root, id, { ...recipe, step: 'ready' }, 'Antigravity CLI passed its version check.');
+}
+export function runProviderAction(root, { provider, action }) {
+  requireThat(Object.hasOwn(providerNames, provider), 'Choose a supported provider.');
+  const providerActions = { install: installProvider, setup: setupProvider, refresh: refreshProvider };
+  const googleActions = {
+    'test-antigravity': testAntigravity,
+    'install-antigravity': (root) => installProvider(root, 'antigravity'),
+  };
+  const actions = provider === 'google' ? { ...providerActions, ...googleActions } : providerActions;
+  requireThat(Object.hasOwn(actions, action), 'Choose a supported provider action.');
+  return actions[action](root, provider);
+}
+
+function alreadyInstalled(root, id, recipe) {
+  if (id === 'antigravity')
+    return recordSetup(root, id, { ...recipe, step: 'ready' }, 'Antigravity CLI is already installed.');
+  return { ready: false, message: `${recipe.agent} is already installed. Choose Sign in or Check again.` };
+}
+
+function openedInstallation(root, id, setup) {
+  const message =
+    id === 'antigravity'
+      ? 'Installation opened in Terminal. When it finishes, choose Test Antigravity CLI.'
+      : 'Installation opened in Terminal. When it finishes, choose Check again, then Sign in. If installation fails, the terminal shows the error; the commands below remain available.';
+  return recordSetup(root, id, { ...setup, step: 'installing', canInstall: false }, message);
+}
+
 export async function installProvider(root, id, { openTerminal = openProviderTerminal } = {}) {
   const recipe = installationRecipe(id);
   try {
     await providerCommand(root, recipe.executable, ['--version']);
-    return { ready: false, message: `${recipe.agent} is already installed. Choose Sign in or Check again.` };
+    return alreadyInstalled(root, id, recipe);
   } catch (error) {
     if (error.code !== 'ENOENT')
       return recordSetup(
@@ -249,10 +283,5 @@ export async function installProvider(root, id, { openTerminal = openProviderTer
       'Could not open Terminal. Copy the install command below into your terminal, then check again.'
     );
   }
-  return recordSetup(
-    root,
-    id,
-    { ...setup, step: 'installing', canInstall: false },
-    `Installation opened in Terminal. When it finishes, choose Check again, then Sign in. If installation fails, the terminal shows the error; the commands below remain available.`
-  );
+  return openedInstallation(root, id, setup);
 }

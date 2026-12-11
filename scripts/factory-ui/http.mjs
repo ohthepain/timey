@@ -31,7 +31,7 @@ import {
   providerSettings,
   saveProviderSettings,
 } from './provider-runtime.mjs';
-import { refreshProvider, setupProvider, installProvider } from './provider-setup.mjs';
+import { runProviderAction } from './provider-setup.mjs';
 import { flushDiagnosticActivity, readDiagnosticActivity, resetCodexActivity } from './diagnostic-activity.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { readGitHubCalls, resetGitHubCalls } from './github-call-history.mjs';
@@ -704,12 +704,8 @@ async function mutation(service, path, value, onStorageProgress, origin) {
     },
     '/api/ai-provider-action': () => {
       service.ownServer();
-      requireThat(['setup', 'refresh', 'install'].includes(value.action), 'Choose Install, Sign in, or Check again.');
       assertProviderActive(service.root, value.provider);
-      if (value.action === 'install') return installProvider(service.root, value.provider);
-      return value.action === 'setup'
-        ? setupProvider(service.root, value.provider)
-        : refreshProvider(service.root, value.provider);
+      return runProviderAction(service.root, value);
     },
     '/api/project-settings': () => changeProjectSettings(service, value),
     '/api/project-app': () => (service.projectApp ||= createProjectApp(service)).action(value),
