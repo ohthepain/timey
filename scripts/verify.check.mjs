@@ -294,9 +294,7 @@ function writeCISuite(folder, suite, candidate, smokeCases = flowBrowserSmokeCas
               results: smokeCases.map((name) => ({ name, passed: true })),
             }
       );
-      mkdirSync(dirname(join(folder, file)), { recursive: true });
-      writeFileSync(join(folder, file), proof);
-      check.artifacts = [{ path: runner + '/' + file, sha256: digest(proof) }];
+      check.artifacts = [writeCIBrowserArtifact(folder, runner, file, proof)];
     }
     return check;
   });
@@ -316,6 +314,19 @@ function writeCISuite(folder, suite, candidate, smokeCases = flowBrowserSmokeCas
   );
 }
 
+function writeCIBrowserArtifact(folder, runner, file, proof) {
+  mkdirSync(dirname(join(folder, file)), { recursive: true });
+  writeFileSync(join(folder, file), proof);
+  const artifact = { path: runner + '/' + file, sha256: digest(proof) };
+  if (file === 'smoke/flow/results.json') {
+    const index = 'smoke/flow/attachment-gaps.json';
+    const gaps = JSON.stringify({ kind: 'proof-attachments', version: 1, attachments: [], gaps: [] });
+    writeFileSync(join(folder, index), gaps);
+    artifact.attachmentIndex = { path: runner + '/' + index, sha256: digest(gaps) };
+  }
+  return artifact;
+}
+
 void test('CI assembles passing evidence across rerun jobs only for one exact snapshot', (t) => {
   const { root } = gitFixture(t, 'ci-suites-');
   const candidate = { revision: 'same Actions checkout', tree: 'same exact tree', base: 'same base' };
@@ -332,6 +343,10 @@ void test('CI assembles passing evidence across rerun jobs only for one exact sn
   writeCISuite(root, 'flow-browser-smoke', candidate, flowBrowserSmokeCases.slice(1));
   assert.throws(() => assembleCIEvidence(root, candidate), /every passing scenario/);
   writeCISuite(root, 'flow-browser-smoke', candidate);
+  const index = join(root, 'smoke/flow/attachment-gaps.json');
+  writeFileSync(index, 'altered attachment index');
+  assert.throws(() => assembleCIEvidence(root, candidate), /artifact changed/);
+  writeCISuite(root, 'flow-browser-smoke', candidate);
   const summary = JSON.parse(readFileSync(assembleCIEvidence(root, candidate), 'utf8'));
   assert.equal(summary.checkpoint, 'verification');
   assert.equal(summary.passed, true);
@@ -339,6 +354,10 @@ void test('CI assembles passing evidence across rerun jobs only for one exact sn
   assert.equal(readFileSync(browser.log, 'utf8'), 'PASS browser scenario: smoke fixture');
   assert.equal(browser.artifacts.length, 1);
   assert.ok(browser.artifacts.every(({ path, sha256 }) => sha256 === digest(readFileSync(path))));
+  assert.deepEqual(browser.artifacts[0].attachmentIndex, {
+    path: realpathSync(index),
+    sha256: digest(readFileSync(index)),
+  });
   const factory = summary.checks.find(({ name }) => name === 'factory');
   assert.equal(readFileSync(factory.log, 'utf8'), 'ℹ tests 1\nℹ tests 1\nℹ tests 1');
 });

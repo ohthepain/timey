@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { retainBrowserResultAttachments } from './factory-ui/close-delivery-record.mjs';
 
 const flowMeasurements = new Set([
   'activity-indicator.json',
@@ -48,15 +49,25 @@ export function retainBrowserEvidence(output, retained) {
     if (!lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) return [];
     const destination = join(retained, directory);
     mkdirSync(destination, { recursive: true });
-    return readdirSync(source, { withFileTypes: true })
+    const names = readdirSync(source, { withFileTypes: true })
       .filter((file) => file.isFile() && declared(file.name))
       .map((file) => file.name)
-      .sort()
-      .map((name) => {
-        const bytes = readFileSync(join(source, name));
-        const path = join(destination, name);
-        writeFileSync(path, bytes, { flag: 'wx' });
-        return { path, sha256: createHash('sha256').update(bytes).digest('hex') };
-      });
+      .sort();
+    if (directory === 'flow' && names.includes('results.json')) return retainFlowResult(source, destination, names);
+    return names.map((name) => retainFile(source, destination, name));
   });
+}
+
+function retainFlowResult(source, destination, names) {
+  const result = retainFile(source, destination, 'results.json');
+  const attachments = retainBrowserResultAttachments(result, join(source, 'results.json'));
+  if (result.attachmentIndex || attachments.length) return [result, ...attachments];
+  return names.map((name) => (name === 'results.json' ? result : retainFile(source, destination, name)));
+}
+
+function retainFile(source, destination, name) {
+  const bytes = readFileSync(join(source, name));
+  const path = join(destination, name);
+  writeFileSync(path, bytes, { flag: 'wx' });
+  return { path, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
