@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -8,6 +8,8 @@ export function copyFactoryInstallation(destination, root = resolve(import.meta.
   for (const directory of ['scripts', 'factory', 'src/server', '.github/pr-repair-tests']) {
     cpSync(join(root, directory), join(destination, directory), { recursive: true });
   }
+  mkdirSync(join(destination, 'public'), { recursive: true });
+  cpSync(join(root, 'public/favicon.ico'), join(destination, 'public/favicon.ico'));
 }
 
 export function checkFactoryInstallation(checkout) {

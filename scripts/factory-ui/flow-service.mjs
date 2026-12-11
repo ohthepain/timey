@@ -915,7 +915,7 @@ class IssueFlows {
           content,
           location,
           closed: location !== 'open' || metadata.state === closedState,
-          issueNumber: numbers?.[basename(path, '.md')],
+          issueNumber: homes?.get(basename(path, '.md'))?.number ?? numbers?.[basename(path, '.md')],
           storeId: homes?.get(basename(path, '.md'))?.storeId,
           artifactStoreId: homes?.get(basename(path, '.md'))?.artifactStoreId,
           memberships: homes?.get(basename(path, '.md'))?.memberships,
@@ -1127,6 +1127,14 @@ class IssueFlows {
       flow.bossContribution || mergedDelivery(flow)?.batch ? await this.bossContribution(flow) : undefined;
     return this.issueDelivered(issue, flow, bossBatch);
   }
+  async listIssueResolved(issue, flow, settings) {
+    if (!flow) return this.issueDelivered(issue, { blocks: [] });
+    if (flow.bossContribution && !mergedDelivery(flow)) {
+      const { catalog, folders, resolveFolder } = settings;
+      return this.issueResolved(issue, this.read(issue, catalog, folders, resolveFolder));
+    }
+    return this.issueResolved(issue, flow);
+  }
   issueDelivered(issue, flow, bossBatch) {
     const merge = mergedDelivery(flow);
     const legacy = !flow.reopen && !flow.discarded && this.service.lifecycleRuns?.[issue.id]?.work;
@@ -1210,17 +1218,26 @@ class IssueFlows {
     const { records, warning, incoming } = await issueAnnotations(this.service).view(result.issues.map(({ id }) => id));
     const index = issueBadgeIndex(records, [...rows, ...this.groups.archivedGroups()], incoming);
     const issueById = new Map(rows.map((issue) => [issue.id, issue]));
+    const folders = createFolderSettingsSnapshot(this.service.root);
+    const assignableFolders = folders.folders.filter((folder) => folder.id && !folder.duplicate);
+    const catalog = this.catalog.read().entries;
+    const target = flowTarget(this.service.root);
     return {
       ...result,
       issues: await Promise.all(
         result.issues.map(async (row) => {
           const issue = issueById.get(row.id) ?? row;
           const open = issue.location === 'open' && !issue.closed;
-          let flow;
-          if (existsSync(this.store.path(row.id))) {
-            flow = open ? this.read(issue) : this.store.read(issue, flowTarget(this.service.root));
-          }
-          const resolved = open && (await this.issueResolved(issue, flow));
+          const flow = this.store.readForIssueList(issue, target);
+          const resolved =
+            open &&
+            this.service.reviewMode !== 'preview' &&
+            issue.state !== 'needs-approval' &&
+            (await this.listIssueResolved(issue, flow, {
+              catalog,
+              folders: assignableFolders,
+              resolveFolder: folders.resolve,
+            }));
           const approvals = this.agentApprovals(row.id);
           return {
             ...row,

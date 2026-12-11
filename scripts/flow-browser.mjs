@@ -1438,7 +1438,7 @@ try {
         );
         assert.deepEqual(styles.issues, styles.notes, 'Issues text styling matches Local notes');
         const [queue] = await Promise.all([
-          page.waitForResponse((response) => new URL(response.url()).pathname === '/api/queue'),
+          page.waitForResponse((response) => new URL(response.url()).pathname === '/api/project-issues'),
           issues.click(),
         ]);
         assert.equal(queue.status(), 200, await queue.text());

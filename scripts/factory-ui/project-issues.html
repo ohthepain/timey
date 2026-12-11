@@ -42,7 +42,13 @@
     <script>
       window.addEventListener('DOMContentLoaded', () => {
         let data;
-        let refreshing = false;
+        const frame = window.frameElement;
+        const visibilityAttribute = 'data-project-issues-visible';
+        let pollTimer;
+        let refreshRequest;
+        let searchTimer;
+        let searchRefreshPending = false;
+        let reportMatches = { query: '', ids: new Set() };
         let githubFolders = {};
 
         function showGitHubIssues(folders) {
@@ -57,7 +63,7 @@
             /[&<>"']/g,
             (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
           );
-        async function request(path, value, onProgress) {
+        async function request(path, value, { onProgress, signal } = {}) {
           const options =
             value === undefined
               ? {}
@@ -67,7 +73,7 @@
                   body: JSON.stringify(value),
                 };
           if (onProgress) options.headers.Accept = 'application/x-ndjson';
-          const response = await fetch('/api/' + path, options);
+          const response = await fetch('/api/' + path, { ...options, signal });
           if (onProgress && response.ok) return readIssueProgress(response, onProgress);
           const result = await response.json();
           if (!response.ok) throw Error(result.error);
@@ -117,10 +123,16 @@
           };
           dialog.showModal();
           try {
-            const result = await request('issue-storage-move', { action: 'archive', issueIds }, (progress) => {
-              const title = titles.get(progress.currentId) || progress.currentId;
-              status.textContent = `${progress.processed} of ${progress.total} processed. Archiving ${title}`;
-            });
+            const result = await request(
+              'issue-storage-move',
+              { action: 'archive', issueIds },
+              {
+                onProgress(progress) {
+                  const title = titles.get(progress.currentId) || progress.currentId;
+                  status.textContent = `${progress.processed} of ${progress.total} processed. Archiving ${title}`;
+                },
+              }
+            );
             status.textContent = `${result.results.length} of ${issueIds.length} processed.`;
             showArchiveResult(result.results, titles);
             return result;
@@ -165,9 +177,16 @@
         function roleSelected(stage) {
           return queueFilters.roles.has(stage.state) ? queueFilters.roles.get(stage.state) : stage.role !== 'closed';
         }
+        function searchQuery() {
+          return queueFilters.search.trim().toLowerCase();
+        }
         function matchesQueueSearch(issue) {
-          const query = queueFilters.search.trim().toLowerCase();
-          return !query || JSON.stringify(issue).toLowerCase().includes(query);
+          const query = searchQuery();
+          return (
+            !query ||
+            (reportMatches.query === query && reportMatches.ids.has(issue.id)) ||
+            JSON.stringify(issue).toLowerCase().includes(query)
+          );
         }
         function roleCount(stage) {
           return data.issues.filter((issue) => issue.state === stage.state && matchesQueueSearch(issue)).length;
@@ -561,7 +580,7 @@
           });
           try {
             const views = await Promise.all(
-              issues.map((issue) => request(`flow?issue=${encodeURIComponent(issue.id)}`))
+              issues.map((issue) => request(`flow?view=selected&issue=${encodeURIComponent(issue.id)}`))
             );
             const storeOptions = await request('issue-stores');
             let branches = [];
@@ -854,24 +873,56 @@
           });
         }
 
+        function canPoll() {
+          return !document.hidden && (!frame || frame.hasAttribute(visibilityAttribute));
+        }
+
+        function syncPolling() {
+          if (!canPoll()) {
+            clearInterval(pollTimer);
+            pollTimer = undefined;
+            clearTimeout(searchTimer);
+            searchRefreshPending = false;
+            refreshRequest?.abort();
+            refreshRequest = undefined;
+          } else if (pollTimer === undefined) {
+            pollTimer = setInterval(refresh, 4000);
+            void refresh();
+          }
+        }
+
         async function refresh(remote = false) {
-          if (refreshing) return;
-          refreshing = true;
+          if (!canPoll() || refreshRequest) return;
+          const controller = new AbortController();
+          refreshRequest = controller;
+          const options = { signal: controller.signal };
           const revision = deletionRevision;
+          const query = searchQuery();
+          const params = new URLSearchParams();
+          if (query) params.set('search', query);
+          if (queueFilters.sort === 'humanInput') params.set('sort', 'humanInput');
+          if (remote) params.set('refresh', 'true');
           try {
-            const updated = await request('queue?includeClosed=true' + (remote ? '&refresh=true' : ''));
-            const archive =
-              projectIssueMode === 'archive'
-                ? (await request('issue-storage?location=archive')).issues
-                : archivedProjectIssues;
-            if (revision !== deletionRevision) return;
+            const updated = await request('project-issues' + (params.size ? '?' + params : ''), undefined, options);
+            params.delete('refresh');
+            params.delete('sort');
+            params.set('location', 'archive');
+            const archiveData =
+              projectIssueMode === 'archive' ? await request('project-issues?' + params, undefined, options) : null;
+            if (controller.signal.aborted || revision !== deletionRevision) return;
+            const archive = archiveData?.issues ?? archivedProjectIssues;
+            const matches = [...(updated.reportMatches ?? []), ...(archiveData?.reportMatches ?? [])];
             $('error').textContent = updated.sharedQueueWarning || '';
             if (
               JSON.stringify(data) !== JSON.stringify(updated) ||
-              JSON.stringify(archive) !== JSON.stringify(archivedProjectIssues)
+              JSON.stringify(archive) !== JSON.stringify(archivedProjectIssues) ||
+              reportMatches.query !== query ||
+              reportMatches.ids.size !== matches.length ||
+              matches.some((id) => !reportMatches.ids.has(id))
             ) {
               data = updated;
               archivedProjectIssues = archive;
+              reportMatches = { query, ids: new Set(matches) };
               const existing = new Set([...updated.issues, ...archive].map(({ id }) => id));
               const eligible =
                 projectIssueMode === 'resolved' ? new Set(projectIssues().map(({ id }) => id)) : existing;
@@ -879,9 +930,15 @@
               render();
             }
           } catch (error) {
-            $('error').textContent = error.message;
+            if (!controller.signal.aborted) $('error').textContent = error.message;
           } finally {
-            refreshing = false;
+            if (refreshRequest === controller) {
+              refreshRequest = undefined;
+              if (searchRefreshPending) {
+                searchRefreshPending = false;
+                void refresh();
+              }
+            }
           }
         }
 
@@ -951,12 +1008,24 @@
     </aside>`;
         }
 
+        function scheduleListRefresh() {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            if (refreshRequest) searchRefreshPending = true;
+            else void refresh();
+          }, 250);
+        }
+
         function bindQueueFilters() {
-          queueSortUI.bind(queueFilters, render);
+          queueSortUI.bind(queueFilters, () => {
+            render();
+            if (queueFilters.sort === 'humanInput') scheduleListRefresh();
+          });
           $('queue-search').onsubmit = (event) => event.preventDefault();
           $('search').oninput = (event) => {
             queueFilters.search = event.target.value;
             render();
+            scheduleListRefresh();
           };
           for (const [selector, key, field] of [
             ['[data-issue-badge-filter]', 'badge', 'value'],
@@ -1002,7 +1071,13 @@
         $('close-resolved-issues').addEventListener('cancel', (event) => {
           if ($('close-resolved-dismiss').disabled) event.preventDefault();
         });
-        void refresh();
+        document.addEventListener('visibilitychange', syncPolling);
+        if (frame)
+          new MutationObserver(syncPolling).observe(frame, {
+            attributes: true,
+            attributeFilter: [visibilityAttribute],
+          });
+        syncPolling();
         const initialGitHubFolders = githubFolders;
         request('github-issues', { action: 'view-all' })
           .then(({ folders }) => {
@@ -1011,7 +1086,6 @@
           .catch((error) => {
             $('error').textContent = error.message;
           });
-        setInterval(refresh, 4000);
       });
     </script>
   </body>

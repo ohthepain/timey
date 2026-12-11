@@ -4,6 +4,7 @@ import { sameOwner } from './stores/coordination.mjs';
 import {
   blockDefinitionId,
   invalidateBlocks,
+  latestCurrentAttempt,
   missingMergePR,
   publicationTimes,
   requestBlock,
@@ -19,9 +20,9 @@ import {
 } from './flow-order.mjs';
 import { bundledFlow } from './flow-definitions.mjs';
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { staleObservedMerge } from './merged-issue.mjs';
+import { confirmedFlowMerge, staleObservedMerge } from './merged-issue.mjs';
 import { validBlockSkillName } from './skills.mjs';
 import { requireThat, writeJson, digest } from './common.mjs';
 
@@ -133,6 +134,75 @@ function migrateFlow(flow, defaultTarget) {
   }
   reconcileMergeAttempts(flow);
   return flow;
+}
+
+function badgeAttempt(attempt) {
+  const { status, invalidatedAt, cancelledByEdit, endedAt, summary, result } = attempt;
+  const { humanInput, mergeConfirmation } = result ?? {};
+  return {
+    status,
+    invalidatedAt,
+    cancelledByEdit,
+    endedAt,
+    summary,
+    result: { humanInput, mergeConfirmation: Boolean(mergeConfirmation) },
+  };
+}
+
+function listBlock(block) {
+  const { id, kind } = block;
+  const last = block.attempts.at(-1);
+  const current = latestCurrentAttempt(block);
+  const attempts = current && last !== current ? [badgeAttempt(current)] : [];
+  if (last) attempts.push(badgeAttempt(last));
+  const data = kind === 'request' ? { fields: { type: block.data?.fields?.type } } : undefined;
+  return { id, kind, attempts, data };
+}
+
+function listFlow(flow) {
+  const {
+    version,
+    issueId,
+    routeType,
+    target,
+    destination,
+    startingPoint,
+    merged,
+    reopen,
+    discarded,
+    bossBatch,
+    bossContribution,
+  } = flow;
+  const confirmation = confirmedFlowMerge(flow);
+  return {
+    version,
+    issueId,
+    routeType,
+    target,
+    destination,
+    startingPoint,
+    merged,
+    reopen,
+    discarded,
+    bossBatch,
+    bossContribution,
+    blocks: flow.blocks.map(listBlock),
+    retiredBlocks: confirmation
+      ? [
+          {
+            kind: 'merge',
+            attempts: [{ status: 'completed', reopenId: reopen?.id, result: confirmation }],
+          },
+        ]
+      : [],
+  };
+}
+
+function validateSavedFlow(record, issueId) {
+  requireThat(
+    record.version === 1 && record.issueId === issueId && Array.isArray(record.blocks),
+    'The saved flow needs reconciliation. It was not reset.'
+  );
 }
 
 function retireLegacyBlocks(flow) {
@@ -252,6 +322,15 @@ export class FlowStore {
     this.staged = new Map();
     this.flushes = new Map();
     this.readCache = new FileReadCache((content) => JSON.parse(content));
+    this.listCache = new FileReadCache(
+      (content, path) => {
+        const saved = JSON.parse(content);
+        validateSavedFlow(saved, basename(dirname(path)));
+        return listFlow(migrateFlow(saved));
+      },
+      4 * 1024 * 1024,
+      { measure: (flow) => Buffer.byteLength(JSON.stringify(flow)) }
+    );
     this.directory = join(root, '.issues/flows');
   }
   path(id) {
@@ -267,12 +346,21 @@ export class FlowStore {
       return newFlow(issue, target, catalog);
     }
     const record = this.readCache.read(path);
-    requireThat(
-      record.version === 1 && record.issueId === issue.id && Array.isArray(record.blocks),
-      'The saved flow needs reconciliation. It was not reset.'
-    );
+    validateSavedFlow(record, issue.id);
     const flow = migrateFlow(record, target);
     if (staleObservedMerge(flow)) delete flow.merged;
+    return flow;
+  }
+  readForIssueList(issue, target) {
+    const pending = this.pendingFlow(issue.id);
+    if (pending) return listFlow(pending.flow);
+    const path = this.path(issue.id);
+    if (!existsSync(path)) {
+      this.listCache.forget(path);
+      return;
+    }
+    const flow = this.listCache.read(path);
+    flow.target ??= target;
     return flow;
   }
   save(flow, expectedRevision, options = {}) {

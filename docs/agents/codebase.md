@@ -1290,8 +1290,10 @@ interrupted recovery reconciles the saved admission.
 request from retained attempts, including legacy review blockers. Flow views and
 sidebar rows expose it separately from execution status; the UI offers explicit
 Continue through the existing guarded operation.
-The project Issues tab uses `factory-ui/project-issues.html` for the shared
-queue, bulk editing, and archival. `http.mjs` redirects legacy browser links
+The project Issues tab uses `factory-ui/project-issues.html` for the issue list,
+bulk editing, and archival. The visible panel polls `/api/project-issues`.
+`factory-ui/project-issues-list.mjs` projects list rows and matches report text
+on the server. `http.mjs` redirects legacy browser links
 to the selected Flow issue or Project Home. `flow-command-error.mjs` reads
 bounded text from retained command logs and explains known errors in Progress.
 

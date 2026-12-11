@@ -338,15 +338,18 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
       load: (automate, details) => request('/api/chat-context?' + new URLSearchParams({ automate, details })),
     });
 
-    function loadIssuesFrame() {
-      if (!state.visible || projectTab !== 'issues') return;
+    const issuesVisible = () => state.visible && projectTab === 'issues';
+    function syncIssuesFrame() {
       const frame = document.querySelector('#project-issues iframe');
-      if (frame && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
+      if (!frame) return;
+      const visible = issuesVisible();
+      frame.toggleAttribute('data-project-issues-visible', visible);
+      if (visible && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
     }
 
     function loadVisiblePanel() {
+      syncIssuesFrame();
       if (state.visible && projectTab === 'review') return void review.refresh();
-      loadIssuesFrame();
     }
 
     function updateTabSelection() {
@@ -888,7 +891,7 @@ Use Factory approval for the agreed shortlisted issues. Leave starting work to a
         showHome(value);
         updateTabSelection();
         updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
-        loadIssuesFrame();
+        syncIssuesFrame();
         night.setVisible(value && projectTab === 'night');
         if (value && !wasVisible) void refreshWorkspace();
       },

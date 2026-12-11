@@ -51,6 +51,7 @@ import { changeImplementationOrder } from './implementation-order-route.mjs';
 import { assignIssueFolder, createIssueFolder } from './issue-folders.mjs';
 import { GitHubIssueFolders } from './github-issues.mjs';
 import { editProjectIssues } from './project-issues-bulk.mjs';
+import { projectIssueReportMatches, projectIssuesList } from './project-issues-list.mjs';
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
 import { createServer } from 'node:http';
@@ -618,6 +619,7 @@ function storeReadNeeded(path, query) {
     '/api/flow-file',
     '/api/shown-file',
     '/api/queue',
+    '/api/project-issues',
     '/api/issue',
     '/api/issue-report',
     '/api/issue-storage',
@@ -1239,6 +1241,7 @@ async function read(service, request, response, owner) {
       return service.readShownFile((await openProjectEvidence(service, null, path)) ?? path);
     },
     '/api/issue-storage': () => storageResponse(service, url.searchParams.get('location')),
+    '/api/project-issues': () => projectIssuesResponse(service, url.searchParams),
     '/api/issue-storage-report': () =>
       readIssueStorageReport(service.root, issue(url.searchParams.get('issue')), url.searchParams.get('location')),
     '/api/issue-report': () => service.readSavedReport(issue(url.searchParams.get('issue'))),
@@ -1262,7 +1265,11 @@ async function read(service, request, response, owner) {
   if (Object.hasOwn(routes, url.pathname)) {
     const result = await routes[url.pathname]();
     const pending = service.pendingIssueDeletions;
-    if (pending?.size && ['/api/flow', '/api/queue', '/api/issue-storage'].includes(url.pathname) && result.issues)
+    if (
+      pending?.size &&
+      ['/api/flow', '/api/queue', '/api/project-issues', '/api/issue-storage'].includes(url.pathname) &&
+      result.issues
+    )
       return response.end(JSON.stringify({ ...result, issues: result.issues.filter(({ id }) => !pending.has(id)) }));
     return response.end(JSON.stringify(result));
   }
@@ -1275,6 +1282,19 @@ function storageResponse(service, location) {
   if (location !== 'archive') return result;
   const workflow = flows(service);
   return workflow.badgedList(result, [...workflow.issues(), ...workflow.groups.archivedGroups()]);
+}
+
+async function projectIssuesResponse(service, query) {
+  const search = query.get('search')?.trim();
+  if (query.get('location') !== 'archive')
+    return projectIssuesList(service, flows(service), { search, sortByHumanInput: query.get('sort') === 'humanInput' });
+  const archive = await storageResponse(service, 'archive');
+  if (!search) return archive;
+  const reports = archive.issues.map(({ id }) => ({
+    id,
+    content: readIssueStorageReport(service.root, id, 'archive').content,
+  }));
+  return { ...archive, ...projectIssueReportMatches(reports, search) };
 }
 
 function queueListResponse(service, owner, includeClosed) {
@@ -1457,9 +1477,9 @@ function readResource(service, request, response, owner) {
     );
     return response.end(readFileSync(file.path));
   }
-  if (request.url === '/favicon.ico') {
-    response.statusCode = 204;
-    return response.end();
+  if (path === '/favicon.ico') {
+    response.setHeader('Content-Type', 'image/x-icon');
+    return response.end(readFileSync(new URL('../../public/favicon.ico', import.meta.url)));
   }
   const scripts = {
     '/ai-text-ui.js': 'ai-text-ui.js',

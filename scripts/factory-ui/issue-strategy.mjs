@@ -59,7 +59,7 @@ function strategyInterrupted(service, issue, record) {
   return record?.status === 'running' && !service.lifecycleTasks.has(issue.id);
 }
 
-function strategyDisplay(service, record, issue) {
+export function strategyDisplay(service, record, issue) {
   if (strategyInterrupted(service, issue, record)) return { status: 'paused', summary: interruptedSummary };
   return { status: record?.status || 'queued', summary: record?.summary || '' };
 }
