@@ -18,6 +18,7 @@ const locators = new Set([
 ]);
 const media = {
   '.json': 'application/json',
+  '.zip': 'application/zip',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',

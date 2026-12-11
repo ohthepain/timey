@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { digest } from './common.mjs';
 import { retainedEvidencePath } from './stores/evidence.mjs';
+import { flowBrowserCommand } from './flow-focused-evidence.mjs';
 
 function proofRevision({ commit, head, revision, tree } = {}) {
   const identity = commit ?? head ?? revision;
@@ -60,11 +61,10 @@ function replayOrigin({ comparisonTarget, repairOrigin = {}, repairAttemptId, re
 function replayProof(read, replay, delivered) {
   const { command, log, results, file, files = [], repairFixture } = replay;
   const result = results ?? file;
-  const { source, expected, status, scenarios, runner } = result
-    ? browserResult(read, replay, result)
-    : { source: browserSource(replay), status: commandStatus(read, replay) };
+  const browser = result || isFocusedBrowserReplay(replay);
+  const { source, expected, status, scenarios, runner } = replayResult(read, replay, result);
   return {
-    kind: result ? 'browser' : 'focused-command',
+    kind: browser ? 'browser' : 'focused-command',
     repairFixture,
     command,
     source,
@@ -80,6 +80,48 @@ function replayProof(read, replay, delivered) {
       .map((file) => ({ file, status: read(file).status }))
       .filter(({ status }) => status !== 'verified'),
   };
+}
+
+function replayResult(read, replay, result) {
+  if (isFocusedBrowserReplay(replay)) return focusedBrowserResult(read, replay);
+  if (result) return browserResult(read, replay, result);
+  return { source: browserSource(replay), status: commandStatus(read, replay) };
+}
+
+export function isFocusedBrowserReplay({ focusedBrowser, command: [tool, mode, ...args] = [] } = {}) {
+  return focusedBrowser || (tool === 'node' && mode === '--test' && args.includes('scripts/fixer-browser.check.mjs'));
+}
+
+export function focusedBrowserResult(read, replay) {
+  if (!replay.results) return { source: browserSource(replay), status: 'missing' };
+  const result = browserResult(read, replay, replay.results);
+  if (result.status !== 'passed') return result;
+  const { data } = proofJson(read, replay.results);
+  const status = focusedArchiveStatus(read, data, replay.files ?? []);
+  return { ...result, status };
+}
+
+function focusedArchiveStatus(read, data, files) {
+  if (!qualifiedFocusedBrowser(data)) return 'invalid-results';
+  const { archive } = data;
+  const file = files.find(({ label }) => label === archive?.name && /\.zip$/.test(label));
+  return file ? verifiedArchiveStatus(read, file, archive) : 'missing';
+}
+
+function verifiedArchiveStatus(read, file, archive) {
+  if (file.sha256 !== archive.sha256) return 'digest-mismatch';
+  const { status } = read(file);
+  return status === 'verified' ? 'passed' : status;
+}
+
+function qualifiedFocusedBrowser(data) {
+  const scenarios = scenarioResults(data);
+  return [
+    data.candidate?.clean === true,
+    data.passed === true,
+    scenarios.length,
+    scenarios.every(passingNamedScenario),
+  ].every(Boolean);
 }
 
 function replayCoverage(replay, runner, scenarios = []) {
@@ -362,20 +404,26 @@ function onDeliveredTree({ kind, status, relationship, attachmentGaps = [], repa
   ].every(Boolean);
 }
 
-function deliveryReplayGap(delivered, items) {
-  if (delivered?.tree && !items.some(onDeliveredTree))
+function deliveryReplayGap(delivered, items, { checks, outstandingBrowser = [] }) {
+  const expected = [
+    outstandingBrowser.length,
+    checks.some(({ command }) => flowBrowserCommand(command)),
+    items.some(({ kind, repairFixture }) => kind === 'browser' && !repairFixture),
+  ].some(Boolean);
+  if ([expected, delivered?.tree, !items.some(onDeliveredTree)].every(Boolean))
     return 'No retained passing browser replay covers the delivered tree.';
 }
 
 export function deliveryProofRevisions(read, record, receipt = record) {
   const revisions = revisionRoles(record, receipt);
   const items = proofItems(read, record, receipt, revisions);
+  const checks = featureChecks(record.featureProof ?? receipt.featureProof);
   return {
     revisions,
     verificationRerun: record.verificationRerun,
     items,
-    deliveryReplayGap: deliveryReplayGap(revisions.delivered, items),
-    ...featureChecks(record.featureProof ?? receipt.featureProof),
+    deliveryReplayGap: deliveryReplayGap(revisions.delivered, items, checks),
+    ...checks,
     exception: (record.childProof ?? {}).proofDecision,
   };
 }
