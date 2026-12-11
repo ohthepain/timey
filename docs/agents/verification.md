@@ -1,5 +1,10 @@
 # Verification
 
+`node --test scripts/factory-remote-mcp.check.mjs` uses an authenticated MCP
+client and a disposable Factory project. It checks the issue lifecycle against
+Factory’s browser API, verifies waiting decisions and blockers, and checks
+that unauthorized clients cannot read or create issues.
+
 `node scripts/flow-browser.mjs --boss-batch-included-issues` exercises the
 batch membership controls in a disposable Factory project. It drags an issue
 onto an open batch, cancels and then confirms removal, and checks that the issue
@@ -76,8 +81,11 @@ both stored values. It saves the observations in
 and label with the opened issue before selection, after selection, and after
 reload. It checks keyboard focus, hover, queued Run and Merge slots, and live
 delivery of an integrated Boss contribution. Each Inbox row must expose a named
-link to its issue. The check saves the observed statuses, source commit and tree,
-and browser environment in `inbox-execution-status.json`.
+link to its issue. The PR repair check runs shared navigation, Investigate, and
+Inbox drag first. When earlier scenarios leave more rows in the Inbox, the
+status check uses **Show more…** to reveal the link. The check saves the observed
+statuses, source commit and tree, and browser environment in
+`inbox-execution-status.json`.
 
 `node scripts/flow-browser.mjs --folder-issue-progress` opens a folder with an
 active issue and an idle issue. It observes the spinner on the active row and
@@ -838,11 +846,12 @@ Use `pnpm run test:folder-settings:browser` for the isolated folder settings,
 repair, search, grouping eligibility, and selected Open or Closed bulk actions.
 The fixture injects AI responses and execution, and uses disposable reports.
 The aggregate factory and browser scripts include these checks.
-Run `node scripts/flow-browser.mjs --sidebar-scroll` to check that Local notes
-and two issue folders resize and scroll independently at desktop and narrow
-widths. The fixture loads real notes and issues, restores their heights in a
-fresh browser context, and checks that the column's width handle still works.
-It retains screenshots and `sidebar-scroll.json`.
+Run `node scripts/flow-browser.mjs --sidebar-scroll` to check both scroll modes
+in two issue folders at desktop and narrow widths. The fixture checks the
+default toggle styling, whole-column scrolling, repeated **Show more…** reveals,
+pointer resizing, and distinct settings and heights after refresh. It retains
+screenshots and `sidebar-scroll.json`. The `--project-discuss` scenario checks
+that enabling list scrolling still works alongside the Chats disclosure.
 For the isolated investigation follow-up review, run
 `node scripts/flow-browser.mjs --investigation-followups`.
 `node --test scripts/flow-followups.check.mjs` checks reviewed creation, lineage,
@@ -1114,6 +1123,8 @@ processes, so nested Node suites cannot overwrite the outer suite's results.
 `pnpm run test:pr-repair` runs checks
 by name and stops at the first failure. CI runs changed records before broad
 verification. The version 1 file remains readable for historic entries.
+The `flow-route-start-pause` repair check holds Request through the Start response
+and observes Work start and route pauses before checking the block order.
 The `boss-batch-queued-merge` repair check waits for the second Merge to report
 that it is queued before checking the saved queue and allowing the first Merge
 to finish.
@@ -1128,11 +1139,17 @@ For a failed formatting or Fallow checkpoint, a version 2 record can replay
 The replay keeps the failed checkpoint's base, formatting, installation import
 check when applicable, and strict Fallow audit. Other saved PR repair checks run
 through their own records.
-Merge preflight and CI accept the same checkpoint command.
+Merge preflight and CI accept the same checkpoint command. If the replay fails
+or is interrupted, the Merge blocker and repair request include the replay name,
+the observed phase and outcome, and a link to the retained replay log.
 During Merge repair, replay saved focused Work checks on the repaired candidate
 even when the blocker has no reusable focused command. Compatibility checks run
 through the candidate preflight and are not replayed a second time as standalone
 focused checks.
+Focused Merge replays match each expected browser case against the scenario
+name after the `PASS browser scenario:` reporter prefix. The replay check for
+the Boss Inbox sequence verifies that all four selected cases are recorded as
+passing by name.
 For a version 2 record that needs a longer browser replay, set `timeoutMs` to
 an integer from 120000 to 240000. The default is 120000.
 Use `node scripts/flow-browser.mjs --timers` for the isolated attempt
@@ -1336,10 +1353,16 @@ manifest, set `orderedBrowserReplay.results` to the browser runner's
 results from the same command on a comparison commit. The runner records the
 actual execution order and identifies the request's scenario when a later
 console check detects an unexpected HTTP response. Work retains this evidence
-alongside passing focused checks. An open replay failure appears in Results and
+alongside passing focused checks. A failed ordered replay blocks Work. The failure appears in Results and
 carries through Update Branch and Publish. Merge reruns the same command on
 the candidate and records that run in the delivery receipt. Only a passing
 matching replay on the current revision clears the warning.
+
+For one Flow browser scenario, list the passing command in `focusedTests` and
+declare its `results.json` as a proof file. If you also submit the file through
+`orderedBrowserReplay.results`, Work checks the candidate commit, tree, and
+passing scenario, retains the file as focused proof, and reports the field
+mismatch in the Work summary.
 
 The aggregate Factory browser runner belongs to full verification.
 Work accepts the Node `--test-name-pattern` value as a separate argument or
@@ -1446,8 +1469,11 @@ then exports and audits the staged snapshot. The pre-merge-commit hook uses the
 same audit for an automatic merge commit. Staged audits reject new findings and
 warnings even when optional Fallow enforcement is disabled. Work also checks the
 issue changes against its saved comparison base. Merge checks formatting and
-Fallow against the fetched destination before pushing each candidate and sends
-failures to the owning repair loop. Publish uses the existing committed candidate.
+Fallow against the fetched destination before pushing each candidate. If Fallow
+reports that it could not create the temporary worktree, Merge retries once with
+the same candidate and audit base. A second setup failure blocks the audit and
+shows the Fallow diagnostic. Actionable findings still go to the owning repair
+loop. Publish uses the existing committed candidate.
 Strategy candidate checks and CI also enforce Fallow with
 `TIMEY_FALLOW_ENFORCE=1 TIMEY_FALLOW_WARNINGS=error`. Skipped or warning-bearing
 evidence cannot satisfy these strategy checks or be reused from the legacy cache.
@@ -2178,6 +2204,11 @@ Run resolves the blocker. The scenario saves unavailable and recovered
 screenshots. Provider observations and execution results are disposable fixtures;
 this does not establish live model entitlements or output quality.
 
+The `flow-block-models` PR repair check runs storage recovery before the block
+model scenario and reports both results by name. The model scenario verifies
+that a click opens the native picker. It observes the open state during the
+gesture so Chrome can dismiss its popup before Playwright returns from the click.
+
 The PR repair-first step records V8 coverage under `.issues/repair-first-coverage`.
 The early suite's Fallow audit consumes that coverage when the directory exists.
 Verify also includes the replay's available coverage in the report. The parallel
@@ -2519,7 +2550,9 @@ Boss batch reports follow each contribution's final receipt back to the recorded
 repair attempt and turn. Close saves the contribution receipt and the enclosing
 batch receipt with their separate candidate identities. Retro follows those same
 links, including legacy Close records, and retains the triggering failure, repair
-diff and replay with their original revisions. Receipt or attachment gaps retain
+diff and replay with their original revisions. The repair log export lists each
+turn once per attempt and retains the related issue IDs and distinct log references.
+Receipt or attachment gaps retain
 the recorded digest and a reason. Contribution timing uses the saved slot wait
 and PR merge timestamps. Missing boundaries leave the corresponding interval
 unknown.

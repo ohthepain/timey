@@ -185,7 +185,7 @@ if (args.includes('remote') && args.includes('-v')) {
   process.stdout.write('timey-queue-app\\thttps://github.com/example/timey.git (push)\\n');
 } else {
   const next = args.map(a => a === 'timey-queue-app' ? process.env.ATOMIC_TEST_REMOTE : a);
-  const result = cp.spawnSync(process.env.ATOMIC_TEST_GIT, next, { env: { ...process.env, GIT_ALLOW_PROTOCOL: 'file' }, encoding: 'utf8' });
+  const result = cp.spawnSync(${JSON.stringify(realGit)}, next, { env: { ...process.env, GIT_ALLOW_PROTOCOL: 'file' }, encoding: 'utf8' });
   process.stdout.write(result.stdout || '');
   process.stderr.write(result.stderr || '');
   process.exitCode = result.status || 0;
@@ -216,7 +216,7 @@ registerHooks({load(url, context, next) {
   const helper = fileURLToPath(new URL('./factory-ui/shared-issue-app-push.mjs', import.meta.url));
   const output = execFileSync(process.execPath, ['--import', pathToFileURL(preload).href, helper], {
     cwd: root,
-    env: { ...process.env, PATH: tools + ':' + process.env.PATH, ATOMIC_TEST_REMOTE: remote, ATOMIC_TEST_GIT: realGit },
+    env: { ...process.env, PATH: tools + ':' + process.env.PATH, ATOMIC_TEST_REMOTE: remote },
     input: JSON.stringify({
       repository: 'example/timey',
       targetRef: target,
@@ -238,7 +238,6 @@ registerHooks({load(url, context, next) {
           ...process.env,
           PATH: tools + ':' + process.env.PATH,
           ATOMIC_TEST_REMOTE: remote,
-          ATOMIC_TEST_GIT: realGit,
         },
         input: JSON.stringify({
           repository: 'example/timey',
@@ -263,7 +262,6 @@ registerHooks({load(url, context, next) {
         ...process.env,
         PATH: tools + ':' + process.env.PATH,
         ATOMIC_TEST_REMOTE: remote,
-        ATOMIC_TEST_GIT: realGit,
       },
       input: JSON.stringify({ repository: 'example/timey', targetRef, commit: unsafe, expectedHead: commit }),
       encoding: 'utf8',

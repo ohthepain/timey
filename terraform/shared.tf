@@ -89,6 +89,18 @@ resource "terraform_data" "configuration" {
       error_message = "Factory needs an OIDC client id."
     }
     precondition {
+      condition = var.factory_mcp == null ? true : (
+        local.factory_mcp_enabled &&
+        var.factory_origin != local.factory_mcp_origin &&
+        var.factory_mcp.rule_priority >= 1 &&
+        floor(var.factory_mcp.rule_priority) == var.factory_mcp.rule_priority &&
+        var.factory_mcp.rule_priority < min(var.alb_listener_rule_priority, var.factory_listener_rule_priority) &&
+        length(var.factory_mcp.operators) > 0 &&
+        alltrue([for subject in values(var.factory_mcp.operators) : contains(var.factory_operator_subjects, subject)])
+      )
+      error_message = "MCP requires staging Factory, a separate browser origin, mapped operators, and an unused priority above the app and Factory rules."
+    }
+    precondition {
       condition     = !var.factory_enabled || contains([0, 1], var.ecs_desired_count)
       error_message = "A Factory task uses desired count 0 or 1."
     }

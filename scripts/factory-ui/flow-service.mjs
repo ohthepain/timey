@@ -2004,7 +2004,11 @@ class IssueFlows {
     this.groups.requireIndependent(issue.id);
     const catalog = this.catalog.read().entries;
     const flow = this.read(issue, catalog);
-    requireThat(!issue.closed && issue.state !== 'needs-approval', 'Choose an open issue that is ready for closure.');
+    const absorbed = reviewProof?.absorbed === true && resolution === 'duplicate';
+    requireThat(
+      !issue.closed && (issue.state !== 'needs-approval' || absorbed),
+      'Choose an open issue that is ready for closure.'
+    );
     await this.requireSealedBatch(flow);
     requireThat(flow.revision === input.flowRevision, 'The flow changed. Review Close again.');
     requireThat(!flowOwnsIssue(this.service, issue.id), 'Wait for the running block or stop it before closing.');
@@ -2063,7 +2067,7 @@ class IssueFlows {
     };
     closureBlocks(flow, catalog);
     await this.store.save(flow, flow.revision);
-    const result = await this.recordClosureDecision(issue, flow.closing, input, artifact);
+    const result = await this.recordClosureDecision(issue, flow.closing, input, artifact, absorbed);
     const closedFlow = this.read(this.selected(issue.id));
     delete closedFlow.autoClose;
     setRetroBlock(closedFlow, catalog);
@@ -2073,7 +2077,7 @@ class IssueFlows {
     this.resumeClosure(issue.id);
     return result;
   }
-  async recordClosureDecision(issue, closing, input, artifact) {
+  async recordClosureDecision(issue, closing, input, artifact, absorbed) {
     const previousClaim = this.githubClaims.local(issue);
     const previousScope = previousClaim?.scope;
     let claim;
@@ -2088,7 +2092,7 @@ class IssueFlows {
         input.resolution,
         null,
         artifact && { ...artifact, groupProof: closing.groupProof },
-        { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true }
+        { deferCleanup: true, automatic: input.automatic === true, flowGroupClosure: true, absorbed }
       );
     } catch (error) {
       if (await this.rollbackClosure(issue.id, closing.id)) {

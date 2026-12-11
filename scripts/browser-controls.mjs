@@ -17,3 +17,14 @@ export async function assertControlText(control, expected) {
     throw Error(`Control wording mismatch. Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}.`);
   }
 }
+
+export async function dragGrip(page, grip, vertical, horizontal = 0) {
+  await grip.scrollIntoViewIfNeeded();
+  const bounds = await grip.boundingBox();
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + horizontal, y + vertical, { steps: 5 });
+  await page.mouse.up();
+}

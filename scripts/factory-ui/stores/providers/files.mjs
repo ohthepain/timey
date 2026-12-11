@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertStore, checkExpected, hash, storeError, verifyReceipt, retireReceipt } from './records.mjs';
 
+const pendingWrites = new Map();
+
 async function readState(path) {
   try {
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -73,7 +75,16 @@ export async function openFilesRecords(config, { root, projectId, readOnly }) {
   const directory = resolve(root, config.directory || '.issues/stores', hash(JSON.stringify([projectId, config.id])));
   await prepareDirectory(directory, readOnly);
   const path = join(directory, 'state.json');
-  async function mutate(request, change) {
+  function mutate(request, change) {
+    const pending = (pendingWrites.get(directory) ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => mutateLocked(request, change));
+    pendingWrites.set(directory, pending);
+    return pending.finally(() => {
+      if (pendingWrites.get(directory) === pending) pendingWrites.delete(directory);
+    });
+  }
+  async function mutateLocked(request, change) {
     const lockPath = join(directory, 'write.lock');
     await lock(lockPath);
     try {
