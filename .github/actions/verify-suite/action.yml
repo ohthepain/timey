@@ -32,6 +32,10 @@ runs:
         started=$(node -p 'Date.now()')
         pnpm install --frozen-lockfile
         printf 'duration-ms=%s\n' "$(( $(node -p 'Date.now()') - started ))" >> "$GITHUB_OUTPUT"
+    - name: Check repository formatting
+      if: inputs.suite == 'early'
+      shell: bash
+      run: pnpm format-check
     - name: Install browser
       id: install-browser
       if: ${{ !startsWith(inputs.suite, 'non-browser-') }}
