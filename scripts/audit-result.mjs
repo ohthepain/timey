@@ -134,6 +134,12 @@ function introducedFindingSummaries(audit) {
   }
   return lines;
 }
+function fallowWorktreeSetupError(audit, status) {
+  const { error, message, exit_code } = audit;
+  if ([error === true, exit_code === 2, status === 2, typeof message === 'string'].every(Boolean))
+    return message.match(/^could not create a temporary worktree for base ref '[^'\r\n]+'$/)?.[0];
+}
+
 // Warning verdicts and some warnings still exit zero; inspect evidence, too.
 export function assessAudit(result, changedFiles, options = {}) {
   // Only the caller's exported/indexed Git diff can establish empty scope.
@@ -142,6 +148,9 @@ export function assessAudit(result, changedFiles, options = {}) {
   const audit = parseAudit(result.stdout);
   if (!audit)
     return { passed: false, reasons: ['Fallow did not return a valid JSON audit object.'], limitations: [], scope };
+  const worktreeSetupError = fallowWorktreeSetupError(audit, result.status);
+  if (worktreeSetupError)
+    return { passed: false, reasons: [worktreeSetupError], limitations: [], scope, audit, worktreeSetupError };
   const diagnostics = scopedDiagnostics(audit, scope),
     scopeResult = scopeAssessment(audit, scope);
   const reasons = [

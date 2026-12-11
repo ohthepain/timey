@@ -137,8 +137,9 @@ Block response artifact; the agent does not need filesystem write access to save
 that response. Missing historical evidence remains a reported gap. Retro follow-ups
 retain the source issue and receive a sanitized snapshot of its saved attempts.
 Conflict and CI repair attempts retain their worker turn IDs and declared command
-logs. The retrospective export links those turns to their attempts and includes
-copies of the logs with their hashes.
+logs. The retrospective export lists each combination of attempt, repair, and
+turn IDs once. It links the recorded turn and includes a copy of each unique
+command log with its hash, including logs saved on repeated references.
 It shows issue folders, a downward block graph, and a block inspector. Issue names
 include their numbers and wrap. The **Worktree** menu appears in the branch status
 row. Its tooltip says whether a worktree has yet to be created or was deleted.
@@ -152,6 +153,14 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
+
+Use the scroll icon in a list section's title row to scroll that list on its own.
+The icon starts off so the whole sidebar scrolls. A section starts with up to five
+items in this mode. Select **Show more…** to double the number of shown items,
+up to the total available. Turn the icon on to scroll the full list and drag its
+bottom-right handle to resize it. You can also focus the handle and press Up or
+Down. The browser remembers the setting and dragged height for each list.
+Showing more items preserves the saved height.
 
 The sidebar **Inbox** links to Project Issues. Its count shows matching open
 issues. Select the magnifying glass beside the count to show or hide **Badge**

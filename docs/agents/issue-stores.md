@@ -53,6 +53,10 @@ can reuse them. Within each Postgres record store, the runner queues writes that
 need the same database lock before checking out a connection. Reads can use the
 other connections while a write waits for the lock.
 
+For a file record store, the runner queues its writes to the same store directory
+before taking the filesystem lock. The lock still coordinates writers in other
+processes.
+
 When the database is unavailable, Factory explains whether it timed out waiting
 for a free connection, timed out opening one, or lost an open connection. It
 shows a general database error when it cannot identify the cause. A pool wait

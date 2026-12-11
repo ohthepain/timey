@@ -947,6 +947,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
   const workProof = closureWorkProof(ctx, candidate, identity?.tree);
   const replayCandidate = deliveryReplayCandidate(testedIssueCandidate, identity);
   const browser = receiptDeliveredBrowserReplay(ctx.evidenceRoot, deliveryReceipt, testedIssueCandidate, identity);
+  const repairs = closureRepairRevisions(ctx.evidenceRoot, ctx.flow);
   const featureProof = await closureFeatureProof(
     ctx,
     workspace,
@@ -956,7 +957,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     {
       delivered: identity,
       workProof,
-      repairs: closureRepairRevisions(ctx.evidenceRoot, ctx.flow),
+      repairs,
       boss,
       includeChildRequirements: !singleRunMaster(ctx.issue),
     },
@@ -989,6 +990,7 @@ async function recordClosureDelivery(ctx, workspace, folder, provider, delivered
     batchReceipt: boss?.file,
     batchRepairs: boss?.repairs,
     repairBrowserProof,
+    repairBrowserFixtures: repairs.flatMap(({ browserFixture }) => (browserFixture ? [browserFixture] : [])),
     ...closureBrowserGap(browser, repairBrowserProof, featureProof),
   };
   const read = (file) => readProofAttachment(ctx.evidenceRoot, file);
@@ -1114,7 +1116,10 @@ async function replayDeliveredBossChecks(
   }
 }
 
-function closureEvidence(root, { workProof, deliveryReceipt, bossProof, browser, featureProof, repairBrowserProof }) {
+function closureEvidence(
+  root,
+  { workProof, deliveryReceipt, bossProof, browser, featureProof, repairBrowserProof, repairBrowserFixtures }
+) {
   return [
     ...(workProof.requirements ?? [])
       .filter(({ status }) => status === 'satisfied')
@@ -1130,6 +1135,7 @@ function closureEvidence(root, { workProof, deliveryReceipt, bossProof, browser,
       (file) => file && retainedClosureProof(root, file)
     ),
     ...(repairBrowserProof ? [repairBrowserProof.file] : []),
+    ...repairBrowserFixtures.map(({ file }) => file),
   ];
 }
 
