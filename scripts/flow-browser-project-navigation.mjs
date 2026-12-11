@@ -239,7 +239,8 @@ async function checkServerControls(page, header, project) {
 
 async function checkProjectTab(page, tablist, tab, firstVisit) {
   if (tab.route !== 'issues') return checkTab(page, tablist, tab);
-  const queue = firstVisit && page.waitForResponse((response) => new URL(response.url()).pathname === '/api/queue');
+  const queue =
+    firstVisit && page.waitForResponse((response) => new URL(response.url()).pathname === '/api/project-issues');
   const destination = await checkTab(page, tablist, tab);
   if (queue) {
     const response = await queue;

@@ -1,3 +1,4 @@
+import { providerCredentials } from './project-env.mjs';
 import {
   installationRecipe,
   missingInstallation,
@@ -6,6 +7,7 @@ import {
 } from './provider-installation.mjs';
 import { CodexAccountConnection } from './codex-account.mjs';
 import { AgentProcess } from './agent-process.mjs';
+import { antigravityModelPrefix } from './agent-models.mjs';
 import { cleanEnvironment, digest, requireThat } from './common.mjs';
 import { providerNames } from './provider-config.mjs';
 import { observeProvider, providerSettings, refreshProviderQuota } from './provider-runtime.mjs';
@@ -14,21 +16,22 @@ const providerGuides = {
   codex: 'https://developers.openai.com/codex/cli/',
   anthropic: 'https://code.claude.com/docs/en/setup',
   google: 'https://geminicli.com/docs/get-started/installation/',
+  antigravity: 'https://antigravity.google/docs/getting-started/?tab=cli',
 };
-const commands = { codex: 'codex', anthropic: 'claude', google: 'gemini' };
 const safeId = (id) => typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,170}$/.test(id);
-function model(id, entry) {
-  const raw = entry.modelId || entry.value || entry.model || entry.id;
+function model(prefix, entry, labelSuffix = '') {
+  const raw = [entry.modelId, entry.value, entry.model, entry.id].find(Boolean);
   if (!safeId(raw)) return null;
+  const name = [entry.displayName, entry.name, entry.display_name, raw].find(Boolean);
   return {
-    id: id === 'codex' ? raw : id + ':' + raw,
-    name: entry.displayName || entry.name || entry.display_name || raw,
+    id: prefix + raw,
+    name: name + labelSuffix,
     description: entry.description || '',
-    supportsEffort: id === 'codex',
+    supportsEffort: prefix === '',
   };
 }
 async function discoverCodex(root) {
-  const connection = new CodexAccountConnection();
+  const connection = new CodexAccountConnection(root);
   try {
     await connection.ready();
     const { account } = await connection.call('account/read', { refreshToken: false });
@@ -37,7 +40,7 @@ async function discoverCodex(root) {
     let cursor = null;
     do {
       const result = await connection.call('model/list', { limit: 100, ...(cursor ? { cursor } : {}) });
-      models.push(...result.data.map((entry) => model('codex', entry)).filter(Boolean));
+      models.push(...result.data.map((entry) => model('', entry)).filter(Boolean));
       cursor = result.nextCursor;
       requireThat(models.length < 2000, 'The model catalog is too large. Update the native agent.');
     } while (cursor);
@@ -47,7 +50,7 @@ async function discoverCodex(root) {
   }
 }
 async function discoverClaude(root) {
-  const auth = JSON.parse(await providerCommand(root, 'claude', ['auth', 'status']));
+  const auth = JSON.parse(await providerCommand(root, 'claude', ['auth', 'status'], 'anthropic'));
   if (auth.loggedIn !== true)
     throw Object.assign(Error('Sign in with Claude Code, then check again.'), { code: 'AGENT_SIGN_IN_REQUIRED' });
   const process = new AgentProcess({
@@ -63,7 +66,7 @@ async function discoverClaude(root) {
       'stdio',
     ],
     cwd: root,
-    env: cleanEnvironment(),
+    env: { ...cleanEnvironment(), ...providerCredentials(root, 'anthropic') },
     protocol: 'claude',
     event() {},
     request() {
@@ -73,19 +76,19 @@ async function discoverClaude(root) {
   try {
     const result = await process.call('initialize');
     return {
-      models: (result.models || []).map((entry) => model('anthropic', entry)).filter(Boolean),
+      models: (result.models || []).map((entry) => model('anthropic:', entry)).filter(Boolean),
       accountKey: digest(JSON.stringify([auth.authMethod, auth.apiProvider, auth.email, auth.orgId])),
     };
   } finally {
     process.close();
   }
 }
-async function discoverGoogle(root) {
+async function discoverGoogleAgent(root, command, args, prefix, labelSuffix) {
   const process = new AgentProcess({
-    command: 'gemini',
-    args: ['--acp'],
+    command,
+    args,
     cwd: root,
-    env: { ...cleanEnvironment(), NO_BROWSER: 'true' },
+    env: { ...cleanEnvironment(), ...providerCredentials(root, 'google'), NO_BROWSER: 'true' },
     protocol: 'gemini',
     event() {},
     request() {
@@ -98,19 +101,37 @@ async function discoverGoogle(root) {
       clientCapabilities: {},
       clientInfo: { name: 'timey', version: '1' },
     });
-    requireThat(initialized.agentCapabilities?.loadSession, 'Update Gemini CLI to a version with session loading.');
+    requireThat(initialized.agentCapabilities?.loadSession, 'Update the Google CLI to a version with session loading.');
     // No authenticate or prompt request: an unauthenticated session must fail.
     const session = await process.call('session/new', { cwd: root, mcpServers: [] });
-    return { models: (session.models?.availableModels || []).map((entry) => model('google', entry)).filter(Boolean) };
+    const models = (session.models?.availableModels || [])
+      .map((entry) => model(prefix, entry, labelSuffix))
+      .filter(Boolean);
+    requireThat(models.length, 'The Google CLI did not advertise any models.');
+    return models;
   } finally {
     process.close();
   }
+}
+async function discoverGoogle(root) {
+  const [gemini, antigravity] = await Promise.allSettled([
+    discoverGoogleAgent(root, 'gemini', ['--acp'], 'google:'),
+    discoverGoogleAgent(root, 'agy', ['acp', '--sandbox'], antigravityModelPrefix, ' · Antigravity'),
+  ]);
+  if (gemini.status === 'rejected' && antigravity.status === 'rejected') throw gemini.reason;
+  const models = [gemini, antigravity].flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
+  return { models, message: antigravityDiscoveryMessage(antigravity) };
+}
+function antigravityDiscoveryMessage(result) {
+  if (result.status === 'fulfilled') return 'Antigravity CLI models available.';
+  if (result.reason.code === 'AGENT_NOT_INSTALLED') return '';
+  return 'Could not list Antigravity CLI models. Check that agy is up to date and authenticated, then refresh.';
 }
 export async function refreshProvider(root, id) {
   requireThat(Object.hasOwn(providerNames, id), 'Choose a supported provider.');
   try {
     const discovery = await { codex: discoverCodex, anthropic: discoverClaude, google: discoverGoogle }[id](root);
-    const { models, accountKey } = discovery;
+    const { models, accountKey, message } = discovery;
     requireThat(
       models.length,
       'No supported models were advertised. Update the native agent and sign in, then Refresh.'
@@ -118,7 +139,7 @@ export async function refreshProvider(root, id) {
     observeProvider(root, id, {
       ...(accountKey ? { accountKey } : {}),
       ready: true,
-      message: 'Signed in · native models advertised',
+      message: ['Signed in · native models advertised', message].filter(Boolean).join('. '),
       models,
       setup: { ...installationRecipe(id), step: 'ready' },
       checkedAt: Date.now(),
@@ -142,14 +163,37 @@ export async function refreshProvider(root, id) {
   return providerSettings(root);
 }
 function recordSetup(root, id, setup, message) {
-  observeProvider(root, id, { ready: false, setup, message, checkedAt: Date.now() });
+  if (id === 'antigravity') observeProvider(root, 'google', { antigravitySetup: { ...setup, message } });
+  else observeProvider(root, id, { ready: false, setup, message, checkedAt: Date.now() });
   return { setup, guide: providerGuides[id], message };
 }
-export async function setupProvider(root, id, { openTerminal = openProviderTerminal } = {}) {
+export async function setupProvider(root, id) {
   requireThat(Object.hasOwn(providerNames, id), 'Choose a supported provider.');
   const recipe = installationRecipe(id);
+  if (id === 'google') return setupGoogleProvider(root, recipe);
+  const problem = await checkProviderInstallation(root, id, recipe);
+  if (problem) return problem;
+  const checked = await refreshProvider(root, id);
+  return providerReady(checked, id) ? setupConfirmed(id) : signInSetup(root, id, recipe);
+}
+async function setupGoogleProvider(root, recipe) {
+  const checked = await refreshProvider(root, 'google');
+  if (providerReady(checked, 'google')) return setupConfirmed('google');
+  return (await checkProviderInstallation(root, 'google', recipe)) || signInSetup(root, 'google', recipe);
+}
+function providerReady(settings, id) {
+  return settings.providers.find((provider) => provider.id === id)?.ready;
+}
+function setupConfirmed(id) {
+  return {
+    ready: true,
+    guide: providerGuides[id],
+    message: 'Provider authentication confirmed. Choose which models to enable, then Save.',
+  };
+}
+async function checkProviderInstallation(root, id, recipe) {
   try {
-    await providerCommand(root, commands[id], ['--version']);
+    await providerCommand(root, recipe.executable, ['--version']);
   } catch (error) {
     if (error.code === 'ENOENT')
       return recordSetup(
@@ -165,42 +209,53 @@ export async function setupProvider(root, id, { openTerminal = openProviderTermi
       `${recipe.agent} was found but could not start. Run ${recipe.checkCommand} in Terminal to inspect or repair the installation, then check again.`
     );
   }
-  const checked = await refreshProvider(root, id);
-  if (checked.providers.find((provider) => provider.id === id)?.ready)
-    return {
-      ready: true,
-      guide: providerGuides[id],
-      message: 'Existing native sign-in found. Choose which models to enable, then Save.',
-    };
-  if (process.platform !== 'darwin')
-    return recordSetup(
-      root,
-      id,
-      { ...recipe, step: 'signin' },
-      `Run ${recipe.loginCommand} in your terminal, finish sign-in, then check again.`
-    );
-  try {
-    await openTerminal(recipe.loginCommand, { directory: root });
-  } catch {
-    return recordSetup(
-      root,
-      id,
-      { ...recipe, step: 'signin' },
-      `Could not open Terminal. Run ${recipe.loginCommand} in your terminal, then check again.`
-    );
-  }
+  return null;
+}
+function signInSetup(root, id, recipe) {
   return recordSetup(
     root,
     id,
     { ...recipe, step: 'signin' },
-    `Finish ${recipe.agent} sign-in in Terminal, then choose Check again. Signing in may change the native agent account used by other projects. Setup sends no model prompt.`
+    `Run ${recipe.loginCommand} in your terminal, finish sign-in, then check again.`
   );
 }
+async function testAntigravity(root) {
+  const id = 'antigravity';
+  const recipe = installationRecipe(id);
+  const problem = await checkProviderInstallation(root, id, recipe);
+  return problem || recordSetup(root, id, { ...recipe, step: 'ready' }, 'Antigravity CLI passed its version check.');
+}
+export function runProviderAction(root, { provider, action }) {
+  requireThat(Object.hasOwn(providerNames, provider), 'Choose a supported provider.');
+  const providerActions = { install: installProvider, setup: setupProvider, refresh: refreshProvider };
+  const googleActions = {
+    'test-antigravity': testAntigravity,
+    'install-antigravity': (root) => installProvider(root, 'antigravity'),
+  };
+  const actions = provider === 'google' ? { ...providerActions, ...googleActions } : providerActions;
+  requireThat(Object.hasOwn(actions, action), 'Choose a supported provider action.');
+  return actions[action](root, provider);
+}
+
+function alreadyInstalled(root, id, recipe) {
+  if (id === 'antigravity')
+    return recordSetup(root, id, { ...recipe, step: 'ready' }, 'Antigravity CLI is already installed.');
+  return { ready: false, message: `${recipe.agent} is already installed. Choose Sign in or Check again.` };
+}
+
+function openedInstallation(root, id, setup) {
+  const message =
+    id === 'antigravity'
+      ? 'Installation opened in Terminal. When it finishes, choose Test Antigravity CLI.'
+      : 'Installation opened in Terminal. When it finishes, choose Check again, then Sign in. If installation fails, the terminal shows the error; the commands below remain available.';
+  return recordSetup(root, id, { ...setup, step: 'installing', canInstall: false }, message);
+}
+
 export async function installProvider(root, id, { openTerminal = openProviderTerminal } = {}) {
   const recipe = installationRecipe(id);
   try {
     await providerCommand(root, recipe.executable, ['--version']);
-    return { ready: false, message: `${recipe.agent} is already installed. Choose Sign in or Check again.` };
+    return alreadyInstalled(root, id, recipe);
   } catch (error) {
     if (error.code !== 'ENOENT')
       return recordSetup(
@@ -228,10 +283,5 @@ export async function installProvider(root, id, { openTerminal = openProviderTer
       'Could not open Terminal. Copy the install command below into your terminal, then check again.'
     );
   }
-  return recordSetup(
-    root,
-    id,
-    { ...setup, step: 'installing', canInstall: false },
-    `Installation opened in Terminal. When it finishes, choose Check again, then Sign in. If installation fails, the terminal shows the error; the commands below remain available.`
-  );
+  return openedInstallation(root, id, setup);
 }

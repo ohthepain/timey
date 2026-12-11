@@ -8,7 +8,8 @@ import { withoutBlock } from './flow-block-data.mjs';
 import { systemFlowDirectory } from './ui-source.mjs';
 import { validBlockSkillName } from './skills.mjs';
 
-export const issueTypes = ['bug', 'feature', 'investigation'];
+export const requestIssueTypes = ['bug', 'feature', 'investigation'];
+export const issueTypes = [...requestIssueTypes, 'boss-batch'];
 const bundled = systemFlowDirectory();
 const bundledDefinitions = join(bundled, 'definitions');
 const customDirectory = 'user/flow/definitions';
@@ -166,13 +167,21 @@ function readDefaults(root) {
   const base = document(readMarkdown(join(bundled, 'defaults.md')));
   const data = defaultData.parse(base.fields);
   const project = extension(base, root, data.extension, extensionDirectory + '/defaults.md');
-  return { ...data.defaults, ...(project ? projectDefaults.parse(project.fields).defaults : {}) };
+  // Keep the managed batch default out of defaults.md so older Factory processes can still read the file.
+  return {
+    'boss-batch': 'boss-batch',
+    ...data.defaults,
+    ...(project ? projectDefaults.parse(project.fields).defaults : {}),
+  };
 }
 
 let builtinFlows;
 export function bundledFlow(type) {
   builtinFlows ??= readFlowDefinitions().entries;
-  return builtinFlows.find((entry) => entry.issueTypes.includes(type)) ?? builtinFlows[0];
+  return (
+    builtinFlows.find((entry) => entry.issueTypes.includes(type)) ??
+    builtinFlows.find((entry) => entry.id === 'delivery')
+  );
 }
 
 export function readFlowDefinitions(root, catalog) {

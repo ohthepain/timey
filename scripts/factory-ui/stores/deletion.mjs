@@ -205,7 +205,12 @@ function requireDeletionTarget(current, { expectedRevision, expectedFlowRevision
 
 function requireKilledBatchDeletion(current, expectedFlowRevision) {
   assertStoreState(isKilledBossBatch(current.flow), 'STORE_CONFLICT', 'Choose an issue for a killed Boss batch.');
-  requireOpenDeletion(current, expectedFlowRevision, true);
+  assertStoreState(
+    current.flow.discarded && !current.flow.discarding,
+    'STORE_CONFLICT',
+    'Finish rewinding the killed Boss batch before deleting it.'
+  );
+  requireOpenDeletion(current, expectedFlowRevision);
 }
 
 function requireOpenDeletion(current, expectedFlowRevision, allowWorkspace = false) {

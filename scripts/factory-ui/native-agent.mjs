@@ -1,10 +1,11 @@
+import { providerCredentials } from './project-env.mjs';
 import { assertProviderActive, guardProviderWork, observeProvider, providerCatalogs } from './provider-runtime.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
 import { AgentProcess } from './agent-process.mjs';
-import { agentModel, sessionProvider } from './agent-models.mjs';
+import { agentModel, modelAgent, nativeThreadId, sessionAgent, sessionProvider } from './agent-models.mjs';
 import { cleanEnvironment, requireThat, writeJson } from './common.mjs';
 import { createChatToolMcp } from './chat-tool-mcp.mjs';
 import { approvalReply } from './approval-options.mjs';
@@ -75,7 +76,7 @@ export class NativeAgentConnection {
     if (options.threadId) {
       const provider = sessionProvider(options.threadId);
       requireThat(provider !== 'codex', 'Choose the original agent for this conversation.');
-      this.selection = { provider };
+      this.selection = { provider, agent: sessionAgent(options.threadId) };
     }
     this.onEvent = options.onEvent || (() => {});
     this.turns = new Map();
@@ -108,7 +109,7 @@ export class NativeAgentConnection {
     assertProviderActive(this.root, this.selection.provider);
     const id = randomUUID();
     this.session = {
-      threadId: `${this.selection.provider}:${id}`,
+      threadId: nativeThreadId(this.selection, id),
       nativeId: id,
       cwd,
       sandbox,
@@ -143,7 +144,7 @@ export class NativeAgentConnection {
   }
   async resume(threadId, cwd, sandbox = 'workspace-write', instructions) {
     requireThat(
-      sessionProvider(threadId) === this.selection.provider,
+      sessionAgent(threadId) === (this.selection.agent || this.selection.provider),
       'Changing agents requires a fresh conversation and a handoff.'
     );
     requireThat(!this.turns.size, 'Stop the original agent turn before resuming this conversation.');
@@ -222,7 +223,12 @@ export class NativeAgentConnection {
       command: this.options.command || command,
       args: [...(this.options.commandArgs || []), ...args],
       cwd: this.session.cwd,
-      env: { ...cleanEnvironment(), ...this.options.env, CLAUDE_CODE_SDK_READS_SESSION_STATE: '1' },
+      env: {
+        ...cleanEnvironment(),
+        ...this.options.env,
+        ...providerCredentials(this.root, this.selection.provider),
+        CLAUDE_CODE_SDK_READS_SESSION_STATE: '1',
+      },
       protocol: command,
       event: (message) => this.nativeEvent(message),
       request: (message) => this.nativeRequest(message),
@@ -263,18 +269,24 @@ export class NativeAgentConnection {
       'The installed Claude Code does not advertise this model. Update Claude Code or choose another listed model.'
     );
   }
+  launchGoogleAgent(mcp) {
+    if (this.selection.agent === 'antigravity')
+      return this.launchAgent('agy', ['acp', '--sandbox', ...(mcp ? ['--process-per-session'] : [])]);
+    return this.launchAgent('gemini', ['--acp', '--model', this.selection.model]);
+  }
   async connectGoogle(resume, mcp) {
-    const process = this.launchAgent('gemini', ['--acp', '--model', this.selection.model]);
+    const process = this.launchGoogleAgent(mcp);
     const initialized = await process.call('initialize', {
       protocolVersion: 1,
       clientCapabilities: {},
       clientInfo: { name: 'timey', version: '1' },
     });
-    this.requireGoogleCapabilities(initialized, mcp);
+    // Antigravity enables HTTP MCP through --process-per-session.
+    this.requireGoogleCapabilities(initialized, mcp && this.selection.agent !== 'antigravity');
     const response = await this.loadGoogleSession(resume, mcp);
     requireThat(
       response.models?.availableModels?.some(({ modelId }) => modelId === this.selection.model),
-      'The installed Gemini agent does not advertise this model. Refresh available models; no substitute was selected.'
+      'The installed Google agent does not advertise this model. Refresh available models; no substitute was selected.'
     );
     await process.call('session/set_model', { sessionId: this.session.nativeId, modelId: this.selection.model });
     await process.call('session/set_mode', {
@@ -283,7 +295,7 @@ export class NativeAgentConnection {
     });
   }
   requireGoogleCapabilities(initialized, mcp) {
-    requireThat(initialized.agentCapabilities?.loadSession, 'Update Gemini CLI to a version with session loading.');
+    requireThat(initialized.agentCapabilities?.loadSession, 'Update the Google CLI to a version with session loading.');
     if (mcp)
       requireThat(
         initialized.agentCapabilities.mcpCapabilities?.http,
@@ -298,7 +310,7 @@ export class NativeAgentConnection {
       mcpServers,
     });
     if (!resume) {
-      requireThat(/^[a-f0-9-]{36}$/.test(response.sessionId), 'Gemini returned an invalid session identity.');
+      requireThat(/^[a-f0-9-]{36}$/.test(response.sessionId), 'The Google agent returned an invalid session identity.');
       this.retain({ nativeId: response.sessionId });
     }
     return response;
@@ -356,7 +368,7 @@ export class NativeAgentConnection {
     requireThat(cwd === this.session.cwd, 'Run this conversation in its original checkout.');
     if (settings)
       requireThat(
-        agentModel(settings.model).provider === this.selection.provider,
+        sessionAgent(threadId) === modelAgent(settings.model),
         'Changing agents requires a fresh conversation and an explicit handoff.'
       );
     requireThat(

@@ -28,7 +28,7 @@ history they still contain.
 
 1. In **Project settings → Issue Storage**, add and save a Postgres destination.
    Then open **Project settings → Postgres** to see whether its required
-   `FACTORY_ISSUES_DB_URL`, `FACTORY_DB_USER`, and `FACTORY_DB_PASSWORD`
+   `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`, and `FACTORY_STORAGE_POSTGRES_PASSWORD`
    environment variables are available. Configure missing values in the project's
    private environment. The URL
    names a dedicated database, such as `timey_issues_db`; it cannot be the
@@ -52,6 +52,10 @@ Factory keeps idle Postgres connections for up to 30 seconds so periodic checks
 can reuse them. Within each Postgres record store, the runner queues writes that
 need the same database lock before checking out a connection. Reads can use the
 other connections while a write waits for the lock.
+
+For a file record store, the runner queues its writes to the same store directory
+before taking the filesystem lock. The lock still coordinates writers in other
+processes.
 
 When the database is unavailable, Factory explains whether it timed out waiting
 for a free connection, timed out opening one, or lost an open connection. It
@@ -176,8 +180,10 @@ while one shared refresh runs in the background. Polling starts another refresh
 no sooner than 30 seconds after the previous refresh finishes. After a server
 restart, cached issues remain read-only until storage is confirmed. A failed
 refresh shows a warning and preserves cached browsing. Shared edits and execution
-still wait for fresh authoritative checks. Postgres reads the selected reports,
-flows, and sequential memberships in batches during a shared refresh.
+still wait for fresh authoritative checks. The local snapshot keeps issue
+metadata in memory and loads full reports and flows from verified fragments
+on demand. Postgres reads the selected reports, flows, and sequential
+memberships in batches during a shared refresh.
 Opening an issue refreshes its retained
 evidence manifest in the background. Issue views and evidence listings use
 manifest metadata. Opening a file or command log verifies the requested bytes
@@ -516,11 +522,11 @@ checks the saved batch and its GitHub PR before releasing the claim. An
 unresolved PR outcome or an operator hold keeps the claim in place. Recovery
 does not start Merge. Retry uses the saved block and its existing approvals.
 
-After a local restart, Boss pauses a contribution's delivery queue entry if
-the exact issue claim belongs to this runner, the attempt is no longer active,
-and Boss has no saved GitHub write for it. Other contributions can take the
-slot. The paused entry keeps its queue position for Retry, and the issue claim
-still requires explicit ownership recovery.
+Boss pauses a disconnected contribution or final batch Merge if the exact issue
+claim belongs to this runner, the attempt is no longer active, and Boss has no
+saved GitHub write for it. Another Merge can take the delivery slot. The paused
+entry keeps its queue position for Retry, and the issue claim still requires
+explicit ownership recovery.
 
 Local Stop remains available during a storage outage. Remote Stop stays requested
 until the owning runner confirms cancellation. Neither an elapsed timeout nor a

@@ -1,7 +1,7 @@
 import { retainProofAttachments } from './close-delivery-record.mjs';
-import { orderedReplayMessage, orderedWorkReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
+import { orderedReplayMessage, workBrowserReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { blockExecutionSettings } from './block-models.mjs';
-import { agentModel, sessionProvider } from './agent-models.mjs';
+import { modelAgent, sessionAgent } from './agent-models.mjs';
 import { modelAvailability } from './provider-runtime.mjs';
 import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
@@ -193,14 +193,12 @@ export function createFlowExecutor(service, options = {}) {
           sourceWorkspace = await workspaceFor(service, context);
           ctx.onWorkSource('before', sourceObservation(sourceWorkspace));
         }
-        if (!command && context.block.kind === 'work')
-          await prepareWorkDependencies(
-            context,
-            sourceWorkspace ?? (await workspaceFor(service, context)),
-            evidenceDirectory(service, context)
-          );
+        if (!command && context.block.kind === 'work') {
+          sourceWorkspace ??= await workspaceFor(service, context);
+          await prepareWorkDependencies(context, sourceWorkspace, evidenceDirectory(service, context));
+        }
         const result = !command
-          ? await runModel(service, context, owned, runtime)
+          ? await runModel(service, context, owned, runtime, sourceWorkspace)
           : await runReconciledCommand(scopedService, context, {
               ...runtime,
               repair:
@@ -216,7 +214,7 @@ export function createFlowExecutor(service, options = {}) {
         owned.connection?.close();
         removeInvestigationSnapshot(owned.snapshot);
         active.delete(ctx.issue.id);
-        if (sourceWorkspace) {
+        if (ctx.attempt.workIssueIds && sourceWorkspace) {
           try {
             ctx.onWorkSource('after', sourceObservation(sourceWorkspace));
           } catch {
@@ -407,12 +405,23 @@ async function workspaceFor(service, ctx, prepare = true) {
     saveLifecycle(service, record, { chatCheckout: { ...workspace } });
   }
   if (prepare && !existsSync(path)) restoreDetachedWorktree(service.root, ctx.issue.id, workspace);
+  workspace.checkout = validatedWorkspacePath(service.root, workspace);
+  if (prepare) rememberWorkspace(service, ctx, record, workspace);
+  await ctx.onWorkspace?.(workspace);
+  return workspace;
+}
+
+function validatedWorkspacePath(root, workspace) {
+  const path = resolve(workspace.checkout);
   requireThat(
     existsSync(path),
     'The saved issue checkout is missing. Restore it or explicitly reconcile the saved workspace.'
   );
   const canonical = realpathSync(path);
-  requireThat(insideManagedCheckout(managed, canonical), 'The checkout resolves outside the managed issue folder.');
+  requireThat(
+    insideManagedCheckout(realpathSync(join(root, '.issues')), canonical),
+    'The checkout resolves outside the managed issue folder.'
+  );
   requireThat(
     realpathSync(git(canonical, 'rev-parse', '--show-toplevel')) === canonical,
     'The saved issue checkout is not the root of a Git worktree. Restore it before retrying.'
@@ -423,14 +432,11 @@ async function workspaceFor(service, ctx, prepare = true) {
   );
   requireThat(
     realpathSync(git(canonical, 'rev-parse', '--path-format=absolute', '--git-common-dir')) ===
-      realpathSync(git(service.root, 'rev-parse', '--path-format=absolute', '--git-common-dir')),
+      realpathSync(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')),
     'The saved checkout belongs to another repository.'
   );
   git(canonical, 'rev-parse', '--verify', workspace.base);
-  workspace.checkout = canonical;
-  if (prepare) rememberWorkspace(service, ctx, record, workspace);
-  await ctx.onWorkspace?.(workspace);
-  return workspace;
+  return canonical;
 }
 
 function rememberWorkspace(service, ctx, record, workspace) {
@@ -668,14 +674,23 @@ function workFocusedResult(kind, output, checkout, head) {
   return result;
 }
 
-function retainOrderedWorkReplay(ctx, output, workspace, head, folder, retained) {
+function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained, focusedTests) {
   const report = modelManifest(output)?.orderedBrowserReplay;
   if (ctx.block.kind !== 'work' || report === undefined) return {};
   const retain = (path, key, label) => retainModelFile(workspace, folder, { key, label }, path);
   const file = retain(report.results, 'ordered-browser-replay', 'Ordered Work browser replay');
   const comparison =
     report.comparison && retain(report.comparison, 'ordered-browser-comparison', 'Ordered replay comparison');
-  const replay = orderedWorkReplay(workspace, head, file, comparison);
+  const replay = workBrowserReplay(workspace, head, file, { comparison, focusedTests });
+  if (replay.singleScenario) {
+    file.label = 'Focused Work browser proof';
+    file.originalPath = realpathSync(resolve(workspace.checkout, report.results));
+    retained.artifacts.files.proof ??= file;
+    retained.evidence.push(file);
+    return {
+      diagnostic: 'orderedBrowserReplay contained a single scenario. Work retained it as focused browser proof.',
+    };
+  }
   retained.evidence.push(...[file, comparison].filter(Boolean));
   return { orderedBrowserReplay: replay };
 }
@@ -1190,7 +1205,7 @@ function modelConversationBinding(service, ctx, state, savedBlock, basis) {
   const last = ctx.block.attempts?.findLast((attempt) => attempt.id !== ctx.attempt.id);
   const rejected = last && rejectedOversizedAttempt(service, ctx.flow, ctx.block, last, savedBlock);
   const model = executionModels(service, ctx).model;
-  const switchProvider = savedBlock?.threadId && sessionProvider(savedBlock.threadId) !== agentModel(model).provider;
+  const switchProvider = savedBlock?.threadId && sessionAgent(savedBlock.threadId) !== modelAgent(model);
   requireThat(
     !switchProvider ||
       (ctx.block.modelHandoff?.fromThreadId === savedBlock.threadId && ctx.block.modelHandoff.toModel === model),
@@ -1337,7 +1352,7 @@ async function blockModelSkills(connection, root, workspace, name) {
   return selectedSkills(skills, [name]);
 }
 
-async function runModel(service, ctx, owned, options) {
+async function runModel(service, ctx, owned, options, preparedWorkspace) {
   ctx = liveProofContext(withGroupProof(ctx));
   const liveProof = modelLiveProof(ctx, options);
   ctx = {
@@ -1356,7 +1371,11 @@ async function runModel(service, ctx, owned, options) {
     'Enable at least one edit before starting this block.'
   );
   assertSharedBlockClaim(service, ctx);
-  const workspace = ctx.snapshot || (await workspaceFor(service, ctx));
+  const workspace =
+    ctx.snapshot ??
+    (preparedWorkspace
+      ? { ...preparedWorkspace, checkout: validatedWorkspacePath(service.root, preparedWorkspace) }
+      : await workspaceFor(service, ctx));
   const outputExecution = investigationOutputExecution(service, ctx, workspace);
   const inquiry = modelInvestigationReads(service, ctx, owned, options);
   const tools = inquiry.tools ?? modelToolRegistry(outputExecution, ctx);
@@ -1525,13 +1544,23 @@ async function runModel(service, ctx, owned, options) {
     const head = git(workspace.checkout, 'rev-parse', 'HEAD');
     const candidate = retainCandidateIdentity(ctx.definition, retained, workspace, head, scope.workBase);
     retainWorkCandidate(ctx.definition, retained, workCheck, head);
+    const focused = workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head);
+    const { orderedBrowserReplay, diagnostic } = retainWorkBrowserReplay(
+      ctx,
+      outputs.at(-1),
+      workspace,
+      head,
+      folder,
+      retained,
+      focused.focusedTests
+    );
     if (ctx.block.kind === 'work')
       retainWorkAttachments(service.root, workspace, folder, retained, { head, ...candidate });
-    const ordered = retainOrderedWorkReplay(ctx, outputs.at(-1), workspace, head, folder, retained);
-    const replay = ordered.orderedBrowserReplay;
+    const replayFailed = orderedBrowserReplay?.exit === 1;
     const actionsRecovery = modelRecoveryFields(inquiry.actions);
     return {
-      summary: [replay?.exit ? orderedReplayMessage(replay) : '', outputs.at(-1)]
+      ...(replayFailed && { status: 'blocked' }),
+      summary: [diagnostic, replayFailed && orderedReplayMessage(orderedBrowserReplay), outputs.at(-1)]
         .filter(Boolean)
         .join('\n')
         .slice(0, 1200),
@@ -1560,8 +1589,8 @@ async function runModel(service, ctx, owned, options) {
         checkout: workspace.checkout,
         commit: head,
         uncommitted: candidate.uncommitted,
-        ...workFocusedResult(ctx.block.kind, outputs.at(-1), workspace.checkout, head),
-        ...ordered,
+        ...focused,
+        ...(orderedBrowserReplay && { orderedBrowserReplay }),
         ...liveProof.result(),
         ...(owned.readOnlyInquiry && proposedLiveVerification(modelManifest(outputs.at(-1)))),
         ...actionsRecovery.result,
@@ -1881,6 +1910,7 @@ export function executeCommand({ command, args, cwd, log, signal, onProgress, en
             Error(`The block command ${timedOut ? 'timed out' : `failed (${termination || code})`}. Inspect ${log}.`),
             {
               exitCode: timedOut ? 124 : code,
+              terminationSignal: termination,
               commandOutput: output,
               evidence: [{ path: log, label: 'Failed command output' }],
             }

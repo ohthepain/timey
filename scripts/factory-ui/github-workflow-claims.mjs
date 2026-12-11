@@ -60,8 +60,9 @@ export class GitHubRunClaims {
 
   async release(issue, expected = this.local(issue)) {
     if (!expected) return;
+    const scope = expected.scope;
     await this.track(issue, async (source) => {
-      if (this.held.get(source.id) !== expected) return;
+      if (this.held.get(source.id) !== expected || expected.scope !== scope) return;
       this.held.delete(source.id);
       await this.client(source).releaseRunClaim(source.id, expected.oid);
     });

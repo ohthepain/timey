@@ -45,8 +45,11 @@ can redirect new assignments to a successor before that happens. When Boss
 grants the final Merge slot, it freezes the batch's membership and proof.
 An operator can assign an issue to a batch before that slot is granted. Boss
 uses the assignment for Work and Merge. The assignment holds final Merge until
-the issue integrates or the operator removes it. Removing an integrated issue
-keeps its original contribution and rebuilds the final Git tree from the
+the issue integrates, its Merge pauses, or the operator removes it. If an
+unintegrated contribution is paused without a pending GitHub write, Boss can
+seal the batch with its integrated members. The paused issue retains its checkout
+and attempt and can join an open batch when retried. Removing an integrated
+issue keeps its original contribution and rebuilds the final Git tree from the
 remaining members. A retained contribution can be added to another open batch.
 A stopped batch keeps its attempt, checkout, and evidence for Retry. Boss can
 deliver another ready batch against the current target while the stopped batch
@@ -196,6 +199,10 @@ Open **Project Settings** and select **Run Capacity**. Set a positive whole
 number to limit simultaneous issue runs across the project's Coordination
 store. Leave the field blank for no limit. Lowering the limit lets running
 blocks finish and holds new grants until capacity is available.
+
+This setting opens only the project's Coordination store. A project that uses
+Git for coordination needs its Git connection. Projects using other
+Coordination stores can set capacity before configuring the GitHub queue.
 
 The Factory header shows how many slots are granted out of that limit. The
 separate Action list can include attempts waiting at a saved checkpoint and

@@ -12,7 +12,7 @@ import { batchFinalBranch, batchIssueTitle } from './boss-batches.mjs';
 import { deliveryTarget } from './flow-block-data.mjs';
 import { flowTarget } from './flow-observer.mjs';
 import { assertFlowRemote } from './flow-delivery.mjs';
-import { makeBlock, newFlow } from './flow-store.mjs';
+import { newFlow } from './flow-store.mjs';
 import { createIssueFolderSettings } from './issue-folder-settings.mjs';
 import { formatIssueReport, originalRequestSection } from './issue-report-format.mjs';
 import { resolveIssueStorage } from './stores/settings.mjs';
@@ -20,6 +20,7 @@ import { cleanEnvironment, git, requireThat } from './common.mjs';
 
 const batchFolder = 'Boss';
 const exec = promisify(execFile);
+export const bossBatchIssueType = 'boss-batch';
 
 export async function publishBatchIssue(controller, config, batch) {
   const { root, projectStores: stores } = controller.service;
@@ -43,7 +44,7 @@ async function batchIssueInput(controller, config, batch) {
     created: batch.openedAt,
     updated: batch.sealedAt ?? batch.openedAt,
     state: 'backlog',
-    request_type: 'feature',
+    request_type: bossBatchIssueType,
     category: 'enhancement',
     autonomy: 'ask',
     grill_later: false,
@@ -57,11 +58,12 @@ async function batchIssueInput(controller, config, batch) {
   const target = { ...flowTarget(root), remote: config.remote, branch: config.target };
   const flow = newFlow({ ...metadata, content: report }, target, catalog);
   const [request] = flow.blocks;
-  const merge = { ...makeBlock('merge', [request.id], false, catalog), id: 'merge', flowKey: 'merge' };
-  request.data = { wording, fields: { type: 'feature', goal: title }, runRetro: true };
-  const close = flow.blocks.find(({ kind }) => kind === 'close');
-  close.after = [merge.id];
-  flow.blocks = [request, merge, close];
+  request.data = {
+    wording,
+    fields: { type: bossBatchIssueType, goal: title },
+    confirmedType: bossBatchIssueType,
+    runRetro: true,
+  };
   flow.folder = batchFolder;
   flow.destination = { branch: target.branch };
   flow.bossBatch = batch.id;

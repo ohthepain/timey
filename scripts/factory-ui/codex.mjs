@@ -1,3 +1,4 @@
+import { codexApiAuthentication, usesCodexProjectApiKey } from './codex-authentication.mjs';
 import { nativeAgentCommand } from './native-agent-command.mjs';
 import { readProviderConfig } from './provider-config.mjs';
 import { assertProviderActive, guardProviderWork } from './provider-runtime.mjs';
@@ -62,7 +63,9 @@ export class CodexConnection {
       throw failure;
     }
     requireThat(!this.closing, 'This Codex connection closed before startup completed.');
-    this.child = spawn(nativeAgentCommand(this.command), [...toolArgs, ...this.args], {
+    const authentication = codexApiAuthentication(this.root);
+    this.usesProjectApiKey = Boolean(authentication.args.length);
+    this.child = spawn(nativeAgentCommand(this.command), [...authentication.args, ...toolArgs, ...this.args], {
       env: cleanEnvironment(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -77,6 +80,12 @@ export class CodexConnection {
       capabilities: { experimentalApi: this.experimentalApi },
     });
     this.send({ method: 'initialized' });
+    try {
+      await authentication.authenticate((method, params) => this.call(method, params));
+    } catch (error) {
+      this.child?.kill();
+      throw error;
+    }
     this.phase('connected', 'initialize');
     return initialized;
   }
@@ -314,12 +323,20 @@ export class CodexConnection {
     await this.ready();
     await this.call('thread/unarchive', { threadId });
   }
+  assertAuthenticationCurrent() {
+    if (this.usesProjectApiKey !== undefined && this.usesProjectApiKey !== usesCodexProjectApiKey(this.root))
+      throw Object.assign(Error('OpenAI sign-in changed. Restart Factory to reconnect Codex before resuming.'), {
+        code: 'PROVIDER_PAUSED',
+        turnRejected: true,
+      });
+  }
   async turn(threadId, cwd, prompt, outputSchema, extraInput = [], settings = null, receipt = null) {
     requireThat(
       !settings || agentModel(settings.model).provider === 'codex',
       'This workflow requires a Codex model. Use a native-agent chat or ordinary Flow block for Claude and Gemini.'
     );
     validateTextInput(prompt);
+    this.assertAuthenticationCurrent();
     requireThat(!this.turns.has(threadId), 'This conversation already has running work.');
     let resolve, reject;
     const completion = new Promise((yes, no) => {
@@ -364,6 +381,7 @@ export class CodexConnection {
       for (let attempt = 0; ; attempt++) {
         try {
           assertProviderActive(root, 'codex');
+          this.assertAuthenticationCurrent();
           turn.guard?.assert();
           turn.started = request();
           started = await turn.started;

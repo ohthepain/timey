@@ -155,7 +155,7 @@ function namedReplay(check, { name, command, expectedCases = [name], timeoutMs, 
 export function observedFocusedPasses(output) {
   const passes = new Set();
   const lines = stripVTControlCharacters(output).matchAll(
-    /^[ \t]*(?:(?:PASS |✔ |✓ )(.+?)(?: \([\d.]+ms\)| [\d.]+ms)?|ok \d+ - (.+))\r?$/gm
+    /^[ \t]*(?:(?:PASS (?:browser scenario: )?|✔ |✓ )(.+?)(?: \([\d.]+ms\)| [\d.]+ms)?|ok \d+ - (.+))\r?$/gm
   );
   for (const [, name, tapName] of lines) {
     if (name) passes.add(name);

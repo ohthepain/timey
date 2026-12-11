@@ -5,8 +5,8 @@
     anthropic: 'https://code.claude.com/docs/en/setup',
     google: 'https://geminicli.com/docs/get-started/installation/',
   };
-  function commandBlock(provider, kind, command, esc) {
-    return `<div data-provider-command><code>${esc(command)}</code><button type="button" class="small-button" data-provider-copy="${provider.id}" data-command-kind="${kind}" aria-label="Copy ${kind} command">Copy</button></div>`;
+  function commandBlock(provider, kind, command, esc, label = kind) {
+    return `<div data-provider-command><code>${esc(command)}</code><button type="button" class="small-button" data-provider-copy="${provider.id}" data-command-kind="${kind}" aria-label="Copy ${label} command">Copy</button></div>`;
   }
   function setupGuidance(provider, esc) {
     const setup = provider.setup;
@@ -20,11 +20,37 @@
       <li>Return here and choose <strong>Check again</strong>. Then enable the models you want and Save.</li></ol>
       <p class="muted">If the command works in your terminal but Factory cannot find it, restart Factory from that terminal so it receives the same PATH.</p></div>`;
   }
+  function providerInstallButton({ id, setup }, action = 'install') {
+    if (setup?.step !== 'install' || !setup.canInstall) return '';
+    return `<button type="button" class="primary-button" data-provider-action="${action}" data-provider-id="${id}">Install ${setup.agent}</button>`;
+  }
+  function providerSetupButton({ id, ready, setup }) {
+    const label = { check: 'Setup', error: 'Retry setup' }[setup?.step];
+    if (ready || !label) return '';
+    return `<button type="button" class="primary-button" data-provider-action="setup" data-provider-id="${id}">${label}</button>`;
+  }
   function providerActions(provider) {
-    const setup = provider.setup;
-    const install = setup?.step === 'install' && setup.canInstall;
-    const signIn = !provider.ready && !['install', 'installing'].includes(setup?.step);
-    return `<div data-provider-actions>${install ? `<button type="button" class="primary-button" data-provider-action="install" data-provider-id="${provider.id}">Install ${setup.agent}</button>` : ''}${signIn ? `<button type="button" class="primary-button" data-provider-action="setup" data-provider-id="${provider.id}">${{ error: 'Retry setup', signin: 'Sign in' }[setup?.step] || 'Setup'}</button>` : ''}<button type="button" class="small-button" data-provider-action="refresh" data-provider-id="${provider.id}">${provider.ready ? 'Refresh models and quota' : 'Check again'}</button><a href="${guides[provider.id]}" target="_blank" rel="noreferrer">Installation guide</a></div>`;
+    return `<div data-provider-actions>${providerInstallButton(provider)}${providerSetupButton(provider)}<button type="button" class="small-button" data-provider-action="refresh" data-provider-id="${provider.id}">${provider.ready ? 'Refresh models and quota' : 'Check again'}</button><a href="${guides[provider.id]}" target="_blank" rel="noreferrer">Installation guide</a></div>`;
+  }
+  function antigravityGuidance(provider, esc) {
+    if (provider.id !== 'google') return '';
+    const setup = provider.antigravitySetup ?? {};
+    return `<p>For Gemini 4 Neon, sign in with <code>agy</code> or <a href="https://antigravity.google/docs/install/?tab=cli#agent-configuration-authtype" target="_blank" rel="noreferrer">configure Antigravity API-key authentication</a>, then refresh the model list.</p>
+      <div data-provider-actions>
+        <button type="button" class="small-button" data-provider-action="test-antigravity" data-provider-id="google">Test Antigravity CLI</button>
+        ${providerInstallButton({ id: provider.id, setup }, 'install-antigravity')}
+      </div>
+      <p data-antigravity-result role="status">${esc(setup.message)}</p>
+      ${['install', 'installing'].includes(setup.step) ? commandBlock(provider, 'install-antigravity', setup.command, esc, 'Antigravity install') : ''}`;
+  }
+  function openAiAuthentication(provider) {
+    if (provider.id !== 'codex') return '';
+    const useProjectKey = provider.useProjectApiKey !== false;
+    const current = provider.environmentVariables.some(({ present }) => useProjectKey && present)
+      ? 'Project API key'
+      : 'Codex CLI sign-in';
+    return `<label data-provider-model><input type="checkbox" name="useProjectApiKey:codex" value="true"${useProjectKey ? ' checked' : ''} /><span>Use project API key when available<small>When enabled, Factory uses FACTORY_OPENAI_API_KEY if it is configured. API-key sessions cannot report your ChatGPT quota.</small><small>Turn this off to use the Codex CLI’s existing sign-in on the Factory host. The stored key stays in place. Sign in with ChatGPT in the Codex CLI to check your ChatGPT quota.</small></span></label>
+    <p>Saved sign-in choice: <strong>${current}</strong>. After changing it, save, let running work finish, restart Factory to reconnect Codex, then refresh models and quota.</p>`;
   }
   function providerConfiguration(provider, esc) {
     const environment = provider.environmentVariables
@@ -40,7 +66,9 @@
       .join('');
     return `
           <p>${esc(provider.message)}</p>
-          <div data-provider-environment><strong>Optional API-key variables</strong><p>These are alternatives to signing in with the provider's native CLI account.</p><ul>${environment}</ul></div>
+          ${antigravityGuidance(provider, esc)}
+          <div data-provider-environment><strong>Optional API-key variables</strong><p>Set the variable in the project's .env or deployment secrets to use an API key.</p><ul>${environment}</ul></div>
+          ${openAiAuthentication(provider)}
           ${providerActions(provider)}
           ${setupGuidance(provider, esc)}
           <p data-provider-result="${provider.id}" role="status"></p>
@@ -79,6 +107,7 @@
                 .map((model) => model.id),
               warning: Number(fields['warning:' + provider.id]),
               disable: Number(fields['disable:' + provider.id]),
+              ...(provider.id === 'codex' ? { useProjectApiKey: fields['useProjectApiKey:codex'] === 'true' } : {}),
               allowUnmonitored: fields['unmonitored:' + provider.id] === 'true',
             },
           ])

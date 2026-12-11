@@ -16,16 +16,16 @@ Save the proof that supports the result and report any evidence you could not ob
 
 # Details
 
-| Key            | Source                 | Label           | Type      | Options                           | Default |
-| -------------- | ---------------------- | --------------- | --------- | --------------------------------- | ------- |
-| title          | issue.title            | Issue title     | text      |                                   |         |
-| report         | issue.content          | Issue report    | long text |                                   |         |
-| type           | Request.type           | Issue type      | choice    | ["bug","feature","investigation"] |         |
-| goal           | Request.goal           | Goal            | long text |                                   |         |
-| requestedProof | Request.requestedProof | Requested proof | long text |                                   |         |
-| knownFacts     | Request.knownFacts     | Known facts     | long text |                                   |         |
-| constraints    | Request.constraints    | Constraints     | long text |                                   |         |
-| delivery       | Target.delivery        | Delivery target | text      |                                   |         |
+| Key            | Source                 | Label           | Type      | Options                                        | Default |
+| -------------- | ---------------------- | --------------- | --------- | ---------------------------------------------- | ------- |
+| title          | issue.title            | Issue title     | text      |                                                |         |
+| report         | issue.content          | Issue report    | long text |                                                |         |
+| type           | Request.type           | Issue type      | choice    | ["bug","feature","investigation","boss-batch"] |         |
+| goal           | Request.goal           | Goal            | long text |                                                |         |
+| requestedProof | Request.requestedProof | Requested proof | long text |                                                |         |
+| knownFacts     | Request.knownFacts     | Known facts     | long text |                                                |         |
+| constraints    | Request.constraints    | Constraints     | long text |                                                |         |
+| delivery       | Target.delivery        | Delivery target | text      |                                                |         |
 
 # Artifacts
 

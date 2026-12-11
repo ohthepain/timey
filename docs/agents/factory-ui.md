@@ -137,8 +137,9 @@ Block response artifact; the agent does not need filesystem write access to save
 that response. Missing historical evidence remains a reported gap. Retro follow-ups
 retain the source issue and receive a sanitized snapshot of its saved attempts.
 Conflict and CI repair attempts retain their worker turn IDs and declared command
-logs. The retrospective export links those turns to their attempts and includes
-copies of the logs with their hashes.
+logs. The retrospective export lists each combination of attempt, repair, and
+turn IDs once. It links the recorded turn and includes a copy of each unique
+command log with its hash, including logs saved on repeated references.
 It shows issue folders, a downward block graph, and a block inspector. Issue names
 include their numbers and wrap. The **Worktree** menu appears in the branch status
 row. Its tooltip says whether a worktree has yet to be created or was deleted.
@@ -152,6 +153,14 @@ its left edge. Its left arrow widens it and its right arrow narrows it. Home and
 End choose the minimum and maximum width for either panel. The browser remembers
 both widths and keeps enough room for the graph. In the narrow stacked layout,
 the inspector follows the graph's width and its resize handle is hidden.
+
+Use the scroll icon in a list section's title row to scroll that list on its own.
+The icon starts off so the whole sidebar scrolls. A section starts with up to five
+items in this mode. Select **Show more…** to double the number of shown items,
+up to the total available. Turn the icon on to scroll the full list and drag its
+bottom-right handle to resize it. You can also focus the handle and press Up or
+Down. The browser remembers the setting and dragged height for each list.
+Showing more items preserves the saved height.
 
 The sidebar **Inbox** links to Project Issues. Its count shows matching open
 issues. Select the magnifying glass beside the count to show or hide **Badge**
@@ -211,9 +220,11 @@ Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
 
 A single-run master shows live Codex progress and keeps its commentary after
-the run. An attached sub-issue shows updates tagged with its full issue ID,
-the shared **Master delivery** status, and a link to the master's full feed.
-Individual verification remains under **Sub-issue proof** on the master.
+the run. An attached sub-issue's **Request** tab replaces its block graph and
+shows its original request and proof status. The sub-issue also links to the
+master and shows **Master delivery** and updates tagged with its full issue ID.
+Detach the sub-issue to restore its saved Flow. The master lists all individual
+results under **Sub-issue proof**.
 Codex can address an update to multiple attached issues by listing their IDs
 in `[Issues: first-id, second-id]` after the progress marker.
 
@@ -745,15 +756,30 @@ the same agent; explicit turn settings may change its supported model. Started F
 settings snapshot. `model-settings.mjs` validates preferences against the settings
 reference. `codex.mjs` passes the effective model to `thread/start` and accepts model
 and reasoning effort on configured turns. Native-agent execution uses the installed
-Claude Code or Gemini CLI and its own supported login, billing, and permissions.
+Claude Code, Gemini CLI, or Antigravity CLI and its own supported login, billing,
+and permissions.
 
-Claude and Gemini support issue chats, project discussions, and ordinary
+Claude Code, Gemini CLI, and Antigravity CLI support issue chats, project discussions, and ordinary
 model-driven Flow blocks. Install and sign in through the vendor CLI on the machine
 running Timey. Missing installation, authentication, quota, or required capability
 stops the operation with an explanation. No other provider, model, or billing method
 is silently substituted. Background helpers remain on Codex; when project defaults
 select a native agent, these helpers use the built-in Codex defaults. The named Sol
 reviewer still selects an advertised Sol model.
+
+To select **Gemini 4 Neon**, open **Factory settings → AI providers** and enable
+**Google**. **Test Antigravity CLI** checks whether `agy` starts on the Factory
+host. When it is missing, **Install Antigravity CLI** opens Google's installer
+in Terminal on macOS. On other hosts, copy the displayed install command and
+run it on the Factory host. After installation, sign in with `agy` or configure
+[ACP API-key authentication](https://antigravity.google/docs/install/?tab=cli#agent-configuration-authtype)
+to use the project’s `FACTORY_GEMINI_API_KEY`. Choose **Refresh models and quota**
+or **Check again**. If Antigravity advertises
+Neon, select the desired variant and click **Save**. When Factory cannot read
+the account’s remaining quota, **Allow work without quota monitoring** makes
+the enabled model selectable. Existing Gemini CLI conversations continue on
+Gemini CLI. Choosing an Antigravity model for a conversation that supports
+handoff starts a fresh agent session and retains the previous history.
 
 A waiting native permission or question appears as **Needs your input**. **Open
 request** opens the running block's input card without starting another operation.
@@ -1053,7 +1079,9 @@ replies, and saving or ending a temporary chat remain available. Factory saves
 Play and Pause for this runner and restores that choice on restart.
 
 A server restart holds new actions while current work finishes. The header
-shows the restart status separately from Play or Pause. The replacement server
+shows the restart status separately from Play or Pause. You can list Git branches
+in the Destination dialog during the wait. Saving a new branch requires Factory
+to admit changes again. The replacement server
 checks the queue on startup when the saved choice is Running.
 
 If Factory briefly stops responding, Flow keeps the current view visible while
@@ -1191,44 +1219,74 @@ Use **Create issue** or the plus beside a folder. Enter the request wording and
 choose a folder and storage profile. Review the saved issue in Flow. Creating an
 issue saves its Request and route. Starting the route is a separate action.
 
-## Factory GitHub App credentials
+## Factory credentials
 
-Run `pnpm factory:setup -- --project /absolute/project` to configure GitHub App
-credentials in that project's `.env`. The installer preserves existing values,
-prompts for missing App and installation IDs and a PEM file path, and copies the
-key into `.env` with escaped newlines. It validates the PEM before writing,
-restricts a written `.env` to owner access, and adds `.env` to `.gitignore`.
-It never prints the key. Running it again validates existing credentials without
-rewriting them. Edit `.env` directly when replacing configured values.
+Put Factory credentials in the owning project's ignored, private `.env` or
+inject them from the deployment secret manager. Worktrees use the owning
+project's credentials. For an environment that serves one project, set
+`FACTORY_CREDENTIAL_PROJECT_ROOT` to its absolute path to bind injected values
+to that project. Hosted Factory already binds them through `FACTORY_WORKSPACE`.
+A bound injected value takes precedence over that project's `.env`. Settings
+can report names, presence, and connection status. Add or rotate values
+outside Settings.
 
-Factory reads these three credentials directly from the owning project's `.env`
-without exporting them to worker process environments. Exported environment
-variables take precedence. Normal launches and restarts need no `--env-file`
-flag. Skill `requirements.json` is tracked configuration and never stores secrets.
+| Integration                             | Factory variables                                                                                    |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| GitHub App delivery                     | `FACTORY_GITHUB_APP_ID`, `FACTORY_GITHUB_APP_INSTALL_ID`, `FACTORY_GITHUB_APP_PRIVATE_KEY`           |
+| GitHub Issues folders and workflow sync | `FACTORY_GITHUB_ISSUES_TOKEN`                                                                        |
+| Shared queue PR publication             | `FACTORY_GITHUB_QUEUE_PR_TOKEN`                                                                      |
+| Postgres storage                        | `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`, `FACTORY_STORAGE_POSTGRES_PASSWORD` |
+| Provider API key                        | `FACTORY_OPENAI_API_KEY`, `FACTORY_ANTHROPIC_API_KEY`, or `FACTORY_GEMINI_API_KEY`                   |
 
-The existing compatibility path for server-owned issue strategy operations is `.issues/github-app.json` in the
-owning project (this directory is excluded from Git):
+For providers using native account authentication, run the provider's sign-in
+command in a terminal, then check the connection in Settings. Factory supplies
+the key only to the selected provider. Codex uses an in-memory login for the
+key. Claude and Gemini receive their native API-key variables. Restart Factory
+after rotating a provider key.
 
-```json
-{
-  "appId": 123456,
-  "repository": "owner/repo",
-  "privateKeyPath": "/absolute/private/location/factory.pem"
-}
-```
+Under **Factory settings → AI providers → OpenAI**, **Use project API key when
+available** defaults to on. Factory uses `FACTORY_OPENAI_API_KEY` when it is
+configured. Turn the option off and save to use the Codex CLI’s existing sign-in
+on the Factory host while keeping the key stored. Factory can read the ChatGPT
+allowance when the CLI is signed in with ChatGPT. API-key sessions cannot report
+that allowance. Let running work finish, restart Factory to reconnect Codex,
+then choose **Refresh models and quota** to check the selected sign-in.
 
-For a deployed server, the same credentials may be supplied as environment
-secrets instead of a local configuration file:
-`TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID`,
-`TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY`, and
-`TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID`. The private key may be a PEM value
-with escaped newlines. The client ID is not used for installation API
-authentication. Environment settings take precedence over the local file and a
-partial or invalid set stops authentication rather than falling back to a
-personal `gh` login.
+### Upgrade an existing installation
 
-Keep the private key outside the repository. No client secret or permanent token
-is needed. The server discovers the installation, limits tokens to the configured
+Rename the entries in the owning project's `.env` or deployment secret
+configuration before starting the upgraded Factory.
+
+| Previous name                                        | New name                         |
+| ---------------------------------------------------- | -------------------------------- |
+| `FACTORY_GITHUB_APP_ID`                              | `FACTORY_GITHUB_APP_ID`          |
+| `FACTORY_GITHUB_INSTALL_ID`                          | `FACTORY_GITHUB_APP_INSTALL_ID`  |
+| `FACTORY_GITHUB_PRIVATE_KEY`                         | `FACTORY_GITHUB_APP_PRIVATE_KEY` |
+| `TIMEY_QUEUE_GITHUB_TOKEN`                           | `FACTORY_GITHUB_QUEUE_PR_TOKEN`  |
+| `GH_TOKEN` used for GitHub Issues                    | `FACTORY_GITHUB_ISSUES_TOKEN`    |
+| `OPENAI_API_KEY` used by Factory                     | `FACTORY_OPENAI_API_KEY`         |
+| `ANTHROPIC_API_KEY` used by Factory                  | `FACTORY_ANTHROPIC_API_KEY`      |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` used by Factory | `FACTORY_GEMINI_API_KEY`         |
+
+Update existing Postgres destinations in `.issues/stores.json` so their
+`urlEnv`, `userEnv`, and `passwordEnv` references match the configured variables.
+The defaults are `FACTORY_STORAGE_POSTGRES_URL`, `FACTORY_STORAGE_POSTGRES_USER`,
+and `FACTORY_STORAGE_POSTGRES_PASSWORD`. Use purpose-specific names for additional
+destinations, beginning with `FACTORY_` and ending in `_URL`, `_USER`, or `_PASSWORD`.
+
+If the installation used `.issues/github-app.json`, migrate the App ID, installation
+ID, and PEM key to the three GitHub App variables. Confirm the GitHub App
+connection in Settings and remove the old credential file.
+
+### Configure the GitHub App locally
+
+Run `pnpm factory:setup -- --project /absolute/project` to configure the GitHub
+App in that project's `.env`. The installer preserves existing values and prompts
+for missing IDs and a PEM file path. It validates the PEM, stores it with escaped
+newlines in the owner-only file, and adds `.env` to `.gitignore`. Edit `.env`
+directly to replace configured values.
+
+The server discovers the installation, limits tokens to the configured
 repository and refreshes them before expiry. Delivery uses those tokens for
 GitHub CLI calls. Investigate uses them on the server for read-only Actions run,
 job, history and Verify timing artifact checks. Use `github_actions_read` with
@@ -1368,10 +1426,13 @@ Past members appear under **Previously included issues**. If a successor was
 also killed and still holds a contribution for carryover, the earlier batch's
 trash button names that successor before excluding the contribution. Factory
 keeps the original membership in both batches' history.
-Use **Delete issue** on a killed Boss batch to remove its issue report, even
-when its stopped Merge has unfinished repairs. The confirmation lists the
-report. Factory keeps the member issues, integration branches, and checkouts
-so their changes can still be recovered or carried forward.
+Choose **Cleanup and Delete** on a killed Boss batch and confirm to run Rewind
+before permanently deleting the batch's issue record. Rewind discards
+uncommitted batch changes, removes managed batch worktrees and branches, and
+closes open batch PRs. Factory keeps member issues and integration branches
+needed by retained contributions. It can remove evidence once it verifies the
+evidence has no remaining references. If Rewind fails, Factory keeps the
+batch's issue record so you can resolve the reported problem and retry.
 The batch's Merge inspector omits the **Name** and **Parallel lane** controls.
 Select a member to open its issue page. Each contribution
 PR menu shows the associated issue numbers on its button and lists the issue

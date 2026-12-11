@@ -8,7 +8,7 @@ import { FactoryUI } from './factory-ui/service.mjs';
 import { createFactoryServer } from './factory-ui/http.mjs';
 import { recordFactoryFatalErrors } from './factory-ui/heap-crash.mjs';
 import { writeJson } from './factory-ui/common.mjs';
-import { cleanProjectAssetUploads, ensureProjectStores } from './factory-ui/stores/runtime.mjs';
+import { cleanProjectAssetUploads, ensureProjectCoordination } from './factory-ui/stores/runtime.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
 import { applyHostedRunLimit, clearPreviousDrain, noteShutdown, reconcileReplacement } from './factory-workspace.mjs';
 
@@ -83,8 +83,8 @@ function publishDiscovery(project, server) {
 async function configureHostedRunLimit(service) {
   if (!service.hosted || !process.env.FACTORY_RUN_LIMIT) return;
   try {
-    const project = await ensureProjectStores(service, { display: true });
-    const limit = await applyHostedRunLimit(bossRunQueue(project.coordination), process.env.FACTORY_RUN_LIMIT);
+    const store = await ensureProjectCoordination(service);
+    const limit = await applyHostedRunLimit(bossRunQueue(store), process.env.FACTORY_RUN_LIMIT);
     if (limit) console.log(`Factory run limit: ${limit}`);
   } catch (error) {
     console.warn('Factory run limit was not applied. New work stays paused. ' + error.message);

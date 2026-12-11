@@ -13,7 +13,7 @@ import { admitFactoryRequest, sessionCookie } from './factory-ui/hosted-access.m
 import { gitFixture } from './git-fixture.mjs';
 import { supervise } from './container-supervisor.mjs';
 import { drainFactory } from './factory-drain.mjs';
-import { replaceTask, scaleService } from './factory-rollout.mjs';
+import { drainRunningTask, replaceTask, scaleService } from './factory-rollout.mjs';
 import {
   applyHostedRunLimit,
   bootstrapWorkspace,
@@ -141,6 +141,62 @@ test('the hosted page rejects anonymous users, a foreign host, and a bad origin'
   assert.match(body.error, /factory page/);
 });
 
+test('Run Capacity and Git settings work before the legacy issue queue is configured', async (t) => {
+  const { root, git } = gitFixture(t, 'factory-hosted-settings-');
+  git('remote', 'add', 'origin', 'https://github.com/fixture/timey.git');
+  mkdirSync(join(root, '.issues'));
+  writeFileSync(
+    join(root, 'factory.config.json'),
+    JSON.stringify({ sharedIssueQueue: true, sharedIssueQueueBranch: 'issue-queue' })
+  );
+  writeFileSync(
+    join(root, '.issues/stores.json'),
+    JSON.stringify({ version: 1, projectId: 'fixture', stores: [{ id: 'files', kind: 'files', label: 'Files' }] })
+  );
+  const service = new FactoryUI(root);
+  t.after(() => service.close());
+  const server = createFactoryServer(service, { hosted });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => new Promise((done) => server.close(done)));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const page = await fetch(origin);
+  const cookie = page.headers.getSetCookie()[0].split(';')[0];
+  await page.body.cancel();
+  const settings = () => fetch(origin + '/api/project-run-capacity', { headers: { cookie } });
+  const save = (value) =>
+    fetch(origin + '/api/project-settings', {
+      method: 'POST',
+      headers: { origin, cookie, 'content-type': 'application/json', 'x-factory-action': 'manual' },
+      body: JSON.stringify(value),
+    });
+
+  const before = await settings();
+  assert.equal(before.status, 200, await before.clone().text());
+  assert.deepEqual(await before.json(), { runCapacity: { limit: null } });
+  const capacity = await save({ action: 'save-run-capacity', limit: 3 });
+  assert.equal(capacity.status, 200, await capacity.clone().text());
+  assert.deepEqual(await (await settings()).json(), { runCapacity: { limit: 3 } });
+
+  const current = await (await fetch(origin + '/api/project-settings', { headers: { cookie } })).json();
+  const saved = await save({
+    action: 'save-git',
+    revision: current.git.revision,
+    provider: 'github',
+    repository: 'fixture/timey',
+  });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const { git: connection } = await saved.json();
+  assert.equal(connection.provider, 'github');
+  assert.equal(connection.repository, 'fixture/timey');
+  assert.equal(connection.remote, 'origin');
+  assert.equal(connection.target, null);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, '.issues/git-settings.json'), 'utf8')), {
+    provider: 'github',
+    repository: 'fixture/timey',
+    remote: 'origin',
+  });
+});
+
 test('hosted restart asks for an operator deployment instead of replacing the process', (t) => {
   const { root, git } = gitFixture(t, 'factory-hosted-restart-');
   mkdirSync(join(root, '.issues'), { recursive: true });
@@ -237,19 +293,19 @@ test('child environments keep app secrets and provider secrets apart', () => {
     DATABASE_URL: 'postgres://app',
     AUTH_DATABASE_URL: 'postgres://auth',
     BETTER_AUTH_SECRET: 'secret',
-    OPENAI_API_KEY: 'sk-test',
-    TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY: 'key',
+    FACTORY_OPENAI_API_KEY: 'sk-test',
+    FACTORY_GITHUB_APP_PRIVATE_KEY: 'key',
     GH_TOKEN: 'gh',
     PATH: '/usr/bin',
   };
   const web = webEnvironment(env);
   const factory = factoryEnvironment(env);
   assert.equal(web.DATABASE_URL, 'postgres://app');
-  assert.equal(web.OPENAI_API_KEY, undefined);
+  assert.equal(web.FACTORY_OPENAI_API_KEY, undefined);
   assert.equal(web.GH_TOKEN, undefined);
   assert.equal(factory.DATABASE_URL, undefined);
   assert.equal(factory.BETTER_AUTH_SECRET, undefined);
-  assert.equal(factory.OPENAI_API_KEY, 'sk-test');
+  assert.equal(factory.FACTORY_OPENAI_API_KEY, 'sk-test');
   assert.equal(factory.FACTORY_HOSTED, '1');
 });
 
@@ -298,22 +354,45 @@ test('either process exiting fails the container, while a provider error does no
   const root = mkdtempSync(join(tmpdir(), 'factory-supervisor-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const marker = join(root, 'web-stopped');
+  const ready = join(root, 'web-ready');
   const web = {
     name: 'web',
     command: process.execPath,
     args: [
       '-e',
-      'process.on("SIGTERM",()=>{require("fs").writeFileSync(process.env.MARKER,"stopped");process.exit(0)});setInterval(()=>{},1000);',
+      `
+        const { writeFileSync } = require('node:fs');
+        process.on('SIGTERM', () => {
+          writeFileSync(process.env.MARKER, 'stopped');
+          process.exit(0);
+        });
+        writeFileSync(process.env.READY, '');
+        setInterval(() => {}, 1000);
+      `,
     ],
-    env: { ...process.env, MARKER: marker },
+    env: { ...process.env, MARKER: marker, READY: ready },
   };
   const crashed = supervise({
     web,
     factory: {
       name: 'factory',
       command: process.execPath,
-      args: ['-e', 'console.error("codex failed");process.exit(1)'],
-      env: process.env,
+      args: [
+        '-e',
+        `
+          const { existsSync } = require('node:fs');
+          setInterval(() => {
+            if (!existsSync(process.env.READY)) return;
+            console.error('codex failed');
+            process.exit(1);
+          }, 10);
+          setTimeout(() => {
+            console.error('web fixture did not become ready');
+            process.exit(2);
+          }, 5000).unref();
+        `,
+      ],
+      env: { ...process.env, READY: ready },
     },
     graceMs: 1000,
   });
@@ -378,11 +457,57 @@ test('migrations must succeed before either process starts', async (t) => {
   assert.match(missingOutput.join(''), /not mounted/);
 });
 
+test('a startup admission hold can be drained without starting another restart', (t) => {
+  const { root, git } = gitFixture(t, 'factory-hosted-startup-pause-');
+  mkdirSync(join(root, '.issues'), { recursive: true });
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
+  git('add', '.');
+  git('commit', '-qm', 'fixture');
+  const service = new FactoryUI(root);
+  service.deploymentDraining = true;
+  const control = serverControl(service);
+  t.after(() => {
+    control.close();
+    service.close();
+  });
+  const status = control.pauseForDeployment();
+  assert.equal(status.phase, 'paused');
+  assert.equal(status.restartPhase, 'deployment');
+});
+
+test('a local restart still refuses a deployment drain', (t) => {
+  const { root, git } = gitFixture(t, 'factory-hosted-restart-drain-');
+  mkdirSync(join(root, '.issues'), { recursive: true });
+  writeFileSync(join(root, '.gitignore'), '.issues/\n');
+  git('add', '.');
+  git('commit', '-qm', 'fixture');
+  const service = new FactoryUI(root);
+  const control = serverControl(service, async () => {});
+  t.after(() => {
+    control.close();
+    service.close();
+  });
+  control.request();
+  assert.throws(() => control.pauseForDeployment(), /Another server restart is already in progress/);
+});
+
+test('a refused admission pause is cleared and drained once', async () => {
+  const commands = [];
+  const result = await drainRunningTask(async (command) => {
+    commands.push(command);
+    if (commands.length === 1) return 'blocked Factory did not stop admission.\nCannot perform start session: EOF';
+    if (command.includes('--cancel')) return 'resumed\nCannot perform start session: EOF';
+    return 'drained task-1\nCannot perform start session: EOF';
+  }, 'task-1');
+  assert.equal(result.ok, true);
+  assert.equal(commands.filter((command) => command.includes('--cancel')).length, 1);
+});
+
 test('a failed drain does not promote the image or leave admission paused', async () => {
   const calls = [];
   const result = await replaceTask({
     acquireLock: async () => ({ release: async () => calls.push('release') }),
-    taskIdentity: async () => ({ taskArn: 'task-1' }),
+    taskIdentity: async () => ({ taskArn: 'task-1', lastStatus: 'RUNNING', factoryEnabled: true }),
     environmentDigest: async () => 'sha256:old',
     pushRevision: async () => calls.push('push'),
     drain: async () => ({ ok: false, message: 'Factory still has work in progress.' }),
@@ -396,6 +521,87 @@ test('a failed drain does not promote the image or leave admission paused', asyn
   assert.equal(result.ok, false);
   assert.equal(result.promoted, false);
   assert.deepEqual(calls, ['push', 'resume', 'release']);
+});
+
+test('a running web-only task can be replaced without draining Factory', async () => {
+  const calls = [];
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => calls.push('release') }),
+    taskIdentity: async () => ({ taskArn: 'task-1', lastStatus: 'RUNNING', factoryEnabled: false }),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => calls.push('push'),
+    drain: async () => assert.fail('A web-only task has no Factory to drain.'),
+    promote: async () => calls.push('promote'),
+    deploy: async () => calls.push('deploy'),
+    verify: async () => calls.push('verify'),
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, ['push', 'promote', 'deploy', 'verify', 'release']);
+});
+
+test('deploys an active service when no task is available to drain', async () => {
+  const calls = [];
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => calls.push('release') }),
+    desiredCount: async () => 1,
+    taskIdentity: async () => ({ taskArn: null, factoryEnabled: false }),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => {},
+    drain: async () => assert.fail('There is no task to drain.'),
+    promote: async () => calls.push('promote'),
+    deploy: async () => calls.push('deploy'),
+    verify: async () => calls.push('verify'),
+  });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.previousDigest, 'sha256:old');
+  assert.deepEqual(calls, ['promote', 'deploy', 'verify', 'release']);
+});
+
+test('refuses to deploy a parked service without a running task', async () => {
+  let released = false;
+  const result = await replaceTask({
+    acquireLock: async () => ({
+      release: async () => {
+        released = true;
+      },
+    }),
+    desiredCount: async () => 0,
+    taskIdentity: async () => ({ taskArn: null, factoryEnabled: false }),
+    promote: async () => assert.fail('A parked service must keep its image tag.'),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /desired count of 1/);
+  assert.equal(released, true);
+});
+
+test('refuses to promote an image when a task appears during no-task recovery', async () => {
+  const identities = [
+    { taskArn: null, factoryEnabled: false },
+    { taskArn: 'task-1', lastStatus: 'RUNNING', factoryEnabled: true },
+  ];
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => {} }),
+    desiredCount: async () => 1,
+    taskIdentity: async () => identities.shift(),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => {},
+    promote: async () => assert.fail('The newly running task has not drained.'),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /task changed before image promotion/);
+});
+
+test('waits for a starting task before attempting a deployment drain', async () => {
+  const result = await replaceTask({
+    acquireLock: async () => ({ release: async () => {} }),
+    taskIdentity: async () => ({ taskArn: 'task-1', lastStatus: 'PENDING', factoryEnabled: true }),
+    environmentDigest: async () => 'sha256:old',
+    pushRevision: async () => {},
+    drain: async () => assert.fail('A pending task cannot be drained through ECS Exec.'),
+    promote: async () => assert.fail('A task that is starting must be protected.'),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /task is PENDING/);
 });
 
 test('scale-down refuses while work is still running', async () => {

@@ -425,7 +425,7 @@ void test('unused configured remote stores are lazy, while local edits become re
           label: 'Unused database',
           kind: 'postgres',
           roles: ['issue'],
-          urlEnv: 'MISSING_FACTORY_URL',
+          urlEnv: 'FACTORY_MISSING_STORAGE_URL',
         },
         { id: 'unused-s3', label: 'Unused evidence', kind: 's3', bucketEnv: 'MISSING_FACTORY_BUCKET' },
       ],

@@ -1,3 +1,4 @@
+import { isFactoryCredentialName } from './factory-ui/project-env.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -10,16 +11,6 @@ export const webOnlyEnvironment = [
   'SMTP_PASSWORD',
   'GOOGLE_CLIENT_ID',
   'GOOGLE_CLIENT_SECRET',
-];
-
-export const factoryOnlyEnvironment = [
-  'TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID',
-  'TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID',
-  'TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY',
-  'OPENAI_API_KEY',
-  'GH_TOKEN',
-  'GITHUB_TOKEN',
-  'TIMEY_QUEUE_GITHUB_TOKEN',
 ];
 
 const pythonLock = [
@@ -36,7 +27,8 @@ const pythonLock = [
 
 export function webEnvironment(env) {
   const next = { ...env };
-  for (const key of factoryOnlyEnvironment) delete next[key];
+  for (const key of Object.keys(next))
+    if (isFactoryCredentialName(key) || key === 'GH_TOKEN' || key === 'GITHUB_TOKEN') delete next[key];
   delete next.CODEX_HOME;
   return next;
 }
@@ -46,7 +38,9 @@ export function factoryEnvironment(env) {
   for (const key of webOnlyEnvironment) delete next[key];
   next.CODEX_HOME = env.CODEX_HOME || '/var/factory/workspace/codex-home';
   next.FACTORY_BIND_HOST = env.FACTORY_BIND_HOST || '0.0.0.0';
+  if (next.FACTORY_OPENAI_API_KEY === 'replace-me') delete next.FACTORY_OPENAI_API_KEY;
   next.FACTORY_HOSTED = '1';
+  next.FACTORY_WORKSPACE = env.FACTORY_WORKSPACE || '/var/factory/workspace/project';
   next.HOME = env.FACTORY_HOME || '/home/factory';
   return next;
 }

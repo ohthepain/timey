@@ -4,11 +4,17 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 import { digest, requireThat } from '../common.mjs';
-import { readProjectEnv } from '../project-env.mjs';
+import { projectEnvironment } from '../project-env.mjs';
 import { sharedIssueQueueConfig, sharedIssueQueueEnabled } from '../shared-issue-config.mjs';
 
 const identity = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
 const envName = z.string().regex(/^[A-Z][A-Z0-9_]*$/);
+function postgresEnvName(suffix, defaultName) {
+  return z
+    .string()
+    .regex(new RegExp(`^FACTORY_[A-Z0-9_]+_${suffix}$`), `Use a FACTORY_ reference ending in _${suffix}.`)
+    .default(defaultName);
+}
 const role = z.enum(['issue', 'coordination', 'artifact']);
 const rolesByKind = {
   files: ['issue', 'coordination', 'artifact'],
@@ -41,9 +47,9 @@ const storeSchema = z.discriminatedUnion('kind', [
     .object({
       ...base,
       kind: z.literal('postgres'),
-      urlEnv: envName.default('FACTORY_ISSUES_DB_URL'),
-      userEnv: envName.default('FACTORY_DB_USER'),
-      passwordEnv: envName.default('FACTORY_DB_PASSWORD'),
+      urlEnv: postgresEnvName('URL', 'FACTORY_STORAGE_POSTGRES_URL'),
+      userEnv: postgresEnvName('USER', 'FACTORY_STORAGE_POSTGRES_USER'),
+      passwordEnv: postgresEnvName('PASSWORD', 'FACTORY_STORAGE_POSTGRES_PASSWORD'),
       schema: z.literal('factory').default('factory'),
     })
     .strict(),
@@ -351,7 +357,7 @@ export function writeStoreConfig(root, value, { expectedRevision, allowRoleChang
 }
 
 function storeEnvironment(root) {
-  return { ...readProjectEnv(root), ...process.env };
+  return projectEnvironment(root);
 }
 
 export function resolveStoreConnection(root, store) {

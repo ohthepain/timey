@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
   closeSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -22,7 +23,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { copyFactoryInstallation } from './factory-installation-fixture.mjs';
 import { listen, postgresFixture } from './factory-postgres-fixture.mjs';
-import { git } from './factory-ui/common.mjs';
+import { digest, git } from './factory-ui/common.mjs';
 import { readRuntime } from './factory-ui/runtime.mjs';
 import { checkFixerControls } from './fixer-browser-controls.mjs';
 import { observeBossQueue, observeFixerChats } from './fixer-browser-observations.mjs';
@@ -90,9 +91,9 @@ function fixtureFiles(output) {
           id: 'postgres',
           kind: 'postgres',
           label: 'Disposable PostgreSQL',
-          urlEnv: 'TIMEY_FIXER_DATABASE_URL',
-          userEnv: 'TIMEY_FIXER_DATABASE_USER',
-          passwordEnv: 'TIMEY_FIXER_DATABASE_PASSWORD',
+          urlEnv: 'FACTORY_FIXER_TEST_DATABASE_URL',
+          userEnv: 'FACTORY_FIXER_TEST_DATABASE_USER',
+          passwordEnv: 'FACTORY_FIXER_TEST_DATABASE_PASSWORD',
         },
       ],
     })
@@ -143,11 +144,11 @@ async function factoryDatabaseLink(connectionString, cleanup) {
 }
 
 function launchFactory({ output, project, entry, databaseUrl, cleanup }) {
+  writeFileSync(join(project, '.env'), 'FACTORY_FIXER_TEST_DATABASE_URL=' + databaseUrl + '\n', { mode: 0o600 });
   const fd = openSync(join(output, 'factory.log'), 'a');
   const child = spawn(process.execPath, [entry, '--project', project, '--port', '0'], {
     env: {
       ...process.env,
-      TIMEY_FIXER_DATABASE_URL: databaseUrl,
       TIMEY_FIXER_BROWSER_OUTPUT: output,
       XDG_STATE_HOME: join(output, 'state'),
     },
@@ -225,6 +226,27 @@ async function confirmation(db, id) {
   );
   assert.equal(rows.length, 1, 'Expected one durable confirmation for ' + id);
   return rows[0];
+}
+
+function publishRecoveryArchive(output, { commit, tree, uncommitted }, scenario) {
+  const archive = join(output, 'proof.zip');
+  execFileSync('zip', ['-q', archive, 'trace.zip', 'operations.json'], { cwd: output });
+  const capture = process.env.TIMEY_FOCUSED_TEST_OUTPUT;
+  if (capture) {
+    const name = 'fixer-recovery-proof.zip';
+    const path = join(capture, name);
+    copyFileSync(archive, path);
+    writeFileSync(
+      join(capture, 'focused-browser-results.json'),
+      JSON.stringify({
+        candidate: { revision: commit, tree, clean: !uncommitted },
+        passed: true,
+        results: [{ name: scenario, passed: true }],
+        archive: { name, sha256: digest(readFileSync(path)) },
+      }) + '\n'
+    );
+  }
+  return archive;
 }
 
 test(
@@ -370,7 +392,6 @@ test(
     } finally {
       await context.tracing.stop({ path: trace });
     }
-    execFileSync('zip', ['-q', 'proof.zip', 'trace.zip', 'operations.json'], { cwd: output });
-    t.diagnostic('Proof archive: ' + join(output, 'proof.zip'));
+    t.diagnostic('Proof archive: ' + publishRecoveryArchive(output, candidate, t.name));
   }
 );

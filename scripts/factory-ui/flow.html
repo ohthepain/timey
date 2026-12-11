@@ -619,6 +619,15 @@
               <button id="local-note-quick" type="button" class="small-button" title="Quick note (Alt+N)">
                 ＋ Note
               </button>
+              <button
+                type="button"
+                class="icon-button"
+                data-sidebar-list-toggle
+                aria-controls="local-note-list"
+                aria-label="Scroll within Local notes"
+                aria-pressed="false"
+                title="Scroll within Local notes"
+              ></button>
             </header>
             <div id="local-notes-body" class="local-notes-body">
               <form id="local-note-form" hidden>
@@ -712,6 +721,9 @@
                 </div>
               </form>
               <ul id="local-note-list" class="local-note-list" data-sidebar-list></ul>
+              <button type="button" class="small-button" data-sidebar-list-more aria-controls="local-note-list" hidden>
+                Show more…
+              </button>
               <div
                 id="sidebar-note-resize"
                 data-sidebar-list-grip
@@ -733,11 +745,23 @@
             <p id="sidebar-file-status" class="sidebar-empty" aria-live="polite" hidden></p>
           </section>
           <details id="sidebar-chats" open>
-            <summary class="sidebar-folder-row">
+            <summary class="sidebar-folder-row" aria-label="Chats">
               <span class="folder-disclosure" aria-hidden="true"></span>Chats
+              <button
+                type="button"
+                class="icon-button"
+                data-sidebar-list-toggle
+                aria-controls="sidebar-chat-list"
+                aria-label="Scroll within Chats"
+                aria-pressed="false"
+                title="Scroll within Chats"
+              ></button>
             </summary>
             <nav id="sidebar-chat-shortcuts" aria-label="Chat shortcuts"></nav>
             <nav id="sidebar-chat-list" aria-label="Recent chats" data-sidebar-list></nav>
+            <button type="button" class="small-button" data-sidebar-list-more aria-controls="sidebar-chat-list" hidden>
+              Show more…
+            </button>
             <div
               id="sidebar-chat-resize"
               data-sidebar-list-grip
@@ -1493,6 +1517,8 @@
                     <input type="checkbox" id="folder-stacked-master" /> Stacked Master
                   </label>
                   <textarea id="folder-master-wording" rows="8" maxlength="24000" required></textarea>
+                  <p id="folder-group-status" class="muted" role="status" hidden>Creating master issue…</p>
+                  <p id="folder-group-error" class="inline-error" role="alert" hidden></p>
                   <div class="folder-controls">
                     <button class="primary-button" type="submit">Create master issue</button>
                     <button class="small-button" type="button" data-folder-command="cancel-group">Cancel</button>
@@ -1600,7 +1626,11 @@
                 <span class="home-operation-icon" aria-hidden="true">⌕</span>
                 <h2>Investigate</h2>
                 <p>Explore your project, ask questions, and turn evidence into actionable issues.</p>
-                <button class="primary-button" data-project-home="investigate">Start an investigation</button>
+                <div class="home-controls">
+                  <button class="primary-button" data-project-home="investigate">Start an investigation</button>
+                  <button type="button" class="small-button" id="home-review-retros">Review retros</button>
+                </div>
+                <div id="home-review-retros-error" class="home-error" role="alert"></div>
               </article>
             </div>
             <section class="home-activity" aria-label="Project activity">
@@ -2081,6 +2111,12 @@
         </section>
         <div class="graph-region" id="graph-region" role="tabpanel" aria-labelledby="issue-tab-flow">
           <section
+            id="attached-issue-summary"
+            class="attached-issue-summary"
+            aria-label="Sub-issue request"
+            hidden
+          ></section>
+          <section
             id="graph-scroll"
             class="graph-scroll"
             aria-label="Issue flow, from starting point at the top to destination at the bottom"
@@ -2251,7 +2287,7 @@
             ×
           </button>
         </div>
-        <div class="inspector-tabs" role="tablist" aria-label="Inspector view">
+        <div class="inspector-tabs" id="inspector-tabs" role="tablist" aria-label="Inspector view">
           <button
             role="tab"
             id="tab-details"
@@ -2505,11 +2541,13 @@
           <span>Branch</span>
           <select id="destination-branch"></select>
         </label>
-        <label class="field">Issue storage profile<select id="destination-issue-store" required></select></label>
-        <p class="detail-copy" id="destination-store-source"></p>
-        <p class="detail-copy">
-          Changing the Issue storage profile moves the saved issue records and artifacts after verification.
-        </p>
+        <div id="destination-storage" hidden>
+          <label class="field">Issue storage profile<select id="destination-issue-store"></select></label>
+          <p class="detail-copy" id="destination-store-source"></p>
+          <p class="detail-copy">
+            Changing the Issue storage profile moves the saved issue records and artifacts after verification.
+          </p>
+        </div>
         <div class="block-actions">
           <button class="small-button" value="cancel">Cancel</button>
           <button class="small-button" id="retry-branches" type="button" hidden>Retry</button>

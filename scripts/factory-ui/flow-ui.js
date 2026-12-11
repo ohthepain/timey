@@ -502,6 +502,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function activeBlock() {
+    if (state.view?.masterRun?.child) return null;
     return state.view?.flow?.blocks?.find((block) => block.id === state.blockId) || null;
   }
 
@@ -657,8 +658,12 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     composerDock,
     request: json,
     post,
-    navigateHome: (projectTab) =>
-      navigateWorkspace({ projectTab, issue: projectTab === 'investigate' ? selectedInvestigation : null }),
+    navigateHome: (projectTab, conversation) =>
+      navigateWorkspace({
+        projectTab,
+        conversation,
+        issue: projectTab === 'investigate' ? selectedInvestigation : null,
+      }),
     navigateIssue: selectIssue,
     navigateInvestigation: (issue) => navigateWorkspace({ projectTab: 'investigate', issue }),
     nightIndex: () => ({
@@ -842,6 +847,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderIssueTabs(issue) {
     $('issue-tab-bar').hidden = !issue;
+    $('issue-tab-flow').textContent = state.view?.masterRun?.child ? 'Request' : 'Flow';
     $('issue-tab-settings').hidden = !state.view?.issueSettings;
     $('issue-tab-investigation-settings').hidden = !showsInvestigationSettings();
     if (issueTabs.find((button) => button.dataset.issueTab === issueTab)?.hidden) issueTab = 'flow';
@@ -861,6 +867,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   function showsInvestigationSettings() {
     return (
       state.view?.flow?.routeType === 'investigation' &&
+      !state.view.masterRun?.child &&
       document.documentElement.dataset.projectIssueRequestEmbed !== 'true'
     );
   }
@@ -1261,7 +1268,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       groupingReset = error.groupingReset;
       const timedOut = error.name === 'TimeoutError';
       const message = timedOut
-        ? 'Factory did not confirm the action in time. Check the current issue before retrying.'
+        ? options.timeoutMessage ||
+          'Factory did not confirm the action in time. Check the current issue before retrying.'
         : error.message;
       if (options.errorId) {
         $(options.errorId).textContent = message;
@@ -1362,20 +1370,23 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const issue = state.view?.issue;
     const closed = issue?.status === 'closed';
     const pending = issue?.state === 'needs-approval';
+    const killedBatch = Boolean(issue?.batchTermination?.at);
     $('worktree-hint').hidden = pending;
     for (const id of ['approve-issue', 'delete-pending-issue']) {
       $(id).hidden = !pending;
       $(id).disabled = busy;
     }
-    $('delete-issue').hidden = issue?.location !== 'open' || closed || pending;
-    $('delete-issue').disabled = busy || Boolean(issue?.readOnly && !issue.batchTermination?.at);
+    const deleteIssue = $('delete-issue');
+    deleteIssue.textContent = killedBatch ? 'Cleanup and Delete' : 'Delete issue';
+    deleteIssue.hidden = issue?.location !== 'open' || closed || pending;
+    deleteIssue.disabled = busy || Boolean(issue?.readOnly && !killedBatch);
     const routeAction = playbackAction();
     $('close-with-reason').hidden =
       !issue ||
       state.view?.flow?.routeType === 'investigation' ||
       closed ||
       pending ||
-      Boolean(issue.batchTermination?.at) ||
+      killedBatch ||
       issue.batchDeliveryPending ||
       Boolean(state.view?.grouping?.master) ||
       routeAction === 'close';
@@ -1736,10 +1747,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function sidebarIssueList({ id, label, content, hidden, placeholder = '' }) {
     const listId = escape(id);
-    const grip = content
-      ? `<div data-sidebar-list-grip role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="${listId}" aria-label="Resize ${escape(label)}" aria-valuemax="520" aria-valuenow="260" title="Drag to resize this folder, or press Up and Down"></div>`
-      : '';
-    return `<div data-sidebar-list-region${hidden ? ' hidden' : ''}><div id="${listId}" class="folder-items" data-sidebar-list data-view-scroll style="${window.sidebarListResize.listStyle(id)}">${content || placeholder}</div>${grip}</div>`;
+    return `<div data-sidebar-list-region${hidden ? ' hidden' : ''}>
+      <div id="${listId}" class="folder-items" data-sidebar-list data-view-scroll style="${window.sidebarListResize.listStyle(id)}">${content || placeholder}</div>
+      <button type="button" class="small-button" data-sidebar-list-more aria-controls="${listId}" hidden>Show more…</button>
+      <div data-sidebar-list-grip role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="${listId}" aria-label="Resize ${escape(label)}" aria-valuemax="520" aria-valuenow="260" title="Drag to resize this list, or press Up and Down" hidden></div>
+    </div>`;
+  }
+
+  function sidebarScrollToggle(id, label) {
+    const name = `Scroll within ${escape(label)}`;
+    return `<button type="button" class="icon-button" data-sidebar-list-toggle aria-controls="${escape(id)}" aria-label="${name}" title="${name}"></button>`;
   }
 
   function isProjectDiscussion() {
@@ -1864,7 +1881,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
         const selected = state.folder === folder;
         const id = 'sidebar-folder-' + encodeURIComponent(folder);
         const list = sidebarIssueList({ id, label: folder, content: rows(children, id, true), hidden: collapsed });
-        return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a><button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div>${list}</section>`;
+        return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-folder="${name}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${name}" aria-expanded="${!collapsed}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected ? ' aria-current="page"' : ''}>${active ? activeSpinner(active.activeBlock) : ''}<span class="issue-folder-name">${name}</span><span class="folder-count">${children.length}</span></a>${sidebarScrollToggle(id, folder)}<button class="icon-button sidebar-folder-create" data-create-folder-issue="${name}" aria-label="Create issue in ${name}" title="Create issue in ${name}">＋</button></div>${list}</section>`;
       })
       .join('');
     const closed = issues.filter((issue) => issue.status === 'closed');
@@ -1873,9 +1890,10 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const archive = (state.archivedIssues || []).filter(matches);
     const empty = '<p class="sidebar-empty">No matching issues.</p>';
     const collection = (id, name, content, { count, placeholder = empty } = {}) => {
-      const list = sidebarIssueList({ id: id + '-list', label: name, content, placeholder });
+      const listId = id + '-list';
+      const list = sidebarIssueList({ id: listId, label: name, content, placeholder });
       const badge = count == null ? '' : `<span class="folder-count">${count}</span>`;
-      return `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${filtering || !state.collapsedCollections.has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure">${name}${badge}</summary>${list}</details>`;
+      return `<details id="${id}" class="issue-folder" data-collection data-view-controlled-open${filtering || !state.collapsedCollections.has(id) ? ' open' : ''}><summary class="folder-toggle folder-disclosure" aria-label="${name}">${name}${badge}${sidebarScrollToggle(listId, name)}</summary>${list}</details>`;
     };
     const statusCollections = [
       { id: 'in-progress-issues', name: 'In progress', matches: (issue) => issue.status === 'running' },
@@ -1891,16 +1909,16 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const members = issues.filter((issue) => !issue.paused && issue.status !== 'closed' && matches(issue));
       return collection(id, name, rows(members, id), { count: members.length });
     });
-    view.render(
-      $('issue-list'),
+    const sidebar = document.createElement('template');
+    sidebar.innerHTML =
       statusCollections.join('') +
-        `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering, githubWorkflows)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
-        collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
-        collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
-          placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
-        }),
-      'flow-sidebar:' + state.index.project
-    );
+      `<div id="open-issues">${issueSourceSection('github', githubFolders.map((folder) => githubSidebarFolder(folder, filtering, githubWorkflows)).join(''))}${issueSourceSection('factory', groups || empty)}</div>` +
+      collection('closed-issues', 'Closed', rows(closed, 'closed-issues')) +
+      collection('archived-issues', 'Archived', rows(archive, 'archived-issues'), {
+        placeholder: state.archivedIssues ? empty : '<p class="sidebar-empty">Open Archived to load its reports.</p>',
+      });
+    window.sidebarListResize.prepare(sidebar.content);
+    view.render($('issue-list'), sidebar.content, 'flow-sidebar:' + state.index.project);
   }
 
   function githubSidebarFolder(folder, filtering, githubWorkflows) {
@@ -1954,7 +1972,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       hidden: !expanded,
       placeholder: '<p class="sidebar-empty">No saved issues.</p>',
     });
-    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small></div>${list}</section>`;
+    return `<section class="issue-folder" data-view-key="${escape(id)}"><div class="sidebar-folder-row" data-issue-folder-drop="${name}"><button class="icon-button folder-disclosure" type="button" data-toggle-github-folder="${name}" aria-label="${expanded ? 'Collapse' : 'Expand'} ${name}" aria-expanded="${expanded}" aria-controls="${escape(id)}"></button><a href="?folder=${encodeURIComponent(folder)}" class="folder-toggle" data-folder="${name}"${selected}><em class="issue-folder-name">${name}</em></a><small class="muted sidebar-github-repository" title="${repo}">${repo}</small>${sidebarScrollToggle(id, folder)}</div>${list}</section>`;
   }
 
   function isSidebarIssueDraggable(issue) {
@@ -2148,6 +2166,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   window.addEventListener('factory-archive-updated', loadArchive);
 
   $('issue-list').addEventListener('click', (event) => {
+    if (event.target.closest('[data-sidebar-list-toggle]')) return;
     const githubFolder = event.target.closest('[data-toggle-github-folder]');
     if (githubFolder) {
       const folder = githubFolder.dataset.toggleGithubFolder;
@@ -2351,13 +2370,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       const preview = await post('project-issue-deletion', { action: 'preview', partial: true, selected });
       if (!dialog.open || review !== folderDeletionReview) return;
       for (const { id, title } of preview.issues) labels.set(id, issueLabel({ ...entries.get(id), title }));
+      const rewindsIssue = preview.issues.some(({ rewind, killedBossBatch }) => rewind && !killedBossBatch);
+      const rewindsBatch = preview.issues.some(({ rewind, killedBossBatch }) => rewind && killedBossBatch);
       status.textContent = preview.issues.length
         ? 'This permanently deletes the listed issues and any evidence Factory verifies is no longer referenced.' +
-          (preview.issues.some(({ rewind }) => rewind)
+          (rewindsIssue
             ? ' Rewind discards uncommitted changes, removes managed worktrees and branches, and closes draft PRs.'
             : '') +
-          (preview.issues.some(({ killedBossBatch }) => killedBossBatch)
-            ? ' Deleting a killed Boss batch keeps its member issues, branches, and checkouts.'
+          (rewindsBatch
+            ? ' Rewind discards uncommitted batch changes, removes batch-owned worktrees and branches, and closes open batch PRs. Factory keeps member issues and integration branches needed by retained contributions.'
             : '')
         : 'None of the selected issues can be deleted.';
       eligible.querySelector('ul').innerHTML = preview.issues
@@ -2572,7 +2593,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     workspace.hidden = !selected;
     workspace.closest('.workspace').classList.toggle('folder-open', selected);
     workspace.closest('.workspace').querySelector('.inspector').hidden = selected;
-    $('graph-scroll').hidden = selected;
+    $('graph-scroll').hidden = selected || Boolean(state.view?.masterRun?.child);
     $('graph-region').hidden = selected;
     const repository = !missing && githubRepository(state.folder);
     githubIssues.setFolder(state.folder, repository);
@@ -2727,6 +2748,26 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     empty.hidden = !updates.hidden;
     const message = run.masterId ? 'No updates tagged for this sub-issue.' : 'No commentary yet.';
     if (empty.textContent !== message) empty.textContent = message;
+  }
+
+  function renderAttachedIssueSummary(child) {
+    const summary = $('attached-issue-summary');
+    summary.hidden = !child;
+    if (!child) return;
+    const { wording, requestedProof, proof, requirements } = child;
+    const verdict = { passed: 'Passed', failed: 'Unmet' }[proof?.status];
+    const checks = requirements.map(
+      ({ check, status, reason }) =>
+        `<li><strong>${status === 'satisfied' ? 'Satisfied' : 'Outstanding'}</strong> · ${escape(check)}${reason ? ` · ${escape(reason)}` : ''}</li>`
+    );
+    updateFolderMarkup(
+      summary,
+      `<h2>Request</h2><p>${escape(wording ?? '')}</p>
+        ${requestedProof ? `<h3>Requested proof</h3><p>${escape(requestedProof)}</p>` : ''}
+        <h3>Proof status</h3>
+        ${verdict ? `<p><strong>${verdict}</strong>${proof.observation ? ` · ${escape(proof.observation)}` : ''}</p>` : ''}
+        ${checks.length ? `<ul>${checks.join('')}</ul>` : verdict ? '' : '<p>Pending</p>'}`
+    );
   }
 
   function renderMasterDelivery({ masterId, status }) {
@@ -2939,9 +2980,9 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     }
   }
 
-  async function folderAction(name, fields = {}) {
+  async function folderAction(name, fields = {}, options = {}) {
     const selection = folderSelection;
-    const result = await action(name, fields, { global: true });
+    const result = await action(name, fields, { ...options, global: true });
     return selection === folderSelection ? result : null;
   }
 
@@ -2972,6 +3013,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     });
     if (!preview) return;
     folderSelection.group = { ...preview, requestId: crypto.randomUUID() };
+    $('folder-group-error').hidden = true;
     $('folder-master-wording').value = preview.wording;
     $('folder-stacked-master').checked = false;
     $('folder-stacked-master').disabled = !preview.stackedAvailable;
@@ -2983,14 +3025,27 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   async function createFolderMaster(event) {
     event.preventDefault();
     const preview = folderSelection.group;
-    if (!preview) return;
-    const result = await folderAction('folder-group-create', {
-      previewId: preview.id,
-      wording: $('folder-master-wording').value,
-      requestId: preview.requestId,
-      mode: $('folder-stacked-master').checked ? 'stacked' : 'master',
-    });
-    if (result) selectIssue(result.issue.id);
+    if (!preview || state.pending) return;
+    $('folder-group-error').hidden = true;
+    $('folder-group-status').hidden = false;
+    try {
+      const result = await folderAction(
+        'folder-group-create',
+        {
+          previewId: preview.id,
+          wording: $('folder-master-wording').value,
+          requestId: preview.requestId,
+          mode: $('folder-stacked-master').checked ? 'stacked' : 'master',
+        },
+        {
+          errorId: 'folder-group-error',
+          timeoutMessage: 'Factory did not confirm creation in time. Retry from this form to reuse the same request.',
+        }
+      );
+      if (result) selectIssue(result.issue.id);
+    } finally {
+      $('folder-group-status').hidden = true;
+    }
   }
 
   async function scanForFolderIssues(event) {
@@ -3265,15 +3320,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   async function loadDestinationBranches() {
     const dialog = $('destination-dialog');
+    const issueId = state.issueId;
     const result = await action('destination-branches');
-    const store = await issueStoreUI.fill($('destination-issue-store'), {
-      issueId: state.issueId,
-    });
-    $('destination-issue-store').dataset.saved = store.selected;
-    $('destination-issue-store').required = false;
-    $('destination-store-source').textContent = issueStoreUI.savedLabel(store);
-    if (!dialog.open) return;
-    if (result) destinationChecks.set(state.issueId, result);
+    if (!dialog.open || issueId !== state.issueId) return;
+    $('destination-storage').hidden = true;
+    if (result) destinationChecks.set(issueId, result);
     renderGraph();
     const branches = result?.branches;
     const destination = state.view.destination;
@@ -3296,6 +3347,17 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     );
     $('destination-branch').value = destination.follows ? '' : destination.branch;
     if (unavailable && !destination.follows) $('destination-branch').selectedOptions[0].disabled = true;
+    await loadDestinationStorage(dialog, issueId);
+  }
+
+  async function loadDestinationStorage(dialog, issueId) {
+    const select = $('destination-issue-store');
+    const store = await issueStoreUI.fill(select, { issueId }).catch(() => null);
+    if (!store || !dialog.open || issueId !== state.issueId) return;
+    select.dataset.saved = store.selected;
+    select.required = false;
+    $('destination-store-source').textContent = issueStoreUI.savedLabel(store);
+    $('destination-storage').hidden = false;
   }
 
   function elapsedLabel(milliseconds) {
@@ -3613,9 +3675,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderGraph() {
     const flow = state.view?.flow;
-    $('graph').hidden = !flow;
+    const attached = state.view?.masterRun?.child;
+    renderAttachedIssueSummary(attached);
+    $('graph').hidden = !flow || Boolean(attached);
     $('workspace-empty').hidden = !!flow;
-    if (!flow) return;
+    if (!flow || attached) return;
     if (document.activeElement === $('starting-branch') && $('graph').dataset.issue === state.issueId) return;
     const preview = projection();
     const blocks = preview?.blocks || flow.blocks;
@@ -3935,9 +3999,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const definition = state.index.catalog.find((entry) => entry.id === (block.definition ?? block.kind));
     const open = state.view.issue.status !== 'closed';
     const disabled = open ? '' : ' disabled';
-    const suggestedType = values.fields?.type || flow.routeType;
+    const suggestedType = flow.bossBatch ? 'boss-batch' : values.fields?.type || flow.routeType;
     const selectedType = values.confirmedType || '';
-    const types = { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
+    const types = flow.bossBatch
+      ? { 'boss-batch': 'Boss Batch' }
+      : { bug: 'Bug', feature: 'Feature', investigation: 'Investigation' };
     const type = `<label class="field">Issue type<select name="confirmedType" data-field="confirmedType"${disabled}><option value="">Suggested type (${escape(types[suggestedType])})</option>${Object.entries(
       types
     )
@@ -4476,6 +4542,11 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
   }
 
   function renderInspector() {
+    const attached = Boolean(state.view?.masterRun?.child);
+    $('inspector-title').hidden = attached;
+    $('inspector-tabs').hidden = attached;
+    $('inspector-body').hidden = attached;
+    if (attached) return;
     const block = activeBlock();
     const style = blockStyle(block?.definition ?? block?.kind);
     $('inspector-title').style.setProperty('--block-color', style.color);
@@ -4934,11 +5005,15 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     $('issue-execution-status').hidden = !execution;
     view.render($('issue-execution-status'), execution);
     const issueStatus = execution ? '' : issueHeadingStatus(issue);
-    $('issue-subtitle-summary').textContent = issue
-      ? `${issueStatus}${closureLabel(issue)} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
-      : '';
+    const summary = issue ? issueStatus + closureLabel(issue) : '';
+    const attached = Boolean(state.view?.masterRun?.child);
+    $('issue-subtitle-summary').textContent =
+      issue && !attached
+        ? `${summary} · ${blocks.length} blocks${completed ? ` · ${completed} completed` : ''}${running ? ` · ${running.label} running` : ''}`
+        : summary;
     renderPlayback(blocks);
     renderSharedQueue();
+    $('flow-footer-label').parentElement.hidden = attached;
     $('flow-footer-label').textContent = running
       ? `${running.label} is running`
       : state.view
@@ -5059,7 +5134,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderInvestigationPage() {
     if (document.documentElement.dataset.projectIssueRequestEmbed === 'true') return;
-    investigationControls.render(state.view, issueTab === 'investigation-settings');
+    const view = state.view?.masterRun?.child ? null : state.view;
+    investigationControls.render(view, issueTab === 'investigation-settings');
     const investigation = state.view?.flow?.routeType === 'investigation';
     investigationUI.show(null);
     $('app').dataset.investigation = 'closed';
@@ -5122,7 +5198,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
 
   function renderFlowPicker() {
     const definitions = state.view?.flowDefinitions;
-    $('issue-flow-picker').hidden = !definitions;
+    $('issue-flow-picker').hidden = !definitions || Boolean(state.view?.masterRun?.child);
     $('rebuild-flow').hidden = !definitions;
     if (!definitions) return;
     const current = state.view.flow.definition.id;
@@ -5303,7 +5379,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     const key = draftKey();
     const values = new FormData(event.target);
     const wording = String(values.get('wording') || '');
-    toast('Clarifying the request…');
+    toast(state.view.flow.bossBatch ? 'Saving the Boss Batch request…' : 'Clarifying the request…');
     const result = await action('request', {
       wording,
       type: values.get('confirmedType'),
@@ -5327,10 +5403,14 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (changes.model === undefined) return false;
     const model = state.view.blockModels?.[block.id];
     const selected = changes.model || model.defaultModel || '';
-    const provider = selected.split(':').length > 1 ? selected.split(':')[0] : 'codex';
-    if (!model.conversationProvider || model.conversationProvider === provider) return false;
+    const agent = selected.startsWith('google:antigravity/')
+      ? 'antigravity'
+      : selected.includes(':')
+        ? selected.split(':')[0]
+        : 'codex';
+    if (!model.conversationAgent || model.conversationAgent === agent) return false;
     return confirm(
-      'Changing provider starts a fresh conversation with a handoff summary and preserves the original history. Continue?'
+      'Changing agents starts a fresh conversation with a handoff summary and preserves the original history. Continue?'
     )
       ? true
       : null;
@@ -6048,7 +6128,8 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
     if (button.hasAttribute('data-destination-open')) {
       $('destination-heading').textContent = button.dataset.destinationLabel || 'Destination branch';
       $('destination-message').textContent = 'Checking branches…';
-      for (const id of ['retry-branches', 'destination-choices', 'save-destination']) $(id).hidden = true;
+      for (const id of ['retry-branches', 'destination-choices', 'destination-storage', 'save-destination'])
+        $(id).hidden = true;
       $('destination-dialog').showModal();
       return void loadDestinationBranches();
     }
@@ -6388,7 +6469,7 @@ import { mergeRepairMenu } from './merge-repair-history-ui.mjs';
       event.preventDefault();
       const branch = $('destination-branch').value || null;
       const storeId = $('destination-issue-store').value;
-      if (storeId && storeId !== $('destination-issue-store').dataset.saved) {
+      if (!$('destination-storage').hidden && storeId && storeId !== $('destination-issue-store').dataset.saved) {
         try {
           if (!(await moveIssueStore(storeId))) return;
         } catch (error) {

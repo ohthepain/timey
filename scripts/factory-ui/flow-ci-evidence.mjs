@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import { ciSuiteId, ciSuiteNames } from '../verify-ci-suites.mjs';
 import { digest, requireThat } from './common.mjs';
 
@@ -91,27 +92,32 @@ async function downloadSummaries(provider, id, folder, artifact = 'verification-
   }
 }
 
-async function failedJobEvidence(provider, id, runAttempt, folder, summaries) {
-  const evidence = [];
+function retainFailedLog(folder, output, label) {
+  const log = stripVTControlCharacters(output);
+  requireThat(log.trim(), 'GitHub did not return failed job output.');
+  const path = join(folder, 'failed-job.log');
+  writeFileSync(path, log, { mode: 0o600 });
+  return { path, sha256: digest(log), label };
+}
+
+async function failedRunEvidence(provider, id, runAttempt, folder, summaries) {
   try {
-    const attempt = runAttempt ? ['--attempt', String(runAttempt)] : [];
+    requireThat(runAttempt > 0, 'GitHub did not return the failed run attempt.');
     const log = await provider.gh([
       'run',
       'view',
       id,
       '--repo',
       provider.config.repository,
-      ...attempt,
+      '--attempt',
+      String(runAttempt),
       '--log-failed',
     ]);
-    requireThat(log.trim(), 'GitHub did not return failed job output.');
-    const path = join(folder, 'failed-job.log');
-    writeFileSync(path, log, { mode: 0o600 });
-    evidence.push({ path, sha256: digest(log), label: 'Failed GitHub job output' });
+    return [retainFailedLog(folder, log, 'Failed GitHub job output')];
   } catch (error) {
     if (!summaries.length) throw error;
+    return [];
   }
-  return evidence;
 }
 
 function retainedRunMatches(run, previous) {
@@ -123,6 +129,7 @@ function verifyFailedJob(job, check, run) {
     [
       String(job.id) === check.jobId,
       String(job.run_id) === check.runId,
+      run.run_attempt > 0,
       job.run_attempt === run.run_attempt,
       job.head_sha === run.head_sha,
       job.name === check.name,
@@ -133,19 +140,28 @@ function verifyFailedJob(job, check, run) {
   );
 }
 
+async function downloadJobLog(provider, endpoint) {
+  const args = ['api', endpoint + '/logs'];
+  try {
+    return await provider.gh(args);
+  } catch (error) {
+    if (!error.message.includes('the response contains terminal escape sequences; pass --allow-escape-sequences'))
+      throw error;
+    return provider.gh([...args, '--allow-escape-sequences']);
+  }
+}
+
 async function shardEvidence(provider, run, check, folder) {
   const endpoint = `repos/${provider.config.repository}/actions/jobs/${check.jobId}`;
   verifyFailedJob(JSON.parse(await provider.gh(['api', endpoint])), check, run);
-  const log = await provider.gh(['api', endpoint + '/logs']);
-  requireThat(log.trim(), 'GitHub did not return failed job output.');
+  const log = await downloadJobLog(provider, endpoint);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const path = join(folder, 'failed-job.log');
-  writeFileSync(path, log, { mode: 0o600 });
+  const evidence = retainFailedLog(folder, log, 'Failed GitHub job output · ' + check.name);
   const suite = ciSuiteId(check.name);
   const summaries = suite
     ? await downloadSummaries(provider, check.runId, folder, `verification-suite-${suite}-${run.run_attempt}`)
     : [];
-  return { summaries, evidence: [{ ...retainedFile(path), label: 'Failed GitHub job output · ' + check.name }] };
+  return { summaries, evidence: [evidence] };
 }
 
 async function verificationEvidence(provider, id, run, folder, jobs) {
@@ -159,7 +175,7 @@ async function verificationEvidence(provider, id, run, folder, jobs) {
     };
   }
   const summaries = await downloadSummaries(provider, id, folder);
-  const evidence = await failedJobEvidence(provider, id, run.run_attempt, folder, summaries);
+  const evidence = await failedRunEvidence(provider, id, run.run_attempt, folder, summaries);
   return { summaries, evidence };
 }
 

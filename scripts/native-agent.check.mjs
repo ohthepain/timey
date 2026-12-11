@@ -15,7 +15,9 @@ const fixture = `
 import { createInterface } from 'node:readline';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-const google = process.argv.includes('--acp');
+const antigravity = process.argv.includes('acp');
+const google = antigravity || process.argv.includes('--acp');
+const neon = 'gemini-4-neon-high';
 let pending, permission, session = '12345678-1234-1234-1234-123456789abc';
 const mcpIndex=process.argv.indexOf('--mcp-config');
 let mcp=mcpIndex<0?null:JSON.parse(process.argv[mcpIndex+1]).mcpServers.timey_chat;
@@ -61,12 +63,25 @@ createInterface({input:process.stdin}).on('line', async line => {
  const message=JSON.parse(line);
  const method=google?message.method:message.request?.subtype;
  if (method==='initialize') return reply(message,google?
-  {agentCapabilities:{loadSession:true,mcpCapabilities:{http:true}}}:
+  {agentCapabilities:{loadSession:true,...(antigravity?{}:{mcpCapabilities:{http:true}})}}:
   {models:[{value:'sonnet'},{value:'opus'}]});
  if (['session/new','session/load'].includes(method)) {
   mcp=message.params.mcpServers[0];
-  return reply(message,{sessionId:session,models:{availableModels:[{modelId:'pro'},{modelId:'flash'}]}});
+  if (antigravity) {
+   if (!process.argv.includes('--sandbox') || (mcp && !process.argv.includes('--process-per-session')))
+    throw Error('Missing ACP sandbox or HTTP MCP flag.');
+   if (method==='session/load' && message.params.sessionId!==session) throw Error('Wrong saved session.');
+   writeFileSync(join(process.cwd(),'agy-session.txt'),method);
+  }
+  const ids = antigravity?[neon]:['pro','flash'];
+  return reply(message,{sessionId:session,models:{availableModels:ids.map(modelId=>({modelId}))}});
  }
+ if (antigravity && method==='session/set_model') {
+  if (message.params.modelId!==neon) throw Error('Wrong model.');
+  writeFileSync(join(process.cwd(),'agy-model.txt'),message.params.modelId);
+ }
+ if (antigravity && method==='session/set_mode')
+  writeFileSync(join(process.cwd(),'agy-mode.txt'),message.params.modeId);
  if (['session/set_mode','session/set_model','set_model'].includes(method)) return reply(message,{});
  if (method==='interrupt' || method==='session/cancel') {
   if (!google) reply(message,{});
@@ -107,7 +122,11 @@ function setup(t, provider) {
   const events = [];
   const connection = new NativeAgentConnection({
     root,
-    model: provider === 'anthropic' ? 'anthropic:sonnet' : 'google:pro',
+    model: {
+      anthropic: 'anthropic:sonnet',
+      google: 'google:pro',
+      antigravity: 'google:antigravity/gemini-4-neon-high',
+    }[provider],
     command: process.execPath,
     commandArgs: [command],
     onEvent: (event) => events.push(event),
@@ -118,6 +137,23 @@ function setup(t, provider) {
   });
   return { root, connection, events };
 }
+
+test('Antigravity routes Neon through ACP and resumes the same session in plan mode', async (t) => {
+  const { root, connection } = setup(t, 'antigravity');
+  const id = await connection.start(root);
+  assert.match(id, /^google:antigravity-/);
+  assert.equal(readFileSync(join(root, 'agy-model.txt'), 'utf8'), 'gemini-4-neon-high');
+  assert.equal(readFileSync(join(root, 'agy-mode.txt'), 'utf8'), 'default');
+  assert.equal(await connection.turn(id, root, 'PROGRESS'), 'Final native reply.');
+  await assert.rejects(connection.turn(id, root, 'Continue', null, [], { model: 'google:pro' }), /fresh conversation/);
+  connection.close();
+  const resumed = new NativeAgentConnection({ ...connection.options, threadId: id });
+  t.after(() => resumed.close());
+  await resumed.resume(id, root, 'read-only');
+  assert.equal(readFileSync(join(root, 'agy-session.txt'), 'utf8'), 'session/load');
+  assert.equal(readFileSync(join(root, 'agy-mode.txt'), 'utf8'), 'plan');
+  assert.equal(await resumed.turn(id, root, 'PROGRESS'), 'Final native reply.');
+});
 
 for (const provider of ['anthropic', 'google']) {
   test(`${provider} native tools retain semantic progress`, async (t) => {
@@ -169,6 +205,9 @@ for (const provider of ['anthropic', 'google']) {
     await assert.rejects(connection.turn(id, root, 'Edit the fixture.'), /disabled/);
     assert.equal(existsSync(join(root, 'result.txt')), false);
   });
+}
+
+for (const provider of ['anthropic', 'google', 'antigravity']) {
   test(`${provider} invokes guarded Timey tools through the active MCP bridge`, async (t) => {
     const { root, connection } = setup(t, provider);
     const calls = [];

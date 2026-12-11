@@ -844,7 +844,13 @@ test('two Factory runner processes record real failures and keep shared history 
     FACTORY_METRICS_DB_URL:
       'postgresql://fixture@localhost/factory_local_proof?host=' + encodeURIComponent(pool.options.host),
   };
-  for (const key of ['FACTORY_DB_USER', 'FACTORY_DB_PASSWORD', 'DATABASE_URL', 'AUTH_DATABASE_URL']) delete env[key];
+  for (const key of [
+    'FACTORY_STORAGE_POSTGRES_USER',
+    'FACTORY_STORAGE_POSTGRES_PASSWORD',
+    'DATABASE_URL',
+    'AUTH_DATABASE_URL',
+  ])
+    delete env[key];
   delete env.NODE_TEST_CONTEXT;
   const one = localRunnerCheckout(output, 'one');
   const two = localRunnerCheckout(output, 'two');
@@ -853,7 +859,7 @@ test('two Factory runner processes record real failures and keep shared history 
     const result = spawnSync(
       process.execPath,
       ['--input-type=module', '-e', localRunnerSource, root, runner, mode, shard, log],
-      { env, encoding: 'utf8', timeout: 15000 }
+      { env: { ...env, FACTORY_CREDENTIAL_PROJECT_ROOT: root }, encoding: 'utf8', timeout: 15000 }
     );
     assert.equal(result.status, 0, result.stderr || String(result.error));
     return JSON.parse(result.stdout);

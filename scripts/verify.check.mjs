@@ -390,7 +390,9 @@ function copySourceSeparation(root) {
   for (const name of [
     'source-issue-separation.mjs',
     'shared-issue-config.mjs',
+    'project-git-settings.mjs',
     'common.mjs',
+    'project-env.mjs',
     'diagnostic-activity.mjs',
   ])
     writeFileSync(join(root, 'scripts/factory-ui', name), readFileSync(join('scripts/factory-ui', name)));
@@ -876,6 +878,7 @@ test('pre-commit hook blocks introduced dead code even when optional enforcement
   assert.equal(git('ls-files', '--stage'), beforeEntries);
   assert.equal(git('diff', '--cached', '--binary'), beforeDiff);
   writeFileSync(join(root, 'index.js'), 'import { orphan } from "./new-dead.js";\nconsole.log(orphan);\n');
+  execFileSync(join(root, 'node_modules/.bin/vp'), ['fmt', './index.js'], { cwd: root });
   git('add', '.');
   const passed = commit('hook probe fixed');
   assert.equal(passed.status, 0, passed.stdout + passed.stderr);

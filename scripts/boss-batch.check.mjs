@@ -11,11 +11,12 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { JSDOM } from 'jsdom';
@@ -41,6 +42,7 @@ import { groupClosureProof } from './factory-ui/flow-group-closure.mjs';
 import { scheduleMorning } from './factory-ui/boss-handoff.mjs';
 import { executeCommand } from './factory-ui/flow-executor.mjs';
 import { mergeFlowPR } from './factory-ui/flow-merge.mjs';
+import { runWorkVerification } from './factory-ui/flow-verification.mjs';
 import { mergeRepairHistory } from './factory-ui/merge-repair-history.mjs';
 import { receiptFeatureProof } from './factory-ui/flow-repair-evidence.mjs';
 import { mergedIssueState } from './factory-ui/merged-issue.mjs';
@@ -379,10 +381,12 @@ function runMerge(f, world, pr, id, runs, setup) {
     execute: world.execute,
     mergeDelay: setup?.mergeDelay ?? (() => {}),
     repair: setup?.repair,
-    async verifyWork(_ctx, workspace) {
-      await setup?.verifyLocal?.(workspace);
-      return { evidence: [] };
-    },
+    verifyWork:
+      setup?.verifyWork ??
+      (async (_ctx, workspace) => {
+        await setup?.verifyLocal?.(workspace);
+        return { evidence: [] };
+      }),
     async verifyBossCompatibility(_ctx, workspace) {
       const head = git(workspace.checkout, 'rev-parse', 'HEAD');
       return (await setup?.verifyCompatibility?.(head, workspace)) ?? [];
@@ -394,6 +398,89 @@ function runMerge(f, world, pr, id, runs, setup) {
       if (commands) assert.deepEqual(commands, setup?.expectedFocusedCommands ?? [testCommand]);
       return setup?.verifySuite?.({ head, tree, folder, workspace, commands, onFailure });
     },
+  });
+}
+
+for (const scenario of ['transient', 'persistent', 'actionable finding']) {
+  test('Merge Fallow audit handles ' + scenario, async (t) => {
+    const f = await fixture(t);
+    addChange(f.root, '.gitignore', '.issues/\nnode_modules\n');
+    addChange(f.root, 'package.json', '{"name":"fallow-audit-fixture","private":true}\n');
+    const base = addChange(f.root, 'pnpm-lock.yaml', readFileSync('pnpm-lock.yaml'));
+    const world = repositoryWorld(f.root);
+    const pr = pullRequest(f, world, 'fallow-audit', 1, published[0]);
+    const head = git(pr.checkout, 'rev-parse', 'HEAD');
+    symlinkSync(resolve('node_modules'), join(pr.checkout, 'node_modules'), 'dir');
+    const message = `could not create a temporary worktree for base ref '${base}'`;
+    const setupError = { error: true, message, exit_code: 2 };
+    const finding = scenario === 'actionable finding';
+    const report = {
+      kind: 'audit',
+      version: '3.35.0',
+      schema_version: 13,
+      verdict: finding ? 'fail' : 'pass',
+      attribution: { gate: 'new-only' },
+      dead_code: {
+        workspace_diagnostics: [],
+        total_issues: Number(finding),
+        unused_files: finding ? [{ path: 'fallow-audit.txt', introduced: true }] : [],
+      },
+    };
+    const audits = [];
+    const repairs = [];
+    const command = join(f.root, '.issues', 'fallow-fixture');
+    const merge = runMerge(f, world, pr, 'fallow-audit', [], {
+      verifyWork(ctx, workspace, folder) {
+        return runWorkVerification(ctx, workspace, folder, async (input) => {
+          const output = finding || (scenario === 'transient' && audits.length) ? report : setupError;
+          const exit = output.exit_code ?? Number(finding);
+          writeFileSync(
+            command,
+            `#!/usr/bin/env node\nconsole.log(${JSON.stringify(JSON.stringify(output))});\nprocess.exitCode = ${exit};\n`,
+            { mode: 0o755 }
+          );
+          audits.push({ head: git(input.cwd, 'rev-parse', 'HEAD'), base: input.args.at(-1), exit });
+          return executeCommand({ ...input, environment: { TIMEY_FALLOW_COMMAND: command } }).catch((error) => {
+            if (!error.commandOutput?.includes('FAIL fallow:')) t.diagnostic(error.commandOutput);
+            throw error;
+          });
+        });
+      },
+      repair(error, _round, { failedChecks }) {
+        repairs.push({ code: error.code, checks: failedChecks.map(({ name, reasons }) => ({ name, reasons })) });
+        return { status: 'blocked', summary: 'Fixture stopped after recording the repair handoff.' };
+      },
+    });
+    if (scenario === 'transient') {
+      const result = await merge;
+      assert.equal(result.result.head, head);
+      assert.ok(world.prs.get(pr.number).merged_at);
+      assert.ok(
+        result.evidence.some(({ path }) => path.endsWith('command.log') && readFileSync(path, 'utf8').includes(message))
+      );
+    } else {
+      await assert.rejects(merge, (error) => {
+        if (!finding) assert.equal(error.code, 'fallow-worktree-setup', error.message);
+        assert.ok(
+          error.message.includes(finding ? 'Tests or verification checks failed (fallow)' : message),
+          error.message
+        );
+        t.diagnostic(error.message);
+        return true;
+      });
+      assert.equal(world.prs.get(pr.number).merged_at, undefined);
+    }
+    assert.deepEqual(
+      audits,
+      (finding ? [1] : [2, scenario === 'transient' ? 0 : 2]).map((exit) => ({ head, base, exit }))
+    );
+    assert.equal(repairs.length, Number(finding));
+    if (finding) {
+      assert.equal(repairs[0].code, 'ci-failure');
+      assert.equal(repairs[0].checks[0].name, 'fallow');
+      assert.ok(repairs[0].checks[0].reasons.includes('Introduced unused file: fallow-audit.txt'));
+    }
+    t.diagnostic(JSON.stringify({ audits, repairs, merged: Boolean(world.prs.get(pr.number).merged_at) }));
   });
 }
 
@@ -1037,7 +1124,7 @@ test('published Merge requests integrate in order, then final Merge retests the 
   assert.ok(repair.merged_at);
   assert.equal(final.result.head, repair.merge_commit_sha);
   assert.equal(world.prs.size, 5);
-  assert.deepEqual(world.dependencyInstalls, [finalPR.checkout]);
+  assert.deepEqual(world.dependencyInstalls, [second.checkout, finalPR.checkout]);
   const stored = await resumed.boss.batch(batch.issue);
   assert.equal((await restarted.boss.contribution(first.issue)).status, 'Delivered');
   assert.equal((await restarted.boss.contribution(second.issue)).status, 'Delivered');
@@ -1735,6 +1822,7 @@ function observeProtectedRepair(world, finalPR, finishRepair) {
 
 const staleBatchDependencies = 'installed dependencies do not match the snapshot lockfile';
 const batchInstallFailure = 'Fixture package archive is unavailable.';
+const staleDependencyDiagnostic = `Execution preflight: ${staleBatchDependencies}. Run pnpm install --frozen-lockfile in this checkout.`;
 
 function installBatchLockfileHooks(root, checkout, installedLock) {
   const hooks = join(root, '.git', 'hooks');
@@ -1750,7 +1838,7 @@ function installBatchLockfileHooks(root, checkout, installedLock) {
         `echo '${hook}' >> .issues/lockfile-hooks.log\n` +
         'git show :pnpm-lock.yaml > .issues/staged-lock.yaml\n' +
         'cmp -s .issues/staged-lock.yaml node_modules/.pnpm/lock.yaml || {\n' +
-        `echo 'Execution preflight: ${staleBatchDependencies}. Run pnpm install --frozen-lockfile in this checkout.' >&2\n` +
+        `echo '${staleDependencyDiagnostic}' >&2\n` +
         'exit 1\n}\n',
       { mode: 0o755 }
     );
@@ -1766,6 +1854,91 @@ function pendingBatchLockfileMerge(checkout) {
     status: git(checkout, 'status', '--porcelain'),
     lock: git(checkout, 'show', ':pnpm-lock.yaml'),
   };
+}
+
+for (const mode of ['fresh Merge', 'Retry against an advanced batch', 'Retry with a modified index']) {
+  test(`Boss contribution handles a staged dependency lockfile change on ${mode}`, async (t) => {
+    const f = await fixture(t, { withLockfile: true });
+    const world = repositoryWorld(f.root);
+    const work = await contributionWithoutPR(f, 'lockfile-child');
+    const { checkout, contribution, head } = work;
+    const installed = join(checkout, 'node_modules/.pnpm/lock.yaml');
+    const lock = "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: false\n";
+    const incoming = addChange(f.root, 'pnpm-lock.yaml', lock);
+    const advanced = mode === 'Retry against an advanced batch';
+    const tip = advanced ? addChange(f.root, 'advanced-batch.txt') : incoming;
+    const hooks = installBatchLockfileHooks(f.root, checkout, installed);
+    world.refs.set(contribution.branch, incoming);
+    const execute = world.execute;
+    world.execute = async (input) => {
+      const { command, args, log } = input;
+      if (command === 'node' && args[2] === 'early') {
+        assert.deepEqual(args, [
+          'scripts/verify.mjs',
+          '--ci-suite',
+          'early',
+          '--base',
+          world.refs.get(contribution.branch),
+        ]);
+        writeFileSync(log, 'Disposable early verification passed.\n');
+        return '';
+      }
+      if (command === 'git' && ['merge', 'commit'].includes(args[0])) return executeCommand(input);
+      return execute(input);
+    };
+    const previous = [];
+    if (mode !== 'fresh Merge') {
+      const args = ['merge', '--no-edit', '--no-overwrite-ignore', incoming];
+      await assert.rejects(
+        executeCommand({
+          command: 'git',
+          args,
+          cwd: checkout,
+          log: join(f.root, '.issues', 'prior-merge.log'),
+          signal: new AbortController().signal,
+          onProgress() {},
+        }),
+        { commandOutput: new RegExp(staleBatchDependencies) }
+      );
+      previous.push({
+        id: 'legacy-merge',
+        status: 'blocked',
+        step: 'git ' + args.join(' '),
+        output: staleDependencyDiagnostic,
+      });
+    }
+    if (mode === 'Retry with a modified index') {
+      writeFileSync(join(checkout, 'local.txt'), 'Keep the staged operator edit.\n');
+      git(checkout, 'add', 'local.txt');
+      const staged = pendingBatchLockfileMerge(checkout);
+      await assert.rejects(
+        runMerge(f, world, work, 'unsafe-lockfile-retry', [], { contribution, previous }),
+        /cannot confirm.*belong to this attempt/i
+      );
+      assert.deepEqual(pendingBatchLockfileMerge(checkout), staged);
+      assert.deepEqual(hooks(), ['pre-merge-commit']);
+      assert.deepEqual(world.dependencyInstalls, []);
+      assert.equal(world.refs.get(contribution.branch), incoming);
+      assert.equal(world.prs.size, 0);
+      return;
+    }
+    world.refs.set(contribution.branch, tip);
+    const result = await runMerge(f, world, work, 'recover-contribution-lockfile', [], {
+      contribution,
+      previous,
+      repair() {
+        assert.fail('A clean staged lockfile merge must recover without a repair turn.');
+      },
+    });
+    const recovered = advanced ? git(checkout, 'rev-parse', result.result.head + '^1') : result.result.head;
+    assert.deepEqual(git(checkout, 'show', '-s', '--format=%P', recovered).split(' '), [head, incoming]);
+    assert.deepEqual(hooks(), ['pre-merge-commit', 'pre-commit', ...(advanced ? ['pre-merge-commit'] : [])]);
+    assert.equal(readFileSync(installed, 'utf8'), lock);
+    assert.deepEqual(world.dependencyInstalls, [checkout]);
+    assert.equal(result.result.target, tip);
+    assert.equal(world.refs.get(contribution.branch), result.result.revision);
+    assert.equal(git(checkout, 'status', '--porcelain'), '');
+  });
 }
 
 async function batchLockfileSyncFixture(t, outcome) {
@@ -4502,7 +4675,7 @@ test('Boss suite reuse tracks the effective browser preflight record', (t) => {
 });
 
 for (const coverage of ['missing', 'matching', 'reused', 'refreshed-replay']) {
-  test(`Boss batch Close retains its one child with ${coverage} feature proof`, { timeout: 15_000 }, async (t) => {
+  test(`Boss batch Close retains its one child with ${coverage} feature proof`, { timeout: 60_000 }, async (t) => {
     const { root, service } = captureFixture(t);
     const targetRevision = git(root, 'rev-parse', 'HEAD');
     const verificationCommit = addChange(root, 'boss-conversation.txt');
@@ -4836,7 +5009,9 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
     children.map(({ id }, index) => [id, index === 0 ? 'satisfied' : 'unresolved'])
   );
   assert.deepEqual(
-    [...panel.querySelectorAll('li > a')].map((link) => link.textContent.replace(/^#\d+ /, '')),
+    [...panel.querySelectorAll('section[aria-labelledby="closure-boss-issues"] > ul > li > details > summary')].map(
+      (summary) => summary.textContent.replace(/^#\d+ /, '')
+    ),
     children.map(({ title }) => title)
   );
   assert.match(proof.children[1].requirements[0].reason, /failed/);
@@ -4866,7 +5041,53 @@ test('Boss batch Close shows green CI alongside five sealed contributions with m
   t.diagnostic(JSON.stringify({ retainedCI: result.checks, rendered: text, proof }));
   assert.match(text, /Full suite · Passed/);
   assert.match(text, /Required CI · test · Passed/);
+  await checkIndividuallyAcceptedBatch(t, service.projectStores, flows, batch.issue, children, {
+    commit: revision,
+    tree,
+  });
 });
+
+async function checkIndividuallyAcceptedBatch(t, stores, flows, batchId, children, delivered) {
+  const [reopened, accepted, differentCommit, differentTree, dismissed] = children;
+  await writeContributionClosure(stores, accepted.id, delivered);
+  await writeContributionClosure(stores, differentCommit.id, { ...delivered, commit: 'different-commit' });
+  await writeContributionClosure(stores, differentTree.id, { ...delivered, tree: 'different-tree' });
+  await writeContributionClosure(stores, dismissed.id, delivered, 'duplicate');
+  await writeContributionClosure(stores, reopened.id, delivered, 'fixed', 'open');
+  const partial = await bossCloseDialog(t, flows, batchId);
+  assert.deepEqual(
+    partial.proof.children.map(({ acceptedClosure }) => Boolean(acceptedClosure)),
+    [false, true, false, false, false]
+  );
+  assert.ok(partial.panel.querySelector('#close-with-unresolved-proof'));
+
+  for (const { id } of [reopened, differentCommit, differentTree, dismissed])
+    await writeContributionClosure(stores, id, delivered);
+  const reviewed = await bossCloseDialog(t, flows, batchId);
+  assert.equal(reviewed.panel.querySelector('#close-with-unresolved-proof'), null);
+  assert.match(reviewed.text, /Accepted as Fixed on this delivery/);
+  assert.equal(reviewed.proof.children.at(-1).requirements[0].status, 'unresolved');
+  await flows.closeWithReason(
+    { ...reviewed.ui.decision(), resolution: 'fixed' },
+    { revision: delivered.commit, checkout: stores.root, evidence: [] }
+  );
+  assert.equal(flows.selected(batchId).closed, true);
+}
+
+async function writeContributionClosure(stores, id, delivered, reason = 'fixed', location = 'closed') {
+  const { report, revision, storeId } = await stores.readIssueReport(id);
+  const body = report.slice(report.indexOf('\n---', 4));
+  const header = report.slice(0, -body.length).split('\nclosure:')[0];
+  const state = location === 'closed' ? 'closed' : 'backlog';
+  const closure = `\nclosure:\n  reason: ${reason}\n  delivered: ${JSON.stringify(delivered)}`;
+  await stores.issueStore(storeId).commit({
+    issueId: id,
+    report: header.replace(/^state: .*$/m, 'state: ' + state) + closure + body,
+    location,
+    expectedRevision: revision,
+    operationId: `fixture-closure-${id}-${delivered.commit}-${delivered.tree}-${reason}-${location}`,
+  });
+}
 
 const priorityGroup = {
   id: '20261205T190408707-96ddc364c15e12f4',

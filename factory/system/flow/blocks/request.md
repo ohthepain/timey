@@ -29,29 +29,29 @@ Keep all work inside the saved issue checkout. Preserve unrelated changes. Repor
 
 # Details
 
-| Key                 | Source   | Label                    | Type      | Options                           | Default |
-| ------------------- | -------- | ------------------------ | --------- | --------------------------------- | ------- |
-| wording             | editable | Your words               | long text |                                   |         |
-| type                | derived  | Issue type               | choice    | ["bug","feature","investigation"] |         |
-| goal                | derived  | Expected behavior        | long text |                                   |         |
-| requestedProof      | derived  | Requested proof          | long text |                                   |         |
-| knownFacts          | derived  | Known facts              | long text |                                   |         |
-| unconfirmedClaims   | derived  | Unconfirmed observations | long text |                                   |         |
-| diagnosticQuestions | derived  | Diagnostic questions     | long text |                                   |         |
-| openQuestions       | derived  | Open questions           | long text |                                   |         |
-| constraints         | derived  | Constraints              | long text |                                   |         |
+| Key                 | Source   | Label                    | Type      | Options                                        | Default |
+| ------------------- | -------- | ------------------------ | --------- | ---------------------------------------------- | ------- |
+| wording             | editable | Your words               | long text |                                                |         |
+| type                | derived  | Issue type               | choice    | ["bug","feature","investigation","boss-batch"] |         |
+| goal                | derived  | Expected behavior        | long text |                                                |         |
+| requestedProof      | derived  | Requested proof          | long text |                                                |         |
+| knownFacts          | derived  | Known facts              | long text |                                                |         |
+| unconfirmedClaims   | derived  | Unconfirmed observations | long text |                                                |         |
+| diagnosticQuestions | derived  | Diagnostic questions     | long text |                                                |         |
+| openQuestions       | derived  | Open questions           | long text |                                                |         |
+| constraints         | derived  | Constraints              | long text |                                                |         |
 
 # Artifacts
 
-| Key                 | Kind  | Label                    | Type      | Options                           |
-| ------------------- | ----- | ------------------------ | --------- | --------------------------------- |
-| type                | value | Issue type               | choice    | ["bug","feature","investigation"] |
-| goal                | value | Goal                     | long text |                                   |
-| requestedProof      | value | Requested proof          | long text |                                   |
-| knownFacts          | value | Known facts              | long text |                                   |
-| unconfirmedClaims   | value | Unconfirmed observations | long text |                                   |
-| diagnosticQuestions | value | Diagnostic questions     | long text |                                   |
-| openQuestions       | value | Open questions           | long text |                                   |
-| constraints         | value | Constraints              | long text |                                   |
-| wording             | value | Original wording         | long text |                                   |
-| response            | file  | Block response           | file      |                                   |
+| Key                 | Kind  | Label                    | Type      | Options                                        |
+| ------------------- | ----- | ------------------------ | --------- | ---------------------------------------------- |
+| type                | value | Issue type               | choice    | ["bug","feature","investigation","boss-batch"] |
+| goal                | value | Goal                     | long text |                                                |
+| requestedProof      | value | Requested proof          | long text |                                                |
+| knownFacts          | value | Known facts              | long text |                                                |
+| unconfirmedClaims   | value | Unconfirmed observations | long text |                                                |
+| diagnosticQuestions | value | Diagnostic questions     | long text |                                                |
+| openQuestions       | value | Open questions           | long text |                                                |
+| constraints         | value | Constraints              | long text |                                                |
+| wording             | value | Original wording         | long text |                                                |
+| response            | file  | Block response           | file      |                                                |

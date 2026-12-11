@@ -60,8 +60,9 @@ export async function closeFeatureProofBrowserCheck({ page, project, service, ou
     const flow = service.flows.read(service.flows.selected(id));
     flow.merged = { pr: 91, head, revision: head, url: 'https://github.com/test/fixture/pull/91', deliveryReceipt };
     const dialog = await openClose(page, service, flow);
+    const revisionText = await inspectRevisionProof(dialog, { head, tree, replay: focusedReplays[0] });
     const rendered = await inspectProof(page, dialog, { head: sourceHead, tree, file, expectedReplay });
-    observations[name] = { receipt: deliveryReceipt, focusedReplays, ...rendered };
+    observations[name] = { receipt: deliveryReceipt, focusedReplays, revisionText, ...rendered };
     if (name === 'absent') await screenshot('close-feature-proof');
     await dialog.locator('#cancel-issue-closure').click();
   }
@@ -124,15 +125,8 @@ async function inspectBossChildProof({ page, service, project, folder, screensho
     deliveryReceipt,
   };
   const dialog = await openClose(page, service, flow);
-  const child = dialog
-    .getByRole('listitem')
-    .filter({ has: page.getByRole('link', { name: 'Recheck child behavior' }) });
-  const text = await child.last().innerText();
-  for (const expected of [tested.commit, tested.tree, attemptId, command.join(' '), 'Outstanding proof'])
-    assert.ok(text.includes(expected), expected);
-  const deliveryText = await dialog.getByRole('heading', { name: 'Delivery revisions' }).locator('..').innerText();
-  for (const expected of [tested.commit, tested.tree, delivered.commit, delivered.tree])
-    assert.ok(deliveryText.includes(expected), expected);
+  const text = await inspectIntegratedIssue(dialog, retained.label, [tested.commit, tested.tree, attemptId]);
+  const deliveryText = await inspectBossRevisions(dialog, tested, delivered);
   const hrefs = {};
   for (const name of ['Contribution receipt', 'Batch delivery receipt', retained.label]) {
     hrefs[name] = await dialog.getByRole('link', { name, exact: true }).getAttribute('href');
@@ -142,6 +136,35 @@ async function inspectBossChildProof({ page, service, project, folder, screensho
   await screenshot('close-boss-child-proof');
   await dialog.locator('#cancel-issue-closure').click();
   return { id, contributionId, childId, tested, delivered, text, deliveryText, hrefs };
+}
+
+async function inspectIntegratedIssue(dialog, logLabel, identity) {
+  const integrated = proofSection(dialog, 'Integrated issues');
+  const contribution = integrated.locator('summary').filter({ hasText: 'Group contribution' });
+  const child = integrated.locator('summary').filter({ hasText: 'Recheck child behavior' });
+  await contribution.waitFor();
+  assert.equal(await child.isVisible(), false);
+  assert.equal(await integrated.getByRole('link', { name: 'Contribution receipt' }).isVisible(), false);
+  await contribution.click();
+  assert.equal(await integrated.getByRole('link', { name: 'Contribution receipt' }).isVisible(), true);
+  assert.equal(await child.isVisible(), true);
+  assert.equal(await integrated.getByRole('link', { name: logLabel }).isVisible(), false);
+  await child.click();
+  const text = await child.locator('..').innerText();
+  for (const expected of [...identity, command.join(' '), 'Outstanding proof'])
+    assert.ok(text.includes(expected), expected);
+  return text;
+}
+
+async function inspectBossRevisions(dialog, tested, delivered) {
+  const delivery = proofSection(dialog, 'Delivery revisions');
+  for (const role of [/Batch candidate/, /Delivered revision/]) {
+    await delivery.locator('summary').filter({ hasText: role }).click();
+  }
+  const deliveryText = await delivery.innerText();
+  for (const expected of [tested.commit, tested.tree, delivered.commit, delivered.tree])
+    assert.ok(deliveryText.includes(expected), expected);
+  return deliveryText;
 }
 
 async function openClose(page, service, flow) {
@@ -189,24 +212,57 @@ function portableObservations(output, observations) {
   );
 }
 
+function proofSection(dialog, name) {
+  return dialog.getByRole('heading', { name, exact: true }).locator('..');
+}
+
+async function inspectRevisionProof(dialog, { head, tree, replay }) {
+  const delivery = proofSection(dialog, 'Delivery revisions');
+  const delivered = delivery.locator('summary').filter({ hasText: 'Delivered revision' });
+  await delivered.waitFor();
+  assert.match(await delivery.innerText(), /Later observed checkout.*No verification rerun/);
+  assert.equal((await delivery.innerText()).includes(tree), false);
+  await delivered.press('Enter');
+  assert.ok((await delivered.locator('..').innerText()).includes(tree));
+
+  if (replay) {
+    const { candidate: source, log } = replay;
+    const matchedDelivery = source.head === head && source.tree === tree;
+    const revision = matchedDelivery ? delivered.locator('..') : await openEvidenceSource(delivery, delivered, source);
+    const evidence = revision.getByText('Evidence by revision', { exact: true });
+    const logLink = revision.getByRole('link', { name: log.label });
+    assert.equal(await logLink.isVisible(), false);
+    await evidence.click();
+    assert.equal(await logLink.isVisible(), true);
+    assert.match(await evidence.locator('..').innerText(), /Focused command/);
+  }
+  return delivery.innerText();
+}
+
+async function openEvidenceSource(delivery, delivered, source) {
+  assert.equal((await delivered.locator('..').textContent()).includes('Focused command'), false);
+  const summary = delivery.locator('summary').filter({ hasText: 'Evidence source revision' });
+  await summary.click();
+  const revision = summary.locator('..');
+  const text = await revision.innerText();
+  for (const identity of [source.head, source.tree]) assert.ok(text.includes(identity), identity);
+  return revision;
+}
+
 async function inspectProof(page, dialog, { head, tree, file, expectedReplay }) {
-  const section = (name) => dialog.locator('section').filter({ has: page.getByRole('heading', { name }) });
-  const revisionText = await section('Delivery revisions').innerText({ timeout: 5000 });
-  assert.ok(revisionText.includes(tree));
-  assert.match(revisionText, /Later observed checkout.*No verification rerun/);
-  const work = section('Retained Work proof');
+  const work = proofSection(dialog, 'Retained Work proof');
   const workText = await work.innerText({ timeout: 5000 });
   for (const text of ['Passed', command.join(' '), attemptId, head, tree]) assert.ok(workText.includes(text), text);
-  const replayText = await section('Merge replay').innerText();
+  const replayText = await proofSection(dialog, 'Merge replay').innerText();
   assert.ok(replayText.includes(command.join(' ')));
   assert.match(replayText, expectedReplay);
   assert.equal((await dialog.innerText()).includes('Feature replay passed'), expectedReplay.test('Passed'));
-  const hostedText = await section('Outstanding hosted proof').innerText();
+  const hostedText = await proofSection(dialog, 'Outstanding hosted proof').innerText();
   assert.ok(hostedText.includes(hosted));
   assert.match(hostedText, /Missing/);
   const href = await work.getByRole('link', { name: file.label }).getAttribute('href');
   const response = await page.request.get(href);
   assert.equal(response.status(), 200);
   assert.equal((await response.json()).content, workLog);
-  return { revisionText, workText, replayText, hostedText, href, workLog };
+  return { workText, replayText, hostedText, href, workLog };
 }

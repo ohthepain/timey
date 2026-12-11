@@ -118,6 +118,42 @@ async function setProvider(view, id, active) {
   assert.equal(await checkbox.isChecked(), active);
 }
 
+async function checkAntigravityControls(page, project, google) {
+  const command = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+  const requests = [];
+  const removeAction = await fixtureRoute(page, '**/api/ai-provider-action', async (route) => {
+    const { provider, action } = route.request().postDataJSON();
+    assert.equal(provider, 'google');
+    requests.push(action);
+    const step = ['install', 'installing', 'ready'][requests.length - 1];
+    const message = {
+      install: 'Antigravity CLI is not installed.',
+      installing: 'Installation opened in Terminal.',
+      ready: 'Antigravity CLI passed its version check.',
+    }[step];
+    const setup = { agent: 'Antigravity CLI', step, command, canInstall: step === 'install', message };
+    observeProvider(project, 'google', { antigravitySetup: setup });
+    await route.fulfill({ json: { setup, message } });
+  });
+  try {
+    const test = google.getByRole('button', { name: 'Test Antigravity CLI' });
+    const install = google.getByRole('button', { name: 'Install Antigravity CLI' });
+    assert.equal(await install.count(), 0);
+    await test.click();
+    await install.waitFor();
+    assert.deepEqual(requests, ['test-antigravity']);
+    await google.getByText(command, { exact: true }).waitFor();
+    await install.click();
+    await google.getByText('Installation opened in Terminal.', { exact: true }).waitFor();
+    await test.click();
+    await google.getByText('Antigravity CLI passed its version check.', { exact: true }).waitFor();
+    assert.equal(await install.count(), 0);
+    assert.deepEqual(requests, ['test-antigravity', 'install-antigravity', 'test-antigravity']);
+  } finally {
+    await removeAction();
+  }
+}
+
 async function checkWorkspace(page, view, screenshot) {
   await page.goto('/?projectTab=home');
   const project = page.locator('#app');
@@ -266,6 +302,7 @@ async function checkProviderDisable({ page, project, view, screenshot }) {
 export async function providerSettingsBrowserChecks({ page, project, screenshot, output, candidate }) {
   const path = providerConfigPath(project),
     previous = existsSync(path) ? readFileSync(path) : null;
+  const neon = 'google:antigravity/gemini-4-neon-high';
   initializeFolderSettings(project);
   rmSync(path, { force: true });
   const fresh = initializeProviderConfig(project);
@@ -300,6 +337,7 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
       models: [
         { id: 'google:pro', name: 'Gemini Pro' },
         { id: 'google:flash', name: 'Gemini Flash' },
+        { id: neon, name: 'Gemini 4 Neon (High) · Antigravity' },
       ],
       quota: { windows: [{ remainingPercent: 5, checkedAt: Date.now() }] },
     });
@@ -317,23 +355,34 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
     assert.equal(await google.locator('input[name="disable:google"]').inputValue(), '2');
     assert.equal(await google.locator('input[name="enabled:google:flash"]').isChecked(), false);
     assert.equal(await dialog.locator('[data-provider="anthropic"] [data-provider-action="setup"]').count(), 1);
+    const openAi = dialog.locator('[data-provider="codex"]');
+    const projectApiKey = openAi.getByRole('checkbox', { name: /Use project API key when available/ });
+    assert.equal(await projectApiKey.isChecked(), true);
+    assert.match(await openAi.innerText(), /API-key sessions cannot report your ChatGPT quota/);
+    await projectApiKey.uncheck();
     await google.locator('input[name="enabled:google:pro"]').check();
+    await google.getByRole('checkbox', { name: /Gemini 4 Neon \(High\)/ }).check();
     await dialog.locator('[data-settings-page="issues"]').click();
     await page.locator('[data-unsaved-choice="cancel"]').click();
     assert.equal(await google.locator('input[name="enabled:google:pro"]').isChecked(), true);
     await dialog.locator('[data-settings-form] button[type="submit"]').click();
     await dialog.getByText('Saved', { exact: true }).waitFor();
-    assert.deepEqual(readProviderConfig(project).providers.google.enabled, ['google:pro']);
+    assert.equal(readProviderConfig(project).providers.codex.useProjectApiKey, false);
+    assert.match(await openAi.innerText(), /Saved sign-in choice: Codex CLI sign-in/);
+    assert.deepEqual(readProviderConfig(project).providers.google.enabled, ['google:pro', neon]);
     assert.deepEqual(
       providerModelChoices(project).map((entry) => entry.value),
-      ['google:pro']
+      ['google:pro', neon]
     );
     await screenshot('factory-providers-desktop');
     await dialog.locator('[data-settings-page="issues"]').click();
     await dialog.locator('select[name="model"] option[value="google:pro"]').waitFor({ state: 'attached' });
+    await dialog.locator(`select[name="model"] option[value="${neon}"]`).waitFor({ state: 'attached' });
     assert.equal(await dialog.locator('select[name="model"] option[value="google:flash"]').count(), 0);
     await dialog.locator('[data-settings-page="providers"]').click();
     await google.locator('input[name="enabled:google:pro"]').waitFor();
+    assert.equal(await projectApiKey.isChecked(), false);
+    await checkAntigravityControls(page, project, google);
     await setupGuidanceScroll({ page, project, screenshot, id: 'anthropic' });
     await setupGuidanceScroll({ page, project, screenshot, id: 'google' });
     await page.setViewportSize({ width: 390, height: 844 });

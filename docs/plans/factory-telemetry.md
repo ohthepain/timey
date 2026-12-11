@@ -2,7 +2,7 @@
 
 Factory starts recording when its live server starts with a dedicated PostgreSQL
 connection. Set `FACTORY_METRICS_DB_URL` to use an explicit connection. Otherwise
-Factory uses the PostgreSQL Coordination store, or `FACTORY_ISSUES_DB_URL` if
+Factory uses the PostgreSQL Coordination store, or `FACTORY_STORAGE_POSTGRES_URL` if
 configured. Runners need to share the database and the project identity from
 the store registry. In local mode they can use the same GitHub origin instead.
 An unidentified local project uses its own checkout identity. Factory uses

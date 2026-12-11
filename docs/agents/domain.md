@@ -24,8 +24,8 @@ definitions in the glossary; link between them instead of repeating content.
 
 ## Required checks before handoff
 
-Leave the changed-file format check in [the agent guide](../../AGENTS.md) passing
-after the last edit, including on the exact staged snapshot before committing.
+Run the formatting check in [the agent guide](../../AGENTS.md) after the last
+edit. The Git pre-commit hook checks the exact staged snapshot.
 Fix Fallow findings as part of the implementation.
 
 Run the strict Fallow step audit against the commit recorded at the start of

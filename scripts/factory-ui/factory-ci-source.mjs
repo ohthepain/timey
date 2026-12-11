@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { StrategyProvider } from './strategy-provider.mjs';
+import { readProjectGitSettings } from './project-git-settings.mjs';
 
 const artifactShape = z.object({
   version: z.literal(1),
@@ -173,9 +174,8 @@ export async function importGitHubTestResults(store, provider, since, now = Date
 }
 
 export function githubTestProvider(root) {
-  const path = join(root, '.issues', 'issue-delivery-config.json');
-  if (!existsSync(path)) return null;
-  const config = JSON.parse(readFileSync(path, 'utf8'));
+  const config = readProjectGitSettings(root);
+  if (!config) return null;
   return config.provider === 'github' && /^[\w.-]+\/[\w.-]+$/.test(config.repository)
     ? new StrategyProvider(root, config)
     : null;

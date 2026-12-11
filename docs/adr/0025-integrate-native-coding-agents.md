@@ -4,7 +4,7 @@ status: accepted
 
 # Integrate native coding agents
 
-For Anthropic and Google support, run the installed Claude Code and Gemini CLI
+For Anthropic and Google support, run the installed Claude Code, Gemini CLI, and Antigravity CLI
 agents with their own supported authentication, billing, tools, and conversations.
 This preserves existing subscription access and avoids building another coding
 agent loop around model APIs. Timey adapts their execution into its chats and
@@ -18,6 +18,8 @@ dispatch. These requirements must be demonstrated for each integration.
 Each conversation remains with the agent that created it. An explicit provider
 change starts a fresh conversation with a handoff summary and retains the original
 history. Failures never silently select another provider, model, or billing method.
+Gemini CLI and Antigravity CLI share the Google provider settings and have separate
+model and conversation identities. Switching between them follows the same handoff.
 
 The user agreed to these choices during the
 [design interview](../plans/anthropic-google-model-support.md) and confirmed shared

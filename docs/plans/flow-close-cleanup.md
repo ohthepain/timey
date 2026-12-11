@@ -11,6 +11,9 @@ Agreed design for the Factory issue flow.
   decision. The dialog is ready without discovering cleanup resources. Cleanup
   attempts to remove the eligible worktree for every closure reason. Manual
   Close waits for active work to finish or be stopped explicitly.
+- For a GitHub-backed issue, Factory verifies its run claim before recording
+  closure on either side. If another run owns the claim, Close leaves the
+  issue open. Factory keeps its claim through Retro and Cleanup.
 - Submitting Close dismisses the confirmation dialog while Factory saves the
   decision, so you can navigate and queue other issues during that save.
   Another Close on the same page waits until that request finishes. If Flow

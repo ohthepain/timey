@@ -21,6 +21,7 @@ import {
   requireMergeObservation,
 } from './issue-delivery-policy.mjs';
 import { GitHubDeliveryProvider } from './issue-delivery-provider.mjs';
+import { readProjectGitSettings } from './factory-ui/project-git-settings.mjs';
 
 export class IssueDelivery {
   constructor(root, options = {}) {
@@ -36,12 +37,11 @@ export class IssueDelivery {
     const queue = readQueue(this.root),
       issue = queue.issues.find((i) => i.id === issueId);
     requireThat(issue, 'Select an existing issue.');
-    const configPath = join(this.root, '.issues/issue-delivery-config.json');
+    const config = readProjectGitSettings(this.root);
     requireThat(
-      existsSync(configPath),
-      'Pull request settings are missing. Choose a target branch in this issue to save them and continue.'
+      config?.target,
+      'Pull request settings are missing. Set the default PR target in Project Settings → Git.'
     );
-    const config = readJson(configPath);
     requireThat(
       config.provider === 'github' && /^[\w.-]+\/[\w.-]+$/.test(config.repository),
       'Configure an explicit GitHub repository.'

@@ -59,8 +59,8 @@ Set `github_repository: OWNER/REPOSITORY` in a folder's `folder.md` and explain
 the source in the Markdown body. Give each folder its own stable ID. A project
 can have several GitHub-backed folders. Its default issue folder stays local.
 
-On the Factory server, sign in with `gh auth login --hostname github.com` or
-set `GH_TOKEN`. Use an account with permission to read and write issues in the
+In the owning project's private environment, set `FACTORY_GITHUB_ISSUES_TOKEN`
+for an account with permission to read and write issues in the
 configured repositories. Deletion also requires GitHub's repository and
 account permissions for deleting issues. Use a repository owner, member, or
 collaborator account when moving Factory records to GitHub so Factory can

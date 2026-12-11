@@ -117,11 +117,32 @@ verify that it holds the lock. Factory retries reopening the same conversation
 for about 90 seconds before asking for an explicit Retry. Stop cancels the wait.
 Only a successful reopen and an idle thread allow the saved message to start.
 
+## Review retros
+
+The Home shortcut creates a new chat with an unsent draft. Edit its focus to
+review Investigations. Each review covers one issue type focus across every
+project issue folder.
+
+The read-only `retro_review` tool returns open issues in that focus. Discuss
+reads their scope and groups issues that share work. The tool ranks those groups
+by their number of overlaps, selects the newest idle Retro issue awaiting
+approval from each group, and returns up to five. When groups have the same
+number of overlaps, the newest selected issue ranks first.
+
+Discuss presents the shortlist and proposed edits, closures, deletions, and
+approvals. Revise the proposal before authorizing changes. Discuss folds the
+agreed scope into the shortlisted issues and edits partially absorbed issues to
+keep their remaining scope open. It preserves the wording of fully absorbed
+issues and closes them as Duplicate before archiving them. Investigations use
+direct Archive. Factory asks you to confirm permanent deletion separately. Factory
+approval makes the agreed shortlisted issues eligible to start.
+
 ## Message editing and retries
 
 - Queued messages can be edited or removed before execution. An explicit save can
   change their text, attachments, model, effort, and skills. Editing a queued
-  message leaves the current response running.
+  message leaves any active response running. If the queue entry starts or is
+  removed during the edit, the composer keeps the text as a draft for a new message.
 - Edit on a sent message copies it to the composer. Sending the revision creates
   a new follow-up message and preserves the original history. Editing does not
   undo file changes or completed commands, and creates no history branches.

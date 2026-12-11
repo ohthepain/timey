@@ -58,6 +58,7 @@ function isChatRequest(path, input) {
 }
 function allowedWhilePaused(phase, path, input) {
   if (finishing.has(path)) return true;
+  if (path === '/api/flow-action' && input.action === 'destination-branches') return true;
   return phase === 'paused' && isChatRequest(path, input);
 }
 
@@ -152,7 +153,8 @@ export function serverControl(service, restart) {
   }
   function pauseForDeployment() {
     requireThat(service.reviewMode !== 'preview', 'Drain Factory from the live server.');
-    requireThat(!restartPhase(), 'Another server restart is already in progress.');
+    const phase = restartPhase();
+    requireThat(!phase || phase === 'deployment', 'Another server restart is already in progress.');
     service.ownServer();
     localPhase = 'deployment';
     service.flowChanges?.notify('actions');

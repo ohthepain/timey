@@ -480,6 +480,11 @@ test('a single-run master closes without accepting its child’s outstanding liv
     child.closure.proof.requirements.map(({ check, status }) => ({ check, status })),
     [{ check, status: 'unresolved' }]
   );
+  const childView = await flows.view(childId);
+  assert.deepEqual(
+    childView.masterRun.child.requirements.map(({ check, status }) => ({ check, status })),
+    [{ check, status: 'unresolved' }]
+  );
   assert.match(panel.textContent, /Child issue/);
   assert.ok(panel.textContent.includes(hostedCheck));
   assert.doesNotMatch(panel.textContent, /Observe protected Retry|Outstanding proof|outstanding child proof/i);

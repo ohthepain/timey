@@ -17,7 +17,10 @@ workspace:
    responsive width as the Flow block inspector. The detail column can be
    resized independently. Closed-issue selections hide this column.
 
-The project-wide issue list loads when its tab is first opened. Opening an issue
+The project-wide issue list loads when its tab is first opened and refreshes
+while the panel and browser tab are visible. Returning to the panel refreshes
+the list immediately. The list fetches summaries and searches report text on
+the server. Opening an issue
 navigates to its normal Flow workspace and starts no work. The selection editor
 remains specific to bulk actions; it does not replace the normal issue view.
 

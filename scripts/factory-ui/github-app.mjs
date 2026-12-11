@@ -1,12 +1,12 @@
 import { githubFetch } from './github-http.mjs';
 import { githubAppEnvironment } from './project-env.mjs';
-import { readFileSync, existsSync, statSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { sign, createHash } from 'node:crypto';
 import { requireThat } from './common.mjs';
 import { infrastructureFailure, permissionFailure } from './strategy-repair.mjs';
 
-// Only paths and public IDs live on disk. Installation tokens stay in memory.
+// Installation tokens stay in memory.
 export class GitHubAppCredentials {
   constructor(config, repository, { request = githubFetch.bind(null, repository), now = Date.now } = {}) {
     requireThat(Number.isSafeInteger(config.appId) && config.appId > 0, 'Invalid GitHub App ID.');
@@ -174,20 +174,23 @@ function assertAuthenticationResponse(response) {
 
 export function githubAppCredentials(root, repository) {
   const env = githubAppEnvironment(root);
-  const appId = env.TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID;
-  const privateKey = env.TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY;
-  const installationId = env.TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID;
+  const appId = env.FACTORY_GITHUB_APP_ID;
+  const privateKey = env.FACTORY_GITHUB_APP_PRIVATE_KEY;
+  const installationId = env.FACTORY_GITHUB_APP_INSTALL_ID;
   if (appId || privateKey || installationId) {
     const parsedAppId = Number(appId);
     const parsedInstallationId = Number(installationId);
-    requireThat(Number.isSafeInteger(parsedAppId) && parsedAppId > 0, 'Invalid GitHub App ID environment setting.');
+    requireThat(
+      Number.isSafeInteger(parsedAppId) && parsedAppId > 0,
+      'Set FACTORY_GITHUB_APP_ID to a valid GitHub App ID.'
+    );
     requireThat(
       typeof privateKey === 'string' && privateKey.trim(),
-      'Missing GitHub App private key environment setting.'
+      'Set FACTORY_GITHUB_APP_PRIVATE_KEY to a GitHub App PEM private key.'
     );
     requireThat(
       Number.isSafeInteger(parsedInstallationId) && parsedInstallationId > 0,
-      'Invalid GitHub App installation ID environment setting.'
+      'Set FACTORY_GITHUB_APP_INSTALL_ID to a valid GitHub installation ID.'
     );
     return sharedCredentials(
       root,
@@ -200,8 +203,6 @@ export function githubAppCredentials(root, repository) {
       repository
     );
   }
-  const path = join(root, '.issues/github-app.json');
-  if (existsSync(path)) return sharedCredentials(root, JSON.parse(readFileSync(path, 'utf8')), repository);
   credentials.delete(JSON.stringify([root, repository]));
   return null;
 }
@@ -209,10 +210,7 @@ export function githubAppCredentials(root, repository) {
 const credentials = new Map();
 function sharedCredentials(root, config, repository) {
   const key = JSON.stringify([root, repository]);
-  const file = config.privateKeyPath && statSync(config.privateKeyPath, { throwIfNoEntry: false });
-  const fingerprint = createHash('sha256')
-    .update(JSON.stringify([config, file && [file.ino, file.size, file.mtimeMs, file.ctimeMs]]))
-    .digest('hex');
+  const fingerprint = createHash('sha256').update(JSON.stringify(config)).digest('hex');
   if (credentials.get(key)?.fingerprint !== fingerprint)
     credentials.set(key, { fingerprint, value: new GitHubAppCredentials(config, repository) });
   return credentials.get(key).value;

@@ -196,8 +196,8 @@ void test('Investigate reads exact-attempt job phases and retained partial Flow 
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
   writeFileSync(
-    join(service.root, '.issues/github-app.json'),
-    JSON.stringify({ appId: 42, installationId: 21, privateKey, repository })
+    join(service.root, '.env'),
+    `FACTORY_GITHUB_APP_ID=42\nFACTORY_GITHUB_APP_INSTALL_ID=21\nFACTORY_GITHUB_APP_PRIVATE_KEY=${JSON.stringify(privateKey)}\n`
   );
   const input = { kind: 'browser-timings', runId: request.runId, attempt: 2, suite: 'flow-browser-2b' };
   const artifact = { id: 14, name: 'verify-browser-timings-flow-browser-2b-2', size_in_bytes: 399 };

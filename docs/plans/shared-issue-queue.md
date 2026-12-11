@@ -51,6 +51,11 @@ For a normal release, stop the old runner and confirm that the required report c
 
 ## Direct publication
 
+Factory uses the GitHub repository and remote from **Project Settings → Git**.
+On a new checkout it can identify the queue repository from a GitHub `origin`.
+The code PR target is optional for queue setup. If set, it must differ from the
+queue branch.
+
 Set `"sharedIssueQueueDirect": true` with a dedicated `sharedIssueQueueBranch`.
 Factory builds the report commit on the latest queue tip and sends a normal Git
 push authenticated by the Timey Software Factory GitHub App. The App needs

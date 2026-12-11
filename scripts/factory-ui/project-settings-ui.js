@@ -135,7 +135,7 @@
     }
     function renderGit() {
       const git = data.git;
-      return `<h3>GitHub App connection</h3><p>Repository · ${esc(git.repository || 'Not configured')}</p><p>Remote · ${esc(git.remote || 'Not configured')} · Target · ${esc(git.target || 'Not configured')}</p>${references(git)}<p>Required permissions</p>${pre(git.permissionsRequired)}<button class="small-button" type="button" data-settings-action="test-git">Test connection</button><p data-connection-result role="status"></p><h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
+      return `<h3>Git repository</h3><p>Provider · GitHub</p><form data-settings-form><label class="field">Repository<input name="repository" value="${esc(git.repository)}" placeholder="owner/name" required></label><p>Remote · ${esc(git.remote)}</p><label class="field">Default PR target<input name="target" value="${esc(git.target)}" placeholder="Branch name"></label><p>Leave blank to choose a target when setting up code delivery.</p>${saveButton}</form><h3>GitHub App connection</h3>${references(git)}<p>Required permissions</p>${pre(git.permissionsRequired)}<button class="small-button" type="button" data-settings-action="test-git">Test connection</button><p data-connection-result role="status"></p><h3>Maintenance</h3><p>Each operation opens its existing Admin preview and confirmation.</p><div data-settings-operations>${[
         ['admin-prune-worktrees', 'Prune Worktrees'],
         ['admin-remote-open', 'Clean up remote branches'],
         ['admin-local-open', 'Clean up local branches'],
@@ -252,9 +252,9 @@
         unsaved: true,
         ...(kind === 'postgres' && {
           schema: 'factory',
-          urlEnv: 'FACTORY_ISSUES_DB_URL',
-          userEnv: 'FACTORY_DB_USER',
-          passwordEnv: 'FACTORY_DB_PASSWORD',
+          urlEnv: 'FACTORY_STORAGE_POSTGRES_URL',
+          userEnv: 'FACTORY_STORAGE_POSTGRES_USER',
+          passwordEnv: 'FACTORY_STORAGE_POSTGRES_PASSWORD',
         }),
         ...(kind === 'dynamodb' && { table: '', regionEnv: 'AWS_REGION' }),
         ...(kind === 's3' && { bucketEnv: 'FACTORY_ARTIFACTS_BUCKET', regionEnv: 'FACTORY_ARTIFACTS_BUCKET_REGION' }),
@@ -778,7 +778,7 @@
     }
     function save() {
       if (busy || !form()) return false;
-      if (!dirty()) {
+      if (!dirty() && page !== 'git') {
         notifySaved();
         return true;
       }
@@ -810,6 +810,13 @@
           hotkeys: () => post('/api/project-preferences', { revision: data.revision, hotkeys: fields }),
           'merge-repairs': () => post('/api/project-preferences', { revision: data.revision, mergeRepairs: fields }),
           storage: () => saveStoreSettings(fields),
+          git: () =>
+            post('/api/project-settings', {
+              action: 'save-git',
+              revision: data.git.revision,
+              provider: data.git.provider,
+              ...fields,
+            }),
           'run-capacity': () =>
             post('/api/project-settings', {
               action: 'save-run-capacity',
@@ -979,10 +986,14 @@
       }
     });
     async function copyProviderCommand(button) {
-      const setup = data.providers.find((provider) => provider.id === button.dataset.providerCopy)?.setup;
-      const command = { install: setup?.command, check: setup?.checkCommand, signin: setup?.loginCommand }[
-        button.dataset.commandKind
-      ];
+      const provider = data.providers.find((provider) => provider.id === button.dataset.providerCopy);
+      const setup = provider?.setup;
+      const command = {
+        install: setup?.command,
+        check: setup?.checkCommand,
+        signin: setup?.loginCommand,
+        'install-antigravity': provider?.antigravitySetup?.command,
+      }[button.dataset.commandKind];
       if (!command) return;
       try {
         await navigator.clipboard.writeText(command);
@@ -1000,12 +1011,16 @@
       showError();
       const id = button.dataset.providerId,
         action = button.dataset.providerAction;
-      const output = content.querySelector(`[data-provider-result="${id}"]`);
+      const output = content.querySelector(
+        action.endsWith('-antigravity') ? '[data-antigravity-result]' : `[data-provider-result="${id}"]`
+      );
       if (output)
         output.textContent = {
           install: 'Opening installation in Terminal…',
           setup: 'Checking setup…',
           refresh: 'Checking native sign-in, models, and quota…',
+          'test-antigravity': 'Testing Antigravity CLI…',
+          'install-antigravity': 'Opening Antigravity installation in Terminal…',
         }[action];
       try {
         const result = await post('/api/ai-provider-action', { provider: id, action });
@@ -1020,6 +1035,7 @@
       }
     }
     function providerActionResult(id, action, result) {
+      if (action.endsWith('-antigravity')) return;
       if (action === 'refresh') {
         changed?.();
         window.dispatchEvent(new Event('factory-provider-settings-saved'));

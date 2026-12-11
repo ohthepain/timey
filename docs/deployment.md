@@ -82,25 +82,67 @@ While either value is still `replace-me`, the sign-in screens omit **Continue wi
 
 Leave `factory_enabled` false until an operator approves the environment. Production stays off until the staging checks in [the Factory plan](plans/factory-on-fargate.md) have passed. Staging's public name is `https://factory.staging.factoryfresh.org`.
 
-The task runs two processes. Timey listens on port 3000 as the `node` user. Factory listens on port 4317 as the `factory` user. `tini` is pid 1 and `scripts/container-supervisor.mjs` stops the container if either process exits. A failed Codex run or a failed Work block stays inside Factory and does not fail the Timey health check. App database URLs, the auth secret, SMTP, and the Google client are removed from the Factory process. The GitHub App settings and `OPENAI_API_KEY` are removed from the Timey process. The task role is still shared: both processes can use its EFS and ECS Exec permissions.
+The task runs two processes. Timey listens on port 3000 as the `node` user. Factory listens on port 4317 as the `factory` user. `tini` is pid 1 and `scripts/container-supervisor.mjs` stops the container if either process exits. A failed Codex run or a failed Work block stays inside Factory and does not fail the Timey health check. App database URLs, the auth secret, SMTP, and the Google client are removed from the Factory process. Factory credentials are removed from the Timey process. The task scope binds injected credentials to the checkout at `FACTORY_WORKSPACE`. The task role is still shared: both processes can use its EFS and ECS Exec permissions.
 
 The workspace is an encrypted General Purpose EFS access point mounted at `/var/factory/workspace`. Factory holds an exclusive lock there for the life of the process. The project clone, worktrees, `.issues`, and the Codex home live on that volume. Scratch and package caches stay on task storage. The installed Factory source and the image revision stay under `/opt/factory` and `/app`, separate from the clone. With Factory enabled, the image clones `factory-image/source.bundle`, which `scripts/deploy.sh` creates from the deploy checkout's branches, tags, and history. A shallow checkout is fetched from origin before that bundle is written. A depth-1 bundle leaves each commit's parent out of the pack, `git bundle verify` still calls the history complete, and the image `git clone` then fails while walking that parent.
 
 The load balancer authenticates the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
 
-A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image, drains the running task through ECS Exec, promotes the environment tag only after the drain, and restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
+A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image and drains the running task through ECS Exec before promoting the environment tag. If an active service has no task to drain, the rollout can promote the image once it confirms the task is still absent. A service with desired count 0 stays parked. The rollout restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
 
-Store the Factory secrets after apply, then apply again so the listener reads the OIDC client secret:
+For a new environment, populate the Factory SecureString parameters after the
+initial infrastructure apply. Apply again so the listener reads the OIDC client
+secret. Supply the actual values through your secret-management workflow.
+
+For an existing environment, create and populate the new parameter names
+before applying the task-definition change. For each of the four renamed
+parameters, remove the old object from Terraform state without deleting it,
+then import the populated replacement at the same resource address. For example,
+the staging App ID resource uses
+`aws_ssm_parameter.factory_github_app_id[0]` and imports
+`/timey/staging/FACTORY_GITHUB_APP_ID`. Repeat for
+`factory_github_install_id`, `factory_github_private_key`, and
+`factory_openai_api_key`. Use the environment's Factory-enabled Terraform
+variables and review the plan before applying. Keep the old parameters and ECS
+execution-role access available while ECS can still roll back to a task
+definition that references them. The OIDC parameter keeps its existing name.
+
+After the apply, check the task definition attached to the ECS service. Its
+secret names and parameter paths must match the new names below. If ECS stops
+tasks with `ResourceInitializationError` for a retired parameter, correct the
+task definition or restore the parameter and execution-role access before
+retrying the image rollout. The GitHub Actions deploy only updates the image
+and can run only the task definition already selected by the service.
+
+Staging parameter names:
 
 ```sh
-aws ssm put-parameter --region eu-central-1 --name /timey/staging/TIMEY_SOFTWARE_FACTORY_GITHUB_APP_ID --value 'APP_ID' --type SecureString --overwrite
-aws ssm put-parameter --region eu-central-1 --name /timey/staging/TIMEY_SOFTWARE_FACTORY_GITHUB_INSTALL_ID --value 'INSTALL_ID' --type SecureString --overwrite
-aws ssm put-parameter --region eu-central-1 --name /timey/staging/TIMEY_SOFTWARE_FACTORY_GITHUB_PRIVATE_KEY --value 'PRIVATE_KEY' --type SecureString --overwrite
-aws ssm put-parameter --region eu-central-1 --name /timey/staging/OPENAI_API_KEY --value 'OPENAI_API_KEY' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_GITHUB_APP_ID --value 'APP_ID' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_GITHUB_APP_INSTALL_ID --value 'INSTALL_ID' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_GITHUB_APP_PRIVATE_KEY --value 'PRIVATE_KEY' --type SecureString --overwrite
+aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_OPENAI_API_KEY --value 'OPENAI_KEY_VALUE' --type SecureString --overwrite
 aws ssm put-parameter --region eu-central-1 --name /timey/staging/FACTORY_OIDC_CLIENT_SECRET --value 'OIDC_CLIENT_SECRET' --type SecureString --overwrite
 ```
 
-The GitHub App needs contents, pull requests, and checks on the project repository. Metadata read is included with those permissions. Codex keeps its session under `/var/factory/workspace/codex-home`. The deploy role also needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the Factory rollout table, `ecr:BatchGetImage` and `ecr:PutImage` to move the environment tag, and `ecs:ExecuteCommand` on the service. The session-manager plugin has to be installed where deploy and scale scripts run.
+The GitHub App needs contents, pull requests, and checks on the project repository. Metadata read is included with those permissions. Codex keeps its session under `/var/factory/workspace/codex-home`. The deploy role also needs `dynamodb:PutItem` and `dynamodb:DeleteItem` on the Factory rollout table, `ecr:DescribeImages`, `ecr:BatchGetImage`, and `ecr:PutImage` on the image repository, and `ecs:ListTasks`, `ecs:DescribeTasks`, and `ecs:ExecuteCommand` for the environment's cluster and tasks. The session-manager plugin has to be installed where deploy and scale scripts run.
+
+### Configure staging Factory Postgres
+
+Before applying staging Terraform with `factory_enabled`, populate these existing
+SecureString parameters in `eu-central-1`. ECS reads them when a new task starts.
+
+| Parameter Store path                   | Variable used by Factory's Postgres destination |
+| -------------------------------------- | ----------------------------------------------- |
+| `/timey/staging/FACTORY_ISSUES_DB_URL` | `FACTORY_STORAGE_POSTGRES_URL`                  |
+| `/timey/staging/FACTORY_DB_USER`       | `FACTORY_STORAGE_POSTGRES_USER`                 |
+| `/timey/staging/FACTORY_DB_PASSWORD`   | `FACTORY_STORAGE_POSTGRES_PASSWORD`             |
+
+Use a URL in the form `postgresql://HOST:5432/DATABASE?sslmode=require` and a
+database role for Factory. After ECS replaces the task, open **Project settings →
+Postgres → Test server connection**. Follow the [Postgres setup guide](agents/issue-stores.md#prepare-postgres)
+to prepare the dedicated database and select a storage destination.
+
+Before replacing a task, the rollout reads its task definition and drains Factory only if the running task has it enabled. This also covers a transition from a web-only task. AWS requires `Resource: "*"` for `ecs:DescribeTaskDefinition` because the action has no resource-level authorization. Keep it in its own policy statement and restrict `aws:RequestedRegion` to `eu-central-1`. The staging scale scripts use the same permission. See the [ECS service authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html).
 
 Drain a task without replacing it:
 
@@ -151,3 +193,34 @@ scripts/test-database-provisioning.sh
 Keep that init in its own data directory. Running it in `terraform/.terraform` clears the S3 backend, and the next plan then stops until `terraform init -reconfigure -backend-config=backend.hcl`.
 
 Those checks do not prove that a listener priority is free, that the certificate and DNS exist, or that the current shared state matches this configuration.
+
+## Enable Factory MCP on staging
+
+Factory exposes Streamable HTTP at `https://staging.factoryfresh.org/mcp`.
+The staging listener forwards this path and its OAuth protected-resource
+metadata to the existing Factory task. The Factory browser keeps its own
+hostname and ALB sign-in.
+
+1. Configure an OAuth authorization server that advertises its metadata,
+   supports Authorization Code with PKCE for interactive clients, and issues
+   signed `at+jwt` access tokens. Set the token audience to
+   `https://staging.factoryfresh.org/mcp`. Register the intended MCP client
+   with the authorization server according to its client setup.
+2. Set `factory_mcp` in the staging Terraform inputs. Use the issuer and its
+   HTTPS JWKS URL. Map each authorized issuer subject to an existing
+   `factory_operator_subjects` entry. Choose an unused listener priority
+   lower than the app and Factory rule numbers.
+3. Ensure the shared listener has an ACM certificate for
+   `staging.factoryfresh.org`. Set `factory_mcp.certificate` if this state
+   needs to attach one. Apply staging Terraform and deploy the candidate
+   through the existing staging delivery process.
+4. Connect an authenticated Streamable HTTP client. Check the workflow on a
+   disposable issue. Compare the MCP results with Factory's issue view and
+   storage lists. Verify that calls with no token and calls from a signed-in
+   subject outside the operator mapping are rejected.
+
+Use a stable `requestId` for issue creation and reuse it after an uncertain
+response. Query `issues_list` with the issue ID to get the current revision,
+report basis, and closure reasons. Use `issue_status` for on-demand execution
+state. Factory still owns decisions such as approvals and exceptions for
+outstanding closure proof. MCP marks write tools for client confirmation.

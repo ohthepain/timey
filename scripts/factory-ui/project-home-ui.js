@@ -7,6 +7,17 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
   const busy = (session) => ['running', 'starting', 'stopping'].includes(session?.status);
+  const retroReviewDraft = `Let's review issues in the "Retro items" folder. Focus on non-Investigation issues. Use one focus per review.
+
+Group issues by shared work. Prioritize groups with the most overlap and shortlist up to five issues, choosing the newest idle Retro-folder issue awaiting approval from each group.
+
+Show me the shortlist, proposed scope changes, closures, duplicate issues, and Factory approvals. Let me revise the proposals if needed and wait for my explicit authorization of the agreed plan before changing any issues or approving them.
+
+After I authorize the plan, fold the agreed overlapping work into the shortlisted issues. For a partial overlap, edit the overlapping issue to retain its remaining scope and leave it open.
+
+For a fully absorbed issue, preserve its wording. Use the issue_dispose close action with absorbed set to true and the Duplicate reason. Link the absorbing issue in the closure details. For an Investigation, use Factory's direct Archive action and explain that difference in the proposal. Archive fully absorbed issues before resolving as duplicate.
+
+Use Factory approval for the agreed shortlisted issues. Leave starting work to a separate action.`;
   const reportingDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const compactReportingDate = new Intl.DateTimeFormat(undefined, {
     month: 'numeric',
@@ -327,15 +338,18 @@
       load: (automate, details) => request('/api/chat-context?' + new URLSearchParams({ automate, details })),
     });
 
-    function loadIssuesFrame() {
-      if (!state.visible || projectTab !== 'issues') return;
+    const issuesVisible = () => state.visible && projectTab === 'issues';
+    function syncIssuesFrame() {
       const frame = document.querySelector('#project-issues iframe');
-      if (frame && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
+      if (!frame) return;
+      const visible = issuesVisible();
+      frame.toggleAttribute('data-project-issues-visible', visible);
+      if (visible && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
     }
 
     function loadVisiblePanel() {
+      syncIssuesFrame();
       if (state.visible && projectTab === 'review') return void review.refresh();
-      loadIssuesFrame();
     }
 
     function updateTabSelection() {
@@ -783,6 +797,25 @@
       void command(button.dataset.homeCommand);
     }
 
+    const reviewRetros = $('home-review-retros');
+    reviewRetros.addEventListener('click', async () => {
+      const notice = $('home-review-retros-error');
+      notice.textContent = '';
+      reviewRetros.disabled = true;
+      try {
+        const { selected } = await post('project-discuss-action', {
+          action: 'create',
+          requestId: crypto.randomUUID(),
+          draftText: retroReviewDraft,
+        });
+        if (state.visible && projectTab === 'home') navigateHome('discuss', selected.id);
+      } catch (error) {
+        notice.textContent = error.message;
+      } finally {
+        reviewRetros.disabled = false;
+      }
+    });
+
     async function createInvestigation() {
       if (state.pending) return;
       state.pending = true;
@@ -858,7 +891,7 @@
         showHome(value);
         updateTabSelection();
         updateChatVisibility(state.visible, projectTab, discuss, reports, boss);
-        loadIssuesFrame();
+        syncIssuesFrame();
         night.setVisible(value && projectTab === 'night');
         if (value && !wasVisible) void refreshWorkspace();
       },

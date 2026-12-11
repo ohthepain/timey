@@ -21,4 +21,4 @@ if [ "${FACTORY_ENABLED:-}" = "1" ]; then
   export FACTORY_FACTORY_GID="$(id -g factory)"
   exec node scripts/container-supervisor.mjs
 fi
-exec setpriv --reuid=node --regid=node --init-groups --clear-groups -- "$@"
+exec setpriv --reuid=node --regid=node --clear-groups -- "$@"

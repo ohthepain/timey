@@ -110,10 +110,8 @@ function closedEntrySummary(issue, write, name) {
   return name + ' was closed. I released its merge queue entry.';
 }
 
-async function reconcileDisconnectedContribution(boss, entry, write, localAttemptActive) {
-  const canPause = [localAttemptActive, !entry.batchFinal, !write, ['active', 'waiting'].includes(entry.state)].every(
-    Boolean
-  );
+async function reconcileDisconnectedMerge(boss, entry, write, localAttemptActive) {
+  const canPause = [localAttemptActive, !write, ['active', 'waiting'].includes(entry.state)].every(Boolean);
   if (!canPause) return;
   const claim = await boss.store.get('claims/' + entry.issue);
   const localClaim = [claim?.value.runnerId === boss.store.runnerId, claim?.value.attemptId === entry.attempt].every(
@@ -128,7 +126,7 @@ export async function reconcileBossQueue(boss, target, stores, provider, onError
   for (const entry of target.queue) {
     try {
       const write = target.writes[entry.attempt];
-      if (!(await reconcileDisconnectedContribution(boss, entry, write, localAttemptActive)))
+      if (!(await reconcileDisconnectedMerge(boss, entry, write, localAttemptActive)))
         await reconcileEntry(boss, entry, write, stores, provider);
     } catch (error) {
       onError(error);

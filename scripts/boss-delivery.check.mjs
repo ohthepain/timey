@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
+import { assignmentFor, BossDelivery, deliverBatch } from './factory-ui/boss-delivery.mjs';
 import { answerBoss, bossMessages, mirroredBossMessages } from './factory-ui/boss-chat.mjs';
 import { reconcileBossQueue } from './factory-ui/boss-reconcile.mjs';
 import { bossRunQueue } from './factory-ui/boss-run-queue.mjs';
@@ -129,6 +129,49 @@ test('Work reserves a stable Boss batch without holding Merge or delaying delive
   assert.ok(await run.grant(queuedWork, 'session'));
   assert.deepEqual((await second.store.get(second.key)).value.active, ['final-merge']);
   await first.finish('final-merge');
+});
+
+test('a blocked contribution leaves the landed batch deliverable and can retry in the next batch', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  await boss.enable();
+  await boss.reserveWorkBatch('blocked', 'blocked-work');
+  assert.equal(await boss.admission('blocked', 'blocked-merge'), true);
+  await boss.finish('blocked-merge', { paused: true });
+
+  assert.equal(await boss.admission('landed', 'landed-merge'), true);
+  await boss.finish('landed-merge', { result: { pr: 11, revision: 'batch-tip', head: 'landed-head' } });
+  const [batch] = (await boss.store.get(boss.key)).value.batches;
+  await boss.update(({ batches }) => {
+    batches[0].manualAssignments = ['assigned', 'waiting-assignment'];
+    batches[0].removedIssueIds = ['next-work'];
+  });
+  const successor = await boss.reserveWorkBatch('next-work', 'next-work');
+  assert.equal(await boss.admission(batch.issue, 'final', undefined, batch.id), false);
+
+  assert.equal(await boss.admission('assigned', 'assigned-merge'), true);
+  assert.equal(await boss.admission('waiting-assignment', 'waiting-merge'), false);
+  await boss.finish('waiting-merge', { paused: true });
+  const write = { pr: 12, branch: batch.branch, head: 'assigned-head', target: 'batch-tip' };
+  await boss.grant('assigned-merge', write);
+  await boss.markWrite('assigned-merge', write);
+  await boss.finish('assigned-merge', { paused: true, uncertain: true });
+  assert.equal(await boss.admission(batch.issue, 'final', undefined, batch.id), false);
+  await boss.recover('assigned-merge', () => 'rejected');
+
+  assert.equal(await boss.admission(batch.issue, 'final', undefined, batch.id), true);
+  const sealed = await boss.batch(batch.issue);
+  assert.deepEqual(sealed.sealedMembers, ['landed']);
+  assert.deepEqual(sealed.rolledOver, ['blocked', 'assigned', 'waiting-assignment']);
+  await boss.finish('final', { paused: true });
+
+  const restarted = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  assert.equal(await restarted.admission('blocked', 'blocked-retry'), true);
+  const assignment = await assignmentFor(restarted, 'blocked-retry');
+  assert.equal(assignment.batch.id, successor.id);
+  assert.deepEqual(assignment.previousBranches, [batch.branch]);
+  assert.deepEqual((await restarted.batch(batch.issue)).sealedMembers, ['landed']);
+  await restarted.finish('blocked-retry');
 });
 
 test('killed contributions wait outside batch membership for the next delivery drain', async (t) => {
@@ -342,6 +385,41 @@ test('a replacement runner pauses disconnected Merge entries and admits the next
     ]
   );
   for (const { key, value } of claims) assert.deepEqual((await boss.store.get(key)).value, value);
+});
+
+test('a disconnected final Merge releases its slot before any protected write', async (t) => {
+  const open = await fixture(t);
+  const boss = new BossDelivery(await open(), 'fixture/timey', 'number_2');
+  await boss.enable();
+  assert.equal(await boss.admission('landed', 'contribution'), true);
+  await boss.finish('contribution', { result: { pr: 1, revision: 'landed-revision', head: 'landed-head' } });
+  const [batch] = (await boss.store.get(boss.key)).value.batches;
+  assert.equal(await boss.admission(batch.issue, 'final', undefined, batch.id), true);
+  assert.equal(await boss.admission('independent', 'next'), false);
+  const claim = {
+    key: 'claims/' + batch.issue,
+    value: { issueId: batch.issue, attemptId: 'final', runnerId: boss.store.runnerId },
+  };
+  await boss.store.commit('final-claim', [{ key: claim.key, revision: null }], [claim]);
+  const stores = { readIssue: async () => ({ location: 'open', flow: { blocks: [] } }) };
+  const provider = { inspect: () => assert.fail('The final Merge never requested a protected write.') };
+  const tick = async (finalActive) =>
+    reconcileBossQueue(
+      boss,
+      (await boss.store.get(boss.key)).value,
+      stores,
+      provider,
+      assert.fail,
+      ({ attempt }) => attempt === 'next' || finalActive
+    );
+  await tick(true);
+  assert.equal(await boss.admission('independent', 'next'), false, 'A live final Merge keeps its slot.');
+  await tick(false);
+  assert.equal(await boss.admission('independent', 'next'), true);
+  assert.deepEqual((await boss.store.get(claim.key)).value, claim.value);
+  assert.deepEqual((await boss.batch(batch.issue)).sealedMembers, ['landed']);
+  const { queue } = (await boss.store.get(boss.key)).value;
+  assert.equal(queue.find(({ attempt }) => attempt === 'final').state, 'paused');
 });
 
 test('the Boss protects an interrupted Merge with a pending write and reconciles only the exact merged PR', async (t) => {

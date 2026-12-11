@@ -66,7 +66,7 @@ The November 18 source inspection found these constraints:
 - `flow-grouping.mjs` requires issues in the same folder, but has no branch
   compatibility check. The effective delivery destination can differ from the
   starting branch.
-- New flows read the project target from `.issues/issue-delivery-config.json`.
+- New flows use the default PR target from Project Settings → Git.
   Model defaults and issue overrides use `.issues/model-settings.json`, with
   tracked defaults in root `factory.config.json`.
 - Skills belong to individual Flow blocks. There is no issue-wide skill default.

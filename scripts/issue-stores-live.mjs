@@ -15,7 +15,7 @@ import {
   waitUntilTableNotExists,
 } from '@aws-sdk/client-dynamodb';
 import { S3Client, ListObjectVersionsCommand, DeleteObjectsCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import { readProjectEnv } from './factory-ui/project-env.mjs';
+import { projectEnvironment } from './factory-ui/project-env.mjs';
 import { createFactoryPool } from './factory-ui/stores/postgres-connection.mjs';
 import { openRecordStore, openIssueStore } from './factory-ui/stores/providers.mjs';
 import { openArtifactStore } from './factory-ui/stores/artifacts.mjs';
@@ -449,7 +449,7 @@ function acceptanceState({ sourceRoot, output, env }) {
 
 async function prepareScenario(state, summary) {
   assert.ok(
-    process.env.FACTORY_ISSUES_DB_URL && state.bucket,
+    projectEnvironment(state.sourceRoot).FACTORY_STORAGE_POSTGRES_URL && state.bucket,
     'Configure the dedicated Factory database and artifact bucket environment references.'
   );
   state.repositories = createRepositories(state.directory);
@@ -471,7 +471,7 @@ async function prepareScenario(state, summary) {
 export async function runLiveStoreAcceptance({ sourceRoot, output }) {
   const original = originalIssue(sourceRoot);
   const beforeOriginal = sourceFingerprint(sourceRoot, original);
-  const env = { ...readProjectEnv(sourceRoot), ...process.env };
+  const env = projectEnvironment(sourceRoot);
   for (const [key, value] of Object.entries(env))
     if (value !== undefined && process.env[key] === undefined) process.env[key] = value;
   const { state, summary } = acceptanceState({ sourceRoot, output, env });

@@ -126,3 +126,25 @@ test('Discuss visibly reports a locked conversation while waiting and shows the 
   assert.equal(window.document.querySelector('#discuss-messages [role="alert"]').textContent, lock);
   assert.ok(!window.document.querySelector('[data-discuss-retry]').disabled);
 });
+
+test('Discuss keeps an edited draft when a paused chat loses its queued message', async (t) => {
+  const { window, selected, ui } = discussFixture(t);
+  const { document } = window;
+  selected.status = 'running';
+  selected.queue = [{ id: 'queued-a', text: 'Queued message', settings: {} }];
+  await ui.setVisible(true);
+  document.querySelector('[data-discuss-queue-edit]').click();
+  const notice = document.querySelector('#discuss-editing');
+  const draft = document.querySelector('#discuss-draft');
+  assert.equal(notice.hidden, false);
+  selected.status = 'paused';
+  await ui.refresh();
+  assert.equal(notice.textContent, 'Editing a queued message.');
+  draft.value = 'Keep the typed draft';
+  draft.dispatchEvent(new window.Event('input'));
+  selected.queue = [];
+  await ui.refresh();
+  assert.equal(notice.hidden, true);
+  assert.equal(document.querySelector('#discuss-cancel-edit').hidden, true);
+  assert.equal(draft.value, 'Keep the typed draft');
+});
