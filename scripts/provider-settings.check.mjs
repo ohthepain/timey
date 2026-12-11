@@ -137,10 +137,10 @@ test('saved provider policies load with their previous availability and choices 
   const source = JSON.stringify(legacy);
   writeFileSync(providerConfigPath(root), source);
   observeProvider(root, 'google', { ready: true, models: [{ id: 'google:pro', name: 'Gemini Pro' }] });
-  assert.deepEqual(
-    initializeProviderConfig(root).providers,
-    Object.fromEntries(Object.entries(legacy).map(([id, provider]) => [id, { active: true, ...provider }]))
-  );
+  assert.deepEqual(initializeProviderConfig(root).providers, {
+    ...Object.fromEntries(Object.entries(legacy).map(([id, provider]) => [id, { active: true, ...provider }])),
+    codex: { active: true, ...legacy.codex, useProjectApiKey: true },
+  });
   assert.equal(readFileSync(providerConfigPath(root), 'utf8'), source);
   assert.equal(modelAvailability(root, 'google:pro').status, 'unmonitored');
 });

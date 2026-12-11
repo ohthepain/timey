@@ -32,6 +32,19 @@
   function providerActions(provider) {
     return `<div data-provider-actions>${providerInstallButton(provider)}${providerSetupButton(provider)}<button type="button" class="small-button" data-provider-action="refresh" data-provider-id="${provider.id}">${provider.ready ? 'Refresh models and quota' : 'Check again'}</button><a href="${guides[provider.id]}" target="_blank" rel="noreferrer">Installation guide</a></div>`;
   }
+  function antigravityGuidance(id) {
+    if (id !== 'google') return '';
+    return '<p>For Gemini 4 Neon, <a href="https://antigravity.google/docs/getting-started/?tab=cli" target="_blank" rel="noreferrer">install Antigravity CLI</a> on the Factory host. Sign in with <code>agy</code> or <a href="https://antigravity.google/docs/install/?tab=cli#agent-configuration-authtype" target="_blank" rel="noreferrer">configure API-key authentication</a>, then refresh the model list.</p>';
+  }
+  function openAiAuthentication(provider) {
+    if (provider.id !== 'codex') return '';
+    const useProjectKey = provider.useProjectApiKey !== false;
+    const current = provider.environmentVariables.some(({ present }) => useProjectKey && present)
+      ? 'Project API key'
+      : 'Codex CLI sign-in';
+    return `<label data-provider-model><input type="checkbox" name="useProjectApiKey:codex" value="true"${useProjectKey ? ' checked' : ''} /><span>Use project API key when available<small>When enabled, Factory uses FACTORY_OPENAI_API_KEY if it is configured. API-key sessions cannot report your ChatGPT quota.</small><small>Turn this off to use the Codex CLI’s existing sign-in on the Factory host. The stored key stays in place. Sign in with ChatGPT in the Codex CLI to check your ChatGPT quota.</small></span></label>
+    <p>Saved sign-in choice: <strong>${current}</strong>. After changing it, save, let running work finish, restart Factory to reconnect Codex, then refresh models and quota.</p>`;
+  }
   function providerConfiguration(provider, esc) {
     const environment = provider.environmentVariables
       .map(({ name, present, source }) => {
@@ -46,7 +59,9 @@
       .join('');
     return `
           <p>${esc(provider.message)}</p>
+          ${antigravityGuidance(provider.id)}
           <div data-provider-environment><strong>Optional API-key variables</strong><p>Set the variable in the project's .env or deployment secrets to use an API key.</p><ul>${environment}</ul></div>
+          ${openAiAuthentication(provider)}
           ${providerActions(provider)}
           ${setupGuidance(provider, esc)}
           <p data-provider-result="${provider.id}" role="status"></p>
@@ -85,6 +100,7 @@
                 .map((model) => model.id),
               warning: Number(fields['warning:' + provider.id]),
               disable: Number(fields['disable:' + provider.id]),
+              ...(provider.id === 'codex' ? { useProjectApiKey: fields['useProjectApiKey:codex'] === 'true' } : {}),
               allowUnmonitored: fields['unmonitored:' + provider.id] === 'true',
             },
           ])

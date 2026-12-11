@@ -19,7 +19,13 @@ const policySchema = z
   })
   .strict()
   .refine((value) => value.disable < value.warning, 'Disable threshold must be below warning threshold.');
-const configSchema = z.object(Object.fromEntries(Object.keys(providerNames).map((id) => [id, policySchema]))).strict();
+const configSchema = z
+  .object({
+    codex: policySchema.extend({ useProjectApiKey: z.boolean().default(true) }),
+    anthropic: policySchema,
+    google: policySchema,
+  })
+  .strict();
 
 export function readProviderConfig(root) {
   const path = providerConfigPath(root);
@@ -97,7 +103,10 @@ export function initializeProviderConfig(root) {
 export function saveProviderConfig(root, input, catalogs) {
   const previous = initializeProviderConfig(root);
   requireThat(input.revision === previous.revision, 'Factory settings changed. Refresh before saving.');
-  const providers = configSchema.parse(input.providers);
+  const providers = configSchema.parse({
+    ...input.providers,
+    codex: { useProjectApiKey: previous.providers.codex.useProjectApiKey, ...input.providers.codex },
+  });
   for (const [id, policy] of Object.entries(providers)) {
     policy.active = previous.providers[id].active;
     const allowed = new Set([

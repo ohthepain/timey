@@ -220,9 +220,11 @@ Click the lock to confirm detachment. A sequential master shows the progress
 wheel on the sub-issue it is working on.
 
 A single-run master shows live Codex progress and keeps its commentary after
-the run. An attached sub-issue shows updates tagged with its full issue ID,
-the shared **Master delivery** status, and a link to the master's full feed.
-Individual verification remains under **Sub-issue proof** on the master.
+the run. An attached sub-issue's **Request** tab replaces its block graph and
+shows its original request and proof status. The sub-issue also links to the
+master and shows **Master delivery** and updates tagged with its full issue ID.
+Detach the sub-issue to restore its saved Flow. The master lists all individual
+results under **Sub-issue proof**.
 Codex can address an update to multiple attached issues by listing their IDs
 in `[Issues: first-id, second-id]` after the progress marker.
 
@@ -754,15 +756,26 @@ the same agent; explicit turn settings may change its supported model. Started F
 settings snapshot. `model-settings.mjs` validates preferences against the settings
 reference. `codex.mjs` passes the effective model to `thread/start` and accepts model
 and reasoning effort on configured turns. Native-agent execution uses the installed
-Claude Code or Gemini CLI and its own supported login, billing, and permissions.
+Claude Code, Gemini CLI, or Antigravity CLI and its own supported login, billing,
+and permissions.
 
-Claude and Gemini support issue chats, project discussions, and ordinary
+Claude Code, Gemini CLI, and Antigravity CLI support issue chats, project discussions, and ordinary
 model-driven Flow blocks. Install and sign in through the vendor CLI on the machine
 running Timey. Missing installation, authentication, quota, or required capability
 stops the operation with an explanation. No other provider, model, or billing method
 is silently substituted. Background helpers remain on Codex; when project defaults
 select a native agent, these helpers use the built-in Codex defaults. The named Sol
 reviewer still selects an advertised Sol model.
+
+To select **Gemini 4 Neon**, install [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)
+on the Factory host. Sign in with `agy`, or configure [ACP API-key authentication](https://antigravity.google/docs/install/?tab=cli#agent-configuration-authtype)
+to use the project’s `FACTORY_GEMINI_API_KEY`. Open **Factory settings → AI providers**,
+enable **Google**, and choose **Refresh models and quota** or **Check again**. If Antigravity advertises
+Neon, select the desired variant and click **Save**. When Factory cannot read
+the account’s remaining quota, **Allow work without quota monitoring** makes
+the enabled model selectable. Existing Gemini CLI conversations continue on
+Gemini CLI. Choosing an Antigravity model for a conversation that supports
+handoff starts a fresh agent session and retains the previous history.
 
 A waiting native permission or question appears as **Needs your input**. **Open
 request** opens the running block's input card without starting another operation.
@@ -1226,6 +1239,14 @@ command in a terminal, then check the connection in Settings. Factory supplies
 the key only to the selected provider. Codex uses an in-memory login for the
 key. Claude and Gemini receive their native API-key variables. Restart Factory
 after rotating a provider key.
+
+Under **Factory settings → AI providers → OpenAI**, **Use project API key when
+available** defaults to on. Factory uses `FACTORY_OPENAI_API_KEY` when it is
+configured. Turn the option off and save to use the Codex CLI’s existing sign-in
+on the Factory host while keeping the key stored. Factory can read the ChatGPT
+allowance when the CLI is signed in with ChatGPT. API-key sessions cannot report
+that allowance. Let running work finish, restart Factory to reconnect Codex,
+then choose **Refresh models and quota** to check the selected sign-in.
 
 ### Upgrade an existing installation
 

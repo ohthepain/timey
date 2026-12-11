@@ -1629,7 +1629,9 @@ class IssueFlows {
     }
     const masterId = this.groups.masterId(issue.id, issues);
     const master = masterId && issues.find(({ id }) => id === masterId);
-    if (!master || !singleRunMaster(master) || !groupChildren(master).some(({ id }) => id === issue.id)) return;
+    if (!master || !singleRunMaster(master)) return;
+    const child = groupChildren(master).find(({ id }) => id === issue.id);
+    if (!child) return;
     const masterFlow = this.visibleFlow(readFlow(master));
     const active = masterFlow.blocks.some(({ attempts }) => ['running', 'stopping'].includes(attempts.at(-1)?.status));
     const row = flowIndexState(masterFlow, master, active);
@@ -1638,6 +1640,7 @@ class IssueFlows {
       masterId,
       status: row.executionStatus ?? row.status,
       commentary: masterRunCommentary(masterFlow, issue.id),
+      child: this.groups.attachedRequest(issue, flow, master, masterFlow, child),
     };
   }
   groupingChildBadges(child, current, masterId, issues, badgeIndex, readFlow) {

@@ -2117,7 +2117,7 @@ when the dialog opens and closes.
 ## Native agent integration
 
 `pnpm run test:native-agents` checks model inheritance and the Claude Code and
-Gemini CLI adapters against disposable protocol processes. The checks exercise
+Gemini CLI and Antigravity CLI adapters against disposable protocol processes. The checks exercise
 approval-gated file edits, denial, Stop, continuation, uncertain operations,
 explicit recovery, missing installation, human questions, and guarded MCP tool
 calls. These fixtures do not establish live model access or vendor sandbox
@@ -2150,6 +2150,9 @@ and metadata discovery through disposable native-protocol executables. The
 executables reject unexpected methods and retain requests, establishing that
 Setup discovery sends no model prompt or sign-in request. These fixtures do not
 prove live vendor entitlements or browser sign-in completion.
+The Antigravity fixture also checks the scoped API-key environment, Neon discovery
+and selection with or without Gemini CLI, and a retained ACP session resumed
+in plan mode.
 
 `node --test scripts/native-agent.check.mjs` checks actual child-process
 interruption when a model is disabled and refusal of a later prompt. The focused

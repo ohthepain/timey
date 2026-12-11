@@ -1,3 +1,4 @@
+import { usesCodexProjectApiKey } from './codex-authentication.mjs';
 import { CodexAccountConnection } from './codex-account.mjs';
 
 const lifetime = 5 * 60 * 1000;
@@ -48,7 +49,7 @@ function quotaFor(root) {
 }
 
 export function readCodexQuota({ root, force = false, connect = () => new CodexAccountConnection(root) } = {}) {
-  const quota = quotaFor(root);
+  const quota = quotaFor(JSON.stringify([root, usesCodexProjectApiKey(root)]));
   if (quota.pending) return quota.pending;
   if (!force && quota.snapshot && Date.now() - quota.snapshot.checkedAt < lifetime) return quota.snapshot;
   quota.pending = fetchQuota(connect)

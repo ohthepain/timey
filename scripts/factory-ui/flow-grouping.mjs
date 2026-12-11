@@ -417,7 +417,7 @@ export class FlowGrouping {
     this.applyCreationMode(preview, mode);
     const stores = registeredProjectStores(this.service.root);
     const ids = preview.grouping.children.map((child) => child.id);
-    await stores?.refresh();
+    await stores?.refresh({ issueIds: ids });
     return afterReportWrite(stores?.assertSameStorage(ids), async (storage) => {
       const result = await this.flows.capture(
         {
@@ -985,6 +985,30 @@ export class FlowGrouping {
     );
   }
 
+  attachedRequest(issue, flow, master, masterFlow, child) {
+    const request = requestData(flow);
+    return {
+      wording: child.wording || request.wording,
+      requestedProof: child.requestedProof || request.fields?.requestedProof,
+      ...this.attachedProof(master, masterFlow, issue),
+    };
+  }
+
+  attachedProof(master, masterFlow, issue) {
+    const saved = issue.closure?.proof;
+    if (saved) return this.attachedProofSummary(saved.repairObservation ?? saved.verdict, saved.requirements);
+    const proof = groupProofRows(masterFlow, undefined, {}, this.service.root).get(issue.id);
+    const requirements = this.liveRequirements(master, masterFlow).filter(({ id }) => id === issue.id);
+    return this.attachedProofSummary(proof, requirements);
+  }
+
+  attachedProofSummary(proof, requirements = []) {
+    return {
+      proof: this.childProof(proof).proof,
+      requirements: requirements.map(({ check, status, reason }) => ({ check, status, reason })),
+    };
+  }
+
   liveRequirements(issue, flow) {
     const closed = flow.closing?.groupProof;
     if (closed) return closed.children.flatMap(({ requirements = [] }) => requirements);
@@ -1032,11 +1056,12 @@ export class FlowGrouping {
     };
   }
 
-  childProof({
-    status,
-    observation,
-    nextAction = 'Continue on the master to check this request, or detach it to work separately.',
-  } = {}) {
+  childProof(proof) {
+    const {
+      status,
+      observation,
+      nextAction = 'Continue on the master to check this request, or detach it to work separately.',
+    } = proof ?? {};
     const values = status ? { proof: { status, observation } } : {};
     if (status !== 'passed') values.nextAction = nextAction;
     return values;

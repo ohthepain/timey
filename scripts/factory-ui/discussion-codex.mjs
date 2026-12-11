@@ -1,4 +1,4 @@
-import { codexApiAuthentication } from './project-env.mjs';
+import { codexApiAuthentication } from './codex-authentication.mjs';
 import { configuredCodexSettings } from './native-codex-settings.mjs';
 import { temporaryGrillingSkill } from './discussion-grilling.mjs';
 import { spawn } from 'node:child_process';
@@ -49,6 +49,7 @@ class DiscussionCodex extends CodexConnection {
   async connect() {
     try {
       const authentication = codexApiAuthentication(this.root);
+      this.usesProjectApiKey = Boolean(authentication.args.length);
       this.configureRuntime(authentication);
       const env = { PATH: process.env.PATH, HOME: homedir(), CODEX_HOME: this.home };
       this.child = spawn('codex', [...authentication.args, 'app-server', '--listen', 'stdio://'], {

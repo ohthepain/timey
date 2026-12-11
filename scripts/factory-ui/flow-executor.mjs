@@ -1,7 +1,7 @@
 import { retainProofAttachments } from './close-delivery-record.mjs';
 import { orderedReplayMessage, workBrowserReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { blockExecutionSettings } from './block-models.mjs';
-import { agentModel, sessionProvider } from './agent-models.mjs';
+import { modelAgent, sessionAgent } from './agent-models.mjs';
 import { modelAvailability } from './provider-runtime.mjs';
 import { restoreSourceCheckpoint } from './stores/source-checkpoints.mjs';
 import { createWorkProgress } from './work-progress.mjs';
@@ -1205,7 +1205,7 @@ function modelConversationBinding(service, ctx, state, savedBlock, basis) {
   const last = ctx.block.attempts?.findLast((attempt) => attempt.id !== ctx.attempt.id);
   const rejected = last && rejectedOversizedAttempt(service, ctx.flow, ctx.block, last, savedBlock);
   const model = executionModels(service, ctx).model;
-  const switchProvider = savedBlock?.threadId && sessionProvider(savedBlock.threadId) !== agentModel(model).provider;
+  const switchProvider = savedBlock?.threadId && sessionAgent(savedBlock.threadId) !== modelAgent(model);
   requireThat(
     !switchProvider ||
       (ctx.block.modelHandoff?.fromThreadId === savedBlock.threadId && ctx.block.modelHandoff.toModel === model),

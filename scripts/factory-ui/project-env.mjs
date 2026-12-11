@@ -70,20 +70,3 @@ export function providerCredentials(root, provider) {
   const value = nativeName && factoryCredential(root, name);
   return value ? { [nativeName]: value } : {};
 }
-
-export function codexApiAuthentication(root) {
-  const apiKey = root && factoryCredential(root, 'FACTORY_OPENAI_API_KEY');
-  if (!apiKey) return { args: [], authenticate: async () => {} };
-  return {
-    args: ['-c', 'cli_auth_credentials_store="ephemeral"'],
-    async authenticate(call) {
-      try {
-        const { type } = await call('account/login/start', { type: 'apiKey', apiKey });
-        if (type === 'apiKey') return;
-      } catch {
-        // The native login error can contain credentials.
-      }
-      throw Error('Codex could not use FACTORY_OPENAI_API_KEY. Check the key and update Codex CLI.');
-    },
-  };
-}

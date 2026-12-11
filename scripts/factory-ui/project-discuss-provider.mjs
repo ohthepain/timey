@@ -6,7 +6,7 @@ import { approvalOptions } from './approval-options.mjs';
 import { listAvailableSkills, selectedSkills, skillInputs } from './skills.mjs';
 import { createProjectDiscussTools } from './project-discuss-tools.mjs';
 import { digest, requireThat } from './common.mjs';
-import { agentModel, sessionProvider } from './agent-models.mjs';
+import { modelAgent, sessionAgent, sessionProvider } from './agent-models.mjs';
 import { NativeAgentConnection } from './native-agent.mjs';
 import { agentRecovery } from './agent-recovery.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -167,8 +167,7 @@ class ProjectDiscussProvider {
     );
   }
   async skills(model, scope) {
-    if (!model || agentModel(model).provider === 'codex')
-      return listAvailableSkills(this.connection, this.service.root, scope);
+    if (!model || modelAgent(model) === 'codex') return listAvailableSkills(this.connection, this.service.root, scope);
     const connection = new NativeAgentConnection({ root: this.service.root, model });
     try {
       return await listAvailableSkills(connection, this.service.root, scope);
@@ -357,9 +356,9 @@ class ProjectDiscussProvider {
     return [...inputs, ...attachmentInputs(message.attachments)];
   }
   async selectAgent(session, settings) {
-    const target = agentModel(settings.model).provider;
+    const target = modelAgent(settings.model);
     await this.handoff(session, target);
-    if ((this.connection.selection?.provider || 'codex') === target) return;
+    if (modelAgent(this.connection.selection?.id) === target) return;
     this.connectAgent(target, settings);
   }
   async requireHandoffIdle(session) {
@@ -409,7 +408,7 @@ class ProjectDiscussProvider {
   }
   needsHandoff(session, target) {
     if (!session.threadId) return false;
-    if (sessionProvider(session.threadId) !== target) return true;
+    if (sessionAgent(session.threadId) !== target) return true;
     return this.needsFolderTool(session, target);
   }
   needsFolderTool(session, target) {

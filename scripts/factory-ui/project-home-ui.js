@@ -7,15 +7,15 @@
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
   const busy = (session) => ['running', 'starting', 'stopping'].includes(session?.status);
-  const retroReviewDraft = `Let's review retro items. Focus on non-Investigation issues. Use one focus per review.
+  const retroReviewDraft = `Let's review issues in the "Retro items" folder. Focus on non-Investigation issues. Use one focus per review.
 
-Use Factory's retro review tool to search across all project issue folders for overlapping open issues within that focus. Group issues by shared work. Prioritize groups with the most overlap and shortlist up to five issues, choosing the newest idle Retro-folder issue awaiting approval from each group.
+Group issues by shared work. Prioritize groups with the most overlap and shortlist up to five issues, choosing the newest idle Retro-folder issue awaiting approval from each group.
 
-Show me the shortlist, proposed scope changes, closures, deletions, and Factory approvals. Let me revise the proposals if needed and wait for my explicit authorization of the agreed plan before changing any issues or approving them.
+Show me the shortlist, proposed scope changes, closures, duplicate issues, and Factory approvals. Let me revise the proposals if needed and wait for my explicit authorization of the agreed plan before changing any issues or approving them.
 
 After I authorize the plan, fold the agreed overlapping work into the shortlisted issues. For a partial overlap, edit the overlapping issue to retain its remaining scope and leave it open.
 
-For a fully absorbed issue, preserve its wording. Use the issue_dispose close action with absorbed set to true and the Duplicate reason. Link the absorbing issue in the closure details. For an Investigation, use Factory's direct Archive action and explain that difference in the proposal. Archive fully absorbed issues before requesting delete-archived. Permanently delete only after I confirm in Factory.
+For a fully absorbed issue, preserve its wording. Use the issue_dispose close action with absorbed set to true and the Duplicate reason. Link the absorbing issue in the closure details. For an Investigation, use Factory's direct Archive action and explain that difference in the proposal. Archive fully absorbed issues before resolving as duplicate.
 
 Use Factory approval for the agreed shortlisted issues. Leave starting work to a separate action.`;
   const reportingDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });

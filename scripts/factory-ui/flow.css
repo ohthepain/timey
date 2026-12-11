@@ -3211,3 +3211,14 @@ li[data-github-issue-row] {
     pointer-events: auto;
   }
 }
+
+.attached-issue-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.attached-issue-summary p {
+  white-space: pre-wrap;
+}

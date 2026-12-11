@@ -1373,7 +1373,7 @@ native session identities distinct from Codex threads.
 
 `issue-chat-runtime.mjs` selects `NativeAgentConnection` for native models and
 retained native sessions. `native-agent.mjs` adapts Claude Code streaming control
-and Gemini CLI ACP into the chat and Flow event interface. `agent-process.mjs`
+and the ACP sessions of Gemini CLI and Antigravity CLI into the chat and Flow event interface. `agent-process.mjs`
 owns JSON-line framing, request correlation, and the child process group. Native
 agents retain their own authentication, tools, and session history. The shared
 `chat-tool-mcp.mjs` bridge exposes guarded Timey tools only during an active turn.
@@ -1394,7 +1394,9 @@ frozen execution and helper model choices. `provider-runtime.mjs` owns local
 native observations, availability, monitoring and interruption watches; its
 observations live under `.issues/factory-ui/` and contain no credentials.
 
-`provider-setup.mjs` discovers native metadata without a model prompt and separates
+`provider-setup.mjs` discovers native metadata without a model prompt. The Google
+catalog combines models advertised by Gemini CLI and Antigravity CLI and keeps
+each model bound to its originating CLI. Setup separates
 missing executables, startup errors and sign-in. Before the first check,
 `provider-runtime.mjs` reports that setup has not been checked and supplies the
 provider's native CLI and sign-in commands. Provider settings also list supported

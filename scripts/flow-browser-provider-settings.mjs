@@ -266,6 +266,7 @@ async function checkProviderDisable({ page, project, view, screenshot }) {
 export async function providerSettingsBrowserChecks({ page, project, screenshot, output, candidate }) {
   const path = providerConfigPath(project),
     previous = existsSync(path) ? readFileSync(path) : null;
+  const neon = 'google:antigravity/gemini-4-neon-high';
   initializeFolderSettings(project);
   rmSync(path, { force: true });
   const fresh = initializeProviderConfig(project);
@@ -300,6 +301,7 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
       models: [
         { id: 'google:pro', name: 'Gemini Pro' },
         { id: 'google:flash', name: 'Gemini Flash' },
+        { id: neon, name: 'Gemini 4 Neon (High) · Antigravity' },
       ],
       quota: { windows: [{ remainingPercent: 5, checkedAt: Date.now() }] },
     });
@@ -317,23 +319,33 @@ export async function providerSettingsBrowserChecks({ page, project, screenshot,
     assert.equal(await google.locator('input[name="disable:google"]').inputValue(), '2');
     assert.equal(await google.locator('input[name="enabled:google:flash"]').isChecked(), false);
     assert.equal(await dialog.locator('[data-provider="anthropic"] [data-provider-action="setup"]').count(), 1);
+    const openAi = dialog.locator('[data-provider="codex"]');
+    const projectApiKey = openAi.getByRole('checkbox', { name: /Use project API key when available/ });
+    assert.equal(await projectApiKey.isChecked(), true);
+    assert.match(await openAi.innerText(), /API-key sessions cannot report your ChatGPT quota/);
+    await projectApiKey.uncheck();
     await google.locator('input[name="enabled:google:pro"]').check();
+    await google.getByRole('checkbox', { name: /Gemini 4 Neon \(High\)/ }).check();
     await dialog.locator('[data-settings-page="issues"]').click();
     await page.locator('[data-unsaved-choice="cancel"]').click();
     assert.equal(await google.locator('input[name="enabled:google:pro"]').isChecked(), true);
     await dialog.locator('[data-settings-form] button[type="submit"]').click();
     await dialog.getByText('Saved', { exact: true }).waitFor();
-    assert.deepEqual(readProviderConfig(project).providers.google.enabled, ['google:pro']);
+    assert.equal(readProviderConfig(project).providers.codex.useProjectApiKey, false);
+    assert.match(await openAi.innerText(), /Saved sign-in choice: Codex CLI sign-in/);
+    assert.deepEqual(readProviderConfig(project).providers.google.enabled, ['google:pro', neon]);
     assert.deepEqual(
       providerModelChoices(project).map((entry) => entry.value),
-      ['google:pro']
+      ['google:pro', neon]
     );
     await screenshot('factory-providers-desktop');
     await dialog.locator('[data-settings-page="issues"]').click();
     await dialog.locator('select[name="model"] option[value="google:pro"]').waitFor({ state: 'attached' });
+    await dialog.locator(`select[name="model"] option[value="${neon}"]`).waitFor({ state: 'attached' });
     assert.equal(await dialog.locator('select[name="model"] option[value="google:flash"]').count(), 0);
     await dialog.locator('[data-settings-page="providers"]').click();
     await google.locator('input[name="enabled:google:pro"]').waitFor();
+    assert.equal(await projectApiKey.isChecked(), false);
     await setupGuidanceScroll({ page, project, screenshot, id: 'anthropic' });
     await setupGuidanceScroll({ page, project, screenshot, id: 'google' });
     await page.setViewportSize({ width: 390, height: 844 });

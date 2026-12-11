@@ -2310,7 +2310,42 @@ try {
     assert.match(wording, /Keep the save button visible/);
     const edited = wording.replace(/^[^\n]*/, 'Keep both save behaviors after reload');
     await combined.fill(edited);
-    const master = await clickAction(page.locator('#folder-group-form button[type="submit"]'));
+    const submit = page.locator('#folder-group-form button[type="submit"]');
+    const pending = page.locator('#folder-group-status');
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const replied = Promise.withResolvers();
+    const actionUrl = '**/api/flow-action';
+    const failConfirmation = async (route) => {
+      const input = route.request().postDataJSON();
+      if (input.action !== 'folder-group-create') return route.fallback();
+      entered.resolve(input.requestId);
+      await release.promise;
+      await route
+        .fulfill({ status: 503, json: { error: 'Issue storage unavailable.' } })
+        .then(replied.resolve, replied.reject);
+    };
+    await page.route(actionUrl, failConfirmation);
+    let requestId;
+    try {
+      await submit.click();
+      requestId = await entered.promise;
+      await pending.waitFor();
+    } finally {
+      release.resolve();
+    }
+    await replied.promise;
+    await page.unroute(actionUrl, failConfirmation);
+    const confirmationError = page.locator('#folder-group-error');
+    await confirmationError.waitFor();
+    assert.equal(await confirmationError.innerText(), 'Issue storage unavailable.');
+    await pending.waitFor({ state: 'hidden' });
+    assert.equal(await combined.inputValue(), edited);
+    const [retry, master] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith('/api/flow-action') && request.method() === 'POST'),
+      clickAction(submit),
+    ]);
+    assert.equal(retry.postDataJSON().requestId, requestId);
     assert.equal(requestData(master.flow).wording, edited);
     await openFolder();
     const nested = members.getByRole('list', { name: 'Sub-issues', exact: true });

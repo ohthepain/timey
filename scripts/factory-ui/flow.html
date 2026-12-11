@@ -1517,6 +1517,8 @@
                     <input type="checkbox" id="folder-stacked-master" /> Stacked Master
                   </label>
                   <textarea id="folder-master-wording" rows="8" maxlength="24000" required></textarea>
+                  <p id="folder-group-status" class="muted" role="status" hidden>Creating master issue…</p>
+                  <p id="folder-group-error" class="inline-error" role="alert" hidden></p>
                   <div class="folder-controls">
                     <button class="primary-button" type="submit">Create master issue</button>
                     <button class="small-button" type="button" data-folder-command="cancel-group">Cancel</button>
@@ -2109,6 +2111,12 @@
         </section>
         <div class="graph-region" id="graph-region" role="tabpanel" aria-labelledby="issue-tab-flow">
           <section
+            id="attached-issue-summary"
+            class="attached-issue-summary"
+            aria-label="Sub-issue request"
+            hidden
+          ></section>
+          <section
             id="graph-scroll"
             class="graph-scroll"
             aria-label="Issue flow, from starting point at the top to destination at the bottom"
@@ -2279,7 +2287,7 @@
             ×
           </button>
         </div>
-        <div class="inspector-tabs" role="tablist" aria-label="Inspector view">
+        <div class="inspector-tabs" id="inspector-tabs" role="tablist" aria-label="Inspector view">
           <button
             role="tab"
             id="tab-details"

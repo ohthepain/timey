@@ -1,4 +1,4 @@
-import { codexApiAuthentication } from './project-env.mjs';
+import { codexApiAuthentication } from './codex-authentication.mjs';
 import { AgentProcess } from './agent-process.mjs';
 import { cleanEnvironment, requireThat } from './common.mjs';
 
