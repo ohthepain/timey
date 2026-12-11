@@ -390,7 +390,9 @@ function copySourceSeparation(root) {
   for (const name of [
     'source-issue-separation.mjs',
     'shared-issue-config.mjs',
+    'project-git-settings.mjs',
     'common.mjs',
+    'project-env.mjs',
     'diagnostic-activity.mjs',
   ])
     writeFileSync(join(root, 'scripts/factory-ui', name), readFileSync(join('scripts/factory-ui', name)));
