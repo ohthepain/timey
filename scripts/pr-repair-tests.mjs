@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import flowIntegration from './flow-integration-tests.json' with { type: 'json' };
 import { normalizeRepairCommand } from './verify-merge-checks.mjs';
@@ -20,14 +21,7 @@ const changed =
   new Set(
     execFileSync(
       'git',
-      [
-        'diff',
-        '--name-only',
-        '-z',
-        ...(affected
-          ? ['--no-renames', '--cached', base]
-          : ['--diff-filter=ACMR', base, 'HEAD', '--', manifest, records]),
-      ],
+      ['diff', '--name-only', '-z', '--no-renames', ...(affected ? ['--cached', base] : [base, 'HEAD'])],
       { encoding: 'utf8' }
     ).split('\0')
   );
@@ -48,7 +42,7 @@ function selected(path, command) {
 }
 
 function touchesCommand(command) {
-  return affected && Array.isArray(command) && command.some((arg) => changed.has(arg));
+  return Array.isArray(command) && command.some((arg) => typeof arg === 'string' && changed.has(posix.normalize(arg)));
 }
 
 function checkLegacyCount(count) {
@@ -84,7 +78,6 @@ function recordedTests() {
     .filter((name) => name.endsWith('.json'))
     .sort()
     .map((name) => records + '/' + name)
-    .filter((path) => affected || selected(path))
     .map((path) => ({ path, test: JSON.parse(readFileSync(path, 'utf8')) }))
     .filter(({ path, test }) => selected(path, test.command))
     .map(({ path, test }) => readRecord(path, test));
@@ -175,10 +168,7 @@ function validArguments(test) {
   }
 }
 
-const legacy =
-  existsSync(manifest) && (affected || selected(manifest))
-    ? legacyTests().filter(({ command }) => selected(manifest, command))
-    : [];
+const legacy = existsSync(manifest) ? legacyTests().filter(({ command }) => selected(manifest, command)) : [];
 const tests = [...legacy, ...recordedTests()];
 if (!tests.length) {
   console.log('No changed PR repair test plan.');
