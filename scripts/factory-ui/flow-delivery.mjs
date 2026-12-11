@@ -1127,9 +1127,9 @@ function closureEvidence(
     ...workProof.attempts.flatMap(({ file, status }) => (file && status !== 'unavailable' ? [file] : [])),
     ...(deliveryReceipt ? [deliveryReceipt] : []),
     ...new Map(
-      bossProof?.children.flatMap(({ requirements }) =>
-        requirements.flatMap(({ evidence = [] }) => evidence.map((file) => [file.sha256, file]))
-      )
+      bossProof?.children
+        .flatMap(({ requirements, children = [] }) => [...requirements, ...children.flatMap((row) => row.requirements)])
+        .flatMap(({ evidence = [] }) => evidence.map((file) => [file.sha256, file]))
     ).values(),
     ...[browser?.log, browser?.results, ...(browser?.files ?? []), ...focusedClosureProof(featureProof)].filter(
       (file) => file && retainedClosureProof(root, file)

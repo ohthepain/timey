@@ -77,7 +77,7 @@ export async function* replayFocusedCommands(
       environment: { ...focusedEnvironment, kind: 'local' },
       exit,
       log: focusedLog(log, output),
-      files: focusedTestFiles(outputFolder),
+      ...focusedTestEvidence(outputFolder),
     };
     const path = join(folder, `focused-${index + 1}.json`);
     const serialized = JSON.stringify(result, null, 2) + '\n';
@@ -120,11 +120,17 @@ export function focusedTestOutput(path) {
 export function focusedTestFiles(folder) {
   if (!existsSync(folder)) return [];
   return readdirSync(folder, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(?:png|json)$/.test(entry.name))
+    .filter((entry) => entry.isFile() && /\.(?:png|json|zip)$/.test(entry.name))
     .map(({ name }) => {
       const path = join(folder, name);
       return { path, sha256: digest(readFileSync(path)), label: name };
     });
+}
+
+export function focusedTestEvidence(folder) {
+  const files = focusedTestFiles(folder);
+  const results = files.find(({ label }) => label === 'focused-browser-results.json');
+  return { files, ...(results && { focusedBrowser: true, results }) };
 }
 
 function replayRunner(cwd, command, record, outputFolder) {
