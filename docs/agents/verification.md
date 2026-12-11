@@ -1134,6 +1134,10 @@ or a file path in its command. The version 1 manifest remains readable for
 historic entries and follows the same selection rule.
 The `flow-route-start-pause` repair check holds Request through the Start response
 and observes Work start and route pauses before checking the block order.
+The `boss-batch-f0a33c34-factory` repair check covers Close with older batch
+delivery records and with an out-of-date target checkout. The hosted supervisor
+fixture waits until the web process installs its shutdown handler before the
+Factory process exits.
 The `boss-batch-queued-merge` repair check waits for the second Merge to report
 that it is queued before checking the saved queue and allowing the first Merge
 to finish.

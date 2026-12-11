@@ -350,33 +350,52 @@ test('the workspace lock rejects a second holder and releases when the owner sto
   }
 });
 
-test('either process exiting fails the container, while a provider error does not', async (t) => {
+test('either process exiting fails the container, while a provider error does not', { timeout: 10_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'factory-supervisor-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ready = join(root, 'web-ready');
   const marker = join(root, 'web-stopped');
   const web = {
     name: 'web',
     command: process.execPath,
     args: [
       '-e',
-      'process.on("SIGTERM",()=>{require("fs").writeFileSync(process.env.MARKER,"stopped");process.exit(0)});setInterval(()=>{},1000);',
+      `const fs = require('node:fs');
+      process.on('SIGTERM', () => {
+        fs.writeFileSync(process.env.MARKER, 'stopped');
+        process.exit(0);
+      });
+      fs.writeFileSync(process.env.READY, '');
+      setInterval(() => {}, 1000);`,
     ],
-    env: { ...process.env, MARKER: marker },
+    env: { ...process.env, MARKER: marker, READY: ready },
   };
   const crashed = supervise({
     web,
     factory: {
       name: 'factory',
       command: process.execPath,
-      args: ['-e', 'console.error("codex failed");process.exit(1)'],
-      env: process.env,
+      args: [
+        '-e',
+        `const fs = require('node:fs');
+        setInterval(() => {
+          if (!fs.existsSync(process.env.READY)) return;
+          console.error('codex failed');
+          process.exit(1);
+        }, 10);`,
+      ],
+      env: { ...process.env, READY: ready },
     },
     graceMs: 1000,
+  });
+  t.after(async () => {
+    await crashed.stop();
+    rmSync(root, { recursive: true, force: true });
   });
   assert.equal(await crashed.done, 1);
   assert.equal(readFileSync(marker, 'utf8'), 'stopped');
 
   const logs = [];
+  const providerError = Promise.withResolvers();
   const noisy = supervise({
     web: {
       name: 'web',
@@ -390,10 +409,16 @@ test('either process exiting fails the container, while a provider error does no
       args: ['-e', 'console.error("provider failed");setInterval(()=>{},1000)'],
       env: process.env,
     },
-    stderr: { write: (line) => logs.push(line) },
+    stderr: {
+      write(line) {
+        logs.push(line);
+        if (line.includes('[factory] provider failed')) providerError.resolve();
+      },
+    },
     graceMs: 200,
   });
-  await delay(150);
+  t.after(() => noisy.stop());
+  await Promise.race([providerError.promise, noisy.done]);
   assert.equal(
     logs.some((line) => line.includes('[factory] provider failed')),
     true

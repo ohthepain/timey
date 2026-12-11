@@ -22,6 +22,7 @@ import { digest, git } from './factory-ui/common.mjs';
 import { StrategyProvider } from './factory-ui/strategy-provider.mjs';
 import { installSnapshot } from './factory-ui/stores/snapshots.mjs';
 import { gitFixture } from './git-fixture.mjs';
+import { flowBrowserScenarioNames } from './browser-scenario-policy.mjs';
 
 function fixture(t, { sourceChange = true } = {}) {
   const f = deliveryFixture(t, { sourceChange });
@@ -834,6 +835,8 @@ test('Close retains exact delivery evidence when the local target checkout lags'
     const results = retain('results.json', {
       passed: true,
       candidate: { revision: head, tree: testedTree, clean: true },
+      command,
+      results: [{ name: flowBrowserScenarioNames['--asset-storage'], passed: true }],
     });
     const browser = {
       candidate: { head, tree },

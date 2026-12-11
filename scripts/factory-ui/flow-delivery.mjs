@@ -833,8 +833,9 @@ export async function batchCloseEvidence(service, id, delivery, fallback) {
   });
   if (!record?.flow) return { receipt: {} };
   const { commit: head, tree: observedTree } = delivery.tested ?? fallback ?? {};
+  if (!head) return { receipt: {} };
   const tree = observedTree ?? (delivery.merge?.parents?.[1] === head ? delivery.merge.tree : undefined);
-  if (!head || !tree) return { receipt: {} };
+  if (!tree) return { receipt: {} };
   await hydrateProjectEvidence(service, id);
   const { file, data: receipt } = resolveDeliveryReceipt(root, record.flow, {
     head,
