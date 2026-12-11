@@ -1,4 +1,4 @@
-import { retainProofAttachments } from './close-delivery-record.mjs';
+import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -84,38 +84,34 @@ function collectBrowserResult(workspace, folder, candidate, output) {
   requireBrowserCandidate(workspace, candidate, data.candidate);
   const path = join(folder, 'results.json');
   copyFileSync(source, path);
-  const files = copyBrowserFiles(output, data.files ?? browserFiles(output), folder);
   const results = retainedFile(path, 'Focused browser results');
-  const retained = retainedBrowserAttachments(workspace, folder, { data, output, source, results, files });
+  const files = data.attachmentIndex
+    ? retainBrowserResultAttachments(results, source).map((file) => ({
+        ...file,
+        label: basename(file.path),
+      }))
+    : retainLegacyBrowserFiles(workspace, folder, { data, output, source, results });
   return {
     scenarios: data.results,
     runner: data.runner,
     failure: data.failure,
     firstUnexpectedResponse: data.firstUnexpectedResponse,
-    ...retained,
+    results,
+    files,
   };
 }
 
-function retainedBrowserAttachments(workspace, folder, { data, output, source, results, files }) {
-  const indexName = data.attachmentIndex?.path;
-  if (!indexName) {
-    results.attachmentIndex = retainProofAttachments(
-      workspace.checkout,
-      output,
-      folder,
-      'browser-attachments.json',
-      data,
-      {
-        parent: source,
-        output,
-      }
-    );
-  }
-  const archived = Boolean(indexName ?? results.attachmentIndex);
-  return {
-    results,
-    files: files.map((file) => ({ ...file, archived: archived && basename(file.path) !== indexName })),
-  };
+function retainLegacyBrowserFiles(workspace, folder, { data, output, source, results }) {
+  const files = copyBrowserFiles(output, data.files ?? browserFiles(output), folder);
+  results.attachmentIndex = retainProofAttachments(
+    workspace.checkout,
+    output,
+    folder,
+    'browser-attachments.json',
+    data,
+    { parent: source, output }
+  );
+  return files.map((file) => ({ ...file, archived: Boolean(results.attachmentIndex) }));
 }
 
 function commandExit(signal, error) {

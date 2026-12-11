@@ -1,4 +1,4 @@
-import { retainProofAttachments } from './close-delivery-record.mjs';
+import { retainBrowserResultAttachments, retainProofAttachments } from './close-delivery-record.mjs';
 import { orderedReplayMessage, workBrowserReplay, unresolvedWorkReplays } from './flow-ordered-replay.mjs';
 import { blockExecutionSettings } from './block-models.mjs';
 import { modelAgent, sessionAgent } from './agent-models.mjs';
@@ -677,14 +677,22 @@ function workFocusedResult(kind, output, checkout, head) {
 function retainWorkBrowserReplay(ctx, output, workspace, head, folder, retained, focusedTests) {
   const report = modelManifest(output)?.orderedBrowserReplay;
   if (ctx.block.kind !== 'work' || report === undefined) return {};
-  const retain = (path, key, label) => retainModelFile(workspace, folder, { key, label }, path);
+  const retain = (path, key, label) => {
+    const directory = join(folder, key);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    return retainModelFile(workspace, directory, { key, label }, path);
+  };
   const file = retain(report.results, 'ordered-browser-replay', 'Ordered Work browser replay');
   const comparison =
     report.comparison && retain(report.comparison, 'ordered-browser-comparison', 'Ordered replay comparison');
   const replay = workBrowserReplay(workspace, head, file, { comparison, focusedTests });
+  const original = realpathSync(resolve(workspace.checkout, report.results));
+  retainBrowserResultAttachments(file, original);
+  if (comparison)
+    retainBrowserResultAttachments(comparison, realpathSync(resolve(workspace.checkout, report.comparison)));
   if (replay.singleScenario) {
     file.label = 'Focused Work browser proof';
-    file.originalPath = realpathSync(resolve(workspace.checkout, report.results));
+    file.originalPath = original;
     retained.artifacts.files.proof ??= file;
     retained.evidence.push(file);
     return {
@@ -732,7 +740,7 @@ function modelArtifacts(ctx, output, workspace, response) {
 
 function retainWorkAttachments(root, { checkout }, folder, retained, candidate) {
   const file = retained.artifacts.files.proof;
-  if (!file?.path.endsWith('.json')) return;
+  if (!file?.path.endsWith('.json') || file.attachmentIndex) return;
   let proof;
   try {
     proof = JSON.parse(readFileSync(file.path));

@@ -23,6 +23,12 @@ function retainedFile(folder, originalRoot, original) {
   return path;
 }
 
+function relocateArtifact(folder, originalRoot, file) {
+  const path = retainedFile(folder, originalRoot, file.path);
+  requireEvidence(digest(readFileSync(path)) === file.sha256, 'A suite browser artifact changed.');
+  return { ...file, path };
+}
+
 function relocateCheck(folder, check) {
   const originalRoot = posix.dirname(check.log);
   return {
@@ -30,9 +36,10 @@ function relocateCheck(folder, check) {
     log: retainedFile(folder, originalRoot, check.log),
     ...(check.artifacts && {
       artifacts: check.artifacts.map((file) => {
-        const path = retainedFile(folder, originalRoot, file.path);
-        requireEvidence(digest(readFileSync(path)) === file.sha256, 'A suite browser artifact changed.');
-        return { ...file, path };
+        const relocated = relocateArtifact(folder, originalRoot, file);
+        if (file.attachmentIndex)
+          relocated.attachmentIndex = relocateArtifact(folder, originalRoot, file.attachmentIndex);
+        return relocated;
       }),
     }),
   };

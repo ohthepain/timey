@@ -1896,10 +1896,12 @@ An already-running GitHub job keeps the verifier from its checked-out revision;
 new streaming behavior requires a run containing the updated verifier.
 
 The verifier runs the Flow browser scenarios in its disposable checkout.
-`verify-browser-evidence.mjs` retains screenshots, results, logs, and
-measurements in `.issues/evidence/` with SHA-256 hashes. Fixture repositories
-and browser runner internals stay in the disposable
-checkout. Standalone Flow runs can still set `TIMEY_FLOW_BROWSER_OUTPUT`.
+`verify-browser-evidence.mjs` retains results and their indexed attachments in
+`.issues/evidence/`, including for Boss preflight. It preserves the relative
+paths and SHA-256 digests of screenshots, logs and measurements. Close and
+Retro report missing or changed attachments as proof gaps. Fixture repositories
+and browser runner internals stay in the disposable checkout. Standalone Flow
+runs can still set `TIMEY_FLOW_BROWSER_OUTPUT`.
 HTTP error records include the response body and originating request. Unexpected
 browser errors fail verification.
 
