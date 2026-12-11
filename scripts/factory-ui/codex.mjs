@@ -82,7 +82,7 @@ export class CodexConnection {
     try {
       await authentication.authenticate((method, params) => this.call(method, params));
     } catch (error) {
-      this.child?.kill();
+      this.stopChild();
       throw error;
     }
     this.phase('connected', 'initialize');
@@ -405,9 +405,13 @@ export class CodexConnection {
     this.requests.clear();
     this.starting = null;
   }
+  stopChild() {
+    const child = this.child;
+    if (child?.pid) child.kill('SIGTERM');
+  }
   close() {
     this.closing = true;
-    this.child?.kill('SIGTERM');
+    this.stopChild();
     void this.closeChatTools();
   }
 }
