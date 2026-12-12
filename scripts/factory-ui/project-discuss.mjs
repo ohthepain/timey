@@ -1,3 +1,10 @@
+import { modelAgent } from './agent-models.mjs';
+import {
+  currentOperatorConnection,
+  legacyRemoteConnection,
+  requireConnectionOwner,
+  requireSavedOperatorConnection,
+} from './openai-operator.mjs';
 import { chatContext, contextUsage } from './chat-context.mjs';
 import { answerBoss, fixerIdentity, fixerIssueName, mirroredBossMessages } from './boss-chat.mjs';
 import { NightRunPlanner, publicNightProposal } from './night-run-planner.mjs';
@@ -755,6 +762,7 @@ export class ProjectDiscuss {
     if (operation === 'create') return this.create(input, context);
     const id = checkedId(input.conversationId);
     const session = this.readOpenOwned(id, ownership);
+    requireConnectionOwner(session.executionConnection);
     requireThat(!session.fixerAssignmentId, 'Fixer conversations record recovery activity.');
     if (operation === 'delete-note') {
       requireThat(
@@ -792,7 +800,10 @@ export class ProjectDiscuss {
         })
       );
       this.change(id, (s) => {
-        s.queue[s.queue.findIndex((m) => m.id === previous.id)] = next;
+        s.queue[s.queue.findIndex((m) => m.id === previous.id)] = {
+          ...next,
+          executionConnection: previous.executionConnection,
+        };
       });
     } else if (operation === 'remove-queued') {
       requireThat(
@@ -892,11 +903,22 @@ export class ProjectDiscuss {
       reportContext: this.resolveReportContext(input, context, context.reportContext),
     });
     this.change(session.id, (saved) => {
+      this.bindMessageConnection(saved, message);
       if (saved.title === 'New conversation') saved.title = message.text.slice(0, 80) || 'Attached files';
       if (dismissFailedReply(saved)) saved.queue.unshift(message);
       else saved.queue.push(message);
       saved.draft = { text: '', attachments: [] };
     });
+  }
+  bindMessageConnection(saved, message) {
+    if (modelAgent(message.settings.model) === 'codex') {
+      message.executionConnection = saved.executionConnection
+        ? requireSavedOperatorConnection(this.service, saved.executionConnection)
+        : saved.threadId
+          ? legacyRemoteConnection(this.service, saved)
+          : currentOperatorConnection(this.service);
+      saved.executionConnection = message.executionConnection;
+    }
   }
   closeConversation(session) {
     this.active.get(session.id)?.issueDecisionRequests.forEach((resolve) => resolve(false));
@@ -988,6 +1010,7 @@ export class ProjectDiscuss {
       if (outcome) return outcome;
       if (isNoteCreation(message)) this.requireUnconvertedNote(message);
       const session = this.read(id);
+      requireSavedOperatorConnection(this.service, session.executionConnection);
       return this.provider(id).turn(session, message, {
         ...context,
         nightPlanScope: (input) => this.nightPlanScope(id, input),

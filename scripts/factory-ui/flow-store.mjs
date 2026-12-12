@@ -141,6 +141,7 @@ function badgeAttempt(attempt) {
   const { humanInput, mergeConfirmation } = result ?? {};
   return {
     status,
+    ...(attempt.executionConnection && { executionConnection: attempt.executionConnection }),
     invalidatedAt,
     cancelledByEdit,
     endedAt,

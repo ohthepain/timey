@@ -1,3 +1,5 @@
+import { recoverDeviceTurn } from './device-turn.mjs';
+import { requireConnectionOwner } from './openai-operator.mjs';
 import { conversationMessages, conversationState } from './conversation-store.mjs';
 import { attachIssueChat, createIssueChatConnection } from './issue-chat-runtime.mjs';
 import { requireThat } from './common.mjs';
@@ -50,19 +52,28 @@ export async function observeDisconnectedFlow(service, flow, create = createIssu
     if (attempts.every((attempt) => rejectedOversizedAttempt(service, flow, block, attempt, binding))) return [];
     const threadId = binding?.threadId;
     requireThat(threadId, 'Recover the disconnected block’s original conversation before updating the branch.');
-    return [threadId];
+    return [{ threadId, profile: binding.executionConnection }];
   });
   if (!threads.length) return blocks;
   const connections = new Set();
   try {
-    for (const threadId of new Set(threads)) {
-      const connection = create({ root: service.root, threadId, onEvent() {} });
-      connections.add(connection);
-      await connection.ready();
-      await attachIssueChat(connection, flow.workspace.checkout, { threadId }, () => {}, 'read-only');
+    for (const { threadId, profile } of threads) {
+      await inspectThread(service, flow, threadId, profile, create, connections);
     }
   } finally {
     for (const connection of connections) connection.close();
   }
   return blocks;
+}
+
+async function inspectThread(service, flow, threadId, profile, create, connections) {
+  requireConnectionOwner(profile);
+  if (threadId.startsWith('device-')) {
+    recoverDeviceTurn(service.root, threadId, profile, flow.workspace.checkout);
+    return;
+  }
+  const connection = create({ root: service.root, threadId, profile, onEvent() {} });
+  connections.add(connection);
+  await connection.ready();
+  await attachIssueChat(connection, flow.workspace.checkout, { threadId }, () => {}, 'read-only');
 }

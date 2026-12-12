@@ -28,6 +28,16 @@ const prompt = z.object({
   generated: z.boolean().optional(),
   stageContext: z.unknown().optional(),
   outputSchema: z.unknown().optional(),
+  executionConnection: z
+    .object({
+      machine: z.enum(['local', 'remote']),
+      method: z.enum(['chatgpt', 'apiKey']),
+      runnerId: z.string(),
+      projectId: z.string(),
+      operatorId: z.string(),
+      credentialRef: z.string(),
+    })
+    .optional(),
   attempt: z
     .object({
       id: z.string(),
