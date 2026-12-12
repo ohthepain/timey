@@ -162,6 +162,24 @@ Roll back by putting the saved image digest back on the environment tag and forc
 
 The checked-in task size remains 0.5 vCPU and 1 GiB, with one Factory run slot. Raise memory to 2 GiB before raising CPU if a staging Work run shows memory pressure. This checkout has not run that staging task, so CPU, memory, restarts, and hours are not measured yet. The new monthly cost in `eu-central-1` is the Fargate difference for the chosen size and running hours, plus EFS storage and throughput, CloudWatch logs, data transfer, and Codex usage. Price the Fargate and EFS portions from the current regional rates after the first staging week and attach that estimate to the production decision. Keep the existing staging shutdown schedule; it now drains Factory first.
 
+### Pair a Codex runner
+
+Set `factory_device_listener_priority` to an unused HTTPS listener priority before the Factory browser rule. The staging example uses 310 for Factory, 300 for the app and 290 for MCP. Check the shared listener before selecting a free priority such as 309. The device rule forwards only `POST /factory-device`. Factory checks the single-use pairing code or the registered device signature there. Browser pairing, settings and all other browser operations continue through OIDC. Operator removal takes effect on device requests when the running task loads the updated allowlist.
+
+A signed-in Factory page can request a five-minute code by posting the manual JSON action `{"action":"start"}` to `/api/codex-device`. On the computer with the matching repository, run the following command and enter the code at the prompt.
+
+```sh
+node scripts/factory-device.mjs pair https://factory.example.org /path/to/project
+```
+
+Check the operator, repository, local checkout and device fingerprint before approving on each end. Then run the paired computer's outbound client.
+
+```sh
+node scripts/factory-device.mjs run https://factory.example.org /path/to/project
+```
+
+The client keeps the device key in its user's private state directory. In the same browser session, use the device actions `inspect`, `confirm` with the matching fingerprint, and `disconnect` to revoke the binding. A different browser must pair separately. The device endpoint accepts signed Factory operations and keeps Codex stdio on the paired computer.
+
 ## CI and releases
 
 The Verify workflow runs the existing test suites, then checks Terraform formatting and validation, shell syntax, and the database provisioning script against a disposable PostgreSQL 18 container. Pull request jobs do not need AWS credentials.
