@@ -86,7 +86,7 @@ The task runs two processes. Timey listens on port 3000 as the `node` user. Fact
 
 The workspace is an encrypted General Purpose EFS access point mounted at `/var/factory/workspace`. Factory holds an exclusive lock there for the life of the process. The project clone, worktrees, `.issues`, and the Codex home live on that volume. Scratch and package caches stay on task storage. The installed Factory source and the image revision stay under `/opt/factory` and `/app`, separate from the clone. With Factory enabled, the image clones `factory-image/source.bundle`, which `scripts/deploy.sh` creates from the deploy checkout's branches, tags, and history. A shallow checkout is fetched from origin before that bundle is written. A depth-1 bundle leaves each commit's parent out of the pack, `git bundle verify` still calls the history complete, and the image `git clone` then fails while walking that parent.
 
-The load balancer authenticates the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
+The load balancer authenticates browser requests to the Factory hostname with the configured OIDC client before forwarding. Factory also rejects a public request whose `x-amzn-oidc-identity` is not in `factory_operator_subjects`. `/api/health` answers the target-group check without that login and does not open any other route. Deployment and restart routes accept only `127.0.0.1` inside the task.
 
 A Factory deployment uses desired count 0 or 1, minimum healthy percent 0, and maximum percent 100. `scripts/deploy.sh` pushes the commit image and drains the running task through ECS Exec before promoting the environment tag. If an active service has no task to drain, the rollout can promote the image once it confirms the task is still absent. A service with desired count 0 stays parked. The rollout restores the previous image digest if the new task does not become healthy. `scripts/staging-down.sh` and `scripts/staging-up.sh` take the same rollout lock and drain before they change the running task. A failed drain cancels the admission pause and leaves the current task in place.
 
@@ -166,7 +166,7 @@ The checked-in task size remains 0.5 vCPU and 1 GiB, with one Factory run slot. 
 
 Set `factory_device_listener_priority` to an unused HTTPS listener priority before the Factory browser rule. The staging example uses 310 for Factory, 300 for the app and 290 for MCP. Check the shared listener before selecting a free priority such as 309. The device rule forwards only `POST /factory-device`. Factory checks the single-use pairing code or the registered device signature there. Browser pairing, settings and all other browser operations continue through OIDC. Operator removal takes effect on device requests when the running task loads the updated allowlist.
 
-A signed-in Factory page can request a five-minute code by posting the manual JSON action `{"action":"start"}` to `/api/codex-device`. On the computer with the matching repository, run the following command and enter the code at the prompt.
+In the hosted Factory header, choose **Local**, then **Connect this machine**. On the computer with the matching repository and Codex CLI, run the following command and enter the short-lived code at the prompt.
 
 ```sh
 node scripts/factory-device.mjs pair https://factory.example.org /path/to/project
@@ -178,7 +178,7 @@ Check the operator, repository, local checkout and device fingerprint before app
 node scripts/factory-device.mjs run https://factory.example.org /path/to/project
 ```
 
-The client keeps the device key in its user's private state directory. In the same browser session, use the device actions `inspect`, `confirm` with the matching fingerprint, and `disconnect` to revoke the binding. A different browser must pair separately. The device endpoint accepts signed Factory operations and keeps Codex stdio on the paired computer.
+The client keeps the device key in its user's private state directory. Use **Disconnect** in the paired browser to revoke the binding. A different browser must pair separately. The device endpoint accepts signed Factory operations and keeps Codex stdio on the paired computer.
 
 ## CI and releases
 

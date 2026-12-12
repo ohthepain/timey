@@ -1,3 +1,5 @@
+import { createDeviceDiscussion } from './device-turn.mjs';
+import { currentOperatorConnection } from './openai-operator.mjs';
 import { configuredCodexSettings } from './native-codex-settings.mjs';
 import { temporaryGrillingSkill } from './discussion-grilling.mjs';
 import { spawn } from 'node:child_process';
@@ -219,12 +221,22 @@ view_image = false
 `;
 }
 
+function routeToDevice(options, profile) {
+  return !options.deviceNative && profile?.machine === 'local';
+}
+function discussionForOperator(onEnd, options = {}, suppliedText = false) {
+  const profile = options.profile ?? currentOperatorConnection();
+  if (routeToDevice(options, profile))
+    return createDeviceDiscussion(options.root, profile, onEnd, options, suppliedText);
+  return discussionSession(new DiscussionCodex({ ...options, profile }, suppliedText), onEnd);
+}
+
 export function createDiscussionRuntime(onEnd, options) {
-  return discussionSession(new DiscussionCodex(options), onEnd);
+  return discussionForOperator(onEnd, options);
 }
 
 export function createTextDiscussionRuntime(onEnd, options) {
-  return discussionSession(new DiscussionCodex(options, true), onEnd);
+  return discussionForOperator(onEnd, options, true);
 }
 
 function discussionSession(runtime, onEnd) {

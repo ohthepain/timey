@@ -1,5 +1,6 @@
 import { digest, requireThat } from './common.mjs';
 import { CodexDevices } from './codex-devices.mjs';
+import { exchangeDeviceAttempt } from './device-attempts.mjs';
 
 function requireDeviceEndpoint(hosted, request) {
   requireThat(
@@ -12,13 +13,12 @@ function requireDeviceEndpoint(hosted, request) {
 }
 
 export function codexDeviceRoutes(service, hosted, body) {
-  const devices = new CodexDevices(service.root, hosted);
-  service.codexDevices = devices;
+  const devices = (service.codexDevices = new CodexDevices(service.root, hosted));
   async function signedRequest(header, request, response) {
     try {
       const signed = JSON.parse(Buffer.from(header, 'base64url').toString('utf8'));
       devices.authenticate(signed);
-      const payload = await body(request);
+      const payload = await body(request, signed.action === 'exchange' ? 64 * 1024 * 1024 : 65536);
       requireThat(digest(JSON.stringify(payload)) === signed.payload.hash, 'The signed device payload does not match.');
       return { device: devices.authenticatedDevice(signed), action: signed.action, payload };
     } catch {
@@ -36,6 +36,7 @@ export function codexDeviceRoutes(service, hosted, body) {
       },
     ],
     ['heartbeat', (binding, payload) => devices.heartbeat(binding, payload)],
+    ['exchange', (binding, payload) => exchangeDeviceAttempt(service.root, binding, payload)],
   ]);
   return async function device(request, response) {
     response.setHeader('Content-Type', 'application/json');

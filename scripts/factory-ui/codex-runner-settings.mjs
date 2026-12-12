@@ -2,17 +2,28 @@ import { isolatedHostedCodex } from './codex-host-isolation.mjs';
 import { acquireCodexMetadata, closeCodexMetadata } from './codex-account.mjs';
 import { codexCredentialRef, codexProjectKeyPresent } from './codex-authentication.mjs';
 import { checkCodexProjectConnection } from './codex-connection-check.mjs';
-import { savedCodexLogin } from './codex-profile-home.mjs';
+import { codexProfileDirectory, savedCodexLogin } from './codex-profile-home.mjs';
 import { checkCodexRunnerVersion } from './codex-runner-capabilities.mjs';
 import { runnerLogin } from './codex-runner-login.mjs';
 import { requireThat } from './common.mjs';
 
+const observations = new Map();
 const disabled = {
   status: 'disabled',
   message: 'Hosted ChatGPT requires an isolated operator and project environment.',
 };
 
+export function cachedRunnerChat(root, profile) {
+  const id = codexProfileDirectory(root, profile);
+  const login = savedCodexLogin(root, profile);
+  if (!login) return { status: 'sign-in' };
+  const observed = observations.get(id) || {};
+  if (observed.version === login.version) return { ...observed.view, credentialVersion: login.version };
+  return { status: 'unverified', credentialVersion: login.version };
+}
+
 async function signedIn(root, profile, login) {
+  const id = codexProfileDirectory(root, profile);
   const connection = acquireCodexMetadata(root, profile);
   try {
     await connection.ready();
@@ -23,10 +34,12 @@ async function signedIn(root, profile, login) {
       credentialVersion: login.version,
       identity: name.slice(0, 1) + '•••@' + domain,
     };
+    observations.set(id, { version: login.version, view });
     return view;
   } catch {
     closeCodexMetadata(root, profile);
     const view = { status: 'expired', credentialVersion: login.version, message: 'Sign in again on this machine.' };
+    observations.set(id, { version: login.version, view });
     return view;
   } finally {
     connection.close();

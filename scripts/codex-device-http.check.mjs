@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import test from 'node:test';
@@ -42,7 +42,7 @@ function json(response) {
   return JSON.parse(response.text);
 }
 
-test('hosted listener keeps browser OIDC and origin checks while a paired runner sends signed heartbeats until revoked', async (t) => {
+test('hosted listener keeps browser OIDC and origin checks while a paired runner exchanges signed assignments until revoked', async (t) => {
   const { root, git } = factoryGitFixture(t, 'codex-device-http-');
   git('remote', 'add', 'origin', 'https://github.com/example/sample.git');
   const service = new FactoryUI(root, { preview: true });
@@ -87,15 +87,14 @@ test('hosted listener keeps browser OIDC and origin checks while a paired runner
     return { 'x-factory-device-proof': Buffer.from(JSON.stringify(proof)).toString('base64url') };
   }
   const confirm = { fingerprint: binding.fingerprint };
-  assert.equal((await post('/factory-device', {}, signed('heartbeat', {}))).status, 403);
+  assert.equal((await post('/factory-device', {}, signed('exchange', {}))).status, 403);
   json(await post('/factory-device', confirm, signed('confirm', confirm)));
   assert.equal(json(await browser({ action: 'inspect' })).device.fingerprint, binding.fingerprint);
   assert.equal(json(await browser({ action: 'confirm', ...confirm })).device.runnerId, binding.runnerId);
-  const heartbeat = { generation: randomUUID() };
-  const envelope = signed('heartbeat', heartbeat);
-  assert.deepEqual(json(await post('/factory-device', heartbeat, envelope)), {});
-  assert.equal((await post('/factory-device', heartbeat, envelope)).status, 403);
+  const envelope = signed('exchange', {});
+  assert.deepEqual(json(await post('/factory-device', {}, envelope)), {});
+  assert.equal((await post('/factory-device', {}, envelope)).status, 403);
   assert.equal((await post('/api/deployment-drain', {}, envelope)).status, 401);
   assert.deepEqual(json(await browser({ action: 'disconnect' })), { device: null });
-  assert.equal((await post('/factory-device', {}, signed('heartbeat', {}))).status, 403);
+  assert.equal((await post('/factory-device', {}, signed('exchange', {}))).status, 403);
 });

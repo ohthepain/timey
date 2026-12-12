@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { DatabaseSync } from 'node:sqlite';
 import { digest, requireThat } from './common.mjs';
+import { deviceQuota } from './device-quota.mjs';
 import { deviceFingerprint, proofWindow, verifyDeviceProof } from './device-proof.mjs';
 import { readStoreConfig, repositoryIdentity } from './stores/config.mjs';
 
@@ -16,6 +17,7 @@ export class CodexDevices {
     this.hosted = hosted;
     this.now = options.now ?? Date.now;
     this.online = new Map();
+    this.pending = new Map();
   }
 
   get db() {
@@ -105,7 +107,7 @@ export class CodexDevices {
     this.db
       .prepare('DELETE FROM pairings WHERE owner=? AND browser=? AND project=?')
       .run(operatorId, browser, this.projectId);
-    this.online.delete(row?.runner);
+    this.drop(row?.runner);
     return { device: null };
   }
 
@@ -129,6 +131,13 @@ export class CodexDevices {
       )
       .run(operatorId, browser, this.projectId, repository, digest(code), expiresAt);
     return { code, expiresAt, operator: operatorId, project: this.projectId, repository };
+  }
+
+  drop(runnerId) {
+    this.online.delete(runnerId);
+    const command = this.pending.get(runnerId);
+    if (command) command.reject(Error('The paired computer disconnected.'));
+    this.pending.delete(runnerId);
   }
 
   redeem(message) {
@@ -184,12 +193,57 @@ export class CodexDevices {
     requireThat(result.changes === 1, 'Pairing confirmation expired.');
   }
 
-  heartbeat(device, { generation }) {
-    this.online.set(device.runnerId, { seen: this.now(), generation: z.uuid().parse(generation), credentials: {} });
+  invoke(operatorId, browserId, action, payload = {}) {
+    const device = this.local(operatorId, browserId);
+    requireThat(device?.online, 'Connect the paired computer first.');
+    requireThat(
+      ['test', 'login', 'login-status', 'cancel-login', 'quota'].includes(action),
+      'Unsupported credential action.'
+    );
+    requireThat(!this.pending.has(device.runnerId), 'A device settings request is already in progress.');
+    return new Promise((resolve, reject) => {
+      const id = randomUUID();
+      const timer = setTimeout(() => {
+        this.pending.delete(device.runnerId);
+        reject(Error('The device settings request timed out.'));
+      }, 65_000);
+      this.pending.set(device.runnerId, {
+        id,
+        action,
+        payload,
+        resolve(value) {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject(error) {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+    });
+  }
+
+  heartbeat(device, { credentials, generation, result = {} }) {
+    const status = publicCredentials(credentials);
+    this.online.set(device.runnerId, {
+      seen: this.now(),
+      generation: version.parse(generation),
+      credentials: status,
+    });
+    const command = this.pending.get(device.runnerId);
+    if (!command) return {};
+    if (result.id === command.id) {
+      this.pending.delete(device.runnerId);
+      finishCommand(command, result, status, this.now());
+    } else if (!command.sent) {
+      command.sent = true;
+      return { command: { id: command.id, action: command.action, payload: command.payload } };
+    }
     return {};
   }
 }
 
+const version = z.uuid().catch(null);
 const registration = z.object({
   projectId: z.null(),
   runnerId: z.null(),
@@ -198,3 +252,48 @@ const registration = z.object({
     checkout: z.string().regex(/^[^\p{C}]{1,1024}$/u),
   }),
 });
+const loginResult = z.object({
+  loginId: z
+    .string()
+    .regex(/^[\w-]{1,128}$/)
+    .optional()
+    .catch(undefined),
+  status: z.enum(['pending', 'completed', 'failed', 'expired', 'cancelled']).optional().catch(undefined),
+});
+
+function finishCommand(command, result, credentials, now) {
+  if (result.failed) command.reject(Error('Codex could not complete the request on the paired computer.'));
+  else if (command.action === 'quota') command.resolve(deviceQuota(result.quota));
+  else command.resolve({ ...loginResult.parse(result), ok: true, checkedAt: new Date(now).toISOString(), credentials });
+}
+
+const methodStatus = z.object({
+  credentialVersion: z
+    .string()
+    .regex(/^[a-f0-9-]{32,64}$/)
+    .optional()
+    .catch(undefined),
+  credentialRef: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .catch(null),
+  maskedIdentity: z
+    .string()
+    .regex(/^[\w.+-]?[•*]+@[\w.-]+$/)
+    .optional()
+    .catch(undefined),
+  expired: z.boolean().catch(false),
+  available: z.boolean().catch(false),
+});
+function publicStatus(value) {
+  const status = methodStatus.parse(value ?? {});
+  return { ...status, available: Boolean(status.available && status.credentialRef) };
+}
+function publicCredentials(credentials = {}) {
+  const { chatgpt, apiKey, upgrade } = credentials;
+  return {
+    chatgpt: publicStatus(chatgpt),
+    apiKey: publicStatus(apiKey),
+    upgrade: upgrade === true ? 'Install or upgrade Codex CLI on the paired computer.' : undefined,
+  };
+}
