@@ -37,8 +37,9 @@ function watchHealth(pageInstance, responses) {
       documentElement: { dataset: { factoryInstance: pageInstance } },
       querySelector: () => null,
     },
-    fetch: async (path) => {
+    fetch: async (path, options) => {
       assert.equal(path, '/api/health');
+      assert.equal(options.credentials, 'same-origin', 'Hosted health checks need the sign-in cookie.');
       assert.ok(responses.length, 'Unexpected health probe.');
       const instance = responses.shift();
       if (!instance) throw new DOMException('The operation timed out.', 'TimeoutError');

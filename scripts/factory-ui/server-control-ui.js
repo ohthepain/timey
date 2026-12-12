@@ -516,7 +516,7 @@ const serverControlUI = (() => {
     async function probe() {
       const response = await fetch('/api/health', {
         cache: 'no-store',
-        credentials: 'omit',
+        credentials: 'same-origin',
         signal: AbortSignal.timeout(4000),
       }).catch(() => null);
       const healthy = response?.status === 204;
