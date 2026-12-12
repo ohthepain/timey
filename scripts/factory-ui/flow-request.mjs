@@ -100,6 +100,8 @@ export async function clarifyRequest(
   let ended = false;
   const session = discussion(undefined, {
     root,
+    profile: attempt.executionConnection,
+    issueId: attempt.executionIssueId,
     tools,
     model: attempt.modelSettings?.model,
     onEvent(event) {

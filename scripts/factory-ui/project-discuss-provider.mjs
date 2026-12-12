@@ -1,3 +1,4 @@
+import { DeviceTurnConnection } from './device-turn.mjs';
 import { fileURLToPath } from 'node:url';
 import { effectiveProjectPrompt } from './project-preferences.mjs';
 import { readFileSync } from 'node:fs';
@@ -264,8 +265,9 @@ class ProjectDiscussProvider {
     );
   }
 
-  createCodexConnection() {
+  createCodexConnection(profile) {
     return new DiscussConnection({
+      profile,
       experimentalApi: true,
       root: this.service.root,
       mcpTools: () => ({
@@ -348,12 +350,59 @@ class ProjectDiscussProvider {
     };
   }
   async prepareConversation(session, message) {
-    if (!this.injectedConnection) await this.selectAgent(session, message.settings);
+    const profile = this.requestedProfile(session, message);
+    if (profile?.machine === 'local') return this.prepareDevice(session, message, profile);
+    if (!this.injectedConnection) {
+      this.connectRemoteProfile(profile);
+      await this.selectAgent(session, message.settings);
+    }
+    return this.nativeConversationInputs(session, message);
+  }
+  requestedProfile(session, message) {
+    if (this.injectedConnection || modelAgent(message.settings.model) !== 'codex') return null;
+    return session.executionConnection;
+  }
+  async nativeConversationInputs(session, message) {
     const { inputs, instructions } =
       session.ownership?.kind === 'night' ? this.nightPlanningInputs() : await this.selectedInputs(session, message);
     this.active.signal.throwIfAborted();
     await this.attach(session, message.settings, instructions);
     return [...inputs, ...attachmentInputs(message.attachments)];
+  }
+  connectRemoteProfile(profile) {
+    if (!profile || this.connection.profile?.credentialRef === profile.credentialRef) return;
+    this.connection.close();
+    this.connection = this.createCodexConnection(profile);
+    this.connection.toolHandler = (params) => this.invokeTool(params);
+    this.connection.onEvent = (event) => this.event(event);
+  }
+  async prepareDevice(session, message, profile) {
+    this.connection.close();
+    const skills = deviceSkills(session, message);
+    this.active.skills = skills;
+    this.connection = new DeviceTurnConnection({
+      root: this.service.root,
+      profile,
+      issueId: session.id,
+      skills: [...skills],
+      onEvent: (event) => this.event(event),
+    });
+    const tools = this.turnTools(session);
+    const bridge = {
+      definitions: this.tools.definitions.filter(({ name }) => tools.includes(name)),
+      invoke: (name, input) => this.tools.invoke(name, input),
+    };
+    const inputs = message.attachments.map(deviceAttachment);
+    const { sandbox } = this.threadParameters(session);
+    await this.connection.attach(
+      this.service.root,
+      session,
+      (patch) => this.retain(patch),
+      sandbox,
+      this.instructions([], null, conversationPromptKind(session, message)),
+      bridge
+    );
+    return inputs;
   }
   async selectAgent(session, settings) {
     const target = modelAgent(settings.model);
@@ -610,10 +659,17 @@ class ProjectDiscussProvider {
     }
   }
   async stop(session) {
-    const turn = this.connection.turns.get(session.threadId);
+    if (this.connection.device) return this.connection.interrupt();
+    return this.stopNative(session.threadId);
+  }
+  async stopNative(threadId) {
+    const turn = this.connection.turns.get(threadId);
     if (!turn) return { interrupted: false };
     if (this.stopping?.turn === turn) return this.stopping.task;
-    const task = interruptCodexTurn(this.connection, session.threadId);
+    return this.interruptNative(turn, threadId);
+  }
+  async interruptNative(turn, threadId) {
+    const task = interruptCodexTurn(this.connection, threadId);
     this.stopping = { turn, task };
     try {
       return await task;
@@ -622,6 +678,7 @@ class ProjectDiscussProvider {
     }
   }
   async steer(session, message) {
+    requireThat(!this.connection.device, 'Queue the message for the next local turn.');
     const active = this.active;
     requireThat(
       active?.session.id === session.id && session.threadId === active.session.threadId && !active.signal.aborted,
@@ -687,6 +744,22 @@ function parseResponse(output, capabilities) {
   };
 }
 
+function deviceSkills(session, message) {
+  const skills = new Set(message.settings.skills);
+  if (session.ownership?.kind === 'night') skills.add('plan-night-run');
+  const clarification = message.settings.clarificationSkill;
+  if (![undefined, null, 'none'].includes(clarification)) skills.add(clarification);
+  return [...skills];
+}
+function deviceAttachment(file) {
+  if (file.mime?.startsWith('image/'))
+    return { type: 'image', url: 'data:' + file.mime + ';base64,' + readFileSync(file.path).toString('base64') };
+  requireThat(
+    /^(?:text\/|application\/(?:json|xml|javascript))/.test(file.mime),
+    'Choose a text or image attachment for a paired computer.'
+  );
+  return attachmentInputs([file])[0];
+}
 function attachmentInputs(attachments = []) {
   return attachments.map((attachment) => {
     if (attachment.mime?.startsWith('image/')) return { type: 'localImage', path: attachment.path };

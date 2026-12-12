@@ -135,14 +135,23 @@
     banner.hidden = !messages.length;
     banner.querySelector('[data-provider-status-text]').textContent = messages.join(' · ');
   }
+  function statusUrl() {
+    const machine = document.querySelector('#openai-dialog[open]')?.dataset.machine;
+    return '/api/ai-provider-status' + (machine ? '?panel=' + encodeURIComponent(machine) : '');
+  }
+  function renderStatus(data) {
+    renderBanner(data.providers);
+    if (data.panel) window.dispatchEvent(new CustomEvent('factory-openai-panel', { detail: data.panel }));
+    if (data.openAi) window.dispatchEvent(new CustomEvent('factory-openai-status', { detail: data.openAi }));
+  }
   async function updateBanner() {
     if (!document.getElementById('provider-status-banner') || document.hidden) return;
     const ticket = ++bannerSequence;
     try {
-      const response = await fetch('/api/ai-provider-status');
+      const response = await fetch(statusUrl());
       if (!response.ok) return;
       const data = await response.json();
-      if (ticket === bannerSequence) renderBanner(data.providers);
+      if (ticket === bannerSequence) renderStatus(data);
     } catch {
       /* Retain the last observed warning while disconnected. */
     }

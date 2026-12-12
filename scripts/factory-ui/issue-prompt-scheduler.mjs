@@ -1,3 +1,5 @@
+import { recoverDeviceTurn } from './device-turn.mjs';
+import { requireConnectionOwner } from './openai-operator.mjs';
 import { basename } from 'node:path';
 import { attachIssueChat } from './issue-chat-runtime.mjs';
 import { randomUUID } from 'node:crypto';
@@ -366,7 +368,7 @@ export class IssuePromptScheduler {
     const native = this.read(id).native;
     if (!native) return;
     const threadId = conversationState(this.service.root, id).threadId;
-    if (!threadId) return;
+    if (!hasHostThread(threadId)) return;
     const connection = this.receiptConnection(id);
     const cwd = this.reconcileCwd(id);
     try {
@@ -401,11 +403,30 @@ export class IssuePromptScheduler {
   }
   async reconcileEntry(id, entry) {
     if (!entry.attempt) return;
+    requireConnectionOwner(entry.executionConnection);
+    if (entry.attempt.threadId.startsWith('device-')) return this.reconcileDevice(id, entry);
+    return this.reconcileHostEntry(id, entry);
+  }
+  async reconcileHostEntry(id, entry) {
     const thread = await this.readAttemptThread(id, entry.attempt);
     if (!thread) return;
     const found = receiptInThread(thread, entry.attempt);
     if (!found) return;
     this.recordReceipt(id, entry, thread, found);
+  }
+  reconcileDevice(id, entry) {
+    const { threadId } = entry.attempt;
+    const turn = recoverDeviceTurn(
+      this.service.root,
+      threadId,
+      entry.executionConnection,
+      this.reconcileCwd(id),
+      entry.attempt.id
+    );
+    this.recordTerminalTurn(id, entry, {
+      turn: { status: turn.status, items: [{ type: 'agentMessage', text: turn.output }] },
+      receipt: { threadId, turnId: turn.turnId },
+    });
   }
   recordReceipt(id, entry, thread, found) {
     if (entry.attempt.operation === 'steer') {
@@ -506,4 +527,8 @@ function queueStatus(paused, operation, entries) {
 
 function uncertainOperation(operation) {
   return operation?.status === 'uncertain';
+}
+
+function hasHostThread(threadId) {
+  return threadId && !threadId.startsWith('device-');
 }

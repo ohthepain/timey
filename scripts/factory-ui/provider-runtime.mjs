@@ -1,3 +1,4 @@
+import { guardCodexProfileWork } from './codex-profile-policy.mjs';
 import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -10,7 +11,7 @@ import {
   initializeProviderConfig,
 } from './provider-config.mjs';
 import { writeJson } from './common.mjs';
-import { usesCodexProjectApiKey } from './codex-authentication.mjs';
+import { codexProjectKeyPresent, defaultCodexCredentialVersion } from './codex-authentication.mjs';
 import { readCodexQuota } from './codex-quota.mjs';
 import { installationRecipe } from './provider-installation.mjs';
 import { factoryCredential, providerCredentialKeys } from './project-env.mjs';
@@ -19,7 +20,7 @@ const runtimes = new Map();
 const observationPath = (root) => join(root, '.issues/factory-ui/provider-observations.json');
 function providerEnvironment(root, id) {
   const [name] = providerCredentialKeys[id];
-  const present = Boolean(factoryCredential(root, name));
+  const present = id === 'codex' ? codexProjectKeyPresent(root) : Boolean(factoryCredential(root, name));
   return [{ name, source: present ? 'project .env or scoped deployment environment' : null, present }];
 }
 function runtime(root) {
@@ -186,11 +187,11 @@ export function changeProviderEnabled(root, input) {
   if (!input.active) allowProviderCompletion(root, input.provider);
   return providerSettings(root);
 }
-async function fetchQuota(root, useProjectApiKey) {
+async function fetchQuota(root, credentialVersion) {
   const value = await readCodexQuota({ root, force: true });
   // Named Codex allowance pools are not necessarily shared across all models.
   // Use only the documented default Codex pool; unknown pools cannot be assigned.
-  if (value.status !== 'available' || usesCodexProjectApiKey(root) !== useProjectApiKey) return;
+  if (value.status !== 'available' || defaultCodexCredentialVersion(root) !== credentialVersion) return;
   const limits = value.limits?.filter((limit) => !limit.id || limit.id === 'codex') || [];
   const windows = limits.flatMap((limit) => limit.windows.map((window) => ({ ...window, checkedAt: value.checkedAt })));
   if (value.limits?.some((limit) => limit.id && limit.id !== 'codex'))
@@ -200,13 +201,13 @@ async function fetchQuota(root, useProjectApiKey) {
 export async function refreshProviderQuota(root, id) {
   if (id !== 'codex' || !providerIsActive(root, id)) return;
   const { pending } = runtime(root);
-  const useProjectApiKey = usesCodexProjectApiKey(root);
-  if (!pending.has(useProjectApiKey))
+  const credentialVersion = defaultCodexCredentialVersion(root);
+  if (!pending.has(credentialVersion))
     pending.set(
-      useProjectApiKey,
-      fetchQuota(root, useProjectApiKey).finally(() => pending.delete(useProjectApiKey))
+      credentialVersion,
+      fetchQuota(root, credentialVersion).finally(() => pending.delete(credentialVersion))
     );
-  return pending.get(useProjectApiKey);
+  return pending.get(credentialVersion);
 }
 function watchAvailability(root, watch) {
   try {
@@ -252,7 +253,11 @@ export function assertProviderModelReady(root, model) {
     throw Object.assign(Error(initial.reason), { code: 'PROVIDER_PAUSED', turnRejected: true });
   return provider;
 }
-export async function guardProviderWork(root, model, stop) {
+export async function guardProviderWork(root, model, stop, connection) {
+  if (connection?.profile) return guardCodexProfileWork(root, model, stop, connection);
+  return guardProjectModel(root, model, stop);
+}
+async function guardProjectModel(root, model, stop) {
   const provider = root && assertProviderModelReady(root, model);
   if (!provider) return { close() {}, assert() {} };
   await refreshProviderQuota(root, provider);

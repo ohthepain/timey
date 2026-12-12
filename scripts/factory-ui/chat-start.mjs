@@ -1,3 +1,4 @@
+import { attachClassicDevice } from './classic-worker-connection.mjs';
 import { saveLifecycle } from './lifecycle-store.mjs';
 import { requireThat } from './common.mjs';
 import { nameIssueChat } from './chat-name.mjs';
@@ -7,7 +8,7 @@ export function startChat(service, run, cwd, sandbox = 'workspace-write') {
   service.chatStartTasks ||= new Map();
   if (service.chatStartTasks.has(run.id)) return service.chatStartTasks.get(run.id);
   const task = openChat(service, run, cwd, sandbox)
-    .then((threadId) => nameIssueChat(service, run, threadId))
+    .then((threadId) => (service.codex.device ? threadId : nameIssueChat(service, run, threadId)))
     .finally(() => service.chatStartTasks.delete(run.id));
   service.chatStartTasks.set(run.id, task);
   return task;
@@ -27,6 +28,7 @@ async function openChat(service, run, cwd, sandbox) {
     !service.store.runs.some((previous) => unresolvedStartup(previous, run, cwd)),
     'An earlier chat startup is unresolved. Reconnect its original connection before creating another chat.'
   );
+  if (service.codex.device) return attachClassicDevice(service, run, cwd, sandbox, run.threadId);
   if (run.startup) return reconnectEmptyChat(service, run, cwd, sandbox);
   return service.codex.start(
     cwd,
