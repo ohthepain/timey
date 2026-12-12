@@ -53,7 +53,7 @@ function replayOrigin({ comparisonTarget, repairOrigin = {}, repairAttemptId, re
   return {
     comparisonTarget,
     repairAttemptId,
-    attemptId: repairOrigin.attemptId ?? recoveredFrom?.attemptId ?? attemptId,
+    attemptId: [repairOrigin.attemptId, recoveredFrom?.attemptId].find((id) => id != null) ?? attemptId,
     round: repairOrigin.round ?? round,
   };
 }

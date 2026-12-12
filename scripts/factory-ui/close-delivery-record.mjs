@@ -183,7 +183,7 @@ function attachmentSources(storage, entry, context, key) {
 
 function checkoutScope(entry, { workProof }, key) {
   if (digestPattern.test(entry.sha256)) return [];
-  if (workProof && proofFields.has(key) && entry.sha256 === undefined) return ['.issues', 'evidence'];
+  if ([workProof, proofFields.has(key), entry.sha256 === undefined].every(Boolean)) return ['.issues', 'evidence'];
 }
 
 function checkoutSource(checkout, roots, { reference }, scope) {

@@ -68,9 +68,9 @@ import {
   resumeDeliveryWrite,
 } from './delivery-connection.mjs';
 import {
+  createMergeRepairRecorder,
   deliveryFeatureProof,
   localDeliveryIdentity,
-  mergeRepairHistory,
   pausedMergeRepair,
   previousRepairRevisions,
   priorRepairBrowserProof,
@@ -1304,13 +1304,15 @@ async function buildDeliveryReceipt(service, ctx, state, provider, workspace, re
   const repairs = [...state.previousRepairs, ...state.repairHistory.revisions()];
   const delivered = state.delivered ?? (await deliveryProofIdentity(ctx, provider, workspace, result.revision));
   const current = deliveryReceipt(service, ctx, state, provider, result, candidate, delivered);
-  const receipt =
-    state.batchFinal && result.mergeOrigin === 'observed-merged'
-      ? recoverBossProof(service.root, current, ctx.block.attempts, { ...result, reopenId: ctx.flow.reopen?.id })
-      : current;
+  const receipt = state.batchFinal ? recoverObservedBatchReceipt(service.root, ctx, result, current) : current;
   receipt.featureProof = deliveryFeatureProof(service.root, receipt, repairs);
   receipt.proofRevisions = deliveryProofRevisions((file) => readProofAttachment(service.root, file), receipt);
   return receipt;
+}
+
+function recoverObservedBatchReceipt(root, ctx, result, receipt) {
+  if (result.mergeOrigin !== 'observed-merged') return receipt;
+  return recoverBossProof(root, receipt, ctx.block.attempts, { ...result, reopenId: ctx.flow.reopen?.id });
 }
 
 function deliveryReceipt(service, ctx, state, provider, result, candidate, delivered) {
@@ -2752,7 +2754,7 @@ async function executeMergeFlow(service, ctx, workspace, folder, options, source
     blockers: new Map(),
     liveProofRequirements: new Map(),
     evidence: [],
-    repairHistory: mergeRepairHistory(folder, ctx.attempt.id, log),
+    repairHistory: createMergeRepairRecorder(folder, ctx.attempt.id, log),
     conflicts: mergeConflictJournal(service.root, folder, ctx),
     telemetry: service.telemetry,
     timing,
