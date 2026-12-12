@@ -55,6 +55,7 @@ import { projectIssueReportMatches, projectIssuesList } from './project-issues-l
 import { prepareDeployment } from './deployment.mjs';
 import { serverControl } from './server-control.mjs';
 import { createServer } from 'node:http';
+import { codexDeviceRoutes } from './device-routes.mjs';
 import { admitFactoryRequest, hostedSettings, sessionCookie } from './hosted-access.mjs';
 import { remoteMcpSettings } from './remote-mcp-auth.mjs';
 import { remoteMcpRoute } from './remote-mcp.mjs';
@@ -826,6 +827,7 @@ export function createFactoryServer(service, options = {}) {
   service.sharedChatToolOptions = { flows: () => flows(service), home: () => projectHome(service) };
   const token = randomBytes(32).toString('hex');
   const hosted = options.hosted === undefined ? hostedSettings(process.env) : options.hosted;
+  const deviceRoute = codexDeviceRoutes(service, hosted, body);
   const mcp = remoteMcpRoute(
     service,
     options.remoteMcp ?? remoteMcpSettings(process.env, hosted),
@@ -844,6 +846,7 @@ export function createFactoryServer(service, options = {}) {
       `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors ${projectIssueEmbed || projectIssueRequestEmbed ? "'self'" : "'none'"}; base-uri 'none'; form-action 'self'${accountFrameSource(accountFrameOrigin)}`
     );
     try {
+      if (request.url === '/factory-device') return await deviceRoute(request, response);
       const remote = mcp(request, response);
       if (remote) return await remote;
       const gate = admitFactoryRequest({
@@ -958,6 +961,18 @@ async function respond(service, request, response, token, port, accountOrigin, a
   if (request.method === 'GET' && url.pathname === '/api/flow-changes')
     return service.flowChanges.subscribe(response, resolveIssueNumber(service, url.searchParams.get('issue')));
   response.setHeader('Content-Type', 'application/json');
+  if (request.method === 'POST' && url.pathname === '/api/codex-device') {
+    requireThat(hosted && request.headers.host === hosted.host, 'Open the hosted Factory page to pair a device.');
+    return response.end(
+      JSON.stringify(
+        service.codexDevices.browser(
+          request.headers['x-amzn-oidc-identity'],
+          deviceBrowser(request),
+          await body(request)
+        )
+      )
+    );
+  }
   if (request.method === 'GET') return readResource(service, request, response, token);
   if (request.method === 'POST') return respondToAction(service, request, response, url.pathname);
   response.statusCode = 405;
@@ -997,6 +1012,15 @@ async function respondToAction(service, request, response, path) {
   if (topic) service.flowChanges.notify(topic);
   return response.end(content);
 }
+function deviceBrowser(request) {
+  return /(?:^|;\s*)factory_codex_browser=([a-f0-9]{64})(?:;|$)/.exec(request.headers.cookie || '')?.[1];
+}
+function pageCookies(request, port, token, hosted) {
+  const session = sessionCookie(port, token, hosted);
+  if (request.headers.host !== hosted?.host) return session;
+  const id = deviceBrowser(request) ?? randomBytes(32).toString('hex');
+  return [session, 'factory_codex_browser=' + id + '; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000'];
+}
 function page(service, request, response, token, port, accountOrigin, actionOrigin, hosted) {
   const url = new URL(request.url, actionOrigin);
   if (url.pathname === '/factory/reports') {
@@ -1004,7 +1028,7 @@ function page(service, request, response, token, port, accountOrigin, actionOrig
     response.writeHead(302, { Location: '/?' + url.searchParams });
     return response.end();
   }
-  response.setHeader('Set-Cookie', sessionCookie(port, token, hosted));
+  response.setHeader('Set-Cookie', pageCookies(request, port, token, hosted));
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const pages = { '/native-chat': 'native-chat.html', '/project-issues': 'project-issues.html' };
   const name = pages[url.pathname] ?? 'flow.html';
